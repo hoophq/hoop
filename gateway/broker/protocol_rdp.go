@@ -24,8 +24,7 @@ func (h *RDPHandler) HandleSessionStarted(session *Session, msg *WebSocketMessag
 }
 
 func (h *RDPHandler) HandleData(session *Session, msg *WebSocketMessage) error {
-	session.ForwardToTCP(msg.Payload)
-	return nil
+	return session.ForwardToTCP(msg.Payload)
 }
 
 // RDPGuardConfig carries the agent-side PII guard decision and tuning into
@@ -55,6 +54,7 @@ func CreateRDPSession(
 	credentialID string,
 	expireAt time.Time,
 	ctxDuration time.Duration,
+	databaseSessionID string,
 	guard RDPGuardConfig,
 ) (*Session, error) {
 
@@ -70,16 +70,17 @@ func CreateRDPSession(
 		return nil, fmt.Errorf("agent not found: %s", connectionInfo.AgentName)
 	}
 
-	// Slot count only decouples producer and consumer scheduling; the real
-	// bound on queued data is the byte budget (maxQueuedBytes) enforced by
-	// ForwardToTCP.
+	// Slot count decouples producer and consumer scheduling; ForwardToTCP also
+	// enforces the strict byte budget without blocking the shared agent reader.
 	dataChannel := make(chan []byte, 1024)
 	credentialsReceived := make(chan bool, 1)
 
 	session := &Session{
 		ID:                  sessionID,
+		DatabaseSessionID:   databaseSessionID,
 		ClientCommunicator:  connTcp,
 		AgentCommunicator:   agent.comm,
+		AgentInstanceID:     agent.id,
 		agent:               agent,
 		Connection:          connectionInfo,
 		CredentialID:        credentialID,
@@ -90,12 +91,12 @@ func CreateRDPSession(
 		ctx:                 ctx,
 		cancel:              timeoutCancelFn,
 		maxQueueBytes:       maxQueuedBytes,
-		spaceFreed:          make(chan struct{}, 1),
 	}
 
 	// Store session immediately so it can be found by WebSocket handler
 	BrokerInstance.sessions.Store(sessionID, session)
 
+	storeSessionAuditRoute(sessionID, databaseSessionID, connectionInfo.OrgID, agent.id)
 	// Decode base64 env variables for RDP
 	secrets := map[string]string{}
 	for k, v := range connectionInfo.Envs {
@@ -136,15 +137,27 @@ func CreateRDPSession(
 	}
 
 	// On error the session is closed: this refuses its later frames, and
-	// tells the agent to drop it if session_started was already sent.
-	framedData, err := EncodeWebSocketMessage(sessionID, msg)
-	if err != nil {
+	// tells the agent to drop it if session_started was already sent. A
+	// session that never started has no report to audit, so its audit route
+	// goes too.
+	fail := func() {
 		session.Close()
+		deleteSessionAuditRoute(sessionID)
+	}
+
+	framedData, err := EncodeWebSocketMessageForAgent(
+		connectionInfo.AgentName,
+		agent.id,
+		sessionID,
+		msg,
+	)
+	if err != nil {
+		fail()
 		return nil, err
 	}
 
 	if err := session.SendToAgent(framedData); err != nil {
-		session.Close()
+		fail()
 		return nil, err
 	}
 
@@ -159,10 +172,10 @@ func CreateRDPSession(
 		return session, nil
 	case <-ctx.Done():
 		// Closed (for example, credential revoked) or expired during setup.
-		session.Close()
+		fail()
 		return nil, fmt.Errorf("%s session ended before it started: %w", protocol, context.Cause(ctx))
 	case <-timeoutCtx.Done():
-		session.Close()
+		fail()
 		return nil, fmt.Errorf("timeout waiting for %s started response", protocol)
 	}
 }

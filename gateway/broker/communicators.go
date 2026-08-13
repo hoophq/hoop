@@ -47,6 +47,9 @@ func (a *agentCommunicator) Send(data []byte) error {
 }
 
 func (a *agentCommunicator) Close() error {
+	if a.conn == nil {
+		return nil
+	}
 	return a.conn.Close()
 }
 

@@ -190,6 +190,47 @@ func TestSetAgentCapabilities_IgnoresStaleInstance(t *testing.T) {
 	}
 }
 
+// A connection that a newer one replaced stays open until it ends
+// (ENG-1434): it still serves its sessions, so frames for them must use its
+// own negotiated framing and reach its own socket.
+func TestRegisterAgentKeepsSupersededConnectionOpen(t *testing.T) {
+	const name = "agent-replacement-keeps-old"
+	first := &sharedAgentConn{}
+	firstID := registerAgent(name, first).id
+	SetAgentCapabilities(name, firstID, map[string]string{CapabilityFrameProtocol: FrameProtocolV2})
+	defer BrokerInstance.agents.Delete(name)
+
+	second := &sharedAgentConn{}
+	secondID := registerAgent(name, second).id
+	if firstID == secondID {
+		t.Fatal("replacement reused the prior instance ID")
+	}
+	if got := first.closes.Load(); got != 0 {
+		t.Fatalf("superseded connection was closed %d time(s)", got)
+	}
+	if e, ok := getAgentEntry(name); !ok || e.comm != second || e.id != secondID {
+		t.Fatalf("replacement is not the live entry: ok=%v", ok)
+	}
+	if comm, ok := GetAgentInstance(name, firstID); !ok || comm != first {
+		t.Fatal("superseded connection is not reachable by its instance ID")
+	}
+	if !AgentUsesFrameProtocolV2(name, firstID) {
+		t.Fatal("superseded connection lost its negotiated frame protocol")
+	}
+	if AgentUsesFrameProtocolV2(name, secondID) {
+		t.Fatal("replacement inherited the superseded connection's frame protocol")
+	}
+
+	RemoveAgent(name, firstID)
+	if e, ok := getAgentEntry(name); !ok || e.id != secondID {
+		t.Fatal("stale teardown removed the replacement")
+	}
+	if _, ok := GetAgentInstance(name, firstID); ok {
+		t.Fatal("ended connection is still reachable")
+	}
+	RemoveAgent(name, secondID)
+}
+
 // Sentinel must stay byte-for-byte identical to the agent constant
 // (ws::control::CONTROL_SENTINEL_SID) and pass header validation.
 func TestControlSentinelSID_StableAndValid(t *testing.T) {
@@ -222,5 +263,36 @@ func TestSetAgentCapabilities_DefensiveCopy(t *testing.T) {
 	value, known := AgentCapability(name, CapabilitySupportsPIIGuard)
 	if !known || !value {
 		t.Fatalf("stored state must be insulated from caller mutation, got value=%v known=%v", value, known)
+	}
+}
+
+func TestSetAgentCapabilities_IgnoresStaleInstance(t *testing.T) {
+	const name = "agent-stale-capabilities"
+	oldID, err := CreateAgent(name, nil)
+	if err != nil {
+		t.Fatalf("CreateAgent old: %v", err)
+	}
+	newID, err := CreateAgent(name, nil)
+	if err != nil {
+		t.Fatalf("CreateAgent new: %v", err)
+	}
+	defer BrokerInstance.agents.Delete(name)
+
+	SetAgentCapabilities(name, oldID, map[string]string{CapabilitySupportsPIIGuard: "true"})
+	entry, ok := getAgentEntry(name)
+	if !ok {
+		t.Fatal("replacement agent missing")
+	}
+	entry.readyMu.Lock()
+	staleMarkedReady := entry.readyClosed
+	entry.readyMu.Unlock()
+	if staleMarkedReady {
+		t.Fatal("stale connection marked replacement capabilities ready")
+	}
+
+	SetAgentCapabilities(name, newID, map[string]string{CapabilitySupportsPIIGuard: "false"})
+	value, known := AgentCapability(name, CapabilitySupportsPIIGuard)
+	if !known || value {
+		t.Fatalf("replacement capability = value:%v known:%v, want false/true", value, known)
 	}
 }

@@ -3,6 +3,7 @@ package transport
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -86,6 +87,15 @@ func (a *fakeRDPAgent) sendControl(sid uuid.UUID, msgType string, metadata map[s
 	a.send(frame)
 }
 
+// sendLegacyControl sends an envelope without the control flag, as an agent
+// before frame protocol v2 does.
+func (a *fakeRDPAgent) sendLegacyControl(sid uuid.UUID, msgType string) {
+	payload, _ := json.Marshal(&broker.WebSocketMessage{
+		Type: msgType, Metadata: map[string]string{}, Payload: []byte{},
+	})
+	a.sendData(sid, payload)
+}
+
 func (a *fakeRDPAgent) sendData(sid uuid.UUID, payload []byte) {
 	h := &broker.Header{SID: sid, Len: uint32(len(payload))}
 	a.send(append(h.Encode(), payload...))
@@ -98,7 +108,15 @@ func (a *fakeRDPAgent) readLoop() {
 		if err != nil {
 			return
 		}
-		if sid, msg, err := broker.DecodeWebSocketMessage(data); err == nil {
+		h, payload, err := broker.DecodeFrame(data)
+		if err != nil {
+			continue
+		}
+		// Like an agent before frame protocol v2, read any JSON envelope as
+		// a control frame: the gateway sends these without the control flag.
+		var msg broker.WebSocketMessage
+		if json.Unmarshal(payload, &msg) == nil && msg.Type != "" {
+			sid := h.SID
 			switch msg.Type {
 			case broker.MessageTypeSessionStarted:
 				a.sendControl(sid, broker.MessageTypeSessionStarted, map[string]string{"protocol": "rdp"})
@@ -109,11 +127,7 @@ func (a *fakeRDPAgent) readLoop() {
 			}
 			continue
 		}
-		h, n, err := broker.DecodeHeader(data)
-		if err != nil {
-			continue
-		}
-		a.sendData(h.SID, data[n:])
+		a.sendData(h.SID, payload)
 	}
 }
 
@@ -140,7 +154,7 @@ func openRDPSession(t *testing.T, agentName string) (*rdpTestSession, error) {
 		},
 	}
 	s, err := broker.CreateRDPSession(broker.NewClientCommunicator(gwSide), conn, "127.0.0.1:1",
-		broker.ProtocolRDP, "creds", "cred-id", time.Now().Add(time.Minute), time.Minute, broker.RDPGuardConfig{})
+		broker.ProtocolRDP, "creds", "cred-id", time.Now().Add(time.Minute), time.Minute, "", broker.RDPGuardConfig{})
 	if err != nil {
 		_ = gwSide.Close()
 		_ = clientSide.Close()
@@ -329,6 +343,33 @@ func TestAgentSessionClosedEndsClientSide(t *testing.T) {
 	time.Sleep(100 * time.Millisecond) // let a wrong echo arrive too
 	if got := agent.closedSessions(); fmt.Sprint(got) != fmt.Sprint([]uuid.UUID{kept.s.ID}) {
 		t.Fatalf("session_closed frames: got %v, want only %v", got, kept.s.ID)
+	}
+}
+
+// An agent before frame protocol v2 (ENG-1434 agents) sends session_closed
+// without the control flag; the gateway still ends that session only.
+func TestLegacyAgentSessionClosedEndsClientSide(t *testing.T) {
+	agentName := "rdp-agent-" + uuid.NewString()
+	agent := startFakeRDPAgent(t, agentName, map[string]string{
+		broker.CapabilitySupportsPIIGuard:     "false",
+		broker.CapabilitySupportsSessionClose: "true",
+	})
+	ended, err := openRDPSession(t, agentName)
+	if err != nil {
+		t.Fatalf("open session: %v", err)
+	}
+	kept, err := openRDPSession(t, agentName)
+	if err != nil {
+		t.Fatalf("open session: %v", err)
+	}
+
+	agent.sendLegacyControl(ended.s.ID, broker.MessageTypeSessionClosed)
+	_ = ended.client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := ended.client.Read(make([]byte, 1)); !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("client of the ended session: got %v, want the connection closed", err)
+	}
+	if err := kept.echo([]byte("still here")); err != nil {
+		t.Fatalf("other session: %v", err)
 	}
 }
 
