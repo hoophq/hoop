@@ -36,7 +36,7 @@ func NewAgentCommunicator(conn *websocket.Conn) ConnectionCommunicator {
 func (a *agentCommunicator) Send(data []byte) error {
 	a.wmu.Lock()
 	defer a.wmu.Unlock()
-	err := a.conn.SetWriteDeadline(time.Now().Add(agentWriteTimeout))
+	err := a.conn.SetWriteDeadline(time.Now().UTC().Add(agentWriteTimeout))
 	if err == nil {
 		err = a.conn.WriteMessage(websocket.BinaryMessage, data)
 	}
