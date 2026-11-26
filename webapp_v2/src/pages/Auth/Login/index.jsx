@@ -10,6 +10,7 @@ import { authService } from '@/services/auth'
 import AuthPageLoader from '@/components/AuthPageLoader'
 import { POST_LOGIN_PATH } from '@/modes'
 import { samePagePath } from '@/utils/redirect'
+import MultiTenantLogin from './sections/MultiTenantLogin'
 
 const LOGIN_ERROR_MESSAGES = {
   slack_not_configured: 'You must configure your Slack with Hoop',
@@ -24,6 +25,14 @@ const LOGIN_ERROR_MESSAGES = {
 
 // The size of private.login.redirect, where the gateway keeps the callback.
 const LOGIN_REDIRECT_MAX = 255
+
+// True when the saved return address is a page inside the app, not its root:
+// the person was using Hoop and their session ended, so the login goes
+// straight to the IdP. The root is where people from hoop.dev arrive.
+function returnsToAppPage(url) {
+  const path = samePagePath(url)
+  return Boolean(path) && path.split(/[?#]/)[0] !== '/'
+}
 
 function getLoginErrorMessage(error) {
   return LOGIN_ERROR_MESSAGES[error] || error
@@ -60,6 +69,10 @@ function Login() {
   const [error, setError] = useState(null)
   const [authMethod, setAuthMethod] = useState(null)
   const [loadingAuthMethod, setLoadingAuthMethod] = useState(true)
+  // use.hoop.dev shows its own login page before the IdP. A person sent
+  // here from a page of the app (an expired session) goes straight on.
+  const [multiTenantPage, setMultiTenantPage] = useState(false)
+  const [signupLoading, setSignupLoading] = useState(false)
   // A failed sign-in comes back with login_error. Do not go to the IdP again:
   // its session is still active, so it fails again in a loop.
   const loginErrorOnLoad = useRef(localStorage.getItem('login_error'))
@@ -98,7 +111,13 @@ function Login() {
 
         setAuthMethod(method)
 
-        if (method !== 'local' && !loginErrorOnLoad.current) {
+        const showMultiTenantPage =
+          method !== 'local' &&
+          serverInfo.tenancy_type === 'multitenant' &&
+          !returnsToAppPage(useAuthStore.getState().peekRedirectUrl())
+        setMultiTenantPage(showMultiTenantPage)
+
+        if (method !== 'local' && !loginErrorOnLoad.current && !showMultiTenantPage) {
           redirectToIdp(method)
         }
       } catch (err) {
@@ -165,13 +184,27 @@ function Login() {
       return
     }
 
+    setSignupLoading(true)
     try {
       const callbackUrl = `${window.location.origin}/signup/callback`
       const signupUrl = await authService.getSignupUrl(callbackUrl)
       window.location.replace(signupUrl)
     } catch {
       setError('Failed to initialize signup')
+      setSignupLoading(false)
     }
+  }
+
+  if (!loadingAuthMethod && multiTenantPage) {
+    return (
+      <MultiTenantLogin
+        error={error}
+        loginLoading={loading}
+        signupLoading={signupLoading}
+        onLogin={() => redirectToIdp(authMethod, error ? { promptLogin: true } : {})}
+        onSignup={handleSignup}
+      />
+    )
   }
 
   if (loadingAuthMethod || (authMethod !== 'local' && !error)) {

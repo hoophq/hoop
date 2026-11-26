@@ -1,0 +1,84 @@
+/* The multi-tenant login (use.hoop.dev): a navy brand panel beside the
+   actions. Navy is the auth color (AuthPageLoader, Setup). */
+.shell {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  background: var(--hoop-card-bg);
+}
+
+.panel {
+  background: var(--brand-navy);
+  padding: var(--mantine-spacing-xxlAlt);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-xxlAlt);
+}
+
+.main {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--mantine-spacing-xxlAlt) var(--mantine-spacing-xl);
+}
+
+.actions {
+  width: 100%;
+  max-width: 360px;
+}
+
+.headline {
+  color: var(--mantine-color-white);
+  font-size: var(--mantine-h2-font-size);
+  line-height: var(--mantine-h2-line-height);
+  font-weight: 600;
+  max-width: 420px;
+}
+
+.navyDimmed {
+  color: var(--hoop-on-navy-dimmed);
+}
+
+.navyLink {
+  color: var(--mantine-color-white);
+  text-decoration: underline;
+}
+
+/* Tablet: a narrower panel, so less padding. */
+@media (max-width: 61.99em) {
+  .panel {
+    padding: var(--mantine-spacing-xl);
+  }
+}
+
+/* Phone: the actions first, the brand panel under them. */
+@media (max-width: 47.99em) {
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 1fr auto;
+  }
+
+  .main {
+    padding: var(--mantine-spacing-xxlAlt) var(--mantine-spacing-md) var(--mantine-spacing-xl);
+  }
+
+  .panel {
+    order: 2;
+    padding: var(--mantine-spacing-xl) var(--mantine-spacing-md);
+    gap: var(--mantine-spacing-lg);
+  }
+}
+
+/* Touch: the text links grow an invisible 44px hit area, as Button does. */
+@media (pointer: coarse) {
+  .touchLink {
+    position: relative;
+  }
+
+  .touchLink::after {
+    content: '';
+    position: absolute;
+    inset: calc((1lh - var(--hoop-touch-target)) / 2) 0;
+  }
+}
