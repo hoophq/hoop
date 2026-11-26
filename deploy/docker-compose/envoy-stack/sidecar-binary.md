@@ -282,7 +282,7 @@ analyzer:
   # credentials_file omitted -> Application Default Credentials.
   # On GKE with Workload Identity there is then no credential on disk at all.
   timeout_sec: 10
-  fail_open: true                  # the default; see below
+  fail_open: false                 # the default; see below
   send: redacted                   # raw | redacted | refuse
   cache: {size: 4096, ttl_sec: 900}
   max_calls: 500
