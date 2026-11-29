@@ -96,6 +96,7 @@ func (r *Resolver) ValidatePolicyConfig(cfg map[string]any) (*middleware.CallPol
 		RequestPIIAction:     reqAction,
 		ResponsePIIAction:    respAction,
 		WebSocketPIIAction:   wsAction,
+		InspectHeaders:       headerAllowlistSlice(prof.inspectHeaders),
 		CaptureRequestBody:   prof.captureRequestBody,
 		CaptureResponseBody:  prof.captureResponseBody,
 		MaxCaptureBodyBytes:  prof.maxCaptureBodyBytes,
@@ -259,6 +260,7 @@ func buildRequestStatement(prof *compiledProfile, meta middleware.RequestMeta) i
 			detail.BodyTruncated = true
 		} else {
 			detail.Body = string(meta.Body)
+			detail.BodyTruncated = meta.BodyTruncated
 		}
 	}
 	return inspect.Statement{
@@ -294,6 +296,7 @@ func buildResponseStatement(prof *compiledProfile, meta middleware.ResponseMeta)
 			detail.BodyTruncated = true
 		} else {
 			detail.Body = string(meta.Body)
+			detail.BodyTruncated = meta.BodyTruncated
 		}
 	}
 	return inspect.Statement{
@@ -342,6 +345,17 @@ func filterHeaders(headers []middleware.Header, allow map[string]struct{}) map[s
 	}
 	if len(out) == 0 {
 		return nil
+	}
+	return out
+}
+
+func headerAllowlistSlice(m map[string]struct{}) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
 	}
 	return out
 }
