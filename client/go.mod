@@ -33,7 +33,7 @@ require (
 	github.com/hoophq/hoop/sidecar/ica v0.0.0
 	github.com/hoophq/hoop/sidecar/mcpgateway v0.0.0
 	github.com/hoophq/hoop/sidecar/openshell v0.0.0
-	github.com/hoophq/hoop/sidecar/pii/alcatraz v0.0.0-00010101000000-000000000000
+	github.com/hoophq/hoop/sidecar/pii/alcatraz v0.0.0
 	github.com/hoophq/hoop/sidecar/telemetry/otlp v0.0.0-00010101000000-000000000000
 	github.com/hoophq/libhoop v0.0.0-20261126191547-f1c84d5799f6
 	github.com/jackc/pgx/v5 v5.9.2
@@ -158,6 +158,7 @@ require (
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.29.0 // indirect
 	github.com/hoophq/alcatraz v0.23.0 // indirect
 	github.com/hoophq/alcatraz/ner v0.23.0 // indirect
+	github.com/hoophq/hoop-openshell v0.1.0 // indirect
 	github.com/hoophq/libhoop-ica v0.13.0 // indirect
 	github.com/hoophq/mcpproxy v0.2.1 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
@@ -324,6 +325,7 @@ replace github.com/hoophq/hoop/sidecar/descriptors/gcs => ../sidecar/descriptors
 replace github.com/hoophq/hoop/sidecar/mcp => ../sidecar/mcp
 
 replace github.com/hoophq/hoop/sidecar/mcpgateway => ../sidecar/mcpgateway
+
 replace github.com/hoophq/hoop/sidecar/openshell => ../sidecar/openshell
 
 replace github.com/hoophq/hoop/sidecar/ica => ../sidecar/ica
