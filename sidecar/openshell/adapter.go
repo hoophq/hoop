@@ -97,12 +97,12 @@ func (r *Resolver) ValidatePolicyConfig(cfg map[string]any) (*middleware.CallPol
 		ResponsePIIAction:    respAction,
 		WebSocketPIIAction:   wsAction,
 		InspectHeaders:       headerAllowlistSlice(prof.inspectHeaders),
-		CaptureRequestBody:   prof.captureRequestBody,
+		CaptureRequestBody:   prof.captureRequestBody || prof.sql != nil,
 		CaptureResponseBody:  prof.captureResponseBody,
 		MaxCaptureBodyBytes:  prof.maxCaptureBodyBytes,
 		BlockEncodedRequest:  prof.blockEncodedRequest,
 		BlockEncodedResponse: prof.blockEncodedResponse,
-		HasEvaluator:         prof.evaluator != nil,
+		HasEvaluator:         prof.evaluator != nil || prof.sql != nil,
 		HasRequestMasker:     prof.requestMasker != nil,
 		HasResponseMasker:    prof.responseMasker != nil,
 		HasWebSocketMasker:   prof.webSocketMasker != nil,
@@ -174,8 +174,28 @@ func (e *hoopExchange) Close(ctx context.Context) error { return e.gate.Close(ct
 
 func (e *hoopExchange) EvaluateRequest(ctx context.Context, meta middleware.RequestMeta) middleware.Decision {
 	stmt := buildRequestStatement(e.prof, meta)
-	dec := e.gate.EvaluateStatement(ctx, stmt)
-	return middleware.Decision{Allowed: dec.Allowed, Rule: dec.Rule, Message: dec.Message}
+	if e.prof.evaluator != nil {
+		dec := e.gate.EvaluateStatement(ctx, stmt)
+		if !dec.Allowed {
+			return middleware.Decision{Allowed: false, Rule: dec.Rule, Message: dec.Message}
+		}
+	}
+	if e.prof.sql != nil && len(meta.Body) > 0 && stmt.HTTP != nil {
+		sqlStmts, err := e.prof.sql.extract(meta.Method, stmt.HTTP.Resource, meta.Body, meta.BodyTruncated)
+		if err != nil {
+			_ = e.gate.RecordActivity(ctx, "openshell.sql.refused", map[string]string{
+				"resource": stmt.HTTP.Resource,
+			})
+			return middleware.Decision{Allowed: false, Rule: "sql_refused", Message: err.Error()}
+		}
+		for _, sqlStmt := range sqlStmts {
+			dec := e.gate.EvaluateStatement(ctx, sqlStmt)
+			if !dec.Allowed {
+				return middleware.Decision{Allowed: false, Rule: dec.Rule, Message: dec.Message}
+			}
+		}
+	}
+	return middleware.Decision{Allowed: true}
 }
 
 func (e *hoopExchange) EvaluateResponse(ctx context.Context, meta middleware.ResponseMeta) middleware.Decision {

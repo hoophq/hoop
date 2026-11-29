@@ -42,6 +42,8 @@ type ProfileConfig struct {
 	Mask                 []MaskRuleConfig `yaml:"mask" json:"mask,omitempty"`
 	Rules                []map[string]any `yaml:"rules" json:"rules,omitempty"`
 	OPA                  *OPAConfig       `yaml:"opa" json:"opa,omitempty"`
+	SQL                  *SQLConfig       `yaml:"sql" json:"sql,omitempty"`
+	Analyzer             *AnalyzerConfig  `yaml:"analyzer" json:"analyzer,omitempty"`
 }
 
 // PIIConfig mirrors hoop/sidecar's pii configuration section.
@@ -124,6 +126,7 @@ type compiledProfile struct {
 	maxCaptureBodyBytes  int
 	blockEncodedRequest  bool
 	blockEncodedResponse bool
+	sql                  *compiledSQL
 }
 
 type profileSnapshot struct {
@@ -367,6 +370,21 @@ func compileProfile(name string, pc ProfileConfig) (*compiledProfile, error) {
 		})
 	}
 
+	if pc.Analyzer != nil {
+		ae, err := compileAnalyzerConfig(name, pc.Analyzer, det)
+		if err != nil {
+			return nil, fmt.Errorf("analyzer: %w", err)
+		}
+		if ae != nil {
+			chain = append(chain, ae)
+		}
+	}
+
+	sqlCfg, err := compileSQLConfig(pc.SQL)
+	if err != nil {
+		return nil, err
+	}
+
 	var eval policy.Evaluator
 	if len(chain) == 1 {
 		eval = chain[0]
@@ -411,6 +429,7 @@ func compileProfile(name string, pc ProfileConfig) (*compiledProfile, error) {
 		maxCaptureBodyBytes:  maxCap,
 		blockEncodedRequest:  blockEncReq,
 		blockEncodedResponse: blockEncResp,
+		sql:                  sqlCfg,
 	}, nil
 }
 

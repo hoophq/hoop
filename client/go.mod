@@ -23,6 +23,7 @@ require (
 	github.com/getsentry/sentry-go v0.45.1
 	github.com/google/go-cmp v0.7.0
 	github.com/google/uuid v1.6.0
+	github.com/hoophq/hoop-openshell v0.1.0
 	github.com/hoophq/hoop/agent v0.0.0-20260730225053-339623147f24
 	github.com/hoophq/hoop/gateway v0.0.0-00010101000000-000000000000
 	github.com/hoophq/hoop/sidecar v0.0.0
@@ -158,7 +159,6 @@ require (
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.29.0 // indirect
 	github.com/hoophq/alcatraz v0.23.0 // indirect
 	github.com/hoophq/alcatraz/ner v0.23.0 // indirect
-	github.com/hoophq/hoop-openshell v0.1.0 // indirect
 	github.com/hoophq/libhoop-ica v0.13.0 // indirect
 	github.com/hoophq/mcpproxy v0.2.1 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
