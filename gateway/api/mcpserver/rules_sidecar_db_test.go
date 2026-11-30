@@ -175,6 +175,42 @@ func TestRuleToolsRefuseOwnedRules(t *testing.T) {
 	require.Empty(t, stored.Description)
 }
 
+// With rulepacks off, a rulepack's rule is editable and must stay in its pack.
+func TestRuleToolUpdatesKeepRulepackID(t *testing.T) {
+	ctx := withStorageContext(context.Background(), startMirrorsDB(t))
+	featureflag.Set(mirrorsTestOrgID, services.RulepackFlagName, false)
+	t.Cleanup(func() { featureflag.Set(mirrorsTestOrgID, services.RulepackFlagName, true) })
+
+	packID := uuid.NewString()
+	require.NoError(t, models.DB.Exec(`INSERT INTO private.rulepacks (id, org_id, display_name) VALUES (?, ?, 'pack')`,
+		packID, mirrorsTestOrgID).Error)
+	guard := &models.GuardRailRules{
+		OrgID: mirrorsTestOrgID, ID: uuid.NewString(), Name: "pack-guard",
+		Input: map[string]any{"rules": []any{}}, Output: map[string]any{"rules": []any{}},
+	}
+	require.NoError(t, models.UpsertGuardRailRuleWithConnections(guard, nil, true))
+	mask, err := models.CreateDataMaskingRule(&models.DataMaskingRule{
+		ID: uuid.NewString(), OrgID: mirrorsTestOrgID, Name: "pack-mask", SidecarSpec: json.RawMessage(maskSpec),
+	})
+	require.NoError(t, err)
+	require.NoError(t, models.DB.Exec(`UPDATE private.guardrail_rules SET rulepack_id = ? WHERE id = ?`, packID, guard.ID).Error)
+	require.NoError(t, models.DB.Exec(`UPDATE private.datamasking_rules SET rulepack_id = ? WHERE id = ?`, packID, mask.ID).Error)
+
+	res, _, err := guardrailsUpdateHandler(ctx, nil, guardrailsUpdateInput{ID: guard.ID, Name: guard.Name, Description: "edited"})
+	require.NoError(t, err)
+	require.False(t, res.IsError, resultText(t, res))
+	res, _, err = datamaskingUpdateHandler(ctx, nil, datamaskingUpdateInput{ID: mask.ID, Description: "edited"})
+	require.NoError(t, err)
+	require.False(t, res.IsError, resultText(t, res))
+
+	storedGuard, err := models.GetGuardRailRules(mirrorsTestOrgID, guard.ID)
+	require.NoError(t, err)
+	require.Equal(t, packID, storedGuard.RulepackID.String)
+	storedMask, err := models.GetDataMaskingRuleByID(mirrorsTestOrgID, mask.ID)
+	require.NoError(t, err)
+	require.Equal(t, packID, storedMask.RulepackID.String)
+}
+
 func must(res *mcp.CallToolResult, _ any, err error) *mcp.CallToolResult {
 	if err != nil {
 		panic(err)
