@@ -83,6 +83,15 @@ type GRPCCodecConfig struct {
 	// whatever their size.
 	MaxPayloadBytes int `json:"max_payload_bytes,omitempty" label:"Max payload bytes" help:"0 uses the lane default."`
 
+	// RefuseOverLimit refuses a request message whose rendering
+	// MaxPayloadBytes cuts, before any byte of it reaches the upstream,
+	// with RESOURCE_EXHAUSTED and a denial on the audit trail. Off, the
+	// default, policy judges the cut rendering and an allowed message
+	// travels whole, so a value past the cut reaches the upstream unseen
+	// by any rule. Responses are not refused. Needs CapturePayload:
+	// without it nothing renders, so nothing is measured.
+	RefuseOverLimit bool `json:"refuse_over_limit,omitempty" cap:"grpc_refuse_over_limit" label:"Refuse a message over the limit" help:"Refuses a request message larger than max payload bytes instead of forwarding it with only its first part inspected. Needs capture payload."`
+
 	// Strict refuses an RPC whose payload cannot be read: a method the
 	// descriptor set does not define is refused before the upstream is
 	// dialed (FAILED_PRECONDITION), and a message that does not decode as
@@ -216,6 +225,13 @@ func (g *GRPCCodecConfig) validate(lane string, onHost bool) []string {
 	if g.MaxPayloadBytes < 0 {
 		problems = append(problems, fmt.Sprintf(
 			"listener %q: grpc.max_payload_bytes is negative", lane))
+	}
+	if g.RefuseOverLimit && !g.CapturePayload {
+		// Without capture no message renders, so none is ever cut and the
+		// setting would refuse nothing while it reads as a guarantee.
+		problems = append(problems, fmt.Sprintf(
+			"listener %q: grpc.refuse_over_limit needs grpc.capture_payload; without it no "+
+				"message is rendered, so none is measured against grpc.max_payload_bytes", lane))
 	}
 	for _, p := range g.Descriptors {
 		if strings.TrimSpace(p) == "" {
@@ -359,9 +375,19 @@ func isGRPCTransport(lc ListenerConfig) bool {
 }
 
 const (
-	grpcPermissionDenied = 7
-	grpcUnavailable      = 14
+	grpcPermissionDenied  = 7
+	grpcResourceExhausted = 8
+	grpcUnavailable       = 14
 )
+
+// grpcDefaultMaxPayloadBytes is libhoop's default capture limit. A lane
+// that refuses a message over the limit passes it explicitly, so the
+// number its refusal names is the number libhoop cut at.
+const grpcDefaultMaxPayloadBytes = 64 << 10
+
+// grpcOverLimitRule is the rule a refusal under refuse_over_limit is
+// recorded under.
+const grpcOverLimitRule = "inspection-limit"
 
 // metadataGRPCSchema is set to "unavailable" on every statement of an RPC a
 // discovering lane forwarded before its schema loaded.
@@ -430,7 +456,16 @@ func buildGRPCServer(
 	if gc.CapturePayload {
 		payloadOpts["capture_payload"] = "true"
 	}
-	if gc.MaxPayloadBytes > 0 {
+	// overLimit is the limit a request message is refused over; zero
+	// leaves refuse_over_limit off.
+	overLimit := 0
+	if gc.RefuseOverLimit {
+		overLimit = gc.MaxPayloadBytes
+		if overLimit == 0 {
+			overLimit = grpcDefaultMaxPayloadBytes
+		}
+		payloadOpts["max_payload_bytes"] = strconv.Itoa(overLimit)
+	} else if gc.MaxPayloadBytes > 0 {
 		payloadOpts["max_payload_bytes"] = strconv.Itoa(gc.MaxPayloadBytes)
 	}
 	if gc.Strict {
@@ -540,6 +575,7 @@ func buildGRPCServer(
 				telemetry:   ln.telemetry,
 				spanCtx:     spanCtx,
 				endExchange: endExchange,
+				overLimit:   overLimit,
 			}
 			switch {
 			case gap != nil:
@@ -725,6 +761,10 @@ type grpcRPCState struct {
 	// goroutine, and a bidirectional call has both running at once.
 	requestAt atomic.Int64
 	answered  atomic.Bool
+
+	// overLimit is the capture limit when the lane refuses a request
+	// message over it, zero when it does not.
+	overLimit int
 }
 
 // evalCtx is the context a statement is judged under: the callback's own,
@@ -799,6 +839,11 @@ func (r *grpcRPCState) requestMessage(
 }
 
 func (r *grpcRPCState) judgeRequestMessage(ctx context.Context, rendered string, truncated bool, index int) *codecgrpc.Status {
+	// First, on every lane: a verdict on part of a message must not
+	// release the whole of it.
+	if truncated && r.overLimit > 0 {
+		return r.refuseOverLimit(ctx, rendered, index)
+	}
 	// A spanner lane reads THROUGH the message when it can: the SQL inside
 	// an ExecuteSql or a DDL batch is what operation and table rules were
 	// written against, and the protojson wrapper around it matches nothing.
@@ -845,6 +890,23 @@ func (r *grpcRPCState) judgeRequestMessage(ctx context.Context, rendered string,
 		return grpcDeniedStatus(d)
 	}
 	return nil
+}
+
+// refuseOverLimit refuses a request message the lane rendered only in
+// part. Policy would judge the part and the upstream would receive the
+// whole, so a value past the cut would pass every rule unseen. No rule
+// runs: a rule that allows the part says nothing about the rest.
+func (r *grpcRPCState) refuseOverLimit(ctx context.Context, rendered string, index int) *codecgrpc.Status {
+	message := fmt.Sprintf(
+		"request message larger than the inspection limit of %d bytes (grpc.max_payload_bytes)", r.overLimit)
+	d := r.gate.Refuse(ctx, r.stmts.message(inspect.FromClient, rendered, true, index),
+		grpcOverLimitRule, gate.SourceStream, message)
+	r.logDecisionError("request message", d)
+	return &codecgrpc.Status{
+		Code:     grpcResourceExhausted,
+		Message:  message,
+		Trailers: http.Header{"X-Hoop-Denied": {"policy"}},
+	}
 }
 
 // evaluateSpannerUnreadable runs the fail-closed statement for a SQL-bearing
