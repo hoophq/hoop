@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"os"
 	"time"
 
@@ -94,11 +93,9 @@ func serveFromDaemon(ctx context.Context, cfg *daemon.OpenShellConfig, deps daem
 
 	resolver := NewResolver(store, deps.Audit, deps.FailOnAuditError)
 
-	// Notify daemon /readyz once the OpenShell gRPC socket is accepting connections.
-	probeCtx, cancelProbe := context.WithCancel(ctx)
-	defer cancelProbe()
+	var onListening func(string)
 	if deps.OnReady != nil {
-		go waitForListenReady(probeCtx, cfg.Listen, deps.OnReady)
+		onListening = func(string) { deps.OnReady() }
 	}
 
 	return server.Run(ctx, server.Config{
@@ -111,6 +108,7 @@ func serveFromDaemon(ctx context.Context, cfg *daemon.OpenShellConfig, deps daem
 		MaxPayloadBytes: cfg.MaxPayloadBytes,
 		RequestTimeout:  time.Duration(cfg.RequestTimeoutSec) * time.Second,
 		OnReload:        store.Reload,
+		OnListening:     onListening,
 		Logger:          deps.Logger,
 		Auth: auth.Config{
 			AllowInsecure:      cfg.AllowInsecure,
@@ -122,32 +120,4 @@ func serveFromDaemon(ctx context.Context, cfg *daemon.OpenShellConfig, deps daem
 			TLSCACertPath:      cfg.JWKSCA,
 		},
 	})
-}
-
-func waitForListenReady(ctx context.Context, listenAddr string, onReady func()) {
-	host, port, err := net.SplitHostPort(listenAddr)
-	if err != nil || port == "" || port == "0" {
-		onReady()
-		return
-	}
-	if host == "" || host == "0.0.0.0" || host == "::" {
-		host = "127.0.0.1"
-	}
-	target := net.JoinHostPort(host, port)
-	d := net.Dialer{Timeout: 100 * time.Millisecond}
-	ticker := time.NewTicker(25 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		conn, err := d.DialContext(ctx, "tcp", target)
-		if err == nil {
-			_ = conn.Close()
-			onReady()
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
 }

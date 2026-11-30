@@ -292,4 +292,28 @@ func TestSQLConfigValidationAndTruncatedBodyFailClosed(t *testing.T) {
 	if res.GetDeny().GetDiagnostics().GetReasonCode() != "sql_refused" {
 		t.Fatalf("expected truncated SQL body to fail closed with sql_refused, got %+v", res)
 	}
+
+	// 5. DUPLEX-only mode on a SQL profile fails closed (v0.1.1 cross-repo fix).
+	cfgStruct, _ := structpb.NewStruct(map[string]any{"profile": "sql-small-cap"})
+	st, err := client.EvaluateHttpRequestHook(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Send(&middlewarev1.HttpRequestHookEvent{
+		Event: &middlewarev1.HttpRequestHookEvent_Preflight{
+			Preflight: &middlewarev1.HttpRequestHookPreflight{
+				Phase:   middlewarev1.SupervisorMiddlewarePhase_SUPERVISOR_MIDDLEWARE_PHASE_PRE_CREDENTIALS,
+				Config:  cfgStruct,
+				Context: &middlewarev1.RequestContext{RequestId: "duplex-sql", SandboxId: "sb-1"},
+				Request: &middlewarev1.HttpRequestPreflightHead{
+					Target: &middlewarev1.HttpRequestTarget{Scheme: "https", Host: "sql.internal", Port: 443, Method: "POST", Path: "/api/sql"},
+				},
+				PermittedBodyModes: []middlewarev1.HttpBodyMode{middlewarev1.HttpBodyMode_HTTP_BODY_MODE_DUPLEX},
+			},
+		},
+	})
+	duplexRes, err := st.Recv()
+	if err != nil || duplexRes.GetDeny().GetDiagnostics().GetReasonCode() != "whole_body_required" {
+		t.Fatalf("expected DUPLEX-only SQL request to fail closed with whole_body_required, got %+v err=%v", duplexRes, err)
+	}
 }
