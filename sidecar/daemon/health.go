@@ -48,10 +48,15 @@ func checkHealthListen(cfg *Config, addr string) error {
 	if cfg.MCP != nil {
 		mcpListen = cfg.MCP.Listen
 	}
+	openshellListen := ""
+	if cfg.OpenShell != nil {
+		openshellListen = cfg.OpenShell.Listen
+	}
 	for what, other := range map[string]string{
-		"the admin listener (admin.listen)":         cfg.Admin.Listen,
-		"the admin API listener (admin.api_listen)": cfg.Admin.APIListen,
-		"the MCP server (mcp.listen)":               mcpListen,
+		"the admin listener (admin.listen)":           cfg.Admin.Listen,
+		"the admin API listener (admin.api_listen)":   cfg.Admin.APIListen,
+		"the MCP server (mcp.listen)":                 mcpListen,
+		"the OpenShell middleware (openshell.listen)": openshellListen,
 	} {
 		if oh, n, ok := listenHostPort(other); ok && n == port && sameBindHost(host, oh) {
 			return clash(what)

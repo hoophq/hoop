@@ -665,6 +665,9 @@ func Validate(cfg *Config, det Plugin) ([]LaneInfo, error) {
 	if err := checkMCP(cfg); err != nil {
 		return nil, err
 	}
+	if err := checkOpenShell(cfg); err != nil {
+		return nil, err
+	}
 	if err := checkICA(cfg); err != nil {
 		return nil, err
 	}
@@ -962,6 +965,9 @@ func Run(cfg *Config, det Plugin) error {
 	if err := checkMCP(cfg); err != nil {
 		return err
 	}
+	if err := checkOpenShell(cfg); err != nil {
+		return err
+	}
 	if err := checkICA(cfg); err != nil {
 		return err
 	}
@@ -1212,6 +1218,9 @@ func Run(cfg *Config, det Plugin) error {
 	if health == nil {
 		health = newHealthStatus()
 	}
+	if cfg.OpenShell != nil {
+		health.setOpenShellState(laneStarting)
+	}
 	rt.startAll(built, func() { health.serving(rt.set, icaReadinessJSONFor(cfg), licState.get) })
 
 	switch {
@@ -1314,6 +1323,28 @@ func Run(cfg *Config, det Plugin) error {
 			// operator who configured the block expects agents to reach it.
 			if serr := serve(ctx, cfg.MCP.Listen, cfg.cp, log); serr != nil {
 				log.Error("mcp server failed", "listen", cfg.MCP.Listen, "error", serr)
+				fail(serr)
+			}
+		}()
+	}
+	if cfg.OpenShell != nil {
+		serve := registeredOpenShellServer()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer health.setOpenShellState(laneClosed)
+			lim := capsFor(cfg.lic)
+			deps := OpenShellDeps{
+				Audit:             auditSink,
+				Version:           Version,
+				FailOnAuditError:  cfg.Audit.failOnAuditError(),
+				MaxGuardrailRules: lim.guardrails,
+				MaxMaskRules:      lim.mask,
+				OnReady:           func() { health.setOpenShellState(laneOpen) },
+				Logger:            log,
+			}
+			if serr := serve(ctx, cfg.OpenShell, deps); serr != nil {
+				log.Error("openshell middleware server failed", "listen", cfg.OpenShell.Listen, "error", serr)
 				fail(serr)
 			}
 		}()
