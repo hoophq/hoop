@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/BurntSushi/toml"
+	"gopkg.in/yaml.v3"
 )
 
 func TestUpsertGatewayTOMLIdempotentAndPreservesExisting(t *testing.T) {
@@ -76,16 +77,52 @@ grpc_endpoint = "https://other.internal:50051"
 	}
 }
 
-func TestRenderStarterSandboxPolicy(t *testing.T) {
-	out := renderStarterSandboxPolicy("hoop-guard", "strict-block")
-	for _, want := range []string{
-		"middleware: hoop-guard",
-		"profile: strict-block",
-		"on_error: fail_closed",
-		"api.anthropic.com",
-	} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("starter policy missing %q:\n%s", want, out)
-		}
+func TestUpsertGatewayTOMLPreservesPrivateTLSCAOnRerun(t *testing.T) {
+	out1, err := upsertGatewayTOML(nil, openShellInitSpec{
+		Name:      "hoop-guard",
+		Endpoint:  "https://hoop.internal:50051",
+		TLSCAPath: "/etc/openshell/private-ca.pem",
+		Audience:  "urn:openshell:extension:middleware:hoop-guard",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Rerunning in secure mode without --tls-ca must preserve existing tls_ca_cert_path.
+	out2, err := upsertGatewayTOML(out1, openShellInitSpec{
+		Name:     "hoop-guard",
+		Endpoint: "https://hoop-v2.internal:50051",
+		Audience: "urn:openshell:extension:middleware:hoop-guard",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2 := string(out2)
+	if !strings.Contains(s2, `tls_ca_cert_path = "/etc/openshell/private-ca.pem"`) {
+		t.Fatalf("expected tls_ca_cert_path preserved across rerun:\n%s", s2)
+	}
+	if !strings.Contains(s2, `grpc_endpoint = "https://hoop-v2.internal:50051"`) {
+		t.Fatalf("expected endpoint updated:\n%s", s2)
+	}
+}
+
+func TestRenderStarterSandboxPolicyEscapesYAML(t *testing.T) {
+	mwName := "hoop: guard \"v1\"\nnext"
+	profName := "prod: strict #1"
+	out := renderStarterSandboxPolicy(mwName, profName)
+
+	var parsed struct {
+		Version            int `yaml:"version"`
+		NetworkMiddlewares map[string]struct {
+			Middleware string            `yaml:"middleware"`
+			OnError    string            `yaml:"on_error"`
+			Config     map[string]string `yaml:"config"`
+		} `yaml:"network_middlewares"`
+	}
+	if err := yaml.Unmarshal([]byte(out), &parsed); err != nil {
+		t.Fatalf("generated starter policy is not valid YAML: %v\n%s", err, out)
+	}
+	dlp := parsed.NetworkMiddlewares["hoop-dlp"]
+	if dlp.Middleware != mwName || dlp.Config["profile"] != profName || dlp.OnError != "fail_closed" {
+		t.Fatalf("unexpected parsed policy: %+v\n%s", dlp, out)
 	}
 }

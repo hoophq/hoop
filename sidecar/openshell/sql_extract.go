@@ -61,6 +61,7 @@ func compileSQLConfig(cfg *SQLConfig) (*compiledSQL, error) {
 
 	fields := make(map[string]string, len(cfg.Fields))
 	patterns := make([]string, 0, len(cfg.Fields))
+	needsTools := false
 	for pat, field := range cfg.Fields {
 		p := strings.TrimSpace(pat)
 		f := strings.TrimSpace(field)
@@ -70,8 +71,17 @@ func compileSQLConfig(cfg *SQLConfig) (*compiledSQL, error) {
 		if err := policy.ValidResourcePattern(p); err != nil {
 			return nil, fmt.Errorf("sql.fields[%q]: %w", p, err)
 		}
+		if !jsonsql.ValidPath(f) {
+			return nil, fmt.Errorf("sql.fields[%q]: invalid JSON path %q", p, f)
+		}
+		if jsonsql.ToolArgument(f) {
+			needsTools = true
+		}
 		fields[p] = f
 		patterns = append(patterns, p)
+	}
+	if needsTools && len(cfg.Tools) == 0 {
+		return nil, errors.New("sql.tools is required when sql.fields names an MCP params.arguments path")
 	}
 	// Longest pattern first for deterministic specificity ordering.
 	slices.SortFunc(patterns, func(a, b string) int {
@@ -83,12 +93,15 @@ func compileSQLConfig(cfg *SQLConfig) (*compiledSQL, error) {
 
 	var refuse []jsonsql.RefuseValue
 	for _, r := range cfg.Refuse {
-		if strings.TrimSpace(r.Field) == "" {
+		rf := strings.TrimSpace(r.Field)
+		if rf == "" {
 			return nil, errors.New("sql.refuse.field cannot be empty")
 		}
-		refuse = append(refuse, jsonsql.RefuseValue{Field: r.Field, Value: r.Value})
+		if !jsonsql.ValidPath(rf) {
+			return nil, fmt.Errorf("sql.refuse.field: invalid JSON path %q", rf)
+		}
+		refuse = append(refuse, jsonsql.RefuseValue{Field: rf, Value: r.Value})
 	}
-
 	return &compiledSQL{
 		dialectName: dialectName,
 		fields:      fields,
@@ -123,13 +136,10 @@ func (s *compiledSQL) extract(method, resource string, body []byte, truncated bo
 	if !ok {
 		return nil, nil
 	}
-	var sqls []jsonsql.SQL
-	var err error
 	if truncated {
-		sqls, err = s.reader.Unparseable(string(body), "request body exceeded capture limit")
-	} else {
-		sqls, err = s.reader.Read(string(body), field)
+		return nil, fmt.Errorf("sql request body on %s exceeded capture limit and cannot be inspected safely: %w", resource, inspect.ErrStreamUnsafe)
 	}
+	sqls, err := s.reader.Read(string(body), field)
 	if err != nil {
 		return nil, err
 	}

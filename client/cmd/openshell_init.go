@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -34,8 +35,8 @@ var openshellCmd = &cobra.Command{
 
 var openshellInitCmd = &cobra.Command{
 	Use:   "init",
-	Short: "Register Hoop middleware in OpenShell gateway.toml and generate a starter sandbox policy",
-	Long: `Detects your OpenShell gateway.toml, upserts the [[openshell.supervisor.middleware]]
+	Short: "Configure Hoop in OpenShell gateway.toml and write a starter policy",
+	Long: `Detects your OpenShell gateway.toml, upserts the supervisor middleware
 registration for Hoop (schema v2), and writes a starter sandbox-policy.yaml.`,
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, _ []string) error {
@@ -177,29 +178,6 @@ func upsertGatewayTOML(existing []byte, spec openShellInitSpec) ([]byte, error) 
 
 	supTable := ensureTable(osTable, "supervisor")
 
-	entry := map[string]any{
-		"name":              spec.Name,
-		"grpc_endpoint":     spec.Endpoint,
-		"max_payload_bytes": int64(4194304),
-		"timeout":           "2s",
-		"binding_policy":    "exact",
-		"bindings": []string{
-			"http_request_pre_credentials",
-			"http_response_pre_return",
-			"websocket_message_pre_credentials",
-		},
-	}
-	if spec.AllowInsecure {
-		entry["allow_insecure_transport"] = true
-	} else {
-		if spec.TLSCAPath != "" {
-			entry["tls_ca_cert_path"] = spec.TLSCAPath
-		}
-		if spec.Audience != "" {
-			entry["audience"] = spec.Audience
-		}
-	}
-
 	var list []map[string]any
 	if raw, ok := supTable["middleware"]; ok {
 		switch typed := raw.(type) {
@@ -214,16 +192,40 @@ func upsertGatewayTOML(existing []byte, spec openShellInitSpec) ([]byte, error) 
 		}
 	}
 
-	replaced := false
-	for i, m := range list {
+	var target map[string]any
+	for _, m := range list {
 		if name, _ := m["name"].(string); name == spec.Name {
-			list[i] = entry
-			replaced = true
+			target = m
 			break
 		}
 	}
-	if !replaced {
-		list = append(list, entry)
+	if target == nil {
+		target = make(map[string]any)
+		list = append(list, target)
+	}
+
+	target["name"] = spec.Name
+	target["grpc_endpoint"] = spec.Endpoint
+	target["max_payload_bytes"] = int64(4194304)
+	target["timeout"] = "2s"
+	target["binding_policy"] = "exact"
+	target["bindings"] = []string{
+		"http_request_pre_credentials",
+		"http_response_pre_return",
+		"websocket_message_pre_credentials",
+	}
+	if spec.AllowInsecure {
+		target["allow_insecure_transport"] = true
+		delete(target, "tls_ca_cert_path")
+		delete(target, "audience")
+	} else {
+		delete(target, "allow_insecure_transport")
+		if spec.TLSCAPath != "" {
+			target["tls_ca_cert_path"] = spec.TLSCAPath
+		}
+		if spec.Audience != "" {
+			target["audience"] = spec.Audience
+		}
 	}
 	supTable["middleware"] = list
 
@@ -243,6 +245,10 @@ func ensureTable(parent map[string]any, key string) map[string]any {
 	m := make(map[string]any)
 	parent[key] = m
 	return m
+}
+
+func yamlScalar(s string) string {
+	return strconv.Quote(s)
 }
 
 func renderStarterSandboxPolicy(mwName, profileName string) string {
@@ -282,7 +288,7 @@ network_middlewares:
         - "openrouter.ai"
         - "*-aiplatform.googleapis.com"
         - "generativelanguage.googleapis.com"
-`, mwName, profileName)
+`, yamlScalar(mwName), yamlScalar(profileName))
 }
 
 func init() {

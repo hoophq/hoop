@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -140,6 +141,7 @@ type ProfileStore struct {
 	path     string
 	logger   *slog.Logger
 	snap     atomic.Pointer[profileSnapshot]
+	mu       sync.Mutex
 	lastMod  time.Time
 	lastSize int64
 	cancel   context.CancelFunc
@@ -190,14 +192,7 @@ func (s *ProfileStore) StartWatching(ctx context.Context, interval time.Duration
 			case <-watchCtx.Done():
 				return
 			case <-ticker.C:
-				st, err := os.Stat(s.path)
-				if err != nil {
-					continue
-				}
-				if st.ModTime().Equal(s.lastMod) && st.Size() == s.lastSize {
-					continue
-				}
-				if err := s.Reload(); err != nil {
+				if err := s.reloadIfChanged(); err != nil {
 					s.logger.Warn("profile config reload failed; keeping previous snapshot", "path", s.path, "error", err)
 				}
 			}
@@ -205,8 +200,26 @@ func (s *ProfileStore) StartWatching(ctx context.Context, interval time.Duration
 	}()
 }
 
+func (s *ProfileStore) reloadIfChanged() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.path == "" {
+		return nil
+	}
+	st, err := os.Stat(s.path)
+	if err != nil {
+		return nil
+	}
+	if st.ModTime().Equal(s.lastMod) && st.Size() == s.lastSize {
+		return nil
+	}
+	return s.reloadLocked(st)
+}
+
 // Reload re-reads the YAML file and atomically swaps the compiled snapshot.
 func (s *ProfileStore) Reload() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.path == "" {
 		return nil
 	}
@@ -214,6 +227,14 @@ func (s *ProfileStore) Reload() error {
 	if err != nil {
 		return fmt.Errorf("openshell: stat %s: %w", s.path, err)
 	}
+	return s.reloadLocked(st)
+}
+
+func (s *ProfileStore) reloadLocked(st os.FileInfo) error {
+	// Record attempted metadata before parsing so a broken edit warns once per
+	// file change instead of rebuilding detectors every poll tick.
+	s.lastMod = st.ModTime()
+	s.lastSize = st.Size()
 	data, err := os.ReadFile(s.path)
 	if err != nil {
 		return fmt.Errorf("openshell: read %s: %w", s.path, err)
@@ -231,8 +252,6 @@ func (s *ProfileStore) Reload() error {
 		return fmt.Errorf("openshell: compile %s: %w", s.path, err)
 	}
 	s.snap.Store(next)
-	s.lastMod = st.ModTime()
-	s.lastSize = st.Size()
 	s.logger.Info("profile configuration applied", "path", s.path, "generation", gen, "profiles", len(next.profiles))
 	return nil
 }

@@ -1218,6 +1218,9 @@ func Run(cfg *Config, det Plugin) error {
 	if health == nil {
 		health = newHealthStatus()
 	}
+	if cfg.OpenShell != nil {
+		health.setOpenShellState(laneStarting)
+	}
 	rt.startAll(built, func() { health.serving(rt.set, icaReadinessJSONFor(cfg), licState.get) })
 
 	switch {
@@ -1329,11 +1332,16 @@ func Run(cfg *Config, det Plugin) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer health.setOpenShellState(laneClosed)
+			lim := capsFor(cfg.lic)
 			deps := OpenShellDeps{
-				Audit:            auditSink,
-				Version:          Version,
-				FailOnAuditError: cfg.Audit.failOnAuditError(),
-				Logger:           log,
+				Audit:             auditSink,
+				Version:           Version,
+				FailOnAuditError:  cfg.Audit.failOnAuditError(),
+				MaxGuardrailRules: lim.guardrails,
+				MaxMaskRules:      lim.mask,
+				OnReady:           func() { health.setOpenShellState(laneOpen) },
+				Logger:            log,
 			}
 			if serr := serve(ctx, cfg.OpenShell, deps); serr != nil {
 				log.Error("openshell middleware server failed", "listen", cfg.OpenShell.Listen, "error", serr)

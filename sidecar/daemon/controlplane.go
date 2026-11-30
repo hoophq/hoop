@@ -572,7 +572,7 @@ func resolveConfigSource(ctx context.Context, local *Config, tokenFlag, planeFla
 			return nil, fmt.Errorf("the control plane at %s says this sidecar loads its "+
 				"configuration from disk, but no config file was given", planeURL)
 		}
-		if len(local.Listeners) == 0 {
+		if len(local.Listeners) == 0 && local.OpenShell == nil {
 			return nil, fmt.Errorf("the control plane at %s says this sidecar loads its "+
 				"configuration from disk, but the config file declares no listeners", planeURL)
 		}
@@ -612,7 +612,7 @@ func resolveConfigSource(ctx context.Context, local *Config, tokenFlag, planeFla
 	// which includes this process. Listener-less answers were routed into
 	// the import above, so reaching here without one means the config was
 	// emptied between two requests: a bug worth stopping on, not serving.
-	if len(cfg.Listeners) == 0 {
+	if len(cfg.Listeners) == 0 && cfg.OpenShell == nil {
 		return nil, fmt.Errorf("the control plane at %s sent a config with no listeners", planeURL)
 	}
 	// The plane's license moves to the connection. The file's key comes
@@ -843,8 +843,12 @@ var errPlaneAlreadyConfigured = errors.New("the control plane already holds a co
 func rawDeclaresListeners(raw []byte) bool {
 	var probe struct {
 		Listeners []json.RawMessage `json:"listeners"`
+		OpenShell json.RawMessage   `json:"openshell"`
 	}
-	return json.Unmarshal(raw, &probe) == nil && len(probe.Listeners) > 0
+	if json.Unmarshal(raw, &probe) != nil {
+		return false
+	}
+	return len(probe.Listeners) > 0 || (len(probe.OpenShell) > 0 && string(probe.OpenShell) != "null")
 }
 
 // importOutcome is what an import tells about who wrote the plane's config.

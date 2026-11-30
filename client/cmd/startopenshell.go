@@ -38,9 +38,9 @@ var (
 var startOpenShellCmd = &cobra.Command{
 	Use:   "openshell",
 	Short: "Runs the NVIDIA OpenShell Supervisor Middleware backed by Hoop sidecar",
-	Long: `Runs a gRPC Supervisor Middleware (openshell.middleware.v1.SupervisorMiddleware
-and HttpHooks) that evaluates OpenShell HTTP requests, streaming SSE responses,
-and WebSocket text messages with Hoop policy rules, OPA, and Alcatraz PII masking.
+	Long: `Runs a gRPC Supervisor Middleware (SupervisorMiddleware and HttpHooks)
+that evaluates OpenShell HTTP requests, streaming SSE responses, and WebSocket
+text messages with Hoop policy rules, OPA, and Alcatraz PII masking.
 
 Omit --config to start with the built-in llm-dlp profile.`,
 	SilenceUsage: true,

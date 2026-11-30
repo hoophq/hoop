@@ -1431,6 +1431,7 @@ func (c *Config) validate(onHost bool) error {
 
 	problems = append(problems, c.MCP.validate()...)
 	problems = append(problems, c.OpenShell.validate()...)
+	problems = append(problems, c.checkOpenShellListenClash()...)
 	problems = append(problems, c.RuleLibrary.validate()...)
 	problems = append(problems, c.ICA.validate(onHost, c.Listeners)...)
 	if c.ICA != nil && c.ICA.DiagnosticRecording != nil && !c.Admin.ICAReadinessJSON {

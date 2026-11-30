@@ -222,3 +222,74 @@ func TestRiskAnalyzerAndRejectHoopHosted(t *testing.T) {
 		t.Fatalf("expected high-risk webhook to be denied, got %+v", resHigh)
 	}
 }
+
+func TestSQLConfigValidationAndTruncatedBodyFailClosed(t *testing.T) {
+	// 1. Malformed dotted path rejected at compile time.
+	if _, err := openshell.NewStaticProfileStore(openshell.FileConfig{
+		Profiles: map[string]openshell.ProfileConfig{
+			"bad-path": {
+				SQL: &openshell.SQLConfig{
+					Fields: map[string]string{"/api/sql": "params..arguments.query"},
+					Tools:  []string{"run_query"},
+				},
+			},
+		},
+	}, nil); err == nil {
+		t.Fatal("expected error for malformed sql.fields dotted path")
+	}
+
+	// 2. Malformed sql.refuse.field rejected at compile time.
+	if _, err := openshell.NewStaticProfileStore(openshell.FileConfig{
+		Profiles: map[string]openshell.ProfileConfig{
+			"bad-refuse": {
+				SQL: &openshell.SQLConfig{
+					Fields: map[string]string{"/api/sql": "statement"},
+					Refuse: []openshell.SQLRefuseConfig{{Field: "a..b", Value: "x"}},
+				},
+			},
+		},
+	}, nil); err == nil {
+		t.Fatal("expected error for malformed sql.refuse.field path")
+	}
+
+	// 3. MCP ToolArgument path with empty sql.tools rejected at compile time.
+	if _, err := openshell.NewStaticProfileStore(openshell.FileConfig{
+		Profiles: map[string]openshell.ProfileConfig{
+			"missing-tools": {
+				SQL: &openshell.SQLConfig{
+					Fields: map[string]string{"/mcp/**": "params.arguments.query"},
+				},
+			},
+		},
+	}, nil); err == nil {
+		t.Fatal("expected error when MCP params.arguments field omits sql.tools")
+	}
+
+	// 4. Truncated JSON body exceeding MaxCaptureBodyBytes fails closed on SQL route.
+	fc := openshell.FileConfig{
+		DefaultProfile: "sql-small-cap",
+		Profiles: map[string]openshell.ProfileConfig{
+			"sql-small-cap": {
+				RequestPIIAction:    "allow",
+				ResponsePIIAction:   "allow",
+				MaxCaptureBodyBytes: 32,
+				SQL: &openshell.SQLConfig{
+					Fields: map[string]string{"/api/sql": "statement"},
+				},
+				Rules: []map[string]any{{
+					"name":       "no_delete",
+					"type":       "operation",
+					"operations": []string{"delete"},
+				}},
+			},
+		},
+	}
+	client, cleanup := startOpenShellTestClient(t, fc)
+	defer cleanup()
+
+	padded := `{"pad":"` + strings.Repeat("a", 64) + `","statement":"DELETE FROM customers"}`
+	res := evalHTTPRequestBody(t, client, "sql-small-cap", "sql.internal", "/api/sql", padded)
+	if res.GetDeny().GetDiagnostics().GetReasonCode() != "sql_refused" {
+		t.Fatalf("expected truncated SQL body to fail closed with sql_refused, got %+v", res)
+	}
+}

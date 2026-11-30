@@ -46,6 +46,7 @@ type healthStatus struct {
 	// icaReadinessJSON is admin.ica_readiness_json: /readyz answers with the
 	// ICA inspection attestation instead of the process status.
 	icaReadinessJSON bool
+	openshellState   string
 }
 
 func newHealthStatus() *healthStatus { return &healthStatus{pid: os.Getpid()} }
@@ -96,6 +97,16 @@ func (h *healthStatus) planeConfigured() {
 	}
 	h.mu.Lock()
 	h.planeEnabled = true
+	h.mu.Unlock()
+}
+
+// setOpenShellState updates the OpenShell middleware server readiness state.
+func (h *healthStatus) setOpenShellState(state string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.openshellState = state
 	h.mu.Unlock()
 }
 
@@ -249,6 +260,9 @@ func (h *healthStatus) report() readiness {
 			continue
 		}
 		add(l.name, l.protocol, state)
+	}
+	if h.openshellState != "" {
+		add("openshell", "openshell", h.openshellState)
 	}
 	switch {
 	case stopped:

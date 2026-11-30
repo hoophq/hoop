@@ -274,6 +274,9 @@ func buildRequestStatement(prof *compiledProfile, meta middleware.RequestMeta) i
 		ContentType: meta.ContentType,
 		Headers:     filterHeaders(meta.Headers, prof.inspectHeaders),
 	}
+	// Deliberately populate HTTPDetail.Body only when capture_request_body is
+	// explicitly enabled (matching codec/http/sqlbody.go): sql-only profiles
+	// inspect extracted SQL statements without writing raw JSON bodies to HTTP audit logs.
 	if len(meta.Body) > 0 && prof.captureRequestBody {
 		if len(meta.Body) > prof.maxCaptureBodyBytes {
 			detail.Body = string(meta.Body[:prof.maxCaptureBodyBytes])

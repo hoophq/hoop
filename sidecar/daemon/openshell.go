@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/hoophq/hoop/sidecar/audit"
+	"github.com/hoophq/hoop/sidecar/policy"
 )
 
 // OpenShellConfig is the top-level "openshell" block: runs the NVIDIA
@@ -72,10 +73,13 @@ func (o *OpenShellConfig) validate() []string {
 // OpenShellDeps carries the shared daemon runtime dependencies into the
 // registered OpenShell middleware engine.
 type OpenShellDeps struct {
-	Audit            audit.Sink
-	Version          string
-	FailOnAuditError bool
-	Logger           *slog.Logger
+	Audit             audit.Sink
+	Version           string
+	FailOnAuditError  bool
+	MaxGuardrailRules int
+	MaxMaskRules      int
+	OnReady           func()
+	Logger            *slog.Logger
 }
 
 // OpenShellServe runs the OpenShell Supervisor Middleware until ctx ends.
@@ -116,4 +120,102 @@ func checkOpenShell(cfg *Config) error {
 		return errors.New(`config has an "openshell" block, but this binary was built without the sidecar/openshell module`)
 	}
 	return nil
+}
+
+type openShellProfileCapProbe struct {
+	Rules []policy.Rule   `json:"rules"`
+	Mask  json.RawMessage `json:"mask"`
+}
+
+func (c *Config) openShellGuardrailSites() ([]ruleSite, int) {
+	if c == nil || c.OpenShell == nil || len(c.OpenShell.Profiles) == 0 {
+		return nil, 0
+	}
+	var profs map[string]openShellProfileCapProbe
+	if err := json.Unmarshal(c.OpenShell.Profiles, &profs); err != nil {
+		return nil, 0
+	}
+	var sites []ruleSite
+	total := 0
+	for name, p := range profs {
+		n := 0
+		for _, r := range p.Rules {
+			if r.Type != policy.MatchAIAnalysis {
+				n++
+			}
+		}
+		if n > 0 {
+			sites = append(sites, ruleSite{name: "openshell." + name, count: n})
+			total += n
+		}
+	}
+	return sites, total
+}
+
+func (c *Config) openShellMaskSites() ([]ruleSite, int, []string) {
+	if c == nil || c.OpenShell == nil || len(c.OpenShell.Profiles) == 0 {
+		return nil, 0, nil
+	}
+	var profs map[string]openShellProfileCapProbe
+	if err := json.Unmarshal(c.OpenShell.Profiles, &profs); err != nil {
+		return nil, 0, []string{fmt.Sprintf("openshell.profiles: %v", err)}
+	}
+	var sites []ruleSite
+	total := 0
+	var problems []string
+	for name, p := range profs {
+		n, err := countMaskRules(p.Mask)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("openshell.profiles.%s.mask: %v", name, err))
+			continue
+		}
+		if n > 0 {
+			sites = append(sites, ruleSite{name: "openshell." + name, count: n})
+			total += n
+		}
+	}
+	return sites, total, problems
+}
+
+// checkOpenShellListenClash reports port collisions between openshell.listen
+// and sidecar listeners (including ICA slot ranges), admin, or MCP ports.
+func (c *Config) checkOpenShellListenClash() []string {
+	if c == nil || c.OpenShell == nil {
+		return nil
+	}
+	host, port, ok := listenHostPort(c.OpenShell.Listen)
+	if !ok {
+		return nil
+	}
+	var problems []string
+	mcpListen := ""
+	if c.MCP != nil {
+		mcpListen = c.MCP.Listen
+	}
+	for what, other := range map[string]string{
+		"admin.listen":     c.Admin.Listen,
+		"admin.api_listen": c.Admin.APIListen,
+		"mcp.listen":       mcpListen,
+	} {
+		if oh, n, ok := listenHostPort(other); ok && n == port && sameBindHost(host, oh) {
+			problems = append(problems, fmt.Sprintf("openshell.listen %q conflicts with %s (%q)", c.OpenShell.Listen, what, other))
+		}
+	}
+	for i, l := range c.Listeners {
+		if l.Network == "unix" {
+			continue
+		}
+		lh, first, ok := listenHostPort(l.listenAddress())
+		if !ok || !sameBindHost(host, lh) {
+			continue
+		}
+		last := first
+		if l.ICA != nil && l.ICA.Slots != nil {
+			first, last = l.ICA.Slots.FirstPort, l.ICA.Slots.FirstPort+l.ICA.Slots.Count-1
+		}
+		if port >= first && port <= last {
+			problems = append(problems, fmt.Sprintf("openshell.listen %q conflicts with listener %s", c.OpenShell.Listen, l.displayName(i)))
+		}
+	}
+	return problems
 }
