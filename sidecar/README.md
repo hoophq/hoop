@@ -1607,6 +1607,10 @@ so `DELETE /orders/1` can rate high on an open order and low on a closed one.
   checked.
 - An API whose `GET` has side effects (a counter, a read receipt) keeps
   `resource_check` off on that lane.
+- A request whose `Authorization` is not `Basic` or `Bearer` (Negotiate,
+  NTLM, Digest, OAuth 1, SigV4), or that carries `Signature` or `DPoP`, gets
+  no `GET`: a signature covers the method, and a one-time credential that
+  the `GET` used can be refused on the real request.
 
 **A request with no body is still classified.** On a REST API the path is
 the operation: `GET /api/v1/namespaces/prod/secrets/db-root` says what a
