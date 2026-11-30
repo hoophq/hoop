@@ -1569,9 +1569,10 @@ unindexed one.
 - A view or foreign table is named as such, without a size.
 - A statement with `$n` parameters gets a generic plan, with the parameter
   types the client sent, on PostgreSQL 12 or later.
-- On mysql, the check runs on MySQL 5.7.20 or later (never MariaDB), before
-  a `COM_QUERY` only, when the last OK packet shows autocommit on and no
-  open transaction. A failed `SET` of its limits gives no facts. Sizes come from
+- On mysql, the check runs on MySQL 5.7.20 or later (never MariaDB, TiDB or
+  Vitess), before a `COM_QUERY` only, when the last OK packet shows
+  autocommit on and no open transaction. A failed `SET` of its limits gives
+  no facts and ends the check on that connection. Sizes come from
   `information_schema.TABLES`, indexes from `information_schema.STATISTICS`.
   During the check `lock_wait_timeout` is 1 s, `transaction_read_only` is on
   and `max_execution_time` is 400 ms; all three are restored after. The plan
@@ -1586,7 +1587,8 @@ unindexed one.
   transaction (`metadata["mssql.transaction"]` is `0`), with MARS off, on
   TDS 7.2 or later. Sizes come from `sys.partitions` and
   `sys.allocation_units`, indexes from `sys.indexes`, which needs SQL Server
-  2017 or later. The read runs in `sp_executesql` with `SET ROWCOUNT 0`,
+  2017 or later. A server error other than a lock or a timeout ends the
+  check on that connection. The read runs in `sp_executesql` with `SET ROWCOUNT 0`,
   which ends with it, and leaves `@@IDENTITY` as it was. It reads no plan:
   `SHOWPLAN` changes the session. It reads nothing while
   `IMPLICIT_TRANSACTIONS` is on. Past 500 ms the sidecar sends an attention
