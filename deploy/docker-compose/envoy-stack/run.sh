@@ -3,7 +3,7 @@
 # Brings up the stack:
 #
 #   1. mint a self-signed cert for Envoy
-#   2. build the hoop-inspect sidecar image from the local sidecar tree
+#   2. build hoop-inspect on the host from the local sidecar tree, and its image
 #   3. compose up
 #
 # There is no hoop gateway, no agent and no control-plane database here. The
@@ -24,7 +24,7 @@ die()    { printf '\033[31mfail\033[0m %s\n' "$*" >&2; exit 1; }
 
 if [[ "${1:-}" == "down" ]]; then
     docker compose down -v --remove-orphans
-    rm -rf envoy/certs upstream/certs
+    rm -rf envoy/certs upstream/certs sidecar/bin
     exit 0
 fi
 
@@ -32,7 +32,7 @@ REBUILD=""
 [[ "${1:-}" == "--rebuild" ]] && REBUILD=1
 
 need() { command -v "$1" >/dev/null || die "missing required tool: $1"; }
-need docker; need curl; need openssl; need python3
+need docker; need curl; need openssl; need python3; need go
 
 # --------------------------------------------------------------- 0. TLS certs
 # Two independent hops, two certs.
@@ -74,15 +74,31 @@ else
 fi
 
 # ------------------------------------------------------------ 1. build sidecar
-# The image is built from ../../../sidecar, so a library change is one
-# rebuild away from running. Skipped when the image already exists unless
-# --rebuild says otherwise.
+# hoop-inspect builds on the host from ../../../sidecar, with the developer's
+# Go credentials: its codecs live in the private libhoop and libhoop-ica
+# modules. The image (sidecar/Dockerfile.prebuilt) only copies the binary,
+# so the Docker build fetches no module. Skipped when the image already
+# exists unless --rebuild says otherwise. COMPOSE_FILE can name another
+# image tag; compose says which.
 c_step "hoop-inspect image"
-if [[ -n "$REBUILD" ]] || ! docker image inspect hoop-inspect:local >/dev/null 2>&1; then
+image=$(docker compose config --format json |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["hoop-inspect"]["image"])')
+bin=$PWD/sidecar/bin/hoop-inspect
+if [[ -n "$REBUILD" ]] || ! docker image inspect "$image" >/dev/null 2>&1; then
+    arch=$(docker version --format '{{.Server.Arch}}')
+    # `go env` reads the environment and `go env -w`; default only when both are empty.
+    goprivate=$(go env GOPRIVATE)
+    mkdir -p sidecar/bin
+    (cd ../../../sidecar/cmd &&
+        GOPRIVATE="${goprivate:-github.com/hoophq/libhoop,github.com/hoophq/libhoop-ica}" \
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -ldflags "-s -w" \
+            -o "$bin" .) ||
+        die "go build of ../../../sidecar/cmd failed; it needs access to github.com/hoophq/libhoop and libhoop-ica"
+    c_ok "built sidecar/bin/hoop-inspect (linux/$arch) from ../../../sidecar"
     docker compose build hoop-inspect
-    c_ok "built hoop-inspect:local from ../../../sidecar"
+    c_ok "built $image"
 else
-    c_ok "reusing hoop-inspect:local (./run.sh --rebuild to rebuild)"
+    c_ok "reusing $image (./run.sh --rebuild to rebuild)"
 fi
 
 # ----------------------------------------------------------------- 2. compose

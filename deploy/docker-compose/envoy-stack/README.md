@@ -33,14 +33,19 @@ Two lanes, decreasing Envoy visibility:
 ```bash
 ./run.sh              # brings the whole stack up
 ./demo.sh             # walks every lane and prints the audit trail
-./run.sh --rebuild    # rebuild the sidecar image, then up
+./run.sh --rebuild    # rebuild hoop-inspect and its image, then up
 ./run.sh down         # tear down, including volumes
 ```
 
-Needs `docker`, `curl`, `openssl`, `python3`. No local Go: the sidecar image
-compiles in `golang:1.26-alpine`, which must be at least the `go 1.26.10`
-every module in `sidecar/` declares; `docker pull golang:1.26-alpine` if
-the build stops at `requires go >= 1.26.10`.
+Needs `docker`, `curl`, `openssl`, `python3` and Go. `run.sh` builds
+`hoop-inspect` on the host, because its codecs live in the private
+`github.com/hoophq/libhoop` and `libhoop-ica` modules: your Go needs access
+to both. When `go env GOPRIVATE` is empty, `run.sh` sets it to the two
+modules. The image,
+`sidecar/Dockerfile.prebuilt`, only copies the binary, so the Docker build
+fetches no module and holds no credential. Go must be 1.26.10 or newer, the
+version every module in `sidecar/` declares; `GOTOOLCHAIN=auto`, the default,
+fetches it.
 
 Ports: `8443` HTTPS, `5433` postgres, `19000` sidecar admin (`/healthz`,
 `/readyz`), `19002` sidecar read API (`/stats`, `/config`, `/api/*`), `9901`
@@ -171,15 +176,16 @@ For the code path behind these commands, a per-command runbook and a
 troubleshooting table, read
 [ADR-0005](https://github.com/hoophq/adr/blob/main/0005-sidecar-flow.md).
 
-`run.sh` builds `hoop-inspect:local` from `../../../sidecar` on first run
-and reuses it afterwards. After a library change:
+`run.sh` builds `sidecar/bin/hoop-inspect` from `../../../sidecar` and the
+`hoop-inspect:local` image on first run, and reuses the image afterwards.
+After a library change:
 
 ```bash
 ./run.sh --rebuild
 ```
 
-The image builds `hoop-inspect` with
-[alcatraz](https://github.com/hoophq/alcatraz) PII detection linked in, so the
+The binary links
+[alcatraz](https://github.com/hoophq/alcatraz) PII detection, so the
 demo can deny a query that embeds a Brazilian CPF and redact email addresses
 out of a response. The `pii` section of `sidecar/config.yaml` names which of
 the 55 entity types are active, five here. Omitting the section activates all
@@ -195,9 +201,7 @@ cd ../../../sidecar/cmd && go run . -validate \
   -config ../../deploy/docker-compose/envoy-stack/sidecar/config.yaml
 ```
 
-That one runs on the host, so it needs Go 1.26.10 or newer. An older toolchain
-stops at `requires go >= 1.26.10`; `GOTOOLCHAIN=auto`, the default, fetches the
-right one instead.
+That one runs on the host too, with the same Go.
 
 ## The tiers
 
