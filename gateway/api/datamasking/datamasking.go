@@ -31,16 +31,16 @@ import (
 // none. Read/list/delete stay available so existing rules remain visible and
 // removable.
 func requireRedactProvider(c *gin.Context, req *openapi.DataMaskingRuleRequest, spec json.RawMessage) bool {
-	if err := redactProviderError(req, spec); err != nil {
+	if err := RedactProviderError(spec, req.ConnectionIDs, req.Attributes); err != nil {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": err.Error()})
 		return false
 	}
 	return true
 }
 
-func redactProviderError(req *openapi.DataMaskingRuleRequest, spec json.RawMessage) error {
+func RedactProviderError(spec json.RawMessage, connectionIDs, attributes []string) error {
 	sidecarOnly := len(spec) > 0 && string(spec) != "null" &&
-		len(req.ConnectionIDs) == 0 && len(req.Attributes) == 0
+		len(connectionIDs) == 0 && len(attributes) == 0
 	if sidecarOnly {
 		return nil
 	}
