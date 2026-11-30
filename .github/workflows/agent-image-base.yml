@@ -20,9 +20,18 @@ concurrency:
 
 jobs:
   mongo-wrapper:
-    name: Agent Image Base And Mongo Wrapper
-    runs-on: ubuntu-latest
+    name: Agent Image Base And Mongo Wrapper (${{ matrix.arch }})
+    # release.yml publishes both architectures: run the shells on each.
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout
         uses: actions/checkout@v7
