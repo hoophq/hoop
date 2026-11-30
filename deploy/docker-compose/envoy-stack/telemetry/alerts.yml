@@ -1,0 +1,106 @@
+# Alert rules on pushed signals only. Every rule reads a metric that the
+# control plane or a sidecar pushed over OTLP; no rule reads a log and
+# nothing is scraped. Series and outcomes: docs control-plane/telemetry and
+# the sidecar's "Control Plane handshakes".
+#
+# Each rule finds, per series, a counter that grew over its window W:
+#
+#   (increase(X[W]) > 0) or ((X > 0) unless X offset W)
+#
+# Both halves are needed:
+#
+# - increase() counts across a counter reset. A sidecar keeps its
+#   service.instance.id across restarts, so after a restart its counter
+#   starts again at 1 on the same labels. Subtracting the value W ago would
+#   read 1 - 100 and miss it.
+# - An OpenTelemetry counter series first appears at its first increment,
+#   with value 1. increase() needs two samples and sees no growth on it, so
+#   the second half fires on a positive series that did not exist W ago.
+#
+# What they cannot see: a restart whose first failure has the value the old
+# process last exported (1 after 1) reads as an unchanged counter, so the
+# alert waits for the next failure. A collection gap longer than W can also
+# hide a reset. Not every first failure after a restart fires.
+#
+# increase() extrapolates, so the counts in the summaries are rounded and
+# approximate. On a Prometheus with no history (this stack keeps none
+# across restarts), a counter that failed before reads as new and fires
+# once, for at most W.
+#
+# telemetry/alerts.test.yml tests these rules (README, "Alerts").
+groups:
+  - name: hoop-control-plane
+    rules:
+      # The control plane answered sidecar handshakes with a 5xx (error) or
+      # refused a credential (rejected: 401/403, such as a revoked token).
+      - alert: HoopControlPlaneHandshakesFailing
+        expr: |
+          sum by (deployment_environment, hoop_outcome) (
+              (increase(hoop_gateway_sidecar_handshakes_total{hoop_outcome=~"error|rejected"}[5m]) > 0)
+            or
+              (
+                  (hoop_gateway_sidecar_handshakes_total{hoop_outcome=~"error|rejected"} > 0)
+                unless
+                  hoop_gateway_sidecar_handshakes_total{hoop_outcome=~"error|rejected"} offset 5m
+              )
+          )
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Control plane: {{ printf "%.0f" $value }} sidecar handshakes {{ $labels.hoop_outcome }} in 5m'
+          description: >-
+            rejected: a sidecar sends an unknown or revoked token, or has no
+            seat. error: the control plane failed (5xx); read its log.
+
+      # The control plane refused session event batches with 503: it is
+      # behind on events, or uploads are slow. Sidecars keep the batch and
+      # send it again.
+      - alert: HoopSessionEventsShed
+        expr: |
+          sum by (deployment_environment) (
+              (increase(hoop_gateway_session_events_batches_total{hoop_outcome="shed"}[5m]) > 0)
+            or
+              (
+                  (hoop_gateway_session_events_batches_total{hoop_outcome="shed"} > 0)
+                unless
+                  hoop_gateway_session_events_batches_total{hoop_outcome="shed"} offset 5m
+              )
+          )
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Control plane: {{ printf "%.0f" $value }} session event batches shed in 5m'
+          description: >-
+            The control plane answered 503 to session event batches. Sidecars
+            send them again. Check the database pool
+            (hoop_gateway_db_connections_waits_total).
+
+  - name: hoop-sidecar-fleet
+    rules:
+      # Sidecars count each heartbeat to the control plane by outcome, and
+      # go on exporting while the control plane is down: this rule fires
+      # when the control plane cannot report its own outage. Heartbeats run
+      # about once a minute; a 2m window holds at least one. The value is
+      # the number of sidecars.
+      - alert: HoopSidecarsCannotReachControlPlane
+        expr: |
+          count by (deployment_environment, hoop_outcome) (
+            sum by (deployment_environment, hoop_outcome, service_instance_id) (
+                (increase(hoop_sidecar_control_plane_handshakes_total{hoop_outcome!="ok"}[2m]) > 0)
+              or
+                (
+                    (hoop_sidecar_control_plane_handshakes_total{hoop_outcome!="ok"} > 0)
+                  unless
+                    hoop_sidecar_control_plane_handshakes_total{hoop_outcome!="ok"} offset 2m
+                )
+            )
+          )
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} sidecars: control plane handshake {{ $labels.hoop_outcome }} in 2m"
+          description: >-
+            unreachable: no answer (connection refused, timeout, DNS).
+            error: an error status, a rejected token or an untrusted
+            certificate. no_config: the control plane holds no configuration
+            for the sidecar. The lanes keep serving the last configuration.

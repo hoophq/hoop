@@ -1,11 +1,26 @@
-# Scrapes the collector's Prometheus exporter. The sidecar never serves
-# Prometheus itself in this stack: it pushes OTLP, and the collector is the
-# one place every signal lands. 5s keeps the dashboard close to real time;
-# the sidecar exports every 5s too (sidecar/config.yaml).
+# Nothing is scraped. The collector pushes every metric to Prometheus's OTLP
+# receiver (/api/v1/otlp, on with --web.enable-otlp-receiver in
+# docker-compose.yml), so this file has no scrape_configs and the Targets
+# page stays empty. Prometheus evaluates the rules in alerts.yml on what was
+# pushed and sends what fires to Alertmanager.
 global:
-  scrape_interval: 5s
+  evaluation_interval: 15s
 
-scrape_configs:
-  - job_name: otel-collector
-    static_configs:
-      - targets: ["otel-collector:8889"]
+otlp:
+  # Every resource attribute becomes a label. Two sidecars behind one
+  # collector then stay apart by service_instance_id, and
+  # deployment_environment is on every series rather than only on
+  # target_info.
+  promote_all_resource_attributes: true
+  # service.name and service.instance.id also become job and instance. Keep
+  # them under their own names too: the rules and the docs group by
+  # service_instance_id.
+  keep_identifying_resource_attributes: true
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]

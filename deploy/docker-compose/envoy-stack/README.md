@@ -44,9 +44,10 @@ the build stops at `requires go >= 1.26.10`.
 
 Ports: `8443` HTTPS, `5433` postgres, `19000` sidecar admin (`/healthz`,
 `/readyz`), `19002` sidecar read API (`/stats`, `/config`, `/api/*`), `9901`
-Envoy admin, `3000` Grafana, `9090` Prometheus. Inside the compose network the
-postgres listener is `envoy:5432`; 5433 is only the host-side publication,
-because a laptop usually has something on 5432 already.
+Envoy admin, `3000` Grafana, `9090` Prometheus, `9093` Alertmanager. Inside
+the compose network the postgres listener is `envoy:5432`; 5433 is only the
+host-side publication, because a laptop usually has something on 5432
+already.
 
 Envoy reaches the sidecar over TCP here, which keeps the topology to one
 claim: hoop-inspect is an ordinary upstream. To close the last port and have
@@ -143,6 +144,12 @@ bind, which the sidecar refuses as a whole document; and removes the fourth
 lane, which stops, while a `psql` session on `appdb` stays open through all
 of it. The sidecar re-reads the file on a ten-second stat or on `SIGHUP`,
 with no restart.
+
+[`control-plane/`](control-plane/README.md) adds a control plane, its
+Postgres and one sidecar it manages, seeded by `./control-plane/run.sh`.
+Both push OTLP to the same collector. Stop the control plane and its
+sidecar fleet raises an alert in Alertmanager within two minutes; revoke the
+sidecar's token and the control plane raises one. See "Alerts" below.
 
 **The running transport.** `/stats` reports the address each lane bound, so
 you can read it off the process instead of the config:
@@ -349,8 +356,13 @@ recording a masked value in the clear has un-masked it.
 ### Watch the metrics
 
 The sidecar pushes OTLP to the `otel-collector` service (`telemetry:` block
-in `sidecar/config.yaml`); the collector serves the metrics to Prometheus
-and Grafana renders them. Open <http://localhost:3000> (no login) and the
+in `sidecar/config.yaml`); the collector pushes the metrics on to
+Prometheus's OTLP receiver, and Grafana renders them. Nothing scrapes:
+`telemetry/prometheus.yml` has no `scrape_configs`, and Prometheus's
+**Status > Target health** page is empty. Prometheus turns every resource
+attribute into a label (`otlp:` in the same file), so `service_instance_id`
+and `deployment_environment` are on every series. Open
+<http://localhost:3000> (no login) and the
 **hoop sidecar** dashboard: statements per lane and verdict, denials by
 source, p99 per stage (`policy`, `analyzer`, `review`, `upstream`), the
 share of each statement's time the sidecar itself costs, masked values,
@@ -377,6 +389,39 @@ Point `telemetry/otelcol.yaml`'s traces and logs pipelines at a Tempo or
 Loki exporter to keep them. The series, attributes and latency stages are
 documented in the "OpenTelemetry" section of
 [`sidecar/README.md`](../../../sidecar/README.md).
+
+### Alerts
+
+Prometheus evaluates `telemetry/alerts.yml` on what was pushed and sends
+what fires to Alertmanager, <http://localhost:9093>. Every rule reads a
+metric; no rule reads a log. The stack sends no notification: add a
+receiver to `telemetry/alertmanager.yml` for Slack or a webhook.
+
+| Alert | Fires when | Series |
+|---|---|---|
+| `HoopSidecarsCannotReachControlPlane` | a sidecar counted a failed heartbeat in the last 2 minutes | `hoop_sidecar_control_plane_handshakes_total{hoop_outcome!="ok"}` |
+| `HoopControlPlaneHandshakesFailing` | the control plane answered a handshake with a 5xx or refused a token, in the last 5 minutes | `hoop_gateway_sidecar_handshakes_total{hoop_outcome=~"error\|rejected"}` |
+| `HoopSessionEventsShed` | the control plane refused session event batches with 503, in the last 5 minutes | `hoop_gateway_session_events_batches_total{hoop_outcome="shed"}` |
+
+The first two need a control plane: the
+[`control-plane/`](control-plane/README.md) overlay.
+
+Each rule reads `(increase(X[W]) > 0) or ((X > 0) unless X offset W)` per
+series. `increase()` counts across a reset: a sidecar keeps its
+`service_instance_id` when it restarts, so its counter starts again at 1 on
+the same labels. The second half catches a new series: the first sample of
+an OpenTelemetry counter is already 1, and `increase()` sees no growth in
+one sample. The rules cannot see this: a restart whose first failure has the
+value the old process last exported (1 after 1) reads as an unchanged
+counter, so the alert waits for the next failure; a collection gap longer
+than the window can also hide a reset. A Prometheus with no history fires
+once on a counter that failed before, for at most the window. Test the
+rules without a stack:
+
+```bash
+docker run --rm -v "$PWD/telemetry:/t:ro" --entrypoint promtool \
+  prom/prometheus:v3.6.0 test rules /t/alerts.test.yml
+```
 
 ## Tier 2c: producers report, OPA decides (off in this stack)
 

@@ -86,10 +86,10 @@ else
 fi
 
 # ----------------------------------------------------------------- 2. compose
-c_step "Starting upstreams, hoop-inspect, opa, envoy, otel-collector, prometheus, grafana"
+c_step "Starting upstreams, hoop-inspect, opa, envoy, otel-collector, prometheus, alertmanager, grafana"
 docker compose up -d --wait
 c_ok "https :8443, postgres :5433, sidecar admin :19000, sidecar API :19002, envoy admin :9901"
-c_ok "grafana :3000 (dashboard \"hoop sidecar\"), prometheus :9090"
+c_ok "grafana :3000 (dashboard \"hoop sidecar\"), prometheus :9090, alertmanager :9093"
 
 cat <<'EOF'
 

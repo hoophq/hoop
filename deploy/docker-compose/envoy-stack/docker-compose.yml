@@ -175,11 +175,13 @@ services:
       opa: { condition: service_healthy }
       hoop-inspect: { condition: service_healthy }
 
-  # Observability: the sidecar pushes OTLP (metrics, traces, audit events)
-  # to the collector; the collector serves the metrics to prometheus, and
-  # grafana renders them. Traces and events only reach the collector's own
-  # log here (`docker compose logs otel-collector`): this stack carries no
-  # trace or log store. See telemetry/otelcol.yaml.
+  # Observability, push only: the sidecar pushes OTLP (metrics, traces,
+  # audit events) to the collector; the collector pushes the metrics to
+  # prometheus's OTLP receiver, prometheus evaluates telemetry/alerts.yml and
+  # sends what fires to alertmanager, and grafana renders the metrics.
+  # Nothing scrapes anything. Traces and events only reach the collector's
+  # own log here (`docker compose logs otel-collector`): this stack carries
+  # no trace or log store. See telemetry/otelcol.yaml.
   otel-collector:
     image: otel/opentelemetry-collector:0.163.2
     networks: [inspect]
@@ -188,16 +190,37 @@ services:
     command: ["--config", "/etc/otelcol/config.yaml"]
     # Not published: the sidecar reaches it over the compose network, and
     # a host-side 4317 usually belongs to a laptop's own collector.
+    depends_on:
+      # The exporter retries a prometheus that comes up later; this only
+      # keeps the first push from logging a refused connection.
+      prometheus: { condition: service_started }
 
   prometheus:
     image: prom/prometheus:v3.6.0
     networks: [inspect]
+    # The image's default flags, plus the OTLP receiver the collector
+    # pushes to (/api/v1/otlp/v1/metrics).
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-otlp-receiver
     volumes:
       - ./telemetry/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./telemetry/alerts.yml:/etc/prometheus/alerts.yml:ro
     ports:
-      - "9090:9090"   # Prometheus UI
+      # Loopback only: the OTLP receiver accepts writes with no auth.
+      - "127.0.0.1:9090:9090"   # Prometheus UI
     depends_on:
-      otel-collector: { condition: service_started }
+      alertmanager: { condition: service_started }
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    networks: [inspect]
+    volumes:
+      - ./telemetry/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      # Loopback only: no auth, and the API takes alerts and silences.
+      - "127.0.0.1:9093:9093"   # Alertmanager UI: the alerts telemetry/alerts.yml fires
 
   grafana:
     image: grafana/grafana:12.3.0
