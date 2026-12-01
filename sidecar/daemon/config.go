@@ -523,7 +523,8 @@ type CredentialEntry struct {
 
 // SelectConfig picks a pool entry for a verified identity: an ordered rule
 // list, first match wins, or the lane's OPA endpoint naming it as
-// `credential` beside `allow`. One or the other.
+// `credential` beside `allow`. One or the other. Without OPA the pool holds
+// one credential, and the rules say who gets it.
 type SelectConfig struct {
 	Rules []CredentialRule `json:"rules,omitempty"`
 	OPA   bool             `json:"opa,omitempty"`
@@ -2293,6 +2294,11 @@ func (c *Config) validateLaneAuth(l ListenerConfig, name string) []string {
 			problems = append(problems, validatePoolEntry(c.Credentials, l, e, name+": "+where)...)
 		}
 		sel := l.Credentials.Select
+
+		if n := len(l.Credentials.Pool); n > 1 && !sel.OPA {
+			pf("credentials.pool holds %d credentials; without select.opa a lane presents one: keep one, or set select.opa: true", n)
+		}
+
 		switch {
 		case len(sel.Rules) > 0 && sel.OPA:
 			pf("credentials.select names rules and opa; keep one")

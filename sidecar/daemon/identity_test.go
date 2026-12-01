@@ -69,6 +69,8 @@ func TestLaneAuthIsRefusedWhereItCannotWork(t *testing.T) {
 			"names source secret_files, and the configuration has no credentials.secret_files block"},
 		{"duplicate name", sources, `"protocol":"postgres","identity":{"type":"kubernetes"},"downstream_tls":{},"credentials":{"pool":[{"name":"a","source":"secret_files","user":"u","password_file":"p"},{"name":"a","source":"secret_files","user":"u","password_file":"p"}],"select":{"rules":[{"credential":"a"}]}}`,
 			`name "a" is used twice`},
+		{"two credentials without opa", sources, `"protocol":"postgres","identity":{"type":"kubernetes"},"downstream_tls":{},"credentials":{"pool":[{"name":"a","source":"secret_files","user":"u","password_file":"p"},{"name":"b","source":"secret_files","user":"u","password_file":"p"}],"select":{"rules":[{"credential":"a"}]}}`,
+			"credentials.pool holds 2 credentials; without select.opa a lane presents one"},
 		{"rules and opa", sources, `"protocol":"postgres","identity":{"type":"kubernetes"},"downstream_tls":{},"credentials":{"pool":[{"name":"a","source":"secret_files","user":"u","password_file":"p"}],"select":{"rules":[{"credential":"a"}],"opa":true}}`,
 			"credentials.select names rules and opa; keep one"},
 		{"neither rules nor opa", sources, `"protocol":"postgres","identity":{"type":"kubernetes"},"downstream_tls":{},"credentials":{"pool":[{"name":"a","source":"secret_files","user":"u","password_file":"p"}]}`,
@@ -128,6 +130,8 @@ func TestLaneAuthLoads(t *testing.T) {
 			`"protocol":"http","listen":":1","upstream":"h:1","identity":{"type":"kubernetes"},"credentials":{"pool":[{"name":"gw","source":"gcp_impersonation","service_account":"sa@p.iam.gserviceaccount.com"}],"select":{"rules":[{"credential":"gw"}]}},"propagate":{"impersonate_user":true}`},
 		{"kubernetes picks by opa", `"credentials":{"x509":{}},"opa":{"url":"http://opa:8181/v1/data/hoop"},`,
 			`"protocol":"mysql","listen":":1","upstream":"h:1","identity":{"type":"kubernetes","issuer":"https://oidc.example.com/id/abc"},"credentials":{"pool":[{"name":"svc","source":"x509","cert_file":"c.pem","key_file":"k.pem"}],"select":{"opa":true}}`},
+		{"opa picks among two credentials", `"credentials":{"x509":{}},"opa":{"url":"http://opa:8181/v1/data/hoop"},`,
+			`"protocol":"mysql","listen":":1","upstream":"h:1","identity":{"type":"kubernetes","issuer":"https://oidc.example.com/id/abc"},"credentials":{"pool":[{"name":"ro","source":"x509","cert_file":"c.pem","key_file":"k.pem"},{"name":"rw","source":"x509","cert_file":"c.pem","key_file":"k.pem"}],"select":{"opa":true}}`},
 		{"oracle passthrough with none", ``,
 			`"protocol":"oracle","network":"unix","listen":"` + sock + `","upstream":"h:1","identity":{"type":"none"},"passthrough_users":["system"]`},
 	} {

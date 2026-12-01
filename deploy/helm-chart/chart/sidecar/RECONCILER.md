@@ -17,10 +17,9 @@ What a GitOps reconciler sends the control plane for one sidecar, in order. Ever
       "identity": {"type": "jwt", "issuer": "https://login.acme.com"},
       "credentials": {
         "pool": [
-          {"name": "ro", "source": "secret_files", "user_file": "/run/secrets/appdb-ro/user", "password_file": "/run/secrets/appdb-ro/password"},
           {"name": "rw", "source": "secret_files", "user_file": "/run/secrets/appdb-rw/user", "password_file": "/run/secrets/appdb-rw/password"}
         ],
-        "select": {"rules": [{"when": {"identity.groups": "dba"}, "credential": "rw"}, {"credential": "ro"}]}
+        "select": {"rules": [{"when": {"identity.groups": "dba"}, "credential": "rw"}]}
       },
       "context": {"env": "prod", "team": "payments"},
       "propagate": {"application_name": "{{.Principal}} via {{.Context.team}}"}
@@ -29,7 +28,7 @@ What a GitOps reconciler sends the control plane for one sidecar, in order. Ever
 }
 ```
 
-A `422` names the lane and the key the sidecar would refuse (`identity` beside `identity_header`, a pool `source` the build lacks, `credentials` on an `ica` lane).
+A `422` names the lane and the key the sidecar would refuse (`identity` beside `identity_header`, a pool `source` the build lacks, `credentials` on an `ica` lane, a pool of two without `select.opa`).
 
 ## 2. Slack channels per lane
 `PUT /sidecars/<name>/slack-channels`. A lane left out posts to the org default.

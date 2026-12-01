@@ -480,7 +480,6 @@ from files. The chart puts them there:
 ```yaml
 credentials:
   secretMounts:
-    - {name: appdb-ro, secretName: appdb-ro, mountPath: /run/secrets/appdb-ro}
     - {name: appdb-rw, secretName: appdb-rw, mountPath: /run/secrets/appdb-rw}
 config:
   credentials:
@@ -494,17 +493,18 @@ config:
       identity: {type: jwt, issuer: https://login.acme.com}
       credentials:
         pool:
-          - {name: ro, source: secret_files, user_file: /run/secrets/appdb-ro/user, password_file: /run/secrets/appdb-ro/password}
           - {name: rw, source: secret_files, user_file: /run/secrets/appdb-rw/user, password_file: /run/secrets/appdb-rw/password}
         select:
           rules:
             - {when: {identity.groups: dba}, credential: rw}
-            - {credential: ro}
 ```
 
 Every entry is mounted read-only at `defaultMode: 0400`; the relay refuses a
 credential file anyone else can read. `extraVolumes` can do the same, but it
 cannot forget the mode this way.
+
+A pool of more than one credential needs `select.opa: true` and an `opa.url`
+on the lane: without OPA a lane presents one credential.
 
 A `kerberos` pool entry reads a credential cache: `kerberos.ccache.hostPath`
 for one a node-level sssd or kinit keeps fresh, `kerberos.ccache.secretName`
