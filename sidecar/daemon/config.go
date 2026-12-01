@@ -2205,7 +2205,7 @@ func (c *Config) validateLaneAuth(l ListenerConfig, name string) []string {
 
 	if l.Identity != nil {
 		switch {
-		case isSSH(l) || isICA(l):
+		case isSSH(l) || isICA(l) || isMCPGateway(l):
 			pf("identity is not valid on an %s listener; the %s endpoint names its own caller", l.Protocol, l.Protocol)
 		case p == inspect.Oracle && l.Identity.Type != IdentityNone:
 			pf("%s", oracleMsg)
@@ -2259,7 +2259,7 @@ func (c *Config) validateLaneAuth(l ListenerConfig, name string) []string {
 
 	if l.Credentials != nil {
 		switch {
-		case isSSH(l) || isICA(l):
+		case isSSH(l) || isICA(l) || isMCPGateway(l):
 			pf("credentials is not valid on an %s listener; the %s endpoint presents no upstream credential", l.Protocol, l.Protocol)
 		case p == inspect.Oracle:
 			pf("%s", oracleMsg)
