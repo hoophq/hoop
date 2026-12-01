@@ -82,9 +82,9 @@ var catalog = map[string]Flag{
 		Stability:   StabilityExperimental,
 		Components:  []Component{ComponentAgent},
 	},
-	"experimental.postgres_masked_typed_null": {
-		Name:        "experimental.postgres_masked_typed_null",
-		Description: "On Postgres, show masked values of non-text columns (date, timestamp, uuid, number) as NULL. IDEs such as DBeaver cannot read a masked date and show an error.",
+	"experimental.postgres_masked_typed_placeholder": {
+		Name:        "experimental.postgres_masked_typed_placeholder",
+		Description: "On Postgres, show masked values of non-text columns as a fixed value of the column type (1970-01-01 for a date, 0 for a number, 00000000-0000-0000-0000-000000000000 for a UUID), and as NULL when the type has none. IDEs such as DBeaver cannot read a masked date and show an error.",
 		Default:     false,
 		Stability:   StabilityExperimental,
 		Components:  []Component{ComponentAgent},
