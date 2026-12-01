@@ -24,6 +24,10 @@ const LOGIN_ERROR_MESSAGES = {
     'Your user is not registered. Try to signup or talk to the account administrator',
 }
 
+// Sign up exists on OIDC only. "idp" is the older name of OIDC that the
+// gateway still accepts and reports as is: use.hoop.dev runs with it.
+const SIGNUP_AUTH_METHODS = ['oidc', 'idp']
+
 // The size of private.login.redirect, where the gateway keeps the callback.
 const LOGIN_REDIRECT_MAX = 255
 
@@ -212,7 +216,7 @@ function Login() {
         error={error}
         loginLoading={loading}
         signupLoading={signupLoading}
-        canSignup={authMethod === 'oidc'}
+        canSignup={SIGNUP_AUTH_METHODS.includes(authMethod)}
         onLogin={() => redirectToIdp(authMethod, error ? { promptLogin: true } : {})}
         onSignup={handleSignup}
       />

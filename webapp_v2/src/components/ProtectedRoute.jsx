@@ -80,7 +80,9 @@ function ProtectedRoute({ children, adminOnly = false, role = null, licenseFeatu
         // A failed background refresh keeps the loaded session and its flags.
         // An expired token still logs out through the 401 handler in services/api.js.
         if (!initializing) return
-        saveRedirectUrl(window.location.href, { sessionEnded: true })
+        // Only a refused token ends the session. Another failure (the gateway
+        // down, a 500) must not send the login page straight to the IdP.
+        saveRedirectUrl(window.location.href, { sessionEnded: error?.response?.status === 401 })
         logout()
         setRedirectTo('/login')
       } finally {
