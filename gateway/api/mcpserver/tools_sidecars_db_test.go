@@ -9,7 +9,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/storagev2"
+	"github.com/hoophq/hoop/gateway/storagev2/types"
 	"github.com/hoophq/hoop/sidecar/daemon"
+	"github.com/hoophq/hoop/sidecar/license/licensetest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -127,7 +129,7 @@ func TestSidecarsGet(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(text), &got))
 	require.Equal(t, "connected", got.Status)
 	require.Equal(t, "config_file", got.ConfigOwner)
-	require.Equal(t, configFileNote, got.Note)
+	require.Equal(t, configFileNote("reported_configuration"), got.Note)
 	require.NotNil(t, got.ReportedConfiguration)
 	require.Equal(t, "local", got.ReportedConfiguration.Listeners[0].Name)
 	require.NotContains(t, text, "file-secret")
@@ -153,6 +155,67 @@ func TestSidecarToolsAreAdminOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.IsError)
 	require.Equal(t, "admin access required", resultText(t, res))
+
+	res, _, err = sidecarsEffectiveConfigHandler(ctx, nil, sidecarsEffectiveConfigInput{Sidecar: "pay"})
+	require.NoError(t, err)
+	require.True(t, res.IsError)
+	require.Equal(t, "admin access required", resultText(t, res))
+}
+
+func TestSidecarsEffectiveConfigLicense(t *testing.T) {
+	admin := startMirrorsDB(t)
+	org := uuid.MustParse(mirrorsTestOrgID)
+	plane := seedSidecar(t, "plane", "")
+	_, err := models.RecordSidecarHandshake(models.DB, plane.ID, "1.300.0", "r-old", "applied", "", "r-old", daemon.SidecarCapabilities())
+	require.NoError(t, err)
+	var bound []string
+	for _, name := range []string{"no-drop", "no-truncate"} {
+		rule := &models.GuardRailRules{
+			OrgID: mirrorsTestOrgID, ID: uuid.NewString(), Name: name,
+			Input: map[string]any{"rules": []any{}}, Output: map[string]any{"rules": []any{}}, SidecarSpec: json.RawMessage(guardSpec),
+		}
+		require.NoError(t, models.UpsertGuardRailRuleWithConnections(rule, nil, true))
+		require.NoError(t, models.SetGuardrailRuleListeners(models.DB, org, name,
+			[]models.SidecarRuleTarget{{SidecarID: plane.ID, ListenerName: "appdb"}}))
+		bound = append(bound, name)
+	}
+	require.Len(t, bound, 2)
+
+	// Unlicensed, two guardrail rules on one process is over the cap.
+	out, _ := effectiveCall(t, withStorageContext(context.Background(), admin), sidecarsEffectiveConfigInput{Sidecar: "plane"})
+	require.False(t, out.Served)
+	require.NotEmpty(t, out.Refusal)
+	require.Nil(t, out.Applied)
+	require.Equal(t, keepsAppliedNote, out.Note)
+
+	lic := licensetest.Document(t, licensetest.Enterprise())
+	licensedAdmin := storagev2.NewContext("user-1", mirrorsTestOrgID).
+		WithUserInfo("Admin", "admin@hoop.dev", "active", "", []string{types.GroupAdmin}).
+		WithOrgLicenseData(json.RawMessage(lic))
+	licensed := withStorageContext(context.Background(), licensedAdmin)
+	out, text := effectiveCall(t, licensed, sidecarsEffectiveConfigInput{Sidecar: "plane"})
+	require.True(t, out.Served, out.Refusal)
+	require.Empty(t, out.Configuration.License)
+	require.NotContains(t, text, lic)
+
+	// The revision names the served document, license included.
+	require.NoError(t, models.DB.Exec(`DELETE FROM private.guardrail_rules_listeners WHERE guardrail_rule_name = 'no-truncate'`).Error)
+	unlicensed, _ := effectiveCall(t, withStorageContext(context.Background(), admin), sidecarsEffectiveConfigInput{Sidecar: "plane"})
+	relicensed, _ := effectiveCall(t, licensed, sidecarsEffectiveConfigInput{Sidecar: "plane"})
+	require.True(t, unlicensed.Served, unlicensed.Refusal)
+	require.Equal(t, unlicensed.Configuration, relicensed.Configuration)
+	require.NotEqual(t, unlicensed.Revision, relicensed.Revision)
+}
+
+func TestRedactSidecarConfig(t *testing.T) {
+	cfg := daemon.Config{
+		License:   "lic",
+		Listeners: []daemon.ListenerConfig{{Name: "wasm", Plugin: map[string]string{"api_key": "secret"}}, {Name: "plain"}},
+	}
+	redactSidecarConfig(&cfg)
+	require.Empty(t, cfg.License)
+	require.Equal(t, map[string]string{"api_key": "[redacted]"}, cfg.Listeners[0].Plugin)
+	require.Nil(t, cfg.Listeners[1].Plugin)
 }
 
 func effectiveCall(t *testing.T, ctx context.Context, in sidecarsEffectiveConfigInput) (effectiveConfig, string) {
@@ -197,7 +260,7 @@ func TestSidecarsEffectiveConfig(t *testing.T) {
 	out, text := effectiveCall(t, ctx, sidecarsEffectiveConfigInput{Sidecar: "plane", Listener: "appdb"})
 	require.True(t, out.Served)
 	require.NotEmpty(t, out.Revision)
-	require.False(t, out.Applied)
+	require.False(t, *out.Applied)
 	require.Len(t, out.Configuration.Listeners, 1)
 	require.Contains(t, text, `"name":"no-drop"`)
 	require.Contains(t, text, `"EMAIL_ADDRESS"`)
@@ -206,7 +269,7 @@ func TestSidecarsEffectiveConfig(t *testing.T) {
 
 	require.NoError(t, models.DB.Exec(`UPDATE private.sidecars SET applied_revision = ? WHERE id = ?`, out.Revision, plane.ID).Error)
 	again, _ := effectiveCall(t, ctx, sidecarsEffectiveConfigInput{Sidecar: plane.ID})
-	require.True(t, again.Applied)
+	require.True(t, *again.Applied)
 	require.Equal(t, out.Revision, again.Revision, "the revision covers the whole document, not the listener filter")
 	require.Len(t, again.Configuration.Listeners, 2)
 
@@ -223,6 +286,7 @@ func TestSidecarsEffectiveConfig(t *testing.T) {
 	require.False(t, out.Served)
 	require.Contains(t, out.Refusal, "telemetry")
 	require.Nil(t, out.Configuration)
+	require.Nil(t, out.Applied, "nothing served, nothing to compare")
 
 	empty := seedSidecar(t, "empty", `configuration = '{}', last_seen_at = now()`)
 	out, _ = effectiveCall(t, ctx, sidecarsEffectiveConfigInput{Sidecar: empty.Name})
@@ -233,7 +297,7 @@ func TestSidecarsEffectiveConfig(t *testing.T) {
 		"listeners": [{"name": "local", "protocol": "postgres", "listen": ":5432", "upstream": "db:5432"}]}`)
 	out, text = effectiveCall(t, ctx, sidecarsEffectiveConfigInput{Sidecar: "file"})
 	require.Equal(t, "config_file", out.ConfigOwner)
-	require.Equal(t, configFileNote, out.Note)
+	require.Equal(t, configFileNote("configuration"), out.Note)
 	require.Equal(t, "local", out.Configuration.Listeners[0].Name)
 	require.NotContains(t, text, "file-secret")
 	require.NotContains(t, text, "file-license")

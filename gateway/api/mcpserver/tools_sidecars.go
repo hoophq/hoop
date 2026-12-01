@@ -24,11 +24,14 @@ const (
 	configOwnerControlPlane = "control_plane"
 	configOwnerFile         = "config_file"
 
-	configFileNote = "This sidecar runs its own config file. Control plane rules do not apply to it; " +
-		"reported_configuration is what it runs."
-	noHandshakeNote = "This sidecar has not connected yet, so there is no handshake to compose a document for."
-	noListenersText = "no configuration is assigned to this sidecar"
+	noHandshakeNote  = "This sidecar has not connected yet, so there is no handshake to compose a document for."
+	noListenersText  = "no configuration is assigned to this sidecar"
+	keepsAppliedNote = "The sidecar keeps running its last applied document, applied_revision."
 )
+
+func configFileNote(field string) string {
+	return "This sidecar runs its own config file. Control plane rules do not apply to it; " + field + " is what it runs."
+}
 
 type sidecarsFleetStatusInput struct {
 	State   string `json:"state,omitempty" jsonschema:"list only sidecars in this state: applied, applying, not_applied, refused, not_served, restart, unknown, waiting or connected"`
@@ -53,7 +56,7 @@ type effectiveConfig struct {
 	Served          bool           `json:"served"`
 	Revision        string         `json:"revision,omitempty"`
 	AppliedRevision string         `json:"applied_revision,omitempty"`
-	Applied         bool           `json:"applied"`
+	Applied         *bool          `json:"applied,omitempty"`
 	Refusal         string         `json:"refusal,omitempty"`
 	Note            string         `json:"note,omitempty"`
 	Configuration   *daemon.Config `json:"configuration,omitempty"`
@@ -201,7 +204,7 @@ func sidecarsGetHandler(ctx context.Context, _ *mcp.CallToolRequest, args sideca
 		out.RulesByListener[b.ListenerName][b.Kind] = append(out.RulesByListener[b.ListenerName][b.Kind], b.RuleName)
 	}
 	if fleet.ConfigOwner == configOwnerFile {
-		out.Note = configFileNote
+		out.Note = configFileNote("reported_configuration")
 	}
 	return jsonResult(out)
 }
@@ -234,7 +237,7 @@ func sidecarsEffectiveConfigHandler(ctx context.Context, _ *mcp.CallToolRequest,
 		out.Note = noHandshakeNote
 	case apisidecar.UsesConfigFile(*item):
 		out.ConfigOwner = configOwnerFile
-		out.Note = configFileNote
+		out.Note = configFileNote("configuration")
 		if item.ReportedConfiguration != nil {
 			var cfg daemon.Config
 			if err := json.Unmarshal([]byte(*item.ReportedConfiguration), &cfg); err != nil {
@@ -263,11 +266,15 @@ func sidecarsEffectiveConfigHandler(ctx context.Context, _ *mcp.CallToolRequest,
 			if err := json.Unmarshal(body, &cfg); err != nil {
 				return nil, nil, fmt.Errorf("failed decoding the served configuration: %w", err)
 			}
+			applied := out.AppliedRevision == revision
 			out.Served = true
 			out.Revision = revision
-			out.Applied = out.AppliedRevision == revision
+			out.Applied = &applied
 			out.Configuration = &cfg
 		}
+	}
+	if out.Refusal != "" && out.AppliedRevision != "" {
+		out.Note = keepsAppliedNote
 	}
 	if out.Configuration != nil {
 		redactSidecarConfig(out.Configuration)
