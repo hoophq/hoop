@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/hoophq/hoop/common/featureflag"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/slack-go/slack"
 )
@@ -102,10 +101,9 @@ func TestLinkUserByEmail(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(f.handler))
 	defer srv.Close()
 	svc := NewWithAPIClient(slack.New("xoxb-test", slack.OptionAPIURL(srv.URL+"/")), "T1", "")
+	svc.SetLookupByEmail(true)
 	SetServiceInstance(storeOrgID, svc)
 	t.Cleanup(func() { RemoveServiceInstanceIf(storeOrgID, svc) })
-	featureflag.Set(storeOrgID, featureflag.FlagSlackLookupByEmail, true)
-	t.Cleanup(func() { featureflag.Set(storeOrgID, featureflag.FlagSlackLookupByEmail, false) })
 
 	link := func(t *testing.T, email string) string {
 		t.Helper()
@@ -185,16 +183,16 @@ func TestLinkUserByEmail(t *testing.T) {
 		}
 	})
 
-	t.Run("with the flag off nothing is linked and slack is not asked", func(t *testing.T) {
-		featureflag.Set(storeOrgID, featureflag.FlagSlackLookupByEmail, false)
-		defer featureflag.Set(storeOrgID, featureflag.FlagSlackLookupByEmail, true)
+	t.Run("with lookup by email off nothing is linked and slack is not asked", func(t *testing.T) {
+		svc.SetLookupByEmail(false)
+		defer svc.SetLookupByEmail(true)
 		id := seedLinkUser(t, "flagoff@example.com", "")
 		before := f.count()
 		if got := link(t, "flagoff@example.com"); got != "" {
 			t.Fatalf("returned %q, want none", got)
 		}
 		if storedSlackID(t, id) != "" || f.count() != before {
-			t.Fatal("the flag is off and a link was tried")
+			t.Fatal("lookup by email is off and a link was tried")
 		}
 	})
 

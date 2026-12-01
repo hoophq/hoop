@@ -27,6 +27,7 @@ type SlackService struct {
 	slackBotToken string
 	instanceID    string
 	apiURL        string
+	lookupByEmail bool
 	ctx           context.Context
 	cancelFn      context.CancelFunc
 
@@ -51,6 +52,19 @@ type Option func(*SlackService)
 func WithMessageStoreIn(db *gorm.DB) Option {
 	return func(s *SlackService) { s.store = &dbMessageStore{db: db, orgID: s.instanceID} }
 }
+
+// WithLookupByEmail enables automatic Slack user lookup by email (on login and
+// before first login for sidecar owner DMs). Default is false.
+func WithLookupByEmail(enabled bool) Option {
+	return func(s *SlackService) { s.lookupByEmail = enabled }
+}
+
+// LookupByEmailEnabled reports whether automatic email lookup is enabled for
+// this Slack integration.
+func (s *SlackService) LookupByEmailEnabled() bool { return s != nil && s.lookupByEmail }
+
+// SetLookupByEmail toggles automatic email lookup on an existing service instance.
+func (s *SlackService) SetLookupByEmail(enabled bool) { s.lookupByEmail = enabled }
 
 // messages is the store in use: the configured one, else process memory.
 func (s *SlackService) messages() messageStore {

@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hoophq/hoop/common/featureflag"
 
 	reviewapi "github.com/hoophq/hoop/gateway/api/review"
 	"github.com/hoophq/hoop/gateway/models"
@@ -214,16 +213,14 @@ func TestALevelWithOwners(t *testing.T) {
 		assert.Equal(t, models.ReviewStatusApproved, approved.Status)
 	})
 
-	t.Run("owner with no Hoop user gets DM via email lookup when flag is on; different Slack email stays silent", func(t *testing.T) {
+	t.Run("owner with no Hoop user gets DM via email lookup when enabled; different Slack email stays silent", func(t *testing.T) {
 		slackFake := useRecordingSlack(t, "C-DEFAULT")
 		slackFake.byEmail["prelogin@example.com"] = "U-PRELOGIN"
 		sc := seedLevelSidecar(t, "owned-pre", "owned-pre-rule", ownerSpec("owned-pre-rule", ""))
 		setListenerChannels(t, sc, "C-LANE")
 		setOwners(t, sc, "prelogin@example.com", "different-email@example.com")
 
-		featureflag.Set(statusTestOrgID, featureflag.FlagSlackLookupByEmail, true)
-		t.Cleanup(func() { featureflag.Set(statusTestOrgID, featureflag.FlagSlackLookupByEmail, false) })
-
+		slackservice.GetServiceInstance(statusTestOrgID).SetLookupByEmail(true)
 		filed := decodeReviewResponse(t, fileLevel(sc, "DELETE FROM secret_table WHERE id = 4", "high"))
 		require.Eventually(t, func() bool { return len(slackFake.destinations()) == 1 }, 10*time.Second, 50*time.Millisecond)
 		assert.Equal(t, []string{"U-PRELOGIN"}, slackFake.destinations())

@@ -49,7 +49,7 @@ type routeContext struct {
 	// integration does not reach in this listener's scope. Never offered.
 	unreachableChannels []models.ReviewRoutingUndeliveredChannel
 	// unmatchedOwnerEmails are sidecar owner emails with no Hoop user yet,
-	// for notify-time email lookup when FlagSlackLookupByEmail is on.
+	// for notify-time email lookup when Slack lookup-by-email is enabled.
 	unmatchedOwnerEmails []string
 }
 

@@ -112,7 +112,7 @@ type UserPatchSlackID struct {
 // UserSlackLink is the state of the user's link to a Slack user.
 type UserSlackLink struct {
 	// True when the user can link a Slack user with a one-time code: the
-	// feature is on and the Slack integration runs
+	// Slack integration runs
 	Available bool `json:"available"`
 	// True when the user has a Slack user
 	Linked bool `json:"linked"`

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/hoophq/hoop/common/featureflag"
 	"github.com/hoophq/hoop/gateway/liveevents"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/slack-go/slack"
@@ -60,8 +59,6 @@ func TestLinkCommand(t *testing.T) {
 	startStoreDB(t)
 	s := NewWithAPIClient(slack.New("xoxb-test"), "T1", "")
 	s.instanceID = storeOrgID
-	featureflag.Set(storeOrgID, featureflag.FlagSlackConnectCode, true)
-	t.Cleanup(func() { featureflag.Set(storeOrgID, featureflag.FlagSlackConnectCode, false) })
 
 	send := func(slackUser, team, text string) (string, bool) {
 		return s.linkCommand(slack.SlashCommand{Command: "/hoop", Text: text, UserID: slackUser, TeamID: team})
@@ -190,16 +187,4 @@ func TestLinkCommand(t *testing.T) {
 		}
 	})
 
-	t.Run("with the flag off the command is not handled and links nobody", func(t *testing.T) {
-		hal := seedCodeUser(t, "hal@example.com", "")
-		code := newCode(t, hal)
-		featureflag.Set(storeOrgID, featureflag.FlagSlackConnectCode, false)
-		defer featureflag.Set(storeOrgID, featureflag.FlagSlackConnectCode, true)
-		if _, ok := send("U-HAL", "T1", "link "+code); ok {
-			t.Fatal("the flag is off and the command was handled")
-		}
-		if got := slackIDOf(t, hal); got != "" {
-			t.Fatalf("stored %q, want none", got)
-		}
-	})
 }

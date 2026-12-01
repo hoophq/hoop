@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/hoophq/hoop/common/featureflag"
 	"github.com/hoophq/hoop/gateway/api/openapi"
 	userapi "github.com/hoophq/hoop/gateway/api/user"
 	"github.com/hoophq/hoop/gateway/models"
@@ -53,29 +52,16 @@ func TestSlackLinkCodeAPI(t *testing.T) {
 		return n
 	}
 
+	t.Run("no code when slack is not integrated", func(t *testing.T) {
+		assert.Equal(t, openapi.UserSlackLink{Available: false, Linked: false}, state("ana@example.com"))
+		rec := callSlackLink(t, userapi.PostSlackLink, http.MethodPost, "ana@example.com")
+		assert.Equal(t, http.StatusPreconditionFailed, rec.Code, "body: %s", rec.Body)
+		assert.Zero(t, codes())
+	})
+
 	svc := slackservice.NewWithAPIClient(slack.New("xoxb-test"), "T1", "")
-	for name, setup := range map[string]func(){
-		"the flag is off":         func() { slackservice.SetServiceInstance(listTestOrgID, svc) },
-		"slack is not integrated": func() { featureflag.Set(listTestOrgID, featureflag.FlagSlackConnectCode, true) },
-		"neither is in place":     func() {},
-	} {
-		t.Run("no code when "+name, func(t *testing.T) {
-			setup()
-			defer slackservice.RemoveServiceInstanceIf(listTestOrgID, svc)
-			defer featureflag.Set(listTestOrgID, featureflag.FlagSlackConnectCode, false)
-
-			assert.Equal(t, openapi.UserSlackLink{Available: false, Linked: false}, state("ana@example.com"))
-			rec := callSlackLink(t, userapi.PostSlackLink, http.MethodPost, "ana@example.com")
-			assert.Equal(t, http.StatusPreconditionFailed, rec.Code, "body: %s", rec.Body)
-			assert.Zero(t, codes())
-		})
-	}
-
 	slackservice.SetServiceInstance(listTestOrgID, svc)
 	t.Cleanup(func() { slackservice.RemoveServiceInstanceIf(listTestOrgID, svc) })
-	featureflag.Set(listTestOrgID, featureflag.FlagSlackConnectCode, true)
-	t.Cleanup(func() { featureflag.Set(listTestOrgID, featureflag.FlagSlackConnectCode, false) })
-
 	t.Run("the state says who is linked", func(t *testing.T) {
 		assert.Equal(t, openapi.UserSlackLink{Available: true, Linked: false}, state("ana@example.com"))
 		assert.Equal(t, openapi.UserSlackLink{Available: true, Linked: true}, state("bo@example.com"))

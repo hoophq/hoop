@@ -23774,7 +23774,7 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "available": {
-                    "description": "True when the user can link a Slack user with a one-time code: the\nfeature is on and the Slack integration runs",
+                    "description": "True when the user can link a Slack user with a one-time code: the\nSlack integration runs",
                     "type": "boolean"
                 },
                 "linked": {

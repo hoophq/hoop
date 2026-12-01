@@ -4,24 +4,11 @@ import { usersService } from '@/services/users'
 import { useAuthStore } from '@/stores/useAuthStore'
 import { useUserStore } from '@/stores/useUserStore'
 import { showSnackbar } from '@/utils/snackbar'
-import { promptDismissKey } from './helpers'
-
-// Without storage, "Not now" lasts until the page reloads.
-function readDismissed(key) {
-  try {
-    return key && localStorage.getItem(key) ? key : null
-  } catch {
-    return null
-  }
-}
-
 const initialState = {
   // The answer of GET /users/self/slack/link and the user it belongs to.
   status: null,
   statusUserId: null,
   modalOpened: false,
-  // The dismiss key of the user that said "Not now" in this browser.
-  dismissedKey: null,
 }
 
 // A late answer for a user that signed out is dropped.
@@ -35,8 +22,7 @@ export const useSlackConnectStore = create((set, get) => ({
   loadStatus: async (userId) => {
     if (!userId || get().statusUserId === userId) return
     const requestId = ++statusRequestId
-    const key = promptDismissKey(userId)
-    set({ status: null, statusUserId: userId, dismissedKey: readDismissed(key) })
+    set({ status: null, statusUserId: userId })
     try {
       const { data } = await usersService.getSlackLink()
       if (requestId !== statusRequestId) return
@@ -49,17 +35,6 @@ export const useSlackConnectStore = create((set, get) => ({
 
   openModal: () => set({ modalOpened: true }),
   closeModal: () => set({ modalOpened: false }),
-
-  dismissPrompt: (userId) => {
-    const key = promptDismissKey(userId)
-    if (!key) return
-    try {
-      localStorage.setItem(key, 'not-now')
-    } catch {
-      // Kept in dismissedKey.
-    }
-    set({ dismissedKey: key })
-  },
 
   // The live event and the poll both land here.
   confirmLinked: async () => {

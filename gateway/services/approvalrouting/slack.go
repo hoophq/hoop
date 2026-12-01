@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hoophq/hoop/common/featureflag"
 	"github.com/hoophq/hoop/common/log"
 	"github.com/hoophq/hoop/gateway/models"
 	slackservice "github.com/hoophq/hoop/gateway/slack"
@@ -123,7 +122,7 @@ func (slackNotifier) Post(ctx context.Context, db *gorm.DB, orgID string, card R
 		return fail(causeSlackIDsUnread)
 	}
 
-	lookupByEmail := featureflag.IsEnabled(orgID, featureflag.FlagSlackLookupByEmail)
+	lookupByEmail := svc.LookupByEmailEnabled()
 	dmDestinations := []string{}
 	userOf := map[string]string{}
 	for _, u := range t.HoopUserIDs {

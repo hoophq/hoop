@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hoophq/hoop/common/featureflag"
 	"github.com/hoophq/hoop/common/log"
 	"github.com/hoophq/hoop/gateway/liveevents"
 	"github.com/hoophq/hoop/gateway/models"
@@ -41,9 +40,9 @@ const (
 )
 
 // LinkAvailable reports whether a user of the org can link a Slack user with
-// a one-time code: the flag is on and the Slack integration runs.
+// a one-time code: the Slack integration runs.
 func LinkAvailable(orgID string) bool {
-	return featureflag.IsEnabled(orgID, featureflag.FlagSlackConnectCode) && GetServiceInstance(orgID) != nil
+	return GetServiceInstance(orgID) != nil
 }
 
 // NewLinkCode makes the one-time code the user sends to the bot. It replaces
@@ -73,17 +72,13 @@ func hashLinkCode(code string) string {
 }
 
 // linkCommand answers `/hoop link <code>`. ok is false when the command is
-// not a link command, or the org has the flag off: the caller then answers as
-// it does any other command.
+// not a link command: the caller then answers as it does any other command.
 //
 // Slack names the user who sent the command, so the code proves the Hoop
 // user and Slack proves the Slack user. Nobody types a Slack ID.
 func (s *SlackService) linkCommand(cmd slack.SlashCommand) (reply string, ok bool) {
 	fields := strings.Fields(cmd.Text)
 	if len(fields) == 0 || !strings.EqualFold(fields[0], LinkCommandName) {
-		return "", false
-	}
-	if !featureflag.IsEnabled(s.instanceID, featureflag.FlagSlackConnectCode) {
 		return "", false
 	}
 	if len(fields) < 2 {

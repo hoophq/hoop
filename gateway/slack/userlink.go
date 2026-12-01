@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hoophq/hoop/common/featureflag"
 	"github.com/hoophq/hoop/common/log"
 	"github.com/hoophq/hoop/gateway/models"
 	"gorm.io/gorm"
@@ -17,18 +16,18 @@ const linkTimeout = 10 * time.Second
 
 // LinkUserByEmail links the hoop user that has this email to the Slack user
 // that has the same one, and returns the Slack ID the hoop user has
-// afterwards, "" when none. It does nothing unless the org turned
-// featureflag.FlagSlackLookupByEmail on and runs the Slack integration.
+// afterwards, "" when none. It does nothing unless the org runs the Slack
+// integration with lookup-by-email enabled.
 //
 // Nothing is guessed. Two hoop users with the email, a Slack user that Slack
 // does not vouch for, an unconfirmed email, and a Slack ID that another hoop
 // user has, link nobody. A hoop user with a Slack ID keeps it.
 func LinkUserByEmail(ctx context.Context, db *gorm.DB, orgID, email string) (string, error) {
-	if email == "" || !featureflag.IsEnabled(orgID, featureflag.FlagSlackLookupByEmail) {
+	if email == "" {
 		return "", nil
 	}
 	svc := GetServiceInstance(orgID)
-	if svc == nil {
+	if svc == nil || !svc.LookupByEmailEnabled() {
 		return "", nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, linkTimeout)
