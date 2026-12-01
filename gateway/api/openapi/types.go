@@ -129,6 +129,22 @@ type UserSlackLinkCode struct {
 	ExpiresAt time.Time `json:"expires_at" example:"2026-01-01T10:10:00Z"`
 }
 
+// SCIMTokenStatus reports whether SCIM 2.0 provisioning has an active bearer token.
+type SCIMTokenStatus struct {
+	Configured  bool       `json:"configured"`
+	SCIMBaseURL string     `json:"scim_base_url" example:"https://hoop.example.com/api/scim/v2"`
+	CreatedAt   *time.Time `json:"created_at,omitempty"`
+	RotatedAt   *time.Time `json:"rotated_at,omitempty"`
+}
+
+// SCIMTokenCreated is returned once when an admin creates or rotates the SCIM bearer token.
+type SCIMTokenCreated struct {
+	Token       string    `json:"token" example:"hscim_..."`
+	SCIMBaseURL string    `json:"scim_base_url" example:"https://hoop.example.com/api/scim/v2"`
+	CreatedAt   time.Time `json:"created_at"`
+	RotatedAt   time.Time `json:"rotated_at"`
+}
+
 // UserSignupOriginRequest carries the answer to the onboarding
 // "How did you hear about Hoop?" survey. A user may answer only once.
 type UserSignupOriginRequest struct {
