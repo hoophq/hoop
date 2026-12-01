@@ -8773,11 +8773,6 @@
             "readOnly": true,
             "type": "string"
           },
-          "owner_email": {
-            "description": "The person approval requests and anonymous sessions are filed under\nwhen the statement names nobody. Empty when none is set.",
-            "example": "dba@acme.com",
-            "type": "string"
-          },
           "reported_configuration": {
             "description": "ReportedConfiguration is the config file the sidecar runs, as its last\nhandshake reported it. The control plane adopts it only when an admin\nsends load_from_disk false. Absent for a build too old to report it.",
             "type": "object"
@@ -8992,15 +8987,13 @@
       "openapi.SidecarPatchRequest": {
         "properties": {
           "configuration": {
-            "description": "A partial daemon configuration. Only the keys present are updated; the\nrest of the stored document is left unchanged. load_from_disk false\nclears the key and hands the document back to the control plane.\nOmitted leaves the document as stored.",
+            "description": "A partial daemon configuration. Only the keys present are updated; the\nrest of the stored document is left unchanged. load_from_disk false\nclears the key and hands the document back to the control plane.",
             "type": "object"
-          },
-          "owner_email": {
-            "description": "The owner. Omitted keeps the stored owner; an empty string clears it.",
-            "example": "dba@acme.com",
-            "type": "string"
           }
         },
+        "required": [
+          "configuration"
+        ],
         "type": "object"
       },
       "openapi.SidecarRequest": {
@@ -9012,11 +9005,6 @@
           "name": {
             "description": "Unique name of the resource",
             "example": "payments-sidecar",
-            "type": "string"
-          },
-          "owner_email": {
-            "description": "The person this sidecar's approval requests and anonymous sessions are\nfiled under when the statement names nobody. Empty for none.",
-            "example": "dba@acme.com",
             "type": "string"
           }
         },
@@ -9114,11 +9102,6 @@
             "readOnly": true,
             "type": "string"
           },
-          "owner_email": {
-            "description": "The person approval requests and anonymous sessions are filed under\nwhen the statement names nobody. Empty when none is set.",
-            "example": "dba@acme.com",
-            "type": "string"
-          },
           "reported_configuration": {
             "description": "ReportedConfiguration is the config file the sidecar runs, as its last\nhandshake reported it. The control plane adopts it only when an admin\nsends load_from_disk false. Absent for a build too old to report it.",
             "type": "object"
@@ -9166,11 +9149,6 @@
           "payload": {
             "description": "The statement to approve, base64 encoded",
             "example": "REVMRVRFIEZST00gdXNlcnM7",
-            "type": "string"
-          },
-          "principal": {
-            "description": "The principal the sidecar authenticated on this statement. An email\nfiles the approval request under that person; otherwise the sidecar's\nowner, when one is set. A plane that predates this field ignores it.",
-            "example": "alice@acme.com",
             "type": "string"
           },
           "reserve": {
@@ -9480,11 +9458,6 @@
           "configuration": {
             "description": "The daemon configuration this sidecar serves. Replaces the stored\ndocument entirely.",
             "type": "object"
-          },
-          "owner_email": {
-            "description": "The owner. Omitted keeps the stored owner; an empty string clears it.",
-            "example": "dba@acme.com",
-            "type": "string"
           }
         },
         "required": [
@@ -23748,7 +23721,7 @@
         ]
       },
       "post": {
-        "description": "Register a sidecar. The token is returned only once in this response and cannot be recovered. owner_email names the person its approval requests and anonymous sessions are filed under.",
+        "description": "Register a sidecar. The token is returned only once in this response and cannot be recovered.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -25336,7 +25309,7 @@
         ]
       },
       "patch": {
-        "description": "Merge a partial configuration into the document a sidecar serves: the keys sent are updated and the rest are left as stored. Unlike PUT it never replaces the whole document, so it cannot overwrite a configuration a sidecar imported meanwhile. load_from_disk true deletes the rules imported from this sidecar that nothing else uses and unbinds the rest; detached_rules lists them. load_from_disk false must be sent alone. It clears the stored document, so the sidecar imports its config file again. owner_email omitted keeps the stored owner; empty clears it.",
+        "description": "Merge a partial configuration into the document a sidecar serves: the keys sent are updated and the rest are left as stored. Unlike PUT it never replaces the whole document, so it cannot overwrite a configuration a sidecar imported meanwhile. load_from_disk true deletes the rules imported from this sidecar that nothing else uses and unbinds the rest; detached_rules lists them. load_from_disk false must be sent alone. It clears the stored document, so the sidecar imports its config file again.",
         "parameters": [
           {
             "description": "Name or UUID of the sidecar",
@@ -25438,7 +25411,7 @@
         ]
       },
       "put": {
-        "description": "Replace the configuration a sidecar serves. The sidecar picks it up on its next heartbeat. A change of load_from_disk is refused: use PATCH. owner_email omitted keeps the stored owner; empty clears it.",
+        "description": "Replace the configuration a sidecar serves. The sidecar picks it up on its next heartbeat. A change of load_from_disk is refused: use PATCH.",
         "parameters": [
           {
             "description": "Name or UUID of the sidecar",

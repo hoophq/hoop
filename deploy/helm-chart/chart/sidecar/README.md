@@ -490,8 +490,8 @@ A lane with `identity: {type: kubernetes}` accepts a client's projected
 service account token and binds it to this pod through `POD_UID`, which the
 chart always sets.
 
-What a GitOps reconciler sends the control plane for such a sidecar — owner,
-lanes, Slack channels — is in `RECONCILER.md` beside this file.
+What a GitOps reconciler sends the control plane for such a sidecar — lanes,
+Slack channels — is in `RECONCILER.md` beside this file.
 
 ## Service account identity
 

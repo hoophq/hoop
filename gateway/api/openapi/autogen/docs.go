@@ -10749,7 +10749,7 @@ const docTemplate = `{
                 }
             },
             "post": {
-                "description": "Register a sidecar. The token is returned only once in this response and cannot be recovered. owner_email names the person its approval requests and anonymous sessions are filed under.",
+                "description": "Register a sidecar. The token is returned only once in this response and cannot be recovered.",
                 "consumes": [
                     "application/json"
                 ],
@@ -11885,7 +11885,7 @@ const docTemplate = `{
                 }
             },
             "put": {
-                "description": "Replace the configuration a sidecar serves. The sidecar picks it up on its next heartbeat. A change of load_from_disk is refused: use PATCH. owner_email omitted keeps the stored owner; empty clears it.",
+                "description": "Replace the configuration a sidecar serves. The sidecar picks it up on its next heartbeat. A change of load_from_disk is refused: use PATCH.",
                 "consumes": [
                     "application/json"
                 ],
@@ -12008,7 +12008,7 @@ const docTemplate = `{
                 }
             },
             "patch": {
-                "description": "Merge a partial configuration into the document a sidecar serves: the keys sent are updated and the rest are left as stored. Unlike PUT it never replaces the whole document, so it cannot overwrite a configuration a sidecar imported meanwhile. load_from_disk true deletes the rules imported from this sidecar that nothing else uses and unbinds the rest; detached_rules lists them. load_from_disk false must be sent alone. It clears the stored document, so the sidecar imports its config file again. owner_email omitted keeps the stored owner; empty clears it.",
+                "description": "Merge a partial configuration into the document a sidecar serves: the keys sent are updated and the rest are left as stored. Unlike PUT it never replaces the whole document, so it cannot overwrite a configuration a sidecar imported meanwhile. load_from_disk true deletes the rules imported from this sidecar that nothing else uses and unbinds the rest; detached_rules lists them. load_from_disk false must be sent alone. It clears the stored document, so the sidecar imports its config file again.",
                 "consumes": [
                     "application/json"
                 ],
@@ -21800,11 +21800,6 @@ const docTemplate = `{
                     "format": "uuid",
                     "readOnly": true
                 },
-                "owner_email": {
-                    "description": "The person approval requests and anonymous sessions are filed under\nwhen the statement names nobody. Empty when none is set.",
-                    "type": "string",
-                    "example": "dba@acme.com"
-                },
                 "reported_configuration": {
                     "description": "ReportedConfiguration is the config file the sidecar runs, as its last\nhandshake reported it. The control plane adopts it only when an admin\nsends load_from_disk false. Absent for a build too old to report it.",
                     "type": "object"
@@ -22017,15 +22012,13 @@ const docTemplate = `{
         },
         "openapi.SidecarPatchRequest": {
             "type": "object",
+            "required": [
+                "configuration"
+            ],
             "properties": {
                 "configuration": {
-                    "description": "A partial daemon configuration. Only the keys present are updated; the\nrest of the stored document is left unchanged. load_from_disk false\nclears the key and hands the document back to the control plane.\nOmitted leaves the document as stored.",
+                    "description": "A partial daemon configuration. Only the keys present are updated; the\nrest of the stored document is left unchanged. load_from_disk false\nclears the key and hands the document back to the control plane.",
                     "type": "object"
-                },
-                "owner_email": {
-                    "description": "The owner. Omitted keeps the stored owner; an empty string clears it.",
-                    "type": "string",
-                    "example": "dba@acme.com"
                 }
             }
         },
@@ -22043,11 +22036,6 @@ const docTemplate = `{
                     "description": "Unique name of the resource",
                     "type": "string",
                     "example": "payments-sidecar"
-                },
-                "owner_email": {
-                    "description": "The person this sidecar's approval requests and anonymous sessions are\nfiled under when the statement names nobody. Empty for none.",
-                    "type": "string",
-                    "example": "dba@acme.com"
                 }
             }
         },
@@ -22141,11 +22129,6 @@ const docTemplate = `{
                     "format": "uuid",
                     "readOnly": true
                 },
-                "owner_email": {
-                    "description": "The person approval requests and anonymous sessions are filed under\nwhen the statement names nobody. Empty when none is set.",
-                    "type": "string",
-                    "example": "dba@acme.com"
-                },
                 "reported_configuration": {
                     "description": "ReportedConfiguration is the config file the sidecar runs, as its last\nhandshake reported it. The control plane adopts it only when an admin\nsends load_from_disk false. Absent for a build too old to report it.",
                     "type": "object"
@@ -22199,11 +22182,6 @@ const docTemplate = `{
                     "description": "The statement to approve, base64 encoded",
                     "type": "string",
                     "example": "REVMRVRFIEZST00gdXNlcnM7"
-                },
-                "principal": {
-                    "description": "The principal the sidecar authenticated on this statement. An email\nfiles the approval request under that person; otherwise the sidecar's\nowner, when one is set. A plane that predates this field ignores it.",
-                    "type": "string",
-                    "example": "alice@acme.com"
                 },
                 "reserve": {
                     "description": "Reserve an approved request instead of spending it\n\nThe review moves to PROCESSING, and the sidecar settles it with what\nthe upstream answered. A plane that predates this field ignores it and\nspends the approval at release.",
@@ -22510,11 +22488,6 @@ const docTemplate = `{
                 "configuration": {
                     "description": "The daemon configuration this sidecar serves. Replaces the stored\ndocument entirely.",
                     "type": "object"
-                },
-                "owner_email": {
-                    "description": "The owner. Omitted keeps the stored owner; an empty string clears it.",
-                    "type": "string",
-                    "example": "dba@acme.com"
                 }
             }
         },

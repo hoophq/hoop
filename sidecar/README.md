@@ -4314,8 +4314,8 @@ one pass: switch the chart value, clear the row's identity binding
 (`DELETE /sidecars/<name>/identity`), let the next handshake rebind. Done
 out of order a pod comes up and its row refuses it, because a row is bound
 to the first identity that reached it. Lanes move to certificates by
-changing a pool entry's `source` to `spiffe`; the owner, the rules, the
-Slack channels and the audit trail do not move.
+changing a pool entry's `source` to `spiffe`; the rules, the Slack channels
+and the audit trail do not move.
 
 ## Guardrails and OPA
 

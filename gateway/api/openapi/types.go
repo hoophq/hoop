@@ -307,9 +307,6 @@ type SidecarRequest struct {
 	// sidecar config file. Omitted stores an empty document, and the sidecar
 	// then has no listeners and refuses to start.
 	Configuration json.RawMessage `json:"configuration,omitempty" swaggertype:"object"`
-	// The person this sidecar's approval requests and anonymous sessions are
-	// filed under when the statement names nobody. Empty for none.
-	OwnerEmail string `json:"owner_email,omitempty" example:"dba@acme.com"`
 }
 
 // SidecarSlackChannels is where the approval requests of each listener of a sidecar are
@@ -331,18 +328,13 @@ type SidecarUpdateRequest struct {
 	// The daemon configuration this sidecar serves. Replaces the stored
 	// document entirely.
 	Configuration json.RawMessage `json:"configuration" binding:"required" swaggertype:"object"`
-	// The owner. Omitted keeps the stored owner; an empty string clears it.
-	OwnerEmail *string `json:"owner_email,omitempty" example:"dba@acme.com"`
 }
 
 type SidecarPatchRequest struct {
 	// A partial daemon configuration. Only the keys present are updated; the
 	// rest of the stored document is left unchanged. load_from_disk false
 	// clears the key and hands the document back to the control plane.
-	// Omitted leaves the document as stored.
-	Configuration json.RawMessage `json:"configuration,omitempty" swaggertype:"object"`
-	// The owner. Omitted keeps the stored owner; an empty string clears it.
-	OwnerEmail *string `json:"owner_email,omitempty" example:"dba@acme.com"`
+	Configuration json.RawMessage `json:"configuration" binding:"required" swaggertype:"object"`
 }
 
 // SidecarDetachedRules lists what an owner switch did to the rules of one
@@ -372,9 +364,6 @@ type SidecarResponse struct {
 	CreatedBy string `json:"created_by"`
 	// Creation timestamp
 	CreatedAt time.Time `json:"created_at"`
-	// The person approval requests and anonymous sessions are filed under
-	// when the statement names nobody. Empty when none is set.
-	OwnerEmail string `json:"owner_email,omitempty" example:"dba@acme.com"`
 	// The stored daemon configuration.
 	Configuration daemon.Config `json:"configuration" swaggertype:"object"`
 	// BoundRules names the rules the control plane distributes to this
@@ -579,10 +568,6 @@ type SidecarReviewRequest struct {
 	// the upstream answered. A plane that predates this field ignores it and
 	// spends the approval at release.
 	Reserve bool `json:"reserve,omitempty" example:"false"`
-	// The principal the sidecar authenticated on this statement. An email
-	// files the approval request under that person; otherwise the sidecar's
-	// owner, when one is set. A plane that predates this field ignores it.
-	Principal string `json:"principal,omitempty" example:"alice@acme.com"`
 }
 
 // SidecarReviewClaimRequest is the optional body of a claim. An empty body

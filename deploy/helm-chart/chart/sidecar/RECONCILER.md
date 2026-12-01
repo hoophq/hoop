@@ -1,13 +1,12 @@
 # Reconciler contract
 
 What a GitOps reconciler sends the control plane for one sidecar, in order. Every call is idempotent; re-apply on each sync. Admin token in `Authorization: Bearer`; paths under `/api`.
-## 1. The sidecar: owner and lanes
+## 1. The sidecar: lanes
 
-`PUT /sidecars/<name>` replaces the stored document. `owner_email` is who reviews and anonymous sessions are filed under when a statement names nobody; the empty string clears it, omitting it keeps the stored one. A first sync creates it with `POST /sidecars` (same body plus `name`; the response carries the one-time `token`, unused under `controlPlane.identity`).
+`PUT /sidecars/<name>` replaces the stored document. A first sync creates it with `POST /sidecars` (same body plus `name`; the response carries the one-time `token`, unused under `controlPlane.identity`).
 
 ```json
 {
-  "owner_email": "dba@acme.com",
   "configuration": {
     "admin": {"listen": "0.0.0.0:19000"},
     "credentials": {"secret_files": {"dir": "/run/secrets"}},
