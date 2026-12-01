@@ -135,9 +135,14 @@ type SessionOption struct {
 	// the tags it selects. Same syntax as the connection tag_selector; blank
 	// is unset.
 	TagSelector string
-	Offset      int
-	Limit       int
-	CountMode   SessionCountMode
+	// SidecarID and Listener read metadata.sidecar, and keep sidecar sessions
+	// only. Denied keeps sessions with at least one guardrails_info entry.
+	SidecarID string
+	Listener  string
+	Denied    bool
+	Offset    int
+	Limit     int
+	CountMode SessionCountMode
 }
 
 func NewSessionOption() SessionOption {
@@ -455,6 +460,15 @@ const (
 	sessionListDateRangeCondition      = `s.created_at BETWEEN @start_date AND @end_date`
 )
 
+// Literal predicates: index_sessions_sidecar and index_sessions_denied are
+// partial, and a bind parameter hides the value the planner must prove.
+const (
+	sessionListSidecarOriginCondition = `s.origin = '` + proto.SessionOriginSidecar + `'`
+	sessionListSidecarIDCondition     = `s.metadata->'sidecar'->>'id' = @sidecar_id`
+	sessionListListenerCondition      = `s.metadata->'sidecar'->>'listener' = @listener`
+	sessionListDeniedCondition        = `s.guardrails_info @> '[{}]'::jsonb`
+)
+
 // Status and verb are emitted as one literal per enum label, never compared to
 // a bind parameter: under a generic plan a parameter hides the value, and the
 // planner then cannot prove the predicate of the partial index_sessions_open.
@@ -708,6 +722,18 @@ func newSessionListShape(isAuditorOrAdmin bool, opt SessionOption) sessionListSh
 	if hasTagSelectorConditions(opt.TagSelector) {
 		sh.sessionConditions = append(sh.sessionConditions, sessionListTagSelectorCondition)
 	}
+	if opt.SidecarID != "" || opt.Listener != "" {
+		sh.sessionConditions = append(sh.sessionConditions, sessionListSidecarOriginCondition)
+	}
+	if opt.SidecarID != "" {
+		sh.sessionConditions = append(sh.sessionConditions, sessionListSidecarIDCondition)
+	}
+	if opt.Listener != "" {
+		sh.sessionConditions = append(sh.sessionConditions, sessionListListenerCondition)
+	}
+	if opt.Denied {
+		sh.sessionConditions = append(sh.sessionConditions, sessionListDeniedCondition)
+	}
 	sh.needsReviews = !sh.isAdmin || sh.reviewStatusActive || sh.approverActive
 
 	// A session with no review still matches when the pattern matches the
@@ -834,6 +860,8 @@ func ListSessions(orgID string, userId string, isAuditorOrAdmin bool, opt Sessio
 		"end_date":              opt.EndDate,
 		"input_pattern":         sessionInputPattern(opt.Input),
 		"tag_selector":          tagSelectorJSON,
+		"sidecar_id":            opt.SidecarID,
+		"listener":              opt.Listener,
 		"user_id":               userId,
 		// One more row than the caller asked for: its presence is what proves
 		// there is a next page, without a second query and without relying on

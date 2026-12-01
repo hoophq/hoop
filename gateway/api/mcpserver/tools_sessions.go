@@ -5,18 +5,28 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/hoophq/hoop/common/featureflag"
+	"github.com/hoophq/hoop/common/proto"
 	sessionapi "github.com/hoophq/hoop/gateway/api/session"
 	"github.com/hoophq/hoop/gateway/models"
+	"github.com/hoophq/hoop/gateway/services"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
 type sessionsListInput struct {
 	User         string `json:"user,omitempty" jsonschema:"filter by user email"`
-	Connection   string `json:"connection,omitempty" jsonschema:"filter by connection name"`
+	Connection   string `json:"connection,omitempty" jsonschema:"filter by connection name, exact match"`
 	Type         string `json:"type,omitempty" jsonschema:"filter by connection type (database, application, custom)"`
 	ReviewStatus string `json:"review_status,omitempty" jsonschema:"filter by approval status (PENDING, APPROVED, REJECTED)"`
+	Status       string `json:"status,omitempty" jsonschema:"filter by session status: open, ready or done"`
+	Sidecar      string `json:"sidecar,omitempty" jsonschema:"only sessions a sidecar recorded, by sidecar name or id"`
+	Listener     string `json:"listener,omitempty" jsonschema:"only sessions on this sidecar listener; needs sidecar or denied, because listener names repeat across sidecars"`
+	Denied       bool   `json:"denied,omitempty" jsonschema:"only sessions where a guardrail denied at least one statement, on an agent or a sidecar"`
 	StartDate    string `json:"start_date,omitempty" jsonschema:"start of date range in RFC3339 format"`
 	EndDate      string `json:"end_date,omitempty" jsonschema:"end of date range in RFC3339 format"`
 	Limit        int    `json:"limit,omitempty" jsonschema:"max results (default 20, max 100)"`
@@ -47,7 +57,7 @@ func registerSessionTools(server *mcp.Server) {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "sessions_list",
-		Description: fmt.Sprintf("List sessions with optional filters (user, connection, date range, status). "+
+		Description: fmt.Sprintf("List sessions with optional filters (user, connection, date range, status, sidecar, listener, denied). "+
 			"Returns metadata only, not session content. Max 100 results per request. "+
 			"The total is capped for performance: when total_is_capped is true the real number of "+
 			"matching sessions is at least total, not exactly total. Report it as \"%d+\" and "+
@@ -102,8 +112,35 @@ func sessionsListHandler(ctx context.Context, _ *mcp.CallToolRequest, args sessi
 		option.User = args.User
 	}
 	if args.Connection != "" {
-		option.ConnectionName = args.Connection
+		option.ConnectionName = likeEscaper.Replace(args.Connection)
 	}
+	if args.Status != "" {
+		if !models.IsValidSessionStatus(args.Status) {
+			return errResult("invalid status, use one of: open, ready, done"), nil, nil
+		}
+		option.Status = args.Status
+	}
+	if args.Listener != "" && args.Sidecar == "" && !args.Denied {
+		return errResult("listener needs sidecar or denied: true, because listener names repeat across sidecars"), nil, nil
+	}
+	if args.Sidecar != "" || args.Listener != "" {
+		if !featureflag.IsEnabled(sc.OrgID, services.SidecarSessionEventsFlag) {
+			return errResult(fmt.Sprintf("the sidecar and listener filters need the %s flag, "+
+				"which is off for this organization, so no sidecar session is recorded", services.SidecarSessionEventsFlag)), nil, nil
+		}
+		option.Listener = args.Listener
+	}
+	if args.Sidecar != "" {
+		id, err := sidecarIDByNameOrID(sc.OrgID, args.Sidecar)
+		if err != nil {
+			return nil, nil, err
+		}
+		if id == "" {
+			return errResult("sidecar not found"), nil, nil
+		}
+		option.SidecarID = id
+	}
+	option.Denied = args.Denied
 	if args.Type != "" {
 		option.ConnectionType = args.Type
 	}
@@ -361,9 +398,25 @@ func sessionsWaitAnalysisResult(s *models.Session, timedOut bool, waited time.Du
 	return res
 }
 
+// sidecarIDByNameOrID reads narrow columns, so a sidecar whose stored config
+// this gateway cannot decode still resolves.
+func sidecarIDByNameOrID(orgID, nameOrID string) (string, error) {
+	rows, err := models.ListSidecarStates(models.DB, orgID)
+	if err != nil {
+		return "", fmt.Errorf("failed listing sidecars: %w", err)
+	}
+	for _, s := range rows {
+		if s.ID == nameOrID || s.Name == nameOrID {
+			return s.ID, nil
+		}
+	}
+	return "", nil
+}
+
 func sessionToMap(s *models.Session) map[string]any {
 	m := map[string]any{
 		"id":                 s.ID,
+		"origin":             s.Origin,
 		"connection":         s.Connection,
 		"connection_type":    s.ConnectionType,
 		"connection_subtype": s.ConnectionSubtype,
@@ -389,6 +442,10 @@ func sessionToMap(s *models.Session) map[string]any {
 	}
 	if len(s.Metadata) > 0 {
 		m["metadata"] = s.Metadata
+	}
+	if sidecar, ok := s.Metadata["sidecar"].(map[string]any); ok && s.Origin == proto.SessionOriginSidecar {
+		m["sidecar"] = sidecar["name"]
+		m["listener"] = sidecar["listener"]
 	}
 	if len(s.IntegrationsMetadata) > 0 {
 		m["integrations_metadata"] = s.IntegrationsMetadata
