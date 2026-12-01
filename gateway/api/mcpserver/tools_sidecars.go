@@ -1,0 +1,272 @@
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/hoophq/hoop/gateway/api/openapi"
+	apisidecar "github.com/hoophq/hoop/gateway/api/sidecar"
+	"github.com/hoophq/hoop/gateway/models"
+	"github.com/hoophq/hoop/sidecar/daemon"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const (
+	fleetListDefault = 20
+	fleetListMax     = 100
+
+	configOwnerControlPlane = "control_plane"
+	configOwnerFile         = "config_file"
+
+	configFileNote = "This sidecar runs its own config file. Control plane rules do not apply to it; " +
+		"reported_configuration is what it runs."
+)
+
+type sidecarsFleetStatusInput struct {
+	State   string `json:"state,omitempty" jsonschema:"list only sidecars in this state: applied, applying, not_applied, refused, not_served, restart, unknown, waiting or connected"`
+	Version string `json:"version,omitempty" jsonschema:"list only sidecars that reported this version; unknown matches sidecars that reported none"`
+	Stale   *bool  `json:"stale,omitempty" jsonschema:"true lists only sidecars seen before but not in the last 3 minutes; false lists only the others"`
+	Name    string `json:"name,omitempty" jsonschema:"list only sidecars whose name contains this text"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"maximum number of sidecars to list, default 20, max 100"`
+}
+
+type sidecarsGetInput struct {
+	Sidecar string `json:"sidecar" jsonschema:"sidecar name or ID"`
+}
+
+type fleetSidecar struct {
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	Status      string     `json:"status"`
+	Version     string     `json:"version,omitempty"`
+	LastSeenAt  *time.Time `json:"last_seen_at,omitempty"`
+	Stale       bool       `json:"stale,omitempty"`
+	ConfigOwner string     `json:"config_owner"`
+	LastError   string     `json:"last_error,omitempty"`
+}
+
+type fleetStatus struct {
+	Total         int            `json:"total"`
+	ByStatus      map[string]int `json:"by_status"`
+	Stale         int            `json:"stale"`
+	ByVersion     map[string]int `json:"by_version"`
+	ByConfigOwner map[string]int `json:"by_config_owner"`
+	Matched       int            `json:"matched"`
+	Sidecars      []fleetSidecar `json:"sidecars"`
+}
+
+type sidecarDetail struct {
+	openapi.SidecarResponse
+	Status          string                         `json:"status"`
+	Stale           bool                           `json:"stale,omitempty"`
+	ConfigOwner     string                         `json:"config_owner"`
+	RulesByListener map[string]map[string][]string `json:"rules_by_listener,omitempty"`
+	Note            string                         `json:"note,omitempty"`
+}
+
+func registerSidecarTools(server *mcp.Server) {
+	openWorld := false
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "sidecars_fleet_status",
+		Description: "Summarize the organization's sidecar fleet: counts by status, version and config owner, " +
+			"the stale count, and the sidecars that match the filters, problems first. Admin only.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &openWorld},
+	}, sidecarsFleetStatusHandler)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "sidecars_get",
+		Description: "Get one sidecar by name or ID: status, version, last error, listeners, " +
+			"and the rules bound to each listener. Admin only.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &openWorld},
+	}, sidecarsGetHandler)
+}
+
+func sidecarsFleetStatusHandler(ctx context.Context, _ *mcp.CallToolRequest, args sidecarsFleetStatusInput) (*mcp.CallToolResult, any, error) {
+	sc := storageContextFrom(ctx)
+	if sc == nil {
+		return nil, nil, fmt.Errorf("unauthorized: missing auth context")
+	}
+	if !sc.IsAdminUser() {
+		return errResult("admin access required"), nil, nil
+	}
+	limit := args.Limit
+	if limit <= 0 {
+		limit = fleetListDefault
+	}
+	limit = min(limit, fleetListMax)
+
+	rows, err := models.ListSidecarStates(models.DB, sc.GetOrgID())
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed listing sidecars: %w", err)
+	}
+	now := time.Now().UTC()
+	out := fleetStatus{
+		Total:         len(rows),
+		ByStatus:      map[string]int{},
+		ByVersion:     map[string]int{},
+		ByConfigOwner: map[string]int{},
+		Sidecars:      []fleetSidecar{},
+	}
+	var matched []fleetSidecar
+	for _, s := range rows {
+		item := toFleetSidecar(s, now)
+		out.ByStatus[item.Status]++
+		out.ByVersion[versionKey(item.Version)]++
+		out.ByConfigOwner[item.ConfigOwner]++
+		if item.Stale {
+			out.Stale++
+		}
+		if fleetMatches(args, item) {
+			matched = append(matched, item)
+		}
+	}
+	sort.SliceStable(matched, func(i, j int) bool { return fleetRank(matched[i]) < fleetRank(matched[j]) })
+	out.Matched = len(matched)
+	out.Sidecars = append(out.Sidecars, matched[:min(limit, len(matched))]...)
+	return jsonResult(out)
+}
+
+func sidecarsGetHandler(ctx context.Context, _ *mcp.CallToolRequest, args sidecarsGetInput) (*mcp.CallToolResult, any, error) {
+	sc := storageContextFrom(ctx)
+	if sc == nil {
+		return nil, nil, fmt.Errorf("unauthorized: missing auth context")
+	}
+	if !sc.IsAdminUser() {
+		return errResult("admin access required"), nil, nil
+	}
+	if args.Sidecar == "" {
+		return errResult("sidecar is required"), nil, nil
+	}
+	item, err := models.GetSidecarByNameOrID(models.DB, sc.GetOrgID(), args.Sidecar)
+	if errors.Is(err, models.ErrNotFound) {
+		return errResult("sidecar not found"), nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed fetching sidecar: %w", err)
+	}
+
+	now := time.Now().UTC()
+	fleet := toFleetSidecar(*item, now)
+	out := sidecarDetail{
+		SidecarResponse: apisidecar.Response(sc.GetOrgID(), *item),
+		Status:          fleet.Status,
+		Stale:           fleet.Stale,
+		ConfigOwner:     fleet.ConfigOwner,
+	}
+	redactSidecarConfig(&out.Configuration)
+	if out.ReportedConfiguration != nil {
+		redactSidecarConfig(out.ReportedConfiguration)
+	}
+	for _, b := range out.BoundRules {
+		if out.RulesByListener == nil {
+			out.RulesByListener = map[string]map[string][]string{}
+		}
+		if out.RulesByListener[b.ListenerName] == nil {
+			out.RulesByListener[b.ListenerName] = map[string][]string{}
+		}
+		out.RulesByListener[b.ListenerName][b.Kind] = append(out.RulesByListener[b.ListenerName][b.Kind], b.RuleName)
+	}
+	if fleet.ConfigOwner == configOwnerFile {
+		out.Note = configFileNote
+	}
+	return jsonResult(out)
+}
+
+func toFleetSidecar(s models.Sidecar, now time.Time) fleetSidecar {
+	item := fleetSidecar{
+		ID:          s.ID,
+		Name:        s.Name,
+		Status:      apisidecar.Status(s, now),
+		LastSeenAt:  s.LastSeenAt,
+		Stale:       s.LastSeenAt != nil && now.Sub(*s.LastSeenAt) > models.SidecarMirrorOfflineAfter,
+		ConfigOwner: configOwnerControlPlane,
+	}
+	if s.ReportedVersion != nil {
+		item.Version = *s.ReportedVersion
+	}
+	if apisidecar.UsesConfigFile(s) {
+		item.ConfigOwner = configOwnerFile
+	}
+	// The page shows last_error only with the states that set it.
+	switch item.Status {
+	case "refused", "not_served", "restart":
+		if s.LastError != nil {
+			item.LastError = *s.LastError
+		}
+	}
+	return item
+}
+
+func versionKey(v string) string {
+	if v == "" {
+		return "unknown"
+	}
+	return v
+}
+
+func fleetMatches(args sidecarsFleetStatusInput, s fleetSidecar) bool {
+	switch {
+	case args.State != "" && s.Status != args.State:
+		return false
+	case args.Version != "" && versionKey(s.Version) != args.Version:
+		return false
+	case args.Stale != nil && s.Stale != *args.Stale:
+		return false
+	case args.Name != "" && !strings.Contains(strings.ToLower(s.Name), strings.ToLower(args.Name)):
+		return false
+	}
+	return true
+}
+
+func fleetRank(s fleetSidecar) int {
+	switch s.Status {
+	case "refused", "not_served":
+		return 0
+	case "restart":
+		return 1
+	case "not_applied":
+		return 2
+	}
+	if s.Stale {
+		return 3
+	}
+	switch s.Status {
+	case "unknown":
+		return 4
+	case "applying":
+		return 5
+	case apisidecar.StatusWaiting:
+		return 6
+	}
+	return 7
+}
+
+// redactSidecarConfig removes what an MCP client must not read: the license,
+// OTLP headers and plugin option values.
+func redactSidecarConfig(cfg *daemon.Config) {
+	cfg.License = ""
+	if cfg.Telemetry != nil && cfg.Telemetry.OTLP.Headers != nil {
+		t := *cfg.Telemetry
+		t.OTLP.Headers = nil
+		cfg.Telemetry = &t
+	}
+	listeners := make([]daemon.ListenerConfig, len(cfg.Listeners))
+	for i, l := range cfg.Listeners {
+		if len(l.Plugin) > 0 {
+			opts := make(map[string]string, len(l.Plugin))
+			for k := range l.Plugin {
+				opts[k] = "[redacted]"
+			}
+			l.Plugin = opts
+		}
+		listeners[i] = l
+	}
+	if cfg.Listeners != nil {
+		cfg.Listeners = listeners
+	}
+}

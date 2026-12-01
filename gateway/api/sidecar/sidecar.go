@@ -374,10 +374,15 @@ func Get(c *gin.Context) {
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed fetching sidecar")
 		return
 	}
-	resp := toResponse(*item)
-	bindings, bindingsRead := bindingsBySidecar(ctx.OrgID, item.ID)
+	c.JSON(http.StatusOK, Response(ctx.OrgID, *item))
+}
+
+// Response is what GET /sidecars/:nameOrID answers.
+func Response(orgID string, s models.Sidecar) openapi.SidecarResponse {
+	resp := toResponse(s)
+	bindings, bindingsRead := bindingsBySidecar(orgID, s.ID)
 	setBoundRules(&resp, bindings, bindingsRead)
-	c.JSON(http.StatusOK, resp)
+	return resp
 }
 
 // Delete Sidecar
