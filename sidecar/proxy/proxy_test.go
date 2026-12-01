@@ -513,6 +513,71 @@ func TestHTTPDescribedCallerIsOnSessionStart(t *testing.T) {
 	}
 }
 
+// A lane that describes its caller and names none per request has one
+// caller, the connection: its facts are on session_start. A lane that
+// cannot describe it still serves, and records none.
+func TestHTTPConnectionCallerIsOnSessionStart(t *testing.T) {
+	const ok = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n"
+	cases := []struct {
+		name     string
+		describe func(context.Context, session.Identity) (map[string]string, error)
+		want     string
+	}{
+		{"described", func(context.Context, session.Identity) (map[string]string, error) {
+			return map[string]string{"credential": "lane"}, nil
+		}, "lane"},
+		{"not described", func(context.Context, session.Identity) (map[string]string, error) {
+			return nil, fmt.Errorf("no credential is mapped")
+		}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			up := newEchoUpstream(t, []byte(ok))
+			sink := audit.NewMemorySink(64)
+			srv := startServer(t, proxy.Config{
+				Upstream:       up.addr(),
+				Protocol:       inspect.HTTP,
+				Connection:     "api",
+				Audit:          sink,
+				DescribeCaller: tc.describe,
+			})
+
+			c, err := net.Dial("tcp", srv.Addr().String())
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			defer c.Close()
+			if _, err := c.Write([]byte("GET / HTTP/1.1\r\nHost: api\r\n\r\n")); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			c.SetReadDeadline(time.Now().Add(2 * time.Second))
+			buf := make([]byte, len(ok))
+			if _, err := io.ReadFull(c, buf); err != nil || string(buf) != ok {
+				t.Fatalf("response %q, %v", buf, err)
+			}
+			c.Close()
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) && !hasKind(sink.Events(), audit.KindSessionEnd) {
+				time.Sleep(10 * time.Millisecond)
+			}
+
+			starts := 0
+			for _, ev := range sink.Events() {
+				if ev.Kind != audit.KindSessionStart {
+					continue
+				}
+				starts++
+				if got := ev.Metadata["credential"]; got != tc.want {
+					t.Errorf("session_start has credential %q, want %q", got, tc.want)
+				}
+			}
+			if starts != 1 {
+				t.Errorf("session_start rows = %d, want 1", starts)
+			}
+		})
+	}
+}
+
 // A request with no identity header, or one that names nobody (blank,
 // Unicode spaces, repeated blank lines joined as ", "), runs as the
 // connection: anonymous here, the mTLS subject on a lane that verified

@@ -78,6 +78,20 @@ func describeSwappedCaller(auth LaneAuth) func(context.Context, session.Identity
 	}
 }
 
+// describeSocketCaller is the relay's DescribeCaller on a pooled http lane
+// that verifies nobody (identity none): the credential every request on the
+// connection is swapped for, picked as the codec's Swap picks it.
+func describeSocketCaller(auth LaneAuth) func(context.Context, session.Identity) (map[string]string, error) {
+	return func(ctx context.Context, _ session.Identity) (map[string]string, error) {
+		_, cred, err := auth.Authenticate(ctx, "", "")
+		if err != nil {
+			return nil, err
+		}
+
+		return credentialMetadata(cred, auth.IdentityType()), nil
+	}
+}
+
 // AuthDeps is what the engine draws on for one lane, resolved by buildLanes:
 // the process trust pool (nil is the host store), what a verifier may know
 // about the connection, the lane's decision endpoint (nil without one) and

@@ -1983,10 +1983,14 @@ func buildServer(
 		if lc.Propagate != nil {
 			cfg.Propagate = proxy.PropagateInfo{ApplicationName: lc.Propagate.ApplicationName}
 		}
-		// A pooled http lane picks the credential per caller, so the
-		// session a request opens records the one its caller gets.
-		if cfg.CredentialHeader != "" {
+		// A pooled http lane picks the credential in its codec, so the
+		// relay asks for it when a session opens: per caller when the lane
+		// verifies one, once when the socket is the caller.
+		switch {
+		case cfg.CredentialHeader != "":
 			cfg.DescribeCaller = describeSwappedCaller(ln.auth)
+		case cfg.Protocol == inspect.HTTP:
+			cfg.DescribeCaller = describeSocketCaller(ln.auth)
 		}
 		log.Info("terminating the client's login on this lane",
 			"listener", ln.name,

@@ -161,10 +161,11 @@ type Config struct {
 	CredentialHeader string
 	RequestIdentity  gate.RequestIdentity
 
-	// DescribeCaller returns the facts recorded on the session a request
-	// opens for a caller; see gate.Config.DescribeCaller. It needs
-	// RequestIdentity. The relay asks it for the first request's caller,
-	// the gate for every later one.
+	// DescribeCaller returns the facts recorded on the session a caller
+	// opens; see gate.Config.DescribeCaller. With RequestIdentity the
+	// relay asks it for the first request's caller, the gate for every
+	// later one. Without, the connection is the one caller, and the relay
+	// asks once, before session_start.
 	DescribeCaller func(ctx context.Context, id session.Identity) (map[string]string, error)
 
 	// AuthenticatesCaller marks a lane that is the authentication; see
@@ -792,6 +793,13 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 	ctx, span := s.beginSession(ctx, sess)
 	defer span.end()
 
+	// The gate describes the callers later requests name. A lane that names
+	// none has only the connection, described before session_start below.
+	describeCaller := s.cfg.DescribeCaller
+	if requestIdentity == nil {
+		describeCaller = nil
+	}
+
 	g, err := gate.New(sess, gate.Config{
 		Protocol:         s.cfg.Protocol,
 		Policy:           rules.policy,
@@ -803,7 +811,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 		Metrics:          s.cfg.Metrics,
 		Telemetry:        s.cfg.Telemetry,
 		RequestIdentity:  requestIdentity,
-		DescribeCaller:   s.cfg.DescribeCaller,
+		DescribeCaller:   describeCaller,
 		CallerMetadata:   callerMetadata,
 		Answer:           s.cfg.Answer,
 		Settle:           s.cfg.Settle,
@@ -1000,6 +1008,19 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 			}
 			log = sessionLog()
 		}
+	}
+	// A lane that describes its caller and names none per request has one
+	// caller, the connection. A lane that cannot describe it records no
+	// facts; what it refuses, it refuses per request.
+	if s.cfg.DescribeCaller != nil && requestIdentity == nil {
+		facts, derr := s.cfg.DescribeCaller(ctx, identity)
+		if derr != nil {
+			log.Warn("the connection's caller was not described", "error", derr)
+		} else if err := g.AdoptIdentity(session.Identity{}, facts); err != nil {
+			log.Error("caller facts not adopted", "error", err)
+			return
+		}
+		log = sessionLog()
 	}
 	if err := g.Start(ctx); err != nil {
 		log.Warn("session start not recorded", "error", err)
