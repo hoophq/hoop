@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -11,6 +12,7 @@ import (
 	"github.com/hoophq/hoop/gateway/api/openapi"
 	apisidecar "github.com/hoophq/hoop/gateway/api/sidecar"
 	"github.com/hoophq/hoop/gateway/models"
+	"github.com/hoophq/hoop/gateway/services"
 	"github.com/hoophq/hoop/sidecar/daemon"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -24,6 +26,8 @@ const (
 
 	configFileNote = "This sidecar runs its own config file. Control plane rules do not apply to it; " +
 		"reported_configuration is what it runs."
+	noHandshakeNote = "This sidecar has not connected yet, so there is no handshake to compose a document for."
+	noListenersText = "no configuration is assigned to this sidecar"
 )
 
 type sidecarsFleetStatusInput struct {
@@ -36,6 +40,23 @@ type sidecarsFleetStatusInput struct {
 
 type sidecarsGetInput struct {
 	Sidecar string `json:"sidecar" jsonschema:"sidecar name or ID"`
+}
+
+type sidecarsEffectiveConfigInput struct {
+	Sidecar  string `json:"sidecar" jsonschema:"sidecar name or ID"`
+	Listener string `json:"listener,omitempty" jsonschema:"return only this listener, with the top-level blocks every listener inherits"`
+}
+
+type effectiveConfig struct {
+	Sidecar         string         `json:"sidecar"`
+	ConfigOwner     string         `json:"config_owner"`
+	Served          bool           `json:"served"`
+	Revision        string         `json:"revision,omitempty"`
+	AppliedRevision string         `json:"applied_revision,omitempty"`
+	Applied         bool           `json:"applied"`
+	Refusal         string         `json:"refusal,omitempty"`
+	Note            string         `json:"note,omitempty"`
+	Configuration   *daemon.Config `json:"configuration,omitempty"`
 }
 
 type fleetSidecar struct {
@@ -84,6 +105,14 @@ func registerSidecarTools(server *mcp.Server) {
 			"and the rules bound to each listener. Admin only.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &openWorld},
 	}, sidecarsGetHandler)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "sidecars_effective_config",
+		Description: "Get the configuration the control plane serves to a sidecar, after it folds in the bound rules " +
+			"and the rule library, and whether the sidecar applied it. With listener, only that listener " +
+			"and the top-level blocks. Admin only.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &openWorld},
+	}, sidecarsEffectiveConfigHandler)
 }
 
 func sidecarsFleetStatusHandler(ctx context.Context, _ *mcp.CallToolRequest, args sidecarsFleetStatusInput) (*mcp.CallToolResult, any, error) {
@@ -173,6 +202,87 @@ func sidecarsGetHandler(ctx context.Context, _ *mcp.CallToolRequest, args sideca
 	}
 	if fleet.ConfigOwner == configOwnerFile {
 		out.Note = configFileNote
+	}
+	return jsonResult(out)
+}
+
+func sidecarsEffectiveConfigHandler(ctx context.Context, _ *mcp.CallToolRequest, args sidecarsEffectiveConfigInput) (*mcp.CallToolResult, any, error) {
+	sc := storageContextFrom(ctx)
+	if sc == nil {
+		return nil, nil, fmt.Errorf("unauthorized: missing auth context")
+	}
+	if !sc.IsAdminUser() {
+		return errResult("admin access required"), nil, nil
+	}
+	if args.Sidecar == "" {
+		return errResult("sidecar is required"), nil, nil
+	}
+	item, err := models.GetSidecarByNameOrID(models.DB, sc.GetOrgID(), args.Sidecar)
+	if errors.Is(err, models.ErrNotFound) {
+		return errResult("sidecar not found"), nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed fetching sidecar: %w", err)
+	}
+
+	out := effectiveConfig{Sidecar: item.Name, ConfigOwner: configOwnerControlPlane}
+	if item.AppliedRevision != nil {
+		out.AppliedRevision = *item.AppliedRevision
+	}
+	switch {
+	case item.LastSeenAt == nil && item.LastOutcome == nil:
+		out.Note = noHandshakeNote
+	case apisidecar.UsesConfigFile(*item):
+		out.ConfigOwner = configOwnerFile
+		out.Note = configFileNote
+		if item.ReportedConfiguration != nil {
+			var cfg daemon.Config
+			if err := json.Unmarshal([]byte(*item.ReportedConfiguration), &cfg); err != nil {
+				out.Note += fmt.Sprintf(" Its reported config file could not be read: %v", err)
+			} else {
+				out.Configuration = &cfg
+			}
+		}
+	case len(item.Configuration.Listeners) == 0:
+		out.Refusal = noListenersText
+	default:
+		var license json.RawMessage
+		if sc.OrgLicenseData != nil {
+			license = *sc.OrgLicenseData
+		}
+		body, revision, err := apisidecar.EffectiveDocument(item, license)
+		var missing services.ErrSidecarCapabilityMissing
+		var overCap services.ErrSidecarConfigOverCap
+		switch {
+		case errors.As(err, &missing) || errors.As(err, &overCap):
+			out.Refusal = err.Error()
+		case err != nil:
+			return nil, nil, fmt.Errorf("failed composing the sidecar configuration: %w", err)
+		default:
+			var cfg daemon.Config
+			if err := json.Unmarshal(body, &cfg); err != nil {
+				return nil, nil, fmt.Errorf("failed decoding the served configuration: %w", err)
+			}
+			out.Served = true
+			out.Revision = revision
+			out.Applied = out.AppliedRevision == revision
+			out.Configuration = &cfg
+		}
+	}
+	if out.Configuration != nil {
+		redactSidecarConfig(out.Configuration)
+		if args.Listener != "" {
+			kept := []daemon.ListenerConfig{}
+			for _, l := range out.Configuration.Listeners {
+				if l.Name == args.Listener {
+					kept = append(kept, l)
+				}
+			}
+			if len(kept) == 0 {
+				return errResult(fmt.Sprintf("listener %q not found on sidecar %q", args.Listener, item.Name)), nil, nil
+			}
+			out.Configuration.Listeners = kept
+		}
 	}
 	return jsonResult(out)
 }

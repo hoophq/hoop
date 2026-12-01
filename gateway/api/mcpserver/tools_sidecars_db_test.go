@@ -154,3 +154,87 @@ func TestSidecarToolsAreAdminOnly(t *testing.T) {
 	require.True(t, res.IsError)
 	require.Equal(t, "admin access required", resultText(t, res))
 }
+
+func effectiveCall(t *testing.T, ctx context.Context, in sidecarsEffectiveConfigInput) (effectiveConfig, string) {
+	t.Helper()
+	res, _, err := sidecarsEffectiveConfigHandler(ctx, nil, in)
+	require.NoError(t, err)
+	text := resultText(t, res)
+	require.False(t, res.IsError, text)
+	var out effectiveConfig
+	require.NoError(t, json.Unmarshal([]byte(text), &out))
+	return out, text
+}
+
+func TestSidecarsEffectiveConfig(t *testing.T) {
+	ctx := withStorageContext(context.Background(), startMirrorsDB(t))
+	org := uuid.MustParse(mirrorsTestOrgID)
+
+	out, _ := effectiveCall(t, ctx, sidecarsEffectiveConfigInput{Sidecar: "pay"})
+	require.Equal(t, noHandshakeNote, out.Note)
+	require.Nil(t, out.Configuration)
+	require.False(t, out.Served)
+
+	plane := seedSidecar(t, "plane", `configuration = ?::jsonb`, `{
+		"telemetry": {"otlp": {"endpoint": "collector:4317", "headers": {"authorization": "Bearer otlp-secret"}}},
+		"listeners": [{"name": "appdb", "protocol": "postgres", "listen": ":5432", "upstream": "db:5432"},
+			{"name": "other", "protocol": "postgres", "listen": ":5433", "upstream": "db2:5432"}]}`)
+	_, err := models.RecordSidecarHandshake(models.DB, plane.ID, "1.300.0", "", "", "", "", daemon.SidecarCapabilities())
+	require.NoError(t, err)
+	guard := &models.GuardRailRules{
+		OrgID: mirrorsTestOrgID, ID: uuid.NewString(), Name: "no-drop",
+		Input: map[string]any{"rules": []any{}}, Output: map[string]any{"rules": []any{}}, SidecarSpec: json.RawMessage(guardSpec),
+	}
+	require.NoError(t, models.UpsertGuardRailRuleWithConnections(guard, nil, true))
+	mask, err := models.CreateDataMaskingRule(&models.DataMaskingRule{
+		ID: uuid.NewString(), OrgID: mirrorsTestOrgID, Name: "emails", SidecarSpec: json.RawMessage(maskSpec),
+	})
+	require.NoError(t, err)
+	target := []models.SidecarRuleTarget{{SidecarID: plane.ID, ListenerName: "appdb"}}
+	require.NoError(t, models.SetGuardrailRuleListeners(models.DB, org, guard.Name, target))
+	require.NoError(t, models.SetDataMaskingRuleListeners(models.DB, org, mask.Name, target))
+
+	out, text := effectiveCall(t, ctx, sidecarsEffectiveConfigInput{Sidecar: "plane", Listener: "appdb"})
+	require.True(t, out.Served)
+	require.NotEmpty(t, out.Revision)
+	require.False(t, out.Applied)
+	require.Len(t, out.Configuration.Listeners, 1)
+	require.Contains(t, text, `"name":"no-drop"`)
+	require.Contains(t, text, `"EMAIL_ADDRESS"`)
+	require.Contains(t, text, `"endpoint":"collector:4317"`)
+	require.NotContains(t, text, "otlp-secret")
+
+	require.NoError(t, models.DB.Exec(`UPDATE private.sidecars SET applied_revision = ? WHERE id = ?`, out.Revision, plane.ID).Error)
+	again, _ := effectiveCall(t, ctx, sidecarsEffectiveConfigInput{Sidecar: plane.ID})
+	require.True(t, again.Applied)
+	require.Equal(t, out.Revision, again.Revision, "the revision covers the whole document, not the listener filter")
+	require.Len(t, again.Configuration.Listeners, 2)
+
+	res, _, err := sidecarsEffectiveConfigHandler(ctx, nil, sidecarsEffectiveConfigInput{Sidecar: "plane", Listener: "missing"})
+	require.NoError(t, err)
+	require.True(t, res.IsError)
+
+	old := seedSidecar(t, "old", `configuration = ?::jsonb`, `{
+		"telemetry": {"otlp": {"endpoint": "collector:4317"}},
+		"listeners": [{"name": "appdb", "protocol": "postgres", "listen": ":5432", "upstream": "db:5432"}]}`)
+	_, err = models.RecordSidecarHandshake(models.DB, old.ID, "1.300.0", "", "", "", "", []string{daemon.CapabilityLevelApprovers})
+	require.NoError(t, err)
+	out, _ = effectiveCall(t, ctx, sidecarsEffectiveConfigInput{Sidecar: "old"})
+	require.False(t, out.Served)
+	require.Contains(t, out.Refusal, "telemetry")
+	require.Nil(t, out.Configuration)
+
+	empty := seedSidecar(t, "empty", `configuration = '{}', last_seen_at = now()`)
+	out, _ = effectiveCall(t, ctx, sidecarsEffectiveConfigInput{Sidecar: empty.Name})
+	require.Equal(t, noListenersText, out.Refusal)
+
+	seedSidecar(t, "file", `configuration = '{"load_from_disk": true}', last_seen_at = now(), reported_configuration = ?::jsonb`,
+		`{"license": "file-license", "telemetry": {"otlp": {"endpoint": "c:4317", "headers": {"x-key": "file-secret"}}},
+		"listeners": [{"name": "local", "protocol": "postgres", "listen": ":5432", "upstream": "db:5432"}]}`)
+	out, text = effectiveCall(t, ctx, sidecarsEffectiveConfigInput{Sidecar: "file"})
+	require.Equal(t, "config_file", out.ConfigOwner)
+	require.Equal(t, configFileNote, out.Note)
+	require.Equal(t, "local", out.Configuration.Listeners[0].Name)
+	require.NotContains(t, text, "file-secret")
+	require.NotContains(t, text, "file-license")
+}

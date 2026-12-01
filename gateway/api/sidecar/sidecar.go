@@ -784,9 +784,32 @@ func orgLicense(c *gin.Context) json.RawMessage {
 // decode is refused rather than served: a strict decode would refuse the whole
 // of it, at startup or on reload.
 func serveDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.Handshake) (servedDocument, error) {
+	doc, fingerprint, fresh, err := composeDocument(sc, licenseData, hs)
+	if err != nil {
+		return servedDocument{}, err
+	}
+	if fresh {
+		rememberServed(sc, fingerprint, doc)
+	}
+	return doc, nil
+}
+
+// EffectiveDocument is what the handshake serves s, built from the version and
+// capabilities it last reported. It never writes the served cache.
+func EffectiveDocument(s *models.Sidecar, licenseData json.RawMessage) (body []byte, revision string, err error) {
+	caps := []string(s.Capabilities)
+	if caps == nil {
+		caps = []string{}
+	}
+	doc, _, _, err := composeDocument(s, licenseData, daemon.Handshake{Version: derefOrEmpty(s.ReportedVersion), Capabilities: caps})
+	return doc.body, doc.revision, err
+}
+
+// composeDocument reports fresh when the document was not in the cache.
+func composeDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.Handshake) (doc servedDocument, fingerprint [32]byte, fresh bool, err error) {
 	orgID, err := uuid.Parse(sc.OrgID)
 	if err != nil {
-		return servedDocument{}, fmt.Errorf("failed parsing the sidecar organization id: %w", err)
+		return servedDocument{}, fingerprint, false, fmt.Errorf("failed parsing the sidecar organization id: %w", err)
 	}
 	// The rules an admin bound to this sidecar are folded in here, on the way
 	// out, and never stored: the row keeps what an admin authored and the
@@ -795,7 +818,7 @@ func serveDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.Ha
 	// process without restarting it.
 	bound, err := models.ListBoundRulesForSidecar(models.DB, orgID, sc.ID)
 	if err != nil {
-		return servedDocument{}, fmt.Errorf("%w: failed loading the rules bound to this sidecar: %v", services.ErrSidecarRulesUnavailable, err)
+		return servedDocument{}, fingerprint, false, fmt.Errorf("%w: failed loading the rules bound to this sidecar: %v", services.ErrSidecarRulesUnavailable, err)
 	}
 	// The library rules the analyzer levels let the AI apply are served in
 	// rule_library. They come from the organization's guardrail and data
@@ -805,21 +828,21 @@ func serveDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.Ha
 	// entry names are read, and the bound rules are not folded for it.
 	library, err := services.LoadRuleLibraryRowsFor(models.DB, orgID, daemon.Config(sc.Configuration), bound.Analyzers)
 	if err != nil {
-		return servedDocument{}, err
+		return servedDocument{}, fingerprint, false, err
 	}
 	// Everything below is a pure function of what was just loaded, so the
 	// answer served last time stands while its inputs do. The license's
 	// verdict is read now: a lapse is a new input.
-	fingerprint := servedFingerprint(sc, bound, library, licenseData, services.SidecarLicenseState(licenseData), hs)
-	if doc, ok := cachedServed(sc, fingerprint); ok {
-		return doc, nil
+	fingerprint = servedFingerprint(sc, bound, library, licenseData, services.SidecarLicenseState(licenseData), hs)
+	if cached, ok := cachedServed(sc, fingerprint); ok {
+		return cached, fingerprint, false, nil
 	}
 	composed, err := services.ComposeSidecarConfigurationFrom(sc, bound)
 	if err != nil {
-		return servedDocument{}, err
+		return servedDocument{}, fingerprint, false, err
 	}
 	if composed, err = services.FoldRuleLibrary(composed, library); err != nil {
-		return servedDocument{}, err
+		return servedDocument{}, fingerprint, false, err
 	}
 	// A build that does not read approvers gets the held levels under
 	// approval_rule, or a refusal that names the capability
@@ -829,7 +852,7 @@ func serveDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.Ha
 	// a license the build could not use anyway.
 	served := daemon.ServeLevelApprovers(composed, hs)
 	if err := daemon.CheckServable(served, hs); err != nil {
-		return servedDocument{}, services.ErrSidecarCapabilityMissing{Reason: err.Error()}
+		return servedDocument{}, fingerprint, false, services.ErrSidecarCapabilityMissing{Reason: err.Error()}
 	}
 	// The free tier caps rules PER PROCESS, and it counts what the served
 	// document authors -- so bound rules push the count up even though the
@@ -845,15 +868,13 @@ func serveDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.Ha
 	// Answering the handshake with an error instead is the one failure the
 	// sidecar survives: fetchControlPlaneConfig logs it and keeps running.
 	if err := services.CheckSidecarConfigurationLimits(composed, licenseData); err != nil {
-		return servedDocument{}, err
+		return servedDocument{}, fingerprint, false, err
 	}
 	body, err := json.Marshal(servedConfig(models.SidecarConfiguration(served), licenseData))
 	if err != nil {
-		return servedDocument{}, fmt.Errorf("failed encoding the sidecar configuration: %w", err)
+		return servedDocument{}, fingerprint, false, fmt.Errorf("failed encoding the sidecar configuration: %w", err)
 	}
-	doc := servedDocument{body: body, revision: configRevision(body)}
-	rememberServed(sc, fingerprint, doc)
-	return doc, nil
+	return servedDocument{body: body, revision: configRevision(body)}, fingerprint, true, nil
 }
 
 // servedConfig is the document itself: the stored configuration with the
