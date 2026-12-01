@@ -47,6 +47,9 @@ const FlagCLIContexts = "experimental.cli_contexts"
 // FlagSlackLookupByEmail is spelled here for the same reason.
 const FlagSlackLookupByEmail = "experimental.slack_lookup_by_email"
 
+// FlagSlackConnectCode is spelled here for the same reason.
+const FlagSlackConnectCode = "experimental.slack_connect_code"
+
 // catalog is the single source of truth for all known feature flags.
 // A flag not registered here cannot be enabled, stored, or read.
 var catalog = map[string]Flag{
@@ -221,6 +224,13 @@ var catalog = map[string]Flag{
 	FlagSlackLookupByEmail: {
 		Name:        FlagSlackLookupByEmail,
 		Description: "After a user signs in with the identity provider, find the Slack user that has the same email and link it to the Hoop user, so direct messages reach a user who never linked Slack. A user with a Slack ID keeps it. Guests, bots, deactivated users, users of another workspace and unconfirmed emails are not linked. Needs the users:read.email scope on the Slack app. When off, a user links Slack from the Slack message or an admin sets the Slack ID on the Users page, as before.",
+		Default:     false,
+		Stability:   StabilityExperimental,
+		Components:  []Component{ComponentGateway},
+	},
+	FlagSlackConnectCode: {
+		Name:        FlagSlackConnectCode,
+		Description: "Let a user connect a Slack user without an admin: the web app shows a one-time code, the user sends `/hoop link <code>` to the Hoop bot in Slack, and Hoop links the Slack user that sent it. A user with no Slack user sees a prompt after login and a Connect Slack item in the user menu. Needs the Slack integration. When off, the prompt and the item do not show, and `/hoop link` answers as any other `/hoop` command.",
 		Default:     false,
 		Stability:   StabilityExperimental,
 		Components:  []Component{ComponentGateway},
