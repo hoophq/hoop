@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/hoophq/hoop/common/featureflag"
 	"github.com/hoophq/hoop/common/proto"
 	sessionapi "github.com/hoophq/hoop/gateway/api/session"
@@ -24,7 +25,7 @@ type sessionsListInput struct {
 	Type         string `json:"type,omitempty" jsonschema:"filter by connection type (database, application, custom)"`
 	ReviewStatus string `json:"review_status,omitempty" jsonschema:"filter by approval status (PENDING, APPROVED, REJECTED)"`
 	Status       string `json:"status,omitempty" jsonschema:"filter by session status: open, ready or done"`
-	Sidecar      string `json:"sidecar,omitempty" jsonschema:"only sessions a sidecar recorded, by sidecar name or id"`
+	Sidecar      string `json:"sidecar,omitempty" jsonschema:"only sessions a sidecar recorded, by sidecar name or id; a deleted sidecar by its id only"`
 	Listener     string `json:"listener,omitempty" jsonschema:"only sessions on this sidecar listener; needs sidecar or denied, because listener names repeat across sidecars"`
 	Denied       bool   `json:"denied,omitempty" jsonschema:"only sessions where a guardrail denied at least one statement, on an agent or a sidecar"`
 	StartDate    string `json:"start_date,omitempty" jsonschema:"start of date range in RFC3339 format"`
@@ -131,12 +132,20 @@ func sessionsListHandler(ctx context.Context, _ *mcp.CallToolRequest, args sessi
 		option.Listener = args.Listener
 	}
 	if args.Sidecar != "" {
+		// A sidecar session has no user, so only an admin or auditor lists it.
+		if !sc.IsAuditorOrAdminUser() {
+			return errResult("only an admin or auditor can filter by sidecar"), nil, nil
+		}
 		id, err := sidecarIDByNameOrID(sc.OrgID, args.Sidecar)
 		if err != nil {
 			return nil, nil, err
 		}
 		if id == "" {
-			return errResult("sidecar not found"), nil, nil
+			// The sessions of a deleted sidecar keep its id in metadata.sidecar.id.
+			if uuid.Validate(args.Sidecar) != nil {
+				return errResult("sidecar not found; for a deleted sidecar, use its id from metadata.sidecar.id"), nil, nil
+			}
+			id = args.Sidecar
 		}
 		option.SidecarID = id
 	}

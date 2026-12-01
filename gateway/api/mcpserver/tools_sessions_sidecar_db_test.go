@@ -10,6 +10,7 @@ import (
 	"github.com/hoophq/hoop/common/proto"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/services"
+	"github.com/hoophq/hoop/gateway/storagev2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -132,6 +133,21 @@ func TestSessionsListSidecarAndDeniedFilters(t *testing.T) {
 	items, _ = listSessions(t, ctx, sessionsListInput{Connection: "pl_in"})
 	require.Equal(t, proto.SessionOriginCLI, items[0]["origin"])
 	require.NotContains(t, items[0], "sidecar")
+
+	std := withStorageContext(context.Background(), storagev2.NewContext("user-2", mirrorsTestOrgID).
+		WithUserInfo("Std", "std@hoop.dev", "active", "", []string{}))
+	_, known := listSessions(t, std, sessionsListInput{Sidecar: "pay"})
+	_, unknown := listSessions(t, std, sessionsListInput{Sidecar: "nope"})
+	require.Contains(t, known, "only an admin or auditor")
+	require.Equal(t, known, unknown, "a standard user must not learn which sidecar names exist")
+
+	_, err := models.DeleteSidecarByNameOrID(models.DB, mirrorsTestOrgID, "ledger")
+	require.NoError(t, err)
+	items, refusal = listSessions(t, ctx, sessionsListInput{Sidecar: ledgerID})
+	require.Empty(t, refusal)
+	require.Equal(t, []string{sessLedgerDeny}, sessionIDs(items), "a deleted sidecar's sessions stay reachable by its id")
+	_, refusal = listSessions(t, ctx, sessionsListInput{Sidecar: "ledger"})
+	require.Contains(t, refusal, "for a deleted sidecar, use its id")
 }
 
 func TestSessionsGetShowsTheSidecarDenial(t *testing.T) {
