@@ -142,10 +142,11 @@ func sessionsListHandler(ctx context.Context, _ *mcp.CallToolRequest, args sessi
 		}
 		if id == "" {
 			// The sessions of a deleted sidecar keep its id in metadata.sidecar.id.
-			if uuid.Validate(args.Sidecar) != nil {
+			parsed, err := uuid.Parse(args.Sidecar)
+			if err != nil {
 				return errResult("sidecar not found; for a deleted sidecar, use its id from metadata.sidecar.id"), nil, nil
 			}
-			id = args.Sidecar
+			id = parsed.String()
 		}
 		option.SidecarID = id
 	}

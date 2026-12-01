@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -143,9 +144,11 @@ func TestSessionsListSidecarAndDeniedFilters(t *testing.T) {
 
 	_, err := models.DeleteSidecarByNameOrID(models.DB, mirrorsTestOrgID, "ledger")
 	require.NoError(t, err)
-	items, refusal = listSessions(t, ctx, sessionsListInput{Sidecar: ledgerID})
-	require.Empty(t, refusal)
-	require.Equal(t, []string{sessLedgerDeny}, sessionIDs(items), "a deleted sidecar's sessions stay reachable by its id")
+	for _, id := range []string{ledgerID, strings.ToUpper(ledgerID)} {
+		items, refusal = listSessions(t, ctx, sessionsListInput{Sidecar: id})
+		require.Empty(t, refusal)
+		require.Equal(t, []string{sessLedgerDeny}, sessionIDs(items), "a deleted sidecar's sessions stay reachable by its id %s", id)
+	}
 	_, refusal = listSessions(t, ctx, sessionsListInput{Sidecar: "ledger"})
 	require.Contains(t, refusal, "for a deleted sidecar, use its id")
 }
