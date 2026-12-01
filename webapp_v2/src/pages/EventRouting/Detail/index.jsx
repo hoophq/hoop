@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { useNavigate, useParams } from "react-router-dom"
-import { Box, Card, Group, Stack, Text, Title } from "@mantine/core"
+import { Box, Card, Group, Stack, Text, Title, ThemeIcon } from "@mantine/core"
 import { useDisclosure } from "@mantine/hooks"
 import {
   ArrowLeft,
@@ -26,6 +26,7 @@ import { useEventRoutingStore } from "../store"
 import StatusBadge from "../components/StatusBadge"
 import DispatchBadge from "../components/DispatchBadge"
 import ReplayDispatchModal from "../components/ReplayDispatchModal"
+import classes from "../EventRouting.module.css"
 
 function SectionHeader({ title, subtitle }) {
   return (
@@ -45,19 +46,9 @@ function TargetRunbookCard({ sub }) {
     <Card padding="sm" withBorder>
       <Group justify="space-between" align="center" wrap="nowrap">
         <Group gap="md" align="center" wrap="nowrap">
-          <Box
-            w={36}
-            h={36}
-            bg="gray.2"
-            style={{
-              borderRadius: "var(--mantine-radius-sm)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <BookUp2 size={16} color="var(--mantine-color-gray-9)" />
-          </Box>
+          <ThemeIcon variant="light" color="gray" size={36}>
+            <BookUp2 size={16} />
+          </ThemeIcon>
           <Stack gap={2}>
             <Text size="sm" fw={500}>
               {sub.runbookFile || "—"}
@@ -83,13 +74,7 @@ function TargetRunbookCard({ sub }) {
 
 function EventChip({ name }) {
   return (
-    <Code
-      bg="indigo.1"
-      c="indigo.9"
-      px="sm"
-      py={5}
-      style={{ border: "1px solid var(--mantine-color-indigo-3)" }}
-    >
+    <Code variant="accent-outline" px="sm" py={5}>
       {name}
     </Code>
   )
@@ -105,17 +90,15 @@ function MappingTable({ mapping }) {
           py="sm"
           wrap="nowrap"
           gap="md"
-          bg="gray.0"
-          style={{
-            borderBottom: "1px solid var(--mantine-color-default-border)",
-          }}
+          bg="var(--hoop-surface-muted)"
+          className={classes.row}
         >
           <Text
             size="xs"
             fw={600}
             c="dimmed"
             tt="uppercase"
-            style={{ width: "40%" }}
+            w="40%"
           >
             Runbook parameter
           </Text>
@@ -125,7 +108,7 @@ function MappingTable({ mapping }) {
             fw={600}
             c="dimmed"
             tt="uppercase"
-            style={{ flex: 1 }}
+            flex={1}
           >
             Event payload field
           </Text>
@@ -142,17 +125,15 @@ function MappingTable({ mapping }) {
               py="sm"
               wrap="nowrap"
               gap="md"
-              style={{
-                borderBottom: "1px solid var(--mantine-color-default-border)",
-              }}
+              className={classes.row}
             >
-              <Box style={{ width: "40%" }}>
+              <Box w="40%">
                 <Code>{param}</Code>
               </Box>
-              <Box w={16} style={{ textAlign: "center" }}>
-                <ArrowRight size={14} color="var(--mantine-color-gray-6)" />
+              <Box w={16} ta="center">
+                <ArrowRight size={14} color="var(--mantine-color-dimmed)" />
               </Box>
-              <Box style={{ flex: 1, minWidth: 0 }}>
+              <Box flex={1} miw={0}>
                 <Code>{source}</Code>
               </Box>
             </Group>
@@ -189,7 +170,7 @@ function DispatchHistory({ subId }) {
         <History
           size={28}
           strokeWidth={1.5}
-          color="var(--mantine-color-gray-6)"
+          color="var(--mantine-color-dimmed)"
         />
         <Text size="sm" fw={500}>
           No dispatches yet
@@ -205,15 +186,13 @@ function DispatchHistory({ subId }) {
       <Group
         px="sm"
         py="xs"
-        style={{
-          borderBottom: "1px solid var(--mantine-color-default-border)",
-        }}
+        className={classes.row}
         wrap="nowrap"
       >
         <Text size="xs" fw={600} c="dimmed" w={170}>
           Timestamp
         </Text>
-        <Text size="xs" fw={600} c="dimmed" style={{ flex: 1 }}>
+        <Text size="xs" fw={600} c="dimmed" flex={1}>
           Event type
         </Text>
         <Text size="xs" fw={600} c="dimmed" w={120}>
@@ -232,17 +211,15 @@ function DispatchHistory({ subId }) {
           px="sm"
           py="sm"
           wrap="nowrap"
-          style={{
-            borderBottom: "1px solid var(--mantine-color-default-border)",
-          }}
+          className={classes.row}
         >
           <Text size="xs" c="dimmed" w={170} ff="monospace" truncate>
             {(d.dispatchedAt || d.createdAt || "")
               .replace("T", " ")
               .slice(0, 19) || "—"}
           </Text>
-          <Box style={{ flex: 1, minWidth: 0 }}>
-            <Code bg="indigo.1" c="indigo.9">
+          <Box flex={1} miw={0}>
+            <Code variant="accent">
               {d.eventType}
             </Code>
           </Box>
@@ -383,13 +360,13 @@ export default function EventRoutingDetail() {
         gap="md"
         wrap="nowrap"
       >
-        <Stack gap="xs" style={{ flex: 1, minWidth: 0 }}>
+        <Stack gap="xs" flex={1} miw={0}>
           <Group gap="sm" align="center">
             <Title order={1}>{sub.name}</Title>
             <StatusBadge status={sub.status} />
           </Group>
           {sub.description && (
-            <Text size="sm" c="dimmed">
+            <Text size="md" c="dimmed">
               {sub.description}
             </Text>
           )}
@@ -406,7 +383,6 @@ export default function EventRoutingDetail() {
             {sub.status === "active" ? "Pause" : "Resume"}
           </Button>
           <Button
-            variant="solid"
             leftSection={<Pencil size={14} />}
             onClick={() => navigate(`/features/event-routing/${sub.id}/edit`)}
           >
@@ -417,6 +393,7 @@ export default function EventRoutingDetail() {
               variant="light"
               color="red"
               onClick={deleteControls.open}
+              aria-label="Delete subscription"
             >
               <Trash2 size={16} />
             </ActionIcon>

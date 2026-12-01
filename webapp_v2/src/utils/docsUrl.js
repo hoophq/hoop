@@ -18,6 +18,7 @@ export const docsUrl = {
     jitReviews: 'https://hoop.dev/docs/learn/features/reviews/jit-reviews',
     commandReviews: 'https://hoop.dev/docs/learn/features/reviews/command-reviews',
     guardrails: 'https://hoop.dev/docs/learn/features/guardrails',
+    mcpServer: 'https://hoop.dev/docs/learn/features/mcp-server',
   },
   introduction: {
     gettingStarted: 'https://hoop.dev/docs/introduction/getting-started',
@@ -34,12 +35,16 @@ export const docsUrl = {
     configFile: 'https://hoop.dev/docs/setup/configuration/hoop-sidecar/config-file',
     // The handshake, and how to issue a token for a sidecar.
     connectToControlPlane: 'https://hoop.dev/docs/control-plane/connect-sidecar',
-    // The three rule vocabularies a control plane distributes. They are the
-    // SIDECAR's, not the gateway's: features.guardrails and
-    // features.aiDatamasking above document a different implementation.
+    // The Helm chart's controlPlane values, for a sidecar already on Kubernetes.
+    kubernetesControlPlane: 'https://hoop.dev/docs/install/kubernetes#control-plane',
+    // The full Deployment and ConfigMap, for Kubernetes without the chart.
+    kubernetesManifest: 'https://hoop.dev/docs/install/kubernetes#running-as-sidecar',
+    containerImages: 'https://hoop.dev/docs/install/container-images',
+    // The two rule vocabularies a control plane distributes with a docs
+    // button. They are the SIDECAR's, not the gateway's: features.guardrails
+    // and features.aiDatamasking above document a different implementation.
     policyRules: 'https://hoop.dev/docs/setup/configuration/hoop-sidecar/policy-rules',
     dataMasking: 'https://hoop.dev/docs/features/data-masking',
-    riskAnalysis: 'https://hoop.dev/docs/setup/configuration/hoop-sidecar/risk-analysis',
   },
   controlPlane: {
     // The Slack app, the channels per listener and the approver match.

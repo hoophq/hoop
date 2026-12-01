@@ -10,3 +10,57 @@
 .root {
   --paper-border-color: var(--mantine-color-gray-2);
 }
+
+/* Every Paper and Card takes its corners and its white fill from the theme,
+   whatever `radius` a call site passes: one token changes every surface. A
+   variant below sets its own fill. */
+.root {
+  --paper-radius: var(--hoop-card-radius);
+  --card-radius: var(--hoop-card-radius);
+  border-radius: var(--hoop-card-radius);
+  background-color: var(--hoop-card-bg);
+}
+
+/* A Paper that is a callout (a note on the page, `data-callout`) takes the
+   callout's corners, like Alert. */
+.root[data-callout] {
+  --paper-radius: var(--hoop-callout-radius);
+  border-radius: var(--hoop-callout-radius);
+}
+
+/* Surfaces by role. A page picks a variant; the colors live here and in the
+   theme tokens (theme.js). A border shows only with `withBorder`. */
+.root[data-variant='subtle'] {
+  --paper-border-color: var(--hoop-border-subtle);
+  background-color: var(--hoop-surface-subtle);
+}
+
+.root[data-variant='outline'] {
+  --paper-border-color: var(--hoop-border-subtle);
+}
+
+.root[data-variant='muted'] {
+  background-color: var(--hoop-surface-muted);
+}
+
+.root[data-variant='strong'] {
+  background-color: var(--hoop-surface-strong);
+}
+
+/* AI features (Figma "AI Data Masking"). */
+.root[data-variant='accent'] {
+  background-color: var(--mantine-color-violet-0);
+}
+
+.root[data-variant='accent-strong'] {
+  background-color: var(--mantine-color-violet-1);
+}
+
+/* A tinted note: information (indigo) or a warning (amber). */
+.root[data-variant='info'] {
+  background-color: var(--mantine-color-indigo-0);
+}
+
+.root[data-variant='warning'] {
+  background-color: var(--mantine-color-amber-0);
+}

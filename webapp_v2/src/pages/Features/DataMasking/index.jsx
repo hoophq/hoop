@@ -5,32 +5,28 @@ import { Info, ListVideo, Network, Rotate3d } from 'lucide-react'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import { useUserStore } from '@/stores/useUserStore'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
-import { useNewRuleTraffics } from '@/hooks/useNewRuleTraffics'
 import { useRuleTrafficFilter } from '@/hooks/useRuleTrafficFilter'
 import EmptyState from '@/layout/EmptyState'
 import FullBleed from '@/layout/FullBleed'
+import { useAgentsEnabled } from '@/modes/agents'
 import Alert from '@/components/Alert'
 import PageLoader from '@/components/PageLoader'
-import NewRuleButton from '@/components/NewRuleButton'
+import Button from '@/components/Button'
 import ValueFilter from '@/components/ValueFilter'
 import AsyncValueFilter from '@/components/AsyncValueFilter'
 import FreeLicenseCallout from '@/components/FreeLicenseCallout'
 import SidecarListenerFilter from '@/components/SidecarListenerFilter'
 import { boundRuleNames } from '@/pages/Sidecars/config'
-import {
-  RULE_KIND_DATAMASKING,
-  TRAFFIC_AGENT,
-  TRAFFIC_SIDECAR,
-  newRuleHint,
-  newRulePath,
-} from '@/utils/ruleTraffic'
+import { RULE_KIND_DATAMASKING, TRAFFIC_AGENT, TRAFFIC_SIDECAR } from '@/utils/ruleTraffic'
 import { useDataMaskingStore } from './store'
 import RuleListItem from './components/RuleListItem'
 import DataMaskingPromotion from './components/DataMaskingPromotion'
 import { RULE_DRIVEN_PROVIDERS } from './helpers'
+import List from '@/components/List'
+import { docsUrl } from '@/utils/docsUrl'
 
 const FREE_LICENSE_LIMIT_MESSAGE =
-  'Your organization has reached Live Data Masking free usage limits. Upgrade to Enterprise to keep your sensitive data protected.'
+  'Your organization has reached Data Masking free usage limits. Upgrade to Enterprise to keep your sensitive data protected.'
 
 const AGENT_PROVIDER_REQUIRED =
   'Masking rules for agent resources need a DLP provider. Sidecars mask without one.'
@@ -58,8 +54,8 @@ export default function DataMasking() {
   const { traffics, mixed, showAgentFilters, showSidecarFilter, matches } = traffic
   const agentRules = traffics.includes(TRAFFIC_AGENT)
   const sidecarRules = traffics.includes(TRAFFIC_SIDECAR)
-  const newTraffics = useNewRuleTraffics()
-  const agentBlocked = agentRules && !RULE_DRIVEN_PROVIDERS.includes(redactProvider)
+  const agentsEnabled = useAgentsEnabled()
+  const agentBlocked = agentsEnabled && agentRules && !RULE_DRIVEN_PROVIDERS.includes(redactProvider)
 
   const [selectedRole, setSelectedRole] = useState(null)
   const [selectedAttribute, setSelectedAttribute] = useState(null)
@@ -100,7 +96,7 @@ export default function DataMasking() {
   const activeFilterCount =
     (role ? 1 : 0) + (attribute ? 1 : 0) + (target ? 1 : 0) + (traffic.active ? 1 : 0)
 
-  const goCreate = (kind) => navigate(newRulePath('/features/data-masking/new', kind))
+  const goCreate = () => navigate('/features/data-masking/new')
 
   // A failed load leaves the list empty, which would otherwise fall through to
   // the empty state and tell an admin they have no rules configured.
@@ -111,7 +107,7 @@ export default function DataMasking() {
 
   if (listStatus === 'error') {
     return (
-      <PageLoader error h={300} message="Failed to load Live Data Masking rules." />
+      <PageLoader error h={300} message="Failed to load Data Masking rules." />
     )
   }
 
@@ -121,7 +117,7 @@ export default function DataMasking() {
         <DataMaskingPromotion
           redactProvider={redactProvider}
           providerRequired={!sidecarRules}
-          onConfigure={() => goCreate(newTraffics[0])}
+          onConfigure={goCreate}
         />
       </FullBleed>
     )
@@ -131,19 +127,16 @@ export default function DataMasking() {
     <Stack gap="xl">
       <Group justify="space-between" align="flex-start">
         <Stack gap="sm">
-          <Title order={1}>Live Data Masking</Title>
+          <Title order={1}>Data Masking</Title>
           <Text size="md" c="dimmed">
-            Automatically mask sensitive data in real-time at the protocol layer
+            Mask sensitive data in real time at the protocol layer.
           </Text>
         </Stack>
-        <NewRuleButton
-          traffics={newTraffics}
-          onCreate={goCreate}
-          disabled={atFreeLimit}
-          blocked={agentBlocked ? { [TRAFFIC_AGENT]: 'Needs a DLP provider' } : undefined}
-        >
-          Create new rule
-        </NewRuleButton>
+        {list.length > 0 && (
+          <Button onClick={goCreate} disabled={atFreeLimit}>
+            Create new rule
+          </Button>
+        )}
       </Group>
 
       {atFreeLimit && (
@@ -171,7 +164,7 @@ export default function DataMasking() {
               <AsyncValueFilter
                 icon={Rotate3d}
                 label="Resource Role"
-                placeholder="Search resource roles"
+                placeholder="Search Resource Roles"
                 selected={selectedRole}
                 onSelect={setSelectedRole}
                 onClear={() => setSelectedRole(null)}
@@ -198,34 +191,34 @@ export default function DataMasking() {
 
       {list.length === 0 ? (
         <EmptyState
-          compact
-          title="No Live Data Masking rules yet"
-          description={newRuleHint(newTraffics)}
+          title="No Data Masking rules yet"
+          description="Create one for your Resource Roles or Sidecar listeners."
+          action={{ label: 'Create new rule', onClick: goCreate }}
+          docsUrl={docsUrl.sidecar.dataMasking}
+          docsLabel="Data Masking documentation"
         />
       ) : filteredRules.length === 0 ? (
         <EmptyState
           compact
-          title="No Live Data Masking rules match your filters"
+          title="No Data Masking rules match your filters"
           description={`Try clearing the ${activeFilterCount > 1 ? 'filters' : 'filter'} above.`}
         />
       ) : (
-        <Box>
-          {filteredRules.map((rule, idx) => (
+        <List>
+          {filteredRules.map((rule) => (
             <RuleListItem
               key={rule.id}
               rule={rule}
               traffic={traffic.trafficOf(rule)}
-              isFirst={idx === 0}
-              isLast={idx === filteredRules.length - 1}
               onConfigure={(id) =>
                 navigate(`/features/data-masking/edit/${id}`)
               }
               onConfigureConnection={(name) =>
-                navigate(`/resources/configure/${encodeURIComponent(name)}`)
+                navigate(`/roles/${encodeURIComponent(name)}/configure`)
               }
             />
           ))}
-        </Box>
+        </List>
       )}
     </Stack>
   )

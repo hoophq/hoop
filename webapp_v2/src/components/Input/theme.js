@@ -2,6 +2,7 @@ import {
   Combobox,
   Input,
   InputBase,
+  PasswordInput,
   Textarea,
   MultiSelect,
   TagsInput,
@@ -28,8 +29,8 @@ import classes from './Input.module.css'
 // value down to Input as an explicit prop, which beats any theme default on
 // the Input key. Theme defaultProps DO override those local defaults, so
 // every such component gets its own entry below (registered in
-// src/theme.js): InputBase (under TextInput, PasswordInput, Select,
-// Autocomplete, NumberInput), Textarea, MultiSelect, TagsInput, PillsInput,
+// src/theme.js): InputBase (under TextInput, Select, Autocomplete,
+// NumberInput), PasswordInput, Textarea, MultiSelect, TagsInput, PillsInput,
 // and PickerInputBase from @mantine/dates (under DatePickerInput — plain
 // object entry in src/theme.js since the component isn't exported).
 // If you adopt another Mantine input with its own local size default
@@ -44,13 +45,17 @@ const FONT_SIZES = {
 const SIZE_DEFAULT = { size: 'md' }
 
 export const InputTheme = Input.extend({
-  classNames: { wrapper: classes.wrapper },
+  classNames: { wrapper: classes.wrapper, input: classes.input },
   defaultProps: SIZE_DEFAULT,
+  // Every field takes its corners from the theme, whatever `radius` a call
+  // site passes: Mantine writes that prop inline, and these vars run after it.
   vars: (_theme, props) => {
+    const radius = { '--input-radius': 'var(--hoop-field-radius)' }
     const fz = FONT_SIZES[props.size]
-    if (!fz) return { wrapper: {} }
+    if (!fz) return { wrapper: radius }
     return {
       wrapper: {
+        ...radius,
         '--input-height': `var(--hoop-control-height-${props.size})`,
         '--input-fz': fz,
         // Multiline inputs (MultiSelect, TagsInput, PillsInput, Textarea)
@@ -71,6 +76,7 @@ export const InputTheme = Input.extend({
 })
 
 export const InputBaseTheme = InputBase.extend({ defaultProps: SIZE_DEFAULT })
+export const PasswordInputTheme = PasswordInput.extend({ defaultProps: SIZE_DEFAULT })
 export const TextareaTheme = Textarea.extend({ defaultProps: SIZE_DEFAULT })
 export const MultiSelectTheme = MultiSelect.extend({ defaultProps: SIZE_DEFAULT })
 export const TagsInputTheme = TagsInput.extend({ defaultProps: SIZE_DEFAULT })
@@ -107,6 +113,9 @@ export const ComboboxTheme = Combobox.extend({
 // to match the section headings they sit under. Four Create forms each carried
 // a private CSS-module copy of this rule before it moved here.
 export const InputWrapperTheme = Input.Wrapper.extend({
+  // A bare Input.Wrapper (around a SegmentedControl, a custom control) gets the
+  // field size too, so its description matches every other field's.
+  defaultProps: SIZE_DEFAULT,
   styles: { label: { fontWeight: 700 } },
   vars: (_theme, props) => {
     const fz = FONT_SIZES[props.size]

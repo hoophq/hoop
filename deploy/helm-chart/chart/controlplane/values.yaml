@@ -69,6 +69,11 @@ config:
   POSTGRES_DB_URI: ''
   # 'postgres://<user>:<pwd>@<db-host>:<port>/<dbname>'
 
+  ## Most PostgreSQL connections one pod opens; past it a query waits in
+  ## process instead of taking a server slot. For several replicas prefer
+  ## postgresPool.connectionBudget below, which does the division.
+  # POSTGRES_MAX_OPEN_CONNS: '50'
+
   # -- REQUIRED. The address the web app and every sidecar reach this on. Must
   # carry a scheme: appconfig parses it with url.Parse, and without one the
   # hostname is read as a URL path and every route is mounted under it.
@@ -123,6 +128,40 @@ config:
   # TLS_CERT: ''
   # TLS_KEY: ''
 
+  ## Boot-time organization settings, applied to the default organization at
+  ## every boot, so a rotated value replaces the stored one.
+  # The signed license JSON itself (starts with '{') or the path of a file
+  # that holds it, such as one mounted by extraVolumes. A bad document stops
+  # startup.
+  # HOOP_LICENSE: ''
+  # Analytics of the default organization, set at every boot. Without an
+  # enterprise license it is always identified. With one: 'enabled' forces
+  # identified, 'disabled' forces disabled, unset keeps the stored mode (a
+  # new organization starts disabled).
+  # ANALYTICS_TRACKING: ''
+  # UUID the default organization is created with on a fresh database, so
+  # API_KEY can be set before the first boot. It never renames an existing one.
+  # ORG_ID: ''
+
+  ## OpenTelemetry: the control plane pushes its own metrics (sidecar
+  ## handshakes, session event ingest, database pool, API latency) to an OTLP
+  ## collector. Off while the endpoint is empty. Nothing scrapes this process.
+  ## Same transports as the sidecar `telemetry` block, so one collector serves
+  ## both. The names are the standard OTEL_* ones with a HOOP_ prefix: a
+  ## platform can inject the standard ones into every pod. A malformed value
+  ## stops startup.
+  # HOOP_OTEL_EXPORTER_OTLP_ENDPOINT: 'otel-collector:4317'   # a URL, or host:port for grpc
+  # HOOP_OTEL_EXPORTER_OTLP_PROTOCOL: 'grpc'                  # grpc | http/protobuf
+  # HOOP_OTEL_EXPORTER_OTLP_HEADERS: ''                       # k=v,k2=v2, values URL-encoded
+  # HOOP_OTEL_EXPORTER_OTLP_INSECURE: 'false'                 # true sends a host:port endpoint in the clear
+  # HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE: ''                   # PEM file with the collector's CA, via extraVolumes
+  # HOOP_OTEL_EXPORTER_OTLP_TIMEOUT: '10000'                  # milliseconds per export
+  # HOOP_OTEL_METRIC_EXPORT_INTERVAL: '60000'                 # milliseconds between exports
+  # HOOP_OTEL_TRACES_SAMPLER: ''                              # empty sends no spans; e.g. parentbased_traceidratio
+  # HOOP_OTEL_TRACES_SAMPLER_ARG: ''                          # the ratio, 0 to 1
+  # HOOP_OTEL_SERVICE_NAME: 'hoop-control-plane'              # the gateway chart's default is hoop-gateway
+  # HOOP_OTEL_RESOURCE_ATTRIBUTES: ''                         # e.g. deployment.environment=prod
+
 # -- Define extra secret as environment variables.
 #
 # Also the way through for any key this chart declines to render: the exclusion
@@ -162,6 +201,26 @@ replicas: 1
 # rewritten when the review settles.
 deploymentStrategy:
   type: Recreate
+
+# -- PostgreSQL connections for the whole release.
+#
+# The database serves the sum over every pod, so size the sum: 2-4 x the
+# database's vCPUs is where throughput peaks; past that, connections only
+# queue on the CPU. The chart divides the budget by the pods that can run at
+# once (replicas, plus maxSurge unless the strategy is Recreate) and starts
+# each with the result as POSTGRES_MAX_OPEN_CONNS, so the sum holds once a
+# rollout settles. A budget below that pod count fails the render.
+#
+# The sum is the steady state. With RollingUpdate a stopping pod keeps its
+# pool for up to 10 seconds while its replacement already runs, and a pod
+# from before a replicas change keeps the cap it started with; for those
+# seconds the sum can reach about twice the budget. Keep twice the budget
+# below max_connections minus the reserved slots. Recreate removes every
+# old pod before it creates one, so it never overlaps.
+# Set this or config.POSTGRES_MAX_OPEN_CONNS, not both.
+postgresPool:
+  connectionBudget: null
+  # connectionBudget: 8   # a 2 vCPU database
 
 # -- Readiness and liveness probes. OFF by default.
 #

@@ -4,7 +4,7 @@ import Accordion from '@/components/Accordion'
 import Badge from '@/components/Badge'
 import Button from '@/components/Button'
 import { SOURCE_SIDECAR, featureList, opaSummary, overridesOPA, resolveOPA } from '../features'
-import { MODE_OBSERVE, SOURCE_DISTRIBUTED, SOURCE_LISTENER } from '../resolve'
+import { MODE_ENFORCE, MODE_OBSERVE, SOURCE_DISTRIBUTED, SOURCE_LISTENER } from '../resolve'
 import classes from './FeatureAccordions.module.css'
 
 const SOURCE_LABELS = {
@@ -39,6 +39,16 @@ function RuleRow({ rule, onEdit }) {
           {rule.flag}
         </Badge>
       )}
+      {rule.mode === MODE_OBSERVE && (
+        <Badge tag variant="warning">
+          Observe
+        </Badge>
+      )}
+      {rule.mode === MODE_ENFORCE && (
+        <Badge tag variant="light" color="gray">
+          Enforce
+        </Badge>
+      )}
       <SourceBadge source={rule.source} />
       {onEdit && (
         <Button variant="subtle" size="compact-xs" leftSection={<SquarePen size={14} />} onClick={onEdit}>
@@ -52,7 +62,7 @@ function RuleRow({ rule, onEdit }) {
 function FeatureIcon({ feature }) {
   const Icon = feature.icon
   return (
-    <Text span c={`${feature.color}.6`} lh={1}>
+    <Text span c={`var(--mantine-color-${feature.color}-filled)`} lh={1}>
       <Icon size={16} aria-hidden="true" />
     </Text>
   )
@@ -98,13 +108,20 @@ function EmptyFeatureRow({ feature, observing, onAdd, blocked }) {
 
 /**
  * Without a `listener` it reads the sidecar's defaults, the top-level blocks
- * every lane inherits; with one, what that lane resolves to. Both include the
- * rules the control plane distributes, which are never in the stored document.
- * `actions` adds Add per feature and Edit on distributed rules; rules embedded
- * in the document have no form here.
+ * every lane inherits, plus each lane's own rules unless `defaultsOnly`; with
+ * one, what that lane resolves to. Both include the rules the control plane
+ * distributes, which are never in the stored document. `actions` adds Add per
+ * feature and Edit on distributed rules; rules embedded in the document have no
+ * form here.
  */
-export default function FeatureAccordions({ listener = null, config, boundRules, includeLanes = false, flush = false, actions }) {
-  const features = featureList(listener, config, boundRules, { includeLanes })
+export default function FeatureAccordions({
+  listener = null,
+  config,
+  boundRules,
+  defaultsOnly = false,
+  actions,
+}) {
+  const features = featureList(listener, config, boundRules, { defaultsOnly })
   // The sidecar's endpoint is a Global settings row; a lane speaks only on override.
   const ownOPA = overridesOPA(listener)
   const opa = ownOPA ? resolveOPA(listener, config) : null
@@ -113,7 +130,6 @@ export default function FeatureAccordions({ listener = null, config, boundRules,
     <Stack gap="sm">
       <Accordion
         variant="filled"
-        radius={flush ? 0 : 'md'}
         multiple
         classNames={{ item: classes.item, control: classes.control, label: classes.label, panel: classes.panel, content: classes.content }}
       >
@@ -162,7 +178,7 @@ export default function FeatureAccordions({ listener = null, config, boundRules,
                   <Stack gap={0}>
                     {feature.rules.map((rule, i) => (
                       <div key={rule.id}>
-                        {i > 0 && <Divider color="gray.2" />}
+                        {i > 0 && <Divider />}
                         <RuleRow
                           rule={rule}
                           onEdit={

@@ -60,6 +60,46 @@ Under `controlPlane.url` or `existingConfigMap` the chart cannot see the
 config, so that check does not run and putting admin on 19000 is yours to get
 right.
 
+Port 19000 serves only `/healthz`, `/readyz` and the token-gated ICA
+`POST /v1/drain`. The read routes (`/stats`, `/metrics`,
+`/config`, `/events`, `/api/*`) have no authentication and are on a separate
+listener, `config.admin.api_listen`, off unless set. The chart does not
+declare or publish it; reach it with `kubectl port-forward`:
+
+```yaml
+config:
+  admin:
+    listen: '0.0.0.0:19000'
+    api_listen: '127.0.0.1:19002'
+```
+
+`/readyz` answers 200 once a config is loaded and every lane serves, and its
+JSON body says what is not: `config_loaded`, `lanes_open` with each lane's
+state, `valid_license`, `connected_to_control_plane`. A control plane lost
+after boot shows in the body only; it never makes the pod unready. The
+kubelet never shows a probe's body; read it through a port-forward, which
+stays in the foreground, so run the two commands in two terminals:
+
+```sh
+kubectl port-forward deploy/<deployment> 19000   # terminal 1
+curl -s localhost:19000/readyz                    # terminal 2
+```
+
+`<deployment>` is `<release>-hoopsidecar`, or `<release>` itself when the
+release name already contains `hoopsidecar` (`fullnameOverride` replaces
+both); `kubectl get deploy -l app.kubernetes.io/instance=<release>` prints it.
+
+Under `controlPlane.url`, the admin server binds only after the first
+handshake, so while the sidecar waits for the control plane the probes on
+19000 read a refused connection: the startup probe counts it as not started,
+and the pod is not ready. The chart keeps every probe on 19000, because images
+older than ENG-852 serve no other health port.
+
+The container sets `terminationMessagePolicy: FallbackToLogsOnError`. When the
+relay exits with an error, `kubectl describe pod` shows the end of its log as
+the termination message: a refused token, a config this build cannot load, a
+control plane that did not answer within 5 minutes.
+
 **Lane ports are not declared on the pod.** A `containerPort` is informational
 in Kubernetes, and a lane bound to a unix socket has no port at all.
 
@@ -134,7 +174,8 @@ under `deploy/docker-compose/` binds:
 
 | Port | Lane |
 |---|---|
-| 19000 | admin: `/healthz`, `/stats`, `/config`, `/events`, `/api/*` |
+| 19000 | admin: `/healthz`, `/readyz`, `POST /v1/drain` |
+| 19002 | admin API (`admin.api_listen`, off unless set, not published): `/stats`, `/metrics`, `/config`, `/events`, `/api/*` |
 | 15432 | postgres |
 | 18080 | http |
 | 11433 | mssql |
@@ -155,7 +196,6 @@ under `deploy/docker-compose/` binds:
 | `existingConfigMap` | Mount a ConfigMap you manage instead, key `config.yaml`. Mutually exclusive with `config` |
 | `configRevision` | Rollout trigger for `existingConfigMap`. Change it whenever that ConfigMap's content changes, or the pods never pick it up |
 | `license` | License document or a path to one → `HOOP_LICENSE`. Changing it rolls the pods; see "Rotating the license without a restart" |
-| `adminSecret` | Secret that `PUT /license` on the admin port asks for → `HOOP_SIDECAR_ADMIN_SECRET`. Empty turns the endpoint off |
 | `controlPlane.url` | Control Plane to take the running config from → `HOOP_CONTROL_PLANE_URL` |
 | `controlPlane.token` | Token from the sidecar's registration → `HOOP_SIDECAR_TOKEN`. Exclusive with `controlPlane.identity` |
 | `controlPlane.identity` | Authenticate with the pod's own identity instead of a token → `HOOP_SIDECAR_IDENTITY_TYPE`. `kubernetes` mounts a projected token with audience `controlPlane.identityAudience` and sets `HOOP_SIDECAR_IDENTITY_TOKEN_FILE` to it; `gcp` reads a Google ID token from the metadata server; `spiffe` reads a JWT-SVID from the Workload API socket the chart mounts (see `spiffe.*`). The control plane creates the sidecar on first contact; see "Service account identity" below |
@@ -176,7 +216,9 @@ under `deploy/docker-compose/` binds:
 | `service.enabled` | A Service for the admin port, 19000 only. Default `true` |
 | `laneServices` | Map of Services publishing lane ports. One Service per entry; empty by default |
 | `service.type` | Default `ClusterIP` |
-| `probe.initialDelaySeconds`, `probe.periodSeconds` | Probe timing. The port is fixed at 19000 |
+| `probe.port` | Where the probes go. Default `19000`, the admin port; setting it skips the render check on `config.admin.listen` |
+| `probe.initialDelaySeconds`, `probe.periodSeconds` | Probe timing |
+| `probe.startupPath`, `probe.startupPeriodSeconds`, `probe.startupFailureThreshold` | The startup probe, always on. Default `/healthz`, every 5 s, 120 failures. The admin server binds only after the first control plane handshake, which the relay retries for up to 5 minutes while the plane is down; keep the budget above that, or the kubelet restarts a relay that is still retrying. ICA deployments set `/readyz` |
 | `service.annotations` | Annotations on the Service |
 | `extraVolumes` / `extraVolumeMounts` | For what the config references by path: CA files, credentials |
 | `nameOverride`, `fullnameOverride` | Change the name chart-owned resources are built from |
@@ -184,6 +226,7 @@ under `deploy/docker-compose/` binds:
 | `deploymentStrategy` | Default `RollingUpdate` |
 | `resources` | CPU/memory requests and limits |
 | `nodeSelector`, `tolerations`, `affinity` | Pod assignment |
+| `runtimeClassName` | Pod RuntimeClass. Empty by default. `nvidia` for the `-ica-gpu` image on nodes where the NVIDIA runtime is not the containerd default; see `deploy/ica-sidecar/examples/gpu/` |
 | `podAnnotations`, `deploymentAnnotations` | Annotations |
 | `podLabels` | Extra labels on the pod template, not the selector. A key the chart sets itself is refused |
 | `serviceAccount.create`, `serviceAccount.name`, `serviceAccount.annotations` | Service account. `name` with `create: false` points at an existing one (GKE Workload Identity) |
@@ -202,12 +245,14 @@ hoop start sidecar --config my-config.yaml --validate
 
 ## The image
 
-`hoophq/hoopsidecar` publishes two flavours of `Dockerfile.sidecar`:
+`hoophq/hoopsidecar` publishes these flavours of `Dockerfile.sidecar`:
 
 | Tag | Base |
 |---|---|
 | `<version>`, and `latest` | Ubuntu 24.04 LTS + the `hoop` binary |
 | `<version>-distroless` | distroless static + the `hoop` binary |
+| `<version>-ica` | Ubuntu 24.04 LTS + `hoop-inspect` with the Citrix ICA engine, tesseract, ONNX Runtime and the NER model |
+| `<version>-ica-gpu` | The ICA engine on TurboOCR and CUDA NER. Linux amd64 only, and published only for releases where the GPU runtime asset is configured (`deploy/ica-sidecar/GPU.md`). Needs a GPU node pool, `resources.limits.nvidia.com/gpu` and `/readyz` probes: `deploy/ica-sidecar/examples/gpu/` is a complete values file |
 
 The Ubuntu flavour carries no suffix — it is the image, and `latest` points at
 it. It keeps a shell, so the default is the flavour you can `kubectl exec` into.
@@ -280,10 +325,10 @@ rotating `HOOP_SIDECAR_TOKEN` or `HOOP_LICENSE` there, change `configRevision`
 
 ## Rotating the license without a restart
 
-`license` is an environment variable, so changing it rolls the pods. Two ways
-keep them up.
+`license` is an environment variable, so changing it rolls the pods. To keep
+them up, mount the license from a Secret.
 
-**Mount it from a Secret.** Point `license` at the mounted path. The relay
+Point `license` at the mounted path. The relay
 stats the file every ten seconds and puts a replaced document in force; the
 kubelet updates the mounted Secret on its sync period. Mount the directory,
 not a `subPath`, which is never updated.
@@ -305,26 +350,12 @@ kubectl create secret generic hoop-sidecar-license \
   --from-file=license.json=./license.json --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-**Send it to the admin port.** Set `adminSecret` (or `HOOP_SIDECAR_ADMIN_SECRET`
-in `existingSecret`), then `PUT` the document to each pod. It lasts until the
-license source changes or the pod restarts, so also update the source.
-
-The admin port speaks plain HTTP, so the bearer secret must not cross a
-network someone else can read. Reach each pod through `kubectl port-forward`,
-which carries the request over the API server's TLS connection:
-
-```bash
-kubectl port-forward pod/<pod> 19000:19000 &
-curl -X PUT --data-binary @license.json \
-  -H "Authorization: Bearer $ADMIN_SECRET" http://127.0.0.1:19000/license
-```
-
 Under a control plane that owns the license, set it in the control plane;
-both ways are refused.
+a mounted file is ignored.
 
 ## Environment variables
 
-Eleven come from the Secret `sidecar-config`, plus `SPIFFE_ENDPOINT_SOCKET`
+Ten come from the Secret `sidecar-config`, plus `SPIFFE_ENDPOINT_SOCKET`
 when the socket is mounted. Four are set directly on the container because
 they default to downward-API fields, which a Secret cannot express:
 
@@ -332,7 +363,6 @@ they default to downward-API fields, which a Secret cannot express:
 |---|---|
 | `HOOP_SIDECAR_CONFIG` | Set to the mount path when `config` or `existingConfigMap` is used |
 | `HOOP_LICENSE` | `license` |
-| `HOOP_SIDECAR_ADMIN_SECRET` | `adminSecret` |
 | `HOOP_CONTROL_PLANE_URL` | `controlPlane.url` |
 | `HOOP_SIDECAR_TOKEN` | `controlPlane.token` |
 | `HOOP_SIDECAR_IDENTITY_TYPE` | `controlPlane.identity`: empty, `kubernetes`, `gcp` or `spiffe` |

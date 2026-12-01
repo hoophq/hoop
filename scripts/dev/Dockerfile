@@ -1,4 +1,4 @@
-FROM hoophq/agent-tools:noble-20260709-6890906
+FROM hoophq/agent-tools:noble-20260807-a473330
 
 # A cloud sandbox re-signs TLS with its own CA. run.sh copies it into
 # scripts/dev/extra-ca/ when HOOPDEV_CA_CERT is set; otherwise the folder holds

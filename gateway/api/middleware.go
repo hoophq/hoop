@@ -162,6 +162,12 @@ func (r *catchAll5xxResponseBodyWriter) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
+// Unwrap lets http.ResponseController reach the connection, e.g. to set a
+// read deadline.
+func (r *catchAll5xxResponseBodyWriter) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
 func sentryCatchAll5xxMiddleware(c *gin.Context) {
 	defer c.Next()
 
@@ -258,7 +264,7 @@ func (a *Api) AuditMiddleware() gin.HandlerFunc {
 		// Snapshot everything the audit entry needs while still on the request
 		// goroutine. The audit write is dispatched asynchronously below, and
 		// gin.Context (plus the wrapped writer) must not be read from that
-		// goroutine: outer middlewares (otelgin, sentry) mutate the context
+		// goroutine: outer middlewares (sentry) mutate the context
 		// during request teardown, which races a goroutine that outlives the
 		// handler. Reading here — before returning — keeps all context access
 		// single-threaded.

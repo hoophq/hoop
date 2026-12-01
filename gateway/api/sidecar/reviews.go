@@ -1,12 +1,14 @@
 package apisidecar
 
 import (
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,9 +26,12 @@ import (
 	"github.com/hoophq/hoop/gateway/appconfig"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/services"
+	"github.com/hoophq/hoop/gateway/services/approvalrouting"
 	slackservice "github.com/hoophq/hoop/gateway/slack"
 	slackplugin "github.com/hoophq/hoop/gateway/transport/plugins/slack"
+	"github.com/hoophq/hoop/sidecar/analyzer"
 	"github.com/hoophq/hoop/sidecar/daemon"
+	"github.com/lib/pq"
 	"gorm.io/gorm"
 )
 
@@ -74,10 +79,27 @@ func (e ruleNotAuthorized) Error() string {
 	return fmt.Sprintf("listener %q is not configured to use approval rule %q", e.listenerName, e.ruleName)
 }
 
+// levelNotAuthorized is ruleNotAuthorized for a filing under a risk level:
+// one message for a listener the stored configuration does not have, a level
+// that does not hold, and a level with no human approver.
+type levelNotAuthorized struct {
+	listenerName, level string
+	handoff             bool
+}
+
+func (e levelNotAuthorized) Error() string {
+	through := ""
+	if e.handoff {
+		through = " through a hand-off"
+	}
+	return fmt.Sprintf("listener %q is not configured to hold the %s risk level%s for a human approver",
+		e.listenerName, e.level, through)
+}
+
 // PostReview
 //
 //	@Summary		Create Sidecar Approval Request
-//	@Description	Register an approval request for a statement a sidecar held. The sidecar is taken from the token, never the body. An approval request for the same bytes past its deadline is expired and a new one is filed.
+//	@Description	Register an approval request for a statement a sidecar held. The sidecar is taken from the token, never the body. An approval request for the same bytes past its deadline is expired and a new one is filed. With risk_level, the groups of the listener's analyzer approvers entry for that level decide who approves. With handoff, the level is ai-handoff and its hand-off agent selected require_approval.
 //	@Tags			Sidecars
 //	@Accept			json
 //	@Produce		json
@@ -105,6 +127,10 @@ func PostReview(c *gin.Context) {
 			"listener_name is %d bytes, over %d", n, models.MaxSidecarListenerNameBytes)})
 		return
 	}
+	if err := checkFilingFields(req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+		return
+	}
 
 	// Decoded here so a human never sees base64. The raw bytes are capped and
 	// hashed; the blobs and Slack get displayStatement(raw).
@@ -118,6 +144,11 @@ func PostReview(c *gin.Context) {
 		c.JSON(http.StatusRequestEntityTooLarge, gin.H{
 			"message": fmt.Sprintf("statement is larger than %d bytes", maxStatementBytes),
 		})
+		return
+	}
+
+	if req.RiskLevel != "" {
+		postLevelReview(c, sidecar, req, statement)
 		return
 	}
 
@@ -150,7 +181,106 @@ func PostReview(c *gin.Context) {
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed building the approval policy")
 		return
 	}
+	fileHeldStatement(c, sidecar, req, statement, ruleFiling(rule, policy))
+}
 
+// ruleFiling files under an approval rule: its groups, minimum, force
+// groups and limits.
+func ruleFiling(rule *models.AccessRequestRule, policy *services.ReviewPolicy) sidecarFiling {
+	return sidecarFiling{
+		key:         models.SidecarReviewKey{RuleName: rule.Name},
+		label:       fmt.Sprintf("rule %q", rule.Name),
+		ruleName:    &rule.Name,
+		policy:      policy,
+		forceGroups: rule.ForceApprovalGroups,
+		pendingTTL:  rule.PendingTTLSec,
+		approvalTTL: rule.ApprovalTTLSec,
+	}
+}
+
+// checkFilingFields refuses a body that names a rule and a risk level, or
+// neither, and handoff without a risk level.
+func checkFilingFields(req openapi.SidecarReviewRequest) error {
+	switch {
+	case req.RiskLevel == "" && req.ApprovalRule == "":
+		return errors.New("approval_rule or risk_level is required")
+	case req.RiskLevel == "" && req.Handoff:
+		return errors.New("handoff is read only with risk_level")
+	case req.RiskLevel == "":
+		return nil
+	case !analyzer.RiskLevel(req.RiskLevel).Valid():
+		return fmt.Errorf("risk_level %q is not high, medium or low", req.RiskLevel)
+	case req.ApprovalRule != "":
+		return errors.New("approval_rule and risk_level are exclusive")
+	}
+	return nil
+}
+
+// postLevelReview files a statement held under a risk level. The level's
+// approvers entry in the listener's composed analyzer block decides who
+// approves; the body only names the level, and with handoff, that the
+// level's hand-off agent selected the hold.
+func postLevelReview(c *gin.Context, sidecar *models.Sidecar, req openapi.SidecarReviewRequest, statement []byte) {
+	level := analyzer.RiskLevel(req.RiskLevel)
+	approver, ruleName, protocol, err := authorizedRiskLevel(models.DB, sidecar, req.ListenerName, level, req.Handoff)
+	if err != nil {
+		var refusal levelNotAuthorized
+		if errors.As(err, &refusal) {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"message": refusal.Error()})
+			return
+		}
+		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed loading the risk level")
+		return
+	}
+	label := fmt.Sprintf("the %s risk level", level)
+	if req.Handoff {
+		label += " through a hand-off"
+	}
+	filing := sidecarFiling{
+		key:        models.SidecarReviewKey{RiskLevel: string(level), ViaHandoff: req.Handoff},
+		label:      label,
+		policy:     services.ReviewPolicyForLevel(sidecar.OrgID, approver),
+		level:      string(level),
+		viaHandoff: req.Handoff,
+		protocol:   protocol,
+	}
+	// A level with routing files to the groups the routing step selects,
+	// once fileHeldStatement knows the review is new.
+	if approver != nil && approver.Routing != nil {
+		filing.routing = approver.Routing
+	}
+	// The limits are those of the block's approval_rule: an older build files
+	// this level under that rule, so both builds get the same limits.
+	if ruleName != "" {
+		orgID, err := uuid.Parse(sidecar.OrgID)
+		if err != nil {
+			httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed parsing the sidecar organization id")
+			return
+		}
+		rule, err := models.GetAccessRequestRuleByName(models.DB, ruleName, orgID)
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			rule = nil
+		case err != nil:
+			httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed loading the approval limits")
+			return
+		}
+		if rule != nil && rule.AccessType == models.AccessTypeSidecar {
+			for name, ttl := range map[string]*int{"pending_ttl_sec": rule.PendingTTLSec, "approval_ttl_sec": rule.ApprovalTTLSec} {
+				if err := services.CheckSidecarReviewTTL(name, ttl); err != nil {
+					c.JSON(http.StatusUnprocessableEntity, gin.H{"message": fmt.Sprintf("access request rule %q: %v", rule.Name, err)})
+					return
+				}
+			}
+			filing.pendingTTL, filing.approvalTTL = rule.PendingTTLSec, rule.ApprovalTTLSec
+		}
+	}
+	fileHeldStatement(c, sidecar, req, statement, filing)
+}
+
+// fileHeldStatement answers from the live review of these bytes, or files a
+// new one under filing.
+func fileHeldStatement(c *gin.Context, sidecar *models.Sidecar, req openapi.SidecarReviewRequest, statement []byte, filing sidecarFiling) {
 	// The exact bytes bind the approval to one statement. The sidecar's analyzer
 	// cache key strips literals, and a key of that shape would let an approval
 	// of `DELETE ... WHERE id = 1` release `id = 999`.
@@ -164,10 +294,13 @@ func PostReview(c *gin.Context) {
 	// consumed before the re-read. Either way one more pass settles it.
 	// One clock for both, so the insert expires the holder the read found lapsed.
 	now := time.Now().UTC()
+	// decision is the routing of the review this request files, made once:
+	// a second pass after a lost race reuses it.
+	var decision *approvalrouting.RouteDecision
 	const attempts = 2
 	for range attempts {
 		rev, err := models.GetLiveSidecarReview(models.DB, sidecar.OrgID, sidecar.ID,
-			req.ListenerName, rule.Name, statementHash, now)
+			req.ListenerName, filing.key, statementHash, now)
 		switch {
 		case err == nil:
 			answerExistingReview(c, sidecar, req.ListenerName, rev, time.Now().UTC(), req.Reserve)
@@ -177,7 +310,20 @@ func PostReview(c *gin.Context) {
 			return
 		}
 
-		rev, expiredIDs, err := createSidecarReview(sidecar, req.ListenerName, display, statementHash, rule, policy, now)
+		// Routing runs only for a new review, before it exists, so its
+		// group rows are the routed groups alone. Its time counts inside
+		// the hold: the deadline runs from now.
+		if filing.routing != nil && decision == nil {
+			decision, err = routeFiling(c.Request.Context(), sidecar, req, statement, filing)
+			if err != nil {
+				httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed routing the sidecar approval request")
+				return
+			}
+			filing.policy = services.ReviewPolicyForGroups(sidecar.OrgID, decision.Groups)
+			filing.routingRecord = decision.Record
+		}
+
+		rev, expiredIDs, err := createSidecarReview(sidecar, req.ListenerName, display, statementHash, filing, now)
 		switch {
 		case errors.Is(err, gorm.ErrDuplicatedKey):
 			// A racing request filed first. Look again rather than answer: its
@@ -201,7 +347,7 @@ func PostReview(c *gin.Context) {
 			}
 		}
 
-		answerFiledReview(c, sidecar, req, rule, rev, display)
+		answerFiledReview(c, sidecar, req, filing.label, rev, display, decision)
 		return
 	}
 
@@ -438,9 +584,9 @@ func authenticatedSidecar(c *gin.Context) *models.Sidecar {
 // answerFiledReview reports a review this request filed. Forward is false: it
 // was filed a moment ago and no human has seen it.
 func answerFiledReview(c *gin.Context, sidecar *models.Sidecar, req openapi.SidecarReviewRequest,
-	rule *models.AccessRequestRule, rev *models.Review, display string) {
+	label string, rev *models.Review, display string, decision *approvalrouting.RouteDecision) {
 	log.With("sid", rev.SessionID, "review-id", rev.ID, "sidecar", sidecar.Name,
-		"listener", req.ListenerName, "rule", rule.Name).
+		"listener", req.ListenerName, "under", label).
 		Infof("registered a sidecar review")
 
 	// TrackEvent, not TrackRequest: this request has no user, and TrackRequest
@@ -461,7 +607,7 @@ func answerFiledReview(c *gin.Context, sidecar *models.Sidecar, req openapi.Side
 	//
 	// Nothing in the response depends on it: the review is already persisted
 	// and visible to an approver either way.
-	go notifySlack(sidecar, rev, req.ListenerName, display)
+	go notifyFiledReview(sidecar, rev, req.ListenerName, display, decision)
 
 	// Forward is false: the review was filed a moment ago and no human has
 	// seen it. The sidecar denies this statement and carries the review id.
@@ -574,15 +720,83 @@ func trackConsumedReview(sidecar *models.Sidecar, listenerName string) {
 	})
 }
 
+// notifyFiledReview tells the approvers a review exists: through the
+// integrations the routing selected, else as before routing (notifySlack).
+// A routed notification that reaches nobody falls back to notifySlack too.
+func notifyFiledReview(sidecar *models.Sidecar, rev *models.Review, listenerName, display string,
+	decision *approvalrouting.RouteDecision) {
+	if !decision.Notifies() {
+		notifySlack(sidecar, rev, listenerName, display, nil)
+		return
+	}
+	unrouted := func(skip []string) bool { return notifySlack(sidecar, rev, listenerName, display, skip) }
+	approvalrouting.Notify(context.Background(), models.DB, sidecar.OrgID, decision,
+		routingCard(sidecar, rev, listenerName, display), unrouted)
+}
+
+// routeFiling runs the shared routing step for a new review of this
+// listener. The sidecar is no user: the requester is the principal the
+// body names, and the model reads the shape of the raw statement only.
+func routeFiling(ctx context.Context, sidecar *models.Sidecar, req openapi.SidecarReviewRequest, statement []byte,
+	filing sidecarFiling) (*approvalrouting.RouteDecision, error) {
+	listenerName := req.ListenerName
+	connection := listenerName
+	mirror, err := models.GetSidecarMirror(models.DB, sidecar.OrgID, sidecar.ID, listenerName)
+	switch {
+	case err == nil:
+		connection = mirror.Name
+	case !errors.Is(err, gorm.ErrRecordNotFound):
+		return nil, fmt.Errorf("failed reading the listener's mirror connection: %w", err)
+	}
+	// Detached from the request: a sidecar that hangs up must not turn the
+	// decision into a timeout fallback for the review it already waits on.
+	return approvalrouting.RouteReview(context.WithoutCancel(ctx), models.DB, approvalrouting.RouteInput{
+		OrgID:        sidecar.OrgID,
+		Principal:    req.Principal,
+		SidecarID:    sidecar.ID,
+		ListenerName: listenerName,
+		Connection:   connection,
+		Protocol:     filing.protocol,
+		RiskLevel:    filing.level,
+		Statement:    string(statement),
+		Routing:      *filing.routing,
+	})
+}
+
+// routingCard is the review message newSlackReviewRequest describes, for
+// any integration.
+func routingCard(sidecar *models.Sidecar, rev *models.Review, listenerName, display string) approvalrouting.ReviewCard {
+	msg := newSlackReviewRequest(sidecar, rev, listenerName, display)
+	return approvalrouting.ReviewCard{
+		ReviewID:        msg.ID,
+		SessionID:       msg.SessionID,
+		Requester:       msg.Name,
+		RequesterEmail:  msg.Email,
+		RequesterGroups: msg.UserGroups,
+		Connection:      msg.Connection,
+		ConnectionType:  msg.ConnectionType,
+		Sidecar:         sidecar.Name,
+		Listener:        listenerName,
+		RiskLevel:       rev.RiskLevel.String,
+		Statement:       msg.Script,
+		ApprovalURL:     msg.WebappURL,
+		Groups:          msg.ApprovalGroups,
+		ExpiresAt:       msg.ExpiresAt,
+	}
+}
+
 // notifySlack posts the review to the org's Slack channel, so a human learns it
-// exists rather than finding it by looking.
+// exists rather than finding it by looking. It reports whether a channel
+// accepted the message. A channel in skip is not posted to: the routed post
+// already tried it, and it refused, or its answer was lost and a second
+// message would be a duplicate whose buttons nothing rewrites.
 //
 // Slack is optional everywhere else in this codebase and stays optional here:
 // an org that has not configured it gets no message and no error.
-func notifySlack(sidecar *models.Sidecar, rev *models.Review, listenerName, display string) {
+func notifySlack(sidecar *models.Sidecar, rev *models.Review, listenerName, display string, skip []string) bool {
 	slackSvc := slackservice.GetServiceInstance(sidecar.OrgID)
 	if slackSvc == nil {
-		return
+		return false
 	}
 
 	// The listener's channels, else the org default channel as a fallback.
@@ -594,10 +808,21 @@ func notifySlack(sidecar *models.Sidecar, rev *models.Review, listenerName, disp
 			Warnf("failed reading the listener slack channels, posting to the default channel only, reason=%v", err)
 		channels = nil
 	}
-	if len(channels) == 0 && slackSvc.DefaultChannel() == "" {
+	if len(channels) == 0 {
+		if def := slackSvc.DefaultChannel(); def != "" {
+			channels = []string{def}
+		}
+	}
+	if len(channels) == 0 {
 		log.With("sid", rev.SessionID, "review-id", rev.ID).
 			Warnf("no slack channel is set for this listener or the org, nobody was notified of this review")
-		return
+		return false
+	}
+	channels = slices.DeleteFunc(channels, func(c string) bool { return slices.Contains(skip, c) })
+	if len(channels) == 0 {
+		log.With("sid", rev.SessionID, "review-id", rev.ID).
+			Warnf("the routed post already tried every slack channel of this listener, nobody was notified of this review")
+		return false
 	}
 
 	req := newSlackReviewRequest(sidecar, rev, listenerName, display)
@@ -608,7 +833,7 @@ func notifySlack(sidecar *models.Sidecar, rev *models.Review, listenerName, disp
 	if len(req.ApprovalGroups) == 0 || len(req.ApprovalGroups) >= slackplugin.SlackMaxButtons {
 		log.With("review-id", rev.ID).Warnf("not sending a review message with %d approval groups",
 			len(req.ApprovalGroups))
-		return
+		return false
 	}
 
 	result := slackSvc.PostMessageReview(req)
@@ -617,9 +842,10 @@ func notifySlack(sidecar *models.Sidecar, rev *models.Review, listenerName, disp
 		// was not invited to. Nobody can act on this review from Slack.
 		log.With("sid", rev.SessionID, "review-id", rev.ID).
 			Warnf("no slack channel accepted the review message, nobody was notified, %v", result)
-		return
+		return false
 	}
 	log.With("sid", rev.SessionID, "review-id", rev.ID).Infof("slack review message, %v", result)
+	return true
 }
 
 // newSlackReviewRequest is what a reviewer ends up reading. Split out so the
@@ -734,13 +960,9 @@ func authorizedApprovalRule(db *gorm.DB, sidecar *models.Sidecar, listenerName, 
 	// Composition failing is not an authorization answer: it means the rules
 	// could not be read or do not fit together, so it is reported rather than
 	// rendered as a refusal the admin would look for in their reviewer list.
-	listeners := sidecar.Configuration.Listeners
-	if db != nil {
-		composed, err := services.ComposeSidecarConfiguration(db, sidecar)
-		if err != nil {
-			return nil, fmt.Errorf("failed composing the sidecar configuration: %w", err)
-		}
-		listeners = composed.Listeners
+	listeners, err := composedListeners(db, sidecar)
+	if err != nil {
+		return nil, err
 	}
 	if !listenerNamesApprovalRule(listeners, listenerName, ruleName) {
 		return nil, refuse
@@ -768,23 +990,102 @@ func authorizedApprovalRule(db *gorm.DB, sidecar *models.Sidecar, listenerName, 
 	return rule, nil
 }
 
+// authorizedRiskLevel checks that the calling sidecar may file under this
+// risk level of this listener, against the COMPOSED document as
+// authorizedApprovalRule does. With handoff the level must hand off to an
+// agent that may select require_approval. It returns the level's approvers
+// entry, the block's approval_rule ("" when it names none) and the
+// listener's protocol.
+func authorizedRiskLevel(db *gorm.DB, sidecar *models.Sidecar, listenerName string, level analyzer.RiskLevel,
+	handoff bool) (*daemon.LevelApprover, string, string, error) {
+	listeners, err := composedListeners(db, sidecar)
+	if err != nil {
+		return nil, "", "", err
+	}
+	block := listenerHoldsForHuman(listeners, listenerName, level, handoff)
+	if block == nil {
+		return nil, "", "", levelNotAuthorized{listenerName: listenerName, level: string(level), handoff: handoff}
+	}
+	// listenerHoldsForHuman found exactly one listener of this name.
+	var protocol string
+	for _, l := range listeners {
+		if l.Name == listenerName {
+			protocol = l.Protocol
+		}
+	}
+	return block.LevelApprover(level), block.ApprovalRule, protocol, nil
+}
+
+// composedListeners are the listeners of the document served to this
+// sidecar: composed with its bound rules. Without a database (the
+// authorization table tests), the stored ones.
+func composedListeners(db *gorm.DB, sidecar *models.Sidecar) ([]daemon.ListenerConfig, error) {
+	if db == nil {
+		return sidecar.Configuration.Listeners, nil
+	}
+	composed, err := services.ComposeSidecarConfiguration(db, sidecar)
+	if err != nil {
+		return nil, fmt.Errorf("failed composing the sidecar configuration: %w", err)
+	}
+	return composed.Listeners, nil
+}
+
+// listenerHoldsForHuman returns the listener's analyzer block when it holds
+// this level and its approvers entry names a human, else nil. With handoff
+// the level must be ai-handoff and allow require_approval; without it the
+// level must hold itself. Free of the database, like
+// listenerNamesApprovalRule.
+func listenerHoldsForHuman(listeners []daemon.ListenerConfig, listenerName string, level analyzer.RiskLevel,
+	handoff bool) *daemon.LaneAnalyzerConfig {
+	block := uniqueListenerAnalyzer(listeners, listenerName)
+	if block == nil {
+		return nil
+	}
+	if handoff {
+		if !services.HandoffCanHold(block, level) {
+			return nil
+		}
+	} else if analyzer.Action(services.LevelAction(block, level)).Canonical() != analyzer.ActionRequireReview {
+		return nil
+	}
+	approver := block.LevelApprover(level)
+	if approver == nil || approver.Type != analyzer.ApproverHuman {
+		return nil
+	}
+	return block
+}
+
 // listenerNamesApprovalRule reports whether the configuration SERVED to this
 // sidecar gives this listener this approval rule. It takes the listeners
 // rather than the sidecar, and is free of the database, so the whole
 // authorization table can be asserted without Postgres -- and so the caller
 // cannot forget that the document to read is the composed one.
 func listenerNamesApprovalRule(listeners []daemon.ListenerConfig, listenerName, ruleName string) bool {
-	if listenerName == "" || ruleName == "" {
+	if ruleName == "" {
 		return false
 	}
-	var analyzer *daemon.LaneAnalyzerConfig
+	// A listener with no analyzer block, or one naming a different rule,
+	// authorizes nothing. There is no inherited default: the people who may
+	// release a statement against one database are not the people who may
+	// release one against another.
+	block := uniqueListenerAnalyzer(listeners, listenerName)
+	return block != nil && block.ApprovalRule == ruleName
+}
+
+// uniqueListenerAnalyzer returns the analyzer block of the one listener with
+// this name, or nil.
+func uniqueListenerAnalyzer(listeners []daemon.ListenerConfig, listenerName string) *daemon.LaneAnalyzerConfig {
+	if listenerName == "" {
+		return nil
+	}
+	var block *daemon.LaneAnalyzerConfig
 	matches := 0
 	for _, listener := range listeners {
 		if listener.Name != listenerName {
 			continue
 		}
 		matches++
-		analyzer = listener.Analyzer
+		block = listener.Analyzer
 	}
 
 	// Listener names are NOT unique: daemon validation keys uniqueness on the
@@ -792,14 +1093,31 @@ func listenerNamesApprovalRule(listeners []daemon.ListenerConfig, listenerName, 
 	// the request says which listener but not which lane, so authorizing
 	// against either one would let the sidecar choose the looser of the two.
 	if matches != 1 {
-		return false
+		return nil
 	}
+	return block
+}
 
-	// A listener with no analyzer block, or one naming a different rule,
-	// authorizes nothing. There is no inherited default: the people who may
-	// release a statement against one database are not the people who may
-	// release one against another.
-	return analyzer != nil && analyzer.ApprovalRule == ruleName
+// sidecarFiling is the policy one filing creates a review under: an approval
+// rule, or a risk level of the listener's analyzer block.
+type sidecarFiling struct {
+	key   models.SidecarReviewKey
+	label string
+	// ruleName is nil under a risk level.
+	ruleName *string
+	// level is the risk level, "" under a rule.
+	level string
+	// viaHandoff marks a hold the hand-off agent of the level selected.
+	viaHandoff              bool
+	policy                  *services.ReviewPolicy
+	forceGroups             pq.StringArray
+	pendingTTL, approvalTTL *int
+	// protocol is the listener's protocol, set under a risk level.
+	protocol string
+	// routing is the level's AI routing; nil files to the policy as is.
+	routing *daemon.ApprovalRouting
+	// routingRecord is the routing decision the review stores.
+	routingRecord *models.ReviewRouting
 }
 
 // createSidecarReview writes the session and the review one statement needs to
@@ -810,7 +1128,7 @@ func listenerNamesApprovalRule(listeners []daemon.ListenerConfig, listenerName, 
 // so the review and the session show the resource the admin sees. A listener
 // without a mirror (a row that fell behind the reconcile) files them with the
 // listener alone.
-func createSidecarReview(sidecar *models.Sidecar, listenerName, display, statementHash string, rule *models.AccessRequestRule, policy *services.ReviewPolicy, now time.Time) (*models.Review, []string, error) {
+func createSidecarReview(sidecar *models.Sidecar, listenerName, display, statementHash string, filing sidecarFiling, now time.Time) (*models.Review, []string, error) {
 	sessionID := uuid.NewString()
 
 	mirror, err := models.GetSidecarMirror(models.DB, sidecar.OrgID, sidecar.ID, listenerName)
@@ -823,7 +1141,7 @@ func createSidecarReview(sidecar *models.Sidecar, listenerName, display, stateme
 	// settles, so the session is not optional bookkeeping.
 	sess := newSidecarSession(sidecar, sessionID, display, now)
 
-	rev := newSidecarReview(sidecar, listenerName, sessionID, statementHash, rule, policy, now)
+	rev := newSidecarReview(sidecar, listenerName, sessionID, statementHash, filing, now)
 	if mirror != nil {
 		sess.Connection = mirror.Name
 		rev.ConnectionName = mirror.Name
@@ -853,10 +1171,10 @@ func newSidecarSession(sidecar *models.Sidecar, sessionID, display string, now t
 }
 
 // newSidecarReview builds the row, and with it the whole approval policy the
-// named rule describes. Nothing in the review path spells that out, so an
+// filing describes. Nothing in the review path spells that out, so an
 // omission here is silent: without MinApprovals the review needs every group,
 // and without a group row a role cannot approve at all.
-func newSidecarReview(sidecar *models.Sidecar, listenerName, sessionID, statementHash string, rule *models.AccessRequestRule, policy *services.ReviewPolicy, now time.Time) *models.Review {
+func newSidecarReview(sidecar *models.Sidecar, listenerName, sessionID, statementHash string, filing sidecarFiling, now time.Time) *models.Review {
 	return &models.Review{
 		ID:        uuid.NewString(),
 		OrgID:     sidecar.OrgID,
@@ -880,14 +1198,17 @@ func newSidecarReview(sidecar *models.Sidecar, listenerName, sessionID, statemen
 		OwnerEmail: reviewOwnerEmail,
 		OwnerName:  ptr.String(sidecar.Name),
 
-		MinApprovals:          &policy.MinApprovals,
-		ReviewGroups:          policy.Groups,
-		ForceApprovalGroups:   rule.ForceApprovalGroups,
-		AccessRequestRuleName: &rule.Name,
+		MinApprovals:          &filing.policy.MinApprovals,
+		ReviewGroups:          filing.policy.Groups,
+		ForceApprovalGroups:   filing.forceGroups,
+		AccessRequestRuleName: filing.ruleName,
+		RiskLevel:             sql.NullString{String: filing.level, Valid: filing.level != ""},
+		ViaHandoff:            filing.viaHandoff,
+		Routing:               filing.routingRecord,
 
 		// Fixed at filing like the policy, so a rule edit moves no live review.
-		ExpiresAt:      models.SidecarReviewDeadline(now, rule.PendingTTLSec),
-		ApprovalTTLSec: copyInt(rule.ApprovalTTLSec),
+		ExpiresAt:      models.SidecarReviewDeadline(now, filing.pendingTTL),
+		ApprovalTTLSec: copyInt(filing.approvalTTL),
 
 		CreatedAt: now,
 	}
@@ -928,6 +1249,8 @@ func toOpenApiSidecarReview(r *models.Review) *openapi.Review {
 		// rule held a statement rather than only which rule it asked for.
 		AccessRequestRuleName: r.AccessRequestRuleName,
 		ForceApprovalGroups:   r.ForceApprovalGroups,
+		RiskLevel:             nullStringPtr(r.RiskLevel),
+		ViaHandoff:            r.ViaHandoff,
 
 		ExpiresAt:      r.SidecarExpiresAt(),
 		ApprovalTTLSec: r.SidecarApprovalTTLSec(),
@@ -938,12 +1261,21 @@ func toOpenApiSidecarReview(r *models.Review) *openapi.Review {
 	}
 }
 
+func nullStringPtr(v sql.NullString) *string {
+	if !v.Valid {
+		return nil
+	}
+	return &v.String
+}
+
 func toSidecarReviewStatus(r *models.Review) *openapi.SidecarReviewStatus {
 	return &openapi.SidecarReviewStatus{
 		ID:              r.ID,
 		Status:          openapi.ReviewStatusType(r.Status),
 		ListenerName:    r.ListenerName.String,
 		ApprovalRule:    ptr.ToString(r.AccessRequestRuleName),
+		RiskLevel:       r.RiskLevel.String,
+		ViaHandoff:      r.ViaHandoff,
 		CreatedAt:       r.CreatedAt,
 		DecidedAt:       reviewDecidedAt(r),
 		RejectionReason: r.RejectionReason,

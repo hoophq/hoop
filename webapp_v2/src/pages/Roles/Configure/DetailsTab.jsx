@@ -3,7 +3,7 @@ import Badge from '@/components/Badge'
 import TextInput from '@/components/TextInput'
 import { labelForManagedAttribute } from '@/features/ProtectionProfiles/constants'
 import { useConfigureRoleStore } from '@/pages/Roles/Configure/store'
-import AttributesSelect from '@/pages/Roles/Configure/sections/AttributesSelect'
+import AttributesSelect from '@/components/AttributesSelect'
 import TagsEditor from '@/components/TagsEditor'
 
 // Display labels for attribute names strip the `hoop.dev/<category>.`
@@ -48,12 +48,13 @@ export default function DetailsTab({ connection }) {
             <Badge size="sm" color="green" variant="filled">NEW</Badge>
           </Group>
           <Text size="sm" c="dimmed">
-            Properties that determine how access policies, guardrails, and
-            other features apply to this resource role. Attributes are
+            Properties that determine how access rules, Guardrails, and
+            other features apply to this Resource Role. Attributes are
             evaluated by rules you configure.
           </Text>
         </Stack>
         <AttributesSelect
+          aria-label="Attributes"
           placeholder="Select attributes"
           options={attributeOptions}
           value={drafts.attributes}
@@ -68,10 +69,10 @@ export default function DetailsTab({ connection }) {
       </Stack>
 
       <Stack gap="md">
-        <Stack gap="xs">
+        <Stack gap="xsAlt">
           <Title order={4}>Tags</Title>
           <Text size="sm" c="dimmed">
-            Labels for filtering, searching, and grouping resource roles in
+            Labels for filtering, searching, and grouping Resource Roles in
             your catalog.
           </Text>
         </Stack>

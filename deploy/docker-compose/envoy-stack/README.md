@@ -42,8 +42,9 @@ compiles in `golang:1.26-alpine`, which must be at least the `go 1.26.10`
 every module in `sidecar/` declares; `docker pull golang:1.26-alpine` if
 the build stops at `requires go >= 1.26.10`.
 
-Ports: `8443` HTTPS, `5433` postgres, `19000` sidecar admin, `9901` Envoy
-admin, `3000` Grafana, `9090` Prometheus. Inside the compose network the
+Ports: `8443` HTTPS, `5433` postgres, `19000` sidecar admin (`/healthz`,
+`/readyz`), `19002` sidecar read API (`/stats`, `/config`, `/api/*`), `9901`
+Envoy admin, `3000` Grafana, `9090` Prometheus. Inside the compose network the
 postgres listener is `envoy:5432`; 5433 is only the host-side publication,
 because a laptop usually has something on 5432 already.
 
@@ -131,6 +132,18 @@ tokeninfo and Connect Gateway, so nothing touches Google. It shows
 gateway prefix, `kubectl exec` over the HTTP/1.1 route, and the `Via` loop
 refusal when the MITM also catches the sidecar's own egress.
 
+[`mcp/`](mcp/README.md) runs one MCP session through a `protocol: mcp` lane
+in front of a test MCP server: `initialize`, `tools/list` without the tools
+an `mcp_tool` rule hides, an allowed call, a call to a hidden tool and a call
+over the `mcp_gateway` budget, then the audit rows. It runs without Envoy: the lane binds loopback only.
+
+[`reload/`](reload/README.md) edits the sidecar's config while it runs: the
+demo appends a fourth lane, which starts in place; adds a lane that cannot
+bind, which the sidecar refuses as a whole document; and removes the fourth
+lane, which stops, while a `psql` session on `appdb` stays open through all
+of it. The sidecar re-reads the file on a ten-second stat or on `SIGHUP`,
+with no restart.
+
 [`credentials/`](credentials/README.md) stacks on `gke/` and swaps the
 login: the client holds an ID token, the sidecar verifies it against the
 issuer's JWKS (`identity: {type: jwt}`; `fake-google` answers as
@@ -145,7 +158,7 @@ database's `application_name` and the audit trail still name the person.
 you can read it off the process instead of the config:
 
 ```bash
-curl -s localhost:19000/stats | python3 -m json.tool
+curl -s localhost:19002/stats | python3 -m json.tool
 ```
 
 | `addr` reads | Transport |
@@ -273,6 +286,22 @@ two, at any budget. The appdb lane carries such a rule commented out in
 `sidecar/config.yaml`, where it doubles as the worked example of a lane
 override REPLACING the default `mask.rules` rather than extending them.
 
+**Bytes the codec cannot decode go to OPA.** The `appdb-opa` lane
+(`hoop-inspect:15433`, compose network only) fronts the same database with
+OPA live. Client bytes the postgres codec cannot decode reach Rego as an
+`unknown` statement with no text and the codec's error in
+`input.metadata.parse_error`; rule `inspect` in `opa/authz.rego` refuses them
+and the connection ends. `./demo.sh` sends a Query message whose length field
+says 2, below pgwire's minimum of 4:
+
+```
+client reads: the relay could not decode this request; refusing it
+DENY  postgres unknown   appuser      parse_error: libhoop/codec/postgres: malformed
+```
+
+A lane with no OPA and no guardrail naming `unknown` still forwards such
+bytes, and the database's own parser answers.
+
 ### Tier 2b: the HTTP response
 
 On the HTTP lane Envoy is capable on the request side, and pretending
@@ -315,12 +344,12 @@ would have rewritten it.
 
 ### Check the recorded evidence
 
-The audit trail is JSONL on stdout plus a queryable store on the admin
-listener:
+The audit trail is JSONL on stdout plus a queryable store on the read API
+listener (`admin.api_listen`, port 19002):
 
 ```bash
-curl -s localhost:19000/api/sessions | python3 -m json.tool
-curl -s localhost:19000/stats        | python3 -m json.tool
+curl -s localhost:19002/api/sessions | python3 -m json.tool
+curl -s localhost:19002/stats        | python3 -m json.tool
 docker compose logs hoop-inspect | ./sidecar/read-audit.py
 ```
 
@@ -488,8 +517,8 @@ audit vocabulary and it keeps the specific word (`budget_exhausted`,
 with the word in `reason`:
 
 ```bash
-curl -s localhost:19000/api/stats | python3 -m json.tool   # by_risk
-curl -s localhost:19000/config    | python3 -m json.tool   # each lane's resolved analyzer
+curl -s localhost:19002/api/stats | python3 -m json.tool   # by_risk
+curl -s localhost:19002/config    | python3 -m json.tool   # each lane's resolved analyzer
 ```
 
 This evaluator **fails open** by default. It depends on a third-party API, and
@@ -500,19 +529,23 @@ reference in [`sidecar/README.md`](../../../sidecar/README.md) and
 
 ## Identity
 
-Every session in this stack records `principal: anonymous`, and that is honest
-rather than broken. `session.Identity` carries a Subject, and
-`proxy.Config.IdentityFn` is the seam a deployment fills from a verified JWT,
-an mTLS peer cert or a credential token
-(`sidecar/proxy/proxy.go:86-93`). The sidecar exposes it as
-`identity_header` on a listener, but the current implementation contributes
-only the peer address: extracting a header there would mean buffering ahead of
-the relay, and identity for HTTP belongs in the gate where the request is
-already parsed (`sidecar/daemon/daemon.go:650-667`).
+The httpbin lane sets `identity_header: X-Hoop-User`
+(`sidecar/config.yaml`). Envoy forwards the header OPA admitted, and the
+lane reads it on every request, so each http session is filed under its
+caller and a request naming a different user on the same pooled connection
+opens its own session. The postgres lane names the `user` from the
+StartupMessage instead.
 
-So the actor column is wired end to end and unpopulated. Filling it takes one
-function rather than an architecture change, and `X-Hoop-User` already rides
-on every request that reaches the sidecar.
+A request with no header, or a blank one, names nobody and runs as the
+connection: anonymous here, the mTLS subject on a lane that verified one.
+It is served, not refused; a policy that needs a named caller denies
+`input.context.principal == "anonymous"` itself. `./demo.sh` shows that by
+sending one request from the client container straight to
+`hoop-inspect:18080`, past Envoy. The header is trusted exactly as far as
+the network is, which is why that port is reachable on the compose network
+and never published on the host.
+
+`X-Hoop-User` stands in for a verified JWT subject; see Known gaps.
 
 ## Known gaps
 

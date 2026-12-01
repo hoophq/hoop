@@ -82,6 +82,48 @@ type Reframer interface {
 	Flush(mask func(column string, value []byte) []byte) []byte
 }
 
+// checkedFlusher is a Reframer that reports a response it refused at
+// connection end (libhoop codec/http FlushChecked): a close-delimited body
+// too large to mask ends only there, with its head still held. Optional; a
+// Reframer without it drops such a response silently through Flush.
+//
+// Its flush with a nil callback discards what it holds and returns nothing;
+// a non-nil callback returns it. A plain Reframer's Flush(nil) returns what
+// it holds (FlushResponseChecked relies on both).
+type checkedFlusher interface {
+	FlushChecked(mask func(column string, value []byte) []byte) ([]byte, error)
+}
+
+// streamEnder is a codec that completes a statement only when the server
+// stream ends (libhoop codec/http EndOfStream): a close-delimited HTTP
+// body has no length and no terminator, so its response statement exists
+// only once the upstream closes. Optional; the gate asks in EndOfStream.
+type streamEnder interface {
+	EndOfStream(dir inspect.Direction) []inspect.Statement
+}
+
+// responseStarter is a Reframer that knows whether the response in progress
+// already went out in part (libhoop codec/http ResponseStarted).
+type responseStarter interface {
+	ResponseStarted() bool
+}
+
+// responseStarted reports whether a response refused with err already
+// reached the client in part, so a deny frame would land inside it and the
+// relay must cut the response instead (Decision.NoFrame).
+//
+// The codec decides, not the gate: only it knows where its protocol's
+// responses begin and end. A codec that does not implement responseStarter
+// keeps the deny frame, which a protocol with an in-band error (a Postgres
+// ErrorResponse mid-result) can read.
+func (g *Gate) responseStarted(err error) bool {
+	if errors.Is(err, inspect.ErrResponseStarted) {
+		return true
+	}
+	rs, ok := g.reframer.(responseStarter)
+	return ok && rs.ResponseStarted()
+}
+
 // rewriteActivator lets a stateful codec retain request correlation before
 // any server bytes arrive. Stateless reframers do not need it.
 type rewriteActivator interface {
@@ -110,6 +152,16 @@ type rewriteActivator interface {
 type Duplex interface {
 	// Duplex reports that both directions must share one codec instance.
 	Duplex()
+}
+
+type ResourceChecker interface {
+	NewResourceCheck() inspect.ResourceCheck
+}
+
+// SidePath gives the response to resp, never to the client. cancel goes on a
+// new upstream connection after ctx ends.
+type SidePath interface {
+	Exchange(ctx context.Context, req []byte, resp inspect.CheckResponse, cancel []byte) error
 }
 
 // StreamFilter transforms connection bytes before either inspection or
@@ -199,6 +251,12 @@ type Config struct {
 
 	// Masker rewrites response payloads. Optional; nil disables masking.
 	Masker Masker
+
+	// MaskScope says how a mask an evaluator applies to one statement
+	// reaches that statement's response. Zero refuses such a statement.
+	// A byte-path scope needs a codec that re-frames responses, and turns
+	// its rewrite on even with no Masker. See MaskScope.
+	MaskScope MaskScope
 
 	// FailOnAuditError makes a failed audit write deny the statement.
 	//
@@ -312,7 +370,9 @@ type CredentialSource interface {
 }
 
 // RequestIdentity turns one request's credential into the identity behind
-// it. credential is "" when the request did not carry one. An error refuses
+// it. credential is "" when the request did not carry one, and the resolver
+// decides what that means: a proxy-trust header names nobody and the
+// request runs as the connection; a token lane refuses it. An error refuses
 // the request: a credential that cannot be verified must not be served
 // under whichever identity the connection had before.
 //
@@ -401,6 +461,18 @@ type Decision struct {
 	// connection, where the request comes first.
 	Hangup bool
 
+	// NoFrame marks a denial that must not write a deny frame: the denied
+	// response already reached the client in part (inspect.ErrResponseStarted).
+	// The caller sends Payload, what the codec masked before it refused,
+	// then closes; Allowed is false alongside it.
+	NoFrame bool
+
+	// Preceding is what the caller sends ahead of the deny frame: responses
+	// the codec finished, in the same read, before the one it refused. Only
+	// a codec that reports the refused response had not started sets it, so
+	// nothing of that response is in it.
+	Preceding []byte
+
 	// Payload is the bytes to forward. It differs from the input only when
 	// masking rewrote something; otherwise it aliases the input.
 	Payload []byte
@@ -418,10 +490,18 @@ type Decision struct {
 
 // Gate inspects one connection.
 //
-// It is stateful, because the underlying codec reassembles messages across
-// reads, so it is NOT safe for concurrent use. Use one Gate per connection.
-// The Policy, Audit and Masker it holds ARE shared and must themselves be
-// concurrency-safe.
+// Request and Response feed codecs that reassemble messages across reads, so
+// each takes one caller at a time. Use one Gate per connection.
+//
+// On a gate from NewStatementGate, EvaluateStatement, RecordActivity,
+// RecordMasked, Start, Session, Stats and Close are safe for concurrent use:
+// mu guards the state they share. Adopt is not: audit reads the session it
+// writes without the lock, so it runs before the first statement. A statement
+// judged after Close is recorded after session_end, so a caller ends its
+// calls first.
+//
+// The Policy, Audit, Masker, Metrics, Telemetry and Settle it holds are
+// shared and must themselves be concurrency-safe.
 type Gate struct {
 	cfg     Config
 	sess    *session.Session
@@ -511,6 +591,37 @@ type Gate struct {
 	// because comparing the two codec interfaces panics on a value type
 	// holding a slice or a map.
 	sharedCodec bool
+
+	// maskScope is cfg.MaskScope. The plan fields below are guarded by
+	// mu: the client pump installs a plan and the server pump reads it.
+	// See exchangemask.go.
+	maskScope  MaskScope
+	plan       []policy.ResponseMask
+	planActive bool
+	// planAnswered: on an HTTP lane, the plan's final response arrived.
+	planAnswered bool
+	// planSticky: the plan's end cannot be known; it lasts for the
+	// connection. planDue counts a serial lane's markers until it ends.
+	planSticky bool
+	planDue    int
+	// endScan and reqScan follow a serial lane's framing; nil for a
+	// protocol the gate does not follow. maskOutstanding counts responses the
+	// client asked for and the server has not ended; countLost says that
+	// count is no longer known (a serial lane's, or httpOpen on an HTTP lane).
+	endScan         ResponseEnd
+	reqScan         requestCounter
+	maskOutstanding int
+	countLost       bool
+	// respChecked and respBytes check a masked HTTP response before it is
+	// forwarded; see responseRefusal.
+	respChecked bool
+	respBytes   int
+	// httpOpen counts forwarded http requests with no final response.
+	httpOpen int
+
+	// Both are set before the pumps start.
+	check inspect.ResourceCheck
+	side  SidePath
 }
 
 // New builds a Gate for a session.
@@ -601,6 +712,9 @@ func New(sess *session.Session, cfg Config) (*Gate, error) {
 		g.serverFilter = filter
 	}
 	_, g.holdRequests = clientCodec.(RequestHolder)
+	if rc, ok := clientCodec.(ResourceChecker); ok && policy.UsesResourceCheck(cfg.Policy) {
+		g.check = rc.NewResourceCheck()
+	}
 	if lt, ok := clientCodec.(LoginTerminator); ok {
 		g.login = lt
 	}
@@ -610,13 +724,23 @@ func New(sess *session.Session, cfg Config) (*Gate, error) {
 	// CodecFactory can hand over anything. A masker on a codec that cannot
 	// rebuild its own frames would be forwarded around silently, which is
 	// the failure the load-time check exists to refuse.
+	if cfg.MaskScope == MaskScopeExchange {
+		return nil, errors.New("sidecar/gate: MaskScopeExchange is for a gate that serves one exchange; use NewStatementGate")
+	}
+	g.maskScope = cfg.MaskScope
+	if cfg.MaskScope == MaskScopeSerial {
+		g.endScan, g.reqScan = responseEndFor(cfg.Protocol)
+	}
 	if rf, ok := server.Codec().(Reframer); ok {
 		g.reframer = rf
-		if activator, ok := rf.(rewriteActivator); ok && cfg.Masker != nil {
+		if activator, ok := rf.(rewriteActivator); ok && (cfg.Masker != nil || cfg.MaskScope.bytePath()) {
 			activator.EnableRewrite()
 		}
 	} else if cfg.Masker != nil {
 		return nil, fmt.Errorf("sidecar/gate: a masker is configured but the %s codec (%T) cannot re-frame responses, so it could never mask them",
+			cfg.Protocol, serverCodec)
+	} else if cfg.MaskScope.bytePath() {
+		return nil, fmt.Errorf("sidecar/gate: a mask scope is configured but the %s codec (%T) cannot re-frame responses, so it could never mask one",
 			cfg.Protocol, serverCodec)
 	}
 	if cfg.RequestIdentity != nil {
@@ -779,8 +903,17 @@ func (g *Gate) Start(ctx context.Context) error {
 // message leaves with the call that completes it; on any other codec the
 // Payload is the bytes as they arrived.
 func (g *Gate) Request(ctx context.Context, data []byte) Decision {
-	return g.inspect(ctx, inspect.FromClient, data)
+	d := g.inspect(ctx, inspect.FromClient, data)
+	if g.check != nil && d.Allowed && len(d.Reply) == 0 {
+		g.check.Observe(inspect.FromClient, d.Payload)
+	}
+	return d
 }
+
+// AttachSidePath must be called before the first Request.
+func (g *Gate) AttachSidePath(sp SidePath) { g.side = sp }
+
+func (g *Gate) HasResourceCheck() bool { return g.check != nil }
 
 // Response inspects bytes travelling upstream -> client.
 //
@@ -789,6 +922,9 @@ func (g *Gate) Request(ctx context.Context, data []byte) Decision {
 // result set touching a protected column, and the caller must honor the
 // denial instead of forwarding what it already has in hand.
 func (g *Gate) Response(ctx context.Context, data []byte) Decision {
+	if g.check != nil {
+		g.check.Observe(inspect.FromServer, data)
+	}
 	return g.inspect(ctx, inspect.FromServer, data)
 }
 
@@ -804,17 +940,73 @@ func (g *Gate) Response(ctx context.Context, data []byte) Decision {
 //
 // Returns nil when nothing is held or the codec does not re-frame.
 func (g *Gate) FlushResponse() []byte {
+	out, _ := g.FlushResponseChecked()
+	return out
+}
+
+// ErrMaskedTailDropped is FlushResponseChecked's error when the connection
+// ended while an AI mask owned the response in flight.
+var ErrMaskedTailDropped = errors.New("sidecar/gate: the connection ended inside a response an AI data masking " +
+	"rule applies to; the bytes the codec still held were dropped, not forwarded")
+
+// FlushResponseChecked is FlushResponse, and says when it dropped bytes.
+//
+// While an AI mask (a plan) owns the response in flight, nothing held is
+// released: a codec's flush forwards a partial frame as it came, unmasked,
+// whatever the masker. The held bytes are dropped, the refusal is recorded
+// on the trail, and the error is ErrMaskedTailDropped. The client gets a
+// truncated response, which an upstream that closed mid-response sends it
+// anyway.
+//
+// Otherwise it reports a held response the codec refused
+// (inspect.ErrStreamUnsafe) with no bytes. The codec still held its head, so
+// nothing of it reached the client: the relay answers with its deny frame.
+// That refusal is audited and counted here when the lane masks.
+func (g *Gate) FlushResponseChecked() ([]byte, error) {
 	if g.reframer == nil {
-		return nil
+		return nil, nil
 	}
-	if g.masker == nil {
-		return g.reframer.Flush(nil)
+	flush := func(mask func(column string, value []byte) []byte) ([]byte, error) {
+		if cf, ok := g.reframer.(checkedFlusher); ok {
+			return cf.FlushChecked(mask)
+		}
+		return g.reframer.Flush(mask), nil
+	}
+	if !g.masksResponses() {
+		return flush(nil)
+	}
+	if plan := g.flushPlan(); len(plan) > 0 {
+		// What the codec held is read, never forwarded, to say whether
+		// there was any. A plain Flush(nil) returns it (postgres, mysql,
+		// oracle, mongodb, mssql); a checkedFlusher discards it there, so
+		// it is asked with a callback that changes nothing, and a refusal
+		// also says bytes were held.
+		var (
+			held []byte
+			err  error
+		)
+		if cf, ok := g.reframer.(checkedFlusher); ok {
+			held, err = cf.FlushChecked(func(_ string, value []byte) []byte { return value })
+		} else {
+			held = g.reframer.Flush(nil)
+		}
+		if len(held) == 0 && err == nil {
+			return nil, nil
+		}
+		g.writeAudit(context.Background(), audit.ErrorEvent(g.session(), ErrMaskedTailDropped))
+		g.mu.Lock()
+		g.denied++
+		g.mu.Unlock()
+		g.countStatement(true, SourceMaskScope)
+		return nil, ErrMaskedTailDropped
 	}
 	// Rows masked here were held back by the codec and never passed through
-	// maskByReframing, so this is their only chance to be counted.
+	// maskByReframing, so this is their only chance to be counted. No plan
+	// owns them: only the lane's masker applies.
+	mask := g.cellMasker(nil)
 	masked := 0
-	out := g.reframer.Flush(func(column string, value []byte) []byte {
-		res, _, n := g.masker.MaskCell(column, value)
+	out, err := flush(func(column string, value []byte) []byte {
+		res, _, n := mask(column, value)
 		if n == 0 {
 			return value
 		}
@@ -822,7 +1014,15 @@ func (g *Gate) FlushResponse() []byte {
 		return res
 	})
 	g.countMasked(masked)
-	return out
+	if err != nil {
+		g.writeAudit(context.Background(), audit.ErrorEvent(g.session(), err))
+		g.mu.Lock()
+		g.denied++
+		g.mu.Unlock()
+		g.countStatement(true, SourceStream)
+		return nil, err
+	}
+	return out, nil
 }
 
 // DiscardResponse clears response bytes held by a re-framing codec without
@@ -833,6 +1033,76 @@ func (g *Gate) DiscardResponse() {
 	if g.reframer != nil {
 		g.reframer.Flush(nil)
 	}
+}
+
+// EndOfStream judges the server statements a codec completes only when the
+// server stream ends (libhoop codec/http EndOfStream: a close-delimited
+// body). Each takes the path a decoded response takes in inspect: the
+// exchange it answers, the request it releases once judged, then policy,
+// audit and the counters through judge. The Decision carries the
+// statements, for the relay's clock, and a denial. Most such bodies have
+// reached the client by then, so the relay cannot withhold them: it
+// discards what the reframer still holds and cuts the response, as for a
+// denial inside one (NoFrame). A body the reframer still holds whole, head
+// included (a short text body with no newline), has not: the relay
+// discards it and answers with its deny frame. No bytes travel in the
+// Decision.
+//
+// The relay calls it on a normal server EOF only, before FlushResponse, so
+// the audit row precedes the last bytes out. After a read error or a reset
+// the body is not whole, and a statement for it would record a reply the
+// client never got; the codec's state goes with the connection.
+func (g *Gate) EndOfStream() Decision {
+	ctx := context.Background()
+	d := Decision{Allowed: true}
+	if g.server == nil {
+		return d
+	}
+	ender, ok := g.server.Codec().(streamEnder)
+	if !ok {
+		return d
+	}
+	// Read before the codec lets go of the response: afterwards it reports
+	// nothing in progress.
+	started := g.responseStarted(nil)
+	stmts := ender.EndOfStream(inspect.FromServer)
+	d.Statements = stmts
+	if len(stmts) == 0 {
+		return d
+	}
+	var finals int
+	if g.creds != nil {
+		defer func() { g.releaseResponses(finals) }()
+	}
+	for _, stmt := range stmts {
+		if isFinalHTTPResponse(stmt) {
+			g.answerExchange(ctx, stmt)
+			if g.creds != nil {
+				finals++
+			}
+		}
+		j := g.judge(ctx, stmt, 0)
+		if j.refusal != nil {
+			r := *j.refusal
+			r.Statements = stmts
+			r.Payload, r.NoFrame = nil, started
+			return r
+		}
+		if j.err != nil {
+			d.Err = errors.Join(d.Err, j.err)
+		}
+		if j.denied {
+			d.Allowed = false
+			d.Message = j.message
+			d.Rule = j.rule
+			d.Review = j.review
+			denied := stmt
+			d.DeniedStatement = &denied
+			d.NoFrame = started
+			return d
+		}
+	}
+	return d
 }
 
 func (g *Gate) inspect(ctx context.Context, dir inspect.Direction, data []byte) (out Decision) {
@@ -923,8 +1193,22 @@ func (g *Gate) inspect(ctx context.Context, dir inspect.Direction, data []byte) 
 	}
 
 	insp := g.client
+	var plan []policy.ResponseMask
+	var ended int
 	if dir == inspect.FromServer {
 		insp = g.server
+		plan, ended = g.serverRead(data)
+		if why := g.responseRefusal(data); why != "" {
+			// A masked response the codec could forward unmasked: refuse
+			// it before any of its bytes leave.
+			d = Decision{Allowed: false, Rule: maskScopeRule, Message: why}
+			g.writeAudit(ctx, audit.ErrorEvent(g.session(), errors.New(why)))
+			g.mu.Lock()
+			g.denied++
+			g.mu.Unlock()
+			g.countStatement(true, SourceMaskScope)
+			return d
+		}
 	}
 
 	stmts, ready, err := insp.InspectReady(dir, data)
@@ -950,11 +1234,22 @@ func (g *Gate) inspect(ctx context.Context, dir inspect.Direction, data []byte) 
 		}
 	}
 
+	// unparsed stands for client bytes the codec could not decode. It is
+	// judged after the statements the codec did decode, in stream order.
+	var unparsed *inspect.Statement
+	// lostCount: forwarded client bytes the codec could not decode may hold
+	// requests the upstream answers and the gate never counted.
+	lostCount := err != nil && dir == inspect.FromClient
 	if err != nil {
-		// A malformed stream falls outside policy. Report it and let the
-		// caller decide whether to tear the connection down; forwarding
-		// bytes the gate could not parse is the honest default, because the
-		// upstream's own parser is the authority on its protocol.
+		// A malformed stream is reported, and policy decides whether its
+		// bytes proceed: the gate turns them into an `unknown` statement
+		// with the reason in parse_error, so an OPA policy or a rule naming
+		// `unknown` can refuse them. A lane with no policy forwards them,
+		// because the upstream's own parser is the authority on its
+		// protocol. A denial ends the connection, which is also the only
+		// safe end: after a decode error the codec no longer tracks the
+		// stream. Response bytes keep that forwarding default, since the
+		// response may already be partly sent.
 		d.Err = fmt.Errorf("inspect: %w", err)
 		g.writeAudit(ctx, audit.ErrorEvent(g.session(), d.Err))
 
@@ -983,11 +1278,24 @@ func (g *Gate) inspect(ctx context.Context, dir inspect.Direction, data []byte) 
 			d.Allowed = false
 			d.Rule = "stream-unsafe"
 			d.Message = err.Error()
+			if dir == inspect.FromServer && g.responseStarted(err) {
+				// These bytes were never masked: nothing more goes out.
+				d.Payload = nil
+				d.NoFrame = true
+			}
 			g.mu.Lock()
 			g.denied++
 			g.mu.Unlock()
 			g.countStatement(true, SourceStream)
 			return d
+		}
+		if dir == inspect.FromClient && g.policy != nil {
+			unparsed = &inspect.Statement{
+				Protocol:  g.cfg.Protocol,
+				Direction: dir,
+				Operation: inspect.OpUnknown,
+				Metadata:  map[string]string{inspect.MetadataParseError: err.Error()},
+			}
 		}
 	}
 
@@ -1027,6 +1335,13 @@ func (g *Gate) inspect(ctx context.Context, dir inspect.Direction, data []byte) 
 			earlier++
 		}
 	}
+	// A plan is installed only once the whole read is allowed, and the
+	// server read masks with the plan it found when it started.
+	var install []policy.ResponseMask
+	requests := 0
+	if dir == inspect.FromClient {
+		requests = g.countRequests(stmts)
+	}
 	for i, stmt := range stmts {
 		if isHTTPRequest(stmt) {
 			g.requests++
@@ -1055,33 +1370,36 @@ func (g *Gate) inspect(ctx context.Context, dir inspect.Direction, data []byte) 
 				// running session. Nothing is outstanding on such a
 				// lane: the codec does not pair responses to requests,
 				// so a caller change applies from this frame on.
+				//
+				// A frame with no credential is not lifted at all, so
+				// an empty lifted one is the WASM host answering ("",
+				// true) when the guest's credential export failed: it
+				// names nobody, and no resolver sees it.
+				if credentials[i] == "" {
+					r := g.refuseAs(ctx, stmt, session.Identity{PeerAddr: g.session().Identity.PeerAddr},
+						"request refused: the codec lifted an empty credential")
+					r.Statements = stmts
+					return *r
+				}
 				if r := g.identify(ctx, stmt, credentials[i], true); r != nil {
 					r.Statements = stmts
 					return *r
 				}
 			}
 		}
-		j := g.judge(ctx, stmt)
-		if j.refusal != nil {
-			r := *j.refusal
-			r.Statements = stmts
-			return r
-		}
-		if j.err != nil {
-			d.Err = errors.Join(d.Err, j.err)
-		}
-		if j.denied {
-			d.Allowed = false
-			d.Message = j.message
-			d.Rule = j.rule
-			d.Review = j.review
-			denied := stmt
-			d.DeniedStatement = &denied
-			d.Payload = nil // nothing may be forwarded
+		j, stop := g.joinJudgment(ctx, &d, stmt, stmts, requests)
+		if stop {
 			return d
 		}
+		install = append(install, j.masks...)
 		if isHTTPRequest(stmt) && g.queueExchange(reservedReview(j)) {
 			queued++
+		}
+	}
+	if unparsed != nil {
+		// maskRefusal denies a mask on it: the codec lost the stream.
+		if _, stop := g.joinJudgment(ctx, &d, *unparsed, stmts, requests); stop {
+			return d
 		}
 	}
 
@@ -1095,11 +1413,45 @@ func (g *Gate) inspect(ctx context.Context, dir inspect.Direction, data []byte) 
 	// Substituting bytes in any of them desynchronizes the client. A codec
 	// with no Reframer masks nothing here, and MaskSupported refuses the
 	// config for it at load.
-	if dir == inspect.FromServer && g.masker != nil && g.reframer != nil && len(data) > 0 {
-		g.maskByReframing(ctx, &d, data)
+	if dir == inspect.FromServer && g.masksResponses() && len(data) > 0 {
+		g.maskByReframing(ctx, &d, data, plan)
+	}
+	if dir == inspect.FromServer {
+		g.answered(stmts, ended)
+	} else {
+		if lostCount {
+			g.loseRequestCount()
+		}
+		g.installPlan(install, g.sent(stmts, d.Payload))
 	}
 
 	return d
+}
+
+// joinJudgment judges stmt and folds the result into d. stop is true when d
+// must be returned now: a refusal replaced it, or a denial emptied its
+// Payload, so nothing may be forwarded. requests is judge's.
+func (g *Gate) joinJudgment(ctx context.Context, d *Decision, stmt inspect.Statement, stmts []inspect.Statement, requests int) (j judgment, stop bool) {
+	j = g.judge(ctx, stmt, requests)
+	if j.refusal != nil {
+		*d = *j.refusal
+		d.Statements = stmts
+		return j, true
+	}
+	if j.err != nil {
+		d.Err = errors.Join(d.Err, j.err)
+	}
+	if !j.denied {
+		return j, false
+	}
+	d.Allowed = false
+	d.Message = j.message
+	d.Rule = j.rule
+	d.Review = j.review
+	denied := stmt
+	d.DeniedStatement = &denied
+	d.Payload = nil // nothing may be forwarded
+	return j, true
 }
 
 // judgment is the outcome of evaluating one statement: what the caller must
@@ -1118,6 +1470,10 @@ type judgment struct {
 	// is configured to fail closed. The caller returns it as-is after
 	// filling Statements; nothing may be forwarded.
 	refusal *Decision
+
+	// masks is the response mask an allowed statement carries; see
+	// MaskScope.
+	masks []policy.ResponseMask
 }
 
 // judge evaluates one statement: policy, counters, audit. It is the shared
@@ -1125,9 +1481,33 @@ type judgment struct {
 // so the two cannot drift on the order that matters — audit BEFORE the
 // caller forwards, because a crash between the write and the forward must
 // not lose the record of the statement that ran.
-func (g *Gate) judge(ctx context.Context, stmt inspect.Statement) judgment {
+//
+// requests counts the statements of the read stmt arrived in, which decides
+// whether a response mask the verdict carries can be tied to stmt alone.
+func (g *Gate) judge(ctx context.Context, stmt inspect.Statement, requests int) judgment {
 	ctx, endStatement := g.beginStatement(ctx, stmt)
-	verdict := g.evaluate(ctx, stmt)
+	var verdict policy.Verdict
+	var masks []policy.ResponseMask
+	if busy := g.exchangeBusy(stmt); busy != "" {
+		verdict = policy.Deny(maskScopeRule, busy)
+		verdict.Source = SourceMaskScope
+	} else {
+		verdict, masks = g.evaluate(ctx, stmt)
+		if !verdict.Denied && len(masks) > 0 {
+			if why := g.maskRefusal(stmt, requests); why != "" {
+				// Nothing is forwarded, so an approval the policy
+				// reserved for this statement goes back.
+				if r := verdict.Review; r != nil && r.Reserved {
+					g.settle(ctx, []string{r.ID}, false)
+				}
+				denied := policy.Deny(maskScopeRule, why)
+				denied.Source = SourceMaskScope
+				denied.Annotations = verdict.Annotations
+				denied.Err = verdict.Err
+				verdict, masks = denied, nil
+			}
+		}
+	}
 
 	ev := audit.StatementEvent(
 		g.session(), stmt, !verdict.Denied, verdict.Rule, verdict.Message)
@@ -1185,13 +1565,17 @@ func (g *Gate) judge(ctx context.Context, stmt inspect.Statement) judgment {
 		}}
 	}
 
-	return judgment{
+	j := judgment{
 		denied:  verdict.Denied,
 		rule:    verdict.Rule,
 		message: verdict.Message,
 		review:  verdict.Review,
 		err:     errors.Join(auditErr, verdict.Err),
 	}
+	if !verdict.Denied {
+		j.masks = masks
+	}
+	return j
 }
 
 // NewStatementGate builds a Gate for a caller that constructs statements
@@ -1202,8 +1586,9 @@ func (g *Gate) judge(ctx context.Context, stmt inspect.Statement) judgment {
 // No codecs are built and the registry is never consulted, so this works for
 // a protocol with no codec — which is the point. Request and Response return
 // an error Decision on such a gate; EvaluateStatement is its data path.
-// Masking is the caller's job too: it holds the decoded values, and the
-// Masker it needs is the same one Config carries.
+// Masking is the caller's job too: it holds the decoded values, and masks
+// them through MaskCell, which applies the Masker Config carries and the
+// plan of this exchange.
 func NewStatementGate(sess *session.Session, cfg Config) (*Gate, error) {
 	if sess == nil {
 		return nil, errors.New("sidecar/gate: nil session")
@@ -1214,6 +1599,9 @@ func NewStatementGate(sess *session.Session, cfg Config) (*Gate, error) {
 	if cfg.Protocol == "" {
 		return nil, errors.New("sidecar/gate: no protocol configured")
 	}
+	if cfg.MaskScope.bytePath() {
+		return nil, errors.New("sidecar/gate: a statement gate serves one exchange; its mask scope is MaskScopeExchange or none")
+	}
 	sess.Protocol = cfg.Protocol
 	return &Gate{
 		cfg:         cfg,
@@ -1223,6 +1611,7 @@ func NewStatementGate(sess *session.Session, cfg Config) (*Gate, error) {
 		masker:      cfg.Masker,
 		polCtx:      sess.PolicyContext(),
 		oneExchange: true,
+		maskScope:   cfg.MaskScope,
 	}, nil
 }
 
@@ -1235,7 +1624,7 @@ func NewStatementGate(sess *session.Session, cfg Config) (*Gate, error) {
 func (g *Gate) EvaluateStatement(ctx context.Context, stmt inspect.Statement) Decision {
 	stmts := []inspect.Statement{stmt}
 	g.answerStatement(ctx, stmt)
-	j := g.judge(ctx, stmt)
+	j := g.judge(ctx, stmt, 1)
 	if stmt.Direction == inspect.FromClient && (j.refusal != nil || j.denied) {
 		// On the grpc lane this refusal ends the call with the sidecar's own
 		// status, which says nothing about what the upstream did with the
@@ -1248,6 +1637,7 @@ func (g *Gate) EvaluateStatement(ctx context.Context, stmt inspect.Statement) De
 		return r
 	}
 	g.openReservation(reservedReview(j))
+	g.installPlan(j.masks, 1)
 	d := Decision{Allowed: !j.denied, Statements: stmts, Err: j.err}
 	if j.denied {
 		d.Message = j.message
@@ -1314,13 +1704,18 @@ func (g *Gate) RecordActivity(ctx context.Context, activity string, attrs map[st
 // their result set ends, because a row cannot be rebuilt once forwarded. That
 // is safe for a relay, since the held bytes arrive on a later call or on
 // Close, and it is why Gate.Close flushes.
-func (g *Gate) maskByReframing(ctx context.Context, d *Decision, data []byte) {
+//
+// plan is the response mask of the exchange this read belongs to, applied
+// after the lane's masker. A read nothing must mask (mustMask) goes to the
+// codec with no callback.
+func (g *Gate) maskByReframing(ctx context.Context, d *Decision, data []byte, plan []policy.ResponseMask) {
 	var (
 		entities []string
 		seen     = map[string]bool{}
+		mask     = g.cellMasker(plan)
 	)
-	out, res, err := g.reframer.Rewrite(data, func(column string, value []byte) []byte {
-		masked, names, n := g.masker.MaskCell(column, value)
+	rewrite := func(column string, value []byte) []byte {
+		masked, names, n := mask(column, value)
 		if n == 0 {
 			return value
 		}
@@ -1331,7 +1726,11 @@ func (g *Gate) maskByReframing(ctx context.Context, d *Decision, data []byte) {
 			}
 		}
 		return masked
-	})
+	}
+	if !g.mustMask(plan) {
+		rewrite = nil
+	}
+	out, res, err := g.reframer.Rewrite(data, rewrite)
 	if err != nil {
 		d.Err = errors.Join(d.Err, err)
 		g.writeAudit(ctx, audit.ErrorEvent(g.session(), err))
@@ -1345,6 +1744,21 @@ func (g *Gate) maskByReframing(ctx context.Context, d *Decision, data []byte) {
 			d.Rule = "stream-unsafe"
 			d.Message = err.Error()
 			d.Payload = nil
+			if g.responseStarted(err) {
+				// The head and earlier masked units already left the codec,
+				// on this call or a former one. A deny frame now would be a
+				// second status line inside the first response: send what
+				// the codec masked and cut the response instead.
+				d.Payload = out
+				d.NoFrame = true
+				g.recordMasked(ctx, d, entities, res.Cells)
+			} else if _, ok := g.reframer.(responseStarter); ok {
+				// The refused response has not started, so out holds only
+				// the responses before it, whole. Dropping them would make
+				// the client read the deny frame as their answer.
+				d.Preceding = out
+				g.recordMasked(ctx, d, entities, res.Cells)
+			}
 			g.mu.Lock()
 			g.denied++
 			g.mu.Unlock()
@@ -1358,13 +1772,59 @@ func (g *Gate) maskByReframing(ctx context.Context, d *Decision, data []byte) {
 	}
 
 	d.Payload = out
-	if res.Cells > 0 {
-		sort.Strings(entities)
-		d.Masked = entities
-		d.MaskedCount = res.Cells
-		g.countMasked(res.Cells)
-		g.writeAudit(ctx, audit.MaskedEvent(g.session(), entities, res.Cells))
+	if auditErr := g.recordDeclined(ctx, res); auditErr != nil && g.cfg.FailOnAuditError {
+		// The one record of a masking gap could not be written, on a
+		// lane that refuses to run unrecorded. The values after it would
+		// travel unmasked with nothing in the trail saying so. The
+		// refusal takes the shape the ErrStreamUnsafe branch above gives
+		// one: what the codec already sent or rebuilt whole stays with
+		// the client, and a deny frame goes only where it can start a
+		// response.
+		d.Err = errors.Join(d.Err, auditErr)
+		d.Allowed = false
+		d.Rule = "audit"
+		d.Message = "audit trail unavailable; response refused"
+		d.Payload = nil
+		if g.responseStarted(nil) {
+			d.Payload = out
+			d.NoFrame = true
+		} else if _, ok := g.reframer.(responseStarter); ok {
+			d.Preceding = out
+		}
+		g.recordMasked(ctx, d, entities, res.Cells)
+		g.mu.Lock()
+		g.denied++
+		g.mu.Unlock()
+		g.countStatement(true, SourceAudit)
+		return
 	}
+	g.recordMasked(ctx, d, entities, res.Cells)
+}
+
+// recordDeclined writes the one record a codec produces when it stops
+// rewriting for the rest of the connection. Values keep travelling after
+// it, unmasked, and the client sees nothing different: this row is the only
+// place the gap shows. It returns the sink's error; the caller decides
+// whether the lane runs unrecorded.
+func (g *Gate) recordDeclined(ctx context.Context, res inspect.ReframeResult) error {
+	if res.Declined == "" {
+		return nil
+	}
+	return g.writeAudit(ctx, audit.ActivityEvent(g.session(), "masking_declined",
+		map[string]string{"reason": res.Declined}))
+}
+
+// recordMasked counts and audits the cells the codec masked in bytes that
+// go out, on a refusal as on a forwarded response.
+func (g *Gate) recordMasked(ctx context.Context, d *Decision, entities []string, cells int) {
+	if cells == 0 {
+		return
+	}
+	sort.Strings(entities)
+	d.Masked = entities
+	d.MaskedCount = cells
+	g.countMasked(cells)
+	g.writeAudit(ctx, audit.MaskedEvent(g.session(), entities, cells))
 }
 
 // MaskSupported reports whether a protocol's response payload can be masked.
@@ -1444,13 +1904,14 @@ func closeCodec(c inspect.Codec) error {
 	return nil
 }
 
-// evaluate runs the policy, defaulting to allow when none is configured.
+// evaluate runs the policy, defaulting to allow when none is configured,
+// and returns the response masks the evaluators applied to the statement.
 //
 // ctx rides on the evaluation context so an evaluator that waits (the
 // analyzer's hold) stops when the connection ends.
-func (g *Gate) evaluate(ctx context.Context, stmt inspect.Statement) policy.Verdict {
+func (g *Gate) evaluate(ctx context.Context, stmt inspect.Statement) (policy.Verdict, []policy.ResponseMask) {
 	if g.policy == nil {
-		return policy.Allow()
+		return policy.Allow(), nil
 	}
 	// Attach the session facts so a Rego policy can reference the actor.
 	//
@@ -1462,13 +1923,16 @@ func (g *Gate) evaluate(ctx context.Context, stmt inspect.Statement) policy.Verd
 	// misses, leaving input.context empty on exactly the lanes that need it.
 	ce, ok := g.policy.(policy.ContextualEvaluator)
 	if !ok {
-		return g.policy.Evaluate(stmt)
+		return g.policy.Evaluate(stmt), nil
 	}
 	ec := &policy.EvalContext{Context: g.policyContext(), ConnCtx: ctx, Telemetry: g.stageRecorder()}
+	if g.check != nil && g.side != nil {
+		ec.ResourceCheck = resourceCheck{check: g.check, side: g.side}
+	}
 	g.seedExchange(stmt, ec)
 	v := ce.EvaluateWith(stmt, ec)
 	g.recordExchange(stmt, ec, &v)
-	return v
+	return v, ec.ResponseMasks
 }
 
 // seedExchange turns every source that declined this exchange's responses
@@ -1653,18 +2117,16 @@ func (g *Gate) resolveCaller(ctx context.Context, stmt inspect.Statement, creden
 // The reason is the client's 403 body after "request refused: ", and the
 // same text whether the gate refuses the request or a codec does before
 // forwarding it (CallerAuthenticator).
+//
+// An empty credential reaches the resolver: the HTTP codec lifts one from
+// every request, so "" is a request without the header, and only the
+// resolver knows whether that names the connection or nobody.
 func (g *Gate) callerFor(ctx context.Context, credential string, lifted bool) (session.Identity, error) {
-	switch {
-	case !lifted:
+	if !lifted {
 		// New checked the codec implements the seam, so this is a codec
 		// that stopped lifting mid-connection. Serving the request under
 		// the old identity is the failure this whole path exists to stop.
 		return session.Identity{}, errors.New("the codec lifted no credential from it")
-	case credential == "":
-		// A request without the header, or the WASM host answering ("",
-		// true) when the guest's credential export failed: no caller is
-		// named by an empty value, so no resolver sees it.
-		return session.Identity{}, errors.New("the request carried no credential")
 	}
 	return g.cfg.RequestIdentity.Resolve(ctx, credential)
 }

@@ -19,6 +19,8 @@ use (
 	./sidecar/identity/spiffe
 	./sidecar/lexer/conformance
 	./sidecar/mcp
+	./sidecar/mcpgateway
+	./sidecar/openshell
 	./sidecar/pii/alcatraz
 	./sidecar/store/sqlite
 	./sidecar/telemetry/otlp

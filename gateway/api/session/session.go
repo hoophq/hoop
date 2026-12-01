@@ -222,7 +222,6 @@ func canAccessSession(ctx *storagev2.Context, session *models.Session) bool {
 //	@Router					/sessions [post]
 func Post(c *gin.Context) {
 	sid := uuid.NewString()
-	apiroutes.SetSidSpanAttr(c, sid)
 	trackClient := analytics.New()
 	defer trackClient.Close()
 
@@ -426,7 +425,8 @@ func CoerceMetadataFields(metadata map[string]any) error {
 //	@Tags			Sessions
 //	@Produce		json
 //	@Param			user			query		string	false	"Filter by user's subject id"
-//	@Param			connection		query		string	false	"Filter by connection's name"
+//	@Param			connection		query		string	false	"Filter by connection's name, case-sensitive. % matches any characters and _ one character (e.g. %-prd-%, URL-encoded as %25-prd-%25)"
+//	@Param			tag_selector	query		string	false	"Filter by the current tags of the session's connection, supports '=' and '!=' (e.g. key1=value1,key2!=value2). All conditions must match."
 //	@Param			type			query		string	false	"Filter by connection's type"
 //	@Param			review.approver	query		string	false	"Filter by the approver email of an approval request"
 //	@Param			review.status	query		string	false	"Filter by the approval status"
@@ -478,7 +478,6 @@ func Get(c *gin.Context) {
 	ctx := storagev2.ParseContext(c)
 
 	sessionID := c.Param("session_id")
-	apiroutes.SetSidSpanAttr(c, sessionID)
 	session, err := models.GetSessionByID(ctx.OrgID, sessionID)
 	switch err {
 	case models.ErrNotFound:
@@ -609,7 +608,6 @@ func Get(c *gin.Context) {
 //	@Router			/sessions/{session_id}/download [get]
 func DownloadSession(c *gin.Context) {
 	sid := c.Param("session_id")
-	apiroutes.SetSidSpanAttr(c, sid)
 	requestToken := c.Query("token")
 	fileExt := c.Query("extension")
 	withLineBreak := c.Query("newline") == "1"
@@ -799,7 +797,6 @@ func DownloadSessionInput(c *gin.Context) {
 func StreamSessionResult(c *gin.Context) {
 	ctx := storagev2.ParseContext(c)
 	sessionID := c.Param("session_id")
-	apiroutes.SetSidSpanAttr(c, sessionID)
 
 	session, err := models.GetSessionByID(ctx.OrgID, sessionID)
 	switch err {
@@ -872,7 +869,6 @@ func StreamSessionResult(c *gin.Context) {
 //	@Router		/sessions/{session_id}/metadata [patch]
 func PatchMetadata(c *gin.Context) {
 	ctx, sessionID := storagev2.ParseContext(c), c.Param("session_id")
-	apiroutes.SetSidSpanAttr(c, sessionID)
 	var req openapi.SessionUpdateMetadataRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
@@ -901,7 +897,6 @@ func PatchMetadata(c *gin.Context) {
 //	@Router		/sessions/{session_id}/kill [post]
 func Kill(c *gin.Context) {
 	ctx, sid := storagev2.ParseContext(c), c.Param("session_id")
-	apiroutes.SetSidSpanAttr(c, sid)
 
 	sess, err := models.GetSessionByID(ctx.OrgID, sid)
 	switch err {
@@ -1085,7 +1080,6 @@ func createApprovedReview(ctx *storagev2.Context, session *models.Session, conn 
 //	@Router		/sessions/provision [post]
 func Provision(c *gin.Context) {
 	sid := uuid.NewString()
-	apiroutes.SetSidSpanAttr(c, sid)
 
 	trackClient := analytics.New()
 	defer trackClient.Close()
@@ -1166,6 +1160,7 @@ func Provision(c *gin.Context) {
 		Status:               string(openapi.SessionStatusOpen),
 		ExitCode:             nil,
 		CorrelationID:        req.CorrelationID,
+		Origin:               proto.SessionOriginAPI,
 		CreatedAt:            time.Now().UTC(),
 		EndSession:           nil,
 	}

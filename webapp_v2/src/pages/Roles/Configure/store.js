@@ -17,16 +17,19 @@ import {
   sourceFromEncodedValue,
 } from '@/pages/Roles/Configure/utils/secretsCodec'
 import { CONNECTION_METHODS, supportsIamFederation } from '@/utils/connectionPolicy'
+import { credentialsSlice } from '@/pages/Roles/Configure/utils/credentialsSlice'
 import {
-  adminCredentialsForTest,
   buildFederationConfig,
-  buildFederationTestPayload,
-  DEFAULT_FEDERATION_FORM,
   FEDERATION_PROVIDERS,
   federationFormsEqual,
   formFromConfig,
   staticSecretsMirror,
 } from '@/pages/Roles/Configure/utils/federation'
+import {
+  federationSlice,
+  INITIAL_FEDERATION as initialFederation,
+  INITIAL_FEDERATION_TEST,
+} from '@/pages/Roles/Configure/utils/federationSlice'
 
 // Page-local store for Configure Role. The staged-secrets contract is
 // the only non-obvious bit:
@@ -196,19 +199,6 @@ function buildDraftsPatch(drafts, baseline) {
   return patch
 }
 
-// `selected` is the IAM Federation card; `config` is what the gateway stores.
-const initialFederation = {
-  status: 'idle',
-  config: null,
-  form: DEFAULT_FEDERATION_FORM,
-  baselineForm: DEFAULT_FEDERATION_FORM,
-  selected: false,
-  credentialsEditing: false,
-  error: null,
-  oauthStatus: null,
-  oauthStatusError: null,
-}
-
 // Module-level so it stays monotonic across reset().
 let oauthStatusGeneration = 0
 
@@ -276,11 +266,12 @@ const initialState = {
   mcpOAuthFlowId: null,
   auxLoading: false,
   federation: initialFederation,
-  federationTest: { status: 'idle', result: null },
+  federationTest: INITIAL_FEDERATION_TEST,
 }
 
 export const useConfigureRoleStore = create((set, get) => ({
   ...initialState,
+  ...federationSlice(set, get),
 
   loadConnection: async (nameOrId) => {
     set({
@@ -292,7 +283,7 @@ export const useConfigureRoleStore = create((set, get) => ({
       renames: {},
       mcpOAuthFlowId: null,
       federation: initialFederation,
-      federationTest: { status: 'idle', result: null },
+      federationTest: INITIAL_FEDERATION_TEST,
     })
     try {
       const data = await connectionsService.getConnection(nameOrId)
@@ -341,61 +332,6 @@ export const useConfigureRoleStore = create((set, get) => ({
       })
     }
   },
-
-  selectFederation: (selected) =>
-    set((state) => ({ federation: { ...state.federation, selected } })),
-
-  setFederationForm: (patch) =>
-    set((state) => ({
-      federation: { ...state.federation, form: { ...state.federation.form, ...patch } },
-    })),
-
-  // A credential typed for one provider is the wrong kind for the other.
-  // gcp_oauth has no static service account to fall back on.
-  setFederationProvider: (provider) => {
-    get().setFederationCredentialsEditing(false)
-    get().setFederationForm(
-      provider === FEDERATION_PROVIDERS.GCP_OAUTH
-        ? { builtin_provider: provider, admin_credentials_json: '', fallback_policy: 'deny' }
-        : { builtin_provider: provider, admin_credentials_json: '' },
-    )
-  },
-
-  setFederationProjectId: (projectId) =>
-    set((state) => {
-      const form = state.federation.form
-      return {
-        federation: {
-          ...state.federation,
-          form: { ...form, extra_config: { ...form.extra_config, project_id: projectId } },
-        },
-      }
-    }),
-
-  setFederationCredentialsEditing: (credentialsEditing) =>
-    set((state) => ({ federation: { ...state.federation, credentialsEditing } })),
-
-  runFederationTest: async (email) => {
-    const { connection, drafts, federation, hideRoleInfo } = get()
-    set({ federationTest: { status: 'loading', result: null } })
-    try {
-      const { data } = await federationService.test(
-        buildFederationTestPayload({
-          email,
-          form: federation.form,
-          agentId: drafts.agent_id || connection.agent_id,
-          connection,
-          adminCredentials: adminCredentialsForTest(federation.form, connection.secret, hideRoleInfo),
-        }),
-      )
-      set({ federationTest: { status: data?.success ? 'success' : 'error', result: data } })
-    } catch (err) {
-      const message = err?.response?.data?.message || err?.message || 'Federation test failed.'
-      set({ federationTest: { status: 'error', result: { error: message } } })
-    }
-  },
-
-  resetFederationTest: () => set({ federationTest: { status: 'idle', result: null } }),
 
   loadFederationOAuthStatus: async () => {
     const name = get().connection?.name
@@ -449,8 +385,8 @@ export const useConfigureRoleStore = create((set, get) => ({
       ])
       // /guardrails returns a bare array and guardrailsService leaves the
       // axios response untouched, so it sits at value.data.
-      // /integrations/jira/issuetemplates also returns a bare array, but that
-      // service unwraps res.data for us. /attributes returns a paginated
+      // /integrations/jira/issuetemplates also returns a bare array, at
+      // value.data for the same reason. /attributes returns a paginated
       // envelope { data: [...], pages: {...} } and attributesService leaves
       // the axios response untouched, so the array sits at value.data.data.
       // /connection-tags returns { items: [{ id, key, value, ... }] }.
@@ -472,7 +408,7 @@ export const useConfigureRoleStore = create((set, get) => ({
         guardrailsList:
           guardrails.status === 'fulfilled' ? guardrails.value?.data || [] : [],
         jiraTemplatesList:
-          jiraTemplates.status === 'fulfilled' ? jiraTemplates.value || [] : [],
+          jiraTemplates.status === 'fulfilled' ? jiraTemplates.value?.data || [] : [],
         attributesList,
         connectionTagsPool,
         userGroupsList,
@@ -508,82 +444,7 @@ export const useConfigureRoleStore = create((set, get) => ({
       return { drafts: { ...state.drafts, mandatory_metadata_fields: next } }
     }),
 
-  replaceSecret: (key, base64Value) => {
-    set((state) => {
-      const isExisting = state.connection?.secret && key in state.connection.secret
-      return {
-        stagedSecrets: {
-          ...state.stagedSecrets,
-          [key]: {
-            action: isExisting ? 'replace' : 'new',
-            value: base64Value,
-          },
-        },
-      }
-    })
-  },
-
-  // Per-field source (manual / vault-kv1 / vault-kv2 / aws-secrets-manager).
-  // Drives the source-selector adornment when the connection method is
-  // Secrets Manager. Changing the source for a field already-staged with
-  // a new value re-encodes it so the prefix matches.
-  setFieldSource: (key, source) => {
-    set((state) => {
-      const staged = state.stagedSecrets[key]
-      const nextSources = { ...state.fieldSources, [key]: source }
-      // If the user already typed a new value, re-encode under the new
-      // prefix so save() sends the right thing.
-      let nextStaged = state.stagedSecrets
-      if (staged && staged.value) {
-        // staged.value is base64-encoded; decode (stripping any existing
-        // provider prefix so we don't double-up) then re-encode for the
-        // new source. Empty staged values stay empty.
-        const plain = decodeForDisplay(staged.value)
-        nextStaged = {
-          ...state.stagedSecrets,
-          [key]: { ...staged, value: encodeSecretForSource(plain, source) },
-        }
-      }
-      return { fieldSources: nextSources, stagedSecrets: nextStaged }
-    })
-  },
-
-  deleteSecret: (key) => {
-    set((state) => ({
-      stagedSecrets: { ...state.stagedSecrets, [key]: { action: 'delete' } },
-    }))
-  },
-
-  cancelSecretChange: (key) => {
-    set((state) => {
-      const next = { ...state.stagedSecrets }
-      delete next[key]
-      // Drop any pending rename for the same key so cancelling a fresh
-      // row doesn't leave a phantom rename around.
-      const nextRenames = { ...state.renames }
-      delete nextRenames[key]
-      return { stagedSecrets: next, renames: nextRenames }
-    })
-  },
-
-  // Rename the Key of a row. We always record the rename in the
-  // `renames` map and leave the `stagedSecrets` entry under its
-  // original key. That keeps the React `key={envKey}` on the rendered
-  // row stable across renames so the row never unmounts mid-typing —
-  // moving the entry between keys would lose focus on the next input
-  // (Tab from Name to Value) and silently drop the user's typed value.
-  // buildSecretsPatch translates the rename into delete-old +
-  // replace-new on the wire for both 'new' and persisted entries.
-  renameSecret: (originalKey, newKey) => {
-    set((state) => {
-      if (newKey === originalKey) {
-        const renames = { ...state.renames }
-        delete renames[originalKey]
-        return { renames }
-      }
-      return { renames: { ...state.renames, [originalKey]: newKey } }
-    })
-  },
+  ...credentialsSlice(set),
 
   clearStagedSecrets: () =>
     set({ stagedSecrets: {}, renames: {}, fieldSources: {} }),

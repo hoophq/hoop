@@ -138,7 +138,7 @@ function Setup() {
       goAfterAuth(navigate, POST_SETUP_PATH, { replace: true })
     } catch (err) {
       setError(
-        err.response?.data?.message || 'Something went wrong. Please try again.'
+        err.response?.data?.message || 'Failed to finish setup. Try again.'
       )
     } finally {
       setLoading(false)
@@ -146,7 +146,7 @@ function Setup() {
   }
 
   return (
-    <Box mih="100vh" bg="gray.1" p="xl" className={classes.shell}>
+    <Box mih="100vh" bg="var(--hoop-surface-strong)" p="xl" className={classes.shell}>
       <SimpleGrid cols={{ base: 1, md: 2 }} spacing="lg" w="100%" maw={1080}>
         <LeftPanel />
 
@@ -159,7 +159,7 @@ function Setup() {
             Set up your instance
           </Title>
           <Text size="sm" c="dimmed" mb="lg">
-            Takes less than a minute. Add a connection right after.
+            Takes less than a minute. Add a Resource right after.
           </Text>
 
           <form onSubmit={handleSubmit}>
@@ -227,7 +227,7 @@ function Setup() {
               </Button>
 
               <Flex align="center" justify="center" gap="xs" mt="xs">
-                <Lock size={11} color="var(--mantine-color-gray-6)" />
+                <Lock size={11} color="var(--mantine-color-dimmed)" />
                 <Text size="xs" c="dimmed">
                   Runs locally. Credentials never leave this machine.
                 </Text>

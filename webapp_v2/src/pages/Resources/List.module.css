@@ -1,0 +1,9 @@
+/* List (@/components/List) draws the outer border, the corners and the line
+   between rows. A row lays out its content only. */
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mantine-spacing-xlAlt);
+  padding: var(--mantine-spacing-mdAlt);
+}

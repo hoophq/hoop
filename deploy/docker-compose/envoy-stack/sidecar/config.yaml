@@ -5,7 +5,7 @@
 #
 # Each lane resolves its own rules, its own masking and its own OPA endpoint.
 # The top-level guardrails/mask blocks are DEFAULTS every lane inherits
-# unless it overrides them; the resolved result is served at :19000/config.
+# unless it overrides them; the resolved result is served at :19002/config.
 #
 # Validate without starting anything:
 #   cd sidecar/cmd && go run . -validate \
@@ -20,6 +20,7 @@ log_level: info
 
 admin:
   listen: 0.0.0.0:19000
+  api_listen: 0.0.0.0:19002 # /stats /metrics /config /events /api/*; no auth
 
 audit:
   file: "-" # stdout, for the container log pipeline
@@ -276,6 +277,10 @@ listeners:
     protocol: http
     listen: 0.0.0.0:18080
     upstream: httpbin:8080
+    # The principal OPA admitted, forwarded by Envoy on every request. A
+    # request without it names nobody and runs as the connection, anonymous
+    # here; ./demo.sh sends one straight to this port to show that.
+    identity_header: X-Hoop-User
     guardrails:
       rules:
         # ---- over the limit: this lane's own guardrails ----------------
@@ -330,3 +335,22 @@ listeners:
     #   capture_body: true
     #   max_body_bytes: 8192
     #   headers: [Content-Type]
+
+  # A second door to the same database, with OPA live and nothing of its own
+  # beyond it. Client bytes the postgres codec cannot decode reach Rego as an
+  # `unknown` statement with no text and the codec's error in
+  # metadata.parse_error, and rule `inspect` in opa/authz.rego refuses them.
+  # appdb above keeps OPA off, so every other beat of ./demo.sh is unchanged.
+  # The demo reaches this lane from the client container, past Envoy: Envoy
+  # forwards pgwire as opaque TCP, so it adds nothing to this case.
+  - name: appdb-opa
+    protocol: postgres
+    listen: 0.0.0.0:15433
+    upstream: appdb:5432
+    upstream_tls:
+      ca_file: /etc/hoop-inspect/certs/appdb.crt
+      server_name: appdb
+    opa:
+      url: http://opa:8181/v1/data/envoy/authz/inspect
+      # An undefined decision denies, and so does an OPA outage.
+      fail_open: false

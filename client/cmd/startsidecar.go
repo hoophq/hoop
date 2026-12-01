@@ -12,6 +12,8 @@ import (
 	"os/signal"
 	"os/user"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -45,6 +47,8 @@ import (
 	"github.com/hoophq/hoop/sidecar/license"
 	// The MCP server an "mcp" block turns on (ADR-0021), same rule again.
 	_ "github.com/hoophq/hoop/sidecar/mcp"
+	// The mcp lane engine a "protocol: mcp" lane needs, same rule.
+	_ "github.com/hoophq/hoop/sidecar/mcpgateway"
 	"github.com/hoophq/hoop/sidecar/pii/alcatraz"
 	// The OpenTelemetry exporter a "telemetry" block turns on, same rule:
 	// the capabilities header advertises the block in every build, so
@@ -71,7 +75,14 @@ var (
 	sidecarCodecTestFlag  string
 	sidecarLoginFlag      bool
 	sidecarNoLoginFlag    bool
+	// sidecarFreeStandaloneFlag is hidden and internal (ENG-906): a headless
+	// install (Marketplace, a template) has nobody to approve a login code.
+	sidecarFreeStandaloneFlag bool
 )
+
+// sidecarFreeStandaloneEnv is --free-standalone for installs that only set
+// the environment, such as the Helm chart's extraSecret.
+const sidecarFreeStandaloneEnv = "HOOP_SIDECAR_FREE_STANDALONE"
 
 var startSidecarCmd = &cobra.Command{
 	Use:     "sidecar",
@@ -92,13 +103,33 @@ Every capability is decided by the config file, so turning on PII detection
 does not require a different binary. The file may be YAML or JSON; the
 extension picks the parser.
 
-Run with nothing at all — no config, no flags — and a built-in default
-starts instead: one loopback URL that forwards to the getting-started
-guide. It inspects no traffic; it exists so the first run after the
-install works. Write a config to replace it. On an interactive terminal it
-draws a setup screen instead of the banner: set up a config (the demo or a
-protocol), open one, or connect to a Control Plane, then boot it without
-restarting.
+The free plan runs logged in. On its first run hoop start sidecar logs in,
+with a config file or without one. It prints a link and a code; an admin
+approves the code in the web app, and the sidecar joins that admin's
+organization. The login goes to HOOP_CONTROL_PLANE_URL, then the config
+file's "control_plane_url", else https://use.hoop.dev; any other URL is an
+Enterprise plane. The login is saved in ~/.hoop/sidecar/credentials.json,
+one per control plane (HOOP_SIDECAR_STATE_DIR moves the folder), and the
+next run reuses it. --login logs in again. See hoop sidecar status and
+hoop sidecar logout. A run with a token, a platform identity, a license or
+HOOP_SIDECAR_FREE_STANDALONE does not log in. --no-login runs standalone
+and needs a license; --validate and --migrate never log in.
+
+Headless (a container, CI): get a token from the web app or from
+hoop sidecar status --token, and set HOOP_SIDECAR_TOKEN. With no plane
+named, the token goes to https://use.hoop.dev. A headless run with no
+credential logs in by itself and writes sidecar_login_required (the link
+and the code) and then sidecar_login_approved as JSON lines on stdout.
+Keep HOOP_SIDECAR_STATE_DIR on a volume, or a restart logs in again.
+
+Run with nothing at all — no config, no flags — and on an interactive
+terminal it asks first: Managed by hoop (free), which logs in and then sets
+up the config there, or Enterprise, which connects to your own Control
+Plane with a token or a license. Without a terminal it logs in, as above.
+A bare run that does not log in (a license, HOOP_SIDECAR_FREE_STANDALONE)
+starts a built-in default: one loopback URL that forwards to the
+getting-started guide. It inspects no traffic; it exists so the first run
+after the install works. Write a config to replace it.
 
 To start without the screen, pass --log-format text or json: with no config
 it prints the banner, and with a config it writes plain logs instead of the
@@ -314,19 +345,44 @@ needs a restart.`,
 			daemon.WithControlPlaneToken(sidecarTokenFlag),
 			daemon.WithEntrypoint(analytics.EntrypointCLI),
 			daemon.WithDeprecatedAlias(cmd.CalledAs() == deprecatedSidecarAlias),
+			daemon.WithBootLog(bootLogFor(format, os.Stderr)),
+		}
+		if sidecarValidateFlag {
+			// A check, not a boot: report a plane that is down now, and
+			// leave the health port to the sidecar this pod already runs.
+			setupOpts = append(setupOpts, daemon.WithoutBootRetry())
+		} else {
+			// A boot: answer the probes while the plane is waited for.
+			hl, herr := daemon.ListenHealth()
+			if herr != nil {
+				return herr
+			}
+			defer func() { _ = hl.Close() }()
+			setupOpts = append(setupOpts, daemon.WithHealthListener(hl))
 		}
 		var reviewer *sidecartui.Reviewer
+		var demoLanes []string
 		if format == sidecartui.FormatTUI && sidecartui.Interactive(stdoutTTY, stdinTTY) {
 			reviewer = sidecartui.NewReviewer()
 			setupOpts = append(setupOpts, daemon.WithLocalReviewer(reviewer.For))
 		}
 		var cfg *daemon.Config
 		var det daemon.Plugin
-		setup := func() (err error) {
-			cfg, det, err = daemon.SetupWith(sidecarConfigFlag, configyaml.Load, buildSidecarPlugin, setupOpts...)
+		setup := func(ctx context.Context) (err error) {
+			opts := append(slices.Clip(setupOpts), daemon.WithContext(ctx))
+			// The demo's AI step holds a statement for the person at this
+			// terminal, also when the free plan runs logged in. Read on
+			// every setup: the logged-in first run names the file late.
+			demoLanes = nil
+			if reviewer != nil {
+				if demoLanes = sidecarDemoListeners(sidecarConfigFlag); len(demoLanes) > 0 {
+					opts = append(opts, daemon.WithLocalReviewerFirst(demoLanes...))
+				}
+			}
+			cfg, det, err = daemon.SetupWith(sidecarConfigFlag, configyaml.Load, buildSidecarPlugin, opts...)
 			return err
 		}
-		err = setup()
+		err = setup(cmd.Context())
 		if login != nil && sidecarConfigFlag == "" && errors.Is(err, daemon.ErrPlaneHasNoConfig) {
 			// Logged in, and nothing to run yet: at a terminal the setup
 			// happens here, connected, and the file stays on this machine.
@@ -349,7 +405,7 @@ needs a restart.`,
 						return err
 					}
 					sidecarConfigFlag = boot.ConfigPath
-					err = setup()
+					err = setup(cmd.Context())
 				}
 			}
 			if sidecarConfigFlag == "" {
@@ -402,7 +458,8 @@ needs a restart.`,
 			defer running.stop()
 			notes = running.notes
 			if running.ports != nil {
-				demo = &sidecartui.DemoOptions{OpenURL: openBrowser, Ports: *running.ports, Kind: running.kind}
+				demo = &sidecartui.DemoOptions{OpenURL: openBrowser, Ports: *running.ports, Kind: running.kind,
+					Listeners: demoLanes}
 			}
 		}
 
@@ -421,7 +478,12 @@ needs a restart.`,
 			Notes:        notes,
 			Demo:         demo,
 			ControlPlane: plane,
-			OpenURL:      openBrowser,
+			// A demo files its holds here while its lanes come from the
+			// file (daemon filesLocally); PlaneOwnsConfig is who owns them
+			// at boot, and the ownership logs move it.
+			LocalApprovals:  demo != nil && len(demoLanes) > 0,
+			PlaneOwnsConfig: !cfg.LanesFromFile(),
+			OpenURL:         openBrowser,
 		}, func() error { return errors.Join(daemon.Run(cfg, det), running.err()) })
 	},
 }
@@ -530,6 +592,50 @@ func prepareSidecarDemo(path string) error {
 	return err
 }
 
+// sidecarDemoListeners names the listeners of a demo config that forward to
+// the demo's own upstream: hoop's demo database, or the loopback API the CLI
+// serves. The terminal approves their holds (daemon.WithLocalReviewerFirst),
+// also logged in. Any other config names none, and so does a demo config
+// with a listener that forwards elsewhere or has no name: its approvals
+// stay where the rest of the config's go.
+func sidecarDemoListeners(path string) []string {
+	if path == "" || !configyaml.IsYAML(path) {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	addr, ok, err := configyaml.ExtensionValue(data, configyaml.DemoAPIKey)
+	switch {
+	case err != nil:
+		return nil
+	case ok:
+		if _, err := loopbackBind(addr); err != nil {
+			return nil
+		}
+	default:
+		// The key may name another database; only hoop's public demo
+		// database, whose rows are invented, is approved at the terminal.
+		addr, ok, err = configyaml.ExtensionValue(data, configyaml.DemoPostgresKey)
+		if err != nil || !ok || addr != sidecardemo.PGAddr {
+			return nil
+		}
+	}
+	cfg, err := configyaml.Load(path)
+	if err != nil || cfg == nil {
+		return nil
+	}
+	var out []string
+	for _, l := range cfg.Listeners {
+		if l.Upstream != addr || l.Name == "" {
+			return nil
+		}
+		out = append(out, l.Name)
+	}
+	return out
+}
+
 // sidecarDemo is the demo a config names, and the upstream the CLI runs for
 // it when it runs one (the HTTP demo's API).
 type sidecarDemo struct {
@@ -626,9 +732,11 @@ func sidecarBareInvocation(cmd *cobra.Command, args []string) bool {
 	// --log-format picks how output reaches the terminal, not what runs:
 	// `--log-format text` or `json` with nothing else is the first run
 	// without the screen, the banner a pipe gets.
-	// --no-login asks for exactly this path, so it is not "anything else".
+	// --no-login and --free-standalone ask for exactly this path, so they
+	// are not "anything else".
 	seen := func(f *pflag.Flag) {
-		changed = changed || (f.Changed && f.Name != "log-format" && f.Name != "no-login")
+		changed = changed || (f.Changed && f.Name != "log-format" && f.Name != "no-login" &&
+			f.Name != "free-standalone")
 	}
 	cmd.Flags().VisitAll(seen)
 	cmd.InheritedFlags().VisitAll(seen)
@@ -645,6 +753,9 @@ type sidecarLoginRun struct {
 	licensed bool
 	// oneShot: --validate, --migrate or --codec-test, which never serve.
 	oneShot bool
+	// freeStandalone: --free-standalone or HOOP_SIDECAR_FREE_STANDALONE. The
+	// free plan runs on its own, as it did before 1.268.0.
+	freeStandalone bool
 }
 
 // errFreePlanLogsIn refuses --no-login on the free plan, which always runs
@@ -657,6 +768,7 @@ var errFreePlanLogsIn = errors.New("the free plan runs logged in, so it knows wh
 // serves logs in, a config file or not, unless it already has a credential
 // (a token or a platform identity) or a license, which is not the free plan.
 // --validate, --migrate and --codec-test never serve and never log in.
+// --free-standalone skips the login on the free plan (ENG-906).
 func wantsSidecarLogin(r sidecarLoginRun) (bool, error) {
 	switch {
 	case r.login && r.noLogin:
@@ -669,7 +781,7 @@ func wantsSidecarLogin(r sidecarLoginRun) (bool, error) {
 			"--validate, --migrate or --codec-test")
 	case r.login:
 		return true, nil
-	case r.credential || r.licensed || r.oneShot:
+	case r.credential || r.licensed || r.oneShot || r.freeStandalone:
 		return false, nil
 	case r.noLogin:
 		return false, errFreePlanLogsIn
@@ -683,6 +795,23 @@ func wantsSidecarLogin(r sidecarLoginRun) (bool, error) {
 type sidecarFileFacts struct {
 	planeURL string
 	licensed bool
+}
+
+// sidecarFreeStandalone reads --free-standalone when it is passed, else its
+// env var. A value that is not a boolean is an error, not "off".
+func sidecarFreeStandalone(cmd *cobra.Command) (bool, error) {
+	if cmd.Flags().Changed("free-standalone") {
+		return sidecarFreeStandaloneFlag, nil
+	}
+	v := strings.TrimSpace(os.Getenv(sidecarFreeStandaloneEnv))
+	if v == "" {
+		return false, nil
+	}
+	on, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("%s=%q is not a boolean; use true or false", sidecarFreeStandaloneEnv, v)
+	}
+	return on, nil
 }
 
 func readSidecarFileFacts(path string) sidecarFileFacts {
@@ -708,12 +837,17 @@ func readSidecarFileFacts(path string) sidecarFileFacts {
 // config file logs in directly and boots that file, connected.
 func resolveSidecarLogin(cmd *cobra.Command, args []string, canChoose bool) (login *savedSidecarLogin, savedPath string, choose bool, err error) {
 	file := readSidecarFileFacts(sidecarConfigFlag)
+	freeStandalone, err := sidecarFreeStandalone(cmd)
+	if err != nil {
+		return nil, "", false, err
+	}
 	wanted, err := wantsSidecarLogin(sidecarLoginRun{
-		login:      sidecarLoginFlag,
-		noLogin:    sidecarNoLoginFlag,
-		credential: sidecarCredentialGiven(),
-		licensed:   sidecarLicenseFlag != "" || os.Getenv(license.EnvVar) != "" || file.licensed,
-		oneShot:    sidecarValidateFlag || sidecarMigrateFlag || sidecarCodecTestFlag != "",
+		login:          sidecarLoginFlag,
+		noLogin:        sidecarNoLoginFlag,
+		credential:     sidecarCredentialGiven(),
+		licensed:       sidecarLicenseFlag != "" || os.Getenv(license.EnvVar) != "" || file.licensed,
+		oneShot:        sidecarValidateFlag || sidecarMigrateFlag || sidecarCodecTestFlag != "",
+		freeStandalone: freeStandalone,
 	})
 	if err != nil {
 		return nil, "", false, err
@@ -836,6 +970,17 @@ func stoppedByPerson(err error) bool {
 	return false
 }
 
+// bootLogFor is where the boot retry writes its lines: they come before
+// sidecartui.Run converts the daemon's output, so the text format and the
+// terminal before the dashboard get them as text here. JSON stays JSON (nil:
+// the daemon's own stderr), for a pipe or a container that parses it.
+func bootLogFor(format sidecartui.Format, stderr io.Writer) io.Writer {
+	if format == sidecartui.FormatJSON {
+		return nil
+	}
+	return sidecartui.TextWriter(stderr)
+}
+
 // useSidecarLogin points the run at the plane, exactly as if the person had
 // typed its URL and the token.
 func useSidecarLogin(login *savedSidecarLogin) error {
@@ -856,7 +1001,10 @@ func checkControlPlane(planeURL, token string) (*daemon.Config, error) {
 		daemon.WithControlPlaneURL(planeURL),
 		daemon.WithControlPlaneToken(token),
 		daemon.WithEntrypoint(analytics.EntrypointCLI),
-		daemon.WithLocalReviewer(sidecartui.NewReviewer().For))
+		daemon.WithLocalReviewer(sidecartui.NewReviewer().For),
+		// A person waits on the page: a plane that is down is reported
+		// now, not after the boot's retry.
+		daemon.WithoutBootRetry())
 	if err != nil {
 		return nil, err
 	}
@@ -881,7 +1029,8 @@ func validateSidecarConfig(path string) (string, error) {
 	cfg, det, err := daemon.SetupWith(path, configyaml.Load, buildSidecarPlugin,
 		daemon.WithLicense(sidecarLicenseFlag),
 		daemon.WithEntrypoint(analytics.EntrypointCLI),
-		daemon.WithLocalReviewer(sidecartui.NewReviewer().For))
+		daemon.WithLocalReviewer(sidecartui.NewReviewer().For),
+		daemon.WithoutBootRetry())
 	if err != nil {
 		return "", err
 	}
@@ -1013,6 +1162,11 @@ func init() {
 			DefaultSidecarControlPlaneURL+") with a code approved in the web app, even when a login is saved")
 	startSidecarCmd.Flags().BoolVar(&sidecarNoLoginFlag, "no-login", false,
 		"Run standalone, without logging in. Needs a license: the free plan always runs logged in")
+	// Hidden on purpose: an internal stopgap (ENG-906) for headless free
+	// installs, which cannot approve a login code. Keep it out of the docs.
+	startSidecarCmd.Flags().BoolVar(&sidecarFreeStandaloneFlag, "free-standalone", false,
+		"Run the free plan standalone, without logging in. Also "+sidecarFreeStandaloneEnv)
+	_ = startSidecarCmd.Flags().MarkHidden("free-standalone")
 	startSidecarCmd.Flags().BoolVar(&sidecarValidateFlag, "validate", false,
 		"Validate the config, report what each listener resolved to, and exit")
 	startSidecarCmd.Flags().BoolVar(&sidecarStrictFlag, "strict", false,

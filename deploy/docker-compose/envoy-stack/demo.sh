@@ -43,6 +43,19 @@ printf '  bob       HTTP %s\n' \
 printf '  anonymous HTTP %s\n' \
     "$(curl -sk https://localhost:8443/json -o /dev/null -w '%{http_code}')"
 
+# ---------------------------------------------------------------- identity
+h "IDENTITY / the http lane names the caller from X-Hoop-User"
+note "Envoy forwards the header OPA admitted, so the audit rows below carry"
+note "alice. A request with no header names nobody and runs as the connection,"
+note "anonymous here: it is served, not refused, and a policy that needs a"
+note "named caller denies principal == \"anonymous\" itself. The client sends"
+note "that one straight to the lane, past Envoy, which only the compose"
+note "network allows."
+printf '  alice via Envoy      HTTP %s\n' \
+    "$(curl -sk https://localhost:8443/json -H 'X-Hoop-User: alice' -o /dev/null -w '%{http_code}')"
+printf '  no header, direct    HTTP %s\n' \
+    "$(docker compose exec -T client curl -s http://hoop-inspect:18080/json -o /dev/null -w '%{http_code}')"
+
 # ---------------------------------------------------------------- postgres
 h "POSTGRES / allowed -- SELECT reaches appdb and returns rows"
 note "Envoy forwarded this as opaque TCP. It has no pgwire parser, so OPA was"
@@ -79,6 +92,23 @@ note "rule for the whole process and spends it on emails, so email comes back"
 note "redacted while ssn and iban come back in the clear. sidecar/config.yaml"
 note "carries the rules that would cover them commented out, over the limit."
 $PG -c 'SELECT name, email, ssn, iban FROM customers;' 2>&1 | head -8
+
+h "POSTGRES / malformed -- bytes the codec cannot decode go to OPA"
+note "A pgwire Query message whose length field says 2, below the protocol's"
+note "minimum of 4. The postgres codec cannot decode it, so the relay hands OPA"
+note "an unknown statement with no text and the codec's error in"
+note "input.metadata.parse_error. Rule inspect in opa/authz.rego refuses it, and"
+note "the client reads the reason as a pgwire ErrorResponse. The bytes never"
+note "reach appdb. It runs on the appdb-opa lane, the one with OPA live, sent"
+note "straight from the client container: Envoy would carry it as opaque TCP."
+# StartupMessage (37 bytes, protocol 3.0, user appuser, database appdb), then
+# the malformed Query. busybox printf reads \NNN as octal.
+STARTUP='\0\0\0\045\0\3\0\0user\0appuser\0database\0appdb\0\0'
+BAD='Q\0\0\0\2'
+REPLY=$(docker compose exec -T client sh -c \
+    "(printf '$STARTUP'; sleep 1; printf '$BAD'; sleep 2) | nc -w 3 hoop-inspect 15433" \
+    | tr '\0' '\n' | grep '^M' | cut -c2-)
+printf '  client reads: %s\n' "${REPLY:-(no ErrorResponse -- the bytes were not refused)}"
 
 # -------------------------------------------------------------------- http
 h "HTTP / denied on the REQUEST -- one guardrail, both protocols"
@@ -154,7 +184,7 @@ docker compose logs hoop-inspect --since 60s 2>/dev/null \
   | ./sidecar/read-audit.py
 
 h "SIDECAR / counters"
-curl -s http://localhost:19000/stats | python3 -m json.tool 2>/dev/null | sed 's/^/  /'
+curl -s http://localhost:19002/stats | python3 -m json.tool 2>/dev/null | sed 's/^/  /'
 
 h "Summary"
 cat <<'EOF'
@@ -164,10 +194,11 @@ cat <<'EOF'
                     status, and the PII in both directions.
 
   The postgres DELETE was refused before the database ever received it,
-  and the developer got a readable reason in their psql session.
+  and the developer got a readable reason in their psql session. Bytes the
+  codec could not decode went to OPA as well, and OPA refused them.
 
-  Every session above records principal=anonymous: the actor column is
-  wired (proxy.Config.IdentityFn) and not yet filled from X-Hoop-User.
-  See the Identity section of the README, or docs/sidecar-flow.md for
-  the full flow and a per-command runbook.
+  Each http session above names its caller from X-Hoop-User, and the one
+  request sent without it ran as anonymous. See the Identity section of
+  the README, or docs/sidecar-flow.md for the full flow and a per-command
+  runbook.
 EOF

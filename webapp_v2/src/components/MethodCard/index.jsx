@@ -1,4 +1,5 @@
-import { Box, Flex, Avatar, Text } from '@mantine/core'
+import { Box, Flex, Text } from '@mantine/core'
+import Avatar from '@/components/Avatar'
 import classes from './MethodCard.module.css'
 
 function MethodCard({ method, selected, onSelect }) {
@@ -13,16 +14,16 @@ function MethodCard({ method, selected, onSelect }) {
         <Avatar
           size="md"
           variant="soft"
-          color={selected ? 'blue' : 'gray'}
-          radius="sm"
-          src={selected ? method.iconLight : method.iconDark}
+          color={selected ? 'indigo' : 'gray'}
+          tile
+          src={method.iconDark}
           alt={method.label}
         />
         <Box>
-          <Text size="sm" fw={500} c={selected ? 'white' : undefined}>
+          <Text size="sm" fw={500}>
             {method.label}
           </Text>
-          <Text size="xs" c={selected ? 'rgba(255,255,255,0.7)' : 'dimmed'}>
+          <Text size="xs" c="dimmed">
             {method.description}
           </Text>
         </Box>

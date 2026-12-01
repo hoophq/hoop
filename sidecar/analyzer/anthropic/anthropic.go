@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/hoophq/hoop/sidecar/analyzer"
 )
@@ -34,9 +35,15 @@ const DefaultEndpoint = "https://api.anthropic.com/v1/messages"
 // are classified in a deployment nobody touched.
 const apiVersion = "2023-06-01"
 
-// defaultMaxTokens bounds the reply. A tool call with a title and a short
-// explanation is a few hundred tokens; 1024 is slack, not a budget.
-const defaultMaxTokens = 1024
+// DefaultMaxTokens bounds the reply. A tool call with a title and a short
+// explanation is a few hundred tokens, but Claude Sonnet 5.5 and Opus 5.5
+// think by default, and max_tokens covers the thinking too.
+const DefaultMaxTokens = 4096
+
+// KeyEffort is the extra key that sets how much a Claude model thinks, sent
+// as output_config.effort. Unset sends nothing, so the model default applies.
+// A model without the effort setting answers a set value with a 400.
+const KeyEffort = "effort"
 
 // UnsupportedSampling names the sampling parameters the Messages API has no
 // field for. A provider speaking this encoder refuses them at construction.
@@ -57,12 +64,17 @@ func init() {
 		if err := opts.Sampling.Unsupported("analyzer/"+Name, UnsupportedSampling...); err != nil {
 			return nil, err
 		}
+		output, err := ParseOutputConfig(opts.Extra)
+		if err != nil {
+			return nil, fmt.Errorf("analyzer/%s: %w", Name, err)
+		}
 		return &Provider{
 			endpoint:  endpoint,
 			model:     opts.Model,
 			key:       opts.Credential,
 			maxTokens: pickMaxTokens(opts.MaxOutputTokens),
 			sampling:  opts.Sampling,
+			output:    output,
 			client:    opts.Client(), // no timeout: the caller's ctx owns the deadline
 		}, nil
 	})
@@ -72,7 +84,20 @@ func pickMaxTokens(n int) int {
 	if n > 0 {
 		return n
 	}
-	return defaultMaxTokens
+	return DefaultMaxTokens
+}
+
+// ParseOutputConfig reads KeyEffort from extra. It returns nil when the key
+// is unset, so the request carries no output_config.
+func ParseOutputConfig(extra map[string]string) (*OutputConfig, error) {
+	effort := strings.ToLower(strings.TrimSpace(extra[KeyEffort]))
+	switch effort {
+	case "":
+		return nil, nil
+	case "low", "medium", "high", "xhigh", "max":
+		return &OutputConfig{Effort: effort}, nil
+	}
+	return nil, fmt.Errorf("unknown %s %q (want low, medium, high, xhigh or max)", KeyEffort, extra[KeyEffort])
 }
 
 // Provider classifies statements with the Anthropic Messages API.
@@ -82,6 +107,7 @@ type Provider struct {
 	key       analyzer.Secret
 	maxTokens int
 	sampling  analyzer.Sampling
+	output    *OutputConfig
 	client    *http.Client
 }
 
@@ -90,7 +116,28 @@ func (p *Provider) Name() string { return Name }
 
 // Classify implements analyzer.Provider.
 func (p *Provider) Classify(ctx context.Context, systemPrompt, content string) (*analyzer.Result, error) {
-	body, err := json.Marshal(BuildRequest(p.model, p.maxTokens, p.sampling, systemPrompt, content, false))
+	resp, err := p.send(ctx, BuildRequest(p.model, p.maxTokens, p.sampling, systemPrompt, content, false))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return ParseResponse("analyzer/"+Name, resp)
+}
+
+// Decide implements analyzer.ToolCaller.
+func (p *Provider) Decide(ctx context.Context, systemPrompt, content string, tools []analyzer.ToolSpec) ([]analyzer.ToolCall, error) {
+	resp, err := p.send(ctx, BuildToolRequest(p.model, p.maxTokens, p.sampling, systemPrompt, content, tools, false))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return ParseToolCalls("analyzer/"+Name, resp)
+}
+
+// send posts one request body. The caller closes the response body.
+func (p *Provider) send(ctx context.Context, request Request) (*http.Response, error) {
+	request.OutputConfig = p.output
+	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, fmt.Errorf("analyzer/anthropic: encoding request: %w", err)
 	}
@@ -107,9 +154,7 @@ func (p *Provider) Classify(ctx context.Context, systemPrompt, content string) (
 	if err != nil {
 		return nil, fmt.Errorf("analyzer/anthropic: %w", err)
 	}
-	defer resp.Body.Close()
-
-	return ParseResponse("analyzer/"+Name, resp)
+	return resp, nil
 }
 
 // --- wire format, shared with Vertex ---------------------------------------
@@ -133,10 +178,18 @@ type Request struct {
 	TopP        *float64 `json:"top_p,omitempty"`
 	TopK        *int     `json:"top_k,omitempty"`
 
+	// OutputConfig is nil unless the effort extra is set.
+	OutputConfig *OutputConfig `json:"output_config,omitempty"`
+
 	System     string     `json:"system"`
 	Messages   []Message  `json:"messages"`
 	Tools      []Tool     `json:"tools"`
 	ToolChoice ToolChoice `json:"tool_choice"`
+}
+
+// OutputConfig carries the effort level of a Claude model.
+type OutputConfig struct {
+	Effort string `json:"effort"`
 }
 
 // Message is one turn.
@@ -159,13 +212,25 @@ type InputSchema struct {
 	Required   []string            `json:"required"`
 }
 
-// Property is one schema field.
+// Property is one schema field. Items describes an array's elements.
 type Property struct {
-	Type        string `json:"type"`
-	Description string `json:"description"`
+	Type        string    `json:"type"`
+	Description string    `json:"description"`
+	Enum        []string  `json:"enum,omitempty"`
+	Items       *Property `json:"items,omitempty"`
 }
 
-// ToolChoice forces the model to call a tool.
+// property renders one tool argument, its array elements included.
+func property(p analyzer.ToolProperty) Property {
+	out := Property{Type: p.Type, Description: p.Description, Enum: p.Enum}
+	if p.Items != nil {
+		items := property(*p.Items)
+		out.Items = &items
+	}
+	return out
+}
+
+// ToolChoice tells the model whether it may, or must, call a tool.
 type ToolChoice struct {
 	Type string `json:"type"`
 }
@@ -181,26 +246,23 @@ const VertexAPIVersion = "vertex-2023-10-16"
 // one encoder serves both. The caller has already refused s.Seed, which this
 // API has no field for.
 func BuildRequest(model string, maxTokens int, s analyzer.Sampling, systemPrompt, content string, forVertex bool) Request {
-	specs := analyzer.ToolSpecs()
+	return BuildToolRequest(model, maxTokens, s, systemPrompt, content, analyzer.ToolSpecs(), forVertex)
+}
+
+// BuildToolRequest renders a request that offers tools and lets the model
+// call one of them. BuildRequest is this with the risk tools.
+func BuildToolRequest(model string, maxTokens int, s analyzer.Sampling, systemPrompt, content string,
+	specs []analyzer.ToolSpec, forVertex bool) Request {
 	tools := make([]Tool, 0, len(specs))
 	for _, s := range specs {
+		props := make(map[string]Property, len(s.Input.Properties))
+		for name, p := range s.Input.Properties {
+			props[name] = property(p)
+		}
 		tools = append(tools, Tool{
 			Name:        s.Name,
 			Description: s.Description,
-			InputSchema: InputSchema{
-				Type: "object",
-				Properties: map[string]Property{
-					"title": {
-						Type:        "string",
-						Description: "Under 80 characters. Shown to the user when the statement is blocked. Never quote a value from the statement.",
-					},
-					"explanation": {
-						Type:        "string",
-						Description: "Why the statement carries this risk. Never quote a value from the statement.",
-					},
-				},
-				Required: []string{"title", "explanation"},
-			},
+			InputSchema: InputSchema{Type: "object", Properties: props, Required: requiredList(s.Input.Required)},
 		})
 	}
 
@@ -212,10 +274,11 @@ func BuildRequest(model string, maxTokens int, s analyzer.Sampling, systemPrompt
 		System:      systemPrompt,
 		Messages:    []Message{{Role: "user", Content: content}},
 		Tools:       tools,
-		// "any" forces a tool call. Without it the model may answer in
-		// prose, and a classifier whose output shape is optional is a
-		// parsing problem rather than an enum.
-		ToolChoice: ToolChoice{Type: "any"},
+		// "auto", not "any": Claude Sonnet 5.5 and Opus 5.5 refuse a forced
+		// tool call with a 400. The prompt contract tells the model to call
+		// exactly one tool, and a reply in prose fails as "called no risk
+		// tool" (ParseResponse), so the verdict stays an enum.
+		ToolChoice: ToolChoice{Type: "auto"},
 	}
 	if forVertex {
 		req.AnthropicVersion = VertexAPIVersion
@@ -223,6 +286,15 @@ func BuildRequest(model string, maxTokens int, s analyzer.Sampling, systemPrompt
 		req.Model = model
 	}
 	return req
+}
+
+// requiredList never renders null: a schema with "required": null is not a
+// schema some providers accept.
+func requiredList(r []string) []string {
+	if r == nil {
+		return []string{}
+	}
+	return r
 }
 
 // response is the Messages API reply.
@@ -258,16 +330,9 @@ type contentBlock struct {
 // statement — and whatever it contained — into the relay's logs and into the
 // error an operator pastes into a ticket.
 func ParseResponse(provider string, resp *http.Response) (*analyzer.Result, error) {
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, analyzer.ResponseError(provider, resp)
-	}
-
-	var out response
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
-		return nil, fmt.Errorf("%s: decoding response: %w", provider, err)
-	}
-	if out.Error != nil {
-		return nil, fmt.Errorf("%s: provider error: %s", provider, out.Error.Type)
+	out, err := decodeResponse(provider, resp)
+	if err != nil {
+		return nil, err
 	}
 
 	for _, block := range out.Content {
@@ -307,4 +372,47 @@ func ParseResponse(provider string, resp *http.Response) (*analyzer.Result, erro
 	}
 	return nil, fmt.Errorf("%s: model called no risk tool (stop_reason %q)",
 		provider, out.StopReason)
+}
+
+// decodeResponse reads a 2xx reply, or reports the failure without the body.
+func decodeResponse(provider string, resp *http.Response) (response, error) {
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return response{}, analyzer.ResponseError(provider, resp)
+	}
+	var out response
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return response{}, fmt.Errorf("%s: decoding response: %w", provider, err)
+	}
+	if out.Error != nil {
+		return response{}, fmt.Errorf("%s: provider error: %s", provider, out.Error.Type)
+	}
+	return out, nil
+}
+
+// ParseToolCalls returns every tool_use block of a reply, in order. A refusal
+// or a reply cut off at the token limit is an error, with or without calls;
+// a reply with no call is not. Exported so analyzer/vertex reuses it.
+func ParseToolCalls(provider string, resp *http.Response) ([]analyzer.ToolCall, error) {
+	out, err := decodeResponse(provider, resp)
+	if err != nil {
+		return nil, err
+	}
+	// A refusal wins over any call beside it: a tool call next to a
+	// refusal is not a decision.
+	if out.StopReason == "refusal" {
+		return nil, fmt.Errorf("%s: model refused to answer", provider)
+	}
+	// A reply cut off at a limit may end inside a call, and a cut call can
+	// still carry a reason: it is no decision.
+	if out.StopReason == "max_tokens" || out.StopReason == "model_context_window_exceeded" {
+		return nil, fmt.Errorf("%s: model reply was cut off (stop_reason %q)", provider, out.StopReason)
+	}
+	var calls []analyzer.ToolCall
+	for _, block := range out.Content {
+		if block.Type != "tool_use" {
+			continue
+		}
+		calls = append(calls, analyzer.ToolCall{Name: block.Name, Args: block.Input})
+	}
+	return calls, nil
 }

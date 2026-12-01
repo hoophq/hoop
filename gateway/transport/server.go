@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -11,20 +12,22 @@ import (
 	"time"
 
 	"github.com/getsentry/sentry-go"
+	"github.com/google/uuid"
 	commongrpc "github.com/hoophq/hoop/common/grpc"
 	"github.com/hoophq/hoop/common/license"
 	"github.com/hoophq/hoop/common/log"
 	pb "github.com/hoophq/hoop/common/proto"
 	"github.com/hoophq/hoop/gateway/appconfig"
 	"github.com/hoophq/hoop/gateway/clientexec"
+	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/services"
 	"github.com/hoophq/hoop/gateway/storagev2/types"
+	"github.com/hoophq/hoop/gateway/telemetry"
 	"github.com/hoophq/hoop/gateway/transport/connectionrequests"
 	"github.com/hoophq/hoop/gateway/transport/connectionstatus"
 	transportext "github.com/hoophq/hoop/gateway/transport/extensions"
 	authinterceptor "github.com/hoophq/hoop/gateway/transport/interceptors/auth"
 	sessionuuidinterceptor "github.com/hoophq/hoop/gateway/transport/interceptors/sessionuuid"
-	tracinginterceptor "github.com/hoophq/hoop/gateway/transport/interceptors/tracing"
 	plugintypes "github.com/hoophq/hoop/gateway/transport/plugins/types"
 	"github.com/hoophq/hoop/gateway/transport/streamclient"
 	streamtypes "github.com/hoophq/hoop/gateway/transport/streamclient/types"
@@ -34,6 +37,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"gorm.io/gorm"
 )
 
 type (
@@ -49,7 +53,7 @@ type (
 const listenAddr = "0.0.0.0:8010"
 
 // NewGRPCServer builds the transport gRPC server with the full production
-// interceptor chain (sessionuuid → auth → tracing, plus the unary auth
+// interceptor chain (sessionuuid → auth, plus the unary auth
 // validator) and registers the transport service on it. It is the single
 // wiring shared by the production entrypoint (StartRPCServer) and the
 // integration harness, which serves it on an ephemeral listener — so both
@@ -59,7 +63,6 @@ func (s *Server) NewGRPCServer() *grpc.Server {
 	grpcInterceptors := grpc.ChainStreamInterceptor(
 		sessionuuidinterceptor.New(),
 		authinterceptor.New(),
-		tracinginterceptor.New(s.AppConfig.ApiURL()),
 	)
 	opts := []grpc.ServerOption{
 		grpc.MaxRecvMsgSize(commongrpc.MaxRecvMsgSize),
@@ -184,7 +187,11 @@ func (s *Server) Connect(stream pb.Transport_ConnectServer) (err error) {
 		ExtensionsOnDisconnectFn: transportext.OnDisconnect,
 	}
 
-	if err := refuseConnection(clientVerb, clientOrigin[0], gwctx.Connection); err != nil {
+	err = refuseConnection(clientVerb, clientOrigin[0], gwctx.Connection)
+	if err == nil {
+		err = refuseForeignSession(gwctx.UserContext.OrgID, commongrpc.MetaGet(md, "session-id"))
+	}
+	if err != nil {
 		closeRefusedSession(gwctx.UserContext.OrgID, gwctx.UserContext.UserID, gwctx.Connection.Name,
 			func(key string) string { return commongrpc.MetaGet(md, key) }, err)
 		return err
@@ -223,6 +230,33 @@ func refuseConnection(clientVerb, clientOrigin string, connInfo types.Connection
 		return err
 	}
 	return validateConnectionAccessMode(clientVerb, clientOrigin, connInfo)
+}
+
+// refuseForeignSession refuses a client session-id that is not a canonical
+// uuid, or that another org owns, live or stored.
+func refuseForeignSession(orgID, sessionID string) error {
+	if sessionID == "" {
+		return nil
+	}
+	errForeign := status.Error(codes.InvalidArgument, "invalid session id")
+	// Postgres reads other spellings of a uuid as the same id.
+	if sid, err := uuid.Parse(sessionID); err != nil || sid.String() != sessionID {
+		return errForeign
+	}
+	if st := streamclient.GetProxyStream(sessionID); st != nil && st.PluginContext().OrgID != orgID {
+		return errForeign
+	}
+	sessionOrgID, err := models.GetSessionOrgID(models.DB, sessionID)
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		return nil
+	case err != nil:
+		log.With("sid", sessionID).Errorf("failed reading the session org: %v", err)
+		return status.Error(codes.Internal, "failed validating session id")
+	case sessionOrgID != orgID:
+		return errForeign
+	}
+	return nil
 }
 
 // closeRefusedSession closes the session an API exec wrote as open before it
@@ -291,6 +325,12 @@ func handleGracefulShutdown() {
 		case <-streamclient.DisconnectAllProxies(fmt.Errorf("gateway shutdown")):
 		}
 		log.Warnf("gateway shutdown (%v)", signalNo)
+		// The last interval's metrics and spans go out before the exit.
+		flushCtx, cancelFlush := context.WithTimeout(context.Background(), telemetry.ShutdownTimeout)
+		if err := telemetry.Shutdown(flushCtx); err != nil {
+			log.Warnf("telemetry shutdown reported an error: %v", err)
+		}
+		cancelFlush()
 		os.Exit(143)
 	}()
 }

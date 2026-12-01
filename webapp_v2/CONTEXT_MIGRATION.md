@@ -89,8 +89,10 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS.
 | `/settings/attributes` | React | Done |
 | `/settings/attributes/new` | React | Done |
 | `/settings/attributes/edit/:name` | React | Done |
-| `/settings/protection-rules` | React | Done |
+| `/compliance-packs` | React | Done (`/settings/protection-rules` redirects here) |
 | `/onboarding/protection-rules` | React | Done (chrome-less, above the `/onboarding/*` splat) |
+| `/onboarding/aws-connect` | React | Done (ENG-920). The AWS discovery wizard, chrome-less, above the `/onboarding/*` splat |
+| `/integrations/aws-connect`, `/integrations/aws-connect/setup` | React | Done (ENG-920). Jobs page and the wizard. The CLJS panels stay until ENG-922 |
 | `/settings/audit-logs` | React | Done |
 | `/settings/experimental` | React | Done |
 | `/organization/users` | React | Done |
@@ -98,6 +100,11 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS.
 | `/features/data-masking/new` | React | Done |
 | `/features/data-masking/edit/:id` | React | Done |
 | `/roles/:connectionName/configure` | React | Done |
+| `/resources` | React | Done (ENG-911). The CLJS `:resources` panel stays until ENG-922, so a rollback reverts the route |
+| `/resources/new?type=<catalog id>` | React per family | ENG-913: metadata-driven types and dev envs; ENG-914: SSH, TCP, Linux VM, HTTP proxy; ENG-915: Claude Code, MCP, MCP Gateway (`REACT_SETUP_SUBTYPES` in `pages/Resources/Setup/catalog.js`). `modes/ByResourceSetup` renders the CLJS wizard for every other type, and a stable page for the MCP OAuth popup return (`?mcp_oauth=`) |
+| `/resources/:resourceName/add-role` | React per family | ENG-917. `modes/ByAddRoleSetup` renders the CLJS page for a subtype outside `REACT_SETUP_SUBTYPES` |
+| `/resources/configure/:resourceName` | React | Done (ENG-912). The CLJS `:configure-resource` panel stays until ENG-922 |
+| `/resource-catalog` | React | Done (ENG-918). The CLJS panel stays until ENG-922; the onboarding catalog (`/onboarding/setup`) stays CLJS until ENG-919 |
 | `/rulepacks` | React | Done (gated by `experimental.rulepacks`) |
 | `/rulepacks/:id` | React | Done (gated by `experimental.rulepacks`) |
 | `/features/event-routing` | React | Done |
@@ -146,17 +153,15 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS.
 
 ```
 /                             home (redirects to onboarding)
-/onboarding/*                 first-run setup (except /onboarding/protection-rules → React)
+/onboarding/*                 first-run setup (except /onboarding/protection-rules and /onboarding/aws-connect → React)
 /sessions, /sessions/filtered, /sessions/:id
 /workflows/:correlation-id
-/resources, /resources/new, /resources/configure/:id, /resources/:id/add-role
-/resource-catalog
+/resources/new, /resources/:id/add-role (subtypes outside REACT_SETUP_SUBTYPES)
 /provisioning
 /features/machine-identities/*   (decision gate vs React /ai-agents-identities)
 /features/runbooks/setup, /features/runbooks/rules/*
 /plugins/*  (jira manage + review details only — slack/webhooks moved to React at /integrations/*)
 /integrations/authentication
-/integrations/aws-connect/*
 /client (SQL editor)
 /runbooks (runner)
 /slack/user/new/:id, /slack/organization/new
@@ -170,9 +175,9 @@ Dead bidi entries (route exists, panel deleted — cleanup planned in
 `/features/runbooks/edit/:connection-id`.
 
 Shadowed bidi entries (route + panel both alive but React matching first):
-none. ENG-910 deleted the last shadowed panel, `:configure-role`, with
-`resources/configure_role/`. Its bidi entry stays because `/resources` and the
-configure-resource roles tab navigate to it.
+`:resources` and `:configure-resource`, kept until ENG-922. ENG-910 deleted
+the `:configure-role` panel with `resources/configure_role/`; its bidi entry
+stays because those two shadowed panels still name it.
 
 `/guardrails/*` lost its CLJS pages in EVL-147; `/features/access-control/*`
 and `/features/access-request/*` lost theirs in EVL-184;
@@ -224,7 +229,7 @@ sub, which resource setup/configure and the activation journey still consume.
 | Command Palette (cmd+k) | `shared_ui/cmdk/command_palette.cljs` | ✅ Yes — `features/CommandPalette/` (Native Client action still bridges to CLJS) |
 | Modal system | `components/modal.cljs` | ✅ Pattern replaced — `components/Modal` + colocated `useDisclosure` (no global registry by design) |
 | Snackbar / Toast | `components/snackbar.cljs`, `components/toast.cljs` | ✅ Yes — `utils/snackbar.jsx` + `components/Snackbar/Toast.jsx` (sonner, top-right) |
-| Confirmation Dialog | `components/dialog.cljs` | 🔶 Partial — no shared ConfirmDialog yet; pages build ad-hoc confirmations (planned: roadmap Wave 1) |
+| Confirmation Dialog | `components/dialog.cljs` | 🔶 Partial — `components/ConfirmDialog` exists (ENG-911); older pages still build ad-hoc confirmations |
 | Page loader | Re-frame `:page-loader-status` | ✅ Yes — `components/PageLoader` |
 | Native client access + draggable card | `connections/native_client_access/`, `components/draggable_card.cljs` | ✅ Yes — `features/NativeConnections/` drawer + `stores/useNativeAccessStore`. The draggable card is replaced by the drawer plus an active-session badge on the header button. CLJS stands down via `react-shell?`; the namespaces are deleted in a follow-up once the drawer has baked |
 | org-migration dialog | `features/users/views/org_migration_dialog.cljs` | ❌ Not yet (roadmap Wave 3) |
@@ -278,7 +283,8 @@ blocks"); full props in `COMPONENTS.md`.
 - Configure Role page (`/roles/:connectionName/configure`) — write-only credentials, four tabs (Details, Credentials, Terminal Access, Native Access). Backward-compat Review section deliberately omitted. Carries the CLJS features added after the migration started: `application/ssh-local` (proxy/local Connection Type radio in the SSH renderer, PR #1576), the Google Vertex AI provider for `httpproxy/claude-code` (PR #1560, gated by `experimental.claude_code_vertex`) and IAM federation for `custom/bigquery` (ENG-910).
 - Settings pages — Infrastructure, License, API Keys, Attributes, Protection Rules, Audit Logs, Experimental
 - Organization Users, Rulepacks (flag-gated), Event Routing, Data Masking, AI Agents Identities, Jira Templates (incl. the Jira integration Configuration tab)
-- Onboarding Protection Rules (`/onboarding/protection-rules` — the rest of `/onboarding/*` is still CLJS)
+- Onboarding Protection Rules (`/onboarding/protection-rules`) and the AWS Connect wizard (`/onboarding/aws-connect`); the rest of `/onboarding/*` is still CLJS
+- AWS Connect (`/integrations/aws-connect`, `/integrations/aws-connect/setup`)
 - Toast/snackbar parity — `utils/snackbar.jsx` + `Toast.jsx` (same sonner library as CLJS)
 - Page loaders (`PageLoader`, `AuthPageLoader`)
 - Auth store, User store, UI store, Agent store
@@ -288,7 +294,7 @@ blocks"); full props in `COMPONENTS.md`.
 - Slack & Webhooks integration pages (`/integrations/slack`, `/integrations/webhooks`) — legacy `/plugins/manage/*` route removed from CLJS
 
 ### In Progress / Known Gaps 🔄
-- No shared ConfirmDialog component yet (pages build ad-hoc confirmations)
+- Older pages build ad-hoc confirmations instead of `components/ConfirmDialog`
 - Sentry, MS Clarity, Segment `track()`, document-level clipboard blocking and the org-migration dialog exist only in CLJS
 
 ### Migration order

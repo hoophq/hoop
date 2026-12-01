@@ -5,7 +5,7 @@
 A Go workspace (`go.work`) for the hoop gateway, agent, and CLI.
 
 - Product modules: `gateway/`, `agent/`, `client/`, `common/`, `tunnel/`.
-- `sidecar/` adds fifteen more workspace entries (the module plus fourteen nested ones). It was `hoopinspect/` until the CLI command became `hoop start sidecar`.
+- `sidecar/` adds seventeen more workspace entries (the module plus sixteen nested ones). It was `hoopinspect/` until the CLI command became `hoop start sidecar`.
 - `agentrs/` — Rust companion binary for RDP/TLS proxy workloads.
 - `webapp/` — legacy ClojureScript SPA; see `webapp/CLAUDE.md` for its own conventions.
 - `webapp_v2/` — React frontend that is replacing it.
@@ -39,6 +39,7 @@ A Go workspace (`go.work`) for the hoop gateway, agent, and CLI.
 - Key commands: `connect.go`, `exec.go`, `login.go`, `run.go`, `start.go`, `proxymanager.go`, etc.
 - User commands send packetized messages over a `Transport.Connect` bidirectional gRPC stream.
 - Local proxy manager (`client/cmd/proxymanager.go`) opens local ports for protocol proxying (PG, SSH, etc).
+- Output a person reads (help, errors, tables, prompts, TUI): use the `hoop-ui` skill (`.claude/skills/hoop-ui/`) first.
 
 ### Gateway (`gateway/`)
 - Entrypoint: `gateway/main.go` → `Run()`.
@@ -91,7 +92,7 @@ A Go workspace (`go.work`) for the hoop gateway, agent, and CLI.
 ### sidecar (`sidecar/`)
 - Pure function over bytes: turns database wire-protocol bytes into statements, and statements into allow/deny verdicts. Opens no socket, terminates no TLS.
 - The module root holds no Go files. `inspect/` is the core (bytes to statements, codec registry) and `daemon/` assembles the relay from config and carries the CLI entry point.
-- Root module depends on `github.com/hoophq/libhoop` (private) and nothing else. Fourteen nested modules isolate the heavier dependencies and the optional runtimes: `analyzer/vertex`, `auth` (credential swap: built-in verifiers, sources, login drivers), `cmd` (the `hoop-inspect` relay binary), `codec/wasm`, `config/yaml`, `descriptors/gcs`, `ica`, `identity/krb5`, `identity/spiffe`, `lexer/conformance`, `mcp` (review status MCP server), `pii/alcatraz`, `store/sqlite`, `telemetry/otlp`.
+- Root module depends on `github.com/hoophq/libhoop` (private) and nothing else. Sixteen nested modules isolate the heavier dependencies and the optional runtimes: `analyzer/vertex`, `auth` (credential swap: built-in verifiers, sources, login drivers), `cmd` (the `hoop-inspect` relay binary), `codec/wasm`, `config/yaml`, `descriptors/gcs`, `ica`, `identity/krb5`, `identity/spiffe`, `lexer/conformance`, `mcp` (review status MCP server), `mcpgateway` (the `protocol: mcp` lane engine), `openshell`, `pii/alcatraz`, `store/sqlite`, `telemetry/otlp`.
 - CI reaches it through `make test-sidecar`, which `make test-oss` depends on: `go test github.com/hoophq/hoop/...` matches no module here, so the target walks every `go.mod` under `sidecar/` instead.
 - Read `sidecar/CLAUDE.md` before changing anything under it; `sidecar/README.md` has the API and the relay/sidecar deployment.
 
@@ -105,7 +106,7 @@ Plugins are registered in `gateway/main.go` in a **fixed, intentional order** �
 6. `slack` (`gateway/transport/plugins/slack/`)
 
 Plugin interface: `gateway/transport/plugins/types/` — each plugin implements `OnStartup`, `Name`, and lifecycle hooks.
-gRPC stream interceptors, in order (`gateway/transport/server.go` → `NewGRPCServer()`): `sessionuuid` → `auth` → `tracing`. `accessrequest` is not an interceptor; it runs during packet handling in `gateway/transport/client.go`.
+gRPC stream interceptors, in order (`gateway/transport/server.go` → `NewGRPCServer()`): `sessionuuid` → `auth`. `accessrequest` is not an interceptor; it runs during packet handling in `gateway/transport/client.go`.
 
 ## Gateway ↔ Agent Compatibility
 
@@ -138,8 +139,11 @@ Protocol-specific proxy servers configured through `models.ServerMiscConfig` (st
 - **TLS termination**: `gateway/proxyproto/tlstermination/`
 
 ## Configuration
-- **Env-first** via `gateway/appconfig/appconfig.go`. A malformed `API_URL`, Postgres URI, `AUTH_METHOD`, GCP credential JSON, TLS, SPIFFE, or `RDP_PII_GUARD_POLICY` stops startup.
+- **Env-first** via `gateway/appconfig/appconfig.go`. A malformed `API_URL`, Postgres URI, `AUTH_METHOD`, GCP credential JSON, TLS, SPIFFE, `RDP_PII_GUARD_POLICY`, `HOOP_LICENSE`, `ANALYTICS_TRACKING` or `ORG_ID` stops startup. So does a malformed `HOOP_OTEL_*` variable, but only while `HOOP_OTEL_EXPORTER_OTLP_ENDPOINT` is set; unset, the others are not read.
+- Never read a variable a platform can inject into every pod, such as `OTEL_*`: use a `HOOP_`-prefixed name (`HOOP_OTEL_*`). An injected value must not stop or configure the gateway. `gateway.Run` removes every `OTEL_*` variable from the process first (`telemetry.DropOTELEnv`), so the OTel SDK, which reads them by itself, sees none.
 - `RDP_PII_SNAPSHOT_INTERVAL`, `RDP_PII_SCORE_THRESHOLD`, and `EVENT_ROUTING_WORKERS` fall back to a default instead.
+- `HOOP_LICENSE` (license JSON or a file path) is stored on the default org at every boot. Its analytics mode is set at every boot by `analytics.ModeAtBoot`: no valid enterprise license → `identified`, always; enterprise → `ANALYTICS_TRACKING=enabled` → `identified`, `disabled` → `disabled`, unset → the stored mode (`disabled` for an org created on this boot). `HOOP_LICENSE` and `ANALYTICS_TRACKING=disabled` are not accepted with `ORG_MULTI_TENANT`.
+- `ORG_ID` (UUID) is the id the default org is created with on a fresh database, so `API_KEY=<org-id>|<secret>` can be written before the first boot; an existing org with another id stops startup. Not accepted with `ORG_MULTI_TENANT`.
 - Key env vars: `POSTGRES_DB_URI`, `API_URL`, `GRPC_URL`, `AUTH_METHOD`, `DLP_PROVIDER`, `DLP_MODE`, `GIN_MODE`.
 - DLP providers: Presidio (`MSPRESIDIO_ANALYZER_URL`, `MSPRESIDIO_ANONYMIZER_URL`) or GCP (`GOOGLE_APPLICATION_CREDENTIALS_JSON`).
 - Auth provider resolution: dynamic (`gateway/idp/core.go`): DB `server_auth_config` overrides env; providers are `local`, `oidc`, `saml` with 30-minute cached verifier instances.
@@ -176,7 +180,7 @@ Protocol-specific proxy servers configured through `models.ServerMiscConfig` (st
 - **DLP**: Presidio or GCP; configured via env, consumed in agent terminal execution (`agent/controller/terminal.go`).
 - **Review/Approval**: Slack (`gateway/slack/service.go`), Jira (`gateway/jira/`, `gateway/api/integrations/`).
 - **AI Clients**: OpenAI-compatible (`openai`, `azure-openai`, `custom`) + Anthropic for session analysis (`gateway/aianalyzer/`).
-- **Monitoring**: Sentry (error tracking), Honeycomb, Segment (analytics), Intercom.
+- **Monitoring**: Sentry (error tracking), Honeycomb, Segment (analytics), Intercom. OpenTelemetry: the gateway pushes OTLP when `HOOP_OTEL_EXPORTER_OTLP_ENDPOINT` is set (`gateway/telemetry/`). Push only: add no scrape endpoint.
 - **Webhooks**: `gateway/transport/plugins/webhooks/`, configurable via API (`gateway/api/webhooks/`).
 
 ## Deployment
@@ -363,6 +367,7 @@ When merging `main` into a feature branch:
 These two files are the authoritative source of truth for frontend work. Do not skip them.
 
 Additionally, read these before the specific task:
+- **Any UI or UI text change** → use the `hoop-ui` skill (`.claude/skills/hoop-ui/`) first: the design rules the repo does not write down.
 - **Building UI or adding a component** → also read `webapp_v2/COMPONENTS.md` (catalog of existing components, hooks, stores, services — check before creating anything new).
 - **Migrating a CLJS page to React** → also read `webapp_v2/MIGRATION_CHECKLIST.md` (step-by-step process) and `webapp_v2/CLJS_PATTERNS.md` (CLJS → React pattern mapping).
 

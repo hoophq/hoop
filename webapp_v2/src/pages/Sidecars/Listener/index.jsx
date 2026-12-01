@@ -43,8 +43,8 @@ function FeatureSettings({ sidecar, listener }) {
   if (listener) return <FeatureRules sidecar={sidecar} listener={listener} editable={!usesConfigFile(sidecar)} />
   return (
     <Stack gap="md">
-      <FeatureAccordions config={sidecar.configuration} boundRules={[]} />
-      <Callout icon={Info} color="indigo.0">
+      <FeatureAccordions config={sidecar.configuration} boundRules={[]} defaultsOnly />
+      <Callout icon={Info} tone="info">
         <Text size="sm">
           This listener inherits the global feature configuration. You can override it per listener after creation.
         </Text>
@@ -102,6 +102,9 @@ function Editor({ sidecar, index, onDone, onLeave }) {
           <Stack gap="xs">
             <Parent name={sidecar.name} onClick={onDone} />
             <Title order={1}>{isNew ? 'Add listener' : form.name || label}</Title>
+            <Text size="md" c="dimmed">
+              Set the port this Sidecar listens on and where it relays traffic.
+            </Text>
           </Stack>
           <Group gap="sm" wrap="nowrap" flex="0 0 auto">
             {!isNew && (
@@ -122,11 +125,12 @@ function Editor({ sidecar, index, onDone, onLeave }) {
 
         <SaveProblems refused={refused} sidecarId={sidecar.id} listeners={sidecar.configuration?.listeners} />
 
-        <Paper withBorder radius="md" p="lg">
+        <Paper withBorder p="lg">
           <ListenerForm
             form={form}
             setField={setField}
             errors={errors}
+            capabilities={sidecar.capabilities ?? null}
             features={<FeatureSettings sidecar={sidecar} listener={isNew ? null : listeners[index]} />}
           />
         </Paper>

@@ -166,11 +166,18 @@ func splitMask(scName string, cfg *daemon.Config, name ruleNamer, out []Imported
 	disabled := func(m *daemon.MaskConfig) bool { return m != nil && m.Enabled != nil && !*m.Enabled }
 
 	var inheriting []string
+	mcp := map[string]bool{}
 	for i := range cfg.Listeners {
 		l := &cfg.Listeners[i]
 		if !owns(*l) {
 			inheriting = append(inheriting, l.Name)
+			mcp[l.Name] = isMCPListener(*l)
 			continue
+		}
+		if isMCPListener(*l) {
+			if problems := daemon.ValidateMCPMasking(*l.Mask, l.Name); len(problems) > 0 {
+				return nil, errors.New(strings.Join(problems, "; "))
+			}
 		}
 		if disabled(l.Mask) || isEmptyList(l.Mask.Rules) {
 			continue
@@ -205,12 +212,16 @@ func splitMask(scName string, cfg *daemon.Config, name ruleNamer, out []Imported
 		return nil, fmt.Errorf("the top-level mask rules are not a list: %w", err)
 	}
 	for n, e := range entries {
-		if len(inheriting) == 0 {
-			break
-		}
 		targets := make([]ImportedTarget, 0, len(inheriting))
 		for _, lane := range inheriting {
+			// The sidecar skips an inherited column rule on an mcp lane.
+			if mcp[lane] && daemon.MaskRuleNamesColumns(e) {
+				continue
+			}
 			targets = append(targets, ImportedTarget{Listener: lane, Position: n})
+		}
+		if len(targets) == 0 {
+			continue
 		}
 		ruleName, err := name(SidecarRuleMask, scName, entryName(rawEntryName(e), "mask", n))
 		if err != nil {
@@ -261,19 +272,21 @@ func splitAnalyzer(scName string, cfg *daemon.Config, name ruleNamer, out []Impo
 		}
 		rule := daemon.LaneAnalyzerConfig{
 			Trigger: base.Trigger, HighRisk: base.HighRisk, MediumRisk: base.MediumRisk,
-			LowRisk: base.LowRisk, Prompt: base.Prompt, Message: base.Message,
+			LowRisk: base.LowRisk, Approvers: base.Approvers, Handoffs: base.Handoffs, AIRules: base.AIRules,
+			Prompt: base.Prompt, Message: base.Message,
 			ApprovalRule: base.ApprovalRule, ReviewMode: base.ReviewMode,
 			MatchIgnore: base.MatchIgnore,
 		}
+		// ai_rules decide too: a level left unset allows, with the AI rules.
 		if rule.Trigger == nil && rule.HighRisk == "" && rule.MediumRisk == "" && rule.LowRisk == "" &&
-			rule.Prompt == "" && rule.Message == "" {
+			rule.Prompt == "" && rule.Message == "" && len(levelAIRules(&rule)) == 0 {
 			continue
 		}
 		ruleName, err := name(SidecarRuleAnalyzer, scName, l.Name, "analyzer")
 		if err != nil {
 			return nil, err
 		}
-		if rule.ApprovalRule == "" && holds(rule) {
+		if rule.ApprovalRule == "" && blockHolds(&rule) {
 			rule.ApprovalRule = ruleName
 		}
 		spec, err := json.Marshal(rule)
@@ -285,20 +298,12 @@ func splitAnalyzer(scName string, cfg *daemon.Config, name ruleNamer, out []Impo
 
 		base.Trigger = nil
 		base.HighRisk, base.MediumRisk, base.LowRisk = "", "", ""
+		base.Approvers, base.Handoffs, base.AIRules = nil, nil, nil
 		base.Prompt, base.Message, base.ApprovalRule, base.ReviewMode = "", "", "", ""
 		base.MatchIgnore = nil
 		l.Analyzer = &base
 	}
 	return out, nil
-}
-
-func holds(b daemon.LaneAnalyzerConfig) bool {
-	for _, a := range []string{b.HighRisk, b.MediumRisk, b.LowRisk} {
-		if holdsAction(a) {
-			return true
-		}
-	}
-	return false
 }
 
 // ImportSidecarRulesTx writes the rule items of an import, with their bindings

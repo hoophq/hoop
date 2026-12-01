@@ -1,9 +1,9 @@
 .root {
-  border-radius: var(--mantine-radius-md);
+  border-radius: var(--hoop-card-radius);
 }
 
 .root[data-variant='black'] {
-  background-color: var(--mantine-color-dark-8);
+  background-color: var(--hoop-terminal-bg);
 }
 
 .root[data-variant='gray'] {
@@ -12,7 +12,7 @@
 
 .scroll {
   overflow-x: auto;
-  padding-right: 28px;
+  padding-right: calc(var(--mantine-spacing-xxxlAlt) + var(--mantine-spacing-smAlt));
 }
 
 .pre {
@@ -25,18 +25,20 @@
 }
 
 .root[data-variant='black'] .pre {
-  color: var(--mantine-color-gray-2);
+  color: var(--hoop-terminal-text);
 }
 
 .root[data-variant='gray'] .pre {
   color: var(--mantine-color-text);
 }
 
-.copyBtn {
-  opacity: 0;
-  transition: opacity 120ms ease;
+/* The copy button: an icon and the word Copy, always shown. The gray
+   disappears on the dark ground: paint it like the code text. */
+.root[data-variant='black'] .copyBtn:not([data-copied]) {
+  color: var(--mantine-color-gray-2);
 }
 
-.copyBtn[data-visible] {
-  opacity: 1;
+/* On the gray ground, the copy button reads like secondary text. */
+.root[data-variant='gray'] .copyBtn:not([data-copied]) {
+  color: var(--mantine-color-dimmed);
 }

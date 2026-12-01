@@ -110,6 +110,10 @@ import (
 	_ "github.com/hoophq/hoop/sidecar/identity/spiffe"
 	// The MCP server an "mcp" block turns on (ADR-0021), same rule again.
 	_ "github.com/hoophq/hoop/sidecar/mcp"
+	// The mcp lane engine: mcpproxy stays in its own module.
+	_ "github.com/hoophq/hoop/sidecar/mcpgateway"
+	// The OpenShell Supervisor Middleware engine an "openshell" block turns on.
+	_ "github.com/hoophq/hoop/sidecar/openshell"
 	"github.com/hoophq/hoop/sidecar/pii/alcatraz"
 	// The OpenTelemetry exporter a "telemetry" block turns on, same rule:
 	// the SDK and its OTLP exporters stay in sidecar/telemetry/otlp's own
@@ -118,7 +122,7 @@ import (
 )
 
 // version is the release this binary reports at -version and on the admin
-// /stats endpoint. A build stamps it with -ldflags "-X main.version=<hoop
+// API /stats endpoint. A build stamps it with -ldflags "-X main.version=<hoop
 // release>", the same value `hoop start sidecar` reports; unstamped reads
 // "unknown".
 var version = "unknown"

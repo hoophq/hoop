@@ -590,12 +590,12 @@
             "type": "string"
           },
           "pending_ttl_sec": {
-            "description": "Seconds a held statement's approval request may wait for a decision, 60 to 604800. Read only while sidecar_spec\nholds under its own approval rule. Absent keeps, 0 clears",
+            "description": "Seconds a held statement's approval request may wait for a decision, 60 to 604800. Read only while sidecar_spec\nholds under its own approval rule, directly or through an ai-handoff level. Absent keeps, 0 clears",
             "example": 900,
             "type": "integer"
           },
           "reviewers_groups": {
-            "description": "ReviewersGroups are the groups whose members may release a statement\nthis rule holds for approval. Absent keeps the groups already set; with\nnone set the admin group approves.\n\nRead only while sidecar_spec holds a statement.",
+            "description": "ReviewersGroups are the groups whose members may release a statement\nthis rule holds for approval. Absent keeps the groups already set; with\nnone set the admin group approves.\n\nRead only while sidecar_spec holds a statement, directly or through an\nai-handoff level that allows require_approval. Ignored when\nsidecar_spec has approvers and names its own approval rule: the groups\nevery human level shares apply, else the admin group.",
             "example": [
               "dba-leads"
             ],
@@ -613,7 +613,7 @@
             "description": "Risk evaluation actions per level"
           },
           "sidecar_spec": {
-            "description": "SidecarSpec is this rule in the SIDECAR's own vocabulary, which the\ngateway's fields above do not share: a trigger, risk actions spelled allow / warn / block /\ndefer, and the per-lane cost overrides. It IS the analyzer block the\nlistener receives.\n\nOmitted on a rule no sidecar runs.",
+            "description": "SidecarSpec is this rule in the SIDECAR's own vocabulary, which the\ngateway's fields above do not share: a trigger, risk actions spelled allow / warn / block /\ndefer, and the per-lane cost overrides. It IS the analyzer block the\nlistener receives.\n\nai_rules.\u003clevel\u003e may set guardrails and mask, {mode, rules}: the guardrail and data\nmasking rules of this organization the AI may apply to a statement at that risk level.\nmode is existing_only (default) or existing_and_new; rules names library rules, and\nabsent allows all. Refused on a block or defer level, for an entry with neither, for a\nname the library does not hold, and without an Enterprise license.\n\nOmitted on a rule no sidecar runs.",
             "type": "object"
           },
           "sidecar_targets": {
@@ -1463,6 +1463,49 @@
           "AnalyticsModeAnonymous",
           "AnalyticsModeDisabled"
         ]
+      },
+      "openapi.ApprovalRoutingChannel": {
+        "properties": {
+          "id": {
+            "description": "The channel id",
+            "example": "C0123ABC",
+            "type": "string"
+          },
+          "name": {
+            "description": "The channel name; the id when unknown",
+            "example": "C0123ABC",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.ApprovalRoutingIntegration": {
+        "properties": {
+          "channels": {
+            "description": "The channels it reaches",
+            "items": {
+              "$ref": "#/components/schemas/openapi.ApprovalRoutingChannel"
+            },
+            "type": "array"
+          },
+          "integrated": {
+            "description": "The organization set the integration up",
+            "example": true,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.ApprovalRoutingIntegrations": {
+        "properties": {
+          "slack": {
+            "$ref": "#/components/schemas/openapi.ApprovalRoutingIntegration"
+          },
+          "teams": {
+            "$ref": "#/components/schemas/openapi.ApprovalRoutingIntegration"
+          }
+        },
+        "type": "object"
       },
       "openapi.AttributeRequest": {
         "properties": {
@@ -6143,6 +6186,26 @@
             "readOnly": true,
             "type": "string"
           },
+          "risk_level": {
+            "description": "The analyzer risk level a sidecar filed the approval request under, in place of an approval rule",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "example": "high",
+            "readOnly": true,
+            "type": "string"
+          },
+          "routing": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/openapi.ReviewRouting"
+              }
+            ],
+            "description": "The AI routing decision. Absent on an approval request with static routing",
+            "readOnly": true
+          },
           "session": {
             "description": "The id of session",
             "example": "35DB0A2F-E5CE-4AD8-A308-55C3108956E5",
@@ -6186,6 +6249,12 @@
               "jit"
             ],
             "readOnly": true
+          },
+          "via_handoff": {
+            "description": "The hand-off agent of an ai-handoff level selected the hold that filed this approval request",
+            "example": false,
+            "readOnly": true,
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -6335,6 +6404,297 @@
           "ReviewStatusRequestRejectedType",
           "ReviewStatusRequestRevokedType"
         ]
+      },
+      "openapi.ReviewRouting": {
+        "properties": {
+          "candidates": {
+            "description": "The groups the AI selected from",
+            "example": [
+              "payments-approvers",
+              "sre"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "readOnly": true,
+            "type": "array"
+          },
+          "channels": {
+            "description": "The channels that got the approval request",
+            "items": {
+              "$ref": "#/components/schemas/openapi.ReviewRoutingChannel"
+            },
+            "readOnly": true,
+            "type": "array"
+          },
+          "decided_at": {
+            "description": "When the decision was made",
+            "example": "2024-07-25T15:56:35.317601Z",
+            "readOnly": true,
+            "type": "string"
+          },
+          "fallback_cause": {
+            "description": "Why the AI routing fell back. Set with mode static",
+            "enum": [
+              "no_provider",
+              "timeout",
+              "provider_error",
+              "no_tool_call",
+              "refusal",
+              "invalid_decision",
+              "no_valid_group"
+            ],
+            "example": "timeout",
+            "readOnly": true,
+            "type": "string"
+          },
+          "fallback_detail": {
+            "description": "Detail of the fallback: fixed text per cause. Provider errors, database errors and the model's own words are in the gateway log only",
+            "example": "no answer in 20s",
+            "readOnly": true,
+            "type": "string"
+          },
+          "groups": {
+            "description": "The groups that got the approval request",
+            "example": [
+              "sre"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "readOnly": true,
+            "type": "array"
+          },
+          "integrations": {
+            "description": "The notify integrations of the configuration, and their state at the decision",
+            "items": {
+              "$ref": "#/components/schemas/openapi.ReviewRoutingIntegration"
+            },
+            "readOnly": true,
+            "type": "array"
+          },
+          "mode": {
+            "description": "ai: the AI selected the groups. static: the AI routing fell back, every candidate got the approval request",
+            "enum": [
+              "ai",
+              "static"
+            ],
+            "example": "ai",
+            "readOnly": true,
+            "type": "string"
+          },
+          "notified_users": {
+            "description": "The users that got a direct message",
+            "items": {
+              "$ref": "#/components/schemas/openapi.ReviewRoutingUser"
+            },
+            "readOnly": true,
+            "type": "array"
+          },
+          "notify_fallback": {
+            "description": "Set when the routed notifications reached no user and no channel, and the gateway fell back as notify_fallback_delivery says. no_integration: no notify integration is set up. no_target: the AI selected no reachable user and no channel. not_delivered: every post failed",
+            "enum": [
+              "no_integration",
+              "no_target",
+              "not_delivered"
+            ],
+            "example": "no_target",
+            "readOnly": true,
+            "type": "string"
+          },
+          "notify_fallback_delivery": {
+            "description": "How the fallback notified. channel: posted as without routing, in the listener's Slack channels or the default channel. dm: sent by Slack direct message to every approver of the selected groups, the requester excluded; a Slack route with delivery dm never posts in a channel. The users a dm fallback reached are in notified_users",
+            "enum": [
+              "channel",
+              "dm"
+            ],
+            "example": "dm",
+            "readOnly": true,
+            "type": "string"
+          },
+          "notify_fallback_posted": {
+            "description": "With notify_fallback: true when the fallback reached someone, a channel or an approver. Absent or false: nobody was notified",
+            "example": true,
+            "readOnly": true,
+            "type": "boolean"
+          },
+          "reason": {
+            "description": "The reason the AI gave, at most 500 characters",
+            "example": "The sre group approved similar statements fast.",
+            "readOnly": true,
+            "type": "string"
+          },
+          "undelivered_channels": {
+            "description": "The channels that did not get the approval request: a configured candidate the integration does not reach from this listener, or a failed post",
+            "items": {
+              "$ref": "#/components/schemas/openapi.ReviewRoutingUndeliveredChannel"
+            },
+            "readOnly": true,
+            "type": "array"
+          },
+          "unreachable": {
+            "description": "The selected users an integration could not reach",
+            "items": {
+              "$ref": "#/components/schemas/openapi.ReviewRoutingUnreachable"
+            },
+            "readOnly": true,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.ReviewRoutingChannel": {
+        "properties": {
+          "id": {
+            "description": "The channel id",
+            "example": "C0123ABC",
+            "readOnly": true,
+            "type": "string"
+          },
+          "integration": {
+            "description": "The integration",
+            "enum": [
+              "slack",
+              "teams"
+            ],
+            "example": "slack",
+            "readOnly": true,
+            "type": "string"
+          },
+          "name": {
+            "description": "The channel name; the id when unknown",
+            "example": "#payments-approvals",
+            "readOnly": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.ReviewRoutingIntegration": {
+        "properties": {
+          "delivery": {
+            "description": "How it notifies",
+            "enum": [
+              "dm",
+              "channel",
+              "both"
+            ],
+            "example": "both",
+            "readOnly": true,
+            "type": "string"
+          },
+          "integrated": {
+            "description": "The organization set the integration up when the decision was made",
+            "example": true,
+            "readOnly": true,
+            "type": "boolean"
+          },
+          "name": {
+            "description": "The integration",
+            "enum": [
+              "slack",
+              "teams"
+            ],
+            "example": "slack",
+            "readOnly": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.ReviewRoutingUndeliveredChannel": {
+        "properties": {
+          "cause": {
+            "description": "Why it did not get the approval request",
+            "example": "not reachable from this listener",
+            "readOnly": true,
+            "type": "string"
+          },
+          "id": {
+            "description": "The channel id",
+            "example": "C0123ABC",
+            "readOnly": true,
+            "type": "string"
+          },
+          "integration": {
+            "description": "The integration",
+            "enum": [
+              "slack",
+              "teams"
+            ],
+            "example": "slack",
+            "readOnly": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.ReviewRoutingUnreachable": {
+        "properties": {
+          "cause": {
+            "description": "Why it could not reach the user",
+            "example": "no slack id",
+            "readOnly": true,
+            "type": "string"
+          },
+          "integration": {
+            "description": "The integration",
+            "enum": [
+              "slack",
+              "teams"
+            ],
+            "example": "slack",
+            "readOnly": true,
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name of the user",
+            "example": "Bob",
+            "readOnly": true,
+            "type": "string"
+          },
+          "user_id": {
+            "description": "The user id",
+            "example": "D5BFA2DD-7A09-40AE-AFEB-C95787BA9E90",
+            "readOnly": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.ReviewRoutingUser": {
+        "properties": {
+          "email": {
+            "description": "The email of the user",
+            "example": "ana@example.com",
+            "readOnly": true,
+            "type": "string"
+          },
+          "id": {
+            "description": "The user id",
+            "example": "D5BFA2DD-7A09-40AE-AFEB-C95787BA9E90",
+            "readOnly": true,
+            "type": "string"
+          },
+          "integrations": {
+            "description": "The integrations that sent the direct message",
+            "example": [
+              "slack"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "readOnly": true,
+            "type": "array"
+          },
+          "name": {
+            "description": "The display name of the user",
+            "example": "Ana",
+            "readOnly": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
       },
       "openapi.ReviewSessionTimeWindow": {
         "properties": {
@@ -8084,6 +8444,22 @@
             "format": "uuid",
             "type": "string"
           },
+          "origin": {
+            "description": "The product surface that started this session. Absent for sessions\ncreated before this value was recorded.",
+            "enum": [
+              "cli",
+              "webapp",
+              "api",
+              "mcp",
+              "runbooks",
+              "proxymanager",
+              "agent",
+              "sidecar",
+              "unknown"
+            ],
+            "example": "cli",
+            "type": "string"
+          },
           "recording_format": {
             "allOf": [
               {
@@ -8548,6 +8924,12 @@
             "readOnly": true,
             "type": "string"
           },
+          "executed_by": {
+            "description": "The email of the user who ran the approved request. Absent before it runs, and on older requests.\nOnly GET /sessions/{session_id} returns it",
+            "example": "alice@example.com",
+            "readOnly": true,
+            "type": "string"
+          },
           "force_approval_groups": {
             "description": "Groups that can force approve sessions for this approval request",
             "example": [
@@ -8598,6 +8980,17 @@
             "readOnly": true,
             "type": "string"
           },
+          "risk_level": {
+            "description": "The analyzer risk level a sidecar filed the approval request under, in place of an approval rule.\nOnly GET /sessions/{session_id} returns it",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "example": "high",
+            "readOnly": true,
+            "type": "string"
+          },
           "status": {
             "allOf": [
               {
@@ -8627,6 +9020,12 @@
               "jit"
             ],
             "readOnly": true
+          },
+          "via_handoff": {
+            "description": "The hand-off agent of an ai-handoff level selected the hold that filed this approval request.\nOnly GET /sessions/{session_id} returns it",
+            "example": false,
+            "readOnly": true,
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -8700,6 +9099,19 @@
           "bound_rules_unavailable": {
             "description": "BoundRulesUnavailable is true when the bindings could not be read.\nBoundRules is then empty because it is unknown, not because nothing is\nbound, and a page must not read it as \"no rules\".",
             "type": "boolean"
+          },
+          "capabilities": {
+            "description": "Capabilities from the last handshake, such as protocol:mcp. Null: the\nsidecar never connected. Empty: an old build that reports none.",
+            "example": [
+              "protocol:mcp",
+              "rule:mcp_tool"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "readOnly": true,
+            "type": "array"
           },
           "config_state": {
             "description": "ConfigState is what the sidecar runs, read from the fields above and\nthe clock: applied, applying (served under a heartbeat ago, not\nreported yet), not_applied (served longer ago and never reported, the\nshape of a sidecar that exits at boot on it), refused (by the\nsidecar), not_served (the control plane refused to serve this build,\nLastError says why), restart, or unknown (a build too old to report).\nEmpty while nothing was served, before the first handshake, and for a\nsidecar running its own file; a refusal shows even then.",
@@ -9030,6 +9442,19 @@
             "description": "BoundRulesUnavailable is true when the bindings could not be read.\nBoundRules is then empty because it is unknown, not because nothing is\nbound, and a page must not read it as \"no rules\".",
             "type": "boolean"
           },
+          "capabilities": {
+            "description": "Capabilities from the last handshake, such as protocol:mcp. Null: the\nsidecar never connected. Empty: an old build that reports none.",
+            "example": [
+              "protocol:mcp",
+              "rule:mcp_tool"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "readOnly": true,
+            "type": "array"
+          },
           "config_state": {
             "description": "ConfigState is what the sidecar runs, read from the fields above and\nthe clock: applied, applying (served under a heartbeat ago, not\nreported yet), not_applied (served longer ago and never reported, the\nshape of a sidecar that exits at boot on it), refused (by the\nsidecar), not_served (the control plane refused to serve this build,\nLastError says why), restart, or unknown (a build too old to report).\nEmpty while nothing was served, before the first handshake, and for a\nsidecar running its own file; a refusal shows even then.",
             "example": "applied",
@@ -9136,10 +9561,15 @@
       "openapi.SidecarReviewRequest": {
         "properties": {
           "approval_rule": {
-            "description": "The access request rule that decides who may approve this statement\n\nIt must be the rule the sidecar's stored configuration names for this\nlistener. The rule carries the approver groups, the approval count and\nthe force-approval list; the sidecar holds none of that policy and only\nnames it.\n\nBounded at 254 to match what a rule name may be.",
+            "description": "The access request rule that decides who may approve this statement\n\nIt must be the rule the sidecar's stored configuration names for this\nlistener. The rule carries the approver groups, the approval count and\nthe force-approval list; the sidecar holds none of that policy and only\nnames it. Required without risk_level, refused with it.\n\nBounded at 254 to match what a rule name may be.",
             "example": "payments-approvers",
             "maxLength": 254,
             "type": "string"
+          },
+          "handoff": {
+            "description": "The hand-off agent of the level selected the hold. The level must be ai-handoff, allow\nrequire_approval, and name a human approver for that level (approvers). Read only with risk_level",
+            "example": false,
+            "type": "boolean"
           },
           "listener_name": {
             "description": "The sidecar listener the statement arrived on, at most 1024 bytes",
@@ -9151,14 +9581,29 @@
             "example": "REVMRVRFIEZST00gdXNlcnM7",
             "type": "string"
           },
+          "principal": {
+            "description": "Who sent the statement, as the sidecar saw it: a hoop user id, an auth\nsubject or an email. Sent only for a level with AI routing; every user\nit names is never routed to nor notified. At most 256 characters",
+            "example": "ana@example.com",
+            "maxLength": 256,
+            "type": "string"
+          },
           "reserve": {
             "description": "Reserve an approved request instead of spending it\n\nThe review moves to PROCESSING, and the sidecar settles it with what\nthe upstream answered. A plane that predates this field ignores it and\nspends the approval at release.",
             "example": false,
             "type": "boolean"
+          },
+          "risk_level": {
+            "description": "The analyzer risk level that held the statement, when the listener's\nanalyzer block names a human approver for that level (approvers). The\ncontrol plane reads the level's approval groups in the listener's\nstored configuration",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "example": "high",
+            "type": "string"
           }
         },
         "required": [
-          "approval_rule",
           "listener_name",
           "payload"
         ],
@@ -9198,7 +9643,7 @@
       "openapi.SidecarReviewStatus": {
         "properties": {
           "approval_rule": {
-            "description": "The access request rule the approval request was filed under",
+            "description": "The access request rule the approval request was filed under. Empty on one filed under a risk level",
             "example": "payments-approvers",
             "readOnly": true,
             "type": "string"
@@ -9240,6 +9685,17 @@
             "readOnly": true,
             "type": "string"
           },
+          "risk_level": {
+            "description": "The analyzer risk level the approval request was filed under, in place of an approval rule",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "example": "high",
+            "readOnly": true,
+            "type": "string"
+          },
           "status": {
             "allOf": [
               {
@@ -9248,6 +9704,12 @@
             ],
             "description": "The status of the approval request\n* PENDING - Waiting for an approver\n* APPROVED - Approved and not yet consumed; resend the identical statement\n* REJECTED - Rejected; the statement will not run\n* REVOKED - Revoked after approval\n* EXECUTED - The approval was consumed by a resent statement\n* EXPIRED - The approval request passed its deadline; it never releases the statement",
             "readOnly": true
+          },
+          "via_handoff": {
+            "description": "The hand-off agent of an ai-handoff level selected the hold",
+            "example": false,
+            "readOnly": true,
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -12003,6 +12465,47 @@
           }
         },
         "summary": "Count Approvals",
+        "tags": [
+          "Approvals"
+        ]
+      }
+    },
+    "/approvals/routing/integrations": {
+      "get": {
+        "description": "List the integrations AI routing can notify through, and the channels each reaches. Slack channels are the channels of every sidecar listener and the default channel; a channel name is its id when unknown. An integration that is not set up reads integrated false.",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.ApprovalRoutingIntegrations"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Approval Routing Integrations",
         "tags": [
           "Approvals"
         ]
@@ -15793,6 +16296,16 @@
             },
             "description": "OK"
           },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -15868,6 +16381,16 @@
               }
             },
             "description": "OK"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Not Found"
           },
           "422": {
             "content": {
@@ -17101,6 +17624,7 @@
         "parameters": [
           {
             "description": "Filter by connection types (e.g., postgres, mysql)",
+            "explode": false,
             "in": "query",
             "name": "connection_type",
             "schema": {
@@ -17108,10 +17632,12 @@
                 "type": "string"
               },
               "type": "array"
-            }
+            },
+            "style": "form"
           },
           {
             "description": "Filter by connection subtypes (e.g., amazon-rds, azure-db)",
+            "explode": false,
             "in": "query",
             "name": "connection_subtype",
             "schema": {
@@ -17119,10 +17645,12 @@
                 "type": "string"
               },
               "type": "array"
-            }
+            },
+            "style": "form"
           },
           {
             "description": "Filter by specific connection names",
+            "explode": false,
             "in": "query",
             "name": "connection_name",
             "schema": {
@@ -17130,10 +17658,12 @@
                 "type": "string"
               },
               "type": "array"
-            }
+            },
+            "style": "form"
           },
           {
             "description": "Filter by Presidio data types (e.g., EMAIL_ADDRESS, CREDIT_CARD, PHONE_NUMBER)",
+            "explode": false,
             "in": "query",
             "name": "info_type",
             "schema": {
@@ -17141,7 +17671,8 @@
                 "type": "string"
               },
               "type": "array"
-            }
+            },
+            "style": "form"
           },
           {
             "description": "Only return masked data (count_masked \u003e 0)",
@@ -17177,6 +17708,7 @@
           },
           {
             "description": "Filter by specific session IDs",
+            "explode": false,
             "in": "query",
             "name": "session_id",
             "schema": {
@@ -17184,7 +17716,8 @@
                 "type": "string"
               },
               "type": "array"
-            }
+            },
+            "style": "form"
           },
           {
             "description": "Filter sessions that started on or after this date (format: YYYY-MM-DD)",
@@ -21739,9 +22272,17 @@
             }
           },
           {
-            "description": "Filter by connection's name",
+            "description": "Filter by connection's name, case-sensitive. % matches any characters and _ one character (e.g. %-prd-%, URL-encoded as %25-prd-%25)",
             "in": "query",
             "name": "connection",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by the current tags of the session's connection, supports '=' and '!=' (e.g. key1=value1,key2!=value2). All conditions must match.",
+            "in": "query",
+            "name": "tag_selector",
             "schema": {
               "type": "string"
             }
@@ -22213,6 +22754,7 @@
           },
           {
             "description": "Choose the type of events to include\n* `i` - Input (stdin)\n* `o` - Output (stdout)\n* `e` - Error (stderr)",
+            "explode": false,
             "in": "query",
             "name": "events",
             "schema": {
@@ -22220,7 +22762,8 @@
                 "type": "string"
               },
               "type": "array"
-            }
+            },
+            "style": "form"
           },
           {
             "description": "Expand the given attributes",
@@ -24121,6 +24664,16 @@
               }
             },
             "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "Record Sidecar Session Events",
@@ -24798,7 +25351,7 @@
         ]
       },
       "post": {
-        "description": "Register an approval request for a statement a sidecar held. The sidecar is taken from the token, never the body. An approval request for the same bytes past its deadline is expired and a new one is filed.",
+        "description": "Register an approval request for a statement a sidecar held. The sidecar is taken from the token, never the body. An approval request for the same bytes past its deadline is expired and a new one is filed. With risk_level, the groups of the listener's analyzer approvers entry for that level decide who approves. With handoff, the level is ai-handoff and its hand-off agent selected require_approval.",
         "parameters": [
           {
             "description": "The token returned when the sidecar was created. Omit it when sending hoop-sidecar-identity.",
@@ -26693,6 +27246,11 @@
       }
     }
   },
+  "servers": [
+    {
+      "url": "/api"
+    }
+  ],
   "tags": [
     {
       "description": "Hoop implements Oauth2 and OIDC protocol to authenticate users in the system. To obtain a valid access token users need to authenticate in their own identity provider which is generated as a JSON response to the endpoint `http(s):///api/login`. The identity provider them redirects the user to the callback endpoint containing the access token.\n\nThe recommended approach of obtaining an access token is by visiting the Webapp main's page or using the **Hoop command line**. Example:\n\n```sh\nhoop config create --api-url https://\n# save the token after authenticating at $HOME/.hoop/config.toml\nhoop login\n# show token information\nhoop config view --raw\n```\n\nWith an access token you could use any HTTP client to interact with the documented endpoints.\nThe token must be sent through the `Authorization` header.\n\nExample:\n\n```sh\n# obtain the current configuration of the server\ncurl https:///api/serverinfo -H \"Authorization: Bearer $ACCESS_TOKEN\"\n```\n",

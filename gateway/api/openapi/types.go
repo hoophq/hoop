@@ -434,6 +434,9 @@ type SidecarResponse struct {
 	ReportedConfiguration *daemon.Config `json:"reported_configuration,omitempty" swaggertype:"object"`
 	// When the sidecar last reported ReportedConfiguration.
 	ReportedConfigurationAt *time.Time `json:"reported_configuration_at,omitempty"`
+	// Capabilities from the last handshake, such as protocol:mcp. Null: the
+	// sidecar never connected. Empty: an old build that reports none.
+	Capabilities []string `json:"capabilities" readonly:"true" example:"protocol:mcp,rule:mcp_tool" extensions:"x-nullable"`
 }
 
 // SidecarRuleTarget is one place a rule is enforced: a sidecar, and either one
@@ -544,10 +547,13 @@ type SidecarSessionEventsResponse struct {
 	Duplicates int `json:"duplicates" example:"0"`
 }
 
-// SidecarReviewRequest registers a statement a sidecar held for human approval.
+// SidecarReviewRequest registers a statement a sidecar held for approval.
 //
 // The sidecar is not in the body and must not be: the token identifies it, so a
 // field here would let one sidecar file an approval request as another.
+//
+// It names the approval rule (approval_rule), or the risk level of the
+// listener's analyzer block that held the statement (risk_level), never both.
 type SidecarReviewRequest struct {
 	// The sidecar listener the statement arrived on, at most 1024 bytes
 	ListenerName string `json:"listener_name" binding:"required" example:"appdb"`
@@ -558,16 +564,28 @@ type SidecarReviewRequest struct {
 	// It must be the rule the sidecar's stored configuration names for this
 	// listener. The rule carries the approver groups, the approval count and
 	// the force-approval list; the sidecar holds none of that policy and only
-	// names it.
+	// names it. Required without risk_level, refused with it.
 	//
 	// Bounded at 254 to match what a rule name may be.
-	ApprovalRule string `json:"approval_rule" binding:"required,max=254" example:"payments-approvers"`
+	ApprovalRule string `json:"approval_rule,omitempty" binding:"max=254" example:"payments-approvers"`
+	// The analyzer risk level that held the statement, when the listener's
+	// analyzer block names a human approver for that level (approvers). The
+	// control plane reads the level's approval groups in the listener's
+	// stored configuration
+	RiskLevel string `json:"risk_level,omitempty" enums:"high,medium,low" example:"high"`
+	// The hand-off agent of the level selected the hold. The level must be ai-handoff, allow
+	// require_approval, and name a human approver for that level (approvers). Read only with risk_level
+	Handoff bool `json:"handoff,omitempty" example:"false"`
 	// Reserve an approved request instead of spending it
 	//
 	// The review moves to PROCESSING, and the sidecar settles it with what
 	// the upstream answered. A plane that predates this field ignores it and
 	// spends the approval at release.
 	Reserve bool `json:"reserve,omitempty" example:"false"`
+	// Who sent the statement, as the sidecar saw it: a hoop user id, an auth
+	// subject or an email. Sent only for a level with AI routing; every user
+	// it names is never routed to nor notified. At most 256 characters
+	Principal string `json:"principal,omitempty" binding:"max=256" example:"ana@example.com"`
 }
 
 // SidecarReviewClaimRequest is the optional body of a claim. An empty body
@@ -623,8 +641,12 @@ type SidecarReviewStatus struct {
 	Status ReviewStatusType `json:"status" readonly:"true"`
 	// The sidecar listener this approval request is bound to
 	ListenerName string `json:"listener_name" readonly:"true" example:"appdb"`
-	// The access request rule the approval request was filed under
+	// The access request rule the approval request was filed under. Empty on one filed under a risk level
 	ApprovalRule string `json:"approval_rule" readonly:"true" example:"payments-approvers"`
+	// The analyzer risk level the approval request was filed under, in place of an approval rule
+	RiskLevel string `json:"risk_level,omitempty" readonly:"true" enums:"high,medium,low" example:"high"`
+	// The hand-off agent of an ai-handoff level selected the hold
+	ViaHandoff bool `json:"via_handoff,omitempty" readonly:"true" example:"false"`
 	// The time the approval request was created
 	CreatedAt time.Time `json:"created_at" readonly:"true" example:"2024-07-25T15:56:35.317601Z"`
 	// The time of the last approver decision. Null while the approval request is pending
@@ -1347,6 +1369,7 @@ const (
 	SessionOptionStatus              SessionOptionKey = "status"
 	SessionOptionVerb                SessionOptionKey = "verb"
 	SessionOptionInput               SessionOptionKey = "input"
+	SessionOptionTagSelector         SessionOptionKey = "tag_selector"
 )
 
 var AvailableSessionOptions = []SessionOptionKey{
@@ -1366,6 +1389,7 @@ var AvailableSessionOptions = []SessionOptionKey{
 	SessionOptionStatus,
 	SessionOptionVerb,
 	SessionOptionInput,
+	SessionOptionTagSelector,
 }
 
 type SessionStatusType string
@@ -1524,6 +1548,9 @@ type Session struct {
 	IdentityType string `json:"identity_type" enums:"user,machine,sidecar" example:"user"`
 	// The machine identity ID if this session was created by a machine identity
 	MachineIdentityID *string `json:"machine_identity_id,omitempty" format:"uuid" example:"BF997324-5A27-4778-806A-41EE83598494"`
+	// The product surface that started this session. Absent for sessions
+	// created before this value was recorded.
+	Origin string `json:"origin,omitempty" enums:"cli,webapp,api,mcp,runbooks,proxymanager,agent,sidecar,unknown" example:"cli"`
 }
 
 type ProvisionSession struct {
@@ -1663,6 +1690,15 @@ type SessionReview struct {
 	// The sidecar listener this approval request is bound to. Absent on an approval request that came from a connection.
 	// Only GET /sessions/{session_id} returns it
 	ListenerName *string `json:"listener_name,omitempty" readonly:"true" example:"appdb"`
+	// The analyzer risk level a sidecar filed the approval request under, in place of an approval rule.
+	// Only GET /sessions/{session_id} returns it
+	RiskLevel *string `json:"risk_level,omitempty" readonly:"true" enums:"high,medium,low" example:"high"`
+	// The hand-off agent of an ai-handoff level selected the hold that filed this approval request.
+	// Only GET /sessions/{session_id} returns it
+	ViaHandoff bool `json:"via_handoff,omitempty" readonly:"true" example:"false"`
+	// The email of the user who ran the approved request. Absent before it runs, and on older requests.
+	// Only GET /sessions/{session_id} returns it
+	ExecutedBy *string `json:"executed_by,omitempty" readonly:"true" example:"alice@example.com"`
 }
 
 type ReviewCount struct {
@@ -1725,6 +1761,122 @@ type Review struct {
 	// The time a sidecar approval lasts, in seconds, copied from the rule at
 	// filing. Absent with no limit or on an approval request from a connection
 	ApprovalTTLSec *int `json:"approval_ttl_sec,omitempty" readonly:"true" example:"600"`
+	// The analyzer risk level a sidecar filed the approval request under, in place of an approval rule
+	RiskLevel *string `json:"risk_level,omitempty" readonly:"true" enums:"high,medium,low" example:"high"`
+	// The hand-off agent of an ai-handoff level selected the hold that filed this approval request
+	ViaHandoff bool `json:"via_handoff,omitempty" readonly:"true" example:"false"`
+	// The AI routing decision. Absent on an approval request with static routing
+	Routing *ReviewRouting `json:"routing,omitempty" readonly:"true"`
+}
+
+// ReviewRouting is the AI routing decision of an approval request (ENG-663).
+type ReviewRouting struct {
+	// ai: the AI selected the groups. static: the AI routing fell back, every candidate got the approval request
+	Mode string `json:"mode" enums:"ai,static" readonly:"true" example:"ai"`
+	// Why the AI routing fell back. Set with mode static
+	FallbackCause string `json:"fallback_cause,omitempty" enums:"no_provider,timeout,provider_error,no_tool_call,refusal,invalid_decision,no_valid_group" readonly:"true" example:"timeout"`
+	// Detail of the fallback: fixed text per cause. Provider errors, database errors and the model's own words are in the gateway log only
+	FallbackDetail string `json:"fallback_detail,omitempty" readonly:"true" example:"no answer in 20s"`
+	// The reason the AI gave, at most 500 characters
+	Reason string `json:"reason,omitempty" readonly:"true" example:"The sre group approved similar statements fast."`
+	// The groups the AI selected from
+	Candidates []string `json:"candidates" readonly:"true" example:"payments-approvers,sre"`
+	// The groups that got the approval request
+	Groups []string `json:"groups" readonly:"true" example:"sre"`
+	// The notify integrations of the configuration, and their state at the decision
+	Integrations []ReviewRoutingIntegration `json:"integrations,omitempty" readonly:"true"`
+	// The users that got a direct message
+	NotifiedUsers []ReviewRoutingUser `json:"notified_users,omitempty" readonly:"true"`
+	// The channels that got the approval request
+	Channels []ReviewRoutingChannel `json:"channels,omitempty" readonly:"true"`
+	// The selected users an integration could not reach
+	Unreachable []ReviewRoutingUnreachable `json:"unreachable,omitempty" readonly:"true"`
+	// The channels that did not get the approval request: a configured candidate the integration does not reach from this listener, or a failed post
+	UndeliveredChannels []ReviewRoutingUndeliveredChannel `json:"undelivered_channels,omitempty" readonly:"true"`
+	// Set when the routed notifications reached no user and no channel, and the gateway fell back as notify_fallback_delivery says. no_integration: no notify integration is set up. no_target: the AI selected no reachable user and no channel. not_delivered: every post failed
+	NotifyFallback string `json:"notify_fallback,omitempty" enums:"no_integration,no_target,not_delivered" readonly:"true" example:"no_target"`
+	// How the fallback notified. channel: posted as without routing, in the listener's Slack channels or the default channel. dm: sent by Slack direct message to every approver of the selected groups, the requester excluded; a Slack route with delivery dm never posts in a channel. The users a dm fallback reached are in notified_users
+	NotifyFallbackDelivery string `json:"notify_fallback_delivery,omitempty" enums:"channel,dm" readonly:"true" example:"dm"`
+	// With notify_fallback: true when the fallback reached someone, a channel or an approver. Absent or false: nobody was notified
+	NotifyFallbackPosted bool `json:"notify_fallback_posted,omitempty" readonly:"true" example:"true"`
+	// When the decision was made
+	DecidedAt time.Time `json:"decided_at" readonly:"true" example:"2024-07-25T15:56:35.317601Z"`
+}
+
+// ReviewRoutingIntegration is one notify integration of a routing decision.
+type ReviewRoutingIntegration struct {
+	// The integration
+	Name string `json:"name" enums:"slack,teams" readonly:"true" example:"slack"`
+	// How it notifies
+	Delivery string `json:"delivery" enums:"dm,channel,both" readonly:"true" example:"both"`
+	// The organization set the integration up when the decision was made
+	Integrated bool `json:"integrated" readonly:"true" example:"true"`
+}
+
+// ReviewRoutingUser is a user that got a direct message.
+type ReviewRoutingUser struct {
+	// The user id
+	ID string `json:"id" readonly:"true" example:"D5BFA2DD-7A09-40AE-AFEB-C95787BA9E90"`
+	// The display name of the user
+	Name string `json:"name,omitempty" readonly:"true" example:"Ana"`
+	// The email of the user
+	Email string `json:"email,omitempty" readonly:"true" example:"ana@example.com"`
+	// The integrations that sent the direct message
+	Integrations []string `json:"integrations" readonly:"true" example:"slack"`
+}
+
+// ReviewRoutingChannel is a channel that got the approval request.
+type ReviewRoutingChannel struct {
+	// The integration
+	Integration string `json:"integration" enums:"slack,teams" readonly:"true" example:"slack"`
+	// The channel id
+	ID string `json:"id" readonly:"true" example:"C0123ABC"`
+	// The channel name; the id when unknown
+	Name string `json:"name,omitempty" readonly:"true" example:"#payments-approvals"`
+}
+
+// ReviewRoutingUnreachable is a selected user an integration could not reach.
+type ReviewRoutingUnreachable struct {
+	// The user id
+	UserID string `json:"user_id" readonly:"true" example:"D5BFA2DD-7A09-40AE-AFEB-C95787BA9E90"`
+	// The display name of the user
+	Name string `json:"name,omitempty" readonly:"true" example:"Bob"`
+	// The integration
+	Integration string `json:"integration" enums:"slack,teams" readonly:"true" example:"slack"`
+	// Why it could not reach the user
+	Cause string `json:"cause" readonly:"true" example:"no slack id"`
+}
+
+// ReviewRoutingUndeliveredChannel is a channel that did not get the approval request.
+type ReviewRoutingUndeliveredChannel struct {
+	// The integration
+	Integration string `json:"integration" enums:"slack,teams" readonly:"true" example:"slack"`
+	// The channel id
+	ID string `json:"id" readonly:"true" example:"C0123ABC"`
+	// Why it did not get the approval request
+	Cause string `json:"cause" readonly:"true" example:"not reachable from this listener"`
+}
+
+// ApprovalRoutingIntegrations is what AI routing can notify through.
+type ApprovalRoutingIntegrations struct {
+	Slack ApprovalRoutingIntegration `json:"slack"`
+	Teams ApprovalRoutingIntegration `json:"teams"`
+}
+
+// ApprovalRoutingIntegration is one integration AI routing can notify through.
+type ApprovalRoutingIntegration struct {
+	// The organization set the integration up
+	Integrated bool `json:"integrated" example:"true"`
+	// The channels it reaches
+	Channels []ApprovalRoutingChannel `json:"channels"`
+}
+
+// ApprovalRoutingChannel is one channel an integration reaches.
+type ApprovalRoutingChannel struct {
+	// The channel id
+	ID string `json:"id" example:"C0123ABC"`
+	// The channel name; the id when unknown
+	Name string `json:"name" example:"C0123ABC"`
 }
 
 type ReviewOwner struct {
@@ -4222,6 +4374,12 @@ type AISessionAnalyzerRuleRequest struct {
 	// defer, and the per-lane cost overrides. It IS the analyzer block the
 	// listener receives.
 	//
+	// ai_rules.<level> may set guardrails and mask, {mode, rules}: the guardrail and data
+	// masking rules of this organization the AI may apply to a statement at that risk level.
+	// mode is existing_only (default) or existing_and_new; rules names library rules, and
+	// absent allows all. Refused on a block or defer level, for an entry with neither, for a
+	// name the library does not hold, and without an Enterprise license.
+	//
 	// Omitted on a rule no sidecar runs.
 	SidecarSpec json.RawMessage `json:"sidecar_spec,omitempty" swaggertype:"object"`
 
@@ -4240,11 +4398,14 @@ type AISessionAnalyzerRuleRequest struct {
 	// this rule holds for approval. Absent keeps the groups already set; with
 	// none set the admin group approves.
 	//
-	// Read only while sidecar_spec holds a statement.
+	// Read only while sidecar_spec holds a statement, directly or through an
+	// ai-handoff level that allows require_approval. Ignored when
+	// sidecar_spec has approvers and names its own approval rule: the groups
+	// every human level shares apply, else the admin group.
 	ReviewersGroups *[]string `json:"reviewers_groups,omitempty" example:"dba-leads"`
 
 	// Seconds a held statement's approval request may wait for a decision, 60 to 604800. Read only while sidecar_spec
-	// holds under its own approval rule. Absent keeps, 0 clears
+	// holds under its own approval rule, directly or through an ai-handoff level. Absent keeps, 0 clears
 	PendingTTLSec *int `json:"pending_ttl_sec,omitempty" example:"900"`
 	// Seconds an approval lasts from the approval, 60 to 604800. The same rules as pending_ttl_sec
 	ApprovalTTLSec *int `json:"approval_ttl_sec,omitempty" example:"600"`

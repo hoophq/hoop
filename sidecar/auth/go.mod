@@ -4,7 +4,7 @@ go 1.26.10
 
 require (
 	github.com/hoophq/hoop/sidecar v0.0.0
-	github.com/hoophq/libhoop v0.0.0-20261027205623-14b215ebae10
+	github.com/hoophq/libhoop v0.0.0-20261126191547-f1c84d5799f6
 )
 
 require (

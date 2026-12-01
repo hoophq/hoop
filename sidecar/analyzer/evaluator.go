@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,6 +19,11 @@ import (
 // call sits inline on a proxied connection, and a model that has not answered
 // in ten seconds has already cost more than its verdict is worth.
 const DefaultTimeout = 10 * time.Second
+
+// DefaultReviewTimeout is the least time one approval filing gets. The
+// control plane can run AI routing (up to 20 s) before it answers a filing
+// that opens a new review (ENG-663).
+const DefaultReviewTimeout = 30 * time.Second
 
 // DefaultMaxInputBytes bounds what is sent per statement.
 const DefaultMaxInputBytes = 8 << 10
@@ -73,8 +79,10 @@ func (i TriggerItem) isZero() bool {
 	return len(i.Operations) == 0 && len(i.Tables) == 0 && len(i.Resources) == 0
 }
 
-func (i TriggerItem) matches(stmt inspect.Statement) bool {
-	return (len(i.Operations) == 0 || matchOperation(i.Operations, stmt)) &&
+// matches reports whether stmt meets every field of the item; op is
+// selectOperation on an Any item and matchOperation on an Exclude item.
+func (i TriggerItem) matches(stmt inspect.Statement, op func([]inspect.Operation, inspect.Statement) bool) bool {
+	return (len(i.Operations) == 0 || op(i.Operations, stmt)) &&
 		(len(i.Tables) == 0 || matchTable(i.Tables, stmt)) &&
 		(len(i.Resources) == 0 || matchResource(i.Resources, stmt))
 }
@@ -105,28 +113,52 @@ func (t Trigger) validate() error {
 // matches reports whether stmt should be classified.
 func (t Trigger) matches(stmt inspect.Statement) bool {
 	for _, item := range t.Exclude {
-		if item.matches(stmt) {
+		if item.matches(stmt, matchOperation) {
 			return false
 		}
 	}
-	if t.All || matchOperation(t.Operations, stmt) || matchTable(t.Tables, stmt) ||
+	if t.All || selectOperation(t.Operations, stmt) || matchTable(t.Tables, stmt) ||
 		matchResource(t.Resources, stmt) {
 		return true
 	}
 	for _, item := range t.Any {
-		if item.matches(stmt) {
+		if item.matches(stmt, selectOperation) {
 			return true
 		}
 	}
 	return false
 }
 
+// matchOperation matches the statement's own operation.
 func matchOperation(ops []inspect.Operation, stmt inspect.Statement) bool {
 	return slices.Contains(ops, stmt.Operation)
 }
 
+// selectOperation is matchOperation for selecting. SQL an http lane read out
+// of a request body also matches the method of the request that carried it
+// (the key is a literal: analyzer does not import codec/http). That request
+// is not sent to the model, so without this a trigger naming its method
+// would classify nothing on the route. An Exclude item reads the SQL's own
+// operation only: excluding post skips the requests, as it did, and not the
+// SQL they carry.
+func selectOperation(ops []inspect.Operation, stmt inspect.Statement) bool {
+	if matchOperation(ops, stmt) {
+		return true
+	}
+	if m := stmt.Metadata["http.sql_method"]; m != "" && slices.Contains(ops, inspect.Operation(m)) {
+		return true
+	}
+	return mcpSQLTool(stmt) != "" && slices.Contains(ops, inspect.OpCall)
+}
+
+// matchTable also matches SQL an mcp lane read out of a tool call by the
+// tool's name, which the call itself carries in Tables.
 func matchTable(tables []string, stmt inspect.Statement) bool {
+	tool := mcpSQLTool(stmt)
 	for _, want := range tables {
+		if tool != "" && strings.EqualFold(want, tool) {
+			return true
+		}
 		for _, got := range stmt.Tables {
 			if strings.EqualFold(want, got) {
 				return true
@@ -136,16 +168,37 @@ func matchTable(tables []string, stmt inspect.Statement) bool {
 	return false
 }
 
-// matchResource matches an HTTP target. A statement with no HTTP detail
-// never matches, so an item pairing resources with operations stays on the
-// http lane.
-func matchResource(patterns []string, stmt inspect.Statement) bool {
-	if stmt.HTTP == nil {
-		return false
+// mcpSQLTool names the tool whose call carried stmt, when stmt is SQL an mcp
+// lane read out of its arguments.
+func mcpSQLTool(stmt inspect.Statement) string {
+	if _, ok := stmt.Metadata[inspect.MetadataMCPSQLIndex]; !ok {
+		return ""
 	}
-	target := stmt.HTTP.Resource
+	return stmt.Metadata[inspect.MetadataMCPTool]
+}
+
+// matchResource matches an HTTP target: an HTTP statement's resource, or
+// the route of the request that carried SQL an http lane read out of its
+// body. Any other statement never matches, so an item pairing resources
+// with operations stays on the http lane.
+func matchResource(patterns []string, stmt inspect.Statement) bool {
+	var target string
+	switch {
+	case stmt.HTTP != nil:
+		target = stmt.HTTP.Resource
+		if target == "" {
+			target = stmt.HTTP.Path
+		}
+	default:
+		// SQL an http lane read out of a request body has no HTTP detail;
+		// it names the route of the request that carried it (the key is a
+		// literal: analyzer does not import codec/http). That request is not
+		// sent to the model, so without this a resource trigger on the route
+		// would classify nothing there.
+		target = stmt.Metadata["http.sql_resource"]
+	}
 	if target == "" {
-		target = stmt.HTTP.Path
+		return false
 	}
 	for _, pattern := range patterns {
 		if policy.MatchResource(pattern, target) {
@@ -180,6 +233,25 @@ type Config struct {
 	// Actions maps risk to enforcement.
 	Actions ActionMap
 
+	// Approvals names the approver of each held level that has one. A held
+	// level absent here files under the lane's approval rule. A level here
+	// must map to ActionRequireReview; an ai_agent one needs a Provider
+	// that is a ToolCaller.
+	Approvals map[RiskLevel]Approval
+
+	// Listener is the connection name the approval agent reads.
+	Listener string
+
+	// Observing is set on an observe-mode lane. The approval agent is then
+	// not called: its hold denies, and policy.Observe records would_deny.
+	Observing bool
+
+	// RecordRedact rewrites the approval, hand-off and rule agents' prose
+	// (reasons, and the definitions and errors of AI rules) before the
+	// audit record keeps it, with the build's detector whatever the send
+	// mode. Nil keeps no free text from any of them.
+	RecordRedact func(string) string
+
 	// Trigger narrows what is classified. A zero Trigger classifies
 	// nothing, which makes a misconfigured rule silent rather than
 	// expensive.
@@ -200,6 +272,11 @@ type Config struct {
 
 	// Timeout bounds one classification. Zero uses DefaultTimeout.
 	Timeout time.Duration
+
+	// ReviewTimeout bounds one approval filing when it is longer than
+	// Timeout. Zero uses DefaultReviewTimeout. A claim or a settle keeps
+	// Timeout: only a filing waits for the plane's routing.
+	ReviewTimeout time.Duration
 
 	// MaxRetries is how many times a classification is re-sent after a
 	// retryable provider answer (408, 429, 500, 502, 503, 504). Zero sends
@@ -295,6 +372,39 @@ type Config struct {
 	// daemon supplies it because this package does not know which tools
 	// the process serves. Empty keeps the plain retry message.
 	ReturnNext string
+
+	// Handoffs configures each risk level whose action is ActionHandoff.
+	// Such a level needs an entry here and a Provider that is a
+	// ToolCaller; an entry for a level with another action is refused.
+	Handoffs map[RiskLevel]Handoff
+
+	// Rules are the AI rule options per risk level (ENG-662): the
+	// guardrails and data masking rules the AI may apply to a statement it
+	// rated, or create for it. Valid on allow, warn, require_review and
+	// ai-handoff levels; New refuses an entry on any other action. Such
+	// a level needs a Provider that is a ToolCaller.
+	Rules map[RiskLevel]LevelRules
+
+	// CompileGuardrail compiles one guardrail, existing or AI-created, the
+	// way the lane compiles a config rule. Nil uses policy.NewRules, which
+	// refuses a pii rule.
+	CompileGuardrail func(policy.Rule) (policy.Evaluator, error)
+
+	// CompileMask compiles one data masking rule, existing or AI-created,
+	// the way the lane compiles a config rule. Required when a level has
+	// mask options.
+	CompileMask func(definition json.RawMessage) (policy.ResponseMask, error)
+
+	// OnRuleInvalid is told about every rule the AI created that failed
+	// validation, so the operator sees it beside the audit record. err is
+	// the error as the record keeps it (RecordRedact), never the raw one,
+	// which quotes the agent's arguments. Nil reports nothing.
+	OnRuleInvalid func(level RiskLevel, kind string, err error)
+
+	// Only lanes whose codec implements a check run one.
+	ResourceCheck bool
+
+	OnResourceCheck func(ResourceCheckEvent)
 }
 
 // Evaluator classifies statements and turns verdicts into policy decisions.
@@ -317,6 +427,20 @@ type Evaluator struct {
 	// their change to take effect would see nothing.
 	promptKey string
 
+	// agentPrompts is the approval agent's system prompt per ai_agent
+	// level, built once like prompt.
+	agentPrompts map[RiskLevel]string
+
+	// handoffs is the runtime form of Config.Handoffs, per ai-handoff
+	// level.
+	handoffs map[RiskLevel]*handoffLevel
+
+	// pins keeps the hand-off decisions whose hold was filed.
+	pins *handoffPins
+	// ruleLevels is the runtime form of Config.Rules, per level with at
+	// least one rule tool.
+	ruleLevels map[RiskLevel]*ruleLevel
+
 	// reviewWait and reviewPoll pace a hold's wait. Fields rather than the
 	// constants read directly, so a test can shorten them; nothing outside
 	// the package can.
@@ -327,7 +451,8 @@ type Evaluator struct {
 	retryBase time.Duration
 	retryCap  time.Duration
 
-	// holds reports that some risk level on this lane waits for a human.
+	// holds reports that some risk level on this lane holds for approval,
+	// by a human or by the approval agent.
 	//
 	// It is read where a statement could NOT be classified (a spent
 	// budget, a provider that did not answer), because on a holding lane
@@ -345,6 +470,9 @@ type Evaluator struct {
 	// rather than on every statement after the limit.
 	budgetLogged sync.Once
 	onBudget     func()
+
+	facts *ttlCache[tableEntry]
+	plans *ttlCache[planEntry]
 }
 
 // New builds an Evaluator.
@@ -357,6 +485,9 @@ func New(cfg Config) (*Evaluator, error) {
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = DefaultTimeout
+	}
+	if cfg.ReviewTimeout <= 0 {
+		cfg.ReviewTimeout = DefaultReviewTimeout
 	}
 	if cfg.MaxInputBytes <= 0 {
 		cfg.MaxInputBytes = DefaultMaxInputBytes
@@ -399,22 +530,63 @@ func New(cfg Config) (*Evaluator, error) {
 		actions[level] = action
 	}
 	cfg.Actions = actions
-	prompt := BuildSystemPrompt(cfg.Guidance)
+	var agentPrompts map[RiskLevel]string
+	for level, ap := range cfg.Approvals {
+		if actions.actionFor(level) != ActionRequireReview {
+			return nil, fmt.Errorf("sidecar/analyzer: risk %q names approver %q and does not hold", level, ap.Approver)
+		}
+		switch ap.Approver {
+		case ApproverHuman:
+		case ApproverAIAgent:
+			if _, ok := cfg.Provider.(ToolCaller); !ok {
+				return nil, fmt.Errorf("sidecar/analyzer: provider %q cannot run the approval agent "+
+					"that risk %q names", cfg.Provider.Name(), level)
+			}
+			if agentPrompts == nil {
+				agentPrompts = map[RiskLevel]string{}
+			}
+			agentPrompts[level] = BuildApprovalPrompt(ap.Prompt)
+		default:
+			return nil, fmt.Errorf("sidecar/analyzer: unknown approver %q for risk %q", ap.Approver, level)
+		}
+	}
+	handoffs, err := newHandoffs(cfg, actions)
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range handoffs {
+		// A level whose agent can select a hold holds, for the reasons
+		// the field gives.
+		if slices.Contains(h.allowed, ActionRequireReview) {
+			holds = true
+		}
+	}
+	ruleLevels, err := newRuleLevels(cfg, actions)
+	if err != nil {
+		return nil, err
+	}
+	prompt := buildSystemPrompt(cfg.Guidance, cfg.ResourceCheck)
 	budget := cfg.Budget
 	if budget == nil {
 		budget = new(Budget)
 	}
 	return &Evaluator{
-		cfg:        cfg,
-		cache:      newCache(cfg.CacheSize, cfg.CacheTTL),
-		prompt:     prompt,
-		promptKey:  fingerprint(prompt),
-		holds:      holds,
-		budget:     budget,
-		reviewWait: ReviewWait,
-		reviewPoll: reviewPoll,
-		retryBase:  retryBase,
-		retryCap:   retryCap,
+		cfg:          cfg,
+		cache:        newCache(cfg.CacheSize, cfg.CacheTTL),
+		prompt:       prompt,
+		promptKey:    fingerprint(prompt),
+		agentPrompts: agentPrompts,
+		handoffs:     handoffs,
+		pins:         newHandoffPins(),
+		ruleLevels:   ruleLevels,
+		holds:        holds,
+		budget:       budget,
+		reviewWait:   ReviewWait,
+		reviewPoll:   reviewPoll,
+		retryBase:    retryBase,
+		retryCap:     retryCap,
+		facts:        newTTLCache[tableEntry](checkCacheSize, checkTTL),
+		plans:        newTTLCache[planEntry](checkCacheSize, checkTTL),
 	}, nil
 }
 
@@ -455,7 +627,8 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	if ec != nil && ec.ConnCtx != nil {
 		ctx = context.WithoutCancel(ec.ConnCtx)
 	}
-	res, status, err := e.classify(ctx, stmt, ec)
+	c := e.classify(ctx, stmt, ec)
+	status, res := c.status, c.res
 	if status == "" {
 		// Not eligible: a response frame, a protocol with no builder.
 		// Reporting would put a finding on rows where no analyzer could
@@ -468,9 +641,12 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 		level = res.RiskLevel
 		action = e.cfg.Actions.actionFor(level)
 	}
-	if status == StatusRefused {
+	switch {
+	case status == StatusRefused:
 		e.observe(status, "", ActionBlock)
-	} else {
+	case action == ActionHandoff:
+		// Observed below, with the action the hand-off resolved to.
+	default:
 		e.observe(status, level, action)
 	}
 	e.report(ec, status, level)
@@ -501,7 +677,7 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 		// failure() decides whether this denies. Either way the status
 		// travels, so a decide-phase policy can refuse a statement the
 		// model never saw instead of reading a missing level as low.
-		v := e.failure(err)
+		v := e.failure(c.err)
 		v.Annotations = e.notes(trail, "", "")
 		return v
 
@@ -540,18 +716,39 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	// statement back would write the value into the record verbatim.
 	notes := e.notes(trail, string(level), string(action))
 
+	if action == ActionHandoff {
+		// risk_action stays ai-handoff; the decision and its reason ride
+		// beside it. The outcome reports the decision, the agent's or the
+		// fail-safe. A cached decision is reused, but a hold it selects
+		// still runs for this statement.
+		//
+		// The agent runs here, not deferred through ec.RequestReview like
+		// the approval agent, so a statement a later rule denies still
+		// spends its call. Its decision selects whether a hold exists at
+		// all: the decide phase must see that hold as input.review, and a
+		// hold asked for from inside a Resolve is never run, which would
+		// forward a statement the agent held.
+		d := e.handoff(ctx, stmt, ec, level, c, false)
+		e.observe(status, level, d.action)
+		return e.applyHandoff(ctx, stmt, ec, notes, level, c, d)
+	}
+
+	if e.ruleLevels[level] != nil {
+		// The rule turn runs before the hold, so an AI guardrail that
+		// matches ends the statement with nothing filed, and an AI mask
+		// is attached before anyone approves the statement.
+		if v, ok := e.enforceRules(stmt, ec, notes, e.ruleTurn(ctx, stmt, ec, level, c)); !ok {
+			return v
+		}
+	}
+
 	if action == ActionRequireReview {
 		// A CACHED verdict reaches here like any other. The cache
 		// collapses classifications, not approvals: the statement in
 		// front of us has not been released, whatever a previous one of
 		// the same shape cost.
-		ctx := withHoldDetail(connContext(ec), HoldDetail{
-			Rule:        e.cfg.Rule,
-			RiskLevel:   level,
-			Title:       res.Title,
-			Explanation: res.Explanation,
-		})
-		return e.requestHold(ctx, stmt, ec, notes)
+		return e.requestApproval(stmt, ec, notes, level, c, e.cfg.Approvals[level].Approver,
+			e.agentPrompts[level], false, pinRef{})
 	}
 
 	if action != ActionBlock {
@@ -573,6 +770,30 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	v.Source = policy.SourceAnalyzer
 	v.Annotations = notes
 	return v
+}
+
+// requestApproval holds a statement under its approver: the approval agent
+// with agentPrompt, a person who approves the level (human), or a person
+// under the lane's approval rule (""). handoff marks a hold the hand-off
+// agent selected, and pin is what its filing pins.
+func (e *Evaluator) requestApproval(stmt inspect.Statement, ec *policy.EvalContext, notes map[string]string,
+	level RiskLevel, c classified, approver Approver, agentPrompt string, handoff bool, pin pinRef) policy.Verdict {
+	ctx := withHoldDetail(connContext(ec), HoldDetail{
+		Rule:        e.cfg.Rule,
+		RiskLevel:   level,
+		Title:       c.res.Title,
+		Explanation: c.res.Explanation,
+	})
+	if handoff {
+		ctx = withViaHandoff(ctx)
+	}
+	switch approver {
+	case ApproverAIAgent:
+		return e.requestAgentApproval(ctx, stmt, ec, notes, level, c.res, c.text, agentPrompt)
+	case ApproverHuman:
+		ctx = withFiledPrincipal(withFiledLevel(ctx, level), principal(ec))
+	}
+	return e.requestHold(ctx, stmt, ec, notes, pin)
 }
 
 // connContext returns the context of the connection the statement arrived on,
@@ -686,37 +907,54 @@ func (e *Evaluator) wanted(stmt inspect.Statement, ec *policy.EvalContext) bool 
 	return e.cfg.Trigger.matches(stmt)
 }
 
+// classified is what classify found for one statement.
+type classified struct {
+	res Result
+
+	// text is the content that was (or would have been) sent, after
+	// redaction. The agents read it.
+	text string
+
+	status string
+	err    error
+
+	// key is the cache key of an ok or cached classification. The
+	// hand-off decisions live on its entry.
+	key string
+}
+
 // classify runs the trigger, cache, budget and provider for one statement.
 //
 // It returns what happened as one of the policy.AIStatus values. Only ok and
-// cached come with a usable Result; only error comes with a non-nil error. An
-// empty status means the analyzer was never eligible to look at this
-// statement, which is different from having looked and declined.
+// cached come with a usable Result and the content text that was (or would
+// have been) sent; the agents read that text. Only error comes with a
+// non-nil error. An empty status means the analyzer was never eligible to
+// look at this statement, which is different from having looked and declined.
 func (e *Evaluator) classify(
 	ctx context.Context,
 	stmt inspect.Statement,
 	ec *policy.EvalContext,
-) (Result, string, error) {
+) classified {
 	// Requests only. A response verdict cannot prevent anything: for a
 	// write the damage is already done, and read-side exposure is masking's
 	// job, which is cheaper and already runs.
 	if stmt.Direction != inspect.FromClient {
-		return Result{}, "", nil
+		return classified{}
 	}
 	builder, ok := BuilderFor(stmt.Protocol)
 	if !ok {
-		return Result{}, "", nil
+		return classified{}
 	}
 
 	// The trigger runs before the builder, because building content
 	// normalizes and truncates the whole statement and the common case on a
 	// database lane is a trigger that does not match.
 	if !e.wanted(stmt, ec) {
-		return Result{}, StatusSkipped, nil
+		return classified{status: StatusSkipped}
 	}
 	content, ok := builder.Build(stmt, e.cfg.MaxInputBytes)
 	if !ok {
-		return Result{}, StatusSkipped, nil
+		return classified{status: StatusSkipped}
 	}
 
 	// Redaction runs BEFORE the cache, deliberately. The cache keys on the
@@ -731,13 +969,17 @@ func (e *Evaluator) classify(
 	if e.cfg.Redact != nil {
 		text = e.cfg.Redact(text)
 		if text == RefuseSentinel {
-			return Result{}, StatusRefused, nil
+			return classified{status: StatusRefused}
 		}
 	}
 
 	cacheKey := e.promptKey + ":" + content.CacheKey
+	if block := e.resourceBlock(ctx, stmt, ec); block != "" {
+		text += "\n\n" + block
+		cacheKey += ":" + fingerprint(block)
+	}
 	if cached, hit := e.cache.get(cacheKey); hit {
-		return cached, StatusCached, nil
+		return classified{res: cached, text: text, status: StatusCached, key: cacheKey}
 	}
 	// Reserve a slot atomically, against max_calls and the rate together.
 	//
@@ -760,10 +1002,10 @@ func (e *Evaluator) classify(
 				e.onBudget()
 			}
 		})
-		return Result{}, StatusBudget, nil
+		return classified{status: StatusBudget}
 	case StatusRateLimited:
 		e.rateLimited.Add(1)
-		return Result{}, StatusRateLimited, nil
+		return classified{status: StatusRateLimited}
 	}
 
 	callCtx, cancel := context.WithTimeout(ctx, e.cfg.Timeout)
@@ -772,11 +1014,11 @@ func (e *Evaluator) classify(
 	res, err := e.call(callCtx, text)
 	if err != nil {
 		e.errs.Add(1)
-		return Result{}, StatusError, err
+		return classified{status: StatusError, err: err}
 	}
 
 	e.cache.put(cacheKey, *res)
-	return *res, StatusOK, nil
+	return classified{res: *res, text: text, status: StatusOK, key: cacheKey}
 }
 
 // failure renders a classification error according to the fail mode.
@@ -790,13 +1032,16 @@ func (e *Evaluator) classify(
 // would rather pass traffic than lose a database to a model vendor's outage;
 // it was never an answer about a statement a human was supposed to see, and
 // reading it as one would turn every outage into a bypass of the approval.
+//
+// UnavailableMessage starts every such denial, so a client (the CLI demo's
+// tour) can tell it from a rule's.
 func (e *Evaluator) failure(err error) policy.Verdict {
 	if e.cfg.FailOpen && !e.holds {
 		return policy.Verdict{Err: err}
 	}
-	msg := "risk analysis unavailable; denying"
+	msg := UnavailableMessage + "; denying"
 	if e.holds {
-		msg = "risk analysis unavailable and this lane holds statements for " +
+		msg = UnavailableMessage + " and this lane holds statements for " +
 			"approval; denying"
 	}
 	return policy.Verdict{

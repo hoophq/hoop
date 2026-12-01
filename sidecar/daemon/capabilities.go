@@ -78,6 +78,20 @@ const (
 	// listen and upstream written as URLs (address.go). An older build
 	// decodes the string and binds or dials it verbatim, which fails.
 	CapabilityAddressURL = "address_url"
+	// CapabilityPIINER means this build's detector reads the pii section's
+	// ner block and loads the NER model. An older build decodes pii, drops
+	// the key, and then refuses a rule naming PERSON.
+	CapabilityPIINER = "pii_ner"
+	// CapabilityMCPCallerToken means this build reads caller_token and
+	// downstream_tls on an mcp listener. 1.289.0 decodes both keys and
+	// refuses them there.
+	CapabilityMCPCallerToken = "mcp_caller_token"
+	// CapabilityMCPMask means this build masks results on an mcp listener.
+	// 1.290.0 refuses a mask block there and ignores inherited rules.
+	CapabilityMCPMask = "mcp_mask"
+	// CapabilityMCPAnalyzer means this build runs an analyzer on an mcp
+	// listener. Older builds from 1.289.0 decode the block and refuse it there.
+	CapabilityMCPAnalyzer = "mcp_analyzer"
 
 	capabilityRulePrefix     = "rule:"
 	capabilityProtocolPrefix = "protocol:"
@@ -173,7 +187,7 @@ var behaviourCapabilities = []string{CapabilitySessionEvents}
 
 // valueCapabilities are the value forms this build reads; see the kinds
 // above. CheckServable checks each one by hand.
-var valueCapabilities = []string{CapabilityAddressURL}
+var valueCapabilities = []string{CapabilityAddressURL, CapabilityPIINER, CapabilityMCPCallerToken, CapabilityMCPMask, CapabilityMCPAnalyzer}
 
 // SidecarCapabilities is what this build sends in CapabilitiesHeader: every
 // cap-tagged field of the config, every rule type and every protocol it
@@ -285,13 +299,37 @@ func CheckServable(cfg Config, hs Handshake) error {
 			need(where, fmt.Sprintf("binds the %s rule %q", r.Type, r.Name), capabilityRulePrefix+string(r.Type))
 		}
 	})
+	if served.usesPIINER() {
+		need("the configuration", "sets pii.ner", CapabilityPIINER)
+	}
 	for _, l := range served.Listeners {
+		where := fmt.Sprintf("listener %q", l.Name)
+		// The action is a string every build decodes, so no cap tag
+		// marks it: a build without the capability refuses the value.
+		// Validation also needs the cap-tagged handoffs entry beside it.
+		if l.Analyzer != nil {
+			for _, lv := range l.Analyzer.levels() {
+				if handsOff(*lv.action) {
+					need(where, fmt.Sprintf("sets %s risk to %s", lv.name, analyzer.ActionHandoff), CapabilityAIHandoff)
+				}
+			}
+		}
 		if l.Protocol == "" {
 			continue
 		}
-		where := fmt.Sprintf("listener %q", l.Name)
 		if l.usesAddressURL() {
 			need(where, "writes listen or upstream as a URL", CapabilityAddressURL)
+		}
+		if isMCPGateway(l) && (l.CallerToken != nil || l.DownstreamTLS != nil) {
+			need(where, "sets caller_token or downstream_tls on an mcp listener", CapabilityMCPCallerToken)
+		}
+		if _, _, mc := served.resolve(l); isMCPGateway(l) {
+			if applied, _ := mcpMask(l, mc); applied.hasRules() {
+				need(where, "binds mask rules to an mcp listener", CapabilityMCPMask)
+			}
+			if served.laneAnalyzes(l) {
+				need(where, "runs an analyzer on an mcp listener", CapabilityMCPAnalyzer)
+			}
 		}
 		// A verifier type and a pool entry's source are linked per build,
 		// like a protocol: the field cap says the build decodes the key,
@@ -394,6 +432,9 @@ func forEachRuleSet(cfg Config, visit func(where string, rules []policy.Rule)) {
 	if cfg.Guardrails != nil {
 		visit("the configuration", cfg.Guardrails.Rules)
 	}
+	if cfg.RuleLibrary != nil {
+		visit("the configuration's rule_library", cfg.RuleLibrary.Guardrails)
+	}
 	if cfg.Policy != nil {
 		visit("the configuration", cfg.Policy.Rules)
 	}
@@ -422,6 +463,8 @@ func forEachRuleSet(cfg Config, visit func(where string, rules []policy.Rule)) {
 // and refuses the whole document over one, and the canonical form is what
 // every build reads. approval_mode that disagrees with review_mode is served
 // as written: normalize refuses it, and picking one here would hide that.
+// An approvers, handoffs or ai_rules block that names no level is dropped:
+// it says nothing, and an older build refuses the key.
 func ServedForm(cfg Config) Config {
 	listeners := make([]ListenerConfig, len(cfg.Listeners))
 	copy(listeners, cfg.Listeners)
@@ -446,6 +489,15 @@ func ServedForm(cfg Config) Config {
 		block.HighRisk = canonicalAction(block.HighRisk)
 		block.MediumRisk = canonicalAction(block.MediumRisk)
 		block.LowRisk = canonicalAction(block.LowRisk)
+		if block.Approvers != nil && block.Approvers.isZero() {
+			block.Approvers = nil
+		}
+		if block.Handoffs != nil && block.Handoffs.isZero() {
+			block.Handoffs = nil
+		}
+		if block.AIRules != nil && block.AIRules.isZero() {
+			block.AIRules = nil
+		}
 		if !reflect.DeepEqual(block, *l.Analyzer) {
 			listeners[i].Analyzer = &block
 		}

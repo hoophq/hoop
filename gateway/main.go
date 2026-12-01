@@ -5,8 +5,10 @@ import (
 	"crypto/tls"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/getsentry/sentry-go"
+	"github.com/google/uuid"
 	"github.com/hoophq/hoop/common/grpc"
 	"github.com/hoophq/hoop/common/log"
 	"github.com/hoophq/hoop/common/log/bootstrap"
@@ -31,6 +33,7 @@ import (
 	_ "github.com/hoophq/hoop/gateway/federation/gcpoauth"
 	"github.com/hoophq/hoop/gateway/idp"
 	"github.com/hoophq/hoop/gateway/jobs/credentialsweeper"
+	"github.com/hoophq/hoop/gateway/jobs/featureflagrefresh"
 	"github.com/hoophq/hoop/gateway/jobs/sidecarmirrorstatus"
 	"github.com/hoophq/hoop/gateway/jobs/sidecarsessionreaper"
 	"github.com/hoophq/hoop/gateway/models"
@@ -42,6 +45,7 @@ import (
 	"github.com/hoophq/hoop/gateway/proxyproto/sshproxy/sshcertproxy"
 	"github.com/hoophq/hoop/gateway/rdp"
 	"github.com/hoophq/hoop/gateway/rdp/analyzer"
+	"github.com/hoophq/hoop/gateway/telemetry"
 	"github.com/hoophq/hoop/gateway/transport"
 
 	// plugins
@@ -58,9 +62,22 @@ import (
 
 // Run boots the gateway.
 func Run() {
+	// First, before appconfig.Load and any goroutine: the OpenTelemetry SDK
+	// reads OTEL_* by itself, and a platform can inject them. The gateway
+	// reads HOOP_OTEL_*. `hoop standalone` runs its agent in this process,
+	// so that agent loses OTEL_* too.
+	droppedOTEL, dropErr := telemetry.DropOTELEnv()
 	bootstrap.Start()
 	ver := version.Get()
 	bootstrap.Header(ver.Version, ver.Platform, ver.GitCommit)
+
+	if dropErr != nil {
+		log.Warnf("failed removing OTEL_* variables from the environment, reason=%v", dropErr)
+	}
+	if len(droppedOTEL) > 0 {
+		log.Infof("ignored %d OTEL_* variables from the environment; the gateway reads HOOP_OTEL_*, names=%s",
+			len(droppedOTEL), strings.Join(droppedOTEL, ","))
+	}
 
 	if err := appconfig.Load(); err != nil {
 		log.Fatalf("failed loading gateway configuration, reason=%v", err)
@@ -74,7 +91,7 @@ func Run() {
 	bootstrap.Phase("Bootstrapping")
 
 	pgURI := appconfig.Get().PgURI()
-	migrateURI, dbMaxOpenConns := pgURI, 0
+	migrateURI, dbMaxOpenConns := pgURI, appconfig.Get().PgMaxOpenConns()
 	if appconfig.Get().IsPgliteEnabled() {
 		pgliteStep := bootstrap.Step("Embedded database (pglite)")
 		pgliteInstance, err := pglite.Start(context.Background(), appconfig.Get().PgliteDataDir())
@@ -97,6 +114,7 @@ func Run() {
 	if err := models.InitDatabaseConnection(pgURI, dbMaxOpenConns); err != nil {
 		log.Fatal(err)
 	}
+	services.SizeSidecarEventSlots(dbMaxOpenConns)
 
 	goMigrateStep := bootstrap.Step("Golang migrations")
 	if err := modelsbootstrap.RunGolangMigrations(); err != nil {
@@ -105,9 +123,18 @@ func Run() {
 	}
 	goMigrateStep.OK("")
 
+	if cfg := appconfig.Get().OTLPExport(); cfg != nil {
+		sqlDB, err := models.DB.DB()
+		if err == nil {
+			err = telemetry.Start(cfg, ver.Version, sqlDB)
+		}
+		if err != nil {
+			log.Fatalf("failed starting the OpenTelemetry export, reason=%v", err)
+		}
+	}
+
 	services.WarmFeatureFlagCache()
 	analytics.WarmModeCache()
-	services.ReconcileAllSidecarListenerConnections(models.DB)
 
 	if err := externaljwt.Init(context.Background()); err != nil {
 		// Bootstrap failures are typically transient (bundle URL
@@ -133,12 +160,51 @@ func Run() {
 			log.Fatalf("failed initializing token verifier provider, reason=%v", err)
 		}
 
-		org, isNewOrg, err := models.CreateOrgGetOrganization(proto.DefaultOrgName, nil)
+		// Verified before the organization exists: a refused document must
+		// not leave behind an organization a corrected restart sees as old.
+		bootLicense := appconfig.Get().LicenseData()
+		if bootLicense != nil {
+			bootLicense, err = apiorgs.VerifyOrgLicense(bootLicense)
+			if err != nil {
+				orgStep.Fail(err)
+				log.Fatalf("failed applying HOOP_LICENSE, reason=%v", err)
+			}
+		}
+
+		wantOrgID := appconfig.Get().OrgID()
+		orgID := wantOrgID
+		if orgID == "" {
+			orgID = uuid.NewString()
+		}
+		org, isNewOrg, err := models.CreateOrgGetOrganizationWithID(orgID, proto.DefaultOrgName, nil)
+		if err == nil && wantOrgID != "" && org.ID != wantOrgID {
+			err = fmt.Errorf("ORG_ID=%s cannot rename the default organization, it already exists with id %s", wantOrgID, org.ID)
+		}
 		if err != nil {
 			orgStep.Fail(err)
 			log.Fatal(err)
 		}
 		defaultOrgID = org.ID
+
+		// Both run at every boot, so a rotated env value replaces the stored one.
+		licenseData := org.LicenseData
+		if bootLicense != nil {
+			if err := models.UpdateOrgLicense(org.ID, bootLicense); err != nil {
+				orgStep.Fail(err)
+				log.Fatalf("failed storing HOOP_LICENSE, reason=%v", err)
+			}
+			licenseData = bootLicense
+		}
+
+		enterprise := analytics.IsEnterpriseLicense(licenseData, appconfig.Get().ApiHostname())
+		mode := analytics.ModeAtBoot(appconfig.Get().AnalyticsTracking(), enterprise, org.AnalyticsMode, isNewOrg)
+		if mode != org.AnalyticsMode {
+			if err := models.UpdateOrgAnalyticsMode(org.ID, mode); err != nil {
+				orgStep.Fail(err)
+				log.Fatalf("failed applying the analytics mode, reason=%v", err)
+			}
+			org.AnalyticsMode = mode
+		}
 		analytics.SetMode(org.ID, org.AnalyticsMode)
 
 		if isNewOrg {
@@ -270,6 +336,9 @@ func runGateway(tlsConfig *tls.Config, apiURL, defaultOrgID string, isOrgMultiTe
 	// checking in; the handshake sets it online.
 	go sidecarmirrorstatus.Run(context.Background(), models.DB)
 
+	// A flag change through another replica reaches this one.
+	go featureflagrefresh.Run(context.Background(), models.DB)
+
 	if grpc.ShouldDebugGrpc() {
 		log.SetGrpcLogger()
 	}
@@ -377,6 +446,11 @@ func runGateway(tlsConfig *tls.Config, apiURL, defaultOrgID string, isOrgMultiTe
 		"Gateway": "localhost:8010",
 	}
 	bootstrap.Ready(urls)
+
+	// Put back the sidecar mirrors that fell behind, as after a rollback. In
+	// the background, after the startup reads: its run grows with the sidecar
+	// count, and the embedded database has one connection.
+	go services.ReconcileAllSidecarListenerConnections(models.DB)
 
 	a.StartAPI()
 }

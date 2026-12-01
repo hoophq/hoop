@@ -51,7 +51,7 @@ export default function FeaturePromotion({
           <Stack gap="xlAlt">
             {featureItems.map((item) => (
               <Flex key={item.title} align="flex-start" gap="lgAlt">
-                <ThemeIcon size={52} radius="md" variant="light" color="indigo">
+                <ThemeIcon size={52} variant="light" color="indigo">
                   {item.icon}
                 </ThemeIcon>
                 <Stack gap={2}>
@@ -92,7 +92,7 @@ export default function FeaturePromotion({
         )}
       </Stack>
 
-      <Box w="50%" miw="50%" bg="blue.0">
+      <Box w="50%" miw="50%" bg="var(--hoop-tint-indigo)">
         {image && (
           <Image
             src={`/images/illustrations/${image}`}

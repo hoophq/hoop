@@ -116,6 +116,10 @@ type Config struct {
 	Audit  audit.Sink
 	Masker gate.Masker
 
+	// MaskScope is handed to each connection's Gate; see gate.MaskScope.
+	// SwapLane replaces it.
+	MaskScope gate.MaskScope
+
 	// FailOnAuditError makes a failed audit write deny the statement.
 	FailOnAuditError bool
 
@@ -236,6 +240,7 @@ type laneRules struct {
 	policy       policy.Evaluator
 	masker       gate.Masker
 	codecFactory func() inspect.Codec
+	maskScope    gate.MaskScope
 }
 
 // Server accepts connections and relays them through a Gate.
@@ -255,6 +260,9 @@ type Server struct {
 	mu      sync.Mutex
 	conns   map[net.Conn]struct{}
 	closing bool
+	// serving is true from the bind until Serve returns. With closing, it
+	// is what Serving reports; the listener stays set after both.
+	serving bool
 
 	active atomic.Int64
 	total  atomic.Int64
@@ -371,11 +379,49 @@ func NewServer(cfg Config) (*Server, error) {
 		mysqlAuth:           mysqlAuth,
 		mysqlHandshakeSlots: mysqlHandshakeSlots,
 	}
-	s.rules.Store(&laneRules{policy: cfg.Policy, masker: cfg.Masker, codecFactory: cfg.CodecFactory})
+	s.rules.Store(&laneRules{policy: cfg.Policy, masker: cfg.Masker, codecFactory: cfg.CodecFactory,
+		maskScope: cfg.MaskScope})
 	if cfg.Protocol == inspect.HTTP {
 		s.h2 = newH2Lane(s)
 	}
 	return s, nil
+}
+
+// writeDenyFrame writes the protocol's refusal for d to target, the client.
+// The codec goes first: a plug-in or custom codec is the only thing that
+// knows its own error frame, and the writer knows only the shipped
+// protocols by name.
+func (s *Server) writeDenyFrame(g *gate.Gate, target net.Conn, dir inspect.Direction, d gate.Decision, log *slog.Logger) {
+	frame, _ := g.DenyFrame(dir, d.Message)
+	if len(frame) == 0 && s.cfg.DenyWriter != nil {
+		if d.DeniedStatement != nil {
+			if writer, ok := s.cfg.DenyWriter.(statementDenyWriter); ok {
+				frame = writer.DenyStatement(*d.DeniedStatement, d.Message, d.Review)
+			}
+		}
+		if len(frame) == 0 {
+			frame = s.cfg.DenyWriter.Deny(s.cfg.Protocol, dir, d.Message)
+		}
+	}
+	writeBeforeClose(target, frame, "deny frame", dir, log)
+}
+
+// writeBeforeClose writes b to target on a connection about to close and
+// reports whether all of it went out. The connection closes either way; the
+// log is the only place a client left without what it was owed shows.
+func writeBeforeClose(target net.Conn, b []byte, what string, dir inspect.Direction, log *slog.Logger) bool {
+	if len(b) == 0 {
+		return true
+	}
+	err := target.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if err == nil {
+		_, err = target.Write(b)
+	}
+	if err != nil {
+		log.Warn(what+" not delivered", "direction", string(dir), "error", err)
+		return false
+	}
+	return true
 }
 
 func (s *Server) reserveMySQLHandshake() bool {
@@ -409,8 +455,12 @@ func (s *Server) releaseMySQLHandshake() {
 // The factory must lift the header NewServer checked. The daemon keeps that
 // true: a change to a listener's credential header or http block is
 // restart-bound, so a reload never reaches here with one.
-func (s *Server) SwapLane(pol policy.Evaluator, masker gate.Masker, codecFactory func() inspect.Codec) {
-	s.rules.Store(&laneRules{policy: pol, masker: masker, codecFactory: codecFactory})
+//
+// maskScope ties a mask the policy applies to one statement to its response;
+// it swaps with the policy that applies such masks.
+func (s *Server) SwapLane(pol policy.Evaluator, masker gate.Masker, codecFactory func() inspect.Codec,
+	maskScope gate.MaskScope) {
+	s.rules.Store(&laneRules{policy: pol, masker: masker, codecFactory: codecFactory, maskScope: maskScope})
 }
 
 // reclaimStaleSocket removes a leftover unix socket file so a restart can
@@ -450,20 +500,40 @@ func (s *Server) reclaimStaleSocket() error {
 	return nil
 }
 
-// Serve listens and accepts until ctx is cancelled or Close is called.
-func (s *Server) Serve(ctx context.Context) error {
+// Listen binds the configured address without accepting. Serve binds on its
+// own when Listen was not called; a caller that has to know the bind outcome
+// before it commits to the lane (a reload adding a listener) calls Listen
+// first and Serve after. A second call on a bound server is a no-op, and a
+// server that Close ended refuses to bind again.
+func (s *Server) Listen() error {
+	s.mu.Lock()
+	bound, closing := s.listener != nil, s.closing
+	s.mu.Unlock()
+	if bound {
+		return nil
+	}
+	if closing {
+		return net.ErrClosed
+	}
 	if err := s.reclaimStaleSocket(); err != nil {
 		return err
 	}
 
 	ln, err := net.Listen(s.cfg.Network, s.cfg.Listen)
 	if err != nil {
-		return fmt.Errorf("sidecar/proxy: listen %s %s: %w",
-			s.cfg.Network, s.cfg.Listen, err)
+		// net.OpError already reads "listen tcp 0.0.0.0:15432: bind: ...".
+		return fmt.Errorf("sidecar/proxy: %w", err)
 	}
 
 	s.mu.Lock()
+	if s.closing {
+		// Close ran between the check above and the bind: honour it.
+		s.mu.Unlock()
+		_ = ln.Close()
+		return net.ErrClosed
+	}
 	s.listener = ln
+	s.serving = true
 	s.mu.Unlock()
 
 	s.log.Info("hoop-inspect listening",
@@ -472,6 +542,23 @@ func (s *Server) Serve(ctx context.Context) error {
 		"upstream", s.cfg.Upstream,
 		"protocol", string(s.cfg.Protocol),
 		"connection", s.cfg.Connection)
+	return nil
+}
+
+// Serve listens (unless Listen already did) and accepts until ctx is
+// cancelled or Close is called.
+func (s *Server) Serve(ctx context.Context) error {
+	if err := s.Listen(); err != nil {
+		return err
+	}
+	defer func() {
+		s.mu.Lock()
+		s.serving = false
+		s.mu.Unlock()
+	}()
+	s.mu.Lock()
+	ln := s.listener
+	s.mu.Unlock()
 
 	// Close the listener on context cancellation so Accept unblocks.
 	go func() {
@@ -531,7 +618,8 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 }
 
-// Addr returns the bound address, or nil before Serve has listened.
+// Addr returns the bound address, or nil before Serve has listened. It stays
+// set after Close; Serving says whether the lane still accepts.
 func (s *Server) Addr() net.Addr {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -539,6 +627,16 @@ func (s *Server) Addr() net.Addr {
 		return nil
 	}
 	return s.listener.Addr()
+}
+
+// Serving reports that the lane is bound (by Listen or Serve) and still
+// accepts: false before the bind, once Close ran, and after Serve returned.
+// Between Listen and Serve the kernel queues connections, so it counts. A
+// health endpoint reads it.
+func (s *Server) Serving() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.serving && !s.closing
 }
 
 // Stats reports counters for a health or metrics endpoint.
@@ -613,7 +711,8 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 
 	identity := base
 	var requestIdentity gate.RequestIdentity
-	if s.cfg.CredentialHeader != "" {
+	switch {
+	case s.cfg.CredentialHeader != "":
 		requestIdentity = s.requestIdentity(base)
 		// Before session.New on purpose: the gate writes session_start
 		// from the identity it is handed, so a first caller learned later
@@ -640,6 +739,13 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 		} else {
 			s.log.Debug("first request's credential did not resolve", "peer", base.PeerAddr, "error", rerr)
 		}
+	case s.cfg.RequestIdentity != nil:
+		// A frame lane: the codec lifts the credential from the frame that
+		// carries it (an mssql LOGIN7), which comes after a handshake the
+		// relay has to forward first, so there is nothing to peek here. The
+		// session opens as the connection and the gate rotates it to the
+		// named caller when the login frame is decoded.
+		requestIdentity = s.requestIdentity(base)
 	}
 
 	sess := session.New(s.cfg.Protocol, identity)
@@ -679,6 +785,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 		Policy:           rules.policy,
 		Audit:            s.cfg.Audit,
 		Masker:           rules.masker,
+		MaskScope:        rules.maskScope,
 		FailOnAuditError: s.cfg.FailOnAuditError,
 		CodecFactory:     rules.codecFactory,
 		Metrics:          s.cfg.Metrics,
@@ -903,18 +1010,23 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 	// share one upstream clock: the client pump stamps what it forwards,
 	// the server pump reads the stamp when the answer arrives.
 	clock := newUpstreamClock(s.cfg.Protocol, s.cfg.Telemetry)
+	var side *sidePath
+	if g.HasResourceCheck() {
+		side = newSidePath(s, upstream, connCtx, endConn, log)
+		g.AttachSidePath(side)
+	}
 	var wg sync.WaitGroup
 	wg.Add(2)
 
 	go func() {
 		defer wg.Done()
 		defer upstream.Close()
-		s.pump(connCtx, endConn, g, client, upstream, inspect.FromClient, clock, span, log)
+		s.pump(connCtx, endConn, g, client, upstream, inspect.FromClient, clock, span, nil, log)
 	}()
 	go func() {
 		defer wg.Done()
 		defer client.Close()
-		s.pump(connCtx, endConn, g, upstream, client, inspect.FromServer, clock, span, log)
+		s.pump(connCtx, endConn, g, upstream, client, inspect.FromServer, clock, span, side, log)
 	}()
 
 	wg.Wait()
@@ -1015,20 +1127,60 @@ func (s *Server) pump(
 	dir inspect.Direction,
 	clock *upstreamClock,
 	span *sessionSpan,
+	side *sidePath,
 	log *slog.Logger,
 ) {
 	// A re-framing codec holds rows back until its result set ends. Release
 	// them when the server stream ends normally. A response denial writes a
 	// protocol error instead, so held rows must be discarded: appending them
 	// after the error leaks denied data and corrupts the client stream.
+	//
+	// A statement that completes only with the stream (a close-delimited
+	// body) is judged on a normal EOF only: after a reset or a timeout the
+	// body is not whole, and the trail must not record it as a reply.
 	discardResponse := false
+	serverEOF := false
 	if dir == inspect.FromServer {
 		defer func() {
 			if discardResponse {
 				g.DiscardResponse()
 				return
 			}
-			if tail := g.FlushResponse(); len(tail) > 0 {
+			if serverEOF {
+				d := g.EndOfStream()
+				clock.answered(ctx, finalAnswers(d.Statements))
+				if d.Err != nil {
+					log.Warn("inspection reported an error", "direction", string(dir), "error", d.Err)
+				}
+				if !d.Allowed {
+					// What the reframer still holds is dropped. A body that
+					// reached the client in part is cut, as for a denial
+					// inside one; one held whole gets the deny frame.
+					s.denied.Add(1)
+					log.Info("statement denied", "direction", string(dir), "rule", d.Rule, "message", d.Message)
+					g.DiscardResponse()
+					if !d.NoFrame {
+						s.writeDenyFrame(g, dst, dir, d, log)
+					}
+					return
+				}
+			}
+			tail, err := g.FlushResponseChecked()
+			if errors.Is(err, gate.ErrMaskedTailDropped) {
+				// An AI mask owned the response in flight: the held bytes
+				// were dropped, and the client gets a cut response.
+				log.Warn("response tail dropped at connection end", "error", err)
+				return
+			}
+			if err != nil {
+				// A close-delimited body too large to mask ends only here,
+				// and its head is still held: answer as for any refusal.
+				s.denied.Add(1)
+				log.Info("statement denied", "direction", string(dir), "rule", "stream-unsafe", "message", err.Error())
+				s.writeDenyFrame(g, dst, dir, gate.Decision{Rule: "stream-unsafe", Message: err.Error()}, log)
+				return
+			}
+			if len(tail) > 0 {
 				_, _ = dst.Write(tail)
 			}
 		}()
@@ -1054,7 +1206,30 @@ func (s *Server) pump(
 		read = s.reader(src)
 	}
 	for {
+		if side != nil {
+			side.enterRead()
+		}
 		chunk, readErr := read()
+		if side != nil {
+			side.leaveRead()
+			if len(chunk) > 0 {
+				fwd, rest, err := side.divert(chunk)
+				if len(fwd) > 0 {
+					if _, werr := dst.Write(fwd); werr != nil {
+						return
+					}
+				}
+				if err != nil {
+					log.Debug("resource check response unreadable", "error", err)
+					end(errors.New("the upstream sent a resource check response the sidecar could not read"))
+					return
+				}
+				chunk = rest
+			}
+			if readErr != nil {
+				side.abort(endCause(dir, readErr))
+			}
+		}
 		if len(chunk) > 0 {
 			// The server negotiated TLS with US, not with the client, so it
 			// may offer channel binding the client cannot satisfy. Drop that
@@ -1123,34 +1298,23 @@ func (s *Server) pump(
 				// denial came from: on a response denial the offending bytes
 				// travel toward the client, so the client needs to know why
 				// the connection ended.
-				// The codec goes first: a plug-in or custom codec is the
-				// only thing that knows its own error frame, and the
-				// writer below knows only the shipped protocols by name.
 				target := dst
 				if dir == inspect.FromClient {
 					target = src // the client is the source of a request
 				}
-				frame, _ := g.DenyFrame(dir, d.Message)
-				if len(frame) == 0 && s.cfg.DenyWriter != nil {
-					if d.DeniedStatement != nil {
-						if writer, ok := s.cfg.DenyWriter.(statementDenyWriter); ok {
-							frame = writer.DenyStatement(*d.DeniedStatement, d.Message, d.Review)
-						}
-					}
-					if len(frame) == 0 {
-						frame = s.cfg.DenyWriter.Deny(s.cfg.Protocol, dir, d.Message)
-					}
+				if d.NoFrame {
+					// The response already reached the client in part. Send
+					// what the codec masked before it refused and cut the
+					// response: a deny frame now would sit inside it.
+					writeBeforeClose(target, d.Payload, "masked part of a refused response", dir, log)
+					return
 				}
-				if len(frame) > 0 {
-					// The connection closes either way; the log is the
-					// only place a client left without its reason shows.
-					err := target.SetWriteDeadline(time.Now().Add(5 * time.Second))
-					if err == nil {
-						_, err = target.Write(frame)
-					}
-					if err != nil {
-						log.Warn("deny frame not delivered", "direction", string(dir), "error", err)
-					}
+				// Responses the codec finished before the refused one go
+				// first, or the client reads the deny frame as their answer.
+				// After a write that may have stopped inside one of them, a
+				// deny frame would garble it: close instead.
+				if writeBeforeClose(target, d.Preceding, "responses before a refused one", dir, log) {
+					s.writeDenyFrame(g, target, dir, d, log)
 				}
 				return
 			}
@@ -1175,6 +1339,7 @@ func (s *Server) pump(
 		}
 
 		if readErr != nil {
+			serverEOF = readErr == io.EOF
 			end(endCause(dir, readErr))
 			if readErr != io.EOF && !isClosed(readErr) {
 				log.Debug("read ended", "direction", string(dir), "error", readErr)

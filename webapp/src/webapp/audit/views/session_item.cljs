@@ -7,23 +7,23 @@
    [webapp.formatters :as formatters]
    [webapp.components.user-icon :as user-icon]
    [webapp.components.icon :as icon]
-   [webapp.audit.views.session-details :as session-details]))
+   [webapp.audit.session-details-bridge]))
 
 (defmulti ^:private access-request-badge identity)
 (defmethod ^:private access-request-badge "APPROVED" [_]
-  [:> Badge {:color "green" :size "2"}
+  [:> Badge {:color "green" :size "2" :radius "full"}
    [:> Flex {:gap "1" :align "center"}
     [:> CircleCheckBig {:size 14}]
     "Approved"]])
 
 (defmethod ^:private access-request-badge "PENDING" [_]
-  [:> Badge {:color "yellow" :size "2"}
+  [:> Badge {:color "amber" :size "2" :radius "full"}
    [:> Flex {:gap "1" :align "center"}
     [:> Clock2 {:size 14}]
     "Pending"]])
 
 (defmethod ^:private access-request-badge "REJECTED" [_]
-  [:> Badge {:color "red" :size "2"}
+  [:> Badge {:color "red" :size "2" :radius "full"}
    [:> Flex {:gap "1" :align "center"}
     [:> OctagonX {:size 14}]
     "Rejected"]])
@@ -41,6 +41,7 @@
      [:> Button
       {:size "1"
        :variant "soft"
+       :radius "full"
        :on-click (fn [e]
                    (.stopPropagation e)
                    (rf/dispatch [:navigate :workflow-details
@@ -53,7 +54,7 @@
 (defn- live-badge []
   [:> Tooltip {:content "Session is currently running"}
    [:> Badge {:color "green" :variant "soft" :size "2"
-              :class "animate-pulse"
+              :radius "full"
               :aria-label "Live session"}
     [:> Flex {:gap "1" :align "center"}
      [:span {:class "inline-block w-2 h-2 rounded-full bg-[--green-9]"
@@ -61,7 +62,8 @@
      "Live"]]])
 
 (defn session-item [session]
-  (let [user-name (:user_name session)
+  (let [;; A sidecar session files an email principal in :user only.
+        user-name (if (string/blank? (:user_name session)) (:user session) (:user_name session))
         review (:review session)
         correlation-id (:correlation_id session)
         has-workflow? (and correlation-id
@@ -77,10 +79,7 @@
       :align "center"
       :class (str "overflow-hidden border-b cursor-pointer hover:bg-gray-50"
                   " p-regular text-sm")
-      :on-click (fn []
-                  (rf/dispatch [:modal->open {:id "session-details"
-                                              :maxWidth "95vw"
-                                              :content [session-details/main session]}]))}
+      :on-click #(rf/dispatch [:session-details/open session])}
 
      [:> Flex {:id "user-info"
                :gap "2"
@@ -118,7 +117,7 @@
 
       [:> Flex {:gap "1"
                 :align "center"
-                :class "text-xs p-regular rounded-lg bg-gray-100 text-gray-800"}
+                :class "text-xs text-gray-11"}
        [icon/regular {:icon-name "watch-black"
                       :size 4}]
        [:> Box

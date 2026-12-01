@@ -89,6 +89,13 @@ type Config struct {
 	// refuses the block in a build that did not link it.
 	MCP *MCPConfig `json:"mcp,omitempty" cap:"mcp" since:"1.199.0"`
 
+	// OpenShell serves the NVIDIA OpenShell Supervisor Middleware gRPC hook
+	// alongside this sidecar's listeners, sharing the process audit sink
+	// (TUI, SQLite sessions, JSONL, OTLP) and lifecycle. Absent means off.
+	// The engine lives in the nested sidecar/openshell module; checkOpenShell
+	// refuses the block in a build that did not link it.
+	OpenShell *OpenShellConfig `json:"openshell,omitempty" cap:"openshell"`
+
 	// ICA configures the OCR/NER runtime that every ica lane in the process
 	// shares: asset paths, bounds, and overrides of the engine's production
 	// profile. With no block, the engine runs that profile. The engine lives
@@ -121,6 +128,13 @@ type Config struct {
 	// holds. A provider needing a dependency (Vertex needs GCP OAuth2)
 	// stays out via the analyzer registry, not via an opaque section.
 	Analyzer *AnalyzerConfig `json:"analyzer,omitempty"`
+
+	// RuleLibrary holds the existing Guardrails and Data Masking rules an
+	// analyzer risk level may let the AI apply (ENG-662). They never run
+	// unless the AI applies one to a statement: the rules a listener
+	// attaches keep running as before. A config file writes them here; the
+	// control plane serves here the rules the levels select.
+	RuleLibrary *RuleLibrary `json:"rule_library,omitempty" cap:"analyzer_ai_rules"`
 
 	// Trust adds CA certificates to the host trust store for every outbound
 	// TLS client this process builds. See TrustConfig. Absent is the host
@@ -199,6 +213,11 @@ type Config struct {
 	// three have to report the same thing.
 	Deprecations []string `json:"-"`
 
+	// fileDeprecations are deprecations reported only when this document
+	// is a local file; see fileDeprecations. SetupWith adds them to
+	// Deprecations when the file is what runs.
+	fileDeprecations []string
+
 	// lic is the VERIFIED license resolveLicenseFor reached. Setup fills it,
 	// UseLicense sets it for a caller assembling a Config in Go. Not a
 	// config key: the file names a license and does not carry a verdict.
@@ -217,9 +236,21 @@ type Config struct {
 	// verdict about reachability.
 	cp *controlPlane
 
+	// health is what the probes report. SetupWith fills it so the boot
+	// reports into it; Run creates one for a Config assembled in Go.
+	health *healthStatus
+	// healthListener is the listener the entry point bound before Setup
+	// (ListenHealth), nil when none. Run serves through it, and closes it.
+	healthListener *HealthListener
+
 	// localReviewer files held statements with whoever runs this process,
 	// when it has no control plane. WithLocalReviewer fills it; see there.
 	localReviewer LocalReviewer
+
+	// localReviewerFirst names the listeners whose human holds go to
+	// localReviewer even with a control plane. WithLocalReviewerFirst sets
+	// it; see there.
+	localReviewerFirst []string
 
 	// entrypoint, deprecatedAlias and configFormat are facts the entry
 	// point learned about its own invocation, carried here so Run can
@@ -251,6 +282,48 @@ type Config struct {
 	// creates them on the startup config and the reloader hands them to
 	// every later document.
 	credentialSources map[string]CredentialSource
+}
+
+// piiNER reports whether the pii section sets a ner block, and the backend
+// it names. It reads those two keys and nothing else of the shape, which
+// stays the detector plugin's.
+func (c Config) piiNER() (set bool, backend string) {
+	if len(c.PII) == 0 {
+		return false, ""
+	}
+	var s struct {
+		NER *struct {
+			Backend string `json:"backend"`
+		} `json:"ner"`
+	}
+	if json.Unmarshal(c.PII, &s) != nil || s.NER == nil {
+		return false, ""
+	}
+	return true, strings.ToLower(strings.TrimSpace(s.NER.Backend))
+}
+
+// usesPIINER reports whether the pii section sets a ner block.
+func (c Config) usesPIINER() bool {
+	set, _ := c.piiNER()
+	return set
+}
+
+// checkOneORTSession refuses pii.ner beside an ica lane when both would
+// open ONNX Runtime: hugot allows one ORT session per process
+// (hugot_ort.go NewORTSession), so the second load fails at startup with
+// a message that names neither block. Either side on the go backend is
+// fine. The default of each side is ort in the build that links the ica
+// engine, so the check wants an explicit go on one of them.
+func (c *Config) checkOneORTSession() []string {
+	set, backend := c.piiNER()
+	if !set || backend == "go" || !slices.ContainsFunc(c.Listeners, isICA) {
+		return nil
+	}
+	if c.ICA != nil && c.ICA.Options != nil && c.ICA.Options.NERBackend != nil && *c.ICA.Options.NERBackend == "go" {
+		return nil
+	}
+	return []string{"pii.ner and an ica listener would both open ONNX Runtime, and this process can hold one session; " +
+		"run the ica lanes in their own sidecar, or set pii.ner.backend: go, or set ica.options.ner_backend: go"}
 }
 
 // Licensing reports the license this config runs under. The zero value is a
@@ -497,12 +570,12 @@ type ListenerConfig struct {
 	// Network is "tcp" (default) or "unix". Pick a unix socket for a sandbox
 	// with no network egress: filesystem permissions decide who can reach the
 	// proxy.
-	Network string `json:"network,omitempty" label:"Transport" enum:"tcp,unix" default:"tcp" help:"A unix socket opens no port, so filesystem permissions decide who can connect." ui:"basic"`
+	Network string `json:"network,omitempty" label:"Transport" enum:"tcp,unix" default:"tcp" help:"A unix socket opens no port, so filesystem permissions decide who can connect." ui:"basic" protocols:"!mcp"`
 
 	// Upstream is the real backend. An http listener also takes a URL,
 	// which makes it a reverse proxy in front of that origin; see
 	// address.go.
-	Upstream string `json:"upstream,omitempty" label:"Upstream" placeholder:"appdb:5432" help:"Where the sidecar reaches your resource. An http listener also takes a URL, such as https://api.example.com: requests then name that origin in Host, as a reverse proxy does, and https implies upstream TLS. On an ica listener, this names the single VDA; leave it empty for CIDR mode." protocols:"!ssh" ui:"required,basic"`
+	Upstream string `json:"upstream,omitempty" label:"Upstream" placeholder:"appdb:5432" help:"Where the sidecar reaches your resource. An http listener also takes a URL, such as https://api.example.com: requests then name that origin in Host, as a reverse proxy does, and https implies upstream TLS. On an ica listener, this names the single VDA; leave it empty for CIDR mode. An mcp listener takes the MCP endpoint URL, such as https://mcp.example.com/mcp." protocols:"!ssh" ui:"required,basic"`
 
 	// UpstreamTLS enables TLS to the backend. MySQL negotiates this after
 	// its plaintext server greeting; other supported protocols negotiate
@@ -529,6 +602,8 @@ type ListenerConfig struct {
 	// asks for GSS encryption, which is what psql does by default whenever a
 	// Kerberos ticket is present.
 	//
+	// An mcp lane serves MCP over TLS with it.
+	//
 	// MySQL negotiates in-band too, the server greeting first, and the
 	// relay terminates it only when its login driver runs: a mysql lane
 	// with an identity block takes the field, one without is refused,
@@ -538,7 +613,7 @@ type ListenerConfig struct {
 	//
 	// Omitting it keeps the documented posture: the relay terminates no
 	// downstream TLS and whatever fronts it owns that leg.
-	DownstreamTLS *TLSConfig `json:"downstream_tls,omitempty" label:"Downstream TLS" help:"Terminates the client's TLS on this listener. Leave both empty when something in front already does." protocols:"postgres,clickhouse,http,grpc,spanner" fields:"cert_file,key_file"`
+	DownstreamTLS *TLSConfig `json:"downstream_tls,omitempty" label:"Downstream TLS" help:"Terminates the client's TLS on this listener. Leave both empty when something in front already does." protocols:"postgres,clickhouse,http,grpc,spanner,mcp" fields:"cert_file,key_file"`
 
 	// IdentityHeader names an HTTP header carrying the authenticated
 	// subject, for the http, grpc and spanner protocols behind an
@@ -551,7 +626,7 @@ type ListenerConfig struct {
 	// this listener, which the sidecar topology guarantees by binding
 	// loopback or a unix socket. Set this on a listener reachable from
 	// anywhere else and a caller can assert any identity.
-	IdentityHeader string `json:"identity_header,omitempty" label:"Identity header" placeholder:"x-forwarded-user" help:"The header carrying the authenticated subject. Only trust it when nothing but your proxy can reach this listener." protocols:"http,grpc,spanner"`
+	IdentityHeader string `json:"identity_header,omitempty" label:"Identity header" placeholder:"x-forwarded-user" help:"The header carrying the authenticated subject. Only trust it when nothing but your proxy can reach this listener." protocols:"http,grpc,spanner,mcp"`
 
 	// GoogleIdentity names the caller from the Google OAuth2 bearer in the
 	// request's own Authorization header, verified with Google's tokeninfo
@@ -568,12 +643,12 @@ type ListenerConfig struct {
 
 	// CallerToken refuses every request whose header does not hold a token
 	// listed in a file on the sidecar host, and names the caller with a
-	// configured name. http lanes only, and exclusive with identity_header
+	// configured name. http and mcp lanes only, and exclusive with identity_header
 	// and google_identity: one lane, one authority for who the caller is.
 	//
 	// It is for a lane reachable from anywhere, where identity_header would
 	// let any caller claim any name. See CallerTokenConfig.
-	CallerToken *CallerTokenConfig `json:"caller_token,omitempty" cap:"caller_token" label:"Caller token" help:"Refuses requests that do not carry a token listed in a file, and records them under one caller name. For a listener reachable from anywhere." protocols:"http" ui:"presence"`
+	CallerToken *CallerTokenConfig `json:"caller_token,omitempty" cap:"caller_token" label:"Caller token" help:"Refuses requests that do not carry a token listed in a file, and records them under one caller name. For a listener reachable from anywhere." protocols:"http,mcp" ui:"presence"`
 
 	// Identity terminates the client's login on this lane: the client
 	// proves who it is to the sidecar (a hoop credential, a Kubernetes or
@@ -606,10 +681,10 @@ type ListenerConfig struct {
 	// IdleTimeoutSec closes a connection with no traffic. Zero disables it.
 	// Interactive sessions idle between keystrokes, so a short value breaks
 	// psql; leaving it unset is the safe default.
-	IdleTimeoutSec int `json:"idle_timeout_sec,omitempty" label:"Idle timeout (seconds)" help:"0 disables it. A short value breaks interactive sessions."`
+	IdleTimeoutSec int `json:"idle_timeout_sec,omitempty" label:"Idle timeout (seconds)" help:"0 disables it (an mcp listener keeps the 30-minute default). A short value breaks interactive sessions."`
 
 	// MaxConns bounds concurrency. Zero is unlimited.
-	MaxConns int `json:"max_conns,omitempty" label:"Max connections" help:"0 is unlimited."`
+	MaxConns int `json:"max_conns,omitempty" label:"Max connections" help:"0 is unlimited." protocols:"!mcp"`
 
 	// Guardrails overrides the top-level default for this listener.
 	//
@@ -695,6 +770,9 @@ type ListenerConfig struct {
 	// that predates it (EVL-338). The protocol entry alone cannot gate this
 	// key, because an older build refuses the whole document on it.
 	ICA *ICAConfig `json:"ica,omitempty" label:"Citrix ICA" help:"The tenant this listener serves, how it finds the VDA, and the session geometry." protocols:"ica" cap:"ica" ui:"required"`
+
+	// MCPGateway is an mcp lane upstream transport and mcpproxy tool policy.
+	MCPGateway *MCPGatewayConfig `json:"mcp_gateway,omitempty" cap:"mcp_gateway" label:"MCP gateway" help:"How the sidecar reaches the MCP server, and the limits of one MCP session." protocols:"mcp"`
 
 	// Plugin carries a plug-in lane's options, the `options` its module's
 	// manifest declares, to every codec the lane builds. Only valid on a
@@ -978,8 +1056,7 @@ type AuditConfig struct {
 	// QuerySessions enables the queryable in-memory store behind the admin
 	// query API (/api/sessions, /api/events, /api/stats), the endpoints a UI
 	// renders. The value bounds how many sessions are retained; when full the
-	// oldest session and its whole timeline are evicted, and the API reports
-	// the drop count so a reader can tell the window is partial.
+	// oldest session and its whole timeline are evicted.
 	//
 	// In-memory by design. A durable, queryable backend lives in the nested
 	// module github.com/hoophq/hoop/sidecar/store/sqlite, which this binary
@@ -991,6 +1068,16 @@ type AuditConfig struct {
 	// Zero disables the query API; the JSONL file remains the record of truth
 	// either way.
 	QuerySessions int `json:"query_sessions,omitempty"`
+
+	// QueryMaxBytes bounds the memory the query store's events hold, by
+	// estimate. Past it the oldest events are dropped from whichever session
+	// holds them, and that session reports events_dropped. A session count
+	// alone never bounds a connection pool or an agent that keeps a few
+	// sessions open for days. Zero uses 64 MiB. Size a container for about
+	// 2.5x this: allocator fragmentation and the runtime come on top. The
+	// session records are outside it and bounded by QuerySessions: each keeps
+	// its counters and at most one Postgres StartupMessage of metadata (10 kB).
+	QueryMaxBytes int64 `json:"query_max_bytes,omitempty" cap:"audit_query_max_bytes"`
 
 	// FailOpen allows a statement whose audit record could not be written.
 	//
@@ -1023,9 +1110,37 @@ func (a AuditConfig) failOpen() bool { return a.FailOpen != nil && *a.FailOpen }
 // lane the reverse of the operator's posture with nothing failing.
 func (a AuditConfig) failOnAuditError() bool { return !a.failOpen() }
 
-// AdminConfig configures the health/stats endpoint.
+// AdminConfig configures the admin listeners.
+//
+// Listen serves the probes (/healthz, /readyz) and the token-gated ICA drain
+// (POST /v1/drain): nothing on it reads audit data or
+// rules. APIListen serves the unauthenticated read routes (/stats, /metrics,
+// /config, /events, /api/*) and is off unless set, because anything that
+// reaches it reads the audit trail and each lane's rules.
 type AdminConfig struct {
 	Listen string `json:"listen,omitempty"`
+	// APIListen is where the read routes bind. Empty turns them off.
+	APIListen string `json:"api_listen,omitempty" cap:"admin_api_listen"`
+	// ICAReadinessJSON lets an external relay require explicit live engine
+	// inspection attestation. Default keeps the existing plaintext /readyz API.
+	ICAReadinessJSON bool `json:"ica_readiness_json,omitempty" cap:"ica_readiness_json"`
+}
+
+// validate refuses an api_listen that is not host:port or that shares the
+// probe listener's address: the two are separate servers, so one would fail
+// to bind.
+func (a AdminConfig) validate() []string {
+	if a.APIListen == "" {
+		return nil
+	}
+	ah, ap, ok := listenHostPort(a.APIListen)
+	if !ok {
+		return []string{fmt.Sprintf("admin.api_listen %q: want host:port with a port number", a.APIListen)}
+	}
+	if lh, lp, ok := listenHostPort(a.Listen); ok && lp == ap && sameBindHost(lh, ah) {
+		return []string{fmt.Sprintf("admin.api_listen %q binds the same port as admin.listen %q; pick another port", a.APIListen, a.Listen)}
+	}
+	return nil
 }
 
 // LoadConfig reads and validates a config file.
@@ -1184,6 +1299,7 @@ func (c *Config) normalize() error {
 			warnAIRules(where+": guardrails", lc.Guardrails.Rules, warn)
 			foldRuleApprovalActions(lc.Guardrails.Rules)
 		}
+		c.fileDeprecations = append(c.fileDeprecations, fileDeprecations(where, lc.Analyzer)...)
 		if err := foldApprovalSpellings(lc.Analyzer); err != nil {
 			conflict("%s: analyzer: %v", where, err)
 		}
@@ -1202,10 +1318,10 @@ func (c *Config) normalize() error {
 // onto the canonical review ones: approval_mode onto review_mode, and
 // require_approval onto require_review on every risk level.
 //
-// Aliases, not deprecations: the product calls the concept approval, and an
-// operator who writes it that way is not behind. No warning, then. The
-// canonical names stay because the plane serves them and every released
-// sidecar decodes them; after this, nothing reads the alias.
+// Aliases, not deprecations: the plane serves the canonical names and every
+// released sidecar decodes them, so a document the plane served is never
+// warned about. A local file that writes require_review is; see
+// fileDeprecations.
 //
 // Both keys set and equal is the same setting written twice, and loads.
 // Both set and different is refused, for the reason normalize gives; the
@@ -1229,6 +1345,30 @@ func foldApprovalSpellings(la *LaneAnalyzerConfig) error {
 	la.MediumRisk = canonicalAction(la.MediumRisk)
 	la.LowRisk = canonicalAction(la.LowRisk)
 	return nil
+}
+
+// fileDeprecations lists the deprecated spellings of an analyzer block that
+// only a local file is told about: the require_review spelling and the
+// listener approval_rule. The plane serves both to older builds itself, so
+// a served document must not warn. Read before foldApprovalSpellings.
+func fileDeprecations(where string, la *LaneAnalyzerConfig) []string {
+	if la == nil {
+		return nil
+	}
+	var out []string
+	for _, l := range la.levels() {
+		if analyzer.Action(*l.action) == analyzer.ActionRequireReview {
+			out = append(out, fmt.Sprintf("%s: analyzer: %s risk: require_review is deprecated; "+
+				"write require_approval", where, l.name))
+		}
+	}
+	if la.ApprovalRule != "" {
+		out = append(out, fmt.Sprintf("%s: analyzer: approval_rule is deprecated; write each held "+
+			"level as approvers.<level>: {type: human, groups: [...]}. "+
+			"-migrate cannot convert it: the groups are in the control plane's rule %q",
+			where, la.ApprovalRule))
+	}
+	return out
 }
 
 // Canonicalize folds the approval spellings of one analyzer block, as
@@ -1497,7 +1637,7 @@ func (c *Config) validate(onHost bool) error {
 	// loud) once it does. Either way the plane supplies the running set,
 	// and resolveConfigSource checks that what it sent has at least one,
 	// so an empty config still cannot start.
-	if onHost && len(c.Listeners) == 0 && !c.controlPlaneConfigured() {
+	if onHost && len(c.Listeners) == 0 && c.OpenShell == nil && !c.controlPlaneConfigured() {
 		problems = append(problems, "no listeners configured")
 	}
 
@@ -1510,6 +1650,7 @@ func (c *Config) validate(onHost bool) error {
 	// Detection is always available now, so the analyzer's redacting send
 	// modes always have a scanner to use.
 	problems = append(problems, c.Analyzer.validate(true, onHost)...)
+	problems = append(problems, c.checkOneORTSession()...)
 
 	// Loaded, not merely checked for a path: a bundle with no certificate in
 	// it must fail here, where -validate reports it, and not at the first
@@ -1526,11 +1667,22 @@ func (c *Config) validate(onHost bool) error {
 	// limit its license lifts. buildLanes is the single site instead.
 
 	problems = append(problems, c.MCP.validate()...)
+	problems = append(problems, c.OpenShell.validate()...)
+	problems = append(problems, c.checkOpenShellListenClash()...)
+	problems = append(problems, c.RuleLibrary.validate()...)
 	problems = append(problems, c.ICA.validate(onHost, c.Listeners)...)
+	if c.ICA != nil && c.ICA.DiagnosticRecording != nil && !c.Admin.ICAReadinessJSON {
+		problems = append(problems, "ica.diagnostic_recording requires admin.ica_readiness_json: true for truthful recording readiness")
+	}
 	problems = append(problems, c.Telemetry.Validate()...)
+	problems = append(problems, c.Admin.validate()...)
+	if c.Audit.QueryMaxBytes < 0 {
+		problems = append(problems, fmt.Sprintf("audit.query_max_bytes: %d is negative; omit it for the 64 MiB default", c.Audit.QueryMaxBytes))
+	}
 	problems = append(problems, c.Credentials.validate()...)
 
 	problems = append(problems, c.validatePlugins()...)
+	problems = append(problems, c.validateICASlotBinds()...)
 
 	seen := map[string]bool{}
 	for i, l := range c.Listeners {
@@ -1549,6 +1701,8 @@ func (c *Config) validate(onHost bool) error {
 			// the connection is encrypted end to end, so there are no relay
 			// bytes for a registry decoder to be handed. The lane terminates
 			// the handshake and enters at statements the endpoint reports.
+		} else if isMCPGateway(l) {
+			// mcp has no codec: the lane embeds mcpproxy; see mcpgateway.go.
 		} else if isICA(l) {
 			// ica has no codec for a fourth reason: the lane embeds an
 			// engine that terminates the session and masks pixels on the
@@ -1641,15 +1795,15 @@ func (c *Config) validate(onHost bool) error {
 
 		// downstream_tls is refused at startup rather than accepted and
 		// ignored, except on lanes that actually terminate it. Postgres
-		// negotiates in-band; grpc/spanner, ClickHouse and http use
+		// negotiates in-band; grpc/spanner, ClickHouse, http and mcp use
 		// TLS-on-connect, http with ALPN. A mysql lane terminates it only
 		// when its login driver runs, which identity switches on.
 		if l.DownstreamTLS != nil && !isSSH(l) {
 			p := inspect.Protocol(l.Protocol)
 			mysqlLogin := p == inspect.MySQL && l.Identity != nil
-			if p != inspect.Postgres && p != inspect.ClickHouse && p != inspect.HTTP && !isGRPCTransport(l) && !mysqlLogin {
+			if p != inspect.Postgres && p != inspect.ClickHouse && p != inspect.HTTP && !isGRPCTransport(l) && !isMCPGateway(l) && !mysqlLogin {
 				problems = append(problems, fmt.Sprintf(
-					"%s: downstream_tls is only supported on postgres, clickhouse, http, grpc and spanner, "+
+					"%s: downstream_tls is only supported on postgres, clickhouse, http, grpc, spanner and mcp, "+
 						"and on mysql with an identity block, not %q",
 					name, l.Protocol))
 			}
@@ -1670,7 +1824,7 @@ func (c *Config) validate(onHost bool) error {
 		// analytics, and leave every session anonymous, which is how the
 		// http path behaved before it read the header at all.
 		if l.IdentityHeader != "" && !isSSH(l) {
-			if p := inspect.Protocol(l.Protocol); p != inspect.HTTP && !isGRPCTransport(l) {
+			if p := inspect.Protocol(l.Protocol); p != inspect.HTTP && !isGRPCTransport(l) && !isMCPGateway(l) {
 				problems = append(problems, fmt.Sprintf(
 					"%s: identity_header is only supported on http, grpc and spanner, not %q",
 					name, l.Protocol))
@@ -1690,9 +1844,9 @@ func (c *Config) validate(onHost bool) error {
 			}
 		}
 		if l.CallerToken != nil {
-			if inspect.Protocol(l.Protocol) != inspect.HTTP || isGRPCTransport(l) || isSSH(l) {
+			if (inspect.Protocol(l.Protocol) != inspect.HTTP && !isMCPGateway(l)) || isGRPCTransport(l) || isSSH(l) {
 				problems = append(problems, fmt.Sprintf(
-					"%s: caller_token is only supported on http, not %q", name, l.Protocol))
+					"%s: caller_token is only supported on http and mcp, not %q", name, l.Protocol))
 			}
 			if l.IdentityHeader != "" {
 				problems = append(problems, fmt.Sprintf(
@@ -1702,7 +1856,7 @@ func (c *Config) validate(onHost bool) error {
 				problems = append(problems, fmt.Sprintf(
 					"%s: caller_token and google_identity both name the caller; keep one", name))
 			}
-			problems = append(problems, l.CallerToken.validate(name, l.HTTP)...)
+			problems = append(problems, l.CallerToken.validate(name, l)...)
 		}
 		if l.MySQLAuthKeyFile != "" {
 			if l.Protocol != string(inspect.MySQL) || (l.UpstreamTLS == nil && l.Identity == nil) {
@@ -1763,6 +1917,16 @@ func (c *Config) validateLane(lc ListenerConfig, name string, onHost bool) []str
 				name, lc.Protocol))
 		}
 		problems = append(problems, lc.HTTP.validate(name)...)
+		// The gate queues and spends an approval on an HTTP request
+		// statement only. An approval the analyzer asked for on SQL read
+		// out of a body would never be spent, so one approval would
+		// release that SQL again and again. Refuse the pair until the gate
+		// settles those statements too.
+		if lc.HTTP.SQL != nil && analyzerHolds(lc.Analyzer) {
+			problems = append(problems, fmt.Sprintf(
+				"%s: http.sql cannot be combined with an analyzer that holds for approval yet: "+
+					"an approval on SQL read from a request body would never be spent", name))
+		}
 	}
 
 	if lc.ClickHouse != nil {
@@ -1854,6 +2018,14 @@ func (c *Config) validateLane(lc ListenerConfig, name string, onHost bool) []str
 			"%s: an \"ica\" block is only valid on an ica listener, not %s",
 			name, lc.Protocol))
 	}
+	if isMCPGateway(lc) {
+		problems = append(problems, validateMCPGatewayLane(lc, name)...)
+		if lc.Mask != nil {
+			problems = append(problems, ValidateMCPMasking(*lc.Mask, name)...)
+		}
+	} else if lc.MCPGateway != nil {
+		problems = append(problems, fmt.Sprintf("%s: an \"mcp_gateway\" block is only valid on an mcp listener, not %s", name, lc.Protocol))
+	}
 
 	// A pii guardrail on a grpc lane scans Statement.Text, and Text holds
 	// only the method path unless the lane captures payloads. The rule
@@ -1885,7 +2057,7 @@ func (c *Config) validateLane(lc ListenerConfig, name string, onHost bool) []str
 	if isSpanner(lc) && anySQLDerived(localRules) &&
 		(lc.GRPC == nil || !lc.GRPC.CapturePayload) {
 		problems = append(problems, fmt.Sprintf(
-			"%s: has operation/table rule(s) on a spanner listener but "+
+			"%s: has operation/table/procedure rule(s) on a spanner listener but "+
 				"grpc.capture_payload is not set, so rules would only ever see "+
 				"the generic RPC statement and never the extracted SQL; add a "+
 				"\"grpc\" block with capture_payload: true and descriptors", name))
@@ -2004,7 +2176,7 @@ func (c *Config) validateLane(lc ListenerConfig, name string, onHost bool) []str
 						"grpc.raw.string_fields declares, and it declares none. Declare them, "+
 						"or set mask: {rules: []} on this lane.", name))
 			}
-		} else if p := inspect.Protocol(lc.Protocol); p != "" && !isPluginLane(lc) && !gate.MaskSupported(p) {
+		} else if p := inspect.Protocol(lc.Protocol); p != "" && !isPluginLane(lc) && !maskSupported(p) {
 			// The loaded module answers for a plug-in lane (the rewrite
 			// capability), and buildMasker asks it through the factory; the
 			// config alone cannot say, and the plane never loads one.
@@ -2288,7 +2460,7 @@ func anyPII(rules []policy.Rule) bool {
 func anySQLDerived(rules []policy.Rule) bool {
 	for _, r := range rules {
 		switch r.Type {
-		case policy.MatchOperation, policy.MatchTable:
+		case policy.MatchOperation, policy.MatchTable, policy.MatchProcedure:
 			return true
 		}
 	}
@@ -2411,7 +2583,7 @@ func buildPolicy(lane string, gc GuardrailsConfig, la *LaneAnalyzerConfig,
 	gated := opa.enabled() && opa.Gate
 	if la != nil {
 		ev, err := buildLaneAnalyzer(lane, la, ac, opa.enabled(), gated,
-			ac.reviewerFor(lane, la, gc.observing()))
+			ac.reviewerFor(lane, la, gc.observing()), gc.observing())
 		if err != nil {
 			return nil, err
 		}
@@ -2473,22 +2645,8 @@ func analyzerDefers(la *LaneAnalyzerConfig) bool {
 	if la == nil {
 		return false
 	}
-	for _, raw := range [...]string{la.HighRisk, la.MediumRisk, la.LowRisk} {
-		if analyzer.Action(raw) == analyzer.ActionDefer {
-			return true
-		}
-	}
-	return false
-}
-
-// analyzerHolds reports whether a lane's analyzer block holds any risk level
-// for human approval: the require_review counterpart of analyzerDefers.
-func analyzerHolds(la *LaneAnalyzerConfig) bool {
-	if la == nil {
-		return false
-	}
-	for _, raw := range [...]string{la.HighRisk, la.MediumRisk, la.LowRisk} {
-		if analyzer.Action(raw).Canonical() == analyzer.ActionRequireReview {
+	for _, l := range la.levels() {
+		if analyzer.Action(*l.action) == analyzer.ActionDefer {
 			return true
 		}
 	}
@@ -2512,6 +2670,16 @@ type analyzerDeps struct {
 	// when cp is nil. Held here for the same reason as cp: a reload that
 	// adds require_review to a lane gets a reviewer without a restart.
 	local LocalReviewer
+
+	// localFirst names the listeners that ask local before cp. Set only
+	// for the CLI's built-in demo; see filesLocally.
+	localFirst []string
+
+	// lanesFromPlane: the lanes this ac builds come from the plane's own
+	// document. Set at setup from the boot owner; cp.diskMode keeps that
+	// boot value, so a reload sets this on its staged copy, both ways.
+	// See filesLocally.
+	lanesFromPlane bool
 
 	// det builds each evaluator's redactor from its EFFECTIVE send mode:
 	// a lane overriding `send` gets its own rewrite function while every

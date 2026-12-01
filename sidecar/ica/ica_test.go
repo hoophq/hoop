@@ -328,18 +328,18 @@ func TestLanesOnOneRuntimeShareOneSessionLimit(t *testing.T) {
 	t.Cleanup(func() { newRuntime = restore })
 	cfg := resolveRuntimeConfig(daemon.ICARuntime{})
 
-	a, err := acquireRuntime(context.Background(), cfg, "", 5)
+	a, err := acquireRuntime(context.Background(), cfg, "", 5, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := acquireRuntime(context.Background(), cfg, "", 5)
+	b, err := acquireRuntime(context.Background(), cfg, "", 5, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if a != b || a.limit == nil || a.limit != b.limit || a.limit.Max() != 5 || loaded != 1 {
 		t.Fatalf("two lanes on one runtime do not share one limit: %p/%p, limit %p/%p, loads %d", a, b, a.limit, b.limit, loaded)
 	}
-	c, err := acquireRuntime(context.Background(), cfg, "", 6)
+	c, err := acquireRuntime(context.Background(), cfg, "", 6, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,5 +404,23 @@ func TestDaemonEDTBoundsMatchTheEngine(t *testing.T) {
 		if (err == nil) != tc.ok {
 			t.Errorf("ica.edt %s: err = %v, want accepted=%t", tc.edt, err, tc.ok)
 		}
+	}
+}
+
+func TestCPUMatchOnlyOptionAndNotes(t *testing.T) {
+	rt := daemon.ICARuntime{Options: daemon.ICAOptions{PIIMatchesOnly: ptr(true), OCRFreshReuseFrames: ptr(1)}}
+	cfg := resolveRuntimeConfig(rt)
+	if !cfg.PIIMatchesOnly || cfg.OCRFreshReuseFrames != 0 || cfg.TurboFullScreen || cfg.TurboRegionalCache {
+		t.Fatalf("invalid CPU mode: %+v", cfg)
+	}
+	if err := ica.ValidateRuntimeConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(notes(cfg, rt, singleLane(t)), "\n"), "match-only masking true") {
+		t.Fatal("mode absent from startup notes")
+	}
+	cfg = resolveRuntimeConfig(daemon.ICARuntime{})
+	if cfg.PIIMatchesOnly {
+		t.Fatal("conservative default changed")
 	}
 }

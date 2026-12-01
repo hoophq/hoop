@@ -89,6 +89,13 @@ func Refuse(c *gin.Context, orgID string, req Request) bool {
 		}
 		return true
 	}
+	// AI rule options (ENG-662) are checked bound or not: the license does not
+	// depend on where the rule runs. A library name resolves against the
+	// organization's library, or the rule_library of each target.
+	if req.Kind == services.SidecarRuleAnalyzer &&
+		answerValidation(c, services.ValidateAnalyzerAIRules(models.DB, orgID, req.Name, req.EffectiveSpec(), targets)) {
+		return true
+	}
 	// A rule bound nowhere is stored and reaches nobody, which is a valid
 	// state and not one to check against a sidecar it never touches. It is
 	// also the state an admin unbinding a broken rule is trying to reach, so
@@ -103,6 +110,11 @@ func Refuse(c *gin.Context, orgID string, req Request) bool {
 		return true
 	}
 	err = services.ValidateSidecarRuleTargets(models.DB, orgID, req.Kind, req.Name, req.StoredName, spec, targets)
+	return answerValidation(c, err)
+}
+
+// answerValidation answers a refused write and reports whether it did.
+func answerValidation(c *gin.Context, err error) bool {
 	switch {
 	case err == nil:
 		return false
@@ -200,6 +212,35 @@ func Load(db *gorm.DB, orgID string, kind services.SidecarRuleKind, ruleName str
 	out := make([]openapi.SidecarRuleTarget, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, openapi.SidecarRuleTarget{SidecarID: r.SidecarID, ListenerName: r.ListenerName})
+	}
+	return out, nil
+}
+
+// bindingKinds maps a kind to the name ListSidecarRuleBindings reports.
+var bindingKinds = map[services.SidecarRuleKind]string{
+	services.SidecarRuleGuardrail: "guardrail",
+	services.SidecarRuleMask:      "datamasking",
+	services.SidecarRuleAnalyzer:  "analyzer",
+}
+
+// LoadAll is Load for every rule of one kind in the organization, keyed by
+// rule name, in one query: the list pages read it to tell which traffic a
+// rule protects. A rule bound nowhere has no entry.
+func LoadAll(db *gorm.DB, orgID string, kind services.SidecarRuleKind) (map[string][]openapi.SidecarRuleTarget, error) {
+	org, err := uuid.Parse(orgID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := models.ListSidecarRuleBindings(db, org, "")
+	if err != nil {
+		return nil, fmt.Errorf("failed reading the sidecar targets of the %s rules: %w", kind, err)
+	}
+	out := map[string][]openapi.SidecarRuleTarget{}
+	for _, r := range rows {
+		if r.Kind != bindingKinds[kind] {
+			continue
+		}
+		out[r.RuleName] = append(out[r.RuleName], openapi.SidecarRuleTarget{SidecarID: r.SidecarID, ListenerName: r.ListenerName})
 	}
 	return out, nil
 }

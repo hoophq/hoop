@@ -2,10 +2,10 @@ import { Routes, Route, Navigate, useLocation, useParams } from 'react-router-do
 import NotImplemented from '@/components/NotImplemented'
 import gateway from '@/modes/gateway'
 import ByRuleTraffic from '@/modes/ByRuleTraffic'
+import ByResourceSetup from '@/modes/ByResourceSetup'
+import ByAddRoleSetup from '@/modes/ByAddRoleSetup'
 import { aiSessionAnalyzerService } from '@/services/aiSessionAnalyzer'
-import { dataMaskingService } from '@/services/dataMasking'
-import { guardrailsService } from '@/services/guardrails'
-import { RULE_KIND_ANALYZER, RULE_KIND_DATAMASKING, RULE_KIND_GUARDRAIL } from '@/utils/ruleTraffic'
+import { RULE_KIND_ANALYZER } from '@/utils/ruleTraffic'
 
 // Auth pages
 import Login from '@/pages/Auth/Login'
@@ -19,6 +19,11 @@ import SignupCallback from '@/pages/Auth/SignupCallback'
 import Agents from '@/pages/Agents'
 import AgentsCreate from '@/pages/Agents/Create'
 import ConfigureRolePage from '@/pages/Roles/Configure'
+import Resources from '@/pages/Resources'
+import ConfigureResource from '@/pages/Resources/Configure'
+import ResourceSetup from '@/pages/Resources/Setup'
+import ResourceAddRole from '@/pages/Resources/Setup/AddRole'
+import ResourceCatalog from '@/pages/Resources/Catalog'
 import SettingsInfrastructure from '@/pages/Settings/Infrastructure'
 import SettingsLicense from '@/pages/Settings/License'
 import SettingsApiKeys from '@/pages/Settings/ApiKeys'
@@ -38,8 +43,7 @@ import EventRouting from '@/pages/EventRouting'
 import EventRoutingForm from '@/pages/EventRouting/Form'
 import EventRoutingDetail from '@/pages/EventRouting/Detail'
 import DataMasking from '@/pages/Features/DataMasking'
-import GatewayDataMaskingForm from '@/pages/Features/DataMasking/Create/GatewayDataMaskingForm'
-import SidecarDataMaskingForm from '@/pages/Features/DataMasking/Create/SidecarDataMaskingForm'
+import DataMaskingForm from '@/pages/Features/DataMasking/Create/DataMaskingForm'
 import AccessControl from '@/pages/Features/AccessControl'
 import AccessControlForm from '@/pages/Features/AccessControl/Create'
 import AccessRequest from '@/pages/Features/AccessRequest'
@@ -49,8 +53,7 @@ import GatewayAiAnalyzerForm from '@/pages/Features/AiSessionAnalyzer/Create/Gat
 import SidecarAiAnalyzerForm from '@/pages/Features/AiSessionAnalyzer/Create/SidecarAiAnalyzerForm'
 import GatewayAiAnalyzerConfigureTab from '@/pages/Features/AiSessionAnalyzer/GatewayConfigureTab'
 import Guardrails from '@/pages/Guardrails'
-import GatewayGuardrailForm from '@/pages/Guardrails/Create/GatewayGuardrailForm'
-import SidecarGuardrailForm from '@/pages/Guardrails/Create/SidecarGuardrailForm'
+import GuardrailForm from '@/pages/Guardrails/Create/GuardrailForm'
 import AiAgentsIdentities from '@/pages/AiAgentsIdentities'
 import AiAgentsIdentitiesForm from '@/pages/AiAgentsIdentities/Form'
 import AiAgentsIdentitiesCreated from '@/pages/AiAgentsIdentities/Created'
@@ -58,6 +61,8 @@ import JiraTemplates from '@/pages/JiraTemplates'
 import JiraTemplateForm from '@/pages/JiraTemplates/Form'
 import GatewaySlack from '@/pages/Integrations/Slack/GatewaySlack'
 import IntegrationsWebhooks from '@/pages/Integrations/Webhooks'
+import AwsConnect from '@/pages/Integrations/AwsConnect'
+import AwsConnectSetup from '@/pages/Integrations/AwsConnect/Setup'
 import ComplianceReport from '@/pages/ComplianceReport'
 import Reviews from '@/pages/Reviews'
 import Sidecars from '@/pages/Sidecars'
@@ -80,8 +85,8 @@ function ReviewsRedirect() {
  *   - `Guard`: a React route without the shell (onboarding).
  *   - `Home`, `Onboarding`, `CatchAll`: the ClojureScript leaves.
  *
- * Guardrail, masking and analyzer forms are chosen per rule with
- * <ByRuleTraffic>, since one org can have both agent and sidecar traffic.
+ * The analyzer form is chosen per rule with <ByRuleTraffic>, since one org can
+ * have both agent and sidecar traffic. Guardrails and masking have one form each.
  *
  * To migrate a page from Clojure to React:
  *   1. Import the React component
@@ -206,6 +211,62 @@ function Router() {
         }
       />
 
+      {/* The CLJS :resources and :configure-resource panels stay until ENG-922,
+          so a rollback is reverting these routes. */}
+      <Route
+        path="/resources"
+        element={
+          <Page>
+            <Resources />
+          </Page>
+        }
+      />
+      <Route
+        path="/resource-catalog"
+        element={
+          <Page>
+            <ResourceCatalog />
+          </Page>
+        }
+      />
+      {/* Families not ported yet keep the CLJS :resource-setup-new panel. */}
+      <Route
+        path="/resources/new"
+        element={
+          <ByResourceSetup
+            react={
+              <Page adminOnly>
+                <ResourceSetup />
+              </Page>
+            }
+            cljs={CatchAll}
+          />
+        }
+      />
+      {/* Families not ported yet keep the CLJS :add-role-to-resource panel. */}
+      <Route
+        path="/resources/:resourceName/add-role"
+        element={
+          <ByAddRoleSetup
+            react={
+              <Page adminOnly>
+                <ResourceAddRole />
+              </Page>
+            }
+            cljs={CatchAll}
+          />
+        }
+      />
+
+      <Route
+        path="/resources/configure/:resourceName"
+        element={
+          <Page adminOnly>
+            <ConfigureResource />
+          </Page>
+        }
+      />
+
       {/* Settings — migrated from ClojureScript */}
       <Route
         path="/settings/infrastructure"
@@ -285,15 +346,16 @@ function Router() {
         }
       />
 
-      {/* Protection Rules */}
+      {/* Compliance packs (the protection rules page) */}
       <Route
-        path="/settings/protection-rules"
+        path="/compliance-packs"
         element={
           <Page adminOnly>
             <SettingsProtectionRules />
           </Page>
         }
       />
+      <Route path="/settings/protection-rules" element={<Navigate to="/compliance-packs" replace />} />
 
       {/* Audit Logs */}
       <Route
@@ -399,13 +461,7 @@ function Router() {
         path="/features/data-masking/new"
         element={
           <Page adminOnly licenseFeature="data-masking">
-            <ByRuleTraffic
-              kind={RULE_KIND_DATAMASKING}
-              listPath="/features/data-masking"
-              fetchRule={dataMaskingService.get}
-              agent={<GatewayDataMaskingForm />}
-              sidecar={<SidecarDataMaskingForm />}
-            />
+            <DataMaskingForm />
           </Page>
         }
       />
@@ -413,13 +469,7 @@ function Router() {
         path="/features/data-masking/edit/:id"
         element={
           <Page adminOnly licenseFeature="data-masking">
-            <ByRuleTraffic
-              kind={RULE_KIND_DATAMASKING}
-              listPath="/features/data-masking"
-              fetchRule={dataMaskingService.get}
-              agent={<GatewayDataMaskingForm />}
-              sidecar={<SidecarDataMaskingForm />}
-            />
+            <DataMaskingForm />
           </Page>
         }
       />
@@ -534,13 +584,7 @@ function Router() {
         path="/guardrails/new"
         element={
           <Page adminOnly licenseFeature="guardrails">
-            <ByRuleTraffic
-              kind={RULE_KIND_GUARDRAIL}
-              listPath="/guardrails"
-              fetchRule={guardrailsService.get}
-              agent={<GatewayGuardrailForm />}
-              sidecar={<SidecarGuardrailForm />}
-            />
+            <GuardrailForm />
           </Page>
         }
       />
@@ -548,13 +592,7 @@ function Router() {
         path="/guardrails/edit/:id"
         element={
           <Page adminOnly licenseFeature="guardrails">
-            <ByRuleTraffic
-              kind={RULE_KIND_GUARDRAIL}
-              listPath="/guardrails"
-              fetchRule={guardrailsService.get}
-              agent={<GatewayGuardrailForm />}
-              sidecar={<SidecarGuardrailForm />}
-            />
+            <GuardrailForm />
           </Page>
         }
       />
@@ -656,6 +694,24 @@ function Router() {
           </Page>
         }
       />
+      {/* The CLJS AWS Connect panels stay until ENG-922, so a rollback is
+          reverting these routes. */}
+      <Route
+        path="/integrations/aws-connect"
+        element={
+          <Page adminOnly licenseFeature="resource-discovery">
+            <AwsConnect />
+          </Page>
+        }
+      />
+      <Route
+        path="/integrations/aws-connect/setup"
+        element={
+          <Page adminOnly licenseFeature="resource-discovery">
+            <AwsConnectSetup mode="create" />
+          </Page>
+        }
+      />
 
       {/* Onboarding — no shell (mirrors :auth layout in the legacy app). The rest
           of the onboarding is ClojureScript. */}
@@ -664,6 +720,14 @@ function Router() {
         element={
           <Guard adminOnly>
             <OnboardingProtectionRules />
+          </Guard>
+        }
+      />
+      <Route
+        path="/onboarding/aws-connect"
+        element={
+          <Guard adminOnly>
+            <AwsConnectSetup mode="onboarding" />
           </Guard>
         }
       />

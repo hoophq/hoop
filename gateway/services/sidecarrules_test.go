@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/sidecar/daemon"
 )
 
@@ -130,7 +131,7 @@ func TestValidateSidecarRuleSpec(t *testing.T) {
 			name: "the gateway's risk actions",
 			kind: SidecarRuleAnalyzer,
 			spec: `{"high":"block_execution"}`,
-			want: "allow, warn, block, defer or require_review",
+			want: "allow, warn, block, defer, require_review, also spelled require_approval, or ai-handoff",
 		},
 		{
 			// The sidecar's own refusal: a block naming no action allows every
@@ -139,6 +140,74 @@ func TestValidateSidecarRuleSpec(t *testing.T) {
 			kind: SidecarRuleAnalyzer,
 			spec: `{"trigger":{"operations":["update"]}}`,
 			want: "names no action",
+		},
+		// ---- hand-off levels: the sidecar's own refusals, at save --------
+		{
+			// No entry allows all four, the hold included.
+			name: "a hand-off level with no handoffs entry and no approval rule",
+			kind: SidecarRuleAnalyzer,
+			spec: `{"high":"ai-handoff"}`,
+			want: "names no approval_rule",
+		},
+		{
+			name: "a hand-off level with no handoffs entry",
+			kind: SidecarRuleAnalyzer,
+			spec: `{"high":"ai-handoff","approval_rule":"r"}`,
+		},
+		{
+			name: "a hand-off with no allowed_actions key",
+			kind: SidecarRuleAnalyzer,
+			spec: `{"high":"ai-handoff","approval_rule":"r","handoffs":{"high":{"prompt":"Prefer warn"}}}`,
+		},
+		{
+			name: "a handoffs entry on a level that does not hand off",
+			kind: SidecarRuleAnalyzer,
+			spec: `{"high":"block","handoffs":{"high":{"allowed_actions":["allow"]}}}`,
+			want: "configures a hand-off",
+		},
+		{
+			name: "a hand-off with no allowed actions",
+			kind: SidecarRuleAnalyzer,
+			spec: `{"high":"ai-handoff","handoffs":{"high":{"allowed_actions":[]}}}`,
+			want: "allowed_actions is empty",
+		},
+		{
+			name: "a hand-off allowing an action the agent cannot select",
+			kind: SidecarRuleAnalyzer,
+			spec: `{"high":"ai-handoff","handoffs":{"high":{"allowed_actions":["allow","defer"]}}}`,
+			want: "is not an action the hand-off agent can select",
+		},
+		{
+			name: "a hand-off naming the hold twice",
+			kind: SidecarRuleAnalyzer,
+			spec: `{"high":"ai-handoff","approval_rule":"r",` +
+				`"handoffs":{"high":{"allowed_actions":["require_review","require_approval"]}}}`,
+			want: "twice",
+		},
+		{
+			name: "an approver on a hand-off that cannot hold",
+			kind: SidecarRuleAnalyzer,
+			spec: `{"high":"ai-handoff","handoffs":{"high":{"allowed_actions":["allow","block"]}},` +
+				`"approvers":{"high":{"type":"human"}}}`,
+			want: "cannot select require_approval",
+		},
+		{
+			name: "a bare hand-off hold with no approval rule",
+			kind: SidecarRuleAnalyzer,
+			spec: `{"high":"ai-handoff","handoffs":{"high":{"allowed_actions":["allow","require_approval"]}}}`,
+			want: "names no approval_rule",
+		},
+		{
+			name: "a bare hand-off hold with its approval rule",
+			kind: SidecarRuleAnalyzer,
+			spec: `{"high":"ai-handoff","approval_rule":"r",` +
+				`"handoffs":{"high":{"allowed_actions":["allow","require_approval"],"prompt":"Prefer warn"}}}`,
+		},
+		{
+			name: "a hand-off hold for a human approver",
+			kind: SidecarRuleAnalyzer,
+			spec: `{"high":"ai-handoff","handoffs":{"high":{"allowed_actions":["allow","require_approval"]}},` +
+				`"approvers":{"high":{"type":"human","groups":["dba"]}}}`,
 		},
 		// ---- the review pairing, which the sidecar refuses at STARTUP -----
 		// A hold and the rule that releases it must arrive together. Either
@@ -194,6 +263,7 @@ func TestValidateSidecarRuleSpec(t *testing.T) {
 func TestValidateSpecForLane(t *testing.T) {
 	ssh := daemon.ListenerConfig{Name: "bastion", Protocol: "ssh"}
 	pg := daemon.ListenerConfig{Name: "appdb", Protocol: "postgres"}
+	mcp := daemon.ListenerConfig{Name: "tools", Protocol: "mcp"}
 	analyzed := daemon.ListenerConfig{Name: "appdb", Protocol: "postgres",
 		Analyzer: &daemon.LaneAnalyzerConfig{MaxCalls: 40}}
 	analyzedHTTP := daemon.ListenerConfig{Name: "api", Protocol: "http",
@@ -259,6 +329,26 @@ func TestValidateSpecForLane(t *testing.T) {
 			kind: SidecarRuleMask,
 			lane: pg,
 			spec: `{"rules":[{"name":"e","entities":["EMAIL_ADDRESS"],"strategy":"redact"}]}`,
+		},
+		{
+			// An mcp lane masks strings without their keys.
+			name: "a column rule on an mcp lane",
+			kind: SidecarRuleMask,
+			lane: mcp,
+			spec: `{"rules":[{"name":"ssn-column","entities":["US_SSN"],"columns":["ssn"],"strategy":"redact"}]}`,
+			want: "names columns",
+		},
+		{
+			name: "an entity rule on an mcp lane",
+			kind: SidecarRuleMask,
+			lane: mcp,
+			spec: `{"rules":[{"name":"e","entities":["EMAIL_ADDRESS"],"strategy":"redact"}]}`,
+		},
+		{
+			name: "the same column rule on a postgres lane",
+			kind: SidecarRuleMask,
+			lane: pg,
+			spec: `{"rules":[{"name":"ssn-column","entities":["US_SSN"],"columns":["ssn"],"strategy":"redact"}]}`,
 		},
 		{
 			// The sidecar refuses a lane analyzer block with no provider.
@@ -329,5 +419,49 @@ func TestValidateSpecForLane(t *testing.T) {
 				t.Errorf("refusal does not name %q: %v", tt.want, err)
 			}
 		})
+	}
+}
+
+// The sidecar refuses a column rule in an mcp lane's own mask block. The
+// served document never puts one there, whatever route bound it: the mcp
+// lane masks with the entity rules only, and a postgres lane keeps both.
+func TestAServedMCPLaneNeverHoldsAColumnMaskRule(t *testing.T) {
+	const columnRule = `{"name":"ssn-column","entities":["US_SSN"],"columns":["ssn"],"strategy":"redact"}`
+	const entityRule = `{"name":"email","entities":["EMAIL_ADDRESS"],"strategy":"redact"}`
+	column := models.BoundRule{RuleName: "ssn-column", Spec: json.RawMessage(`{"rules":[` + columnRule + `]}`)}
+	entity := models.BoundRule{RuleName: "email", Spec: json.RawMessage(`{"rules":[` + entityRule + `]}`)}
+	cfg := daemon.Config{Listeners: []daemon.ListenerConfig{
+		{Name: "appdb", Protocol: "postgres", Listen: "127.0.0.1:15432", Upstream: "db:5432"},
+		{Name: "tools", Protocol: "mcp", Listen: "127.0.0.1:18901", Upstream: "https://h/mcp"},
+	}}
+	on := func(b models.BoundRule, lane string) models.BoundRule { b.ListenerName = lane; return b }
+	for name, c := range map[string]struct {
+		bound      []models.BoundRule
+		mcp, appdb string
+	}{
+		"columns only":         {[]models.BoundRule{on(column, "tools"), on(column, "appdb")}, "", `[` + columnRule + `]`},
+		"columns and entities": {[]models.BoundRule{on(column, "tools"), on(entity, "tools"), on(column, "appdb"), on(entity, "appdb")}, `[` + entityRule + `]`, `[` + columnRule + `,` + entityRule + `]`},
+		"entities":             {[]models.BoundRule{on(entity, "tools")}, `[` + entityRule + `]`, ""},
+	} {
+		composed, err := foldSidecarRules(cfg, nil, c.bound, nil)
+		if err != nil {
+			t.Fatalf("%s: fold: %v", name, err)
+		}
+		served, err := json.Marshal(composed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := daemon.CheckConfigBytes(served); err != nil {
+			t.Errorf("%s: the sidecar refuses the served document: %v", name, err)
+		}
+		for i, want := range []string{c.appdb, c.mcp} {
+			got := ""
+			if m := composed.Listeners[i].Mask; m != nil {
+				got = string(m.Rules)
+			}
+			if got != want {
+				t.Errorf("%s: %s mask %s, want %s", name, composed.Listeners[i].Name, got, want)
+			}
+		}
 	}
 }

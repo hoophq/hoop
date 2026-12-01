@@ -114,6 +114,13 @@ func TestICAListenerValidation(t *testing.T) {
 		"edt retention":        {`{"ica":{"edt":{"retention_sec":601}},"listeners":[{"name":"v","protocol":"ica","listen":":1","upstream":"10.0.0.1:2598","ica":{"tenant_id":"t","edt":true}}]}`, "ica.edt.retention_sec must be 1..600"},
 		"edt budget":           {`{"ica":{"edt":{"replay_budget_bytes":9000000000}},"listeners":[{"name":"v","protocol":"ica","listen":":1","upstream":"10.0.0.1:2598","ica":{"tenant_id":"t","edt":true}}]}`, "ica.edt.replay_budget_bytes must be 1..8589934592"},
 		"edt block unused":     {`{"ica":{"edt":{"retention_sec":60}},"listeners":[` + icaSingle + `]}`, "ica.edt is set but no ica listener sets edt: true"},
+		// hugot holds one ONNX Runtime session per process: pii.ner and the
+		// ica engine both on ort is refused, either on go passes.
+		"pii.ner ort beside ica":   {`{"pii":{"ner":{}},"listeners":[` + icaSingle + `]}`, "one session"},
+		"pii.ner ort, ica ort":     {`{"pii":{"ner":{"backend":"ort"}},"ica":{"options":{"ner_backend":"ort"}},"listeners":[` + icaSingle + `]}`, "one session"},
+		"pii.ner go beside ica":    {`{"pii":{"ner":{"backend":"go"}},"listeners":[` + icaSingle + `]}`, ""},
+		"pii.ner ort, ica go":      {`{"pii":{"ner":{}},"ica":{"options":{"ner_backend":"go"}},"listeners":[` + icaSingle + `]}`, ""},
+		"pii.ner ort, no ica lane": {`{"pii":{"ner":{}},"listeners":[{"name":"db","protocol":"postgres","listen":":1","upstream":"h:1"}]}`, ""},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -329,17 +336,36 @@ type brokenSink struct{}
 func (brokenSink) Write(context.Context, audit.Event) error { return errors.New("disk full") }
 func (brokenSink) Close() error                             { return nil }
 
-// /readyz consults only the endpoints that report readiness and names the
-// ones still loading.
+// A lane that reports readiness is judged by it alone; any other endpoint is
+// open once bound.
 func TestICAReadiness(t *testing.T) {
 	loaded := &fakeICAServer{ready: true}
 	loading := &fakeICAServer{ready: false}
-	plain := struct{ endpointServer }{} // grpc/ssh shape: no Ready
-	got := notReadyEndpoints([]endpointServer{loaded, plain, loading}, []string{"a", "b", "c"})
-	if strings.Join(got, ",") != "c" {
-		t.Fatalf("not ready: %v", got)
+	for _, tc := range []struct {
+		srv     endpointServer
+		stopped bool
+		want    string
+	}{
+		{loaded, false, laneOpen},
+		{loading, false, laneNotReady},
+		{boundLane{addr: &net.TCPAddr{Port: 1}}, false, laneOpen}, // grpc/ssh shape: no Ready
+		{boundLane{}, false, laneStarting},
+		// grpc/ssh keep their address after Close: Run's stop says closed.
+		{boundLane{addr: &net.TCPAddr{Port: 1}}, true, laneClosed},
+	} {
+		if got := endpointState(tc.srv, tc.stopped); got != tc.want {
+			t.Errorf("endpointState(%T, stopped=%v) = %q, want %q", tc.srv, tc.stopped, got, tc.want)
+		}
 	}
 }
+
+// boundLane is an endpoint with no Ready: open once Addr reports a bind.
+type boundLane struct {
+	endpointServer
+	addr net.Addr
+}
+
+func (b boundLane) Addr() net.Addr { return b.addr }
 
 func TestICAPortListDecodesNumbersAndStrings(t *testing.T) {
 	var p ICAPortList

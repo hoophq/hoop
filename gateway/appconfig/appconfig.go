@@ -13,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/hoophq/hoop/common/envloader"
+	"github.com/hoophq/hoop/common/license"
 
 	idptypes "github.com/hoophq/hoop/gateway/idp/types"
 )
@@ -46,6 +48,9 @@ type Config struct {
 	webhookAppURL                   *url.URL
 	licenseSigningKey               *rsa.PrivateKey
 	licenseSignerOrgID              string
+	licenseData                     []byte
+	analyticsTracking               string
+	orgID                           string
 	orgMultitenant                  bool
 	apiURL                          string
 	grpcURL                         string
@@ -75,6 +80,10 @@ type Config struct {
 
 	slackSocketSlots int
 
+	pgMaxOpenConns int
+
+	otlp *OTLPExport
+
 	spiffeMode          string
 	spiffeBundleURL     string
 	spiffeBundleFile    string
@@ -85,6 +94,11 @@ type Config struct {
 
 	isLoaded bool
 }
+
+// defaultPgMaxOpenConns fits one replica on the smallest common managed
+// PostgreSQL tier (100 max_connections) with half the slots left for the
+// reserved ones and other clients. More replicas: size it per deployment.
+const defaultPgMaxOpenConns = 50
 
 var runtimeConfig Config
 
@@ -132,6 +146,28 @@ func Load() error {
 	allowedOrgID, licensePrivKey, err := loadLicensePrivateKey()
 	if err != nil {
 		return err
+	}
+	licenseData, err := loadLicense()
+	if err != nil {
+		return err
+	}
+	analyticsTracking, err := loadAnalyticsTracking()
+	if err != nil {
+		return err
+	}
+	orgID, err := loadOrgID()
+	if err != nil {
+		return err
+	}
+	orgMultitenant := os.Getenv("ORG_MULTI_TENANT") == "true"
+	if orgMultitenant && licenseData != nil {
+		return fmt.Errorf("HOOP_LICENSE is not supported with ORG_MULTI_TENANT")
+	}
+	if orgMultitenant && analyticsTracking == "disabled" {
+		return fmt.Errorf("ANALYTICS_TRACKING=disabled is not supported with ORG_MULTI_TENANT")
+	}
+	if orgMultitenant && orgID != "" {
+		return fmt.Errorf("ORG_ID is not supported with ORG_MULTI_TENANT")
 	}
 	gcpJsonCred, err := loadGcpDLPCredentials()
 	if err != nil {
@@ -259,6 +295,20 @@ func Load() error {
 		}
 	}
 
+	// The pool cap is the most PostgreSQL sessions one replica opens. Past it
+	// a query waits in process instead of taking a server slot, so one burst
+	// cannot exhaust max_connections for every caller. Size it to the server:
+	// 2-4 x its vCPUs, and replicas x cap below max_connections minus the
+	// reserved slots.
+	pgMaxOpenConns := defaultPgMaxOpenConns
+	if v := os.Getenv("POSTGRES_MAX_OPEN_CONNS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return fmt.Errorf("invalid POSTGRES_MAX_OPEN_CONNS %q (want an integer >= 1)", v)
+		}
+		pgMaxOpenConns = n
+	}
+
 	// Slack allows 10 sockets per app and a slot switch briefly opens one
 	// extra, so 9 is the most that never reaches the reconnect loop the slots
 	// exist to prevent.
@@ -270,6 +320,11 @@ func Load() error {
 	}
 
 	spiffeMode, spiffeBundleURL, spiffeBundleFile, spiffeBundleJWKS, spiffeTrustDomain, spiffeAudience, spiffeRefreshPeriod, err := loadSPIFFEConfig()
+	if err != nil {
+		return err
+	}
+
+	otlp, err := loadOTLPExport()
 	if err != nil {
 		return err
 	}
@@ -287,8 +342,11 @@ func Load() error {
 		pgCred:                          pgCred,
 		licenseSigningKey:               licensePrivKey,
 		licenseSignerOrgID:              allowedOrgID,
+		licenseData:                     licenseData,
+		analyticsTracking:               analyticsTracking,
+		orgID:                           orgID,
 		gcpDLPJsonCredentials:           gcpJsonCred,
-		orgMultitenant:                  os.Getenv("ORG_MULTI_TENANT") == "true",
+		orgMultitenant:                  orgMultitenant,
 		dlpProvider:                     os.Getenv("DLP_PROVIDER"),
 		dlpMode:                         dlpMode,
 		hasRedactCredentials:            hasRedactCredentials,
@@ -315,7 +373,9 @@ func Load() error {
 		rdpPIIEntityDenylist:            rdpPIIEntityDenylist,
 		rdpPIIGuardPolicy:               rdpPIIGuardPolicy,
 		eventRoutingWorkers:             eventRoutingWorkers,
+		pgMaxOpenConns:                  pgMaxOpenConns,
 		slackSocketSlots:                slackSocketSlots,
+		otlp:                            otlp,
 		// Temporary solution to force token exchange through URL, because the JWT could be too large for cookies.
 		// This will be removed in future versions
 		forceUrlTokenExchange: os.Getenv("URL_TOKEN_EXCHANGE") == "force",
@@ -451,9 +511,71 @@ func loadLicensePrivateKey() (string, *rsa.PrivateKey, error) {
 	return allowedOrgID, privkey, nil
 }
 
+// loadLicense reads HOOP_LICENSE: the license JSON itself when the value
+// starts with "{", the path of a file holding it otherwise. The signature,
+// window and host are verified at boot, when the document is stored.
+func loadLicense() ([]byte, error) {
+	v := strings.TrimSpace(os.Getenv("HOOP_LICENSE"))
+	if v == "" {
+		return nil, nil
+	}
+	data := []byte(v)
+	if v[0] != '{' {
+		var err error
+		data, err = os.ReadFile(v)
+		if err != nil {
+			return nil, fmt.Errorf("unable to load HOOP_LICENSE, reason=%v", err)
+		}
+	}
+	var l license.License
+	if err := json.Unmarshal(data, &l); err != nil {
+		return nil, fmt.Errorf("unable to load HOOP_LICENSE: it is not a license document, reason=%v", err)
+	}
+	return data, nil
+}
+
+func loadAnalyticsTracking() (string, error) {
+	switch v := os.Getenv("ANALYTICS_TRACKING"); v {
+	case "", "enabled", "disabled":
+		return v, nil
+	default:
+		return "", fmt.Errorf("invalid ANALYTICS_TRACKING %q (want enabled|disabled)", v)
+	}
+}
+
+// loadOrgID reads ORG_ID, the id the default organization is created with.
+// It returns the canonical lowercase form, the one PostgreSQL returns, so the
+// boot check compares like with like.
+func loadOrgID() (string, error) {
+	v := strings.TrimSpace(os.Getenv("ORG_ID"))
+	if v == "" {
+		return "", nil
+	}
+
+	id, err := uuid.Parse(v)
+	if err != nil {
+		return "", fmt.Errorf("invalid ORG_ID %q: it is not a UUID", v)
+	}
+
+	return id.String(), nil
+}
+
 func (c Config) LicenseSigningKey() (string, *rsa.PrivateKey) {
 	return c.licenseSignerOrgID, c.licenseSigningKey
 }
+
+// LicenseData is the HOOP_LICENSE document, nil when unset. The gateway
+// stores it on the default organization at every boot.
+func (c Config) LicenseData() []byte { return c.licenseData }
+
+// AnalyticsTracking is the ANALYTICS_TRACKING value: enabled, disabled or
+// empty. See analytics.ModeAtBoot for what each does to the default
+// organization.
+func (c Config) AnalyticsTracking() string { return c.analyticsTracking }
+
+// OrgID is the ORG_ID the default organization is created with on a fresh
+// database, empty when unset. It never renames an existing organization.
+func (c Config) OrgID() string { return c.orgID }
 
 // FullApiURL returns the full url which contains the path of the URL
 func (c Config) FullApiURL() string { return c.apiURL + c.apiURLPath }
@@ -530,6 +652,13 @@ func (c Config) RDPPIIScoreThreshold() float64         { return c.rdpPIIScoreThr
 func (c Config) RDPPIIEntityDenylist() []string        { return c.rdpPIIEntityDenylist }
 func (c Config) RDPPIIGuardPolicy() string             { return c.rdpPIIGuardPolicy }
 func (c Config) EventRoutingWorkers() int              { return c.eventRoutingWorkers }
+
+// PgMaxOpenConns is the most PostgreSQL connections the gateway pool opens.
+func (c Config) PgMaxOpenConns() int { return c.pgMaxOpenConns }
+
+// OTLPExport is where the gateway pushes its OpenTelemetry signals, nil
+// when HOOP_OTEL_EXPORTER_OTLP_ENDPOINT is unset.
+func (c Config) OTLPExport() *OTLPExport { return c.otlp }
 
 // SlackSocketSlots is how many gateway replicas may open a Slack socket per
 // organization in replica mode. The others post through the Web API only.

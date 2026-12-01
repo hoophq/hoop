@@ -28,6 +28,12 @@ type SidecarSessionState struct {
 	Reaped bool
 	// ReviewSessions are the sessions of the reviews this session links to.
 	ReviewSessions []string
+	// AIDecisions counts metadata.sidecar.ai_decisions entries;
+	// AIDecisionsBytes is the length of their stored text;
+	// AIDecisionsDropped, those the caps left out.
+	AIDecisions        int
+	AIDecisionsBytes   int
+	AIDecisionsDropped int64
 }
 
 // LockSidecarSession serializes a session's writers until tx ends. A row lock
@@ -41,15 +47,18 @@ func LockSidecarSession(tx *gorm.DB, sessionID string) error {
 // not exist yet.
 func GetSidecarSessionState(tx *gorm.DB, orgID, sessionID string) (*SidecarSessionState, error) {
 	var row struct {
-		CreatedAt         time.Time
-		Metrics           []byte
-		LastSeq           *int64
-		Principal         string
-		GuardRails        int
-		GuardRailsOmitted *int64
-		Done              bool
-		Reaped            bool
-		ReviewSessions    []byte
+		CreatedAt          time.Time
+		Metrics            []byte
+		LastSeq            *int64
+		Principal          string
+		GuardRails         int
+		GuardRailsOmitted  *int64
+		Done               bool
+		Reaped             bool
+		ReviewSessions     []byte
+		AIDecisions        int    `gorm:"column:ai_decisions"`
+		AIDecisionsBytes   int    `gorm:"column:ai_decisions_bytes"`
+		AIDecisionsDropped *int64 `gorm:"column:ai_decisions_dropped"`
 	}
 	err := tx.Raw(`
 	SELECT created_at, metrics, status = 'done' AS done,
@@ -59,7 +68,12 @@ func GetSidecarSessionState(tx *gorm.DB, orgID, sessionID string) (*SidecarSessi
 			THEN jsonb_array_length(guardrails_info) ELSE 0 END AS guard_rails,
 		(metadata->'sidecar'->>'guardrails_omitted')::BIGINT AS guard_rails_omitted,
 		metadata->'sidecar'->>'reaped_at' IS NOT NULL AS reaped,
-		metadata->'sidecar'->'review_sessions' AS review_sessions
+		metadata->'sidecar'->'review_sessions' AS review_sessions,
+		CASE WHEN jsonb_typeof(metadata->'sidecar'->'ai_decisions') = 'array'
+			THEN jsonb_array_length(metadata->'sidecar'->'ai_decisions') ELSE 0 END AS ai_decisions,
+		CASE WHEN jsonb_typeof(metadata->'sidecar'->'ai_decisions') = 'array'
+			THEN octet_length((metadata->'sidecar'->'ai_decisions')::text) ELSE 0 END AS ai_decisions_bytes,
+		(metadata->'sidecar'->>'ai_decisions_dropped')::BIGINT AS ai_decisions_dropped
 	FROM private.sessions
 	WHERE org_id = ? AND id = ?`, orgID, sessionID).
 		Take(&row).Error
@@ -67,7 +81,11 @@ func GetSidecarSessionState(tx *gorm.DB, orgID, sessionID string) (*SidecarSessi
 		return nil, err
 	}
 	state := &SidecarSessionState{CreatedAt: row.CreatedAt, Principal: row.Principal,
-		GuardRails: row.GuardRails, Done: row.Done, Reaped: row.Reaped}
+		GuardRails: row.GuardRails, Done: row.Done, Reaped: row.Reaped,
+		AIDecisions: row.AIDecisions, AIDecisionsBytes: row.AIDecisionsBytes}
+	if row.AIDecisionsDropped != nil {
+		state.AIDecisionsDropped = *row.AIDecisionsDropped
+	}
 	if len(row.ReviewSessions) > 0 {
 		if err := json.Unmarshal(row.ReviewSessions, &state.ReviewSessions); err != nil {
 			return nil, fmt.Errorf("failed decoding review sessions: %w", err)
@@ -108,6 +126,22 @@ func SetSidecarSessionProgress(tx *gorm.DB, orgID, sessionID string, sidecar map
 	res := tx.Table("private.sessions").
 		Where("org_id = ? AND id = ?", orgID, sessionID).
 		Updates(updates)
+	if res.Error == nil && res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return res.Error
+}
+
+// AppendSidecarSessionAIDecisionsTx appends entries, a JSON array, to
+// metadata.sidecar.ai_decisions. The caller bounds the list.
+func AppendSidecarSessionAIDecisionsTx(tx *gorm.DB, orgID, sessionID string, entries json.RawMessage) error {
+	res := tx.Table("private.sessions").
+		Where("org_id = ? AND id = ?", orgID, sessionID).
+		Update("metadata", gorm.Expr(`jsonb_set(COALESCE(metadata, '{}'::jsonb), '{sidecar}',
+			COALESCE(metadata->'sidecar', '{}'::jsonb) || jsonb_build_object('ai_decisions',
+				CASE WHEN jsonb_typeof(metadata->'sidecar'->'ai_decisions') = 'array'
+					THEN metadata->'sidecar'->'ai_decisions' ELSE '[]'::jsonb END || ?::jsonb), true)`,
+			string(entries)))
 	if res.Error == nil && res.RowsAffected == 0 {
 		return gorm.ErrRecordNotFound
 	}
@@ -181,7 +215,8 @@ type SidecarSessionStaleness struct {
 
 // staleSidecarSession is the condition both queries apply to the row s.
 // created_at is TIMESTAMP holding UTC; AT TIME ZONE 'UTC' reads it as the
-// instant it is, whatever the server's TimeZone.
+// instant it is, whatever the server's TimeZone. sc.id::text is the
+// expression of idx_sidecars_id_text: change one, change the other.
 const staleSidecarSession = `s.origin = @origin AND s.status = 'open' AND (
 	NOT EXISTS (
 		SELECT 1 FROM private.sidecars sc
@@ -194,16 +229,21 @@ func (st SidecarSessionStaleness) args() map[string]any {
 	return map[string]any{"origin": proto.SessionOriginSidecar, "seen": st.SidecarSeenBefore, "event": st.EventBefore}
 }
 
+// staleSidecarSessionsQuery reads the open sidecar sessions in created_at
+// order (index_sessions_open_sidecar) and finds each one's sidecar through
+// idx_sidecars_id_text.
+const staleSidecarSessionsQuery = `SELECT s.id, s.org_id FROM private.sessions s
+	WHERE ` + staleSidecarSession + `
+	ORDER BY s.created_at
+	LIMIT @limit`
+
 // ListStaleSidecarSessions returns up to limit open sidecar sessions st
 // counts as dead, oldest first.
 func ListStaleSidecarSessions(ctx context.Context, db *gorm.DB, st SidecarSessionStaleness, limit int) ([]StaleSidecarSession, error) {
 	args := st.args()
 	args["limit"] = limit
 	var out []StaleSidecarSession
-	err := db.WithContext(ctx).Raw(`SELECT s.id, s.org_id FROM private.sessions s
-	WHERE `+staleSidecarSession+`
-	ORDER BY s.created_at
-	LIMIT @limit`, args).Scan(&out).Error
+	err := db.WithContext(ctx).Raw(staleSidecarSessionsQuery, args).Scan(&out).Error
 	return out, err
 }
 

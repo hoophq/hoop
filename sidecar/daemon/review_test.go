@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -107,7 +108,7 @@ func TestOnlyForwardReleasesTheStatement(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cp, _ := reviewPlane(t, http.StatusOK, tc.body)
-			res, err := cp.fileReview(context.Background(), "payments", "rule", "DELETE FROM t", false)
+			res, err := cp.fileReview(context.Background(), reviewFiling{listener: "payments", rule: "rule", statement: "DELETE FROM t"})
 			if err != nil {
 				t.Fatalf("fileReview: %v", err)
 			}
@@ -148,7 +149,7 @@ func TestEveryRefusalIsAnError(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cp, _ := reviewPlane(t, tc.code, tc.body)
-			res, err := cp.fileReview(context.Background(), "payments", "x", "DELETE FROM t", false)
+			res, err := cp.fileReview(context.Background(), reviewFiling{listener: "payments", rule: "x", statement: "DELETE FROM t"})
 			if err == nil {
 				t.Fatalf("the answer was accepted as %+v", res)
 			}
@@ -178,7 +179,7 @@ func TestAReviewNeverFollowsARedirect(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	cp := &controlPlane{url: srv.URL, cred: tokenCredential("hsc_token")}
-	_, err := cp.fileReview(context.Background(), "payments", "x", "DELETE FROM t", false)
+	_, err := cp.fileReview(context.Background(), reviewFiling{listener: "payments", rule: "x", statement: "DELETE FROM t"})
 	if err == nil {
 		t.Fatal("a redirect was accepted")
 	}
@@ -202,7 +203,7 @@ func TestAPathPrefixedPlaneKeepsItsPrefix(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	cp := &controlPlane{url: srv.URL + "/hoop", cred: tokenCredential("hsc_token")}
-	if _, err := cp.fileReview(context.Background(), "payments", "x", "DELETE FROM t", false); err != nil {
+	if _, err := cp.fileReview(context.Background(), reviewFiling{listener: "payments", rule: "x", statement: "DELETE FROM t"}); err != nil {
 		t.Fatalf("fileReview: %v", err)
 	}
 	if want := "/hoop" + controlPlaneReviewsPath; path != want {
@@ -236,6 +237,22 @@ func TestAClaimAsksAboutOneReviewByID(t *testing.T) {
 	}
 	if got.payload != "" || got.listen != "" || got.rule != "" {
 		t.Errorf("the claim carried a filing body: %+v", got)
+	}
+}
+
+// The claim route's own 404 is a review the plane does not have, which a
+// pinned hand-off reads as over; Gin's plain 404 is an older plane, and is
+// not.
+func TestAClaimOnAMissingReviewIsNotFound(t *testing.T) {
+	cp, _ := reviewPlane(t, http.StatusNotFound, `{"message":"approval request not found"}`)
+	_, err := cp.reviewer("payments", "payments-approvers", false, nil).Claim(context.Background(), "9f97")
+	if !errors.Is(err, analyzer.ErrReviewNotFound) {
+		t.Errorf("the route's 404 read as %v", err)
+	}
+	cp, _ = reviewPlane(t, http.StatusNotFound, `404 page not found`)
+	_, err = cp.reviewer("payments", "payments-approvers", false, nil).Claim(context.Background(), "9f97")
+	if err == nil || errors.Is(err, analyzer.ErrReviewNotFound) || !strings.Contains(err.Error(), "older than this sidecar") {
+		t.Errorf("an old plane's 404 read as %v", err)
 	}
 }
 
@@ -373,7 +390,7 @@ func TestALocalReviewerReceivesHoldsWithoutAPlane(t *testing.T) {
 	if _, err := buildLanes(cfg, nil, deps); err != nil {
 		t.Fatalf("a hold with a local reviewer and no plane was refused: %v", err)
 	}
-	if got := deps.reviewerFor("pg", cfg.Listeners[0].Analyzer, false); got != local {
+	if got := deps.reviewerFor("appdb", cfg.Listeners[0].Analyzer, false); got != local {
 		t.Fatalf("reviewerFor = %v, want the local reviewer", got)
 	}
 	if deps.reviewerFor("pg", cfg.Listeners[0].Analyzer, true) != nil {
@@ -404,6 +421,59 @@ func TestThePlaneWinsOverALocalReviewer(t *testing.T) {
 	got := deps.reviewerFor("pg", la, false)
 	if _, ok := got.(planReviewer); !ok {
 		t.Fatalf("reviewerFor = %T, want the plane's reviewer", got)
+	}
+}
+
+// WithLocalReviewerFirst (the CLI demo) files the named listener's holds with
+// the terminal even with a plane, when the lanes come from the local file. The
+// lane then needs no approval_rule. Every other case keeps the plane.
+func TestLocalReviewerFirstWinsOverThePlane(t *testing.T) {
+	local := &localReviewer{}
+	opts := &setupOptions{}
+	WithLocalReviewerFirst("appdb")(opts)
+	newDeps := func(diskMode bool) *analyzerDeps {
+		return &analyzerDeps{
+			cfg:        &AnalyzerConfig{Provider: "stub", Model: "m"},
+			provider:   highRiskProvider{},
+			cp:         &controlPlane{url: "https://cp.example.com", cred: tokenCredential("t"), diskMode: diskMode},
+			local:      func(string) analyzer.Reviewer { return local },
+			localFirst: opts.localFirst,
+			// What setupAnalyzer sets from the boot owner.
+			lanesFromPlane: !diskMode,
+		}
+	}
+	isPlane := func(r analyzer.Reviewer) bool { _, ok := r.(planReviewer); return ok }
+
+	deps := newDeps(true)
+	cfg := holdingLane()
+	cfg.Listeners[0].Analyzer.ApprovalRule = ""
+	if _, err := buildLanes(cfg, nil, deps); err != nil {
+		t.Fatalf("a demo hold with a local reviewer was refused: %v", err)
+	}
+	if got := deps.reviewerFor("appdb", cfg.Listeners[0].Analyzer, false); got != local {
+		t.Fatalf("reviewerFor = %T, want the local reviewer", got)
+	}
+	if deps.reviewerFor("appdb", cfg.Listeners[0].Analyzer, true) != nil {
+		t.Error("an observed lane got a local reviewer")
+	}
+
+	held := holdingLane().Listeners[0].Analyzer
+	if !isPlane(deps.reviewerFor("payments", held, false)) {
+		t.Error("a listener the option does not name skipped the plane")
+	}
+	if !isPlane(newDeps(false).reviewerFor("appdb", held, false)) {
+		t.Error("a plane that serves the lanes lost its approvers to local-first")
+	}
+	// The plane takes the configuration after boot: cp.diskMode keeps its
+	// boot value, and the reload marks the lanes as the plane's.
+	taken := newDeps(true)
+	taken.lanesFromPlane = true
+	if !isPlane(taken.reviewerFor("appdb", held, false)) {
+		t.Error("after a takeover, local-first kept the plane's approvers out")
+	}
+	deps.local = nil
+	if !isPlane(deps.reviewerFor("appdb", held, false)) {
+		t.Error("without a local reviewer, local-first did not fall back to the plane")
 	}
 }
 

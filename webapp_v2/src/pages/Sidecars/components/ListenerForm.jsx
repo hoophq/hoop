@@ -3,6 +3,7 @@ import { Box, Divider, Group, Input, Stack, Text, Title } from '@mantine/core'
 import { Plus, Trash2 } from 'lucide-react'
 import Accordion from '@/components/Accordion'
 import ActionIcon from '@/components/ActionIcon'
+import Tooltip from '@/components/Tooltip'
 import Autocomplete from '@/components/Autocomplete'
 import Button from '@/components/Button'
 import MultiSelect from '@/components/MultiSelect'
@@ -68,14 +69,16 @@ function MapInput({ field, value, onChange, ...wrapper }) {
             ) : (
               <TextInput w={160} value={v} onChange={(e) => setRow(i, [k, e.currentTarget.value])} />
             )}
-            <ActionIcon
-              variant="subtle"
-              color="gray"
-              aria-label="Remove"
-              onClick={() => commit(rows.filter((_, j) => j !== i))}
-            >
-              <Trash2 size={16} />
-            </ActionIcon>
+            <Tooltip label={k ? `Remove ${k}` : 'Remove entry'}>
+              <ActionIcon
+                variant="subtle"
+                color="gray"
+                aria-label={k ? `Remove ${k}` : 'Remove entry'}
+                onClick={() => commit(rows.filter((_, j) => j !== i))}
+              >
+                <Trash2 size={16} />
+              </ActionIcon>
+            </Tooltip>
           </Group>
         ))}
         <Button
@@ -118,7 +121,7 @@ function ObjectBody({ field, path, form, setField, errors }) {
 }
 
 // One schema field, with the input its type calls for.
-function Field({ field, path, form, setField, errors }) {
+function Field({ field, path, form, setField, errors, capabilities }) {
   const value = getPath(form, path)
   const set = (v) => setField(path, v)
   const common = { label: field.label, description: field.help, error: errors[path] }
@@ -136,7 +139,7 @@ function Field({ field, path, form, setField, errors }) {
   }
 
   if (path === 'protocol') {
-    return <Select {...hinted} required data={protocolOptions(value)} value={value || null} onChange={set} allowDeselect={false} />
+    return <Select {...hinted} required data={protocolOptions(value, capabilities)} value={value || null} onChange={set} allowDeselect={false} />
   }
 
   switch (field.type) {
@@ -265,8 +268,8 @@ const pick = (fields, keys) => keys.map((k) => fields.find((f) => f.key === k)).
  * chrome of its own. `form` and `errors` come from ../listeners.
  * `features` is the Feature settings panel, built by the caller from the stored document.
  */
-export default function ListenerForm({ form, setField, errors, features }) {
-  const ctx = { form, setField, errors }
+export default function ListenerForm({ form, setField, errors, features, capabilities }) {
+  const ctx = { form, setField, errors, capabilities }
   const visible = LISTENER_FIELDS.filter((f) => appliesTo(f, form.protocol))
   const basic = visible.filter((f) => f.basic)
   const identity = pick(basic, IDENTITY)

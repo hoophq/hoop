@@ -31,7 +31,7 @@ import (
 // resource attribute and in SchemaURL. An attribute or instrument added
 // bumps the minor; one renamed or removed bumps the major, because a
 // dashboard written against the old name goes dark.
-const SchemaVersion = "1.0"
+const SchemaVersion = "1.2"
 
 // SchemaURL identifies the schema on the Resource, the OpenTelemetry way
 // of saying which vocabulary a producer speaks.
@@ -58,6 +58,8 @@ const (
 	// StageUpstream is from the request leaving the sidecar to its answer
 	// arriving. Pairing says how exact the measurement is.
 	StageUpstream Stage = "upstream"
+	// StageResourceCheck runs inside StageAnalyzer.
+	StageResourceCheck Stage = "resource_check"
 )
 
 // Engines a StagePolicy record names in hoop.engine.
@@ -95,9 +97,11 @@ const (
 
 // Stage outcomes for every stage but review.
 const (
-	OutcomeAllow = "allow"
-	OutcomeDeny  = "deny"
-	OutcomeError = "error"
+	OutcomeAllow   = "allow"
+	OutcomeDeny    = "deny"
+	OutcomeError   = "error"
+	OutcomeOK      = "ok"
+	OutcomeSkipped = "skipped"
 )
 
 // ExchangeKind names the span that encloses a client's exchange.
@@ -183,6 +187,25 @@ type LaneRecorder interface {
 
 	// AuditError records one audit event a sink could not write.
 	AuditError()
+
+	// MCPMessage counts one JSON-RPC message an mcp lane's engine judged.
+	MCPMessage(MCPMessage)
+}
+
+// MCPOther replaces a method MCP does not define and a tool the upstream did
+// not advertise: a client must not mint a series per name.
+const MCPOther = "(other)"
+
+// MCPMessage is one message through an mcp lane's checks. Every field is a
+// bounded value; the engine maps the rest to MCPOther.
+type MCPMessage struct {
+	Direction inspect.Direction
+	// Method is empty on a response.
+	Method string
+	// Tool is the tool a tools/call names, or the one its response answers.
+	Tool string
+	// Decision is allow, deny, hold or kill.
+	Decision string
 }
 
 // AnalyzerCall is one provider call, as analyzer.Call reports it. Declared
@@ -193,6 +216,8 @@ type AnalyzerCall struct {
 	// the deprecated rule form.
 	Analyzer        string
 	Provider, Model string
+	// Kind is classify or decide.
+	Kind string
 	// Outcome is ok, error or timeout.
 	Outcome  string
 	Duration time.Duration
@@ -206,6 +231,41 @@ type AnalyzerOutcome struct {
 	Status    string
 	RiskLevel string
 	Action    string
+}
+
+// Handshake kinds: the one handshake at startup, and the heartbeat that
+// re-runs it on a timer.
+const (
+	HandshakeBoot      = "boot"
+	HandshakeHeartbeat = "heartbeat"
+)
+
+// Handshake outcomes. A fixed set, so a new failure lands in
+// HandshakeError rather than minting a series a dashboard was not
+// written for.
+const (
+	// HandshakeOK is an answered handshake: a document, or a re-import
+	// that landed.
+	HandshakeOK = "ok"
+	// HandshakeUnreachable is no answer: refused, timed out, DNS.
+	HandshakeUnreachable = "unreachable"
+	// HandshakeNoConfig is the plane's 412 that this process could not
+	// answer with an import.
+	HandshakeNoConfig = "no_config"
+	// HandshakeError is every other failure: an error status, a rejected
+	// credential, a body this build cannot read.
+	HandshakeError = "error"
+)
+
+// Handshake is one handshake with the control plane. It carries no error
+// text: a failed handshake's message can hold the plane's response body or
+// a redirect Location, which this process does not control. The sidecar's
+// own log keeps the detail; telemetry gets the fixed outcome.
+type Handshake struct {
+	// Kind is HandshakeBoot or HandshakeHeartbeat.
+	Kind string
+	// Outcome is one of the Handshake* outcomes.
+	Outcome string
 }
 
 // LaneStats is one listener's connection counters, as its server reports
@@ -241,8 +301,12 @@ type Resource struct {
 
 // Stats is what the exporter reports about itself for GET /stats.
 type Stats struct {
-	// EventsSent and EventsDropped count audit events the log exporter
-	// accepted and dropped. Zero when events are off.
+	// EventsSent counts audit events handed to the log exporter's queue;
+	// EventsDropped counts those the full queue evicted before export. So
+	// EventsSent minus EventsDropped is "accepted and not evicted here":
+	// it includes records still queued and records whose export failed or
+	// the collector refused, which stay counted in EventsSent. Neither
+	// counter shows successful delivery. Zero when events are off.
 	EventsSent, EventsDropped int64
 }
 
@@ -261,6 +325,12 @@ type Exporter interface {
 	// AnalyzerCall and AnalyzerOutcome mirror the analyzer's observers.
 	AnalyzerCall(AnalyzerCall)
 	AnalyzerOutcome(AnalyzerOutcome)
+
+	// ControlPlaneHandshake counts one handshake with the control plane.
+	// A failure also goes out as a log record, when events are on, with
+	// the outcome and no error text: the plane cannot report its own
+	// outage, and its fleet can.
+	ControlPlaneHandshake(Handshake)
 
 	// ObserveProcess registers the callback the gauges read. Called once.
 	ObserveProcess(func() ProcessSnapshot)

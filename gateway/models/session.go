@@ -16,6 +16,7 @@ import (
 	"github.com/hoophq/hoop/gateway/api/openapi"
 	"github.com/lib/pq"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // indicates the blob is stored in database wire protocol
@@ -129,10 +130,14 @@ type SessionOption struct {
 	Verb   string
 	// Input is a case-insensitive LIKE pattern matched anywhere in the session
 	// input.
-	Input     string
-	Offset    int
-	Limit     int
-	CountMode SessionCountMode
+	Input string
+	// TagSelector keeps the sessions whose connection, by name, currently has
+	// the tags it selects. Same syntax as the connection tag_selector; blank
+	// is unset.
+	TagSelector string
+	Offset      int
+	Limit       int
+	CountMode   SessionCountMode
 }
 
 func NewSessionOption() SessionOption {
@@ -271,6 +276,13 @@ type SessionReview struct {
 	RejectionReason       *string           `json:"rejection_reason"`
 	// Set on a sidecar review only. GetSessionByID reads it; the list does not.
 	ListenerName *string `json:"listener_name"`
+	// The analyzer risk level a sidecar filed the review under. Like
+	// ListenerName, GetSessionByID reads it; the list does not.
+	RiskLevel *string `json:"risk_level"`
+	// ViaHandoff marks a review filed for a hold the hand-off agent selected.
+	ViaHandoff bool `json:"via_handoff"`
+	// The email of who ran the approved review. GetSessionByID reads it; the list does not.
+	ExecutedBy *string `json:"executed_by"`
 }
 
 func (r *SessionReview) Scan(value any) error {
@@ -290,13 +302,21 @@ func (r *SessionReview) Scan(value any) error {
 	return json.Unmarshal(data, r)
 }
 
-func (s *Session) GetBlobInput() (BlobInputType, error) {
-	var blob Blob
-	err := DB.Raw(`
+const sessionBlobInputQuery = `
 	SELECT b.id, b.org_id, b.blob_stream, b.type, b.format
 	FROM private.sessions s
-	INNER JOIN private.blobs AS b ON b.type = 'session-input' AND  b.id = s.blob_input_id
-	WHERE s.org_id = ? AND s.id = ?`, s.OrgID, s.ID).
+	INNER JOIN private.blobs AS b ON b.type = 'session-input' AND b.org_id = s.org_id AND b.id = s.blob_input_id
+	WHERE s.org_id = ? AND s.id = ?`
+
+const sessionBlobStreamQuery = `
+	SELECT b.id, b.org_id, b.blob_stream, b.type, b.format
+	FROM private.sessions s
+	INNER JOIN private.blobs AS b ON b.type = 'session-stream' AND b.org_id = s.org_id AND b.id = s.blob_stream_id
+	WHERE s.org_id = ? AND s.id = ?`
+
+func (s *Session) GetBlobInput() (BlobInputType, error) {
+	var blob Blob
+	err := DB.Raw(sessionBlobInputQuery, s.OrgID, s.ID).
 		First(&blob).Error
 	if err == gorm.ErrRecordNotFound {
 		return "", nil
@@ -320,11 +340,7 @@ func (s *Session) GetBlobInput() (BlobInputType, error) {
 // It returns nil if the session does not have a blob stream associated with it.
 func (s *Session) GetBlobStream() (*Blob, error) {
 	var blob Blob
-	err := DB.Raw(`
-	SELECT b.id, b.org_id, b.blob_stream, b.type, b.format
-	FROM private.sessions s
-	INNER JOIN private.blobs AS b ON b.type = 'session-stream' AND  b.id = s.blob_stream_id
-	WHERE s.org_id = ? AND s.id = ?`, s.OrgID, s.ID).
+	err := DB.Raw(sessionBlobStreamQuery, s.OrgID, s.ID).
 		First(&blob).Error
 	if err == gorm.ErrRecordNotFound {
 		return nil, nil
@@ -341,9 +357,7 @@ func (s *Session) GetBlobStream() (*Blob, error) {
 // Report if the blob is stored as database wire protocol format
 func (b Blob) IsWireProtocol() bool { return ptr.ToString(b.BlobFormat) == BlobFormatWireProtoType }
 
-func GetSessionByID(orgID, sid string) (*Session, error) {
-	session := &Session{}
-	err := DB.Raw(`
+const sessionByIDQuery = `
 	SELECT
 		s.id, s.org_id, s.connection, s.connection_type, s.connection_subtype, s.connection_tags, s.verb, s.recording_format, s.labels, s.exit_code,
 		s.user_id, s.user_name, s.user_email, s.status, s.metadata, s.integrations_metadata, s.metrics, s.session_batch_id,
@@ -364,6 +378,9 @@ func GetSessionByID(orgID, sid string) (*Session, error) {
 				'force_approval_groups', rv.force_approval_groups,
 				'rejection_reason', rv.rejection_reason,
 				'listener_name', rv.listener_name,
+				'risk_level', rv.risk_level,
+				'via_handoff', rv.via_handoff,
+				'executed_by', rv.executed_by,
 				'created_at', to_char(rv.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
 				'revoked_at', to_char(rv.revoked_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
 				'review_groups', (
@@ -389,10 +406,14 @@ func GetSessionByID(orgID, sid string) (*Session, error) {
 		s.created_at, s.ended_at
 	FROM private.sessions s
 	LEFT JOIN private.connections c ON c.org_id = s.org_id AND c.name = s.connection
-	LEFT JOIN private.blobs b ON b.id = s.blob_input_id
+	LEFT JOIN private.blobs b ON b.org_id = s.org_id AND b.id = s.blob_input_id
 	LEFT JOIN private.reviews AS rv ON rv.session_id = s.id
 	WHERE s.org_id = ? AND s.id = ?
-	`, orgID, sid).First(session).Error
+	`
+
+func GetSessionByID(orgID, sid string) (*Session, error) {
+	session := &Session{}
+	err := DB.Raw(sessionByIDQuery, orgID, sid).First(session).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrNotFound
@@ -471,6 +492,38 @@ func ValidateSessionInputFilter(v string) error {
 		return errors.New("must be valid UTF-8 without NUL bytes")
 	}
 	return nil
+}
+
+// MaxSessionListTagSelectorLength and MaxSessionListTagSelectorConditions
+// bound the tag selector: each condition adds a tag lookup per connection.
+const (
+	MaxSessionListTagSelectorLength     = 1024
+	MaxSessionListTagSelectorConditions = 16
+)
+
+// ValidateSessionTagSelector reports why v cannot be a session tag selector.
+// NUL is refused here: PostgreSQL text cannot hold it, so it would fail in the
+// query instead of as a bad option.
+func ValidateSessionTagSelector(v string) error {
+	switch {
+	case len(v) > MaxSessionListTagSelectorLength:
+		return fmt.Errorf("must be at most %d bytes, got %d", MaxSessionListTagSelectorLength, len(v))
+	case !utf8.ValidString(v) || strings.ContainsRune(v, 0):
+		return errors.New("must be valid UTF-8 without NUL bytes")
+	}
+	// Blank segments are formatting noise to parseTagSelector, so they do
+	// not count.
+	n := 0
+	for _, segment := range strings.Split(v, ",") {
+		if strings.TrimSpace(segment) != "" {
+			n++
+		}
+	}
+	if n > MaxSessionListTagSelectorConditions {
+		return fmt.Errorf("must have at most %d conditions, got %d", MaxSessionListTagSelectorConditions, n)
+	}
+	_, err := parseTagSelector(v)
+	return err
 }
 
 // sessionInputPattern makes v a LIKE pattern that matches it anywhere. Only %
@@ -570,6 +623,39 @@ type sessionListShape struct {
 	sessionConditions []string
 }
 
+// sessionListTagSelectorCondition mirrors the tag_selector clause of
+// ListConnections: every condition must hold for a connection of the org
+// with the session's connection name.
+const sessionListTagSelectorCondition = `s.connection IN (
+			SELECT c.name FROM private.connections c
+			WHERE c.org_id = @org_id AND NOT EXISTS (
+				SELECT 1 FROM json_to_recordset((@tag_selector)::JSON) AS tsk(key TEXT, op TEXT, val TEXT)
+				WHERE NOT EXISTS (
+					SELECT 1 FROM private.connection_tags_association cta
+					JOIN private.connection_tags ct ON ct.id = cta.tag_id
+					WHERE cta.connection_id = c.id
+					AND ct.key = tsk.key
+					AND CASE
+						WHEN tsk.op = '=' THEN ct.value = tsk.val
+						WHEN tsk.op = '!=' THEN ct.value != tsk.val
+						ELSE false
+					END
+				)
+			)
+		)`
+
+// hasTagSelectorConditions reports whether selector holds a condition. A
+// selector of blank segments selects nothing to filter on, as in
+// ListConnections. An invalid one counts: ListSessions rejects it first.
+func hasTagSelectorConditions(selector string) bool {
+	for _, segment := range strings.Split(selector, ",") {
+		if strings.TrimSpace(segment) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func newSessionListShape(isAuditorOrAdmin bool, opt SessionOption) sessionListShape {
 	sh := sessionListShape{
 		isAdmin: isAuditorOrAdmin,
@@ -618,6 +704,9 @@ func newSessionListShape(isAuditorOrAdmin bool, opt SessionOption) sessionListSh
 	}
 	if opt.Input != "" {
 		sh.sessionConditions = append(sh.sessionConditions, sessionListInputCondition)
+	}
+	if hasTagSelectorConditions(opt.TagSelector) {
+		sh.sessionConditions = append(sh.sessionConditions, sessionListTagSelectorCondition)
 	}
 	sh.needsReviews = !sh.isAdmin || sh.reviewStatusActive || sh.approverActive
 
@@ -711,6 +800,13 @@ func ListSessions(orgID string, userId string, isAuditorOrAdmin bool, opt Sessio
 	if err := ValidateSessionInputFilter(opt.Input); err != nil {
 		return nil, fmt.Errorf("invalid input filter: %w", err)
 	}
+	if err := ValidateSessionTagSelector(opt.TagSelector); err != nil {
+		return nil, fmt.Errorf("invalid tag selector filter: %w", err)
+	}
+	tagSelectorJSON, err := parseTagSelector(opt.TagSelector)
+	if err != nil {
+		return nil, err
+	}
 
 	sessionList := &SessionList{Items: []Session{}}
 	// Prepare lowercase jira issue keys array
@@ -737,6 +833,7 @@ func ListSessions(orgID string, userId string, isAuditorOrAdmin bool, opt Sessio
 		"start_date":            opt.StartDate,
 		"end_date":              opt.EndDate,
 		"input_pattern":         sessionInputPattern(opt.Input),
+		"tag_selector":          tagSelectorJSON,
 		"user_id":               userId,
 		// One more row than the caller asked for: its presence is what proves
 		// there is a next page, without a second query and without relying on
@@ -805,10 +902,12 @@ func ListSessions(orgID string, userId string, isAuditorOrAdmin bool, opt Sessio
 			LIMIT @page_limit
 			OFFSET @offset
 		)
+		-- metadata.sidecar.ai_decisions holds up to 256 KiB per session and only
+		-- the details page shows it, so the list leaves it out.
 		SELECT
 			s.id, s.org_id, s.connection, s.connection_type, s.connection_subtype, s.connection_tags, s.verb, s.recording_format, s.labels, s.exit_code,
-			s.user_id, s.user_name, s.user_email, s.status, s.metadata, s.integrations_metadata, s.metrics, s.session_batch_id,
-			s.machine_identity_id, s.identity_type, s.correlation_id,
+			s.user_id, s.user_name, s.user_email, s.status, s.metadata #- '{sidecar,ai_decisions}' AS metadata, s.integrations_metadata, s.metrics, s.session_batch_id,
+			s.machine_identity_id, s.identity_type, s.correlation_id, s.origin,
 			metrics->>'event_size' AS blob_stream_size, s.blob_input_id, s.blob_stream_id, s.guardrails_info,
 			octet_length(b.blob_stream::text) - 4 AS blob_input_size,
 			c.resource_name,
@@ -940,36 +1039,74 @@ func upsertSessionTx(tx *gorm.DB, sess Session) error {
 	if res.Error != nil {
 		return fmt.Errorf("failed creating session blob input, reason=%w", res.Error)
 	}
-	return tx.Table("private.sessions").Save(
-		Session{
-			ID:                   sess.ID,
-			OrgID:                sess.OrgID,
-			Labels:               sess.Labels,
-			Metadata:             sess.Metadata,
-			IntegrationsMetadata: sess.IntegrationsMetadata,
-			Metrics:              sess.Metrics,
-			Connection:           sess.Connection,
-			ConnectionType:       sess.ConnectionType,
-			ConnectionSubtype:    sess.ConnectionSubtype,
-			ConnectionTags:       sess.ConnectionTags,
-			Verb:                 sess.Verb,
-			RecordingFormat:      sess.RecordingFormat,
-			UserID:               sess.UserID,
-			UserName:             sess.UserName,
-			UserEmail:            sess.UserEmail,
-			BlobInputID:          blobInputID,
-			Status:               sess.Status,
-			ExitCode:             sess.ExitCode,
-			SessionBatchID:       sess.SessionBatchID,
-			MachineIdentityID:    sess.MachineIdentityID,
-			IdentityType:         sess.IdentityType,
-			CorrelationID:        sess.CorrelationID,
-			Origin:               sess.Origin,
-			CreatedAt:            sess.CreatedAt,
-			EndSession:           sess.EndSession,
-			AIAnalysis:           sess.AIAnalysis,
-			GuardRailsInfo:       sess.GuardRailsInfo,
-		}).Error
+	row := Session{
+		ID:                   sess.ID,
+		OrgID:                sess.OrgID,
+		Labels:               sess.Labels,
+		Metadata:             sess.Metadata,
+		IntegrationsMetadata: sess.IntegrationsMetadata,
+		Metrics:              sess.Metrics,
+		Connection:           sess.Connection,
+		ConnectionType:       sess.ConnectionType,
+		ConnectionSubtype:    sess.ConnectionSubtype,
+		ConnectionTags:       sess.ConnectionTags,
+		Verb:                 sess.Verb,
+		RecordingFormat:      sess.RecordingFormat,
+		UserID:               sess.UserID,
+		UserName:             sess.UserName,
+		UserEmail:            sess.UserEmail,
+		BlobInputID:          blobInputID,
+		Status:               sess.Status,
+		ExitCode:             sess.ExitCode,
+		SessionBatchID:       sess.SessionBatchID,
+		MachineIdentityID:    sess.MachineIdentityID,
+		IdentityType:         sess.IdentityType,
+		CorrelationID:        sess.CorrelationID,
+		Origin:               sess.Origin,
+		CreatedAt:            sess.CreatedAt,
+		EndSession:           sess.EndSession,
+		AIAnalysis:           sess.AIAnalysis,
+		GuardRailsInfo:       sess.GuardRailsInfo,
+	}
+	// Save would update by id alone and move another org's session to this org.
+	update := func() (int64, error) {
+		res := tx.Table("private.sessions").
+			Where("org_id = ?", sess.OrgID).
+			Select("*").
+			Updates(&row)
+		return res.RowsAffected, res.Error
+	}
+	if updated, err := update(); err != nil || updated > 0 {
+		return err
+	}
+	res = tx.Table("private.sessions").
+		Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).
+		Create(&row)
+	if res.Error != nil || res.RowsAffected > 0 {
+		return res.Error
+	}
+	// A concurrent upsert inserted the row first.
+	updated, err := update()
+	if err == nil && updated == 0 {
+		err = ErrSessionOfAnotherOrg
+	}
+	return err
+}
+
+var ErrSessionOfAnotherOrg = errors.New("the session id belongs to another org")
+
+// GetSessionOrgID returns gorm.ErrRecordNotFound when no session has this id.
+func GetSessionOrgID(db *gorm.DB, sessionID string) (string, error) {
+	var orgID string
+	err := db.Table("private.sessions").
+		Select("org_id").
+		Where("id = ?", sessionID).
+		Take(&orgID).
+		Error
+	if isInvalidUUIDText(err) {
+		return "", gorm.ErrRecordNotFound
+	}
+	return orgID, err
 }
 
 // UpdateSessionStatus updates only the status of a session

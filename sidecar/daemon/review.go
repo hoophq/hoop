@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hoophq/hoop/sidecar/analyzer"
 	"github.com/hoophq/hoop/sidecar/gate"
@@ -63,19 +64,51 @@ const maxReviewResponse = 1 << 20
 // reserve asks the plane to reserve an approval rather than spend it
 // (spend_approval_on: accepted); the lane's gate then settles it with the
 // upstream's answer through Config.reviewSettler.
+//
+// routed lists the levels whose approver sets routing. Only their filings
+// send the principal, so the plane can keep the requester out of the people
+// it notifies (ENG-663).
 type planReviewer struct {
 	cp       *controlPlane
 	listener string
 	rule     string
 	reserve  bool
+	routed   map[analyzer.RiskLevel]bool
 	log      *slog.Logger
 }
 
-// File implements analyzer.Reviewer.
+// maxFiledPrincipal bounds the principal a filing sends. An email address
+// is at most 254 bytes.
+const maxFiledPrincipal = 256
+
+// File implements analyzer.Reviewer. A hold under a level's human approver
+// (analyzer.FiledLevel) files that risk level and no approval_rule; the plane
+// then authorizes it against the level's groups. A hold the hand-off agent
+// selected (analyzer.ViaHandoff) says so with handoff. A routed level also
+// sends the principal.
 func (r planReviewer) File(ctx context.Context, statement string) (analyzer.ReviewResult, error) {
-	res, err := r.cp.fileReview(ctx, r.listener, r.rule, statement, r.reserve)
+	f := reviewFiling{listener: r.listener, rule: r.rule, statement: statement, reserve: r.reserve}
+	if level, ok := analyzer.FiledLevel(ctx); ok {
+		f.rule, f.level = "", level
+		f.handoff = analyzer.ViaHandoff(ctx)
+		if r.routed[level] {
+			f.principal = boundUTF8(analyzer.FiledPrincipal(ctx), maxFiledPrincipal)
+		}
+	}
+	res, err := r.cp.fileReview(ctx, f)
 	r.checkReserved(res)
 	return res, err
+}
+
+// boundUTF8 cuts s to at most n bytes, on a rune boundary.
+func boundUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // Claim implements analyzer.Reviewer.
@@ -160,14 +193,37 @@ func WithLocalReviewer(r LocalReviewer) Option {
 	return func(o *setupOptions) { o.localReviewer = r }
 }
 
+// WithLocalReviewerFirst files the human holds of the named listeners with
+// the WithLocalReviewer reviewer even when a control plane is configured, as
+// long as the lanes come from the local file (the plane answered
+// load_from_disk). A plane that serves the lanes keeps its approvers.
+//
+// Only for the CLI's built-in demo, whose data is public and invented: the
+// free plan always runs logged in, and the demo shows the hold at the
+// terminal. Never pass it for a real config: there the plane's approvers
+// decide. Without WithLocalReviewer it does nothing.
+func WithLocalReviewerFirst(listeners ...string) Option {
+	return func(o *setupOptions) { o.localFirst = append(o.localFirst, listeners...) }
+}
+
 // holdRefusal is why a lane that holds statements cannot be built, or "".
 //
 // Two refusals, both at build rather than in Config.Validate for the reason
-// holdsWithoutAPlane gives. With a control plane, require_review needs an
-// approval_rule: the plane refuses a review that names none. Without one, it
-// needs a local reviewer, or there is nowhere to file the review at all.
-func holdRefusal(cfg *Config, la *LaneAnalyzerConfig, ac *analyzerDeps) string {
-	if !analyzerHolds(la) {
+// holdsWithoutAPlane gives. With a control plane, a held level with no
+// approvers entry needs an approval_rule: the plane refuses a review that
+// names none. Without one, a level a person approves needs a local reviewer,
+// or there is nowhere to file the review at all. A level the approval agent
+// decides needs neither.
+func holdRefusal(cfg *Config, listener string, la *LaneAnalyzerConfig, ac *analyzerDeps) string {
+	if !humanHolds(la) {
+		return ""
+	}
+	if ac.filesLocally(listener) {
+		if la.reserves() {
+			return fmt.Sprintf("the analyzer block sets spend_approval_on %q and this "+
+				"sidecar files approvals at the terminal; the terminal approver "+
+				"releases one statement at once", la.SpendApprovalOn)
+		}
 		return ""
 	}
 	if holdsWithoutAPlane(cfg, la, ac) {
@@ -180,13 +236,13 @@ func holdRefusal(cfg *Config, la *LaneAnalyzerConfig, ac *analyzerDeps) string {
 			}
 			return ""
 		}
-		return fmt.Sprintf("the analyzer block asks for %s and this sidecar has no control "+
-			"plane; the approval request is filed with the plane named by %s or the "+
-			"control_plane_url key, or with the person running `hoop start sidecar` "+
-			"in a terminal, and there is neither",
+		return fmt.Sprintf("the analyzer block asks for %s with a human approver and this "+
+			"sidecar has no control plane; the approval request is filed with the plane "+
+			"named by %s or the control_plane_url key, or with the person running "+
+			"`hoop start sidecar` in a terminal, and there is neither",
 			holdAction, ControlPlaneURLEnv)
 	}
-	if la.ApprovalRule == "" {
+	if ruleHolds(la) && la.ApprovalRule == "" {
 		return fmt.Sprintf("the analyzer block asks for %s and names no approval_rule; the "+
 			"rule is what decides who may approve a held statement, and the control "+
 			"plane refuses an approval request that does not name one", holdAction)
@@ -217,7 +273,7 @@ func holdRefusal(cfg *Config, la *LaneAnalyzerConfig, ac *analyzerDeps) string {
 // leave observe without a restart that hits this same refusal. Accepting it
 // would let an operator rehearse a control that does not exist.
 func holdsWithoutAPlane(cfg *Config, la *LaneAnalyzerConfig, ac *analyzerDeps) bool {
-	if !analyzerHolds(la) {
+	if !humanHolds(la) {
 		return false
 	}
 	if ac != nil && ac.cp != nil {
@@ -226,28 +282,60 @@ func holdsWithoutAPlane(cfg *Config, la *LaneAnalyzerConfig, ac *analyzerDeps) b
 	return !cfg.controlPlaneConfigured()
 }
 
+// reviewFiling is one POST /api/sidecars/reviews.
+//
+// level set files under that level's human approver and omits
+// approval_rule; the plane reads approvers.<level> in the stored block.
+// handoff marks a hold the hand-off agent selected on an ai-handoff level.
+// principal is set only for a routed level.
+type reviewFiling struct {
+	listener, rule, statement string
+	reserve                   bool
+	level                     analyzer.RiskLevel
+	handoff                   bool
+	principal                 string
+}
+
 // fileReview runs one POST /api/sidecars/reviews.
 //
-// ctx carries the lane's analyzer timeout, so each call is bounded by the same
-// number that bounds the model call. controlPlaneHTTPClient's own timeout is
-// the backstop for a caller that passed none.
+// ctx carries the lane's filing budget: the longer of the analyzer timeout
+// and analyzer.DefaultReviewTimeout, since the plane can run AI routing
+// before it answers (ENG-663). The HTTP client's backstop is filingTimeout:
+// never shorter than that budget, and reviewFilingTimeout with no deadline.
 //
 // Every failure returns an error, and the caller denies on one. There is no
 // retry here: a hold that is still pending asks again through claimReview.
-func (cp *controlPlane) fileReview(ctx context.Context, listener, rule, statement string, reserve bool) (analyzer.ReviewResult, error) {
+func (cp *controlPlane) fileReview(ctx context.Context, f reviewFiling) (analyzer.ReviewResult, error) {
 	var out analyzer.ReviewResult
 
 	// The statement is base64 because it is bytes, not text: a wire
 	// statement can carry anything the client typed, and the plane hashes
 	// exactly what arrives to match a retry against the approval.
 	req := map[string]any{
-		"listener_name": listener,
-		"approval_rule": rule,
-		"payload":       base64.StdEncoding.EncodeToString([]byte(statement)),
+		"listener_name": f.listener,
+		"payload":       base64.StdEncoding.EncodeToString([]byte(f.statement)),
+	}
+	// A filing without a level sends the body it always sent.
+	under := fmt.Sprintf("rule %q", f.rule)
+	if f.level == "" {
+		req["approval_rule"] = f.rule
+	} else {
+		under = fmt.Sprintf("the %s risk level's approvers", f.level)
+		req["risk_level"] = string(f.level)
+		// Only when set, so a level outside a hand-off sends the body it
+		// always sent.
+		if f.handoff {
+			req["handoff"] = true
+		}
+		// Only for a routed level, so the plane can keep the requester
+		// out of the routing. A static level sends the body it always sent.
+		if f.principal != "" {
+			req["principal"] = f.principal
+		}
 	}
 	// Only when set, so a lane that does not reserve sends the body it
 	// always sent.
-	if reserve {
+	if f.reserve {
 		req["reserve"] = true
 	}
 	body, err := json.Marshal(req)
@@ -255,7 +343,7 @@ func (cp *controlPlane) fileReview(ctx context.Context, listener, rule, statemen
 		return out, fmt.Errorf("encoding the approval request: %w", err)
 	}
 
-	resp, raw, err := cp.reviewRequest(ctx, http.MethodPost, body, controlPlaneReviewsPath)
+	resp, raw, err := cp.reviewRoundTrip(ctx, filingTimeout(ctx), http.MethodPost, body, nil, controlPlaneReviewsPath)
 	if err != nil {
 		return out, err
 	}
@@ -265,10 +353,11 @@ func (cp *controlPlane) fileReview(ctx context.Context, listener, rule, statemen
 			"large for an approval request: %s", cp.url, ErrorMessage(raw))
 	case http.StatusUnprocessableEntity:
 		// The plane authorizes each review against the configuration it
-		// stored for this sidecar, so a listener whose approval_rule was
-		// edited locally, or a rule with no reviewers, lands here.
+		// stored for this sidecar, so a listener whose approval_rule or
+		// approvers were edited locally, or a rule with no reviewers,
+		// lands here.
 		return out, fmt.Errorf("the control plane at %s refused an approval request for listener %q "+
-			"under rule %q: %s", cp.url, listener, rule, ErrorMessage(raw))
+			"under %s: %s", cp.url, f.listener, under, ErrorMessage(raw))
 	}
 	return cp.reviewAnswer(resp, raw)
 }
@@ -294,7 +383,12 @@ func (cp *controlPlane) claimReview(ctx context.Context, reviewID string, reserv
 		return out, err
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		// Also what a control plane older than this sidecar answers: it
+		// The route's own 404 names a review the plane does not have.
+		if planeNotFound(raw) {
+			return out, fmt.Errorf("%w: the control plane at %s has no approval request %s",
+				analyzer.ErrReviewNotFound, cp.url, reviewID)
+		}
+		// Gin's plain 404 is a control plane older than this sidecar: it
 		// has no claim route. The hold denies either way, and the retry
 		// path still works against it.
 		return out, fmt.Errorf("the control plane at %s has no approval request %s to claim; "+
@@ -341,19 +435,44 @@ func (cp *controlPlane) settleReview(ctx context.Context, reviewID string, accep
 	return out.Status, nil
 }
 
+// reviewFilingTimeout is the HTTP backstop of a filing. It is longer than
+// controlPlaneTimeout because the plane can run AI routing first.
+const reviewFilingTimeout = max(controlPlaneTimeout, analyzer.DefaultReviewTimeout)
+
+// filingTimeout is a filing's HTTP budget: the time left on ctx when that is
+// longer than reviewFilingTimeout (an analyzer timeout_sec above it), else
+// reviewFilingTimeout. ctx still ends the call at its own deadline.
+func filingTimeout(ctx context.Context) time.Duration {
+	if d, ok := ctx.Deadline(); ok {
+		return max(time.Until(d), reviewFilingTimeout)
+	}
+	return reviewFilingTimeout
+}
+
+// reviewClient is the HTTP client of one review call, with timeout as its
+// backstop. A variable so a test can read the timeout a call was given.
+var reviewClient = func(timeout time.Duration) *http.Client {
+	c := controlPlaneHTTPClient()
+	c.Timeout = timeout
+	return c
+}
+
 // reviewRequest sends one request under the reviews path and reads the
 // answer, bounded. The status is the caller's to interpret: reviewAnswer
 // handles what every review call shares.
 func (cp *controlPlane) reviewRequest(ctx context.Context, method string, body []byte, elem ...string) (*http.Response, []byte, error) {
-	return cp.reviewRoundTrip(ctx, method, body, nil, elem...)
+	return cp.reviewRoundTrip(ctx, controlPlaneTimeout, method, body, nil, elem...)
 }
 
 // reviewQuery is a GET under the reviews path with a query string.
 func (cp *controlPlane) reviewQuery(ctx context.Context, query url.Values, elem ...string) (*http.Response, []byte, error) {
-	return cp.reviewRoundTrip(ctx, http.MethodGet, nil, query, elem...)
+	return cp.reviewRoundTrip(ctx, controlPlaneTimeout, http.MethodGet, nil, query, elem...)
 }
 
-func (cp *controlPlane) reviewRoundTrip(ctx context.Context, method string, body []byte, query url.Values, elem ...string) (*http.Response, []byte, error) {
+// reviewRoundTrip sends one review call; timeout is the HTTP client's
+// backstop beside ctx.
+func (cp *controlPlane) reviewRoundTrip(ctx context.Context, timeout time.Duration, method string, body []byte,
+	query url.Values, elem ...string) (*http.Response, []byte, error) {
 	// The base was validated by checkControlPlaneURL; JoinPath keeps a
 	// path prefix (a plane behind /hoop) and normalizes trailing slashes.
 	u, err := url.Parse(cp.url)
@@ -377,7 +496,8 @@ func (cp *controlPlane) reviewRoundTrip(ctx context.Context, method string, body
 	}
 	req.Header.Set(header, value)
 
-	resp, err := controlPlaneHTTPClient().Do(req)
+	client := reviewClient(timeout)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, nil, fmt.Errorf("the control plane at %s is unreachable: %w", cp.url, err)
 	}

@@ -1,14 +1,14 @@
 import { useState } from 'react'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import { showSnackbar } from '@/utils/snackbar'
-import { FEATURES, analyzerBlocked } from '../config'
-import { targetLanes } from '../rules'
+import { FEATURES } from '../config'
+import { addBlocked, targetLanes } from '../rules'
 import RuleFormModal from '../sections/RuleFormModal'
 import RulePickerModal from '../sections/RulePickerModal'
 import FeatureAccordions from './FeatureAccordions'
 
 // The accordions with their Add and Edit dialogs; the sidecar is re-read after a save.
-export default function FeatureRules({ sidecar, listener = null, editable = false, includeLanes = false, flush = false }) {
+export default function FeatureRules({ sidecar, listener = null, editable = false }) {
   const refreshSidecar = useSidecarStore((s) => s.refreshSidecar)
   // The feature outlives `opened`, so a closing dialog keeps its copy.
   const [picker, setPicker] = useState({ feature: null, opened: false })
@@ -25,7 +25,7 @@ export default function FeatureRules({ sidecar, listener = null, editable = fals
       ? {
           onAdd: (key) => setPicker({ feature: FEATURES[key], opened: true }),
           onEdit: (key, rule) => setForm({ feature: FEATURES[key], rule, opened: true }),
-          addBlocked: (key) => (key === 'ai-analyzer' ? analyzerBlocked(sidecar.configuration) : null),
+          addBlocked: (key) => addBlocked(sidecar, listener, key),
         }
       : undefined
 
@@ -35,8 +35,6 @@ export default function FeatureRules({ sidecar, listener = null, editable = fals
         listener={listener}
         config={sidecar.configuration}
         boundRules={sidecar.bound_rules}
-        includeLanes={includeLanes}
-        flush={flush}
         actions={actions}
       />
       {actions && (

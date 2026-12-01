@@ -48,6 +48,10 @@ import (
 // upstream accepted (codechttp.Options.Seen), so a token learned on one
 // connection is kept out of the next one's URL. A reload builds a new
 // factory, and with it an empty memory.
+//
+// A lane with an http.sql block captures the bodies of requests to its
+// routes too, because the SQL it reads is in them; those bodies then reach
+// policy, the analyzer and the audit trail, as with a lane that holds.
 func newHTTPCodec(cfg *HTTPCodecConfig, credentialHeader string, authenticates, holds bool,
 	origin *codechttp.Origin, auth LaneAuth, impersonate bool) func() inspect.Codec {
 	opts := codechttp.Options{
@@ -64,6 +68,7 @@ func newHTTPCodec(cfg *HTTPCodecConfig, credentialHeader string, authenticates, 
 		opts.CaptureBody = cfg.CaptureBody
 		opts.MaxBodyBytes = cfg.MaxBodyBytes
 		opts.SensitiveQueryParams = cfg.SensitiveQueryParams
+		opts.SQL = cfg.SQL.codecOptions()
 	}
 	if auth != nil {
 		opts.Swap = auth.Swap

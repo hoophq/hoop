@@ -16,6 +16,7 @@ require (
 	github.com/hoophq/hoop/sidecar/config/yaml v0.0.0
 	github.com/hoophq/hoop/sidecar/pii/alcatraz v0.0.0
 	github.com/hoophq/hoop/sidecar/telemetry/otlp v0.0.0
+	github.com/hoophq/libhoop-ica v0.13.0
 )
 
 require (
@@ -24,7 +25,6 @@ require (
 	github.com/Microsoft/go-winio v0.6.2 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
-	github.com/charmbracelet/x/ansi v0.11.8 // indirect
 	github.com/creack/pty v1.1.24 // indirect
 	github.com/daulet/tokenizers v1.27.0 // indirect
 	github.com/go-errors/errors v1.5.1 // indirect
@@ -45,8 +45,9 @@ require (
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.29.0 // indirect
 	github.com/hashicorp/go-uuid v1.0.3 // indirect
 	github.com/hoophq/alcatraz/ner v0.23.0 // indirect
-	github.com/hoophq/libhoop v0.0.0-20261027205623-14b215ebae10 // indirect
-	github.com/hoophq/libhoop-ica v0.7.0 // indirect
+	github.com/hoophq/hoop-openshell v0.1.1 // indirect
+	github.com/hoophq/libhoop v0.0.0-20261126191547-f1c84d5799f6 // indirect
+	github.com/hoophq/mcpproxy v0.2.1 // indirect
 	github.com/jcmturner/aescts/v2 v2.0.0 // indirect
 	github.com/jcmturner/dnsutils/v2 v2.0.0 // indirect
 	github.com/jcmturner/gofork v1.7.6 // indirect
@@ -58,9 +59,6 @@ require (
 	github.com/knights-analytics/ortgenai v0.3.2 // indirect
 	github.com/kr/fs v0.1.0 // indirect
 	github.com/lib/pq v1.12.3 // indirect
-	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect
-	github.com/mattn/go-isatty v0.0.21 // indirect
-	github.com/mattn/go-runewidth v0.0.27 // indirect
 	github.com/modelcontextprotocol/go-sdk v1.7.0 // indirect
 	github.com/pierrec/lz4/v4 v4.1.30 // indirect
 	github.com/pion/dtls/v3 v3.1.4 // indirect
@@ -121,12 +119,12 @@ require (
 	github.com/hoophq/hoop/sidecar/identity/krb5 v0.0.0
 	github.com/hoophq/hoop/sidecar/identity/spiffe v0.0.0
 	github.com/hoophq/hoop/sidecar/mcp v0.0.0
+	github.com/hoophq/hoop/sidecar/mcpgateway v0.0.0
+	github.com/hoophq/hoop/sidecar/openshell v0.0.0
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
 replace github.com/hoophq/hoop/sidecar => ..
-
-replace github.com/hoophq/hoop/sidecar/auth => ../auth
 
 replace github.com/hoophq/hoop/sidecar/config/yaml => ../config/yaml
 
@@ -138,12 +136,18 @@ replace github.com/hoophq/hoop/sidecar/descriptors/gcs => ../descriptors/gcs
 
 replace github.com/hoophq/hoop/sidecar/mcp => ../mcp
 
+replace github.com/hoophq/hoop/sidecar/mcpgateway => ../mcpgateway
+
+replace github.com/hoophq/hoop/sidecar/openshell => ../openshell
+
 replace github.com/hoophq/hoop/sidecar/ica => ../ica
-
-replace github.com/hoophq/hoop/sidecar/identity/krb5 => ../identity/krb5
-
-replace github.com/hoophq/hoop/sidecar/identity/spiffe => ../identity/spiffe
 
 replace github.com/hoophq/hoop/sidecar/codec/wasm => ../codec/wasm
 
 replace github.com/hoophq/hoop/sidecar/telemetry/otlp => ../telemetry/otlp
+
+replace github.com/hoophq/hoop/sidecar/auth => ../auth
+
+replace github.com/hoophq/hoop/sidecar/identity/krb5 => ../identity/krb5
+
+replace github.com/hoophq/hoop/sidecar/identity/spiffe => ../identity/spiffe

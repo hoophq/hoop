@@ -2,10 +2,12 @@ package sidecartui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,16 +21,19 @@ import (
 	"github.com/hoophq/hoop/sidecar/policy"
 
 	_ "github.com/hoophq/hoop/sidecar/analyzer/anthropic"
+	_ "github.com/hoophq/hoop/sidecar/mcpgateway"
 )
 
-// validateFile is the validator the CLI injects, minus the license and the
-// reviewer: the free tier, which is what a first config must fit.
+// validateFile is the validator the CLI injects, minus the license: the free
+// tier, which is what a first config must fit. Like the CLI's, it attaches a
+// terminal reviewer, so the demo's require_approval validates.
 func validateFile(path string) (string, error) {
-	cfg, err := configyaml.Load(path)
-	if err != nil {
-		return "", err
-	}
-	det, err := alcatraz.PluginFromConfig(cfg.PII)
+	t := os.Getenv("HOOP_LICENSE")
+	os.Unsetenv("HOOP_LICENSE")
+	defer os.Setenv("HOOP_LICENSE", t)
+	cfg, det, err := daemon.SetupWith(path, configyaml.Load,
+		func(raw json.RawMessage) (daemon.Plugin, error) { return alcatraz.PluginFromConfig(raw) },
+		daemon.WithLocalReviewer(NewReviewer().For))
 	if err != nil {
 		return "", err
 	}
@@ -80,18 +85,23 @@ func TestEveryChoiceDefaultsToAValidConfig(t *testing.T) {
 
 // The analyzer is on by default only when its key file is there, and the
 // config it then writes must validate with that key.
+// The analyzer is on by default, on the model Hoop hosts: no key file, no
+// URL. A provider whose key file is on this machine is kept instead.
 func TestAnalyzerDefaultsFollowTheKeyFile(t *testing.T) {
 	dir := t.TempDir()
-	d, _ := newDraft("postgres", machine{keyDir: dir})
-	if d.an.on {
-		t.Fatal("analyzer on with no key file")
+	d, _ := newDraft("postgres", machine{keyDir: dir, provider: "anthropic"})
+	if !d.an.on || !d.an.hosted() {
+		t.Fatalf("with no key file: on %v, provider %q, want on with the hosted model", d.an.on, d.an.provider)
+	}
+	if err := validateDraft(t, d); err != nil {
+		t.Errorf("hosted defaults do not validate: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "anthropic.key"), []byte("sk-test"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	d, _ = newDraft("postgres", machine{keyDir: dir})
-	if !d.an.on {
-		t.Fatal("analyzer off although its key file exists")
+	if !d.an.on || d.an.provider != "anthropic" {
+		t.Fatalf("with a key file: on %v, provider %q, want on with anthropic", d.an.on, d.an.provider)
 	}
 	if err := validateDraft(t, d); err != nil {
 		t.Errorf("analyzer config does not validate: %v", err)
@@ -99,6 +109,22 @@ func TestAnalyzerDefaultsFollowTheKeyFile(t *testing.T) {
 	cfg, _, _ := d.config()
 	if cfg.Analyzer == nil || cfg.Listeners[0].Analyzer == nil {
 		t.Errorf("analyzer missing from the config: %+v", cfg)
+	}
+	// An mcp lane refuses an analyzer, so its defaults leave it off and
+	// nothing tells the person to add one.
+	d, _ = newDraft("mcp", machine{keyDir: dir})
+	if d.an.on {
+		t.Error("analyzer on for an mcp lane")
+	}
+	if err := validateDraft(t, d); err != nil {
+		t.Errorf("mcp defaults with a key file do not validate: %v", err)
+	}
+	d, _ = newDraft("mcp", noMachine())
+	if _, opts, _ := d.config(); len(opts.Footer) > 0 {
+		t.Errorf("the mcp config tells the person to add an analyzer: %q", opts.Footer)
+	}
+	if s := d.analyzerSummary(); strings.Contains(s, "key file") {
+		t.Errorf("the mcp analyzer summary asks for a key file: %q", s)
 	}
 }
 
@@ -111,6 +137,7 @@ func TestEveryRuleTypeFormBuildsAValidRule(t *testing.T) {
 		policy.MatchPattern:      {"pattern": `(?i)password`},
 		policy.MatchOperation:    {"operations": "delete"},
 		policy.MatchTable:        {"tables": "customers"},
+		policy.MatchProcedure:    {"procedures": "get_secrets"},
 		policy.MatchPII:          {"entities": "EMAIL_ADDRESS"},
 		policy.MatchHTTPResource: {"resources": "/admin/*", "methods": "DELETE"},
 		policy.MatchHTTPStatus:   {"statuses": "5xx"},
@@ -141,6 +168,40 @@ func TestEveryRuleTypeFormBuildsAValidRule(t *testing.T) {
 			d.rules = []policy.Rule{r}
 			if err := validateDraft(t, d); err != nil {
 				t.Errorf("%s/%s rule does not validate: %v", protocol, typ, err)
+			}
+		}
+	}
+}
+
+// The wizard offers mcp_tool on an mcp lane only, and its form builds a rule
+// policy accepts from Deny tools or Allow only, never from both or neither.
+func TestTheMCPToolFormBuildsAValidRule(t *testing.T) {
+	if slices.Contains(ruleTypesFor("postgres", false), string(policy.MatchMCPTool)) {
+		t.Error("mcp_tool offered on a postgres lane")
+	}
+	if !slices.Contains(ruleTypesFor("mcp", false), string(policy.MatchMCPTool)) {
+		t.Fatal("mcp_tool not offered on an mcp lane")
+	}
+	for _, c := range []struct {
+		tools, allow string
+		ok           bool
+	}{
+		{"*delete*, run_query", "", true},
+		{"", "get_*, list_*", true},
+		{"*delete*", "get_*", false},
+		{"", "", false},
+	} {
+		f := ruleForm(policy.Rule{Type: policy.MatchMCPTool}, "mcp", false, true)
+		f.byID("name").text = "r"
+		f.byID("tools").text, f.byID("allow").text = c.tools, c.allow
+		r, err := ruleFromForm(f)
+		if (err == nil) != c.ok {
+			t.Errorf("tools %q allow %q: err = %v, want ok=%v", c.tools, c.allow, err, c.ok)
+			continue
+		}
+		if c.ok {
+			if _, err := policy.NewRules([]policy.Rule{r}); err != nil {
+				t.Errorf("tools %q allow %q: policy refuses the rule: %v", c.tools, c.allow, err)
 			}
 		}
 	}
@@ -214,7 +275,7 @@ func drive(t *testing.T, w *wizard, cmd tea.Cmd) wizEvent {
 func TestWizardDemoSaveAndBoot(t *testing.T) {
 	dir := t.TempDir()
 	w := newWizard(noMachine(), validateFile, dir, time.Now)
-	cmd, _ := w.update(wkey("enter")) // Demo is the first row
+	cmd, _ := w.update(wkey("enter")) // the Postgres demo is the first row
 	if w.page != pgOverview {
 		t.Fatalf("page = %v after choosing the demo, want the overview", w.page)
 	}
@@ -237,8 +298,9 @@ func TestWizardDemoSaveAndBoot(t *testing.T) {
 		t.Errorf("the saved demo config does not validate: %v", err)
 	}
 	data, _ := os.ReadFile(path)
-	if v, ok, _ := configyaml.ExtensionValue(data, configyaml.DemoAPIKey); !ok || v == "" {
-		t.Errorf("the demo config does not name the demo API:\n%s", data)
+	// The Postgres demo is the first row.
+	if v, ok, _ := configyaml.ExtensionValue(data, configyaml.DemoPostgresKey); !ok || v == "" {
+		t.Errorf("the demo config does not name the demo database:\n%s", data)
 	}
 
 	cmd, _ = w.update(wkey("enter"))

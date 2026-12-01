@@ -276,7 +276,7 @@ are rendered by the gateway chart and not by this one; naming one under
 | `WEBAPP_USERS_MANAGEMENT`, `DISABLE_SESSIONS_DOWNLOAD`, `DISABLE_CLIPBOARD_COPY_CUT` | web app toggles |
 | `AUTH_METHOD` | inferred: any `IDP_*` key selects OIDC, none leaves local. SAML is configured in the database and cannot be selected by environment |
 | `STATIC_UI_PATH` | the web UI is compiled into the binary; any path here serves API-only with a 404 at `/` while the pod stays ready. Setting it through `extraSecret` breaks the UI |
-| `ANALYTICS_TRACKING`, `PGREST_ROLE`, `ADMIN_USERNAME` | dead keys in the gateway chart. Nothing reads the first two by those names; `ADMIN_USERNAME` is a constant default in `gateway/storagev2/types/const.go` |
+| `PGREST_ROLE`, `ADMIN_USERNAME` | dead keys in the gateway chart. Nothing reads the first by that name; `ADMIN_USERNAME` is a constant default in `gateway/storagev2/types/const.go` |
 
 ## Values
 
@@ -287,6 +287,7 @@ are rendered by the gateway chart and not by this one; naming one under
 | `image.tag` | `latest` | |
 | `image.pullPolicy` | `Always` | |
 | `config.POSTGRES_DB_URI` | — | **Required.** External PostgreSQL |
+| `config.POSTGRES_MAX_OPEN_CONNS` | `50` | Most PostgreSQL connections one pod opens. Past it a query waits in process instead of taking a server slot. Set this or `postgresPool.connectionBudget`, not both |
 | `config.API_URL` | — | **Required.** Must carry a scheme |
 | `config.IDP_ISSUER` | `''` | Setting any `IDP_*` key selects OIDC. Requires `IDP_CLIENT_ID`, and `IDP_CLIENT_SECRET` or a client assertion |
 | `config.IDP_CLIENT_ID` / `IDP_CLIENT_SECRET` / `IDP_CUSTOM_SCOPES` / `IDP_GROUPS_CLAIM` / `IDP_AUDIENCE` | `''` | |
@@ -298,9 +299,19 @@ are rendered by the gateway chart and not by this one; naming one under
 | `config.LOG_ENCODING` / `config.LOG_LEVEL` | `json` / `info` | |
 | `config.SLACK_SOCKET_SLOTS` | `3` | Replicas that open a Slack socket per organization, 1 to 9. Outside that range falls back to 3 |
 | `config.TLS_CERT` / `config.TLS_KEY` | `''` | Both set = HTTPS, both empty = plaintext |
+| `config.HOOP_LICENSE` | `''` | The signed license JSON or the path of a file that holds it, stored on the default organization at every boot after the signature, window and `API_URL` host are verified |
+| `config.ANALYTICS_TRACKING` | `''` | Without an enterprise license the default organization is always `identified`. With one: `enabled` forces `identified`, `disabled` forces `disabled`, unset keeps the mode set in Settings (a new organization starts `disabled`) |
+| `config.ORG_ID` | `''` | UUID the default organization is created with on a fresh database, so `API_KEY` can be written before the first boot. An existing organization with another id stops startup |
+| `config.HOOP_OTEL_EXPORTER_OTLP_ENDPOINT` | `''` | Turns on the OTLP push of the control plane's own signals: sidecar handshakes, session event ingest, the database pool, API latency per route. A URL, or `host:port` for `grpc`; `http://` sends in the clear. Nothing scrapes the pod. The standard `OTEL_*` names are not read, because a platform can inject them into every pod; a `config.OTEL_*` key fails the render. Releases 1.325.0 to 1.328.0 read the standard names |
+| `config.HOOP_OTEL_EXPORTER_OTLP_PROTOCOL` / `_HEADERS` / `_INSECURE` / `_CERTIFICATE` / `_TIMEOUT` | `grpc` / `''` / `false` / host trust store / `10000` | The standard OTLP exporter variables with a `HOOP_` prefix: `grpc` or `http/protobuf`; `key=value,...` headers, values URL-encoded; the CA as a PEM file; milliseconds per export. A malformed value stops startup |
+| `config.HOOP_OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Milliseconds between metric exports |
+| `config.HOOP_OTEL_TRACES_SAMPLER` / `_ARG` | `''` / `1` | Empty sends no spans. Else a standard sampler, such as `parentbased_traceidratio` with a ratio |
+| `config.HOOP_OTEL_SERVICE_NAME` | `hoop-control-plane` | `service.name` on every signal. The gateway chart leaves the binary's default, `hoop-gateway` |
+| `config.HOOP_OTEL_RESOURCE_ATTRIBUTES` | `''` | `key=value,...` added to every signal, such as `deployment.environment=prod` |
 | `extraSecret` | `{}` | Extra environment variables, rendered into a Secret |
 | `existingSecret` | `''` | A Secret the chart references but does not manage. Loaded last, so it overrides |
 | `replicas` | `1` | See Replicas |
+| `postgresPool.connectionBudget` | unset | PostgreSQL connections for the whole release, 2-4 x the database's vCPUs. Divided by the pods that can run at once (`replicas`, plus `maxSurge` unless the strategy is `Recreate`) into each pod's `POSTGRES_MAX_OPEN_CONNS`. A budget below that pod count, or not a positive integer, fails the render. The sum is the steady state: during a RollingUpdate a stopping pod keeps its pool for up to 10 seconds beside its replacement, and a pod from before a `replicas` change keeps the cap it started with, so for those seconds the sum can reach about twice the budget; keep that below `max_connections` minus the reserved slots. `Recreate` never overlaps |
 | `deploymentStrategy.type` | `Recreate` | At one replica, RollingUpdate's default surge runs two Slack sockets per upgrade |
 | `readinessProbe` / `livenessProbe` | `{}` / `{}` | Off. Rendered verbatim when set — see Probes |
 | `service.enabled` / `service.type` / `service.annotations` | `true` / `ClusterIP` / `{}` | One port, 8009 |
