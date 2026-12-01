@@ -89,6 +89,13 @@ var catalog = map[string]Flag{
 		Stability:   StabilityExperimental,
 		Components:  []Component{ComponentAgent},
 	},
+	"experimental.postgres_masked_typed_placeholder": {
+		Name:        "experimental.postgres_masked_typed_placeholder",
+		Description: "On Postgres, show masked values of non-text columns as a fixed value of the column type (1970-01-01 for a date, 0 for a number, 00000000-0000-0000-0000-000000000000 for a UUID), and as NULL when the type has none. IDEs such as DBeaver cannot read a masked date and show an error. Wins over experimental.postgres_masked_typed_null.",
+		Default:     false,
+		Stability:   StabilityExperimental,
+		Components:  []Component{ComponentAgent},
+	},
 	"experimental.db_exec_driver": {
 		Name:        "experimental.db_exec_driver",
 		Description: "Run Postgres/MySQL/MSSQL/Oracle exec commands through in-process Go database drivers instead of spawning the vendor CLI (psql/mysql/sqlcmd/sqlplus). Eliminates client meta-command shell escapes (e.g. psql \\!, sqlplus HOST) and keeps the connection credential out of any user-reachable process.",
