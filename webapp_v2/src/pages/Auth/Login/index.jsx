@@ -31,7 +31,12 @@ const LOGIN_REDIRECT_MAX = 255
 // ended, so the login goes straight to the IdP.
 function cameFromEndedSession() {
   const store = useAuthStore.getState()
-  return sessionJustEnded(samePagePath(store.peekRedirectUrl()), store.redirectSavedAt(), Date.now())
+  return sessionJustEnded(
+    samePagePath(store.peekRedirectUrl()),
+    store.redirectSavedAt(),
+    store.redirectAfterSessionEnded(),
+    Date.now()
+  )
 }
 
 function getLoginErrorMessage(error) {
@@ -207,6 +212,7 @@ function Login() {
         error={error}
         loginLoading={loading}
         signupLoading={signupLoading}
+        canSignup={authMethod === 'oidc'}
         onLogin={() => redirectToIdp(authMethod, error ? { promptLogin: true } : {})}
         onSignup={handleSignup}
       />

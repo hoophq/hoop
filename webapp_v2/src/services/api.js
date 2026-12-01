@@ -44,7 +44,7 @@ function renew(response) {
 // fetch streams call it too: they do not pass through the interceptor.
 export function redirectToLogin() {
   const authStore = useAuthStore.getState()
-  authStore.saveRedirectUrl(window.location.href)
+  authStore.saveRedirectUrl(window.location.href, { sessionEnded: true })
   authStore.logout()
   window.location.href = '/login'
 }

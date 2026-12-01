@@ -2209,6 +2209,11 @@ type PublicServerInfo struct {
 	SetupRequired bool `json:"setup_required" example:"true"`
 	// Always "gateway". Kept for clients that read it while the control plane was a separate mode
 	ApplicationMode string `json:"application_mode" enums:"gateway" example:"gateway"`
+	// The gateway tenancy type, read before login: the multi-tenant gateway
+	// shows its own login page before the identity provider
+	// * selfhosted - Single tenant gateway
+	// * multitenant - Allows multiple organization through a signup process
+	TenancyType string `json:"tenancy_type" enums:"selfhosted,multitenant" example:"selfhosted"`
 }
 
 // ApplicationModeGateway is the only value application_mode takes.

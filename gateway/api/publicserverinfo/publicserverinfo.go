@@ -29,7 +29,9 @@ func Get(c *gin.Context) {
 	}
 
 	setupRequired := false
+	tenancyType := "multitenant"
 	if !appconfig.Get().OrgMultitenant() {
+		tenancyType = "selfhosted"
 		org, err := models.GetOrganizationByNameOrID(proto.DefaultOrgName)
 		if err == nil {
 			setupRequired = org.TotalUsers == 0
@@ -40,5 +42,6 @@ func Get(c *gin.Context) {
 		AuthMethod:      string(authMethod),
 		SetupRequired:   setupRequired,
 		ApplicationMode: openapi.ApplicationModeGateway,
+		TenancyType:     tenancyType,
 	})
 }

@@ -18,6 +18,7 @@ const clearCookie = (cookieName) => {
 
 const REDIRECT_KEY = 'redirect-after-auth'
 const REDIRECT_AT_KEY = 'redirect-after-auth-at'
+const REDIRECT_ENDED_KEY = 'redirect-after-auth-session-ended'
 
 // The account a JWT names (`sub`), or null for an opaque token: some OIDC
 // providers hand the browser one.
@@ -82,11 +83,14 @@ export const useAuthStore = create((set, get) => ({
   // Save current URL for redirect after auth. Per tab: sessionStorage survives
   // this tab's round trip to the IdP, and another tab's 401 cannot overwrite it
   // (an old tab with a stale token sent a new sign-in to its own page).
-  // The time goes with it, so the login page can tell a session that just
-  // ended from a login left halfway (see pages/Auth/Login/sessionEnded.js).
-  saveRedirectUrl: (url) => {
+  // The time goes with it, and whether a session just ended (the person had
+  // a token the gateway refused), so the login page can tell an ended session
+  // from a login left halfway (see pages/Auth/Login/sessionEnded.js).
+  saveRedirectUrl: (url, { sessionEnded = false } = {}) => {
     sessionStorage.setItem(REDIRECT_KEY, url)
     sessionStorage.setItem(REDIRECT_AT_KEY, String(Date.now()))
+    if (sessionEnded) sessionStorage.setItem(REDIRECT_ENDED_KEY, '1')
+    else sessionStorage.removeItem(REDIRECT_ENDED_KEY)
   },
 
   // The saved URL, left in place: the login carries it to the IdP and back.
@@ -98,12 +102,16 @@ export const useAuthStore = create((set, get) => ({
     return at > 0 ? at : null
   },
 
+  // True when this tab saved its URL because a session ended.
+  redirectAfterSessionEnded: () => sessionStorage.getItem(REDIRECT_ENDED_KEY) === '1',
+
   // Get and clear redirect URL. localStorage is where the legacy CLJS app saves
   // it, so it is read when this tab saved none.
   getAndClearRedirectUrl: () => {
     const url = sessionStorage.getItem(REDIRECT_KEY) || localStorage.getItem(REDIRECT_KEY)
     sessionStorage.removeItem(REDIRECT_KEY)
     sessionStorage.removeItem(REDIRECT_AT_KEY)
+    sessionStorage.removeItem(REDIRECT_ENDED_KEY)
     localStorage.removeItem(REDIRECT_KEY)
     return url
   },

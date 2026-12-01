@@ -69,10 +69,49 @@ function OwnHoopUrl() {
 
 // The login of the multi-tenant gateway (use.hoop.dev), where people from
 // hoop.dev land. Log in and sign up both go to the IdP; the page adds the
-// way to a company's own Hoop and the way to a demo.
-function MultiTenantLogin({ error, loginLoading, signupLoading, onLogin, onSignup }) {
+// way to a company's own Hoop and the way to a demo. Sign up exists only on
+// OIDC: a SAML gateway gets no Create an account.
+//
+// The actions come first in the document, so keyboard and screen readers
+// reach them first. The CSS puts the brand panel on the left from tablet up
+// and under the actions on phones.
+function MultiTenantLogin({ error, loginLoading, signupLoading, canSignup, onLogin, onSignup }) {
   return (
     <Box className={classes.shell}>
+      <Box component="main" className={classes.main}>
+        <Stack gap="xl" className={classes.actions}>
+          <Box
+            component="img"
+            src="/images/hoop-branding/SVG/hoop-symbol_black.svg"
+            alt="hoop.dev"
+            w={40}
+            display="block"
+            hiddenFrom="sm"
+          />
+          <Stack gap="sm">
+            <Title order={1}>Log in to Hoop</Title>
+            <Text size="md" c="dimmed">
+              {canSignup ? 'Use your Hoop account, or create one.' : 'Use your Hoop account.'}
+            </Text>
+          </Stack>
+
+          {error && <Alert color="red">{error}</Alert>}
+
+          <Stack gap="sm">
+            <Button fullWidth onClick={onLogin} loading={loginLoading}>
+              Log in
+            </Button>
+            {canSignup && (
+              <Button fullWidth variant="default" onClick={onSignup} loading={signupLoading}>
+                Create an account
+              </Button>
+            )}
+          </Stack>
+
+          <OwnHoopUrl />
+        </Stack>
+      </Box>
+
       <Box component="aside" className={classes.panel}>
         <Box
           component="img"
@@ -93,38 +132,6 @@ function MultiTenantLogin({ error, loginLoading, signupLoading, onLogin, onSignu
               Book a demo
             </Anchor>
           </Text>
-        </Stack>
-      </Box>
-
-      <Box component="main" className={classes.main}>
-        <Stack gap="xl" className={classes.actions}>
-          <Box
-            component="img"
-            src="/images/hoop-branding/SVG/hoop-symbol_black.svg"
-            alt="hoop.dev"
-            w={40}
-            display="block"
-            hiddenFrom="sm"
-          />
-          <Stack gap="sm">
-            <Title order={1}>Log in to Hoop</Title>
-            <Text size="md" c="dimmed">
-              Use your Hoop account, or create one.
-            </Text>
-          </Stack>
-
-          {error && <Alert color="red">{error}</Alert>}
-
-          <Stack gap="sm">
-            <Button fullWidth onClick={onLogin} loading={loginLoading}>
-              Log in
-            </Button>
-            <Button fullWidth variant="default" onClick={onSignup} loading={signupLoading}>
-              Create an account
-            </Button>
-          </Stack>
-
-          <OwnHoopUrl />
         </Stack>
       </Box>
     </Box>

@@ -49,7 +49,7 @@ function ProtectedRoute({ children, adminOnly = false, role = null, licenseFeatu
           setLoading(false)
 
           if (!userData || Object.keys(userData).length === 0) {
-            saveRedirectUrl(window.location.href)
+            saveRedirectUrl(window.location.href, { sessionEnded: true })
             logout()
             setRedirectTo('/login')
             return
@@ -80,7 +80,7 @@ function ProtectedRoute({ children, adminOnly = false, role = null, licenseFeatu
         // A failed background refresh keeps the loaded session and its flags.
         // An expired token still logs out through the 401 handler in services/api.js.
         if (!initializing) return
-        saveRedirectUrl(window.location.href)
+        saveRedirectUrl(window.location.href, { sessionEnded: true })
         logout()
         setRedirectTo('/login')
       } finally {

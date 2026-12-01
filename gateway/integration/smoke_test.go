@@ -61,6 +61,11 @@ func TestPublicServerInfo(t *testing.T) {
 	if got := body["application_mode"]; got != "gateway" {
 		t.Errorf("publicserverinfo: application_mode = %v, want gateway", got)
 	}
+	// The webapp reads it before login: the multi-tenant gateway shows its
+	// own login page first. The smoke gateway is single tenant.
+	if got := body["tenancy_type"]; got != "selfhosted" {
+		t.Errorf("publicserverinfo: tenancy_type = %v, want selfhosted", got)
+	}
 }
 
 // T2 — first-user registration and its security boundary.

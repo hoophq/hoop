@@ -18654,6 +18654,15 @@ const docTemplate = `{
                     "description": "Whether the server requires initial setup (no users have been registered yet)",
                     "type": "boolean",
                     "example": true
+                },
+                "tenancy_type": {
+                    "description": "The gateway tenancy type, read before login: the multi-tenant gateway\nshows its own login page before the identity provider\n* selfhosted - Single tenant gateway\n* multitenant - Allows multiple organization through a signup process",
+                    "type": "string",
+                    "enum": [
+                        "selfhosted",
+                        "multitenant"
+                    ],
+                    "example": "selfhosted"
                 }
             }
         },
