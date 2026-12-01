@@ -6228,36 +6228,6 @@ ends and what declares its length.
 - MCP: the lane masks the strings of tool and resource results; see
   "Masking results" under the mcp lane.
 
-**A masked cell in a typed Postgres column keeps the column type.** A masked
-value is text, and a client that parses each column by its type (pgjdbc and so
-DBeaver, pgx, a BI tool) fails on `[REDACTED:DATE_TIME]` in a `date` column.
-So the Postgres codec writes a fixed value of the column type instead, in the
-result format of the column, text or binary. These values mean "masked":
-
-| Column type | Masked cell |
-|---|---|
-| `date` | `1970-01-01` |
-| `timestamp` | `1970-01-01 00:00:00` |
-| `timestamptz` | `1970-01-01 00:00:00+00`, which a client shows in its own time zone |
-| `time`, `timetz` | `00:00:00`, `00:00:00+00` |
-| `int2`, `int4`, `int8`, `numeric`, `float4`, `float8` | `0` |
-| `uuid` | `00000000-0000-0000-0000-000000000000` |
-| `inet` | `0.0.0.0` |
-| every other built-in type (`bool`, `interval`, `bytea`, arrays, ranges) | `NULL` |
-| `text`, `varchar`, `char`, `json`, `jsonb`, `xml`, enums, extension types | the masked text of the rule's strategy |
-
-`bool` goes out as `NULL` because `false` reads as real data. The agent's
-Postgres proxy uses the same table (`libhoop/v2/codec/postgres/typedcell`).
-
-The codec knows the type and format of a row from the `RowDescription` in
-front of it: a simple query, or an extended query that describes its portal
-(pgjdbc on the first five runs of a statement, libpq, node-postgres). Rows
-that follow no `RowDescription` keep the masked text in every column, as
-before: an `Execute` of a statement the client described in an earlier cycle
-(pgx in its default mode, pgjdbc from the sixth run of a `PreparedStatement`)
-or of a portal after `PortalSuspended`. The codec does not track statements
-across cycles, so it cannot tell a `date` from a `text` there.
-
 A codec that cannot re-frame gets its `mask.rules` refused at startup,
 because accepting a masking config that can never fire is the failure that
 ends with an unmasked SSN in a screenshot. That check is unconditional now
