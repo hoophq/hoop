@@ -26,6 +26,12 @@ const (
 	StatusConnected = "connected"
 )
 
+// Statuses lists every value Status returns.
+var Statuses = []string{
+	configStateApplied, configStateApplying, configStateNotApplied, configStateRefused,
+	configStateNotServed, configStateRestart, configStateUnknown, StatusWaiting, StatusConnected,
+}
+
 // Status is the Sidecars page badge, in the page's order.
 func Status(s models.Sidecar, now time.Time) string {
 	state := configState(s, now)

@@ -87,6 +87,18 @@ func TestSidecarsFleetStatus(t *testing.T) {
 		require.Equal(t, 6, got.Total, "counts stay for the whole org")
 	}
 	require.Equal(t, 6, fleetCall(t, ctx, sidecarsFleetStatusInput{Limit: 2}).Matched)
+
+	res, _, err := sidecarsFleetStatusHandler(ctx, nil, sidecarsFleetStatusInput{State: "offline"})
+	require.NoError(t, err)
+	require.True(t, res.IsError)
+	require.Contains(t, resultText(t, res), `unknown state "offline"`)
+}
+
+func TestFleetLimit(t *testing.T) {
+	require.Equal(t, 20, fleetLimit(0))
+	require.Equal(t, 20, fleetLimit(-1))
+	require.Equal(t, 2, fleetLimit(2))
+	require.Equal(t, 100, fleetLimit(500))
 }
 
 func TestSidecarsGet(t *testing.T) {

@@ -1,6 +1,7 @@
 package apisidecar
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -76,6 +77,9 @@ func TestStatusFollowsThePageOrder(t *testing.T) {
 	for _, tc := range cases {
 		if got := Status(tc.row, now); got != tc.want {
 			t.Errorf("%s: status = %q, want %q", tc.name, got, tc.want)
+		}
+		if !slices.Contains(Statuses, tc.want) {
+			t.Errorf("%s: Statuses misses %q", tc.name, tc.want)
 		}
 	}
 }

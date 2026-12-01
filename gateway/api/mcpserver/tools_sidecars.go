@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -126,11 +127,10 @@ func sidecarsFleetStatusHandler(ctx context.Context, _ *mcp.CallToolRequest, arg
 	if !sc.IsAdminUser() {
 		return errResult("admin access required"), nil, nil
 	}
-	limit := args.Limit
-	if limit <= 0 {
-		limit = fleetListDefault
+	if args.State != "" && !slices.Contains(apisidecar.Statuses, args.State) {
+		return errResult(fmt.Sprintf("unknown state %q, use one of: %s", args.State, strings.Join(apisidecar.Statuses, ", "))), nil, nil
 	}
-	limit = min(limit, fleetListMax)
+	limit := fleetLimit(args.Limit)
 
 	rows, err := models.ListSidecarStates(models.DB, sc.GetOrgID())
 	if err != nil {
@@ -324,6 +324,13 @@ func versionKey(v string) string {
 		return "unknown"
 	}
 	return v
+}
+
+func fleetLimit(n int) int {
+	if n <= 0 {
+		return fleetListDefault
+	}
+	return min(n, fleetListMax)
 }
 
 func fleetMatches(args sidecarsFleetStatusInput, s fleetSidecar) bool {
