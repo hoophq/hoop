@@ -1,7 +1,9 @@
 // Package telemetry pushes the gateway's own OpenTelemetry signals to an
 // OTLP collector: sidecar handshakes, the session event ingest, the
 // database pool and API latency per route, plus spans on the handshake and
-// the ingest. It is push only: nothing here serves a scrape endpoint.
+// the ingest, and, when HOOP_OTEL_LOGS_EXPORTER=otlp, one log record per
+// security audit log row. It is push only: nothing here serves a scrape
+// endpoint.
 //
 // It is off unless HOOP_OTEL_EXPORTER_OTLP_ENDPOINT is set (appconfig). Off,
 // every hook is one atomic load and a nil check.
@@ -40,7 +42,9 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/metric"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -52,7 +56,7 @@ import (
 // carried as hoop.schema.version and in SchemaURL. An attribute or
 // instrument added bumps the minor; one renamed or removed bumps the major,
 // because a dashboard written against the old name goes dark.
-const SchemaVersion = "1.0"
+const SchemaVersion = "1.1"
 
 // SchemaURL names the vocabulary on the resource.
 const SchemaURL = "https://hoop.dev/schemas/gateway-telemetry/" + SchemaVersion
@@ -61,7 +65,7 @@ const SchemaURL = "https://hoop.dev/schemas/gateway-telemetry/" + SchemaVersion
 // HOOP_OTEL_SERVICE_NAME overrides it.
 const ServiceName = "hoop-gateway"
 
-// scopeName names the meter and the tracer.
+// scopeName names the meter, the tracer and the logger.
 const scopeName = "github.com/hoophq/hoop/gateway"
 
 // ShutdownTimeout bounds the final flush: a collector that is down must not
@@ -82,6 +86,11 @@ type exporter struct {
 	// then start no span.
 	tp     *sdktrace.TracerProvider
 	tracer trace.Tracer
+	// lp, logger and logs are nil unless HOOP_OTEL_LOGS_EXPORTER=otlp:
+	// AuditRecord then sends nothing.
+	lp     *sdklog.LoggerProvider
+	logger otellog.Logger
+	logs   *recordQueue
 
 	handshakes        metric.Int64Counter
 	handshakeDuration metric.Float64Histogram
@@ -129,7 +138,19 @@ func Start(cfg *appconfig.OTLPExport, version string, db *sql.DB) error {
 		}
 		spans = sdktrace.NewBatchSpanProcessor(texp)
 	}
-	e, err := newExporter(buildResource(cfg, version), reader, spans, sampler(cfg), db)
+	var logs *recordQueue
+	if cfg.Logs {
+		lexp, err := newLogExporter(ctx, cfg)
+		if err != nil {
+			_ = reader.Shutdown(ctx)
+			if spans != nil {
+				_ = spans.Shutdown(ctx)
+			}
+			return fmt.Errorf("telemetry: logs exporter: %w", err)
+		}
+		logs = newRecordQueue(lexp, logQueueSize, cfg.Timeout)
+	}
+	e, err := newExporter(buildResource(cfg, version), reader, spans, logs, sampler(cfg), db)
 	if err != nil {
 		return err
 	}
@@ -139,16 +160,16 @@ func Start(cfg *appconfig.OTLPExport, version string, db *sql.DB) error {
 	onFatal.Do(func() { log.OnFatal(flushOnFatal) })
 	// The host only: an endpoint path can carry a vendor key, the reason
 	// appconfig keeps the endpoint out of its errors.
-	log.Infof("telemetry enabled, host=%s, protocol=%s, interval=%s, traces=%v",
-		cfg.Host, cfg.Protocol, cfg.Interval, cfg.Sampler != "")
+	log.Infof("telemetry enabled, host=%s, protocol=%s, interval=%s, traces=%v, logs=%v",
+		cfg.Host, cfg.Protocol, cfg.Interval, cfg.Sampler != "", cfg.Logs)
 	return nil
 }
 
-// newExporter builds the providers over reader and spans, the seam a test
-// fills with an in-memory reader and span recorder. A nil spans starts no
-// span.
+// newExporter builds the providers over reader, spans and logs, the seam a
+// test fills with an in-memory reader, span recorder and log exporter. A
+// nil spans starts no span; a nil logs sends no log record.
 func newExporter(res *resource.Resource, reader sdkmetric.Reader, spans sdktrace.SpanProcessor,
-	sampler sdktrace.Sampler, db *sql.DB) (*exporter, error) {
+	logs *recordQueue, sampler sdktrace.Sampler, db *sql.DB) (*exporter, error) {
 	e := &exporter{mp: sdkmetric.NewMeterProvider(sdkmetric.WithResource(res), sdkmetric.WithReader(reader))}
 	if spans != nil {
 		e.tp = sdktrace.NewTracerProvider(
@@ -157,6 +178,18 @@ func newExporter(res *resource.Resource, reader sdkmetric.Reader, spans sdktrace
 			sdktrace.WithSpanProcessor(spans),
 		)
 		e.tracer = e.tp.Tracer(scopeName)
+	}
+	if logs != nil {
+		// The limits are the SDK defaults, set so that no
+		// OTEL_LOGRECORD_* variable can change them.
+		e.lp = sdklog.NewLoggerProvider(
+			sdklog.WithResource(res),
+			sdklog.WithProcessor(logs),
+			sdklog.WithAttributeCountLimit(128),
+			sdklog.WithAttributeValueLengthLimit(-1),
+		)
+		e.logger = e.lp.Logger(scopeName)
+		e.logs = logs
 	}
 	err := e.buildInstruments(e.mp.Meter(scopeName), db)
 	if err != nil {
@@ -195,6 +228,9 @@ func (e *exporter) buildInstruments(m metric.Meter, db *sql.DB) error {
 	collect(err)
 	if db != nil {
 		collect(observePool(m, db))
+	}
+	if e.logs != nil {
+		collect(observeQueue(m, e.logs))
 	}
 	return errors.Join(errs...)
 }
@@ -258,17 +294,76 @@ func flushOnFatal() {
 	}
 }
 
+// shutdown stops the logs first, then the traces, then the metrics: the
+// last metrics export then carries the final count of dropped records.
+// ctx's time is split in equal shares, one per signal, and each of logs and
+// traces must end by the close of its own share, so a collector that is
+// down cannot spend the last metrics export's time. A signal that ends
+// early leaves its time to the next.
+//
+// The logs run synchronously: the only log processor is recordQueue, whose
+// Shutdown returns by its ctx and settles the dropped count before it
+// returns. Running it through within could move on to the metrics before
+// that count is final. The traces and the metrics run through within, so
+// no step waits past its share even when the SDK under it does.
 func (e *exporter) shutdown(ctx context.Context) error {
-	var errs []error
+	type step struct {
+		name string
+		stop func(context.Context) error
+		// sync is a stop that returns by its ctx and must finish its
+		// bookkeeping before the next step.
+		sync bool
+	}
+	var steps []step
+	if e.lp != nil {
+		steps = append(steps, step{"logs", e.lp.Shutdown, true})
+	}
 	if e.tp != nil {
-		if err := e.tp.Shutdown(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("traces: %w", err))
+		steps = append(steps, step{"traces", e.tp.Shutdown, false})
+	}
+	steps = append(steps, step{"metrics", e.mp.Shutdown, false})
+
+	var errs []error
+	start := time.Now()
+	deadline, bounded := ctx.Deadline()
+	for i, s := range steps {
+		sctx, cancel := ctx, context.CancelFunc(func() {})
+		if bounded && i < len(steps)-1 {
+			share := deadline.Sub(start) * time.Duration(i+1) / time.Duration(len(steps))
+			sctx, cancel = context.WithDeadline(ctx, start.Add(share))
+		}
+		var err error
+		if s.sync {
+			err = s.stop(sctx)
+		} else {
+			err = within(sctx, s.name, s.stop)
+		}
+		cancel()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", s.name, err))
 		}
 	}
-	if err := e.mp.Shutdown(ctx); err != nil {
-		errs = append(errs, fmt.Errorf("metrics: %w", err))
-	}
 	return errors.Join(errs...)
+}
+
+// within runs stop under ctx and returns when it does or when ctx ends,
+// whichever comes first. An SDK shutdown that waits on a lock an export
+// holds then cannot hold the caller past ctx; it finishes on its own. A
+// cut shutdown is a timeout of signal, in describe's vocabulary.
+func within(ctx context.Context, signal string, stop func(context.Context) error) error {
+	done := make(chan error, 1)
+	go func() { done <- stop(ctx) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		select {
+		case err := <-done:
+			return err
+		default:
+		}
+		return &exportError{signal: signal, class: "timeout"}
+	}
 }
 
 // buildResource is the resource every signal carries. The SDK's default

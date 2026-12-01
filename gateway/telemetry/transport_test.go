@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/codes"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
@@ -44,6 +45,14 @@ func TestTheExportKeepsAppconfigsTransportOverTheEnvironment(t *testing.T) {
 			defer func() { _ = exp.Shutdown(context.Background()) }()
 			return exp.ExportSpans(ctx, tracetest.SpanStubs{{Name: "x"}}.Snapshots())
 		},
+		"logs": func(ctx context.Context, cfg *appconfig.OTLPExport) error {
+			exp, err := newLogExporter(ctx, cfg)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = exp.Shutdown(context.Background()) }()
+			return exp.Export(ctx, []sdklog.Record{{}})
+		},
 	}
 	for _, protocol := range []string{appconfig.OTLPProtocolGRPC, appconfig.OTLPProtocolHTTP} {
 		for _, insecure := range []bool{false, true} {
@@ -64,10 +73,10 @@ func TestTheExportKeepsAppconfigsTransportOverTheEnvironment(t *testing.T) {
 					if insecure {
 						envScheme, envInsecure = "https://", "false"
 					}
-					for _, k := range []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"} {
+					for _, k := range []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"} {
 						t.Setenv(k, envScheme+addr)
 					}
-					for _, k := range []string{"OTEL_EXPORTER_OTLP_INSECURE", "OTEL_EXPORTER_OTLP_METRICS_INSECURE", "OTEL_EXPORTER_OTLP_TRACES_INSECURE"} {
+					for _, k := range []string{"OTEL_EXPORTER_OTLP_INSECURE", "OTEL_EXPORTER_OTLP_METRICS_INSECURE", "OTEL_EXPORTER_OTLP_TRACES_INSECURE", "OTEL_EXPORTER_OTLP_LOGS_INSECURE"} {
 						t.Setenv(k, envInsecure)
 					}
 

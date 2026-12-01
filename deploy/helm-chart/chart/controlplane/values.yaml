@@ -159,6 +159,7 @@ config:
   # HOOP_OTEL_METRIC_EXPORT_INTERVAL: '60000'                 # milliseconds between exports
   # HOOP_OTEL_TRACES_SAMPLER: ''                              # empty sends no spans; e.g. parentbased_traceidratio
   # HOOP_OTEL_TRACES_SAMPLER_ARG: ''                          # the ratio, 0 to 1
+  # HOOP_OTEL_LOGS_EXPORTER: ''                               # none (default) | otlp: one log record per audit log row; needs the endpoint
   # HOOP_OTEL_SERVICE_NAME: 'hoop-control-plane'              # the gateway chart's default is hoop-gateway
   # HOOP_OTEL_RESOURCE_ATTRIBUTES: ''                         # e.g. deployment.environment=prod
 
