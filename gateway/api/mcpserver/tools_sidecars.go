@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -229,14 +230,16 @@ func sidecarsEffectiveConfigHandler(ctx context.Context, _ *mcp.CallToolRequest,
 	}
 
 	out := effectiveConfig{Sidecar: item.Name, ConfigOwner: configOwnerControlPlane}
+	if apisidecar.UsesConfigFile(*item) {
+		out.ConfigOwner = configOwnerFile
+	}
 	if item.AppliedRevision != nil {
 		out.AppliedRevision = *item.AppliedRevision
 	}
 	switch {
 	case item.LastSeenAt == nil && item.LastOutcome == nil:
 		out.Note = noHandshakeNote
-	case apisidecar.UsesConfigFile(*item):
-		out.ConfigOwner = configOwnerFile
+	case out.ConfigOwner == configOwnerFile:
 		out.Note = configFileNote("configuration")
 		if item.ReportedConfiguration != nil {
 			var cfg daemon.Config
@@ -371,16 +374,21 @@ func fleetRank(s fleetSidecar) int {
 }
 
 // redactSidecarConfig removes what an MCP client must not read: the license,
-// OTLP headers and plugin option values.
+// OTLP headers, plugin option values, and credentials in the OPA and OTLP URLs.
 func redactSidecarConfig(cfg *daemon.Config) {
 	cfg.License = ""
-	if cfg.Telemetry != nil && cfg.Telemetry.OTLP.Headers != nil {
+	if cfg.Telemetry != nil {
 		t := *cfg.Telemetry
 		t.OTLP.Headers = nil
+		t.OTLP.Endpoint = redactURL(t.OTLP.Endpoint)
 		cfg.Telemetry = &t
 	}
+	cfg.OPA = redactOPA(cfg.OPA)
+	cfg.Policy = redactPolicy(cfg.Policy)
 	listeners := make([]daemon.ListenerConfig, len(cfg.Listeners))
 	for i, l := range cfg.Listeners {
+		l.OPA = redactOPA(l.OPA)
+		l.Policy = redactPolicy(l.Policy)
 		if len(l.Plugin) > 0 {
 			opts := make(map[string]string, len(l.Plugin))
 			for k := range l.Plugin {
@@ -393,4 +401,43 @@ func redactSidecarConfig(cfg *daemon.Config) {
 	if cfg.Listeners != nil {
 		cfg.Listeners = listeners
 	}
+}
+
+func redactOPA(o *daemon.OPAConfig) *daemon.OPAConfig {
+	if o == nil || o.URL == "" {
+		return o
+	}
+	c := *o
+	c.URL = redactURL(c.URL)
+	return &c
+}
+
+func redactPolicy(p *daemon.PolicyConfig) *daemon.PolicyConfig {
+	if p == nil || p.OPA == nil {
+		return p
+	}
+	c := *p
+	c.OPA = redactOPA(p.OPA)
+	return &c
+}
+
+// redactURL keeps the scheme, host and path and replaces userinfo and query.
+func redactURL(v string) string {
+	u, err := url.Parse(v)
+	if err != nil {
+		if strings.Contains(v, "@") || strings.Contains(v, "?") {
+			return "[redacted]"
+		}
+		return v
+	}
+	if u.User == nil && u.RawQuery == "" {
+		return v
+	}
+	if u.User != nil {
+		u.User = url.User("redacted")
+	}
+	if u.RawQuery != "" {
+		u.RawQuery = "redacted"
+	}
+	return u.String()
 }

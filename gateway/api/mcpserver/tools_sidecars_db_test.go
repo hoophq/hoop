@@ -12,6 +12,7 @@ import (
 	"github.com/hoophq/hoop/gateway/storagev2/types"
 	"github.com/hoophq/hoop/sidecar/daemon"
 	"github.com/hoophq/hoop/sidecar/license/licensetest"
+	telem "github.com/hoophq/hoop/sidecar/telemetry"
 	"github.com/stretchr/testify/require"
 )
 
@@ -220,14 +221,26 @@ func TestSidecarsEffectiveConfigLicense(t *testing.T) {
 }
 
 func TestRedactSidecarConfig(t *testing.T) {
+	laneOPA := &daemon.OPAConfig{URL: "https://opa:s3cret@opa.internal:8181/v1/data/hoop?token=abc"}
 	cfg := daemon.Config{
 		License:   "lic",
-		Listeners: []daemon.ListenerConfig{{Name: "wasm", Plugin: map[string]string{"api_key": "secret"}}, {Name: "plain"}},
+		OPA:       &daemon.OPAConfig{URL: "http://opa.internal:8181/v1/data/hoop"},
+		Telemetry: &telem.Config{OTLP: telem.OTLPConfig{Endpoint: "https://user:pass@collector:4318", Protocol: "http"}},
+		Listeners: []daemon.ListenerConfig{
+			{Name: "wasm", Plugin: map[string]string{"api_key": "secret"}, OPA: laneOPA},
+			{Name: "plain", Policy: &daemon.PolicyConfig{OPA: &daemon.OPAConfig{URL: "https://bob@opa.internal"}}},
+		},
 	}
 	redactSidecarConfig(&cfg)
 	require.Empty(t, cfg.License)
+	require.Equal(t, "http://opa.internal:8181/v1/data/hoop", cfg.OPA.URL)
+	require.Equal(t, "https://redacted@collector:4318", cfg.Telemetry.OTLP.Endpoint)
 	require.Equal(t, map[string]string{"api_key": "[redacted]"}, cfg.Listeners[0].Plugin)
+	require.Equal(t, "https://redacted@opa.internal:8181/v1/data/hoop?redacted", cfg.Listeners[0].OPA.URL)
+	require.Contains(t, laneOPA.URL, "s3cret", "the stored config is not changed")
+	require.Equal(t, "https://redacted@opa.internal", cfg.Listeners[1].Policy.OPA.URL)
 	require.Nil(t, cfg.Listeners[1].Plugin)
+	require.Equal(t, "otel:4317", redactURL("otel:4317"))
 }
 
 func effectiveCall(t *testing.T, ctx context.Context, in sidecarsEffectiveConfigInput) (effectiveConfig, string) {
@@ -249,6 +262,11 @@ func TestSidecarsEffectiveConfig(t *testing.T) {
 	require.Equal(t, noHandshakeNote, out.Note)
 	require.Nil(t, out.Configuration)
 	require.False(t, out.Served)
+
+	seedSidecar(t, "file-new", `configuration = ?::jsonb`, `{"load_from_disk": true}`)
+	out, _ = effectiveCall(t, ctx, sidecarsEffectiveConfigInput{Sidecar: "file-new"})
+	require.Equal(t, configOwnerFile, out.ConfigOwner, "a file sidecar that never connected")
+	require.Equal(t, noHandshakeNote, out.Note)
 
 	plane := seedSidecar(t, "plane", `configuration = ?::jsonb`, `{
 		"telemetry": {"otlp": {"endpoint": "collector:4317", "headers": {"authorization": "Bearer otlp-secret"}}},
