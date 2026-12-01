@@ -11,6 +11,7 @@ import AuthPageLoader from '@/components/AuthPageLoader'
 import { POST_LOGIN_PATH } from '@/modes'
 import { samePagePath } from '@/utils/redirect'
 import MultiTenantLogin from './sections/MultiTenantLogin'
+import { sessionJustEnded } from './sessionEnded'
 
 const LOGIN_ERROR_MESSAGES = {
   slack_not_configured: 'You must configure your Slack with Hoop',
@@ -26,12 +27,11 @@ const LOGIN_ERROR_MESSAGES = {
 // The size of private.login.redirect, where the gateway keeps the callback.
 const LOGIN_REDIRECT_MAX = 255
 
-// True when the saved return address is a page inside the app, not its root:
-// the person was using Hoop and their session ended, so the login goes
-// straight to the IdP. The root is where people from hoop.dev arrive.
-function returnsToAppPage(url) {
-  const path = samePagePath(url)
-  return Boolean(path) && path.split(/[?#]/)[0] !== '/'
+// True when the person was using a page of Hoop and their session just
+// ended, so the login goes straight to the IdP.
+function cameFromEndedSession() {
+  const store = useAuthStore.getState()
+  return sessionJustEnded(samePagePath(store.peekRedirectUrl()), store.redirectSavedAt(), Date.now())
 }
 
 function getLoginErrorMessage(error) {
@@ -114,8 +114,14 @@ function Login() {
         const showMultiTenantPage =
           method !== 'local' &&
           serverInfo.tenancy_type === 'multitenant' &&
-          !returnsToAppPage(useAuthStore.getState().peekRedirectUrl())
+          !cameFromEndedSession()
         setMultiTenantPage(showMultiTenantPage)
+
+        // A return address left by a login the person did not finish is not
+        // where they want to go now. After a failed sign-in it still is.
+        if (showMultiTenantPage && !loginErrorOnLoad.current) {
+          useAuthStore.getState().getAndClearRedirectUrl()
+        }
 
         if (method !== 'local' && !loginErrorOnLoad.current && !showMultiTenantPage) {
           redirectToIdp(method)

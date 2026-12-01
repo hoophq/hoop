@@ -17,6 +17,7 @@ const clearCookie = (cookieName) => {
 }
 
 const REDIRECT_KEY = 'redirect-after-auth'
+const REDIRECT_AT_KEY = 'redirect-after-auth-at'
 
 // The account a JWT names (`sub`), or null for an opaque token: some OIDC
 // providers hand the browser one.
@@ -81,18 +82,28 @@ export const useAuthStore = create((set, get) => ({
   // Save current URL for redirect after auth. Per tab: sessionStorage survives
   // this tab's round trip to the IdP, and another tab's 401 cannot overwrite it
   // (an old tab with a stale token sent a new sign-in to its own page).
+  // The time goes with it, so the login page can tell a session that just
+  // ended from a login left halfway (see pages/Auth/Login/sessionEnded.js).
   saveRedirectUrl: (url) => {
     sessionStorage.setItem(REDIRECT_KEY, url)
+    sessionStorage.setItem(REDIRECT_AT_KEY, String(Date.now()))
   },
 
   // The saved URL, left in place: the login carries it to the IdP and back.
   peekRedirectUrl: () => sessionStorage.getItem(REDIRECT_KEY) || localStorage.getItem(REDIRECT_KEY),
+
+  // When this tab saved its URL (ms), or null. The legacy CLJS app saves no time.
+  redirectSavedAt: () => {
+    const at = Number(sessionStorage.getItem(REDIRECT_AT_KEY))
+    return at > 0 ? at : null
+  },
 
   // Get and clear redirect URL. localStorage is where the legacy CLJS app saves
   // it, so it is read when this tab saved none.
   getAndClearRedirectUrl: () => {
     const url = sessionStorage.getItem(REDIRECT_KEY) || localStorage.getItem(REDIRECT_KEY)
     sessionStorage.removeItem(REDIRECT_KEY)
+    sessionStorage.removeItem(REDIRECT_AT_KEY)
     localStorage.removeItem(REDIRECT_KEY)
     return url
   },
