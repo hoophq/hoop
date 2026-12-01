@@ -16,13 +16,10 @@ import (
 // definitions that a catalog query reads from system tables.
 const postgresFastMaskingFlag = "experimental.postgres_fast_masking"
 
-// postgresMaskedTypedNullFlag lets libhoop send a masked cell of a non-text
-// column as NULL, so clients that parse values by type can read it (ENG-1233).
-const postgresMaskedTypedNullFlag = "experimental.postgres_masked_typed_null"
-
 // postgresMaskedTypedPlaceholderFlag lets libhoop send a masked cell of a
 // non-text column as a fixed value of the column type, and as NULL only when
-// the type has none. It wins over postgresMaskedTypedNullFlag (ENG-1233).
+// the type has none, so clients that parse values by type can read it
+// (ENG-1233).
 const postgresMaskedTypedPlaceholderFlag = "experimental.postgres_masked_typed_placeholder"
 
 func (a *Agent) processPGProtocol(pkt *pb.Packet) {
@@ -97,7 +94,6 @@ func (a *Agent) processPGProtocol(pkt *pb.Packet) {
 		// "analyzer_metrics_rules":    analyzerMetricsRules,
 	}
 	a.setPostgresFastMasking(opts)
-	a.setPostgresMaskedTypedNull(opts)
 	a.setPostgresMaskedTypedPlaceholder(opts)
 	serverWriter, err := libhoop.NewDBCore(context.Background(), streamClient, opts).Postgres()
 	if err != nil {
@@ -122,16 +118,8 @@ func (a *Agent) setPostgresFastMasking(opts map[string]string) {
 	}
 }
 
-// setPostgresMaskedTypedNull sets the libhoop option when the flag is on. An
-// absent option keeps the masked text in every column.
-func (a *Agent) setPostgresMaskedTypedNull(opts map[string]string) {
-	if a.flags.IsEnabled(postgresMaskedTypedNullFlag) {
-		opts[libhoop.OptPostgresNullMaskedTypedCells] = "true"
-	}
-}
-
 // setPostgresMaskedTypedPlaceholder sets the libhoop option when the flag is
-// on. An absent option leaves the choice to setPostgresMaskedTypedNull.
+// on. An absent option keeps the masked text in every column.
 func (a *Agent) setPostgresMaskedTypedPlaceholder(opts map[string]string) {
 	if a.flags.IsEnabled(postgresMaskedTypedPlaceholderFlag) {
 		opts[libhoop.OptPostgresMaskedTypedPlaceholders] = "true"
