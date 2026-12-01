@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -459,6 +460,56 @@ func TestHTTPPooledConnectionAttributesEachCaller(t *testing.T) {
 	}
 	if len(sessions) != 2 || !principals["alice@example.com"] || !principals["bob@example.com"] {
 		t.Errorf("statement sessions = %v, want one for alice and one for bob", sessions)
+	}
+}
+
+// The relay resolves the first request's caller before the session opens,
+// and the gate every later one, so the facts a lane describes its callers
+// with are on both session_start rows of a pooled connection.
+func TestHTTPDescribedCallerIsOnSessionStart(t *testing.T) {
+	const ok = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n"
+	up := newEchoUpstream(t, []byte(ok))
+	sink := audit.NewMemorySink(64)
+	cfg := identityLane(up.addr(), sink)
+	cfg.DescribeCaller = func(_ context.Context, id session.Identity) (map[string]string, error) {
+		return map[string]string{"credential": "for-" + id.Subject}, nil
+	}
+	srv := startServer(t, cfg)
+
+	c, err := net.Dial("tcp", srv.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer c.Close()
+	for _, user := range []string{"alice@example.com", "bob@example.com"} {
+		req := "GET / HTTP/1.1\r\nHost: api\r\nX-Forwarded-User: " + user + "\r\n\r\n"
+		if _, err := c.Write([]byte(req)); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, len(ok))
+		if _, err := io.ReadFull(c, buf); err != nil || string(buf) != ok {
+			t.Fatalf("%s: response %q, %v", user, buf, err)
+		}
+	}
+	c.Close()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && countKind(sink.Events(), audit.KindSessionEnd) < 2 {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	got := map[string]string{}
+	for _, ev := range sink.Events() {
+		if ev.Kind == audit.KindSessionStart {
+			got[ev.Principal] = ev.Metadata["credential"]
+		}
+	}
+	want := map[string]string{
+		"alice@example.com": "for-alice@example.com",
+		"bob@example.com":   "for-bob@example.com",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("session_start credentials = %v, want %v", got, want)
 	}
 }
 

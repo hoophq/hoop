@@ -1983,6 +1983,11 @@ func buildServer(
 		if lc.Propagate != nil {
 			cfg.Propagate = proxy.PropagateInfo{ApplicationName: lc.Propagate.ApplicationName}
 		}
+		// A pooled http lane picks the credential per caller, so the
+		// session a request opens records the one its caller gets.
+		if cfg.CredentialHeader != "" {
+			cfg.DescribeCaller = describeSwappedCaller(ln.auth)
+		}
 		log.Info("terminating the client's login on this lane",
 			"listener", ln.name,
 			"identity", ln.auth.IdentityType(),

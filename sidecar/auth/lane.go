@@ -105,16 +105,29 @@ func (a *laneAuth) Authenticate(ctx context.Context, user, secret string) (sessi
 		id.Attributes = map[string]string{}
 	}
 	id.Attributes[daemon.IdentityTypeAttribute] = a.identityType
+
+	cred, err := a.CredentialFor(ctx, id)
+
+	return id, cred, err
+}
+
+// CredentialFor is Authenticate's second half, for an identity already
+// verified: select, materialize.
+func (a *laneAuth) CredentialFor(ctx context.Context, id session.Identity) (daemon.Credential, error) {
 	entry, err := a.selectEntry(ctx, id)
 	if err != nil {
-		return a.refuse(id, "select", err)
+		_, refused, rerr := a.refuse(id, "select", err)
+		return refused, rerr
 	}
+
 	cred, err := a.sources[entry.Source].Credential(ctx, entry, id)
 	if err != nil {
-		return a.refuse(id, "credential", err)
+		_, refused, rerr := a.refuse(id, "credential", err)
+		return refused, rerr
 	}
 	cred.Name = entry.Name
-	return id, cred, nil
+
+	return cred, nil
 }
 
 func (a *laneAuth) refuse(id session.Identity, stage string, err error) (session.Identity, daemon.Credential, error) {

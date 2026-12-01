@@ -161,6 +161,12 @@ type Config struct {
 	CredentialHeader string
 	RequestIdentity  gate.RequestIdentity
 
+	// DescribeCaller returns the facts recorded on the session a request
+	// opens for a caller; see gate.Config.DescribeCaller. It needs
+	// RequestIdentity. The relay asks it for the first request's caller,
+	// the gate for every later one.
+	DescribeCaller func(ctx context.Context, id session.Identity) (map[string]string, error)
+
 	// AuthenticatesCaller marks a lane that is the authentication; see
 	// gate.Config.AuthenticatesCaller. It needs CredentialHeader and a
 	// codec that implements gate.CallerAuthenticator.
@@ -711,6 +717,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 
 	identity := base
 	var requestIdentity gate.RequestIdentity
+	var callerMetadata map[string]string
 	switch {
 	case s.cfg.CredentialHeader != "":
 		requestIdentity = s.requestIdentity(base)
@@ -730,14 +737,19 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 			s.log.Debug("first request not read", "peer", base.PeerAddr, "error", err)
 			return
 		}
-		// A credential that does not resolve leaves the session with the
-		// connection's own identity; the gate resolves the same request
-		// again, fails the same way, and refuses it in-protocol, which a
-		// closed socket here could not.
-		if id, rerr := requestIdentity.Resolve(ctx, credential); rerr == nil {
+		// A credential that does not resolve, or a caller the lane cannot
+		// describe, leaves the session with the connection's own identity;
+		// the gate resolves the same request again, fails the same way, and
+		// refuses it in-protocol, which a closed socket here could not.
+		id, rerr := requestIdentity.Resolve(ctx, credential)
+		if rerr == nil && s.cfg.DescribeCaller != nil {
+			callerMetadata, rerr = s.cfg.DescribeCaller(ctx, id)
+		}
+
+		if rerr == nil {
 			identity = id
 		} else {
-			s.log.Debug("first request's credential did not resolve", "peer", base.PeerAddr, "error", rerr)
+			s.log.Debug("first request's caller did not resolve", "peer", base.PeerAddr, "error", rerr)
 		}
 	case s.cfg.RequestIdentity != nil:
 		// A frame lane: the codec lifts the credential from the frame that
@@ -791,6 +803,8 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 		Metrics:          s.cfg.Metrics,
 		Telemetry:        s.cfg.Telemetry,
 		RequestIdentity:  requestIdentity,
+		DescribeCaller:   s.cfg.DescribeCaller,
+		CallerMetadata:   callerMetadata,
 		Answer:           s.cfg.Answer,
 		Settle:           s.cfg.Settle,
 

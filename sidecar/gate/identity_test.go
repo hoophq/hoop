@@ -335,6 +335,90 @@ func TestUnresolvedCredentialIsRefusedAsAnonymous(t *testing.T) {
 	}
 }
 
+// A lane that describes its callers records the facts on each caller's own
+// session. A refused stranger gets none of them, and a caller the lane
+// cannot describe is refused.
+func TestDescribeCallerRecordsEachCallersFacts(t *testing.T) {
+	ctx := context.Background()
+	sink := &recordingSink{}
+	describe := func(_ context.Context, id session.Identity) (map[string]string, error) {
+		if id.Subject == "carol@example.com" {
+			return nil, errors.New("no credential is mapped")
+		}
+		return map[string]string{"credential": "for-" + id.Subject}, nil
+	}
+
+	sess := session.New(inspect.HTTP, session.Identity{Subject: "alice@example.com", PeerAddr: "10.0.0.7:51234"})
+	sess.Metadata = map[string]string{"env": "demo"}
+	g, err := gate.New(sess, gate.Config{
+		Protocol:        inspect.HTTP,
+		Audit:           sink,
+		CodecFactory:    func() inspect.Codec { return &lineCodec{} },
+		RequestIdentity: tokens,
+		DescribeCaller:  describe,
+		CallerMetadata:  map[string]string{"credential": "for-alice@example.com"},
+	})
+	if err != nil {
+		t.Fatalf("gate.New: %v", err)
+	}
+	if err := g.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	mustAllow(t, g.Request(ctx, []byte("REQ tok-alice\n")))
+	mustAllow(t, g.Response(ctx, []byte("RESP 200\n")))
+	mustAllow(t, g.Request(ctx, []byte("REQ tok-bob\n")))
+	mustAllow(t, g.Response(ctx, []byte("RESP 200\n")))
+	if d := g.Request(ctx, []byte("REQ forged\n")); d.Allowed {
+		t.Fatal("a forged token was allowed")
+	}
+	if d := g.Request(ctx, []byte("REQ tok-carol\n")); d.Allowed || !strings.Contains(d.Message, "no credential is mapped") {
+		t.Fatalf("decision = %+v, want a refusal naming why carol has no credential", d)
+	}
+	if err := g.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	want := map[string]string{
+		"alice@example.com":        "for-alice@example.com",
+		"bob@example.com":          "for-bob@example.com",
+		session.AnonymousPrincipal: "",
+		"carol@example.com":        "",
+	}
+	started := map[string]bool{}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	for _, ev := range sink.events {
+		if ev.Kind != audit.KindSessionStart {
+			continue
+		}
+		started[ev.Principal] = true
+		if got := ev.Metadata["credential"]; got != want[ev.Principal] {
+			t.Errorf("session_start of %s has credential %q, want %q", ev.Principal, got, want[ev.Principal])
+		}
+		if ev.Metadata["env"] != "demo" {
+			t.Errorf("session_start of %s lost the connection's metadata: %v", ev.Principal, ev.Metadata)
+		}
+	}
+	if len(started) != len(want) {
+		t.Errorf("sessions started for %v, want one each for %v", started, want)
+	}
+}
+
+func TestDescribeCallerNeedsRequestIdentity(t *testing.T) {
+	sess := session.New(inspect.HTTP, session.Identity{})
+	_, err := gate.New(sess, gate.Config{
+		Protocol:     inspect.HTTP,
+		CodecFactory: func() inspect.Codec { return &lineCodec{} },
+		DescribeCaller: func(context.Context, session.Identity) (map[string]string, error) {
+			return nil, errors.New("unused")
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "DescribeCaller is set without RequestIdentity") {
+		t.Fatalf("gate.New = %v, want a refusal of DescribeCaller without RequestIdentity", err)
+	}
+}
+
 // The handle the codec put on the statement is gone before the statement
 // reaches a caller, policy or the trail.
 func TestLiftedCredentialHandleNeverLeavesTheGate(t *testing.T) {

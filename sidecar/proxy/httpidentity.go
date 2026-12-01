@@ -192,6 +192,9 @@ func checkCredentialConfig(cfg Config) error {
 	if cfg.CredentialHeader != "" && cfg.RequestIdentity == nil {
 		return errors.New("sidecar/proxy: CredentialHeader is set without a RequestIdentity to resolve it")
 	}
+	if cfg.DescribeCaller != nil && cfg.RequestIdentity == nil {
+		return errors.New("sidecar/proxy: DescribeCaller is set without a RequestIdentity to name the caller")
+	}
 	if cfg.AuthenticatesCaller && cfg.CredentialHeader == "" {
 		return errors.New("sidecar/proxy: AuthenticatesCaller needs a CredentialHeader, so nothing would check the caller")
 	}

@@ -515,12 +515,7 @@ func buildGRPCServer(
 			sess.Connection = ln.name
 			sess.Upstream = lc.Upstream
 			if ln.auth != nil && loginErr == nil {
-				sess.Metadata = map[string]string{
-					"credential":    cred.Name,
-					"upstream_user": cred.User,
-					"identity_type": ln.auth.IdentityType(),
-					"verified":      "true",
-				}
+				sess.Metadata = credentialMetadata(cred, ln.auth.IdentityType())
 			}
 			// Acquired once per RPC: the gate keeps this generation for the RPC's
 			// whole life, and the next RPC reads what a reload swapped in. The

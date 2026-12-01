@@ -5771,7 +5771,8 @@ per RPC. Every pooled SQL lane refuses `SET ROLE`, `RESET ROLE`, `SET
 SESSION AUTHORIZATION`, `EXECUTE AS` and `REVERT` ahead of its own rules,
 observing or not: the identity the credential gave the session is the
 sidecar's choice. The trail records `credential`, `upstream_user`,
-`identity_type` and `verified` on the session.
+`identity_type` and `verified` on the session; on an http lane, the
+credential picked when the caller's session opened.
 
 `identity`, `credentials`, `passthrough_users` and `propagate` need the
 `sidecar/auth` module, the credential-swap runtime linked into `hoop-inspect`

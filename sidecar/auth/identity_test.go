@@ -182,6 +182,11 @@ func TestAuthenticateComposesTheThreeSteps(t *testing.T) {
 	if cred.Name != "rw" || cred.User != "app" || cred.Password != "s3cret" {
 		t.Errorf("credential = %+v", cred)
 	}
+	// The second half alone, for a caller a request already verified.
+	again, err := a.CredentialFor(context.Background(), id)
+	if err != nil || again.Name != "rw" || again.User != "app" || again.Password != "s3cret" {
+		t.Errorf("CredentialFor = %+v, %v; want what Authenticate picked", again, err)
+	}
 	_, _, err = a.Authenticate(context.Background(), "alice", "nope")
 	if !errors.Is(err, codectypes.ErrLoginRefused) {
 		t.Fatalf("a wrong token: %v", err)

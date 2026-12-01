@@ -315,6 +315,20 @@ type Config struct {
 	// resolver handed nothing would resolve every request to anonymous.
 	RequestIdentity RequestIdentity
 
+	// DescribeCaller returns the facts the lane records on the session a
+	// request opens for a caller: on a pooled http lane, the credential it
+	// presents upstream for them. Optional; it needs RequestIdentity.
+	//
+	// The gate asks when a request names a new caller, before it opens
+	// their session, and an error refuses the request. The facts are that
+	// caller's: the next caller's session does not inherit them.
+	DescribeCaller func(ctx context.Context, id session.Identity) (map[string]string, error)
+
+	// CallerMetadata is what DescribeCaller answered for the caller the
+	// session handed to New already belongs to, when the lane resolved the
+	// first request itself. New merges it over the session's Metadata.
+	CallerMetadata map[string]string
+
 	// Answer lets the lane reply to a request itself, for a route the
 	// sidecar reserves (the review status path). It sees each decoded http
 	// request before identity and policy. It returns nil for a route it
@@ -560,6 +574,10 @@ type Gate struct {
 	creds       CredentialSource
 	outstanding int
 
+	// callerMetadata is what Config.DescribeCaller answered for the
+	// running session's caller. Guarded by mu; see sibling.
+	callerMetadata map[string]string
+
 	// requests counts the http requests this connection has judged. Only
 	// the client direction touches it, so it needs no lock.
 	requests int
@@ -692,6 +710,16 @@ func New(sess *session.Session, cfg Config) (*Gate, error) {
 		server.SetMaxBuffer(maxBuffer)
 	}
 
+	if cfg.DescribeCaller != nil && cfg.RequestIdentity == nil {
+		return nil, errors.New("sidecar/gate: DescribeCaller is set without RequestIdentity, so no request would name a caller to describe")
+	}
+	if len(cfg.CallerMetadata) > 0 {
+		if cfg.DescribeCaller == nil {
+			return nil, errors.New("sidecar/gate: CallerMetadata is set without the DescribeCaller that answers it")
+		}
+		sess.Metadata = mergedMetadata(sess.Metadata, cfg.CallerMetadata)
+	}
+
 	sess.Protocol = cfg.Protocol
 	g := &Gate{
 		cfg:    cfg,
@@ -702,6 +730,8 @@ func New(sess *session.Session, cfg Config) (*Gate, error) {
 		audit:  cfg.Audit,
 		masker: cfg.Masker,
 		polCtx: sess.PolicyContext(),
+
+		callerMetadata: cfg.CallerMetadata,
 
 		sharedCodec: sharedCodec,
 	}
@@ -840,14 +870,7 @@ func (g *Gate) AdoptIdentity(id session.Identity, metadata map[string]string) er
 		}
 		cur.Attributes = attrs
 	}
-	if len(metadata) > 0 {
-		md := maps.Clone(g.sess.Metadata)
-		if md == nil {
-			md = make(map[string]string, len(metadata))
-		}
-		maps.Copy(md, metadata)
-		g.sess.Metadata = md
-	}
+	g.sess.Metadata = mergedMetadata(g.sess.Metadata, metadata)
 	g.polCtx = g.sess.PolicyContext()
 	return nil
 }
@@ -2097,7 +2120,16 @@ func (g *Gate) identify(ctx context.Context, stmt inspect.Statement, credential 
 		return g.refuseAs(ctx, stmt, id,
 			"request refused: the caller changed while an earlier response on this connection is still outstanding")
 	}
-	return g.rotate(ctx, id)
+
+	var facts map[string]string
+	if g.cfg.DescribeCaller != nil {
+		var err error
+		if facts, err = g.cfg.DescribeCaller(ctx, id); err != nil {
+			return g.refuseAs(ctx, stmt, id, "request refused: "+err.Error())
+		}
+	}
+
+	return g.rotate(ctx, id, facts)
 }
 
 // resolveCaller is identify's first half: it names the caller one request's
@@ -2152,14 +2184,16 @@ func (g *Gate) releaseResponses(n int) {
 // connection: session_end for the old caller with its own totals, then
 // session_start for the new one, then the policy context every later
 // statement sees. Connection facts (name, upstream, correlation id,
-// metadata) carry over; only the caller changes.
+// metadata) carry over; the caller changes, and facts replaces what
+// DescribeCaller said of the old one.
 //
 // A failed audit write under FailOnAuditError refuses the request, like
 // any other statement the trail could not record.
-func (g *Gate) rotate(ctx context.Context, id session.Identity) *Decision {
+func (g *Gate) rotate(ctx context.Context, id session.Identity, facts map[string]string) *Decision {
 	g.mu.Lock()
 	prev := g.sess
-	next := g.sibling(id)
+	next := g.sibling(id, facts)
+	g.callerMetadata = facts
 	statements, denied := g.statements-g.sessionStatements, g.denied-g.sessionDenied
 	g.sess = next
 	g.polCtx = next.PolicyContext()
@@ -2192,14 +2226,37 @@ func (g *Gate) rotate(ctx context.Context, id session.Identity) *Decision {
 
 // sibling returns a new session for id on this gate's connection, carrying
 // the connection facts (name, upstream, correlation id, metadata) of the
-// running one. Called with mu held.
-func (g *Gate) sibling(id session.Identity) *session.Session {
+// running one. The running caller's facts stay behind; facts are id's own.
+// Called with mu held.
+func (g *Gate) sibling(id session.Identity, facts map[string]string) *session.Session {
 	next := session.New(g.sess.Protocol, id)
 	next.Connection = g.sess.Connection
 	next.Upstream = g.sess.Upstream
 	next.CorrelationID = g.sess.CorrelationID
-	next.Metadata = maps.Clone(g.sess.Metadata)
+
+	md := maps.Clone(g.sess.Metadata)
+	for k := range g.callerMetadata {
+		delete(md, k)
+	}
+	next.Metadata = mergedMetadata(md, facts)
+
 	return next
+}
+
+// mergedMetadata returns base with over's entries on top. It never writes
+// to base: a session's map may be shared with an event already recorded.
+func mergedMetadata(base, over map[string]string) map[string]string {
+	if len(over) == 0 {
+		return base
+	}
+
+	md := maps.Clone(base)
+	if md == nil {
+		md = make(map[string]string, len(over))
+	}
+	maps.Copy(md, over)
+
+	return md
 }
 
 // refuseAs denies stmt for a reason the gate itself decided and records it
@@ -2218,7 +2275,7 @@ func (g *Gate) refuse(ctx context.Context, stmt inspect.Statement, id session.Id
 	sess := g.sess
 	own := sameIdentity(sess.Identity, id)
 	if !own {
-		sess = g.sibling(id)
+		sess = g.sibling(id, nil)
 		g.sessionStatements++
 		g.sessionDenied++
 	}

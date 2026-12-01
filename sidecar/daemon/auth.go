@@ -34,6 +34,9 @@ type LaneAuth interface {
 	// failure is wrapped too, and logged with its cause, which never
 	// reaches the client.
 	Authenticate(ctx context.Context, user, secret string) (session.Identity, Credential, error)
+	// CredentialFor is Authenticate's second half, for an identity already
+	// verified: select, materialize. Same refusals.
+	CredentialFor(ctx context.Context, id session.Identity) (Credential, error)
 	// Authenticator is the libhoop form of Authenticate, for a codec that
 	// terminates the login itself (ClickHouse).
 	Authenticator() codectypes.Authenticator
@@ -49,6 +52,30 @@ type LaneAuth interface {
 	// IdentityType and PoolSize feed the log line a pooled lane prints.
 	IdentityType() string
 	PoolSize() int
+}
+
+// credentialMetadata is what a credential swap records on the session.
+func credentialMetadata(cred Credential, identityType string) map[string]string {
+	return map[string]string{
+		"credential":    cred.Name,
+		"upstream_user": cred.User,
+		"identity_type": identityType,
+		"verified":      "true",
+	}
+}
+
+// describeSwappedCaller is the relay's DescribeCaller on a pooled http lane:
+// the credential the lane presents upstream for a caller its verifier
+// admitted.
+func describeSwappedCaller(auth LaneAuth) func(context.Context, session.Identity) (map[string]string, error) {
+	return func(ctx context.Context, id session.Identity) (map[string]string, error) {
+		cred, err := auth.CredentialFor(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+
+		return credentialMetadata(cred, auth.IdentityType()), nil
+	}
 }
 
 // AuthDeps is what the engine draws on for one lane, resolved by buildLanes:
