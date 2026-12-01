@@ -414,6 +414,7 @@ func Put(c *gin.Context) {
 		CustomEntityTypes:    customEntityTypes,
 		ScoreThreshold:       req.ScoreThreshold,
 		SidecarSpec:          bind.EffectiveSpec(),
+		RulepackID:           existing.RulepackID,
 		ConnectionIDs:        req.ConnectionIDs,
 		UpdatedAt:            time.Now().UTC(),
 	}
