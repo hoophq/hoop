@@ -240,7 +240,19 @@ func TestRedactSidecarConfig(t *testing.T) {
 	require.Contains(t, laneOPA.URL, "s3cret", "the stored config is not changed")
 	require.Equal(t, "https://redacted@opa.internal", cfg.Listeners[1].Policy.OPA.URL)
 	require.Nil(t, cfg.Listeners[1].Plugin)
-	require.Equal(t, "otel:4317", redactURL("otel:4317"))
+}
+
+func TestRedactURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"otel:4317":                    "otel:4317",
+		"https://opa.internal/v1/data": "https://opa.internal/v1/data",
+		"https://u:p@opa.internal?x=1": "https://redacted@opa.internal?redacted",
+		"http://user:pass@[::1":        "[redacted]",
+		"http://[::1?token=abc":        "[redacted]",
+		"http://[::1":                  "http://[::1",
+	} {
+		require.Equal(t, want, redactURL(in), in)
+	}
 }
 
 func effectiveCall(t *testing.T, ctx context.Context, in sidecarsEffectiveConfigInput) (effectiveConfig, string) {
