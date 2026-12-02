@@ -1,6 +1,8 @@
 package http
 
 import (
+	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/hoophq/hoop/sidecar/inspect"
 	codechttp "github.com/hoophq/libhoop/v2/codec/http"
+	codectypes "github.com/hoophq/libhoop/v2/codec/types"
 )
 
 // metadataCredential names the statement metadata key carrying a lifted
@@ -180,4 +183,72 @@ func (c *credentials) take(stmt *inspect.Statement) (string, bool) {
 	value, ok := c.held[handle]
 	delete(c.held, handle)
 	return value, ok
+}
+
+// SwapResult is the upstream credential Options.Swap resolved for one
+// request.
+type SwapResult struct {
+	User     string
+	Password string
+
+	// Bearer sends `Authorization: Bearer <Password>`; off sends Basic
+	// with User and Password.
+	Bearer bool
+}
+
+// swapper replaces each request's credential with the upstream's.
+//
+// It runs in the request filter, on the head: the one place the sidecar
+// rewrites before the upstream reads it. Nothing is cached here: the
+// resolver is called once per request, so a rotated credential takes
+// effect on the next request even on a pooled connection.
+type swapper struct {
+	resolve func(ctx context.Context) (SwapResult, error)
+}
+
+// dropsField reports a field the forwarded head must not carry: the
+// Authorization the swap replaces, the Proxy-Authorization a client aimed
+// at a proxy that is now the sidecar, and every Impersonate-* the client
+// wrote (User, Group, Uid, Extra-*): riding a credential that holds the
+// impersonate verb, it would let the client act as anyone.
+func (s *swapper) dropsField(name string) bool {
+	const impersonate = "Impersonate-"
+	return strings.EqualFold(name, "Authorization") ||
+		strings.EqualFold(name, "Proxy-Authorization") ||
+		(len(name) > len(impersonate) && strings.EqualFold(name[:len(impersonate)], impersonate))
+}
+
+// fields resolves the lane's credential and returns the Authorization
+// line the forwarded head gets instead of the fields dropsField removes,
+// ended by eol.
+//
+// A refusal is a SwapRefusal, which the gate records under rule
+// "credential"; any other failure is the lane's, and ends the connection
+// through the filter's deny path.
+func (s *swapper) fields(req *http.Request, eol []byte) ([]byte, error) {
+	res, err := s.resolve(context.Background())
+	if err != nil {
+		if errors.Is(err, codectypes.ErrLoginRefused) {
+			return nil, &inspect.SwapRefusal{Request: strings.TrimSpace(req.Method + " " + req.URL.Path), Reason: err}
+		}
+		return nil, fmt.Errorf("the upstream credential could not be resolved: %w", err)
+	}
+
+	if res.Bearer {
+		return addField(nil, "Authorization", "Bearer "+res.Password, eol)
+	}
+	return addField(nil, "Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(res.User+":"+res.Password)), eol)
+}
+
+// addField appends one header line. A value holding a line break would
+// write a field of its own into the head, so it is refused: the value
+// comes from the credential source, never from the client.
+func addField(out []byte, name, value string, eol []byte) ([]byte, error) {
+	if strings.ContainsAny(value, "\r\n") {
+		return nil, fmt.Errorf("the %s value for the upstream holds a line break", name)
+	}
+	out = append(out, name...)
+	out = append(out, ": "...)
+	out = append(out, value...)
+	return append(out, eol...), nil
 }

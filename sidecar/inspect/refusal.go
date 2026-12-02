@@ -56,3 +56,23 @@ func (e *PlacementRefusal) Error() string {
 	return "request refused: a credential this listener knows is in the " + e.Where +
 		", outside the header it belongs in; nothing was forwarded"
 }
+
+// SwapRefusal is the error a stream filter returns when the lane presented
+// no upstream credential, so nothing was forwarded.
+type SwapRefusal struct {
+	// Request is the method and path, or "Hello <user>" for a ClickHouse
+	// login.
+	Request string
+
+	// User is the login user of a terminated login; "" for a request.
+	User string
+
+	// Reason says why. It never carries a credential.
+	Reason error
+}
+
+// Error is what the client is told.
+func (e *SwapRefusal) Error() string { return "request refused: " + e.Reason.Error() }
+
+// Unwrap returns Reason.
+func (e *SwapRefusal) Unwrap() error { return e.Reason }
