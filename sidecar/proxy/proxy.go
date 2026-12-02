@@ -895,10 +895,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 		})
 	}
 	var side *sidePath
-	switch {
-	case g.CheckOwnsConnection():
-		g.AttachSidePath(dialSidePath{s: s, connCtx: connCtx})
-	case g.HasResourceCheck():
+	if g.HasResourceCheck() {
 		side = newSidePath(s, upstream, connCtx, endConn, log)
 		g.AttachSidePath(side)
 	}
