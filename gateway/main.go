@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/getsentry/sentry-go"
 	"github.com/google/uuid"
@@ -32,6 +33,7 @@ import (
 	_ "github.com/hoophq/hoop/gateway/federation/gcpoauth"
 	"github.com/hoophq/hoop/gateway/idp"
 	"github.com/hoophq/hoop/gateway/jobs/credentialsweeper"
+	"github.com/hoophq/hoop/gateway/jobs/featureflagrefresh"
 	"github.com/hoophq/hoop/gateway/jobs/sidecarmirrorstatus"
 	"github.com/hoophq/hoop/gateway/jobs/sidecarsessionreaper"
 	"github.com/hoophq/hoop/gateway/models"
@@ -43,6 +45,7 @@ import (
 	"github.com/hoophq/hoop/gateway/proxyproto/sshproxy/sshcertproxy"
 	"github.com/hoophq/hoop/gateway/rdp"
 	"github.com/hoophq/hoop/gateway/rdp/analyzer"
+	"github.com/hoophq/hoop/gateway/telemetry"
 	"github.com/hoophq/hoop/gateway/transport"
 
 	// plugins
@@ -59,9 +62,22 @@ import (
 
 // Run boots the gateway.
 func Run() {
+	// First, before appconfig.Load and any goroutine: the OpenTelemetry SDK
+	// reads OTEL_* by itself, and a platform can inject them. The gateway
+	// reads HOOP_OTEL_*. `hoop standalone` runs its agent in this process,
+	// so that agent loses OTEL_* too.
+	droppedOTEL, dropErr := telemetry.DropOTELEnv()
 	bootstrap.Start()
 	ver := version.Get()
 	bootstrap.Header(ver.Version, ver.Platform, ver.GitCommit)
+
+	if dropErr != nil {
+		log.Warnf("failed removing OTEL_* variables from the environment, reason=%v", dropErr)
+	}
+	if len(droppedOTEL) > 0 {
+		log.Infof("ignored %d OTEL_* variables from the environment; the gateway reads HOOP_OTEL_*, names=%s",
+			len(droppedOTEL), strings.Join(droppedOTEL, ","))
+	}
 
 	if err := appconfig.Load(); err != nil {
 		log.Fatalf("failed loading gateway configuration, reason=%v", err)
@@ -106,6 +122,16 @@ func Run() {
 		log.Fatalf("failed running golang migrations, reason=%v", err)
 	}
 	goMigrateStep.OK("")
+
+	if cfg := appconfig.Get().OTLPExport(); cfg != nil {
+		sqlDB, err := models.DB.DB()
+		if err == nil {
+			err = telemetry.Start(cfg, ver.Version, sqlDB)
+		}
+		if err != nil {
+			log.Fatalf("failed starting the OpenTelemetry export, reason=%v", err)
+		}
+	}
 
 	services.WarmFeatureFlagCache()
 	analytics.WarmModeCache()
@@ -309,6 +335,9 @@ func runGateway(tlsConfig *tls.Config, apiURL, defaultOrgID string, isOrgMultiTe
 	// A mirror of a sidecar listener reads offline when its sidecar stops
 	// checking in; the handshake sets it online.
 	go sidecarmirrorstatus.Run(context.Background(), models.DB)
+
+	// A flag change through another replica reaches this one.
+	go featureflagrefresh.Run(context.Background(), models.DB)
 
 	if grpc.ShouldDebugGrpc() {
 		log.SetGrpcLogger()

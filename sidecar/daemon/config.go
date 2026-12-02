@@ -86,6 +86,13 @@ type Config struct {
 	// refuses the block in a build that did not link it.
 	MCP *MCPConfig `json:"mcp,omitempty" cap:"mcp" since:"1.199.0"`
 
+	// OpenShell serves the NVIDIA OpenShell Supervisor Middleware gRPC hook
+	// alongside this sidecar's listeners, sharing the process audit sink
+	// (TUI, SQLite sessions, JSONL, OTLP) and lifecycle. Absent means off.
+	// The engine lives in the nested sidecar/openshell module; checkOpenShell
+	// refuses the block in a build that did not link it.
+	OpenShell *OpenShellConfig `json:"openshell,omitempty" cap:"openshell"`
+
 	// ICA configures the OCR/NER runtime that every ica lane in the process
 	// shares: asset paths, bounds, and overrides of the engine's production
 	// profile. With no block, the engine runs that profile. The engine lives
@@ -219,6 +226,13 @@ type Config struct {
 	// config key: the file names a URL and does not carry a token or a
 	// verdict about reachability.
 	cp *controlPlane
+
+	// health is what the probes report. SetupWith fills it so the boot
+	// reports into it; Run creates one for a Config assembled in Go.
+	health *healthStatus
+	// healthListener is the listener the entry point bound before Setup
+	// (ListenHealth), nil when none. Run serves through it, and closes it.
+	healthListener *HealthListener
 
 	// localReviewer files held statements with whoever runs this process,
 	// when it has no control plane. WithLocalReviewer fills it; see there.
@@ -1402,7 +1416,7 @@ func (c *Config) validate(onHost bool) error {
 	// loud) once it does. Either way the plane supplies the running set,
 	// and resolveConfigSource checks that what it sent has at least one,
 	// so an empty config still cannot start.
-	if onHost && len(c.Listeners) == 0 && !c.controlPlaneConfigured() {
+	if onHost && len(c.Listeners) == 0 && c.OpenShell == nil && !c.controlPlaneConfigured() {
 		problems = append(problems, "no listeners configured")
 	}
 
@@ -1432,6 +1446,8 @@ func (c *Config) validate(onHost bool) error {
 	// limit its license lifts. buildLanes is the single site instead.
 
 	problems = append(problems, c.MCP.validate()...)
+	problems = append(problems, c.OpenShell.validate()...)
+	problems = append(problems, c.checkOpenShellListenClash()...)
 	problems = append(problems, c.RuleLibrary.validate(c.served)...)
 	problems = append(problems, c.ICA.validate(onHost, c.Listeners)...)
 	if c.ICA != nil && c.ICA.DiagnosticRecording != nil && !c.Admin.ICAReadinessJSON {

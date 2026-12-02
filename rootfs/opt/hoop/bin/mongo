@@ -20,5 +20,9 @@ fi
 if [ "$HOOP_EXEC_MONGOSH_RUNTIME" == "1" ]; then
     MONGO_BIN=/usr/bin/mongosh
 fi
+# The clean image (hoophq/hoopdev-ng) has no legacy shell: use mongosh there.
+if [ ! -x "$MONGO_BIN" ]; then
+    MONGO_BIN=/usr/bin/mongosh
+fi
 
 $MONGO_BIN "$@"
