@@ -12,6 +12,7 @@ import {
   VERDICT_DENIED,
   VERDICT_HELD,
   VERDICT_MASKED,
+  VERDICT_READY,
   isLive,
   sessionSource,
   sessionUserName,
@@ -23,6 +24,7 @@ const VERDICTS = {
   [VERDICT_ALLOWED]: { label: 'Allowed', color: 'green', Icon: Check, hint: 'Ran as sent.' },
   [VERDICT_MASKED]: { label: 'Masked', color: 'gray', Icon: EyeOff, hint: 'Ran. Hoop masked data in the output.' },
   [VERDICT_HELD]: { label: 'Held', color: 'amber', Icon: Clock2, hint: 'Waits for an Approval.' },
+  [VERDICT_READY]: { label: 'Held', color: 'amber', Icon: Clock2, hint: 'Approved. Did not run yet.' },
   [VERDICT_DENIED]: { label: 'Denied', color: 'red', Icon: ShieldX, hint: 'Hoop stopped it.' },
 }
 

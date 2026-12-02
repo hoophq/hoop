@@ -7,7 +7,8 @@ import DatePickerInput from '@/components/DatePickerInput'
 import TextInput from '@/components/TextInput'
 import ValueFilter from '@/components/ValueFilter'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
-import { dayToIso, isLiveFilter, isoToDay } from '../helpers'
+import { showSnackbar } from '@/utils/snackbar'
+import { dayToIso, inputTooLong, isLiveFilter, isoToDay } from '../helpers'
 
 const TYPES = { Custom: 'custom', Database: 'database', Application: 'application' }
 const APPROVALS = { Pending: 'PENDING', Approved: 'APPROVED', Rejected: 'REJECTED' }
@@ -51,7 +52,14 @@ export default function SessionsFilters({ filters, setFilters, users, clear }) {
         maxLength={256}
         w={280}
         value={filters.input}
-        onSubmit={(input) => setFilters({ input })}
+        onSubmit={(input) => {
+          // maxLength counts characters; the gateway counts UTF-8 bytes.
+          if (inputTooLong(input)) {
+            showSnackbar({ level: 'error', text: 'Search text must be at most 256 bytes.' })
+            return
+          }
+          setFilters({ input })
+        }}
       />
       <Button
         variant="field"

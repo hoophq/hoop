@@ -23,11 +23,22 @@ export const useSessionsListStore = create((set, get) => ({
   // Bumped by every fetch and the logout reset: a late response is dropped.
   requestId: 0,
 
-  reset: () => set((state) => ({ ...EMPTY, users: [], requestId: state.requestId + 1 })),
+  // The same for the User filter, so a late answer cannot bring back the
+  // previous account's emails after a logout.
+  usersRequestId: 0,
 
+  reset: () =>
+    set((state) => ({
+      ...EMPTY,
+      users: [],
+      requestId: state.requestId + 1,
+      usersRequestId: state.usersRequestId + 1,
+    })),
+
+  // hasNextPage goes false at once: Load more never pages the previous filters.
   fetchSessions: async (filters) => {
     const requestId = get().requestId + 1
-    set({ requestId, status: 'loading', error: null, loadingMore: false, filters })
+    set({ requestId, status: 'loading', error: null, loadingMore: false, hasNextPage: false, filters })
     const live = isLiveFilter(filters)
     try {
       const { data } = await sessionsService.list({
@@ -59,20 +70,24 @@ export const useSessionsListStore = create((set, get) => ({
   // empty filter, as in the legacy list.
   users: [],
   fetchUsers: async () => {
+    const usersRequestId = get().usersRequestId + 1
+    set({ usersRequestId })
+    const current = () => get().usersRequestId === usersRequestId
     try {
       const { data } = await usersService.list()
+      if (!current()) return
       set({ users: (Array.isArray(data) ? data : []).filter((u) => u.email).map((u) => ({ id: u.id, email: u.email })) })
     } catch {
-      set({ users: [] })
+      if (current()) set({ users: [] })
     }
   },
 
-  // Returns false when the page failed, so the page can say so.
+  // Returns false when the page failed, so the page can say so. It pages only
+  // a loaded first page, and a new fetchSessions or a reset drops its answer.
   fetchMore: async () => {
-    const { filters, sessions, loadingMore, hasNextPage } = get()
-    if (loadingMore || !hasNextPage) return true
-    const requestId = get().requestId + 1
-    set({ requestId, loadingMore: true })
+    const { filters, sessions, loadingMore, hasNextPage, status, requestId } = get()
+    if (status !== 'success' || loadingMore || !hasNextPage) return true
+    set({ loadingMore: true })
     try {
       const { data } = await sessionsService.list({
         ...filters,
@@ -87,10 +102,11 @@ export const useSessionsListStore = create((set, get) => ({
               hasNextPage: Boolean(data?.has_next_page),
               loadingMore: false,
             }
-          : { loadingMore: false },
+          : {},
       )
       return true
     } catch {
+      if (get().requestId !== requestId) return true
       set({ loadingMore: false })
       return false
     }

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   dayToIso,
   filtersFromSearch,
+  inputTooLong,
   sessionSource,
   sessionVerdict,
 } from '@/pages/Sessions/helpers'
@@ -28,7 +29,14 @@ describe('sessionVerdict', () => {
   it('is masked when Hoop redacted data', () => {
     expect(sessionVerdict({ metrics: { data_masking: { total_redact_count: 3 } } })).toBe('masked')
     expect(sessionVerdict({ metrics: { data_masking: { info_types: { EMAIL: 1 } } } })).toBe('masked')
-    expect(sessionVerdict({ metrics: { data_analyzer: { EMAIL: 1 } } })).toBe('masked')
+  })
+
+  it('is not masked by detected data alone', () => {
+    expect(sessionVerdict({ metrics: { data_analyzer: { EMAIL: 1 } } })).toBe('allowed')
+  })
+
+  it('is ready when approved and not run yet', () => {
+    expect(sessionVerdict({ status: 'ready', review: { status: 'APPROVED' } })).toBe('ready')
   })
 
   it('is not masked by an empty masking metric', () => {
@@ -48,6 +56,21 @@ describe('filters', () => {
   it('keeps only the gateway filters that have a value', () => {
     const params = new URLSearchParams('status=open&verb=connect&user=&foo=bar&review.status=PENDING')
     expect(filtersFromSearch(params)).toEqual({ status: 'open', verb: 'connect', 'review.status': 'PENDING' })
+  })
+
+  it('keeps the gateway filters the page has no control for', () => {
+    const params = new URLSearchParams('batch_id=b1&correlation_id=c1&tag_selector=env%3Dprod&review.approver=a%40x.io')
+    expect(filtersFromSearch(params)).toEqual({
+      batch_id: 'b1',
+      correlation_id: 'c1',
+      tag_selector: 'env=prod',
+      'review.approver': 'a@x.io',
+    })
+  })
+
+  it('measures the query text in UTF-8 bytes', () => {
+    expect(inputTooLong('a'.repeat(256))).toBe(false)
+    expect(inputTooLong('é'.repeat(200))).toBe(true)
   })
 
   it('spans whole days in UTC', () => {
