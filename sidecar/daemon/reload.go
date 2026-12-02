@@ -211,6 +211,9 @@ type reloader struct {
 	// document that changes it never reaches buildLanes here.
 	codecPlugins    map[inspect.Protocol]CodecPlugin
 	codecPluginInfo []CodecPluginInfo
+	// credentialSources are the built sources, carried onto every document
+	// like the plug-ins.
+	credentialSources map[string]CredentialSource
 
 	// lastHandled is the last document that reached a terminal outcome.
 	// Tracked apart from the fetch dedupe in the heartbeat on purpose: a
@@ -306,24 +309,25 @@ func newReloader(cfg *Config, lanes []lane, servers map[string]ruleSwapper,
 		prevLanes[ln.name] = ln
 	}
 	r := &reloader{
-		baseline:        baseline,
-		listeners:       listeners,
-		piiRaw:          cfg.PII,
-		laneDocs:        laneDocs,
-		sections:        laneSections,
-		prevLanes:       prevLanes,
-		servers:         servers,
-		view:            view,
-		lic:             lic,
-		det:             det,
-		ac:              ac,
-		build:           cfg.build,
-		codecPlugins:    cfg.codecPlugins,
-		codecPluginInfo: cfg.codecPluginInfo,
-		configPath:      cfg.configPath,
-		load:            cfg.load,
-		running:         cfg,
-		licManaged:      cfg.cp != nil && cfg.cp.licenseManaged,
+		baseline:          baseline,
+		listeners:         listeners,
+		piiRaw:            cfg.PII,
+		laneDocs:          laneDocs,
+		sections:          laneSections,
+		prevLanes:         prevLanes,
+		servers:           servers,
+		view:              view,
+		lic:               lic,
+		det:               det,
+		ac:                ac,
+		build:             cfg.build,
+		codecPlugins:      cfg.codecPlugins,
+		codecPluginInfo:   cfg.codecPluginInfo,
+		configPath:        cfg.configPath,
+		load:              cfg.load,
+		credentialSources: cfg.credentialSources,
+		running:           cfg,
+		licManaged:        cfg.cp != nil && cfg.cp.licenseManaged,
 	}
 	if !r.licManaged {
 		switch src := cfg.lic.Source; {
@@ -780,9 +784,11 @@ func (r *reloader) applyOwned(log *slog.Logger, raw []byte, fromPlane bool) relo
 	}
 	// The plugins list is in the baseline, so an accepted document names
 	// the running modules: hand them over. Loading the same code a second
-	// time would leave the running lanes on the first.
+	// time would leave the running lanes on the first. The credential
+	// sources are process-wide for the same reason.
 	newCfg.codecPlugins = r.codecPlugins
 	newCfg.codecPluginInfo = r.codecPluginInfo
+	newCfg.credentialSources = r.credentialSources
 
 	det, detChanged := r.det, false
 	if !bytes.Equal(bytes.TrimSpace(r.piiRaw), bytes.TrimSpace(newCfg.PII)) {
