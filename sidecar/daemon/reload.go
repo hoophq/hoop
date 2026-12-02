@@ -239,6 +239,16 @@ type reloader struct {
 	// once runs again while startFailed is set, does not log them again.
 	warnedDoc [sha256.Size]byte
 	gen       int
+	// served reports that the running document is one the control plane
+	// served (Config.served), as against a config file. Set at boot and at
+	// the commit of each applied document, so a handover to or from the
+	// file moves it. onServed, when an OpenShell profiles file subscribed
+	// (watchServed), hears each change from the commit itself. servedMu
+	// orders the two, so a subscriber never misses a change or sees one
+	// out of order.
+	servedMu sync.Mutex
+	served   bool
+	onServed func(bool)
 	// planeOwned reports a control plane owns the running config. The
 	// heartbeat is then the goroutine that owns this struct, and watchFile
 	// touches nothing but this flag.
@@ -376,7 +386,41 @@ func newReloader(cfg *Config, lanes []lane, servers map[string]ruleSwapper,
 		}
 	}
 	r.seedLicenseFile()
+	r.served = cfg.served
 	return r, nil
+}
+
+// servedNow reports whether the running document is one the control plane
+// served. Safe from any goroutine.
+func (r *reloader) servedNow() bool {
+	r.servedMu.Lock()
+	defer r.servedMu.Unlock()
+	return r.served
+}
+
+// watchServed is OpenShellDeps.WatchServed: set hears the current answer
+// now, and each change at the commit that makes it. Safe from any goroutine.
+func (r *reloader) watchServed(set func(bool)) {
+	r.servedMu.Lock()
+	defer r.servedMu.Unlock()
+	r.onServed = set
+	set(r.served)
+}
+
+// setServed records the provenance of the document just committed and
+// tells the subscriber when it changed. The subscriber (the OpenShell
+// profile store) waits for a load that is running, so that load completes
+// under the mode it started with.
+func (r *reloader) setServed(served bool) {
+	r.servedMu.Lock()
+	defer r.servedMu.Unlock()
+	if served == r.served {
+		return
+	}
+	r.served = served
+	if r.onServed != nil {
+		r.onServed(served)
+	}
 }
 
 // handle is the heartbeat's entry: it drops documents already handled and
@@ -1103,6 +1147,7 @@ func (r *reloader) applyOwned(log *slog.Logger, raw []byte, fromPlane bool) relo
 	r.det = det
 	r.piiRaw = newCfg.PII
 	r.running = newCfg
+	r.setServed(newCfg.served)
 	if licRotated || r.licClaimed {
 		r.lic.set(newCfg.lic)
 		log.Info(newCfg.lic.Line())

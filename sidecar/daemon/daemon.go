@@ -1350,7 +1350,8 @@ func Run(cfg *Config, det Plugin) error {
 				MaxMaskRules:      lim.mask,
 				OnReady:           func() { health.setOpenShellState(laneOpen) },
 				Logger:            log,
-				Served:            cfg.served,
+				Served:            rl.servedNow(),
+				WatchServed:       rl.watchServed,
 			}
 			if serr := serve(ctx, cfg.OpenShell, deps); serr != nil {
 				log.Error("openshell middleware server failed", "listen", cfg.OpenShell.Listen, "error", serr)

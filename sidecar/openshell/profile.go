@@ -146,43 +146,74 @@ type ProfileStore struct {
 	lastMod  time.Time
 	lastSize int64
 	cancel   context.CancelFunc
-	// served compiles the file as the release before ENG-1239 did: a
-	// served document named it. warned is the SHA-256 of the last file
-	// content whose patterns were warned about, so a reload of the same
-	// content says nothing new.
+	// served is whether the document that names the file is one a control
+	// plane served: the file then compiles as the release before ENG-1239
+	// did. Guarded by mu, which a load holds from reading it through the
+	// file read, the compile and the publish; SetServed takes mu too, so a
+	// handover lands between loads, never inside one. warned is the
+	// SHA-256 of the last file content whose patterns were warned about, so
+	// a reload of the same content says nothing new.
 	served bool
 	warned [sha256.Size]byte
+	// lastServed is the mode the last load of the file ran in, recorded
+	// with lastMod and lastSize before it compiles. A tick compiles again
+	// when the mode now differs, even if the file did not change, so the
+	// content loaded before a handover is checked again under the new
+	// mode. Recorded per attempt, so a strict load that refuses the file
+	// is not retried, and logged, on every tick.
+	lastServed bool
+	// Test hooks, nil in production. afterModeRead runs right after a load
+	// reads the mode, and afterPublish right after it publishes, both with
+	// mu held. beforeServedLock runs in SetServed right before it takes mu.
+	afterModeRead    func()
+	afterPublish     func()
+	beforeServedLock func()
 }
 
 // NewYAMLProfileStore loads profiles from path, or uses DefaultFileConfig when
 // path is empty. A rule resource pattern no request can reach as written
 // (ENG-1239) is refused, as in a sidecar config file.
 func NewYAMLProfileStore(path string, logger *slog.Logger) (*ProfileStore, error) {
-	return newYAMLProfileStore(path, logger, false)
+	return NewDocumentYAMLProfileStore(path, nil, logger)
 }
 
-// NewServedYAMLProfileStore is NewYAMLProfileStore for a profiles file a
-// document the control plane served names. The plane does not check
-// profiles, and a file a released sidecar ran keeps the same content after
-// the upgrade: such a pattern compiles as it did then, and each one is
-// warned about once per file content, at start and on the watcher's
-// reloads.
-func NewServedYAMLProfileStore(path string, logger *slog.Logger) (*ProfileStore, error) {
-	return newYAMLProfileStore(path, logger, true)
-}
-
-func newYAMLProfileStore(path string, logger *slog.Logger, served bool) (*ProfileStore, error) {
+// NewDocumentYAMLProfileStore is NewYAMLProfileStore for a profiles file a
+// sidecar document names. watch, when not nil, subscribes the store to
+// whether that document is one the control plane served: it calls its
+// argument with the current answer before it returns, and again on every
+// change (SetServed). The plane does not check profiles, and a file a
+// released sidecar ran keeps its content after the upgrade: while served,
+// such a pattern compiles as it did then, and each one is warned about once
+// per file content, at start and on the watcher's reloads. Otherwise the
+// file is held to the check.
+func NewDocumentYAMLProfileStore(path string, watch func(set func(served bool)), logger *slog.Logger) (*ProfileStore, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	if strings.TrimSpace(path) == "" {
 		return NewStaticProfileStore(DefaultFileConfig(), logger)
 	}
-	s := &ProfileStore{path: path, logger: logger, served: served}
+	s := &ProfileStore{path: path, logger: logger}
+	if watch != nil {
+		watch(s.SetServed)
+	}
 	if err := s.Reload(); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+// SetServed sets whether the document that names the profiles file is one a
+// control plane served. It waits for a load that is running, so that load
+// completes in full under the mode it started with, and the next load uses
+// the new one. The running profiles stay until then.
+func (s *ProfileStore) SetServed(served bool) {
+	if s.beforeServedLock != nil {
+		s.beforeServedLock()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.served = served
 }
 
 // NewStaticProfileStore builds an in-memory ProfileStore from fc. A rule
@@ -252,7 +283,7 @@ func (s *ProfileStore) reloadIfChanged() error {
 	if err != nil {
 		return nil
 	}
-	if st.ModTime().Equal(s.lastMod) && st.Size() == s.lastSize {
+	if st.ModTime().Equal(s.lastMod) && st.Size() == s.lastSize && s.served == s.lastServed {
 		return nil
 	}
 	return s.reloadLocked(st)
@@ -273,10 +304,16 @@ func (s *ProfileStore) Reload() error {
 }
 
 func (s *ProfileStore) reloadLocked(st os.FileInfo) error {
-	// Record attempted metadata before parsing so a broken edit warns once per
-	// file change instead of rebuilding detectors every poll tick.
+	// Record attempted metadata and mode before parsing so a broken or
+	// refused edit warns once per file change or mode change instead of
+	// rebuilding detectors every poll tick.
 	s.lastMod = st.ModTime()
 	s.lastSize = st.Size()
+	served := s.served
+	s.lastServed = served
+	if s.afterModeRead != nil {
+		s.afterModeRead()
+	}
 	data, err := os.ReadFile(s.path)
 	if err != nil {
 		return fmt.Errorf("openshell: read %s: %w", s.path, err)
@@ -289,11 +326,14 @@ func (s *ProfileStore) reloadLocked(st os.FileInfo) error {
 	if cur := s.snap.Load(); cur != nil {
 		gen = cur.generation + 1
 	}
-	next, notes, err := compileSnapshot(fc, gen, s.served)
+	next, notes, err := compileSnapshot(fc, gen, served)
 	if err != nil {
 		return fmt.Errorf("openshell: compile %s: %w", s.path, err)
 	}
 	s.snap.Store(next)
+	if s.afterPublish != nil {
+		s.afterPublish()
+	}
 	if sum := sha256.Sum256(data); sum != s.warned {
 		s.warned = sum
 		for _, n := range notes {

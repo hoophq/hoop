@@ -593,7 +593,11 @@ before: each such pattern is warned about once, at start, and once per file
 content when the watcher reloads the profiles file. The plane does not check
 OpenShell profiles at the save, so it cannot refuse one there. A change to the
 `openshell` block itself is not applied by a reload: the sidecar reports that
-a restart is required and keeps the running block.
+a restart is required and keeps the running block. A handover between the
+plane and the config file that keeps the block applies, and the profiles
+file then follows the new owner at its next reload: a reload after a handover
+to the file refuses an edit that adds such a pattern and keeps the running
+profiles.
 
 **Escape hatch.** `PATCH /api/sidecars/<name>` with
 `{"configuration": {"load_from_disk": true}}` hands the sidecar back to its
