@@ -602,8 +602,10 @@ func resolveConfigSource(ctx context.Context, local *Config, tokenFlag, planeFla
 	// The same strict decode, deprecation folding and validation the file
 	// path gets. The gateway runs CheckConfigBytes on every write, so a
 	// refusal here is a file only this host can check, a document stored
-	// before that check, or two builds that disagree on the schema.
-	cfg, err := LoadConfigBytes(raw)
+	// before that check, or two builds that disagree on the schema. A
+	// resource pattern no request can reach is the exception: the lane
+	// runs without it and warns (loadServedConfigBytes).
+	cfg, err := loadServedConfigBytes(raw)
 	if err != nil {
 		return nil, fmt.Errorf("the control plane at %s sent a config this build cannot load "+
 			"(an invalid value, or a key this version does not know): %w", planeURL, err)

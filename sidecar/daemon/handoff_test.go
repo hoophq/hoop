@@ -341,7 +341,7 @@ func TestAHumanHandoffNeedsSomewhereToFile(t *testing.T) {
 // The deprecated rule form cannot hand off.
 func TestTheRuleFormRefusesAHandoff(t *testing.T) {
 	r := policy.Rule{Name: "risky", Type: policy.MatchAIAnalysis, HighRisk: "ai-handoff"}
-	problems := strings.Join(validateLaneAnalysis([]policy.Rule{r}, nil, nil, nil, "appdb", ListenerConfig{}), "\n")
+	problems := strings.Join(validateLaneAnalysis([]policy.Rule{r}, nil, nil, nil, "appdb", ListenerConfig{}, false), "\n")
 	if !strings.Contains(problems, "deprecated ai_analysis rule cannot do") {
 		t.Errorf("problems %q", problems)
 	}
