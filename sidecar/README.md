@@ -583,6 +583,18 @@ as the older sidecar did, and logs a warning that names each one. A config
 file that holds one is refused at startup and in `-validate`. After the
 upgrade, fix each pattern the sidecar log names.
 
+OpenShell profile rules get the same split, decided by who named the
+profiles. Inline `openshell.profiles` or an `openshell.profiles_file`
+reference in a sidecar config file, and the `hoop start openshell` config,
+are refused when the OpenShell engine starts; the error names the profile,
+the rule and the pattern. Inline `openshell.profiles` or an
+`openshell.profiles_file` reference in a document the plane served load as
+before: each such pattern is warned about once, at start, and once per file
+content when the watcher reloads the profiles file. The plane does not check
+OpenShell profiles at the save, so it cannot refuse one there. A change to the
+`openshell` block itself is not applied by a reload: the sidecar reports that
+a restart is required and keeps the running block.
+
 **Escape hatch.** `PATCH /api/sidecars/<name>` with
 `{"configuration": {"load_from_disk": true}}` hands the sidecar back to its
 own config file. The plane then serves only that flag and the license, so the

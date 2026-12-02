@@ -80,6 +80,10 @@ type OpenShellDeps struct {
 	MaxMaskRules      int
 	OnReady           func()
 	Logger            *slog.Logger
+	// Served is a config the control plane served (Config.served): the
+	// profiles it names, inline or as profiles_file, compile as the release
+	// before ENG-1239 did, and warn.
+	Served bool
 }
 
 // OpenShellServe runs the OpenShell Supervisor Middleware until ctx ends.

@@ -5,8 +5,6 @@ import (
 	"context"
 	"io"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -207,20 +205,5 @@ func TestValidateBuiltInDefault(t *testing.T) {
 	}
 	if def != "llm-dlp" {
 		t.Fatalf("expected llm-dlp default profile, got %q", def)
-	}
-}
-
-// A profile rule the released build compiled keeps compiling: the
-// resource-pattern check (ENG-1239) does not cover OpenShell profiles, and
-// /api/v1*/users still matches a path that holds that literal star.
-func TestAProfileRuleWithALiteralStarStillCompiles(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "openshell.yaml")
-	const doc = "default_profile: p\nprofiles:\n  p:\n    rules:\n" +
-		"      - name: deny-star\n        type: http_resource\n        resources: [\"/api/v1*/users\"]\n"
-	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if def, err := openshell.Validate(path); err != nil || def != "p" {
-		t.Fatalf("Validate = %q, %v; want the profile to load", def, err)
 	}
 }

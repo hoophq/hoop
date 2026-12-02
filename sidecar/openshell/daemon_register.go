@@ -33,46 +33,7 @@ func checkFileConfigLimits(fc FileConfig, maxGuardrails, maxMasks int) error {
 }
 
 func serveFromDaemon(ctx context.Context, cfg *daemon.OpenShellConfig, deps daemon.OpenShellDeps) error {
-	var store *ProfileStore
-	var err error
-
-	switch {
-	case len(cfg.Profiles) > 0:
-		var profs map[string]ProfileConfig
-		if err := json.Unmarshal(cfg.Profiles, &profs); err != nil {
-			return fmt.Errorf("openshell.profiles: %w", err)
-		}
-		fc := FileConfig{
-			DefaultProfile: cfg.DefaultProfile,
-			Profiles:       profs,
-		}
-		if err := checkFileConfigLimits(fc, deps.MaxGuardrailRules, deps.MaxMaskRules); err != nil {
-			return err
-		}
-		store, err = NewStaticProfileStore(fc, deps.Logger)
-	case cfg.ProfilesFile != "":
-		raw, rerr := os.ReadFile(cfg.ProfilesFile)
-		if rerr != nil {
-			return fmt.Errorf("openshell.profiles_file: %w", rerr)
-		}
-		var fc FileConfig
-		if uerr := yaml.Unmarshal(raw, &fc); uerr != nil {
-			return fmt.Errorf("openshell.profiles_file: %w", uerr)
-		}
-		if err := checkFileConfigLimits(fc, deps.MaxGuardrailRules, deps.MaxMaskRules); err != nil {
-			return err
-		}
-		store, err = NewYAMLProfileStore(cfg.ProfilesFile, deps.Logger)
-		if err == nil {
-			store.StartWatching(ctx, 5*time.Second)
-		}
-	default:
-		fc := DefaultFileConfig()
-		if cfg.DefaultProfile != "" {
-			fc.DefaultProfile = cfg.DefaultProfile
-		}
-		store, err = NewStaticProfileStore(fc, deps.Logger)
-	}
+	store, err := daemonProfileStore(ctx, cfg, deps)
 	if err != nil {
 		return err
 	}
@@ -120,4 +81,60 @@ func serveFromDaemon(ctx context.Context, cfg *daemon.OpenShellConfig, deps daem
 			TLSCACertPath:      cfg.JWKSCA,
 		},
 	})
+}
+
+// daemonProfileStore builds the profiles an openshell block names: inline,
+// from profiles_file, or the built-in default.
+func daemonProfileStore(ctx context.Context, cfg *daemon.OpenShellConfig, deps daemon.OpenShellDeps) (*ProfileStore, error) {
+	switch {
+	case len(cfg.Profiles) > 0:
+		var profs map[string]ProfileConfig
+		if err := json.Unmarshal(cfg.Profiles, &profs); err != nil {
+			return nil, fmt.Errorf("openshell.profiles: %w", err)
+		}
+		fc := FileConfig{
+			DefaultProfile: cfg.DefaultProfile,
+			Profiles:       profs,
+		}
+		if err := checkFileConfigLimits(fc, deps.MaxGuardrailRules, deps.MaxMaskRules); err != nil {
+			return nil, err
+		}
+		// Inline profiles travel in the sidecar's config: a served one runs
+		// as the release before ENG-1239 did and warns; one in a config file
+		// is held to the check.
+		if deps.Served {
+			return NewServedProfileStore(fc, deps.Logger)
+		}
+		return NewStaticProfileStore(fc, deps.Logger)
+	case cfg.ProfilesFile != "":
+		raw, rerr := os.ReadFile(cfg.ProfilesFile)
+		if rerr != nil {
+			return nil, fmt.Errorf("openshell.profiles_file: %w", rerr)
+		}
+		var fc FileConfig
+		if uerr := yaml.Unmarshal(raw, &fc); uerr != nil {
+			return nil, fmt.Errorf("openshell.profiles_file: %w", uerr)
+		}
+		if err := checkFileConfigLimits(fc, deps.MaxGuardrailRules, deps.MaxMaskRules); err != nil {
+			return nil, err
+		}
+		// The rule is who named the file: a served document's reference
+		// loads it as the release before ENG-1239 did and warns once per
+		// file content; a config file's reference is held to the check.
+		load := NewYAMLProfileStore
+		if deps.Served {
+			load = NewServedYAMLProfileStore
+		}
+		store, err := load(cfg.ProfilesFile, deps.Logger)
+		if err == nil {
+			store.StartWatching(ctx, 5*time.Second)
+		}
+		return store, err
+	default:
+		fc := DefaultFileConfig()
+		if cfg.DefaultProfile != "" {
+			fc.DefaultProfile = cfg.DefaultProfile
+		}
+		return NewStaticProfileStore(fc, deps.Logger)
+	}
 }

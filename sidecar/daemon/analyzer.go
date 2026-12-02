@@ -1637,6 +1637,11 @@ func refuseRuleFormHandoff(high, medium, low, where string) []string {
 // that crash-loops at its next restart. Same reason ValidateSSHMasking is
 // exported, and the same contract: this is the authority, not a copy of it.
 //
+// The lane's block ALONE. validateLaneAnalysis also reads the top-level
+// analyzer section, the lane's OPA settings and the deprecated ai_analysis
+// rules; none of those is distributed, and it would refuse over their absence
+// a block the control plane composes correctly.
+//
 // The lane is not known here, so the resource patterns are checked with the
 // reach of an http lane; ValidateLaneTriggers adds what a grpc or spanner
 // lane refuses on top.
@@ -1887,7 +1892,7 @@ func validateGatedExclude(t *policy.AITrigger, gated bool, where string) []strin
 // ValidateLaneTriggers runs the trigger checks that need a lane's RESOLVED
 // settings, over a whole document: exclude with nothing else to narrow on a
 // gated lane, where the lane may inherit opa.gate from the top level, and a
-// resource pattern the lane's protocol cannot reach.
+// trigger or match_ignore resource pattern the lane's protocol cannot reach.
 //
 // Exported for the control plane. A rule is valid alone and the listener it
 // binds to decides whether the lane is gated; served unchecked, the sidecar
@@ -1900,7 +1905,7 @@ func ValidateLaneTriggers(cfg Config) []string {
 		if lc.Analyzer != nil {
 			where := lc.Name + ": analyzer block"
 			problems = append(problems, validateGatedExclude(lc.Analyzer.Trigger, gated, where)...)
-			problems = append(problems, validateTriggerOnLane(lc.Analyzer.Trigger, lc, where)...)
+			problems = append(problems, validateScopeOnLane(lc.Analyzer, lc, where)...)
 		}
 		for _, r := range gc.Rules {
 			if r.Type == policy.MatchAIAnalysis {

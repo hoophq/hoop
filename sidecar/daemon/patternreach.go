@@ -107,23 +107,36 @@ func scopePatternProblems(la *LaneAnalyzerConfig, lc ListenerConfig, where strin
 	return patternProblems(scopePatterns(la, where), laneScopeReach(lc))
 }
 
-// validateTriggerOnLane refuses, on a grpc or spanner lane, a trigger
-// resource that an http lane accepts and this lane cannot reach: "*.ext".
-// That form comes from the HTTP codec's normalizer, and these lanes keep the
-// method path as the client sent it, so /*.Alpha/Upload never matches
+// laneOnlyProblems refuses each of patterns that an http lane's scope check
+// accepts and lc's refuses: "*.ext" on a grpc or spanner lane. That form
+// comes from the HTTP codec's normalizer, and these lanes keep the method
+// path as the client sent it, so /*.Alpha/Upload never matches
 // /repro.v1.Alpha/Upload. A pattern every lane refuses is left to
 // ValidateLaneAnalyzerBlock, so it is not said twice.
-func validateTriggerOnLane(t *policy.AITrigger, lc ListenerConfig, where string) []string {
+func laneOnlyProblems(patterns []sitePattern, lc ListenerConfig) []string {
 	if !isGRPCTransport(lc) {
 		return nil
 	}
 	var added []sitePattern
-	for _, sp := range triggerPatterns(t, where) {
+	for _, sp := range patterns {
 		if policy.ValidRulePattern(sp.pattern, policy.ReachNormalized) == nil {
 			added = append(added, sp)
 		}
 	}
 	return patternProblems(added, laneScopeReach(lc))
+}
+
+// validateScopeOnLane is laneOnlyProblems over an analyzer block's triggers
+// and match_ignore: with ValidateLaneAnalyzerBlock, the plane then refuses
+// what scopePatternProblems refuses in a config file.
+func validateScopeOnLane(la *LaneAnalyzerConfig, lc ListenerConfig, where string) []string {
+	return laneOnlyProblems(scopePatterns(la, where), lc)
+}
+
+// validateTriggerOnLane is laneOnlyProblems over an ai_analysis rule's
+// trigger.
+func validateTriggerOnLane(t *policy.AITrigger, lc ListenerConfig, where string) []string {
+	return laneOnlyProblems(triggerPatterns(t, where), lc)
 }
 
 // ValidateRuleResourcesOnLane refuses a rule resource pattern that
