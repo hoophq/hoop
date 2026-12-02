@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Center, Group, Stack, Text, Title } from '@mantine/core'
+import { Center, Stack, Text, Title } from '@mantine/core'
 import Button from '@/components/Button'
 import PageLoader from '@/components/PageLoader'
 import EmptyState from '@/layout/EmptyState'
@@ -109,14 +109,18 @@ export default function Sessions() {
       </Stack>
 
       <Stack gap="md">
-        <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
-          <SessionsFilters filters={filters} setFilters={setFilters} users={users} />
-          {filtered && (
-            <Button variant="subtle" color="gray" onClick={clearFilters}>
-              Clear filters
-            </Button>
-          )}
-        </Group>
+        <SessionsFilters
+          filters={filters}
+          setFilters={setFilters}
+          users={users}
+          clear={
+            filtered && (
+              <Button variant="subtle" color="gray" onClick={clearFilters}>
+                Clear filters
+              </Button>
+            )
+          }
+        />
         {isLiveFilter(filters) && liveTotal != null && !loading && (
           <Text size="sm" c="dimmed" role="status">
             {`${liveTotal} live ${liveTotal === 1 ? 'Session' : 'Sessions'}`}

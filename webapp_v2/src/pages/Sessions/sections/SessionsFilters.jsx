@@ -34,7 +34,8 @@ function SubmitField({ value, onSubmit, ...props }) {
 }
 
 // `filters` is the URL query; `setFilters(patch)` writes it (an empty value removes a key).
-export default function SessionsFilters({ filters, setFilters, users }) {
+// `clear` is the Clear filters button: it wraps with the filters, never off the page.
+export default function SessionsFilters({ filters, setFilters, users, clear }) {
   const roles = usePaginatedConnections({ pageSize: 50 })
   const live = isLiveFilter(filters)
   const userEmail = users.find((u) => u.id === filters.user)?.email ?? (filters.user ? filters.user : null)
@@ -120,6 +121,7 @@ export default function SessionsFilters({ filters, setFilters, users }) {
         value={filters.jira_issue_key}
         onSubmit={(key) => setFilters({ jira_issue_key: key })}
       />
+      {clear}
     </Group>
   )
 }
