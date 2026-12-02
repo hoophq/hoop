@@ -1,4 +1,4 @@
-import { createTheme, Menu, rem } from '@mantine/core';
+import { createTheme, Menu, Popover, rem } from '@mantine/core';
 import { SpotlightTheme } from '@/components/Spotlight/theme';
 import { AppShellTheme } from '@/components/AppShell/theme';
 import { BadgeTheme } from '@/components/Badge/theme';
@@ -399,6 +399,11 @@ export const theme = createTheme({
     // A menu floats over the page, like a combobox dropdown
     // (components/Input/theme.js): it keeps the same shadow.
     Menu: Menu.extend({ defaultProps: { shadow: 'md' } }),
+    // The filter dropdowns (ValueFilter, FilterPopover, the date picker) are
+    // Popovers. Without a shadow they read as part of the page.
+    Popover: Popover.extend({
+      defaultProps: { shadow: 'md', transitionProps: { transition: 'fade', duration: 120 } },
+    }),
     AppShell: AppShellTheme,
     Badge: BadgeTheme,
     Pill: PillTheme,
