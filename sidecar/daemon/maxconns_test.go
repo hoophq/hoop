@@ -64,6 +64,30 @@ func TestASidecarReadsMaxConnsBelowMinusOneAsUnlimited(t *testing.T) {
 	}
 }
 
+// An ica lane ignores max_conns (ica.max_sessions bounds it), so a value
+// below -1 there gets no note at startup. A reload cannot add an ica lane
+// (diffTopology asks for a restart), and the note it logs for an added lane
+// is the same maxConnsNote.
+func TestAnICALaneGetsNoMaxConnsNote(t *testing.T) {
+	build, _ := fakeICAEngine(true)
+	withICAEngine(t, build)
+	lane := strings.Replace(icaSingle, `{`, `{"max_conns":-2,`, 1)
+	cfg, err := LoadConfigBytes([]byte(`{"listeners":[` + lane + `]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lanes, err := Validate(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notes := strings.Join(lanes[0].Notes, "\n"); strings.Contains(notes, "max_conns") {
+		t.Errorf("an ica lane got a max_conns note:\n%s", notes)
+	}
+	if n := maxConnsNote(cfg.Listeners[0]); n != "" {
+		t.Errorf("maxConnsNote = %q for an ica lane, want none", n)
+	}
+}
+
 // An mcp lane does not change: unset and -1 load, a positive value is
 // refused, and nothing notes a value it never reads.
 func TestAnMCPLaneKeepsItsMaxConnsRule(t *testing.T) {
@@ -278,5 +302,22 @@ func TestAReloadAddingALaneBelowMinusOneWarns(t *testing.T) {
 	}
 	if n := strings.Count(buf.String(), warning); n != 1 {
 		t.Errorf("an unchanged pass logged the warning again (%d times)", n)
+	}
+}
+
+// A reload that adds an ica lane with max_conns below -1 asks for a restart
+// and says nothing about max_conns, which that lane ignores.
+func TestAReloadAddingAnICALaneBelowMinusOneDoesNotWarn(t *testing.T) {
+	build, _ := fakeICAEngine(true)
+	withICAEngine(t, build)
+	base := withUpstream(t, reloadBase)
+	rl, buf, _ := testRunningReloader(t, base)
+	added := strings.Replace(icaSingle, `{`, `{"max_conns":-2,`, 1) + `, `
+	drifted := editJSON(t, base, `"listeners": [{`, `"listeners": [`+added+`{`)
+	if got := handleWith(rl, buf, drifted); got == reloadApplied {
+		t.Fatalf("an added ica lane applied without a restart; log:\n%s", buf)
+	}
+	if strings.Contains(buf.String(), "max_conns") {
+		t.Errorf("the reload logged a max_conns note for an ica lane:\n%s", buf)
 	}
 }

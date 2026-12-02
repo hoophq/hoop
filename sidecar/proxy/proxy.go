@@ -251,6 +251,9 @@ type Server struct {
 	// connection that carries them was already admitted; see h2Bridge.
 	bridged atomic.Int64
 
+	// refusals writes the at-capacity line, at most once per interval.
+	refusals refusalLog
+
 	// h2 terminates HTTP/2 on an http lane and feeds it to handle as
 	// HTTP/1.1. Nil on every other protocol.
 	h2 *h2Lane
@@ -348,6 +351,7 @@ func NewServer(cfg Config) (*Server, error) {
 		conns:               map[net.Conn]struct{}{},
 		mysqlAuth:           mysqlAuth,
 		mysqlHandshakeSlots: mysqlHandshakeSlots,
+		refusals:            refusalLog{log: cfg.Logger, maxConns: cfg.MaxConns, every: refusalLogEvery},
 	}
 	s.rules.Store(&laneRules{policy: cfg.Policy, masker: cfg.Masker, codecFactory: cfg.CodecFactory,
 		maskScope: cfg.MaskScope})
@@ -534,6 +538,9 @@ func (s *Server) Serve(ctx context.Context) error {
 		go s.h2.serve()
 	}
 
+	// The accept loop is the only source of refusals, so its exit is when
+	// the last count is written: none can come after it.
+	defer s.refusals.finish()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -553,7 +560,7 @@ func (s *Server) Serve(ctx context.Context) error {
 			// Refuse rather than queue: an unbounded accept queue turns a
 			// connection flood into memory exhaustion, and a closed connection
 			// gives the client a faster, clearer failure.
-			s.log.Warn("connection refused, at capacity", "max_conns", s.cfg.MaxConns)
+			s.refusals.refused()
 			_ = conn.Close()
 			continue
 		}

@@ -13,7 +13,7 @@ import Select from '@/components/Select'
 import Switch from '@/components/Switch'
 import TagsInput from '@/components/TagsInput'
 import TextInput from '@/components/TextInput'
-import { getPath, protocolOptions } from '../listeners'
+import { getPath, integerInput, protocolOptions } from '../listeners'
 import { LISTENER_FIELDS, appliesTo } from '../schema'
 import classes from './ListenerForm.module.css'
 
@@ -120,8 +120,9 @@ function ObjectBody({ field, path, form, setField, errors }) {
   )
 }
 
-// One schema field, with the input its type calls for.
-function Field({ field, path, form, setField, errors, capabilities }) {
+// One schema field, with the input its type calls for. Exported for its test,
+// which reads the props it gives the input.
+export function Field({ field, path, form, setField, errors, capabilities }) {
   const value = getPath(form, path)
   const set = (v) => setField(path, v)
   const common = { label: field.label, description: field.help, error: errors[path] }
@@ -184,7 +185,7 @@ function Field({ field, path, form, setField, errors, capabilities }) {
         />
       )
     case 'integer':
-      return <NumberInput {...hinted} min={field.min ?? 0} value={value ?? 0} onChange={(v) => set(Number(v) || 0)} />
+      return <NumberInput {...hinted} min={field.min ?? 0} value={value ?? 0} onChange={(v) => set(integerInput(v))} />
     case 'boolean':
       return <Switch {...common} checked={value === true} onChange={(e) => set(e.currentTarget.checked)} />
     case 'list':

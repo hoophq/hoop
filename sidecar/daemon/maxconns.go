@@ -6,7 +6,8 @@ import "fmt"
 // max_conns unset. Unlimited let an overload grow memory with the open
 // sessions until the OOM kill, and the restart reconnected every client at
 // once (ENG-1231). 200 per listener fits the smallest row of the sizing
-// table: three listeners in 128Mi / 256Mi.
+// table in sidecar/README.md, "Connection limit": three listeners in
+// 128Mi / 256Mi.
 const DefaultMaxConns = 200
 
 // MaxConnsUnlimited is the max_conns value that removes the limit.
@@ -45,9 +46,11 @@ func MaxConnsProblems(listeners []ListenerConfig) []string {
 	return out
 }
 
-// maxConnsNote is the lane note for a max_conns below -1, or "".
+// maxConnsNote is the lane note for a max_conns below -1, or "". An mcp lane
+// has its own check, and an ica lane ignores max_conns (ica.max_sessions
+// bounds it), so neither gets one.
 func maxConnsNote(lc ListenerConfig) string {
-	if lc.MaxConns >= MaxConnsUnlimited || isMCPGateway(lc) {
+	if lc.MaxConns >= MaxConnsUnlimited || isMCPGateway(lc) || isICA(lc) {
 		return ""
 	}
 	return fmt.Sprintf("max_conns %d is below -1 and reads as -1, unlimited; write -1", lc.MaxConns)
