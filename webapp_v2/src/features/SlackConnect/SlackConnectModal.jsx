@@ -68,7 +68,7 @@ export default function SlackConnectModal() {
   const waiting = Boolean(link)
 
   useLiveEvent(LIVE_EVENTS.USER_SLACK_LINKED, (event) => {
-    if (event.id === userId) confirmLinked()
+    if (!event?.id || event.id === userId) confirmLinked()
   })
 
   // Kept after the code expires: a link made in its last seconds still closes the modal.

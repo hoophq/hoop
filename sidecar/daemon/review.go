@@ -376,7 +376,7 @@ func buildOPAHoldHandler(lane string, la *LaneAnalyzerConfig, ac *analyzerDeps) 
 	return func(ctx context.Context, stmt inspect.Statement, ec *policy.EvalContext, ap policy.OPAApproval) policy.Verdict {
 		level := analyzer.RiskHigh
 		if ec != nil {
-			if f, ok := ec.Findings["ai"]; ok {
+			if f, ok := ec.Findings[analyzer.Source]; ok {
 				if raw, ok := f.Values["risk_level"].(string); ok && analyzer.RiskLevel(raw).Valid() {
 					level = analyzer.RiskLevel(raw)
 				}
@@ -406,8 +406,18 @@ func buildOPAHoldHandler(lane string, la *LaneAnalyzerConfig, ac *analyzerDeps) 
 			if err != nil {
 				return policy.Verdict{Denied: true, Message: "statement held for human approval: " + err.Error(), Rule: "opa", Source: policy.SourceOPA, Err: err}
 			}
+			release := func(res analyzer.ReviewResult) policy.Verdict {
+				reserved := res.Status == "PROCESSING"
+				if ctx.Err() != nil {
+					if reserved && res.ID != "" {
+						_, _ = ac.cp.settleReview(context.Background(), res.ID, false)
+					}
+					return policy.Verdict{Denied: true, Message: "connection closed while waiting for approval", Rule: "opa", Source: policy.SourceOPA}
+				}
+				return policy.Verdict{Review: &policy.Review{ID: res.ID, Status: res.Status, Reserved: reserved}}
+			}
 			if res.Forward {
-				return policy.Allow()
+				return release(res)
 			}
 			msg := ap.Reason
 			if msg == "" {
@@ -435,7 +445,7 @@ func buildOPAHoldHandler(lane string, la *LaneAnalyzerConfig, ac *analyzerDeps) 
 						return policy.Verdict{Denied: true, Message: "failed checking approval status: " + cerr.Error(), Rule: "opa", Source: policy.SourceOPA, Err: cerr}
 					}
 					if claim.Forward {
-						return policy.Allow()
+						return release(claim)
 					}
 					if claim.Status != "PENDING" {
 						return policy.Verdict{Denied: true, Message: fmt.Sprintf("approval %s %s", res.ID, strings.ToLower(claim.Status)), Rule: "opa", Source: policy.SourceOPA}

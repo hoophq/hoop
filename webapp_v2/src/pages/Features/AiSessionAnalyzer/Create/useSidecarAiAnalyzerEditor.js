@@ -257,7 +257,9 @@ function approverToSpec(approval) {
       return entry
     }
     if (approval.routing.mode === ROUTING_AI) {
-      return applyCount({ type: APPROVER_HUMAN, routing: routingToSpec(approval.routing) })
+      const entry = { type: APPROVER_HUMAN, routing: routingToSpec(approval.routing) }
+      if (escalate) entry.escalate = escalate
+      return entry
     }
     if (approval.routing.mode !== ROUTING_STATIC) return null
     const entry = { type: APPROVER_HUMAN }

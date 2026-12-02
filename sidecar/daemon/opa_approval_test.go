@@ -54,7 +54,7 @@ func TestTwoPhaseOPADecideFilesApprovalWithControlPlane(t *testing.T) {
 	chain := policy.Chain{decide}
 	ec := &policy.EvalContext{
 		Findings: map[string]policy.Finding{
-			"ai": {Source: "ai", Status: policy.FindingOK, Values: map[string]any{"risk_level": "high"}},
+			analyzer.Source: {Source: analyzer.Source, Status: policy.FindingOK, Values: map[string]any{"risk_level": "medium"}},
 		},
 	}
 	stmt := inspect.Statement{Protocol: inspect.Postgres, Direction: inspect.FromClient, Operation: inspect.OpDelete, Text: "DELETE FROM positions WHERE id = 1"}
@@ -62,7 +62,7 @@ func TestTwoPhaseOPADecideFilesApprovalWithControlPlane(t *testing.T) {
 	if !v.Denied {
 		t.Fatalf("expected denied (return mode hold), got allow")
 	}
-	if gotBody["listener_name"] != "appdb" || gotBody["risk_level"] != "high" {
+	if gotBody["listener_name"] != "appdb" || gotBody["risk_level"] != "medium" {
 		t.Fatalf("unexpected filing body: %+v", gotBody)
 	}
 	opaAp, ok := gotBody["opa_approval"].(map[string]any)

@@ -249,6 +249,11 @@ func postLevelReview(c *gin.Context, sidecar *models.Sidecar, req openapi.Sideca
 			c.JSON(http.StatusUnprocessableEntity, gin.H{"message": refusal.Error()})
 			return
 		}
+		var badOPA invalidOPAApproval
+		if errors.As(err, &badOPA) {
+			c.JSON(http.StatusBadRequest, gin.H{"message": badOPA.Error()})
+			return
+		}
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed loading the risk level")
 		return
 	}
@@ -402,7 +407,7 @@ func fileHeldStatement(c *gin.Context, sidecar *models.Sidecar, req openapi.Side
 			}
 		}
 
-		answerFiledReview(c, sidecar, req, filing.label, rev, display, decision)
+		answerFiledReview(c, sidecar, req, filing.label, rev, display, decision, filing.noDefaultChannel)
 		return
 	}
 
@@ -639,7 +644,7 @@ func authenticatedSidecar(c *gin.Context) *models.Sidecar {
 // answerFiledReview reports a review this request filed. Forward is false: it
 // was filed a moment ago and no human has seen it.
 func answerFiledReview(c *gin.Context, sidecar *models.Sidecar, req openapi.SidecarReviewRequest,
-	label string, rev *models.Review, display string, decision *approvalrouting.RouteDecision) {
+	label string, rev *models.Review, display string, decision *approvalrouting.RouteDecision, noDefaultChannel bool) {
 	log.With("sid", rev.SessionID, "review-id", rev.ID, "sidecar", sidecar.Name,
 		"listener", req.ListenerName, "under", label).
 		Infof("registered a sidecar review")
@@ -662,7 +667,7 @@ func answerFiledReview(c *gin.Context, sidecar *models.Sidecar, req openapi.Side
 	//
 	// Nothing in the response depends on it: the review is already persisted
 	// and visible to an approver either way.
-	go notifyFiledReview(sidecar, rev, req.ListenerName, display, decision)
+	go notifyFiledReview(sidecar, rev, req.ListenerName, display, decision, noDefaultChannel)
 
 	// Forward is false: the review was filed a moment ago and no human has
 	// seen it. The sidecar denies this statement and carries the review id.
@@ -779,18 +784,21 @@ func trackConsumedReview(sidecar *models.Sidecar, listenerName string) {
 // integrations the routing selected, else as before routing (notifySlack).
 // A routed notification that reaches nobody falls back to notifySlack too.
 func notifyFiledReview(sidecar *models.Sidecar, rev *models.Review, listenerName, display string,
-	decision *approvalrouting.RouteDecision) {
+	decision *approvalrouting.RouteDecision, noDefaultChannel bool) {
 	if !decision.Notifies() {
-		// An owner level never falls back to a channel post with the statement.
-		if models.ReviewHasSidecarOwners(rev.ReviewGroups) {
+		// An owner or OPA level never falls back to a channel post with the statement.
+		if models.ReviewHasSidecarOwners(rev.ReviewGroups) || noDefaultChannel {
 			log.With("sid", rev.SessionID, "review-id", rev.ID).
-				Warnf("owner review has no configured notify integration; skipping channel post")
+				Warnf("review has no configured notify integration; skipping channel fallback")
 			return
 		}
 		notifySlack(sidecar, rev, listenerName, display, nil)
 		return
 	}
-	unrouted := func(skip []string) bool { return notifySlack(sidecar, rev, listenerName, display, skip) }
+	var unrouted func([]string) bool
+	if !noDefaultChannel && !models.ReviewHasSidecarOwners(rev.ReviewGroups) {
+		unrouted = func(skip []string) bool { return notifySlack(sidecar, rev, listenerName, display, skip) }
+	}
 	approvalrouting.Notify(context.Background(), models.DB, sidecar.OrgID, decision,
 		routingCard(sidecar, rev, listenerName, display), unrouted)
 }
@@ -812,15 +820,16 @@ func routeFiling(ctx context.Context, sidecar *models.Sidecar, req openapi.Sidec
 	// Detached from the request: a sidecar that hangs up must not turn the
 	// decision into a timeout fallback for the review it already waits on.
 	return approvalrouting.RouteReview(context.WithoutCancel(ctx), models.DB, approvalrouting.RouteInput{
-		OrgID:        sidecar.OrgID,
-		Principal:    req.Principal,
-		SidecarID:    sidecar.ID,
-		ListenerName: listenerName,
-		Connection:   connection,
-		Protocol:     filing.protocol,
-		RiskLevel:    filing.level,
-		Statement:    string(statement),
-		Routing:      *filing.routing,
+		OrgID:            sidecar.OrgID,
+		Principal:        req.Principal,
+		SidecarID:        sidecar.ID,
+		ListenerName:     listenerName,
+		Connection:       connection,
+		Protocol:         filing.protocol,
+		RiskLevel:        filing.level,
+		Statement:        string(statement),
+		Routing:          *filing.routing,
+		NoDefaultChannel: filing.noDefaultChannel,
 	})
 }
 
@@ -1133,26 +1142,38 @@ func authorizedOPADecideLevel(db *gorm.DB, sidecar *models.Sidecar, listenerName
 	return matched.Analyzer.LevelApprover(level), matched.Analyzer.ApprovalRule, matched.Protocol, nil
 }
 
+type invalidOPAApproval struct{ msg string }
+
+func (e invalidOPAApproval) Error() string { return e.msg }
+
 // approverFromOPA turns an OPA decide-phase approval decision into a
 // LevelApprover. When OPA sets neither owners nor groups, it falls back to
-// fallback (the listener's static approver for that level, or admin if none).
+// fallback (the listener's static approver for that level, or admin if none)
+// while still applying any explicit OPA overrides (force_groups, notify, etc.).
 func approverFromOPA(opa *openapi.SidecarOPAApproval, fallback *daemon.LevelApprover) (*daemon.LevelApprover, error) {
 	groups := models.StripReservedReviewGroups(services.NormalizeReviewerGroups(opa.Groups))
+	var out *daemon.LevelApprover
 	if !opa.Owners && len(groups) == 0 {
 		if fallback != nil && fallback.Type == analyzer.ApproverHuman {
 			cp := *fallback
-			return &cp, nil
+			out = &cp
+		} else {
+			out = &daemon.LevelApprover{Type: analyzer.ApproverHuman}
 		}
-		return &daemon.LevelApprover{Type: analyzer.ApproverHuman}, nil
+	} else {
+		out = &daemon.LevelApprover{
+			Type:                 analyzer.ApproverHuman,
+			Owners:               opa.Owners,
+			Groups:               groups,
+			AllGroupsMustApprove: opa.AllGroupsMustApprove,
+			MinApprovals:         opa.MinApprovals,
+		}
 	}
-	out := &daemon.LevelApprover{
-		Type:                 analyzer.ApproverHuman,
-		Owners:               opa.Owners,
-		Groups:               groups,
-		AllGroupsMustApprove: opa.AllGroupsMustApprove,
-		MinApprovals:         opa.MinApprovals,
-		DistinctApprovers:    opa.DistinctApprovers,
-		ForceGroups:          models.StripReservedReviewGroups(services.NormalizeReviewerGroups(opa.ForceGroups)),
+	if opa.DistinctApprovers {
+		out.DistinctApprovers = true
+	}
+	if fg := models.StripReservedReviewGroups(services.NormalizeReviewerGroups(opa.ForceGroups)); len(fg) > 0 {
+		out.ForceGroups = fg
 	}
 	if opa.Notify != nil {
 		delivery := daemon.NotifyRoute{Delivery: opa.Notify.Delivery}.EffectiveDelivery()
@@ -1163,9 +1184,11 @@ func approverFromOPA(opa *openapi.SidecarOPAApproval, fallback *daemon.LevelAppr
 			},
 		}
 	}
-	if opa.Escalate != nil && len(opa.Escalate.Groups) > 0 &&
-		opa.Escalate.AfterSec >= daemon.MinEscalationDelaySec &&
-		opa.Escalate.AfterSec <= daemon.MaxEscalationDelaySec {
+	if opa.Escalate != nil && len(opa.Escalate.Groups) > 0 {
+		if opa.Escalate.AfterSec < daemon.MinEscalationDelaySec || opa.Escalate.AfterSec > daemon.MaxEscalationDelaySec {
+			return nil, invalidOPAApproval{msg: fmt.Sprintf("opa_approval.escalate.after_sec must be between %d and %d",
+				daemon.MinEscalationDelaySec, daemon.MaxEscalationDelaySec)}
+		}
 		out.Escalate = &daemon.ApprovalEscalation{
 			AfterSec: opa.Escalate.AfterSec,
 			Groups:   models.StripReservedReviewGroups(services.NormalizeReviewerGroups(opa.Escalate.Groups)),

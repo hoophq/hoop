@@ -10,7 +10,7 @@ import OwnersModal from './OwnersModal'
 function OwnerStatus({ matched }) {
   if (matched) {
     return (
-      <Badge tag chip variant="light" color="green" c="green" icon={<Check size={12} aria-hidden="true" />}>
+      <Badge tag chip variant="light" color="green" icon={<Check size={12} aria-hidden="true" />}>
         Matched
       </Badge>
     )

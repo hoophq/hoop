@@ -178,6 +178,27 @@ func TestSCIMProvisioningEndToEnd(t *testing.T) {
 	var status string
 	require.NoError(t, models.DB.Raw(`SELECT status FROM private.users WHERE id = ?`, u1ID).Scan(&status).Error)
 	assert.Equal(t, "inactive", status)
+	// Regression checks: case-insensitive bearer, disallowed filter attr, duplicate email 409, value-less remove, reserved group refused
+	reqLower := httptest.NewRequest(http.MethodGet, "/api/scim/v2/Users", nil)
+	reqLower.Header.Set("Authorization", "bearer "+tok.Token)
+	recLower := httptest.NewRecorder()
+	r.ServeHTTP(recLower, reqLower)
+	assert.Equal(t, http.StatusOK, recLower.Code)
+
+	assert.Equal(t, http.StatusBadRequest, scimCall(r, tok.Token, http.MethodGet, `/Users?filter=displayName%20eq%20%22Ana%22`, "").Code)
+	assert.Equal(t, http.StatusBadRequest, scimCall(r, tok.Token, http.MethodGet, `/Groups?filter=userName%20eq%20%22ana@example.com%22`, "").Code)
+	assert.Equal(t, http.StatusConflict, scimCall(r, tok.Token, http.MethodPost, "/Groups", `{"displayName":"sidecar-owners"}`).Code)
+	assert.Equal(t, http.StatusConflict, scimCall(r, tok.Token, http.MethodPatch, "/Users/"+u2ID,
+		`{"Operations":[{"op":"replace","path":"userName","value":"ana@example.com"}]}`).Code)
+	rmExt := scimCall(r, tok.Token, http.MethodPatch, "/Users/"+u2ID,
+		`{"Operations":[{"op":"remove","path":"externalId"}]}`)
+	require.Equal(t, http.StatusOK, rmExt.Code, rmExt.Body.String())
+	var u2After map[string]any
+	require.NoError(t, json.Unmarshal(rmExt.Body.Bytes(), &u2After))
+	assert.Empty(t, u2After["externalId"])
+	assert.Equal(t, http.StatusBadRequest, scimCall(r, tok.Token, http.MethodPatch, "/Users/"+u2ID,
+		`{"Operations":[{"op":"replace","path":"unknownAttr","value":"x"}]}`).Code)
+
 
 	// Revoke token -> 401
 	delRec := adminCall(t, apiscim.DeleteToken, http.MethodDelete, "/api/scim/token")

@@ -319,12 +319,35 @@ export default function ApprovalRouting({ approval, groupOptions, groupsLoaded, 
               label="Sidecar owners can approve"
               description="Direct messages go to the Sidecar's owners. With no groups selected, only the owners can approve. The default Slack channel is never used."
               checked={Boolean(approval.owners)}
-              onChange={(event) => onChange({ owners: event.currentTarget.checked, groupsChosen: true })}
+              onChange={(event) => {
+                const nextOwners = event.currentTarget.checked
+                const maxCount = (nextOwners ? 1 : 0) + (approval.groups?.length ?? 0)
+                const nextMin = Number(approval.minApprovals) > maxCount ? (maxCount > 1 ? maxCount : '') : approval.minApprovals
+                const multi = (approval.allGroupsMustApprove && maxCount > 1) || Number(nextMin) > 1
+                onChange({
+                  owners: nextOwners,
+                  groupsChosen: true,
+                  allGroupsMustApprove: maxCount > 1 ? approval.allGroupsMustApprove : false,
+                  minApprovals: nextMin,
+                  distinctApprovers: multi ? approval.distinctApprovers : false,
+                })
+              }}
             />
             <ApprovalGroups
               options={groupOptions}
               value={approval.groups}
-              onChange={(groups) => onChange({ groups, groupsChosen: true })}
+              onChange={(groups) => {
+                const maxCount = (approval.owners ? 1 : 0) + (groups?.length ?? 0)
+                const nextMin = Number(approval.minApprovals) > maxCount ? (maxCount > 1 ? maxCount : '') : approval.minApprovals
+                const multi = (approval.allGroupsMustApprove && maxCount > 1) || Number(nextMin) > 1
+                onChange({
+                  groups,
+                  groupsChosen: true,
+                  allGroupsMustApprove: maxCount > 1 ? approval.allGroupsMustApprove : false,
+                  minApprovals: nextMin,
+                  distinctApprovers: multi ? approval.distinctApprovers : false,
+                })
+              }}
             />
             {((approval.owners ? 1 : 0) + (approval.groups?.length ?? 0) > 1 ||
               approval.allGroupsMustApprove ||

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/mail"
+	"slices"
 	"regexp"
 	"strconv"
 	"strings"
@@ -174,13 +175,14 @@ func writeSCIMError(c *gin.Context, status int, detail string) {
 
 // SCIMAuthMiddleware authenticates a SCIM 2.0 bearer token.
 func SCIMAuthMiddleware(c *gin.Context) {
-	hdr := c.GetHeader("Authorization")
-	raw, ok := strings.CutPrefix(hdr, "Bearer ")
-	if !ok || strings.TrimSpace(raw) == "" {
+	hdr := strings.TrimSpace(c.GetHeader("Authorization"))
+	scheme, raw, ok := strings.Cut(hdr, " ")
+	raw = strings.TrimSpace(raw)
+	if !ok || !strings.EqualFold(scheme, "Bearer") || raw == "" {
 		writeSCIMError(c, http.StatusUnauthorized, "missing bearer token")
 		return
 	}
-	tok, err := models.GetSCIMTokenByHash(models.DB, hashToken(strings.TrimSpace(raw)))
+	tok, err := models.GetSCIMTokenByHash(models.DB, hashToken(raw))
 	if err != nil {
 		if errors.Is(err, models.ErrNotFound) {
 			writeSCIMError(c, http.StatusUnauthorized, "invalid bearer token")
@@ -240,7 +242,7 @@ func ListSchemas(c *gin.Context) {
 
 var eqFilterRE = regexp.MustCompile(`(?i)^\s*([a-z0-9._]+)\s+eq\s+"([^"]*)"\s*$`)
 
-func parseEqFilter(raw string) (field, val string, err error) {
+func parseEqFilter(raw string, allowed ...string) (field, val string, err error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", "", nil
@@ -251,16 +253,20 @@ func parseEqFilter(raw string) (field, val string, err error) {
 	}
 	switch strings.ToLower(m[1]) {
 	case "username":
-		return "userName", m[2], nil
+		field = "userName"
 	case "emails.value", "emails":
-		return "email", m[2], nil
+		field = "email"
 	case "externalid":
-		return "externalId", m[2], nil
+		field = "externalId"
 	case "displayname":
-		return "displayName", m[2], nil
+		field = "displayName"
 	default:
 		return "", "", fmt.Errorf("unsupported filter attribute %q", m[1])
 	}
+	if len(allowed) > 0 && !slices.Contains(allowed, field) {
+		return "", "", fmt.Errorf("unsupported filter attribute %q", m[1])
+	}
+	return field, m[2], nil
 }
 
 func parsePagination(c *gin.Context) (startIndex, count int) {
@@ -363,7 +369,7 @@ func validBareEmail(email string) bool {
 // --- Users handlers ---
 
 func ListUsers(c *gin.Context) {
-	field, val, err := parseEqFilter(c.Query("filter"))
+	field, val, err := parseEqFilter(c.Query("filter"), "userName", "email", "externalId")
 	if err != nil {
 		writeSCIMError(c, http.StatusBadRequest, err.Error())
 		return
@@ -448,6 +454,10 @@ func ReplaceUser(c *gin.Context) {
 		writeSCIMError(c, http.StatusNotFound, "user not found")
 		return
 	}
+	if errors.Is(err, models.ErrAlreadyExists) {
+		writeSCIMError(c, http.StatusConflict, "another user already has this email")
+		return
+	}
 	if err != nil {
 		writeSCIMError(c, http.StatusInternalServerError, "failed updating user")
 		return
@@ -490,40 +500,66 @@ func PatchUser(c *gin.Context) {
 		ext = &s
 	}
 
-	applyField := func(path string, val any) {
+	applyField := func(path string, val any) error {
 		switch strings.ToLower(path) {
 		case "active":
 			switch v := val.(type) {
 			case bool:
 				active = v
 			case string:
-				active = strings.EqualFold(v, "true")
+				switch strings.ToLower(strings.TrimSpace(v)) {
+				case "true":
+					active = true
+				case "false":
+					active = false
+				default:
+					return fmt.Errorf("invalid active value %q", v)
+				}
+			default:
+				return fmt.Errorf("invalid active value")
 			}
 		case "username":
-			if s, ok := val.(string); ok && validBareEmail(strings.ToLower(strings.TrimSpace(s))) {
-				email = strings.ToLower(strings.TrimSpace(s))
+			s, ok := val.(string)
+			s = strings.ToLower(strings.TrimSpace(s))
+			if !ok || !validBareEmail(s) {
+				return fmt.Errorf("userName must be a valid email address")
 			}
+			email = s
 		case "displayname", "name.formatted":
-			if s, ok := val.(string); ok {
-				name = strings.TrimSpace(s)
+			s, ok := val.(string)
+			if !ok {
+				return fmt.Errorf("%s must be a string", path)
 			}
+			name = strings.TrimSpace(s)
 		case "externalid":
-			if s, ok := val.(string); ok {
-				s = strings.TrimSpace(s)
-				ext = &s
+			s, ok := val.(string)
+			if !ok {
+				return fmt.Errorf("externalId must be a string")
 			}
+			s = strings.TrimSpace(s)
+			ext = &s
 		case "emails":
-			if list, ok := val.([]any); ok {
-				for _, item := range list {
-					if m, ok := item.(map[string]any); ok {
-						if s, ok := m["value"].(string); ok && validBareEmail(strings.ToLower(strings.TrimSpace(s))) {
-							email = strings.ToLower(strings.TrimSpace(s))
-							break
-						}
+			list, ok := val.([]any)
+			if !ok {
+				return fmt.Errorf("emails must be an array")
+			}
+			applied := false
+			for _, item := range list {
+				if m, ok := item.(map[string]any); ok {
+					if s, ok := m["value"].(string); ok && validBareEmail(strings.ToLower(strings.TrimSpace(s))) {
+						email = strings.ToLower(strings.TrimSpace(s))
+						applied = true
+						break
 					}
 				}
 			}
+			if !applied {
+				return fmt.Errorf("emails must contain a valid email address")
+			}
+		default:
+			return fmt.Errorf("unsupported patch path %q", path)
 		}
+		return nil
 	}
 
 	for _, op := range req.Operations {
@@ -532,25 +568,54 @@ func PatchUser(c *gin.Context) {
 			writeSCIMError(c, http.StatusBadRequest, fmt.Sprintf("unsupported patch op %q", op.Op))
 			return
 		}
-		if len(op.Value) == 0 {
+		path := strings.TrimSpace(op.Path)
+		if verb == "remove" {
+			switch strings.ToLower(path) {
+			case "externalid":
+				empty := ""
+				ext = &empty
+			case "displayname", "name.formatted":
+				name = ""
+			default:
+				writeSCIMError(c, http.StatusBadRequest, fmt.Sprintf("unsupported remove path %q", op.Path))
+				return
+			}
 			continue
 		}
-		if strings.TrimSpace(op.Path) == "" {
+		if len(op.Value) == 0 {
+			writeSCIMError(c, http.StatusBadRequest, fmt.Sprintf("patch op %q requires a value", op.Op))
+			return
+		}
+		if path == "" {
 			var obj map[string]any
-			if err := json.Unmarshal(op.Value, &obj); err == nil {
-				for k, v := range obj {
-					applyField(k, v)
+			if err := json.Unmarshal(op.Value, &obj); err != nil {
+				writeSCIMError(c, http.StatusBadRequest, "pathless patch value must be an object")
+				return
+			}
+			for k, v := range obj {
+				if err := applyField(k, v); err != nil {
+					writeSCIMError(c, http.StatusBadRequest, err.Error())
+					return
 				}
 			}
 			continue
 		}
 		var v any
-		if err := json.Unmarshal(op.Value, &v); err == nil {
-			applyField(op.Path, v)
+		if err := json.Unmarshal(op.Value, &v); err != nil {
+			writeSCIMError(c, http.StatusBadRequest, "invalid patch value")
+			return
+		}
+		if err := applyField(path, v); err != nil {
+			writeSCIMError(c, http.StatusBadRequest, err.Error())
+			return
 		}
 	}
 
 	updated, err := models.UpdateSCIMUser(models.DB, scimOrgID(c), cur.ID, email, name, ext, active)
+	if errors.Is(err, models.ErrAlreadyExists) {
+		writeSCIMError(c, http.StatusConflict, "another user already has this email")
+		return
+	}
 	if err != nil {
 		writeSCIMError(c, http.StatusInternalServerError, "failed updating user")
 		return
@@ -617,7 +682,7 @@ func memberValues(members []scimGroupMemberPayload) []string {
 }
 
 func ListGroups(c *gin.Context) {
-	field, val, err := parseEqFilter(c.Query("filter"))
+	field, val, err := parseEqFilter(c.Query("filter"), "displayName", "externalId")
 	if err != nil {
 		writeSCIMError(c, http.StatusBadRequest, err.Error())
 		return

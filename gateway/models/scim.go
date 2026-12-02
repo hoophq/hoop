@@ -3,6 +3,7 @@ package models
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -24,7 +25,7 @@ func GetSCIMTokenByOrg(db *gorm.DB, orgID string) (*SCIMToken, error) {
 	var tok SCIMToken
 	err := db.Table("private.scim_tokens").Where("org_id = ?", orgID).First(&tok).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, ErrNotFound
+		return nil, fmt.Errorf("%w: %w", ErrNotFound, err)
 	}
 	return &tok, err
 }
@@ -33,7 +34,7 @@ func GetSCIMTokenByHash(db *gorm.DB, tokenHash string) (*SCIMToken, error) {
 	var tok SCIMToken
 	err := db.Table("private.scim_tokens").Where("token_hash = ?", tokenHash).First(&tok).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, ErrNotFound
+		return nil, fmt.Errorf("%w: %w", ErrNotFound, err)
 	}
 	return &tok, err
 }
@@ -220,6 +221,15 @@ func UpdateSCIMUser(db *gorm.DB, orgID, id, email, name string, externalID *stri
 		}
 		if email == "" {
 			email = cur.Email
+		} else if !strings.EqualFold(email, cur.Email) {
+			var dup bool
+			if err := tx.Raw(`SELECT EXISTS(SELECT 1 FROM private.users WHERE org_id = ? AND lower(email) = lower(?) AND id <> ?)`,
+				orgID, email, id).Scan(&dup).Error; err != nil {
+				return err
+			}
+			if dup {
+				return ErrAlreadyExists
+			}
 		}
 		if err := tx.Exec(`
 			UPDATE private.users SET email = ?, name = ?, status = ?, external_id = ?
@@ -374,6 +384,9 @@ func addGroupMembersTx(tx *gorm.DB, orgID, groupName string, memberIDs []string)
 
 func CreateSCIMGroup(db *gorm.DB, orgID, displayName, externalID string, memberIDs []string) (*SCIMGroup, error) {
 	displayName = strings.TrimSpace(displayName)
+	if strings.EqualFold(displayName, ReviewGroupSidecarOwners) {
+		return nil, ErrAlreadyExists
+	}
 	var ext sql.NullString
 	if externalID != "" {
 		ext = sql.NullString{String: externalID, Valid: true}
@@ -424,6 +437,8 @@ func ReplaceSCIMGroup(db *gorm.DB, orgID, id, displayName string, externalID *st
 		}
 		if displayName == "" {
 			displayName = cur.DisplayName
+		} else if strings.EqualFold(displayName, ReviewGroupSidecarOwners) {
+			return ErrAlreadyExists
 		}
 		if err := tx.Exec(`
 			UPDATE private.scim_groups SET display_name = ?, external_id = ?, updated_at = NOW()
@@ -465,6 +480,9 @@ func PatchSCIMGroup(db *gorm.DB, orgID, id string, newDisplayName *string, repla
 		name := cur.DisplayName
 		if newDisplayName != nil && strings.TrimSpace(*newDisplayName) != "" && strings.TrimSpace(*newDisplayName) != cur.DisplayName {
 			name = strings.TrimSpace(*newDisplayName)
+			if strings.EqualFold(name, ReviewGroupSidecarOwners) {
+				return ErrAlreadyExists
+			}
 			if err := tx.Exec(`UPDATE private.scim_groups SET display_name = ?, updated_at = NOW() WHERE org_id = ? AND id = ?`,
 				name, orgID, id).Error; err != nil {
 				return err

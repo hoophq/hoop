@@ -131,7 +131,7 @@ func (p *slackPlugin) performReview(ev *event, ctx *storagev2.Context, status mo
 	rev, err := reviewapi.DoReview(ctx, ev.msg.ID, status, nil, false, ev.msg.RejectionReason)
 	var msg string
 	switch err {
-	case reviewapi.ErrNotFound, reviewapi.ErrWrongState, reviewapi.ErrSelfApproval, reviewapi.ErrNotEligible:
+	case reviewapi.ErrNotFound, reviewapi.ErrWrongState, reviewapi.ErrSelfApproval, reviewapi.ErrNotEligible, reviewapi.ErrDistinctApproverRequired:
 		msg = reviewRefusalMessage(err)
 	case reviewapi.ErrExpired:
 		msg = reviewRefusalMessage(err)

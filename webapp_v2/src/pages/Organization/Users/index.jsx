@@ -466,7 +466,7 @@ export default function Users() {
                           <Group gap={6} wrap="nowrap">
                             <Text size="sm" c="dimmed">{visible}</Text>
                             <Tooltip label={preview + suffix} multiline maw={360}>
-                              <Badge variant="neutral" size="sm">+{rest} more</Badge>
+                              <Badge variant="light" color="gray" tag chip>+{rest} more</Badge>
                             </Tooltip>
                           </Group>
                         )

@@ -131,7 +131,9 @@ func (slackNotifier) Post(ctx context.Context, db *gorm.DB, orgID string, card R
 		if sid == "" && lookupByEmail && info.email != "" {
 			if found := lookupVouchedSlackID(ctx, svc, orgID, info.email); found != "" {
 				sid = found
-				_, _ = models.LinkUserSlackID(db.WithContext(ctx), orgID, u, sid)
+				if _, lerr := models.LinkUserSlackID(db.WithContext(ctx), orgID, u, sid); lerr != nil {
+					log.With("org", orgID, "user", u).Warnf("failed storing looked-up slack id, reason=%v", lerr)
+				}
 			}
 		}
 		if sid == "" {

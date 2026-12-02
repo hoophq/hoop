@@ -569,7 +569,7 @@ func reviewApproverGroups(db *gorm.DB, rev *Review) ([]string, error) {
 		groups = append(groups, rg.GroupName)
 	}
 	switch {
-	case rev.AccessRequestRuleName != nil && rev.ForceApprovalGroups != nil:
+	case (rev.AccessRequestRuleName != nil || rev.isSidecar()) && len(rev.ForceApprovalGroups) > 0:
 		groups = append(groups, rev.ForceApprovalGroups...)
 	case !rev.isSidecar():
 		var force pq.StringArray

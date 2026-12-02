@@ -309,6 +309,14 @@ func (p *slackPlugin) OnUpdate(oldState, newState plugintypes.PluginResource) er
 					log.Warnf("failed to rollback the initialization of slack %v, reason=%v", oldState.GetOrgID(), err)
 				}
 				return err
+			} else if oldSlackConfig.lookupByEmail != newSlackConfig.lookupByEmail {
+				if live := slack.GetServiceInstance(newState.GetOrgID()); live != nil {
+					live.SetLookupByEmail(newSlackConfig.lookupByEmail)
+				}
+				if cur, ok := p.running[newState.GetOrgID()]; ok {
+					cur.cfg = *newSlackConfig
+					p.running[newState.GetOrgID()] = cur
+				}
 			}
 		}
 	}

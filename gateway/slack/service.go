@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -27,7 +28,7 @@ type SlackService struct {
 	slackBotToken string
 	instanceID    string
 	apiURL        string
-	lookupByEmail bool
+	lookupByEmail atomic.Bool
 	ctx           context.Context
 	cancelFn      context.CancelFunc
 
@@ -56,15 +57,15 @@ func WithMessageStoreIn(db *gorm.DB) Option {
 // WithLookupByEmail enables automatic Slack user lookup by email (on login and
 // before first login for sidecar owner DMs). Default is false.
 func WithLookupByEmail(enabled bool) Option {
-	return func(s *SlackService) { s.lookupByEmail = enabled }
+	return func(s *SlackService) { s.lookupByEmail.Store(enabled) }
 }
 
 // LookupByEmailEnabled reports whether automatic email lookup is enabled for
 // this Slack integration.
-func (s *SlackService) LookupByEmailEnabled() bool { return s != nil && s.lookupByEmail }
+func (s *SlackService) LookupByEmailEnabled() bool { return s != nil && s.lookupByEmail.Load() }
 
 // SetLookupByEmail toggles automatic email lookup on an existing service instance.
-func (s *SlackService) SetLookupByEmail(enabled bool) { s.lookupByEmail = enabled }
+func (s *SlackService) SetLookupByEmail(enabled bool) { s.lookupByEmail.Store(enabled) }
 
 // messages is the store in use: the configured one, else process memory.
 func (s *SlackService) messages() messageStore {
