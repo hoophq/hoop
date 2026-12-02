@@ -36,6 +36,7 @@ import OnboardingStart from '@/pages/Onboarding'
 import OnboardingProtectionRules from '@/pages/Onboarding/ProtectionRules'
 import OnboardingResourceProviders from '@/pages/Onboarding/ResourceProviders'
 import OnboardingSetup from '@/pages/Onboarding/Setup'
+import OnboardingUnsupportedResource from '@/pages/Onboarding/Setup/UnsupportedResource'
 import OnboardingLayout from '@/layout/OnboardingLayout'
 import SettingsAuditLogs from '@/pages/Settings/AuditLogs'
 import SettingsServerLogs from '@/pages/Settings/ServerLogs'
@@ -772,7 +773,11 @@ function Router() {
                 <ResourceSetup onboarding />
               </Guard>
             }
-            cljs={<Navigate to="/onboarding/setup" replace />}
+            cljs={
+              <Guard adminOnly>
+                <OnboardingUnsupportedResource />
+              </Guard>
+            }
           />
         }
       />
