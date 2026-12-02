@@ -35,6 +35,7 @@ var (
 	ErrUnknownStatus        = errors.New("unknown status")
 	ErrNoTimeWindow         = errors.New("an approval request bound to a listener takes no time window")
 	ErrExpired              = errors.New("approval request expired")
+	ErrDistinctApproverRequired = errors.New("a different approver is required for each approval group")
 )
 
 type TransportReleaseConnectionFunc func(orgID, sid, reviewOwnerSlackID, reviewStatus, rejectReason, rejectedBy string)
@@ -276,7 +277,7 @@ func (h *handler) ReviewByIdOrSid(c *gin.Context) {
 	case ErrNotFound:
 		// The GET answer, so a hidden review reads as one that does not exist.
 		c.JSON(http.StatusNotFound, gin.H{"message": models.ErrNotFound.Error()})
-	case ErrNotEligible, ErrSelfApproval, ErrWrongState, ErrNoTimeWindow, ErrExpired:
+	case ErrNotEligible, ErrSelfApproval, ErrWrongState, ErrNoTimeWindow, ErrExpired, ErrDistinctApproverRequired:
 		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
 	case ErrForbidden:
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"message": "access denied"})
@@ -554,7 +555,7 @@ func doForcedReview(ctx *storagev2.Context, rev *models.Review, connection *mode
 	// The nil check is load-bearing: force review is reachable through the API
 	// for a review that has no rule name and no connection, and without it that
 	// dereferences nil and takes the process down.
-	if rev.AccessRequestRuleName != nil && rev.ForceApprovalGroups != nil {
+	if (rev.AccessRequestRuleName != nil || IsSidecarReview(rev)) && rev.ForceApprovalGroups != nil {
 		forceApproveGroups = rev.ForceApprovalGroups
 	} else if connection != nil && connection.ForceApproveGroups != nil {
 		forceApproveGroups = connection.ForceApproveGroups
@@ -620,22 +621,54 @@ func doIndividualReview(ctx *storagev2.Context, rev *models.Review, connection *
 	}
 
 	var isEligibleReviewer bool
-	for i, r := range rev.ReviewGroups {
-		// if it contains any group name, it's eligible
-		if slices.Contains(ctx.UserGroups, r.GroupName) {
-			isEligibleReviewer = true
-
-			rev.ReviewGroups[i].Status = status
-			rev.ReviewGroups[i].OwnerID = ptr.String(ctx.UserID)
-			rev.ReviewGroups[i].OwnerEmail = ptr.String(ctx.UserEmail)
-			rev.ReviewGroups[i].OwnerName = ptr.String(ctx.UserName)
-			rev.ReviewGroups[i].OwnerSlackID = ptr.String(ctx.SlackID)
-			rev.ReviewGroups[i].ReviewedAt = &reviewedAt
+	if rev.DistinctApprovers && status == models.ReviewStatusApproved {
+		approvedOwners := map[string]struct{}{}
+		for _, r := range rev.ReviewGroups {
+			if r.Status == models.ReviewStatusApproved && r.OwnerID != nil && *r.OwnerID != "" {
+				approvedOwners[*r.OwnerID] = struct{}{}
+			}
 		}
+		if _, alreadyApproved := approvedOwners[ctx.UserID]; alreadyApproved {
+			return nil, ErrDistinctApproverRequired
+		}
+		claimed := false
+		for i, r := range rev.ReviewGroups {
+			if !claimed && r.Status != models.ReviewStatusApproved && slices.Contains(ctx.UserGroups, r.GroupName) {
+				isEligibleReviewer = true
+				claimed = true
+				rev.ReviewGroups[i].Status = status
+				rev.ReviewGroups[i].OwnerID = ptr.String(ctx.UserID)
+				rev.ReviewGroups[i].OwnerEmail = ptr.String(ctx.UserEmail)
+				rev.ReviewGroups[i].OwnerName = ptr.String(ctx.UserName)
+				rev.ReviewGroups[i].OwnerSlackID = ptr.String(ctx.SlackID)
+				rev.ReviewGroups[i].ReviewedAt = &reviewedAt
+			}
+		}
+		distinctOwners := map[string]struct{}{}
+		for _, r := range rev.ReviewGroups {
+			if r.Status == models.ReviewStatusApproved && r.OwnerID != nil && *r.OwnerID != "" {
+				distinctOwners[*r.OwnerID] = struct{}{}
+			}
+		}
+		approvedCount = len(distinctOwners)
+	} else {
+		for i, r := range rev.ReviewGroups {
+			// if it contains any group name, it's eligible
+			if slices.Contains(ctx.UserGroups, r.GroupName) {
+				isEligibleReviewer = true
 
-		// count approved reviews
-		if rev.ReviewGroups[i].Status == models.ReviewStatusApproved {
-			approvedCount++
+				rev.ReviewGroups[i].Status = status
+				rev.ReviewGroups[i].OwnerID = ptr.String(ctx.UserID)
+				rev.ReviewGroups[i].OwnerEmail = ptr.String(ctx.UserEmail)
+				rev.ReviewGroups[i].OwnerName = ptr.String(ctx.UserName)
+				rev.ReviewGroups[i].OwnerSlackID = ptr.String(ctx.SlackID)
+				rev.ReviewGroups[i].ReviewedAt = &reviewedAt
+			}
+
+			// count approved reviews
+			if rev.ReviewGroups[i].Status == models.ReviewStatusApproved {
+				approvedCount++
+			}
 		}
 	}
 

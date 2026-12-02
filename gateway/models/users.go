@@ -283,7 +283,7 @@ func UpdateUserAndUserGroups(user *User, userGroups []UserGroup) error {
 
 	// create new user groups
 	if len(userGroups) > 0 {
-		if err := tx.Create(&userGroups).Error; err != nil {
+		if err := tx.CreateInBatches(&userGroups, userGroupInsertBatchSize).Error; err != nil {
 			tx.Rollback()
 			return err
 		}

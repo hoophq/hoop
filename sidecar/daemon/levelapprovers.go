@@ -71,6 +71,16 @@ type LevelApprover struct {
 	// (1 when unset, matching Access Request Rules). Refused beside
 	// AllGroupsMustApprove.
 	MinApprovals int `json:"min_approvals,omitempty" cap:"analyzer_approver_min_approvals"`
+
+	// ForceGroups are break-glass groups whose members can force-approve a
+	// multi-group review in a single decision. The control plane reads them;
+	// the sidecar files the level and never the groups.
+	ForceGroups []string `json:"force_groups,omitempty" cap:"analyzer_approver_force_groups"`
+
+	// DistinctApprovers requires a different human user for each approved
+	// group on a multi-group review (second pair of eyes). The control plane
+	// reads it; the sidecar files the level and never this flag.
+	DistinctApprovers bool `json:"distinct_approvers,omitempty" cap:"analyzer_approver_distinct_approvers"`
 }
 
 // CapabilityApprovalRouting means this build decodes approvers.<level>.routing.
@@ -104,6 +114,12 @@ const CapabilityApproverEscalate = "analyzer_approver_escalate"
 // for builds with approvers and without this cap; builds without approvers are
 // refused.
 const CapabilityApproverMinApprovals = "analyzer_approver_min_approvals"
+
+// CapabilityApproverForceGroups means this build decodes approvers.<level>.force_groups.
+const CapabilityApproverForceGroups = "analyzer_approver_force_groups"
+
+// CapabilityApproverDistinctApprovers means this build decodes approvers.<level>.distinct_approvers.
+const CapabilityApproverDistinctApprovers = "analyzer_approver_distinct_approvers"
 
 // Bounds of ApprovalEscalation.AfterSec: one minute to seven days, matching
 // the sidecar review TTL bounds on the control plane.
@@ -193,6 +209,18 @@ func (a *LevelApprovers) escalates() bool {
 func (a *LevelApprovers) hasMinApprovals() bool {
 	return a != nil && slices.ContainsFunc([]*LevelApprover{a.High, a.Medium, a.Low},
 		func(l *LevelApprover) bool { return l != nil && (l.AllGroupsMustApprove || l.MinApprovals != 0) })
+}
+
+// hasForceGroups reports a block where some level sets force_groups.
+func (a *LevelApprovers) hasForceGroups() bool {
+	return a != nil && slices.ContainsFunc([]*LevelApprover{a.High, a.Medium, a.Low},
+		func(l *LevelApprover) bool { return l != nil && len(l.ForceGroups) > 0 })
+}
+
+// hasDistinctApprovers reports a block where some level sets distinct_approvers.
+func (a *LevelApprovers) hasDistinctApprovers() bool {
+	return a != nil && slices.ContainsFunc([]*LevelApprover{a.High, a.Medium, a.Low},
+		func(l *LevelApprover) bool { return l != nil && l.DistinctApprovers })
 }
 
 // routedLevels lists the held levels whose human approver sets routing:
@@ -367,6 +395,7 @@ func validateLevelApprovers(la *LaneAnalyzerConfig, where string) []string {
 		problems = append(problems, validateOwners(a, at)...)
 		problems = append(problems, validateEscalate(a, at)...)
 		problems = append(problems, validateMinApprovals(a, at)...)
+		problems = append(problems, validateForceAndDistinct(a, at)...)
 	}
 	return problems
 }
@@ -494,6 +523,32 @@ func validateMinApprovals(a *LevelApprover, at string) []string {
 	return problems
 }
 
+// validateForceAndDistinct refuses force_groups / distinct_approvers where
+// invalid, matching Access Request Rules and CODEOWNERS semantics.
+func validateForceAndDistinct(a *LevelApprover, at string) []string {
+	var problems []string
+	if len(a.ForceGroups) > 0 {
+		if a.Type == analyzer.ApproverAIAgent {
+			problems = append(problems, fmt.Sprintf("%s: force_groups name people nobody asks, and the type is %q",
+				at, analyzer.ApproverAIAgent))
+		}
+		for i, g := range a.ForceGroups {
+			if strings.TrimSpace(g) == "" {
+				problems = append(problems, fmt.Sprintf("%s: force_groups[%d] is blank", at, i))
+			}
+		}
+	}
+	if a.DistinctApprovers {
+		if a.Type == analyzer.ApproverAIAgent {
+			problems = append(problems, fmt.Sprintf("%s: distinct_approvers does not apply to type %q",
+				at, analyzer.ApproverAIAgent))
+		} else if !a.AllGroupsMustApprove && a.MinApprovals < 2 {
+			problems = append(problems, fmt.Sprintf("%s: distinct_approvers requires all_groups_must_approve or min_approvals >= 2", at))
+		}
+	}
+	return problems
+}
+
 func staticApproverGroupCount(a *LevelApprover) int {
 	seen := map[string]struct{}{}
 	for _, g := range a.Groups {
@@ -588,7 +643,9 @@ func ServeLevelApprovers(cfg Config, hs Handshake) Config {
 		stripOwners := !hs.grants(CapabilityApproverOwners, since)
 		stripEscalate := !hs.grants(CapabilityApproverEscalate, since)
 		stripMin := !hs.grants(CapabilityApproverMinApprovals, since)
-		if !stripNotify && !stripOwners && !stripEscalate && !stripMin {
+		stripForce := !hs.grants(CapabilityApproverForceGroups, since)
+		stripDistinct := !hs.grants(CapabilityApproverDistinctApprovers, since)
+		if !stripNotify && !stripOwners && !stripEscalate && !stripMin && !stripForce && !stripDistinct {
 			return cfg
 		}
 		return mapLevelApprovers(cfg, func(a *LevelApprover) bool {
@@ -610,6 +667,14 @@ func ServeLevelApprovers(cfg Config, hs Handshake) Config {
 				a.MinApprovals = 0
 				changed = true
 			}
+			if stripForce && len(a.ForceGroups) > 0 {
+				a.ForceGroups = nil
+				changed = true
+			}
+			if stripDistinct && a.DistinctApprovers {
+				a.DistinctApprovers = false
+				changed = true
+			}
 			return changed
 		})
 	}
@@ -618,7 +683,8 @@ func ServeLevelApprovers(cfg Config, hs Handshake) Config {
 		if l.Analyzer == nil || l.Analyzer.Approvers == nil || l.Analyzer.ApprovalRule == "" ||
 			l.Analyzer.Approvers.routes() || l.Analyzer.Approvers.notifies() ||
 			l.Analyzer.Approvers.hasOwners() || l.Analyzer.Approvers.escalates() ||
-			l.Analyzer.Approvers.hasMinApprovals() {
+			l.Analyzer.Approvers.hasMinApprovals() || l.Analyzer.Approvers.hasForceGroups() ||
+			l.Analyzer.Approvers.hasDistinctApprovers() {
 			continue
 		}
 		if listeners == nil {

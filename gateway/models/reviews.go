@@ -100,6 +100,7 @@ type Review struct {
 	AccessRequestRuleName *string        `gorm:"column:access_request_rule_name"`
 	ForceApprovalGroups   pq.StringArray `gorm:"column:force_approval_groups;type:text[]"`
 	MinApprovals          *int           `gorm:"column:min_approvals"`
+	DistinctApprovers     bool           `gorm:"column:distinct_approvers"`
 
 	CreatedAt       time.Time         `gorm:"column:created_at"`
 	RevokedAt       *time.Time        `gorm:"column:revoked_at"`
@@ -369,7 +370,7 @@ const reviewVisibilityCondition = `
 			)
 		)
 		OR CASE
-			WHEN rv.access_request_rule_name IS NOT NULL AND rv.force_approval_groups IS NOT NULL
+			WHEN (rv.access_request_rule_name IS NOT NULL OR COALESCE(rv.listener_name, '') <> '') AND rv.force_approval_groups IS NOT NULL
 				THEN rv.force_approval_groups && (?)::text[]
 			ELSE COALESCE(rv.listener_name, '') = '' AND EXISTS (
 				SELECT 1 FROM private.connections AS fc
@@ -405,7 +406,7 @@ func getReviewByIdOrSid(db *gorm.DB, orgID, id string, viewer *ReviewViewer) (*R
 		id, org_id, session_id, connection_name, connection_id, sidecar_id, listener_name,
 		type, access_duration_sec, status,
 		blob_input_id, input_env_vars, input_client_args, time_window, access_request_rule_name,
-		force_approval_groups, min_approvals, owner_id, owner_email, owner_name, owner_slack_id,
+		force_approval_groups, min_approvals, distinct_approvers, owner_id, owner_email, owner_name, owner_slack_id,
 		( SELECT jsonb_agg(
 				jsonb_build_object(
 					'id', rg.id,
@@ -448,7 +449,7 @@ func ListReviews(db *gorm.DB, orgID string, viewer ReviewViewer) (*[]Review, err
 		id, org_id, session_id, connection_name, connection_id, sidecar_id, listener_name,
 		type, access_duration_sec, status,
 		blob_input_id, input_env_vars, input_client_args, access_request_rule_name,
-		force_approval_groups, min_approvals, owner_id, owner_email, owner_name, owner_slack_id,
+		force_approval_groups, min_approvals, distinct_approvers, owner_id, owner_email, owner_name, owner_slack_id,
 		( SELECT jsonb_agg(
 				jsonb_build_object(
 					'id', rg.id,
@@ -832,7 +833,7 @@ const sidecarReviewSelect = `
 		id, org_id, session_id, connection_name, connection_id, sidecar_id, listener_name,
 		statement_hash, type, access_duration_sec, status,
 		blob_input_id, input_env_vars, input_client_args, time_window, access_request_rule_name,
-		force_approval_groups, min_approvals, owner_id, owner_email, owner_name, owner_slack_id,
+		force_approval_groups, min_approvals, distinct_approvers, owner_id, owner_email, owner_name, owner_slack_id,
 		( SELECT jsonb_agg(
 				jsonb_build_object(
 					'id', rg.id,

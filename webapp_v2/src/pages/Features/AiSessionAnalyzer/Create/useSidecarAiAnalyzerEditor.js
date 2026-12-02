@@ -71,6 +71,8 @@ const emptyApproval = () => ({
   owners: false,
   allGroupsMustApprove: false,
   minApprovals: '',
+  distinctApprovers: false,
+  forceGroups: [],
   groupsChosen: false,
   prompt: '',
   routing: emptyRouting(),
@@ -238,10 +240,18 @@ function approverToSpec(approval) {
   if (approval.approver === APPROVER_HUMAN) {
     const escalate = escalateToSpec(approval.escalate)
     const applyCount = (entry) => {
+      const multi = approval.allGroupsMustApprove || Number(approval.minApprovals) > 1
       if (approval.allGroupsMustApprove) {
         entry.all_groups_must_approve = true
       } else if (Number(approval.minApprovals) > 1) {
         entry.min_approvals = Math.round(Number(approval.minApprovals))
+      }
+      if (multi && approval.distinctApprovers) {
+        entry.distinct_approvers = true
+      }
+      const forceGroups = (approval.forceGroups ?? []).map((g) => g.trim()).filter(Boolean)
+      if (forceGroups.length > 0) {
+        entry.force_groups = forceGroups
       }
       if (escalate) entry.escalate = escalate
       return entry

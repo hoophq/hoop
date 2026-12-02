@@ -348,11 +348,34 @@ export default function ApprovalRouting({ approval, groupOptions, groupsLoaded, 
                     min={1}
                     max={Math.max(1, (approval.owners ? 1 : 0) + (approval.groups?.length ?? 0))}
                     value={approval.minApprovals ?? ''}
-                    onChange={(value) => onChange({ minApprovals: value === '' ? '' : Number(value) })}
+                    onChange={(value) =>
+                      onChange({
+                        minApprovals: value === '' ? '' : Number(value),
+                        distinctApprovers: Number(value) > 1 ? approval.distinctApprovers : false,
+                      })
+                    }
+                  />
+                )}
+                {(approval.allGroupsMustApprove || Number(approval.minApprovals) > 1) && (
+                  <Switch
+                    label="Require distinct approvers"
+                    description="Each approval group must be approved by a different person (second pair of eyes)."
+                    checked={Boolean(approval.distinctApprovers)}
+                    onChange={(event) => onChange({ distinctApprovers: event.currentTarget.checked })}
                   />
                 )}
               </Stack>
             )}
+            <MultiSelect
+              label="Break-glass override groups"
+              description="Optional groups whose members can force-approve a multi-group review in one step."
+              placeholder="No break-glass groups"
+              data={groupOptions}
+              value={approval.forceGroups ?? []}
+              onChange={(forceGroups) => onChange({ forceGroups })}
+              searchable
+              clearable
+            />
             <Notify routing={routing} onRoute={setRoute} />
           </>
         )

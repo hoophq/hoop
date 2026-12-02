@@ -22749,6 +22749,72 @@ const docTemplate = `{
                 }
             }
         },
+        "openapi.SidecarOPAApproval": {
+            "type": "object",
+            "properties": {
+                "all_groups_must_approve": {
+                    "type": "boolean"
+                },
+                "distinct_approvers": {
+                    "type": "boolean"
+                },
+                "escalate": {
+                    "$ref": "#/definitions/openapi.SidecarOPAEscalate"
+                },
+                "force_groups": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "groups": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "min_approvals": {
+                    "type": "integer"
+                },
+                "notify": {
+                    "$ref": "#/definitions/openapi.SidecarOPANotify"
+                },
+                "owners": {
+                    "type": "boolean"
+                },
+                "reason": {
+                    "type": "string"
+                }
+            }
+        },
+        "openapi.SidecarOPAEscalate": {
+            "type": "object",
+            "properties": {
+                "after_sec": {
+                    "type": "integer"
+                },
+                "groups": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "openapi.SidecarOPANotify": {
+            "type": "object",
+            "properties": {
+                "channels": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "delivery": {
+                    "type": "string"
+                }
+            }
+        },
         "openapi.SidecarOwner": {
             "type": "object",
             "properties": {
@@ -22977,6 +23043,14 @@ const docTemplate = `{
                     "description": "The sidecar listener the statement arrived on, at most 1024 bytes",
                     "type": "string",
                     "example": "appdb"
+                },
+                "opa_approval": {
+                    "description": "Approval policy returned by a post-analyzer OPA decide rule (` + "`" + `hold: true` + "`" + `).\nAccepted only when the listener's composed configuration enables OPA and\nsets this risk_level to defer.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/openapi.SidecarOPAApproval"
+                        }
+                    ]
                 },
                 "payload": {
                     "description": "The statement to approve, base64 encoded",

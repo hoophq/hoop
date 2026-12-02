@@ -642,6 +642,36 @@ type SidecarReviewRequest struct {
 	// subject or an email. Sent only for a level with AI routing; every user
 	// it names is never routed to nor notified. At most 256 characters
 	Principal string `json:"principal,omitempty" binding:"max=256" example:"ana@example.com"`
+	// Approval policy returned by a post-analyzer OPA decide rule (`hold: true`).
+	// Accepted only when the listener's composed configuration enables OPA and
+	// sets this risk_level to defer.
+	OPAApproval *SidecarOPAApproval `json:"opa_approval,omitempty"`
+}
+
+// SidecarOPAApproval is the dynamic approver policy returned by OPA on PhaseDecide.
+type SidecarOPAApproval struct {
+	Owners               bool                `json:"owners,omitempty"`
+	Groups               []string            `json:"groups,omitempty"`
+	AllGroupsMustApprove bool                `json:"all_groups_must_approve,omitempty"`
+	MinApprovals         int                 `json:"min_approvals,omitempty"`
+	DistinctApprovers    bool                `json:"distinct_approvers,omitempty"`
+	ForceGroups          []string            `json:"force_groups,omitempty"`
+	Notify               *SidecarOPANotify   `json:"notify,omitempty"`
+	Escalate             *SidecarOPAEscalate `json:"escalate,omitempty"`
+	Reason               string              `json:"reason,omitempty"`
+}
+
+// SidecarOPANotify is an optional notification override returned by OPA.
+type SidecarOPANotify struct {
+	Delivery string   `json:"delivery,omitempty"`
+	Channels []string `json:"channels,omitempty"`
+}
+
+// SidecarOPAEscalate is an optional escalation override returned by OPA.
+type SidecarOPAEscalate struct {
+	AfterSec int      `json:"after_sec,omitempty"`
+	Groups   []string `json:"groups,omitempty"`
+
 }
 
 // SidecarReviewClaimRequest is the optional body of a claim. An empty body

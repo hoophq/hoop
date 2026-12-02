@@ -206,6 +206,10 @@ func checkFilingFields(req openapi.SidecarReviewRequest) error {
 		return errors.New("approval_rule or risk_level is required")
 	case req.RiskLevel == "" && req.Handoff:
 		return errors.New("handoff is read only with risk_level")
+	case req.RiskLevel == "" && req.OPAApproval != nil:
+		return errors.New("opa_approval is read only with risk_level")
+	case req.Handoff && req.OPAApproval != nil:
+		return errors.New("handoff and opa_approval are exclusive")
 	case req.RiskLevel == "":
 		return nil
 	case !analyzer.RiskLevel(req.RiskLevel).Valid():
@@ -222,7 +226,23 @@ func checkFilingFields(req openapi.SidecarReviewRequest) error {
 // level's hand-off agent selected the hold.
 func postLevelReview(c *gin.Context, sidecar *models.Sidecar, req openapi.SidecarReviewRequest, statement []byte) {
 	level := analyzer.RiskLevel(req.RiskLevel)
-	approver, ruleName, protocol, err := authorizedRiskLevel(models.DB, sidecar, req.ListenerName, level, req.Handoff)
+	var (
+		approver         *daemon.LevelApprover
+		ruleName         string
+		protocol         string
+		noDefaultChannel bool
+		err              error
+	)
+	if req.OPAApproval != nil {
+		var fallback *daemon.LevelApprover
+		fallback, ruleName, protocol, err = authorizedOPADecideLevel(models.DB, sidecar, req.ListenerName, level)
+		if err == nil {
+			approver, err = approverFromOPA(req.OPAApproval, fallback)
+			noDefaultChannel = true
+		}
+	} else {
+		approver, ruleName, protocol, err = authorizedRiskLevel(models.DB, sidecar, req.ListenerName, level, req.Handoff)
+	}
 	if err != nil {
 		var refusal levelNotAuthorized
 		if errors.As(err, &refusal) {
@@ -235,14 +255,17 @@ func postLevelReview(c *gin.Context, sidecar *models.Sidecar, req openapi.Sideca
 	label := fmt.Sprintf("the %s risk level", level)
 	if req.Handoff {
 		label += " through a hand-off"
+	} else if req.OPAApproval != nil {
+		label += " through OPA"
 	}
 	filing := sidecarFiling{
-		key:        models.SidecarReviewKey{RiskLevel: string(level), ViaHandoff: req.Handoff},
-		label:      label,
-		policy:     services.ReviewPolicyForLevel(sidecar.OrgID, approver),
-		level:      string(level),
-		viaHandoff: req.Handoff,
-		protocol:   protocol,
+		key:              models.SidecarReviewKey{RiskLevel: string(level), ViaHandoff: req.Handoff},
+		label:            label,
+		policy:           services.ReviewPolicyForLevel(sidecar.OrgID, approver),
+		level:            string(level),
+		viaHandoff:       req.Handoff,
+		protocol:         protocol,
+		noDefaultChannel: noDefaultChannel,
 	}
 	// A level with routing files to the groups the routing step selects,
 	// once fileHeldStatement knows the review is new.
@@ -251,11 +274,11 @@ func postLevelReview(c *gin.Context, sidecar *models.Sidecar, req openapi.Sideca
 		filing.approver = approver
 	}
 	// A level with static groups and notify, or with owners, plans who is
-	// told at the same point. An owner level defaults to Slack direct messages
-	// and never uses the organization default channel.
-	if approver != nil && approver.Routing == nil && (len(approver.Notify) > 0 || approver.Owners) {
+	// told at the same point. An owner level (or OPA-selected hold) defaults
+	// to Slack direct messages and never uses the organization default channel.
+	if approver != nil && approver.Routing == nil && (len(approver.Notify) > 0 || approver.Owners || noDefaultChannel) {
 		notifyMap := approver.Notify
-		if approver.Owners && len(notifyMap) == 0 {
+		if len(notifyMap) == 0 {
 			notifyMap = map[string]daemon.NotifyRoute{daemon.NotifySlack: {Delivery: daemon.DeliveryDM}}
 		}
 		filing.notify = &daemon.ApprovalRouting{Candidates: approver.Groups, Notify: notifyMap}
@@ -264,6 +287,12 @@ func postLevelReview(c *gin.Context, sidecar *models.Sidecar, req openapi.Sideca
 	if approver != nil && approver.Escalate != nil {
 		filing.escalateAfterSec = approver.Escalate.AfterSec
 		filing.escalateGroups = models.StripReservedReviewGroups(services.NormalizeReviewerGroups(approver.Escalate.Groups))
+	}
+	if approver != nil {
+		if fg := models.StripReservedReviewGroups(services.NormalizeReviewerGroups(approver.ForceGroups)); len(fg) > 0 {
+			filing.forceGroups = fg
+		}
+		filing.distinctApprovers = approver.DistinctApprovers
 	}
 	// The limits are those of the block's approval_rule: an older build files
 	// this level under that rule, so both builds get the same limits.
@@ -809,7 +838,7 @@ func notifyFiling(ctx context.Context, sidecar *models.Sidecar, req openapi.Side
 		RiskLevel:            filing.level,
 		Routing:              *filing.notify,
 		IncludeSidecarOwners: filing.includeOwners,
-		NoDefaultChannel:     filing.includeOwners,
+		NoDefaultChannel:     filing.includeOwners || filing.noDefaultChannel,
 	})
 }
 
@@ -1071,6 +1100,80 @@ func authorizedRiskLevel(db *gorm.DB, sidecar *models.Sidecar, listenerName stri
 	return block.LevelApprover(level), block.ApprovalRule, protocol, nil
 }
 
+// authorizedOPADecideLevel authorizes a filing carrying opa_approval: the
+// composed sidecar config must enable OPA on this listener and set this risk
+// level's action to defer.
+func authorizedOPADecideLevel(db *gorm.DB, sidecar *models.Sidecar, listenerName string,
+	level analyzer.RiskLevel) (*daemon.LevelApprover, string, string, error) {
+	var cfg daemon.Config
+	if db == nil {
+		cfg = daemon.Config(sidecar.Configuration)
+	} else {
+		composed, err := services.ComposeSidecarConfiguration(db, sidecar)
+		if err != nil {
+			return nil, "", "", fmt.Errorf("failed composing the sidecar configuration: %w", err)
+		}
+		cfg = composed
+	}
+	var matched *daemon.ListenerConfig
+	matches := 0
+	for i := range cfg.Listeners {
+		if cfg.Listeners[i].Name == listenerName {
+			matches++
+			matched = &cfg.Listeners[i]
+		}
+	}
+	if matches != 1 || matched.Analyzer == nil {
+		return nil, "", "", levelNotAuthorized{listenerName: listenerName, level: string(level)}
+	}
+	hasOPA := (matched.OPA != nil && matched.OPA.URL != "") || (matched.OPA == nil && cfg.OPA != nil && cfg.OPA.URL != "")
+	if !hasOPA || analyzer.Action(services.LevelAction(matched.Analyzer, level)).Canonical() != analyzer.ActionDefer {
+		return nil, "", "", levelNotAuthorized{listenerName: listenerName, level: string(level)}
+	}
+	return matched.Analyzer.LevelApprover(level), matched.Analyzer.ApprovalRule, matched.Protocol, nil
+}
+
+// approverFromOPA turns an OPA decide-phase approval decision into a
+// LevelApprover. When OPA sets neither owners nor groups, it falls back to
+// fallback (the listener's static approver for that level, or admin if none).
+func approverFromOPA(opa *openapi.SidecarOPAApproval, fallback *daemon.LevelApprover) (*daemon.LevelApprover, error) {
+	groups := models.StripReservedReviewGroups(services.NormalizeReviewerGroups(opa.Groups))
+	if !opa.Owners && len(groups) == 0 {
+		if fallback != nil && fallback.Type == analyzer.ApproverHuman {
+			cp := *fallback
+			return &cp, nil
+		}
+		return &daemon.LevelApprover{Type: analyzer.ApproverHuman}, nil
+	}
+	out := &daemon.LevelApprover{
+		Type:                 analyzer.ApproverHuman,
+		Owners:               opa.Owners,
+		Groups:               groups,
+		AllGroupsMustApprove: opa.AllGroupsMustApprove,
+		MinApprovals:         opa.MinApprovals,
+		DistinctApprovers:    opa.DistinctApprovers,
+		ForceGroups:          models.StripReservedReviewGroups(services.NormalizeReviewerGroups(opa.ForceGroups)),
+	}
+	if opa.Notify != nil {
+		delivery := daemon.NotifyRoute{Delivery: opa.Notify.Delivery}.EffectiveDelivery()
+		out.Notify = map[string]daemon.NotifyRoute{
+			daemon.NotifySlack: {
+				Delivery:           delivery,
+				ChannelsCandidates: opa.Notify.Channels,
+			},
+		}
+	}
+	if opa.Escalate != nil && len(opa.Escalate.Groups) > 0 &&
+		opa.Escalate.AfterSec >= daemon.MinEscalationDelaySec &&
+		opa.Escalate.AfterSec <= daemon.MaxEscalationDelaySec {
+		out.Escalate = &daemon.ApprovalEscalation{
+			AfterSec: opa.Escalate.AfterSec,
+			Groups:   models.StripReservedReviewGroups(services.NormalizeReviewerGroups(opa.Escalate.Groups)),
+		}
+	}
+	return out, nil
+}
+
 // composedListeners are the listeners of the document served to this
 // sidecar: composed with its bound rules. Without a database (the
 // authorization table tests), the stored ones.
@@ -1166,6 +1269,9 @@ type sidecarFiling struct {
 	viaHandoff              bool
 	policy                  *services.ReviewPolicy
 	forceGroups             pq.StringArray
+	distinctApprovers       bool
+	// noDefaultChannel disables the org default channel fallback (used for OPA holds).
+	noDefaultChannel bool
 	pendingTTL, approvalTTL *int
 	// protocol is the listener's protocol, set under a risk level.
 	protocol string
@@ -1279,6 +1385,7 @@ func newSidecarReview(sidecar *models.Sidecar, listenerName, sessionID, statemen
 		MinApprovals:          &filing.policy.MinApprovals,
 		ReviewGroups:          filing.policy.Groups,
 		ForceApprovalGroups:   filing.forceGroups,
+		DistinctApprovers:     filing.distinctApprovers,
 		AccessRequestRuleName: filing.ruleName,
 		RiskLevel:             sql.NullString{String: filing.level, Valid: filing.level != ""},
 		ViaHandoff:            filing.viaHandoff,

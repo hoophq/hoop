@@ -9439,6 +9439,72 @@
         },
         "type": "object"
       },
+      "openapi.SidecarOPAApproval": {
+        "properties": {
+          "all_groups_must_approve": {
+            "type": "boolean"
+          },
+          "distinct_approvers": {
+            "type": "boolean"
+          },
+          "escalate": {
+            "$ref": "#/components/schemas/openapi.SidecarOPAEscalate"
+          },
+          "force_groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "min_approvals": {
+            "type": "integer"
+          },
+          "notify": {
+            "$ref": "#/components/schemas/openapi.SidecarOPANotify"
+          },
+          "owners": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.SidecarOPAEscalate": {
+        "properties": {
+          "after_sec": {
+            "type": "integer"
+          },
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.SidecarOPANotify": {
+        "properties": {
+          "channels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "delivery": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "openapi.SidecarOwner": {
         "properties": {
           "email": {
@@ -9662,6 +9728,14 @@
             "description": "The sidecar listener the statement arrived on, at most 1024 bytes",
             "example": "appdb",
             "type": "string"
+          },
+          "opa_approval": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/openapi.SidecarOPAApproval"
+              }
+            ],
+            "description": "Approval policy returned by a post-analyzer OPA decide rule (`hold: true`).\nAccepted only when the listener's composed configuration enables OPA and\nsets this risk_level to defer."
           },
           "payload": {
             "description": "The statement to approve, base64 encoded",

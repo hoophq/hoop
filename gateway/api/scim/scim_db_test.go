@@ -2,6 +2,7 @@ package apiscim_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -182,4 +183,31 @@ func TestSCIMProvisioningEndToEnd(t *testing.T) {
 	delRec := adminCall(t, apiscim.DeleteToken, http.MethodDelete, "/api/scim/token")
 	assert.Equal(t, http.StatusNoContent, delRec.Code)
 	assert.Equal(t, http.StatusUnauthorized, scimCall(r, tok.Token, http.MethodGet, "/Users", "").Code)
+}
+
+func TestLargeGroupBatchInsertIsFastAndIdempotent(t *testing.T) {
+	r := startSCIMDB(t)
+	createTokRec := adminCall(t, apiscim.CreateOrRotateToken, http.MethodPost, "/api/scim/token")
+	require.Equal(t, http.StatusCreated, createTokRec.Code)
+	var tok openapi.SCIMTokenCreated
+	require.NoError(t, json.Unmarshal(createTokRec.Body.Bytes(), &tok))
+
+	uRec := scimCall(r, tok.Token, http.MethodPost, "/Users",
+		`{"externalId":"ext-many","userName":"many@example.com","displayName":"Many","active":true}`)
+	require.Equal(t, http.StatusCreated, uRec.Code)
+	var u map[string]any
+	require.NoError(t, json.Unmarshal(uRec.Body.Bytes(), &u))
+	uid := u["id"].(string)
+
+	rows := make([]models.UserGroup, 0, 1200)
+	for i := range 1200 {
+		rows = append(rows, models.UserGroup{OrgID: scimTestOrgID, UserID: uid, Name: fmt.Sprintf("grp-%04d", i)})
+	}
+	require.NoError(t, models.InsertUserGroups(rows))
+	// Second pass with overlapping rows stays idempotent via ON CONFLICT DO NOTHING.
+	require.NoError(t, models.InsertUserGroups(rows[:200]))
+
+	var count int64
+	require.NoError(t, models.DB.Raw(`SELECT count(*) FROM private.user_groups WHERE org_id = ? AND user_id = ?`, scimTestOrgID, uid).Scan(&count).Error)
+	assert.EqualValues(t, 1200, count)
 }
