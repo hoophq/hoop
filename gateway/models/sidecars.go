@@ -64,9 +64,9 @@ type Sidecar struct {
 	// tell whether the document it served last time is still the one
 	// stored, without encoding the configuration again. Empty on a row a
 	// query did not select it for; a caller treats that as "unknown".
-	ConfigurationHash string `gorm:"column:configuration_hash;->"`
-	CreatedBy     string               `gorm:"column:created_by"`
-	CreatedAt     time.Time            `gorm:"column:created_at"`
+	ConfigurationHash string    `gorm:"column:configuration_hash;->"`
+	CreatedBy         string    `gorm:"column:created_by"`
+	CreatedAt         time.Time `gorm:"column:created_at"`
 
 	// The service account identity this sidecar is bound to: the first that
 	// reached it. Another identity is refused until an admin clears them
@@ -297,6 +297,36 @@ func ListSidecars(db *gorm.DB, orgID string) ([]Sidecar, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+// ListSidecarStates does not decode the configuration, so one row with an
+// unknown key cannot fail the fleet; only LoadFromDisk is set.
+func ListSidecarStates(db *gorm.DB, orgID string) ([]Sidecar, error) {
+	var rows []struct {
+		Sidecar
+		LoadFromDisk bool `gorm:"column:load_from_disk"`
+	}
+	err := db.Raw(`
+	SELECT s.id, s.org_id, s.name, s.last_seen_at, s.reported_version, s.served_revision, s.applied_revision,
+		s.last_outcome, s.last_error, s.served_revision_at, s.capabilities,
+		COALESCE(s.configuration->'load_from_disk' = 'true'::jsonb, false) AS load_from_disk
+	FROM private.sidecars s
+	WHERE s.org_id = ?
+	ORDER BY s.name`, orgID).
+		Find(&rows).
+		Error
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Sidecar, len(rows))
+	for i, r := range rows {
+		out[i] = r.Sidecar
+		if r.LoadFromDisk {
+			fromFile := true
+			out[i].Configuration.LoadFromDisk = &fromFile
+		}
+	}
+	return out, nil
 }
 
 func GetSidecarByNameOrID(db *gorm.DB, orgID, nameOrID string) (*Sidecar, error) {

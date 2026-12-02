@@ -72,6 +72,7 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS. Every `/onboard
 | `/sidecars`, `/sidecars/connect`, `/sidecars/new`, `/sidecars/:id` | React | Done — control plane fleet on `/api/sidecars` (list, connect/create wizard with the one-time token, details) |
 | `/reviews`, `/reviews/:sessionId` | React | Placeholder (control plane page; `NotImplemented`) |
 | `/organization/users` | React | Done — with free-form groups |
+| `/sessions` | React (`experimental.sessions_react`, on by default; off → CLJS) | Done (DES-261) — source and verdict per row, filters in the URL. No ID search or Workflow filter yet |
 | `/login` | React | Done |
 | `/register` | React | Done (local auth signup) |
 | `/signup` | React | Done (IDP org setup) |
@@ -155,7 +156,7 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS. Every `/onboard
 
 ```
 /                             home (redirects to onboarding)
-/sessions, /sessions/filtered, /sessions/:id
+/sessions (with experimental.sessions_react off), /sessions/filtered, /sessions/:id
 /workflows/:correlation-id
 /resources/new, /resources/:id/add-role (subtypes outside REACT_SETUP_SUBTYPES)
 /provisioning

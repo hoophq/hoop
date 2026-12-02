@@ -69,8 +69,12 @@ function pruneValue(f, v, protocol) {
       const s = String(v).trim()
       return s === '' || s === f.default ? undefined : s
     }
-    case 'integer':
-      return Number(v) ? Number(v) : undefined
+    case 'integer': {
+      // An unfinished entry ('-') stays, so validateListener refuses it.
+      const n = Number(v)
+      if (!Number.isInteger(n)) return v
+      return n || undefined
+    }
     case 'boolean':
       return v === true ? true : undefined
     case 'list': {
@@ -103,6 +107,18 @@ function prune(obj, fields, protocol) {
 }
 
 /**
+ * An integer field's form value from NumberInput's onChange. Mantine sends a
+ * finished number as a number, and an unfinished one, such as the '-' that
+ * starts -1, as a string. The string is kept so the user can finish typing.
+ * Empty is 0, which the save drops.
+ */
+export function integerInput(v) {
+  if (v === '') return 0
+  const n = Number(v)
+  return Number.isInteger(n) ? n : String(v)
+}
+
+/**
  * The document to save. Zero values are dropped rather than written, because
  * the daemon reads an absent key as its default and an operator also reads
  * this document as YAML.
@@ -117,7 +133,11 @@ function schemaErrors(obj, fields, protocol, prefix, errors) {
     const path = prefix ? `${prefix}.${f.key}` : f.key
     const value = obj?.[f.key]
     if (f.required && f.type !== 'object' && value === undefined) errors[path] = 'Required.'
-    if (f.type === 'integer' && Number(value) < 0) errors[path] = 'Cannot be negative.'
+    if (f.type === 'integer' && value !== undefined && !Number.isInteger(Number(value))) {
+      errors[path] = 'Enter a whole number.'
+    } else if (f.type === 'integer' && Number(value) < (f.min ?? 0)) {
+      errors[path] = f.min ? `Cannot be below ${f.min}.` : 'Cannot be negative.'
+    }
     if (f.type === 'object' && (value !== undefined || f.required)) {
       schemaErrors(value ?? {}, f.fields ?? [], protocol, path, errors)
     }

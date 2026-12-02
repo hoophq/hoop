@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -92,11 +93,18 @@ type httpRuleFields struct {
 }
 
 // validateHTTP checks the HTTP-specific fields of a rule at construction.
-func (r Rule) validateHTTP() error {
+// checkResources refuses a resource pattern no request can reach; see
+// CompileRules for the build that does not.
+func (r Rule) validateHTTP(checkResources bool) error {
 	switch r.Type {
 	case MatchHTTPResource:
 		if len(r.Resources) == 0 {
 			return fmt.Errorf("%s: http_resource rule with no resources", r.Name)
+		}
+		if checkResources {
+			if err := r.ValidateResources(RuleReach); err != nil {
+				return err
+			}
 		}
 	case MatchHTTPStatus:
 		if len(r.Statuses) == 0 {
@@ -108,6 +116,11 @@ func (r Rule) validateHTTP() error {
 			}
 		}
 	case MatchHTTPHeader:
+		if checkResources {
+			if err := r.ValidateResources(RuleReach); err != nil {
+				return err
+			}
+		}
 		if len(r.Headers) == 0 && len(r.HeadersNot) == 0 {
 			return fmt.Errorf("%s: http_header rule with neither headers nor headers_not", r.Name)
 		}
@@ -117,6 +130,32 @@ func (r Rule) validateHTTP() error {
 					return fmt.Errorf("%s: http_header rule with an empty header name", r.Name)
 				}
 			}
+		}
+	}
+	return nil
+}
+
+// ValidateResources refuses a resource pattern no request can reach, on the
+// rule types that read resources: http_resource, and http_header as a scope.
+// Loaded, the rule would never fire, so the request it was written to deny
+// would reach the upstream. The message is the one http.sql.fields gives.
+//
+// reach is what the lane compares the patterns with. Rule construction does
+// not know the lane and passes RuleReach; a grpc or spanner lane asks again
+// without ReachNormalized.
+//
+// Exported for rule_library: a library rule is compiled per lane, where a
+// failure drops the rule with a note instead of refusing the config, so the
+// config check has to ask this on its own.
+func (r Rule) ValidateResources(reach PatternReach) error {
+	switch r.Type {
+	case MatchHTTPResource, MatchHTTPHeader:
+	default:
+		return nil
+	}
+	for _, p := range r.Resources {
+		if err := ValidRulePattern(p, reach); err != nil {
+			return fmt.Errorf("%s: resource %q matches no request as written: %v", r.Name, p, err)
 		}
 	}
 	return nil
@@ -338,6 +377,99 @@ func ValidResourcePattern(pattern string) error {
 		}
 	}
 	return nil
+}
+
+// PatternReach says which forms of a resource a pattern is compared with.
+// ValidRulePattern refuses a pattern that none of them can hold.
+type PatternReach uint8
+
+const (
+	// ReachNormalized is a resource the HTTP codec normalized. It writes a
+	// dynamic segment that carries a file extension as "*.ext":
+	// /reports/12345.pdf arrives as /reports/*.pdf. Only an http lane. A
+	// grpc or spanner lane keeps the method path as the client sent it.
+	ReachNormalized PatternReach = 1 << iota
+
+	// ReachUnresolved is a resource also compared before its dot segments
+	// resolve, as an http_resource or http_header rule is
+	// (Rule.matchesResource). That form keeps "." and "..", and an empty
+	// segment beside them. A trigger and match_ignore read the resolved
+	// resource only.
+	ReachUnresolved
+
+	// RuleReach is what a rule is compared with on an http lane, and the
+	// reach to check a rule with when the lane is not known.
+	RuleReach = ReachNormalized | ReachUnresolved
+)
+
+// ValidRulePattern says why a resource pattern can never match a resource of
+// the given reach, or returns nil. It is the check for every pattern a rule,
+// an analyzer trigger or match_ignore names.
+//
+// It refuses less than ValidResourcePattern, the http.sql.fields check, so a
+// rule that works today keeps loading:
+//   - A segment that mixes "*" with other text is refused, except "*.ext"
+//     with ReachNormalized. See normalizedSegment. Any other such segment is
+//     compared as text, so it matches only a client that sends that literal
+//     star, which a rule cannot be written for.
+//   - "**" anywhere but the trailing "/**" is refused: it is compared as text.
+//   - "." and ".." segments are refused without ReachUnresolved.
+//   - An empty segment between two others is refused, except with
+//     ReachUnresolved in a pattern whose other segments can hold a dot
+//     segment: a ".", a "..", a "*" or the trailing "/**". Only the
+//     unresolved form keeps "//", and only beside a dot segment:
+//     /admin//** matches /admin//../public there. A pattern of slashes
+//     only, or "", is not refused: matchResource trims the slashes, so it
+//     matches the root.
+func ValidRulePattern(pattern string, reach PatternReach) error {
+	segs := strings.Split(strings.Trim(pattern, "/"), "/")
+	unresolved := reach&ReachUnresolved != 0
+	raw := unresolved && slices.ContainsFunc(segs, holdsDotSegment)
+	for i, s := range segs {
+		switch {
+		case isDotSegment(s):
+			if !unresolved {
+				return fmt.Errorf("segment %q: a resource arrives with its dot segments resolved", s)
+			}
+		case s == "":
+			if len(segs) > 1 && !raw {
+				return errors.New("it has an empty segment")
+			}
+		case !strings.Contains(s, "*"), s == "*":
+		case reach&ReachNormalized != 0 && normalizedSegment(s):
+		case s == "**" && i == len(segs)-1 && strings.HasSuffix(pattern, "/**"):
+		case s == "**":
+			return errors.New(`"**" stands only as the trailing /**`)
+		case reach&ReachNormalized != 0:
+			return fmt.Errorf(`segment %q: "*" stands for one whole segment, or the name in *.pdf`, s)
+		default:
+			return fmt.Errorf(`segment %q: "*" stands for one whole segment`, s)
+		}
+	}
+	return nil
+}
+
+func isDotSegment(s string) bool { return s == "." || s == ".." }
+
+// holdsDotSegment reports whether pattern segment s can match a dot segment.
+// A misplaced "**" is refused on its own, so it may count here.
+func holdsDotSegment(s string) bool { return isDotSegment(s) || s == "*" || s == "**" }
+
+// normalizedSegment reports whether s is "*." and a file extension, the form
+// the HTTP codec gives a dynamic segment that carries one: libhoop's
+// v2/codec/http normalizeSegment keeps an extension of one to five letters.
+// TestRulePatternAcceptsTheCodecsNormalizedForms holds the two together.
+func normalizedSegment(s string) bool {
+	ext, ok := strings.CutPrefix(s, "*.")
+	if !ok || len(ext) == 0 || len(ext) > 5 {
+		return false
+	}
+	for i := range len(ext) {
+		if c := ext[i] | 0x20; c < 'a' || c > 'z' {
+			return false
+		}
+	}
+	return true
 }
 
 // matchResource compares a normalized resource against a pattern.

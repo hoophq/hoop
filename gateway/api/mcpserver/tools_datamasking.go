@@ -8,6 +8,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/hoophq/hoop/common/license"
 	apigdatamasking "github.com/hoophq/hoop/gateway/api/datamasking"
+	"github.com/hoophq/hoop/gateway/api/openapi"
+	"github.com/hoophq/hoop/gateway/api/sidecarbind"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/services"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -102,10 +104,14 @@ func datamaskingListHandler(ctx context.Context, _ *mcp.CallToolRequest, _ datam
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed listing data masking rules: %w", err)
 	}
+	targets, err := sidecarbind.LoadAll(models.DB, sc.GetOrgID(), services.SidecarRuleMask)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	result := make([]map[string]any, 0, len(rules))
 	for _, rule := range rules {
-		result = append(result, datamaskingToMap(&rule))
+		result = append(result, datamaskingToMap(&rule, targets[rule.Name]))
 	}
 	return jsonResult(result)
 }
@@ -126,8 +132,12 @@ func datamaskingGetHandler(ctx context.Context, _ *mcp.CallToolRequest, args dat
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed fetching data masking rule: %w", err)
 	}
+	targets, err := sidecarbind.Load(models.DB, sc.GetOrgID(), services.SidecarRuleMask, rule.Name)
+	if err != nil {
+		return nil, nil, err
+	}
 
-	return jsonResult(datamaskingToMap(rule))
+	return jsonResult(datamaskingToMap(rule, targets))
 }
 
 func datamaskingCreateHandler(ctx context.Context, _ *mcp.CallToolRequest, args datamaskingCreateInput) (*mcp.CallToolResult, any, error) {
@@ -202,7 +212,7 @@ func datamaskingCreateHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 		resp.Attributes = args.Attributes
 	}
 
-	return jsonResult(datamaskingToMap(resp))
+	return jsonResult(datamaskingToMap(resp, nil))
 }
 
 func datamaskingUpdateHandler(ctx context.Context, _ *mcp.CallToolRequest, args datamaskingUpdateInput) (*mcp.CallToolResult, any, error) {
@@ -213,8 +223,16 @@ func datamaskingUpdateHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 	if !sc.IsAdminUser() {
 		return errResult("admin access required"), nil, nil
 	}
-	if err := services.CheckRedactProvider(); err != nil {
-		return errResult(err.Error()), nil, nil
+
+	existing, err := models.GetDataMaskingRuleByID(sc.GetOrgID(), args.ID)
+	if err == models.ErrNotFound {
+		return errResult("data masking rule not found"), nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed fetching data masking rule: %w", err)
+	}
+	if msg := ruleOwnerRefusal(sc.GetOrgID(), existing.ManagedBy, existing.RulepackID, "modified"); msg != "" {
+		return errResult(msg), nil, nil
 	}
 
 	supported := toModelSupportedEntityTypes(args.SupportedEntityTypes)
@@ -234,6 +252,13 @@ func datamaskingUpdateHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 			return errResult(err.Error()), nil, nil
 		}
 	}
+	attributes := []string(existing.Attributes)
+	if args.Attributes != nil {
+		attributes = args.Attributes
+	}
+	if err := apigdatamasking.RedactProviderError(existing.SidecarSpec, connectionIDs, attributes); err != nil {
+		return errResult(err.Error()), nil, nil
+	}
 
 	// No name: this tool does not rename, and the update keeps the stored one.
 	rule := &models.DataMaskingRule{
@@ -243,6 +268,8 @@ func datamaskingUpdateHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 		SupportedEntityTypes: supported,
 		CustomEntityTypes:    custom,
 		ScoreThreshold:       args.ScoreThreshold,
+		SidecarSpec:          existing.SidecarSpec,
+		RulepackID:           existing.RulepackID,
 		ConnectionIDs:        connectionIDs,
 		UpdatedAt:            time.Now().UTC(),
 	}
@@ -265,8 +292,12 @@ func datamaskingUpdateHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 		}
 		resp.Attributes = args.Attributes
 	}
+	targets, err := sidecarbind.Load(models.DB, sc.GetOrgID(), services.SidecarRuleMask, resp.Name)
+	if err != nil {
+		return nil, nil, err
+	}
 
-	return jsonResult(datamaskingToMap(resp))
+	return jsonResult(datamaskingToMap(resp, targets))
 }
 
 func datamaskingDeleteHandler(ctx context.Context, _ *mcp.CallToolRequest, args datamaskingDeleteInput) (*mcp.CallToolResult, any, error) {
@@ -278,7 +309,18 @@ func datamaskingDeleteHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 		return errResult("admin access required"), nil, nil
 	}
 
-	err := models.DeleteDataMaskingRule(sc.GetOrgID(), args.ID)
+	existing, err := models.GetDataMaskingRuleByID(sc.GetOrgID(), args.ID)
+	if err == models.ErrNotFound {
+		return errResult("data masking rule not found"), nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed fetching data masking rule: %w", err)
+	}
+	if msg := ruleOwnerRefusal(sc.GetOrgID(), existing.ManagedBy, existing.RulepackID, "deleted"); msg != "" {
+		return errResult(msg), nil, nil
+	}
+
+	err = models.DeleteDataMaskingRule(sc.GetOrgID(), args.ID)
 	switch err {
 	case models.ErrNotFound:
 		return errResult("data masking rule not found"), nil, nil
@@ -289,7 +331,7 @@ func datamaskingDeleteHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 	}
 }
 
-func datamaskingToMap(rule *models.DataMaskingRule) map[string]any {
+func datamaskingToMap(rule *models.DataMaskingRule, targets []openapi.SidecarRuleTarget) map[string]any {
 	m := map[string]any{
 		"id":          rule.ID,
 		"name":        rule.Name,
@@ -311,6 +353,7 @@ func datamaskingToMap(rule *models.DataMaskingRule) map[string]any {
 	if len(rule.Attributes) > 0 {
 		m["attributes"] = rule.Attributes
 	}
+	addSidecarFields(m, rule.SidecarSpec, targets)
 	return m
 }
 

@@ -181,6 +181,9 @@ type field struct {
 	placeholder string
 	// secret masks a text field's value, on screen and off it: a token.
 	secret bool
+	// min is a fInt field's lowest value. Below 0, the field takes a
+	// leading minus; the reader refuses a value below it.
+	min int
 
 	// hidden is evaluated on every draw and move, so a field can depend
 	// on another one's value (a rule type, a presence toggle).
@@ -287,7 +290,7 @@ func (f *form) paste(p tea.PasteMsg) tea.Cmd {
 		return nil
 	}
 	text := pastedLine(p.Content)
-	if x.kind == fInt && strings.ContainsFunc(text, func(r rune) bool { return r < '0' || r > '9' }) {
+	if x.kind == fInt && !intText(text, x.min < 0) {
 		return nil
 	}
 	f.err = ""
@@ -308,6 +311,21 @@ func pastedLine(s string) string {
 // character: a path may start or end with a space that matters.
 func withoutLineBreaks(s string) string {
 	return strings.NewReplacer("\r", "", "\n", "").Replace(s)
+}
+
+// intText reports whether s holds only digits, after one leading minus when
+// signed.
+func intText(s string, signed bool) bool {
+	if signed {
+		s = strings.TrimPrefix(s, "-")
+	}
+	return !strings.ContainsFunc(s, func(r rune) bool { return r < '0' || r > '9' })
+}
+
+// leadingMinus reports whether a typed key is a minus that starts the value
+// of a fInt field that takes a negative value.
+func (f *form) leadingMinus(x *field, key string) bool {
+	return key == "-" && x.min < 0 && f.input.Position() == 0 && !strings.HasPrefix(f.input.Value(), "-")
 }
 
 // update handles a key and returns "back" for esc, a button's id for enter
@@ -345,7 +363,7 @@ func (f *form) update(k tea.KeyPressMsg) (tea.Cmd, string) {
 			f.move(1)
 			return nil, ""
 		}
-		if x.kind == fInt && len(k.Text) == 1 && (k.Text[0] < '0' || k.Text[0] > '9') {
+		if x.kind == fInt && len(k.Text) == 1 && (k.Text[0] < '0' || k.Text[0] > '9') && !f.leadingMinus(x, k.Text) {
 			return nil, ""
 		}
 		var cmd tea.Cmd
