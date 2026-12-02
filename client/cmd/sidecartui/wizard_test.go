@@ -242,6 +242,59 @@ func TestListenerFormReadsBackAndRefusesABadNumber(t *testing.T) {
 	}
 }
 
+// focusField moves the form's cursor onto the field id, as tab would.
+func focusField(t *testing.T, f *form, id string) {
+	t.Helper()
+	for i, x := range f.fields {
+		if x.id == id {
+			f.store()
+			f.cur = i
+			f.load()
+			return
+		}
+	}
+	t.Fatalf("no field %q", id)
+}
+
+// max_conns takes -1, unlimited, typed or pasted, and refuses a value below
+// it. Another integer field still takes no minus.
+func TestListenerFormTakesMaxConnsMinusOne(t *testing.T) {
+	d, err := newDraft("postgres", noMachine())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.listener.advanced.on = true
+	f := d.listener.form
+
+	focusField(t, f, "max_conns")
+	f.update(wkey("-"))
+	f.update(wkey("1"))
+	l, err := d.listener.value()
+	if err != nil || l.MaxConns != -1 {
+		t.Fatalf("typed -1: MaxConns = %d, err = %v; want -1", l.MaxConns, err)
+	}
+
+	f.input.SetValue("")
+	f.paste(tea.PasteMsg{Content: "-1"})
+	if l, err = d.listener.value(); err != nil || l.MaxConns != -1 {
+		t.Fatalf("pasted -1: MaxConns = %d, err = %v; want -1", l.MaxConns, err)
+	}
+
+	f.input.SetValue("")
+	f.update(wkey("-"))
+	f.update(wkey("2"))
+	if _, err := d.listener.value(); err == nil || !strings.Contains(err.Error(), "Max connections: -2 is below -1") {
+		t.Errorf("-2: err = %v, want a refusal naming the field", err)
+	}
+
+	focusField(t, f, "idle_timeout_sec")
+	f.update(wkey("-"))
+	f.update(wkey("5"))
+	if got := f.byID("idle_timeout_sec").text; got != "5" {
+		t.Errorf("idle_timeout_sec = %q, want the minus dropped", got)
+	}
+}
+
 func wkey(s string) tea.KeyPressMsg {
 	switch s {
 	case "enter":

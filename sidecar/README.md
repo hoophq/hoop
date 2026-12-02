@@ -1110,7 +1110,7 @@ instead of a port (see [Transport](#transport)), `upstream_tls` encrypts the
 connection to the backend (see [Upstream TLS](#upstream-tls)),
 `idle_timeout_sec` closes an idle connection (leave it unset for interactive
 sessions, since psql idles between keystrokes), and `max_conns` bounds
-concurrency.
+concurrency (see [Connection limit](#connection-limit)).
 
 `identity_header` names the request header an authenticating proxy in front
 sets from a verified credential, and is valid on `http`, `grpc` and `spanner`
@@ -1159,6 +1159,46 @@ under `name`. The sidecar removes the header before the upstream, and the
 token reaches no audit row, no policy input and no analyzer prompt. `http`
 lanes only, and exclusive with `identity_header` and `google_identity`. See
 [A public URL: caller tokens](#a-public-url-caller-tokens).
+
+#### Connection limit
+
+`max_conns` is the number of connections a lane holds open at once. Unset or
+0 uses 200 per listener; -1 is unlimited. A relay lane closes a connection
+past it at accept and logs `connection refused, at capacity` with
+`max_conns` and `refused`: the first refusal at once, then at most one line
+every 10 seconds, with the number refused since the last line. A grpc,
+spanner or ssh lane leaves it in the kernel's accept queue until a slot
+frees. An ica lane ignores it: `ica.max_sessions` (default 32) bounds ICA
+sessions across the process, and an mcp lane refuses a positive value.
+Memory follows open sessions (~0.25 MiB each once it ran a statement), so
+without a limit an overload grows memory until the OOM kill, and the
+restart reconnects every client at once. Older sidecars read unset as
+unlimited: after the upgrade every relay, grpc, spanner and ssh listener
+without `max_conns` takes 200, so set it on a lane that needs more before
+you upgrade. The control plane refuses a value below -1 on save. It stores
+one that a sidecar older than 1.245 imports as sent, and the next save asks
+for -1 or more; a sidecar reads one as -1 and warns, except on an ica lane.
+
+Size a listener from this table (ENG-1191: one sidecar with three listeners,
+postgres, mysql and http, small statements and bodies, a model at about
+0.8 s). CPU is 0.6 mCPU per request per second with the analyzer off and
+1.6 mCPU per model call per second with it on; keep it under 70% of the
+limit. Memory is 20 MiB, plus 0.07 MiB per session that never ran a
+statement, plus 0.25 MiB per session that did; keep it under two thirds of
+the limit, because the Go heap grows past its live size between
+collections. Set `max_conns` on every relay, grpc, spanner and ssh listener,
+at the sessions the memory limit allows.
+
+| Load per sidecar (3 listeners) | CPU request / limit | Memory request / limit | `max_conns` per listener |
+|---|---|---|---|
+| Analyzer off, ≤ 250 req/s, ≤ 500 open sessions | 200m / 500m | 128Mi / 256Mi | 200 |
+| Analyzer off, ≤ 500 req/s, ≤ 1,200 open sessions | 350m / 500m | 256Mi / 512Mi | 400 |
+| Analyzer on, ≤ 100 model calls/s, ≤ 500 open sessions | 200m / 500m | 128Mi / 256Mi | 200 |
+| Analyzer on, ≤ 200 model calls/s, ≤ 1,200 open sessions | 350m / 500m | 256Mi / 512Mi | 400 |
+
+Above the last rows, add a replica where the sidecar is shared, or raise the
+limits where it runs in the app's pod. Nothing above 500m / 512Mi was
+measured.
 
 ### 2. Know how a listener inherits
 
