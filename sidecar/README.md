@@ -3167,7 +3167,7 @@ dashboard written against the old name goes dark.
 |---|---|---|
 | `hoop.sidecar.connections` | counter | `hoop.lane`, `hoop.protocol` |
 | `hoop.sidecar.connections.active` | gauge | `hoop.lane`, `hoop.protocol` |
-| `hoop.sidecar.statements` | counter | `hoop.lane`, `hoop.protocol`, `hoop.direction`, `hoop.operation`, `hoop.verdict` (`allow`/`deny`), `hoop.deny.source` (denials: the rule type, `opa`, `analyzer`, `review`, `audit`, `stream`, `identity`, `placement`) |
+| `hoop.sidecar.statements` | counter | `hoop.lane`, `hoop.protocol`, `hoop.direction`, `hoop.operation`, `hoop.verdict` (`allow`/`deny`), `hoop.deny.source` (denials: the rule type, `opa`, `analyzer`, `review`, `audit`, `stream`, `identity`, `placement`, `credential`) |
 | `hoop.sidecar.statement.duration` | histogram, seconds | `hoop.lane`, `hoop.protocol`, `hoop.stage`, `hoop.engine`, `hoop.pairing`, `hoop.outcome` |
 | `hoop.sidecar.masked_values` | counter | `hoop.lane`, `hoop.protocol` |
 | `hoop.sidecar.audit.errors` | counter | `hoop.lane` |
@@ -5686,6 +5686,82 @@ column like a write verb after THEN. `IDENTIFIER(:t)` hides the table from
 table rules; the operation is still read. Table rules miss the table of
 `SHOW TBLPROPERTIES`, `SHOW COLUMNS`, `SHOW PARTITIONS` and `table_changes()`.
 
+## Upstream credentials
+
+A lane with a `credentials` block terminates the client's login and logs in
+upstream with a credential the sidecar holds. The client never holds the
+database password or the API token. The lane asks the client for nothing:
+any login user, with any or no password, on a unix socket or tcp. It does
+not check who the client is. `credentials` is a config-file key, not yet in
+the control plane's form.
+
+`passthrough_users` lists login users the lane relays unchanged, with their
+own password (`integrated` on mssql relays a Windows login). It is valid on
+postgres, mysql, mssql, mongodb and clickhouse, and only with a pool.
+
+A mongodb client sends no credentials, or `authMechanism=PLAIN` in the URI;
+the lane ignores the PLAIN secret. Its SCRAM is relayed only for a
+pass-through user. Oracle credential swap is not supported. Upstream the
+sidecar logs in with whatever the server asks for: SCRAM, MD5, GSSAPI, a
+certificate.
+
+The pool is per lane; the sources it draws from are process-wide:
+
+```yaml
+credentials:                       # top level: which sources this process has
+  secret_files: {dir: /run/hoop-creds}
+  gcp_impersonation: {}            # metadata_host overrides GCE_METADATA_HOST
+  x509: {}
+listeners:
+  - name: appdb
+    protocol: postgres
+    credentials:
+      pool:
+        - {name: rw, source: secret_files, user_file: appdb-rw/user, password_file: appdb-rw/password}
+      select:
+        rules:                     # no match refuses the login
+          - {when: {context.env: prod}, credential: rw}
+    context: {env: prod}
+```
+
+| Source | Entry fields | Presents |
+|---|---|---|
+| `secret_files` | `user` or `user_file`, `password_file`, under `dir`; re-read per login; a password file readable by group or other is refused | user and password |
+| `gcp_impersonation` | `service_account`, `scopes`; the pod's own token from the metadata server mints one through `iamcredentials.googleapis.com`, cached until 5 minutes before it expires | the account as user, the access token as password (a bearer on http) |
+| `x509` | `cert_file`, `key_file`, loaded per login; `user` defaults to the common name | a client certificate |
+| `spiffe` | `spiffe_id`; an X509-SVID from the Workload API | a client certificate |
+| `kerberos` | `principal`; `credentials.kerberos.cache` or `keytab` | a GSSAPI initiator |
+| `vault` | `path`: a KV path (`secret/data/<name>` on v2, `secret/<name>` on v1) read at every login, with `user_key`/`password_key` (default `user`/`password`) or a literal `user`; or a database engine path (`database/creds/<role>`) that mints a user for the session and revokes its lease when the session ends; not valid on http, grpc, spanner or clickhouse, which cannot revoke it. `credentials.vault` names `addr` (https), `auth` (`kubernetes` with `role`, the pod's service account token; or `token_file`), `ca_file`, `namespace`. A token in the config is refused | user and password |
+| `gcp_secret_manager` | `secret`: `projects/<p>/secrets/<s>/versions/<v>`, read at every login with the pod's Workload Identity; the payload is the password when `user` is set, else a JSON document with `user` and `password` | user and password |
+
+Without `select.opa` the pool holds one credential, and the rules say when
+the lane presents it: the first match wins, and no match refuses the login.
+A `when` key is `context.<k>`, a key of the lane's `context`; a rule with no
+`when` always matches. A pool of more than one needs `select.opa: true`,
+which asks the lane's OPA endpoint instead: a `login` statement whose
+`input.context` carries `connection` and the lane's `context`, answered with
+`credential` beside `allow`. Rules or OPA, never both.
+
+On an http lane the request's `Authorization` is swapped per request. A grpc
+lane does the same per RPC. Every pooled SQL lane refuses `SET ROLE`, `RESET
+ROLE`, `SET SESSION AUTHORIZATION`, `EXECUTE AS` and `REVERT` ahead of its
+own rules, observing or not: the role the credential gave the session is the
+sidecar's choice.
+
+The session records the login user the client named as its principal, and
+the metadata keys `credential` and `upstream_user`; on an http lane, the
+credential resolved when the session opened. A pass-through session records
+no credential. A refused login or request is audited as a violation under
+rule `credential`.
+
+`credentials` and `passthrough_users` need the `sidecar/auth` module, the
+credential-swap runtime linked into `hoop-inspect` and `hoop start sidecar`;
+a build without it refuses such a lane at `-validate`, naming the module,
+while the control plane validates the document without linking it. The
+capabilities header lists `credentials.<source>` for what the build links,
+so the plane serves such a lane only to a build that can run it; `-validate`
+refuses one this build cannot.
+
 ## Guardrails and OPA
 
 Two evaluators under two config sections, layered via `policy.Chain{local,
@@ -6579,9 +6655,15 @@ Compare MSSQL. TDS 8.0 is TLS-on-connect, so an ordinary
 needs none of this.
 
 MySQL negotiates in-band too, but with the opposite ordering: the server
-greets first, then the client sends a 32-byte `SSLRequest`. `downstream_tls`
-is still refused because the relay does not terminate the client's MySQL TLS;
-the codec also fails closed if an SSLRequest reaches it.
+greets first, then the client sends a 32-byte `SSLRequest`. On a lane
+without a credentials pool, `downstream_tls` is refused because the relay
+does not terminate the client's MySQL TLS, and the codec fails closed if an
+SSLRequest reaches it. With a credentials pool the login driver greets the
+client itself under `caching_sha2_password`, terminates the client's TLS
+after its SSLRequest when `downstream_tls` is set, accepts the client's
+response without reading a password, and logs in upstream with the pool
+credential under the upstream's own plugin; `passthrough_users` are bridged
+to the upstream's plugin as before.
 
 `upstream_tls` is supported. The relay removes `CLIENT_SSL` from the greeting
 it gives the plaintext client, sends its own SSLRequest upstream, verifies the
@@ -6627,10 +6709,10 @@ openssl pkey -in mysql-auth.key -pubout -out mysql-auth.pub
 
 
 The sidecar accepts `downstream_tls` on Postgres, ClickHouse, HTTP, gRPC and
-Spanner lanes and refuses it on every other protocol at startup. ClickHouse
-and HTTP start TLS on the first byte; Postgres uses the in-band exchange
-above. The sidecar loads the keypair at startup, so a bad path fails before
-the first client connection.
+Spanner lanes, and on MySQL with a credentials pool, and refuses it on every
+other protocol at startup. ClickHouse and HTTP start TLS on the first byte;
+Postgres and MySQL use their in-band exchanges above. The sidecar loads the
+keypair at startup, so a bad path fails before the first client connection.
 
 ### GSS encryption draws a refusal
 
