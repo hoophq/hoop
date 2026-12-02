@@ -533,64 +533,136 @@ func TestValidResourcePattern(t *testing.T) {
 	}
 }
 
-// rulePatterns is the acceptance matrix for a rule's resource pattern. ok
-// patterns either match a reachable resource or, for the query and dot
-// forms, matched before this check and must keep loading.
-var rulePatterns = []struct {
-	pattern string
-	ok      bool
+// patternReaches are the reaches a lane gives a resource pattern, in the
+// order a reachSet counts them.
+var patternReaches = []struct {
+	name  string
+	reach policy.PatternReach
 }{
-	{"/", true},
-	{"/**", true},
-	{"/api/*/users", true},
-	{"/api/v1/**", true},
-	{"/api/v1/namespaces/*/secrets/**", true},
-	{"/repro.v1.Alpha/*", true},
-	{"/reports/*.pdf", true},
-	{"/exports/*.CSV", true},
-	{"/files/my%20report", true},
-	{"/api/users?limit=10", true},
-	{"/admin/../public", true},
-	{"/./admin/**", true},
-	{"/api//users", true},
-	{"api/v1/users", true},
-
-	{"/repro.v1.*/Upload", false},
-	{"/api/v1*/users", false},
-	{"/api/*v1/users", false},
-	{"/api/**/users", false},
-	{"/api/**/", false},
-	{"**", false},
-	{"/files/\\*", false},
-	{"/files/*.tar.gz", false},
-	{"/files/*.pdf2", false},
-	{"/files/*.longer", false},
-	{"/files/**.pdf", false},
-	{"/api/users?id=*", false},
+	{"http rule", policy.RuleReach},
+	{"http trigger", policy.ReachNormalized},
+	{"grpc rule", policy.ReachUnresolved},
+	{"grpc trigger", 0},
 }
 
-// A rule pattern is refused only when no request can reach it. A refused one
-// matches none of the resources a client could mean by it.
+// reachSet holds bit i when patternReaches[i] accepts a pattern.
+type reachSet uint8
+
+const (
+	reachedNowhere reachSet = 0
+	reachedByRule  reachSet = 1 << 0
+	// normalized: only the HTTP codec writes "*.ext".
+	reachedNormalized reachSet = 1<<0 | 1<<1
+	// unresolved: only a rule reads the path before its dot segments
+	// resolve, and a grpc path never resolves.
+	reachedUnresolved reachSet = 1<<0 | 1<<2
+	reachedEverywhere reachSet = 1<<4 - 1
+)
+
+// rulePatterns is the acceptance matrix for a resource pattern. An accepted
+// pattern either matches a reachable resource or, for the query form,
+// matched before this check and must keep loading.
+var rulePatterns = []struct {
+	pattern string
+	ok      reachSet
+}{
+	{"/", reachedEverywhere},
+	{"", reachedEverywhere},
+	{"//", reachedEverywhere},
+	{"/**", reachedEverywhere},
+	{"/api/", reachedEverywhere},
+	{"/api/*/users", reachedEverywhere},
+	{"/api/v1/**", reachedEverywhere},
+	{"/api/v1/namespaces/*/secrets/**", reachedEverywhere},
+	{"/repro.v1.Alpha/*", reachedEverywhere},
+	{"/files/my%20report", reachedEverywhere},
+	{"/api/users?limit=10", reachedEverywhere},
+	{"api/v1/users", reachedEverywhere},
+
+	{"/reports/*.pdf", reachedNormalized},
+	{"/exports/*.CSV", reachedNormalized},
+	{"/*.Alpha/Upload", reachedNormalized},
+
+	{"/admin/../public", reachedUnresolved},
+	{"/./admin/**", reachedUnresolved},
+	{"/admin//../public", reachedUnresolved},
+	{"/api//**", reachedUnresolved},
+	{"/api//*", reachedUnresolved},
+	{"/api//*/users", reachedUnresolved},
+
+	{"/admin/../*.pdf", reachedByRule},
+
+	{"/repro.v1.*/Upload", reachedNowhere},
+	{"/api/v1*/users", reachedNowhere},
+	{"/api/*v1/users", reachedNowhere},
+	{"/api/**/users", reachedNowhere},
+	{"/api/**/", reachedNowhere},
+	{"**", reachedNowhere},
+	{"/files/\\*", reachedNowhere},
+	{"/files/*.tar.gz", reachedNowhere},
+	{"/files/*.pdf2", reachedNowhere},
+	{"/files/*.longer", reachedNowhere},
+	{"/files/**.pdf", reachedNowhere},
+	{"/api/users?id=*", reachedNowhere},
+	{"/api//users", reachedNowhere},
+	{"/api//*.pdf", reachedNowhere},
+}
+
+// A pattern is refused only where no resource of that reach can hold it. A
+// pattern refused everywhere matches none of the resources a client could
+// mean by it. NewRules does not know the lane and takes the http rule reach.
 func TestValidRulePattern(t *testing.T) {
 	for _, tc := range rulePatterns {
-		err := policy.ValidRulePattern(tc.pattern)
-		if (err == nil) != tc.ok {
-			t.Errorf("ValidRulePattern(%q) = %v, want ok=%v", tc.pattern, err, tc.ok)
+		for i, r := range patternReaches {
+			want := tc.ok&(1<<i) != 0
+			if err := policy.ValidRulePattern(tc.pattern, r.reach); (err == nil) != want {
+				t.Errorf("%s: ValidRulePattern(%q) = %v, want ok=%v", r.name, tc.pattern, err, want)
+			}
 		}
 		_, rerr := policy.NewRules([]policy.Rule{
 			policy.Rule{Name: "r", Type: policy.MatchHTTPResource}.WithResources(tc.pattern),
 		})
-		if (rerr == nil) != tc.ok {
-			t.Errorf("NewRules(%q) = %v, want ok=%v", tc.pattern, rerr, tc.ok)
+		if want := tc.ok&reachedByRule != 0; (rerr == nil) != want {
+			t.Errorf("NewRules(%q) = %v, want ok=%v", tc.pattern, rerr, want)
 		}
-		if tc.ok {
+		if tc.ok != reachedNowhere {
 			continue
 		}
 		for _, r := range []string{"/repro.v1.Alpha/Upload", "/api/v1/users", "/api/x/users",
-			"/files/*.pdf", "/files/*.gz", "/files/x", "/api/users"} {
+			"/files/*.pdf", "/files/*.gz", "/files/x", "/api/users", "/api/x"} {
 			if policy.MatchResource(tc.pattern, r) {
 				t.Errorf("refused %q, yet it matches %q", tc.pattern, r)
 			}
+		}
+	}
+}
+
+// Each refusal names its reason: a gRPC service named with "*.", a "*"
+// beside text on an http lane, an empty segment, and a dot segment in a
+// pattern that reads only the resolved resource.
+func TestValidRulePatternSaysWhy(t *testing.T) {
+	for _, tc := range []struct {
+		pattern string
+		reach   policy.PatternReach
+		want    string
+	}{
+		{"/*.Alpha/Upload", policy.ReachUnresolved, `segment "*.Alpha": "*" stands for one whole segment`},
+		{"/api/v1*/users", policy.RuleReach, `segment "v1*": "*" stands for one whole segment, or the name in *.pdf`},
+		{"/api//users", policy.RuleReach, "it has an empty segment"},
+		{"/admin/../public", policy.ReachNormalized, `segment "..": a resource arrives with its dot segments resolved`},
+	} {
+		if err := policy.ValidRulePattern(tc.pattern, tc.reach); err == nil || err.Error() != tc.want {
+			t.Errorf("ValidRulePattern(%q, %d) = %v, want %q", tc.pattern, tc.reach, err, tc.want)
+		}
+	}
+}
+
+// "" and "//" are not refused: matchResource trims the slashes, so they
+// match the root as "/" does.
+func TestASlashOnlyPatternMatchesTheRoot(t *testing.T) {
+	for _, p := range []string{"", "/", "//"} {
+		if !policy.MatchResource(p, "/") || policy.MatchResource(p, "/api") {
+			t.Errorf("%q: want it to match / and nothing else", p)
 		}
 	}
 }
@@ -614,5 +686,29 @@ func TestRulePatternCheckLeavesOtherWildcardsAlone(t *testing.T) {
 		Headers: map[string]string{"kubectl-command": "kubectl delete pod x"}}))
 	if !v.Denied || v.Rule != "header" {
 		t.Errorf("verdict = %+v, want the header value wildcard to deny", v)
+	}
+}
+
+// CompileRules builds what NewRules refuses for its resource patterns alone,
+// and the rule matches what it matched before the check: here, a request
+// whose resource holds the literal star. Every other refusal stays.
+func TestCompileRulesSkipsOnlyTheResourceCheck(t *testing.T) {
+	star := policy.Rule{Name: "star", Type: policy.MatchHTTPResource}.WithResources("/api/v1*/users")
+	if _, err := policy.NewRules([]policy.Rule{star}); err == nil {
+		t.Fatal("NewRules accepted /api/v1*/users")
+	}
+	if err := policy.CheckCompile([]policy.Rule{star}, false); err != nil {
+		t.Fatalf("CheckCompile: %v", err)
+	}
+	rules, err := policy.CompileRules([]policy.Rule{star}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rules.Evaluate(httpStmt(&inspect.HTTPDetail{Method: "GET", Resource: "/api/v1*/users"})).Denied {
+		t.Error("the literal-star resource was allowed")
+	}
+	empty := policy.Rule{Name: "empty", Type: policy.MatchHTTPResource}
+	if _, err := policy.CompileRules([]policy.Rule{empty}, nil); err == nil {
+		t.Error("CompileRules accepted an http_resource rule with no resources")
 	}
 }

@@ -453,6 +453,14 @@ func Main(version string, load Loader, build PluginBuilder) error {
 	}
 
 	if *validate {
+		// A served document loaded without the resource patterns no
+		// request can reach; -validate reports them, as for a file.
+		if cfg.served {
+			cfg.served = false
+			if err := cfg.Validate(); err != nil {
+				return err
+			}
+		}
 		lanes, err := Validate(cfg, det)
 		if err != nil {
 			return err
@@ -1405,6 +1413,11 @@ type lane struct {
 	// lane with no OPA is the case this exists for.
 	notes []string
 
+	// patternNotes are the notes, also in notes, of resource patterns no
+	// request on this lane can reach, left out or kept inert. A reload
+	// logs them, since a served document carries them (patternreach.go).
+	patternNotes []string
+
 	// metrics is the process-wide counter this lane's gates report into,
 	// keyed by protocol. Run sets it after buildLanes; a lane built by
 	// Validate or a test leaves it nil and counts nothing.
@@ -1463,6 +1476,11 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 	for i, lc := range cfg.Listeners {
 		name := lc.displayName(i)
 		gc, opa, mc := cfg.resolve(lc)
+		// A served document runs every resource pattern as before ENG-1239,
+		// and the lane warns about each one a config file would refuse.
+		// Validation refused them all in a config file. See patternreach.go.
+		laneNotes := servedPatternNotes(lc, gc.Rules)
+		patternNotes := laneNotes
 
 		if errs := checkPIIEntities(gc.Rules, det); len(errs) > 0 {
 			for _, e := range errs {
@@ -1494,10 +1512,11 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 				resolved := *la
 				resolved.ai = ai
 				la = &resolved
+				patternNotes = append(patternNotes, ai.patternNotes...)
 			}
 			aiNotes = notes
 		}
-		pol, err := buildPolicy(name, gc, la, opa, det, ac)
+		pol, err := buildLanePolicy(name, gc, la, opa, det, ac, cfg.served)
 		if err != nil {
 			problems = append(problems, name+": "+err.Error())
 			continue
@@ -1533,7 +1552,9 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 			analyzers:    collectAnalyzers(pol),
 			trustRoots:   roots,
 			maskScope:    laneMaskScope(lc),
+			patternNotes: patternNotes,
 		}
+		ln.notes = append(ln.notes, laneNotes...)
 		for _, rule := range skippedMask {
 			ln.notes = append(ln.notes, fmt.Sprintf("mcp: top-level %s names columns and does not apply to lane %q", rule, name))
 		}

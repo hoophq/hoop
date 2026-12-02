@@ -125,10 +125,13 @@ func (l *RuleLibrary) maskEntries() ([]maskEntry, error) {
 // no name, or two with one name. Each rule's own validity is checked where
 // the lane is built, and an invalid one is warned about and ignored.
 //
-// A resource pattern no request can reach is the exception, refused here:
-// at build it would only drop the rule with a note, and a deny rule that
-// silently goes missing lets its request through.
-func (l *RuleLibrary) validate() []string {
+// A resource pattern no request can reach as written is the exception,
+// refused here, so a library rule is held to the check a rule written today
+// gets. The library serves every lane, so this asks with policy.RuleReach:
+// "*.ext" passes, and a grpc or spanner lane, where "*" inside a segment is
+// no wildcard, keeps it with a note (buildLaneAIRules). A served document is
+// not refused for one: every lane keeps the pattern, with a note.
+func (l *RuleLibrary) validate(served bool) []string {
 	if l == nil {
 		return nil
 	}
@@ -143,7 +146,10 @@ func (l *RuleLibrary) validate() []string {
 			problems = append(problems, fmt.Sprintf("rule_library.guardrails names %q twice", r.Name))
 		}
 		seen[r.Name] = true
-		if err := r.ValidateResources(); err != nil {
+		if served {
+			continue
+		}
+		if err := r.ValidateResources(policy.RuleReach); err != nil {
 			problems = append(problems, fmt.Sprintf("rule_library.guardrails[%d]: %v", i, err))
 		}
 	}
@@ -410,8 +416,14 @@ func (c *Config) aiRuleLicenseProblems(lic license.Status) []string {
 type laneAIRules struct {
 	levels           map[analyzer.RiskLevel]analyzer.LevelRules
 	compileGuardrail func(policy.Rule) (policy.Evaluator, error)
-	compileMask      func(json.RawMessage) (policy.ResponseMask, error)
-	onInvalid        func(analyzer.RiskLevel, string, error)
+	// compileLibrary compiles a rule_library guardrail: see buildLaneAIRules.
+	compileLibrary func(policy.Rule) (policy.Evaluator, error)
+	compileMask    func(json.RawMessage) (policy.ResponseMask, error)
+	onInvalid      func(analyzer.RiskLevel, string, error)
+	// patternNotes are the notes of library resources the lane's check
+	// refuses in a rule written today, which a reload logs again
+	// (lane.patternNotes).
+	patternNotes []string
 }
 
 // buildLaneAIRules resolves a lane's AI rule options against rule_library.
@@ -421,6 +433,12 @@ type laneAIRules struct {
 // the same validation, and create_guardrail offers no type the lane cannot
 // evaluate. Mask options with no detector refuse the lane, as a mask block
 // does.
+//
+// The resource-pattern check (ENG-1239) is the exception for a library
+// rule: it is not new authoring, so it compiles with every pattern, as the
+// release before that check did, on every lane. A pattern the lane's check
+// refuses in a rule written today gets a note. A rule the AI creates is new
+// and gets the check.
 func buildLaneAIRules(lib *RuleLibrary, la *LaneAnalyzerConfig, lc ListenerConfig, det Plugin,
 	log *slog.Logger) (*laneAIRules, []string, error) {
 	levels := la.aiRuleLevels()
@@ -431,18 +449,23 @@ func buildLaneAIRules(lib *RuleLibrary, la *LaneAnalyzerConfig, lc ListenerConfi
 	out := &laneAIRules{levels: map[analyzer.RiskLevel]analyzer.LevelRules{}}
 
 	ssh := isSSH(lc)
-	out.compileGuardrail = func(r policy.Rule) (policy.Evaluator, error) {
+	compile := func(r policy.Rule, existing bool) (policy.Evaluator, error) {
 		if r.Action != "" {
 			return nil, fmt.Errorf("action %q: an AI guardrail denies on a match and takes no action", r.Action)
 		}
-		if p := laneGuardrailProblems(r, lc, det); len(p) > 0 {
+		if p := laneGuardrailProblems(r, lc, det, !existing); len(p) > 0 {
 			return nil, errors.New(strings.Join(p, "; "))
 		}
-		if det != nil {
+		switch {
+		case existing:
+			return policy.CompileRules([]policy.Rule{r}, det)
+		case det != nil:
 			return policy.NewRulesWithScanner([]policy.Rule{r}, det)
 		}
 		return policy.NewRules([]policy.Rule{r})
 	}
+	out.compileGuardrail = func(r policy.Rule) (policy.Evaluator, error) { return compile(r, false) }
+	out.compileLibrary = func(r policy.Rule) (policy.Evaluator, error) { return compile(r, true) }
 	if la.usesAIMask() {
 		if det == nil {
 			return nil, nil, errors.New("analyzer block: ai_rules lets the AI mask a response, and this " +
@@ -467,7 +490,10 @@ func buildLaneAIRules(lib *RuleLibrary, la *LaneAnalyzerConfig, lc ListenerConfi
 	}
 
 	// Each library rule is compiled once here, so a bad one is said once
-	// per lane and never reaches the analyzer.
+	// per lane and never reaches the analyzer. Its resources are kept on
+	// every lane: on a grpc or spanner lane "*" inside a segment is no
+	// wildcard, so "/reports/*.pdf" matches a method path that holds that
+	// literal star, as it did before the check.
 	var guards []policy.Rule
 	if lib != nil {
 		for _, r := range lib.Guardrails {
@@ -476,7 +502,10 @@ func buildLaneAIRules(lib *RuleLibrary, la *LaneAnalyzerConfig, lc ListenerConfi
 					"the AI cannot apply it; it is ignored", r.Name))
 				continue
 			}
-			if _, err := out.compileGuardrail(r); err != nil {
+			warned := ruleResourceNotes([]policy.Rule{r}, lc, libraryRuleFormat)
+			notes = append(notes, warned...)
+			out.patternNotes = append(out.patternNotes, warned...)
+			if _, err := out.compileLibrary(r); err != nil {
 				notes = append(notes, fmt.Sprintf("rule_library guardrail %q is invalid and ignored: %v", r.Name, err))
 				continue
 			}
@@ -534,8 +563,9 @@ func buildLaneAIRules(lib *RuleLibrary, la *LaneAnalyzerConfig, lc ListenerConfi
 
 // laneGuardrailProblems runs the lane checks a guardrails block gets on one
 // AI guardrail: pii entities the detector finds, the rule types an ssh
-// statement can answer, and the headers an http lane captures.
-func laneGuardrailProblems(r policy.Rule, lc ListenerConfig, det Plugin) []string {
+// statement can answer, the headers an http lane captures, and, with
+// checkResources, the resource patterns a grpc or spanner lane can reach.
+func laneGuardrailProblems(r policy.Rule, lc ListenerConfig, det Plugin, checkResources bool) []string {
 	rules := []policy.Rule{r}
 	problems := checkPIIEntities(rules, det)
 	if isSSH(lc) {
@@ -543,6 +573,12 @@ func laneGuardrailProblems(r policy.Rule, lc ListenerConfig, det Plugin) []strin
 	}
 	if inspect.Protocol(lc.Protocol) == inspect.HTTP {
 		problems = append(problems, validateHTTPHeaderRules(rules, lc.HTTP, lc.Name)...)
+	}
+	if !checkResources {
+		return problems
+	}
+	for _, p := range ValidateRuleResourcesOnLane(rules, lc) {
+		problems = append(problems, lc.Name+": "+p)
 	}
 	return problems
 }

@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -233,6 +234,10 @@ type reloader struct {
 	// its listener failed to start, so a retry does not build it again.
 	stagedPII json.RawMessage
 	stagedDet Plugin
+	// warnedDoc is the SHA-256 of the last document whose pattern notes
+	// were logged (lane.patternNotes). A retry of the same document, which
+	// once runs again while startFailed is set, does not log them again.
+	warnedDoc [sha256.Size]byte
 	gen       int
 	// planeOwned reports a control plane owns the running config. The
 	// heartbeat is then the goroutine that owns this struct, and watchFile
@@ -748,7 +753,11 @@ func (r *reloader) applyOwned(log *slog.Logger, raw []byte, fromPlane bool) relo
 	// again only if a listener fails to start again.
 	failedBefore, stagedPII, stagedDet := r.startFailed, r.stagedPII, r.stagedDet
 	r.startFailed, r.stagedPII, r.stagedDet = "", nil, nil
-	newCfg, err := LoadConfigBytes(raw)
+	load := LoadConfigBytes
+	if fromPlane {
+		load = loadServedConfigBytes
+	}
+	newCfg, err := load(raw)
 	if err != nil {
 		log.Warn("the "+from+" sent a config this build refuses; keeping the running rules",
 			"error", err)
@@ -926,6 +935,15 @@ func (r *reloader) applyOwned(log *slog.Logger, raw []byte, fromPlane bool) relo
 		log.Warn("the "+from+" sent a config the rules or the caps refuse; keeping the running rules",
 			"error", err)
 		return r.keep(reloadRefused, fmt.Sprintf("the %s sent a config the rules or the caps refuse: %v", from, err))
+	}
+	// Said once per document, retries of it included.
+	if sum := sha256.Sum256(raw); sum != r.warnedDoc {
+		r.warnedDoc = sum
+		for _, ln := range lanes {
+			for _, n := range ln.patternNotes {
+				log.Warn(n, "listener", ln.name)
+			}
+		}
 	}
 
 	// Pre-pass: render every lane's rule document BEFORE anything swaps.

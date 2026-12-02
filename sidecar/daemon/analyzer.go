@@ -1286,6 +1286,7 @@ func buildAnalyzerEvaluator(
 	case la.ai != nil:
 		acfg.Rules = la.ai.levels
 		acfg.CompileGuardrail = la.ai.compileGuardrail
+		acfg.CompileLibraryGuardrail = la.ai.compileLibrary
 		acfg.CompileMask = la.ai.compileMask
 		acfg.OnRuleInvalid = la.ai.onInvalid
 	case len(la.aiRuleLevels()) > 0:
@@ -1501,11 +1502,16 @@ const refuseSentinel = analyzer.RefuseSentinel
 // nothing: the exact failure the pii-entity check exists to prevent, applied
 // to a feature that also costs money when it does fire.
 //
-// lc is read only by ValidateHoldOnLane: the analyzer block cannot see which
-// lane it is on. A hold's OTHER prerequisite, a control plane to file with,
-// is checked in buildLanes; see holdRefusal.
+// lc is read by ValidateHoldOnLane and for the resource patterns the lane can
+// reach: the analyzer block cannot see which lane it is on. A hold's OTHER
+// prerequisite, a control plane to file with, is checked in buildLanes; see
+// holdRefusal.
+//
+// served is a document the control plane served: a resource pattern no
+// request can reach is not refused there, buildLanes warns about it
+// (servedScopeNotes).
 func validateLaneAnalysis(rules []policy.Rule, la *LaneAnalyzerConfig,
-	cfg *AnalyzerConfig, opa *OPAConfig, lane string, lc ListenerConfig) []string {
+	cfg *AnalyzerConfig, opa *OPAConfig, lane string, lc ListenerConfig, served bool) []string {
 	gated := opa.enabled() && opa.Gate
 
 	if len(rules) == 0 && la == nil {
@@ -1530,6 +1536,9 @@ func validateLaneAnalysis(rules []policy.Rule, la *LaneAnalyzerConfig,
 		// a local reviewer will receive the review (holdRefusal).
 		problems = append(problems, validateLaneBlock(la, lane, false)...)
 		problems = append(problems, validateGatedExclude(la.Trigger, gated, lane+": analyzer block")...)
+		if !served {
+			problems = append(problems, scopePatternProblems(la, lc, lane+": analyzer block")...)
+		}
 		problems = append(problems, ValidateHoldOnLane(la, lc, lane+": analyzer block")...)
 		// Only where the block names a rate: otherwise the effective one
 		// is the top level's, which AnalyzerConfig.validate already said.
@@ -1559,7 +1568,10 @@ func validateLaneAnalysis(rules []policy.Rule, la *LaneAnalyzerConfig,
 		where := fmt.Sprintf("%s: ai_analysis rule %q", lane, r.Name)
 		problems = append(problems, validateRiskActions(
 			r.HighRisk, r.MediumRisk, r.LowRisk, where)...)
-		problems = append(problems, validateTrigger(r.Trigger, where)...)
+		problems = append(problems, validateTriggerItems(r.Trigger, where)...)
+		if !served {
+			problems = append(problems, triggerPatternProblems(r.Trigger, laneScopeReach(lc), where)...)
+		}
 		problems = append(problems, validateGatedExclude(r.Trigger, gated, where)...)
 		problems = append(problems, refuseRuleFormHold(
 			r.HighRisk, r.MediumRisk, r.LowRisk, where)...)
@@ -1625,17 +1637,17 @@ func refuseRuleFormHandoff(high, medium, low, where string) []string {
 // that crash-loops at its next restart. Same reason ValidateSSHMasking is
 // exported, and the same contract: this is the authority, not a copy of it.
 //
-// The lane's block ALONE. validateLaneAnalysis also reads the top-level
-// analyzer section, the lane's OPA settings and the deprecated ai_analysis
-// rules; none of those is distributed, and it would refuse over their absence
-// a block the control plane composes correctly.
+// The lane is not known here, so the resource patterns are checked with the
+// reach of an http lane; ValidateLaneTriggers adds what a grpc or spanner
+// lane refuses on top.
 func ValidateLaneAnalyzerBlock(la *LaneAnalyzerConfig, lane string) []string {
 	if la == nil {
 		return nil
 	}
 	// The plane files a held level with no approvers entry under a rule,
 	// so such a hold there must name one.
-	return validateLaneBlock(la, lane, true)
+	problems := validateLaneBlock(la, lane, true)
+	return append(problems, patternProblems(scopePatterns(la, lane+": analyzer block"), policy.ReachNormalized)...)
 }
 
 // ValidateHoldOnLane is the half of a hold only the lane answers.
@@ -1707,7 +1719,7 @@ func validateLaneBlock(la *LaneAnalyzerConfig, lane string, holdNeedsRule bool) 
 	problems = append(problems, validateLevelApprovers(la, where)...)
 	problems = append(problems, validateLevelHandoffs(la, where)...)
 	problems = append(problems, validateLevelAIRules(la, where)...)
-	problems = append(problems, validateTrigger(la.Trigger, where)...)
+	problems = append(problems, validateTriggerItems(la.Trigger, where)...)
 
 	switch la.Send {
 	case "", SendRaw, SendRedacted, SendRefuse:
@@ -1824,23 +1836,20 @@ func (la *LaneAnalyzerConfig) reserves() bool {
 	return la != nil && la.SpendApprovalOn == SpendOnAccepted
 }
 
-// validateTrigger refuses a trigger item that names no field. It would
+// validateTriggerItems refuses a trigger item that names no field. It would
 // check nothing and so match every statement, which an operator writing
 // "any" or "exclude" never means.
 //
 // It also refuses an item operation no codec reports: a typo there matches
 // nothing, so its condition never classifies or never excludes. The flat
 // operations list keeps its old, unchecked reading, because a deployed config
-// may carry a value that would now refuse to load.
-//
-// A resource pattern that matches no request is refused everywhere, the flat
-// list included: the statement it names is never classified, or never
-// excluded. The message is the one http.sql.fields gives.
-func validateTrigger(t *policy.AITrigger, where string) []string {
+// may carry a value that would now refuse to load. Resource patterns are
+// triggerPatternProblems'.
+func validateTriggerItems(t *policy.AITrigger, where string) []string {
 	if t == nil {
 		return nil
 	}
-	problems := triggerResourceProblems(t.Resources, where+": trigger.resources")
+	var problems []string
 	for _, list := range [...]struct {
 		name  string
 		items []policy.AITriggerItem
@@ -1858,21 +1867,6 @@ func validateTrigger(t *policy.AITrigger, where string) []string {
 						where, list.name, i, op))
 				}
 			}
-			problems = append(problems, triggerResourceProblems(item.Resources,
-				fmt.Sprintf("%s: trigger.%s[%d].resources", where, list.name, i))...)
-		}
-	}
-	return problems
-}
-
-// triggerResourceProblems runs policy.ValidRulePattern over one list of
-// trigger resources.
-func triggerResourceProblems(patterns []string, where string) []string {
-	var problems []string
-	for _, p := range patterns {
-		if err := policy.ValidRulePattern(p); err != nil {
-			problems = append(problems, fmt.Sprintf(
-				"%s %q matches no request as written: %v", where, p, err))
 		}
 	}
 	return problems
@@ -1891,8 +1885,9 @@ func validateGatedExclude(t *policy.AITrigger, gated bool, where string) []strin
 }
 
 // ValidateLaneTriggers runs the trigger checks that need a lane's RESOLVED
-// OPA settings, over a whole document: exclude with nothing else to narrow on
-// a gated lane. The lane may inherit opa.gate from the top level.
+// settings, over a whole document: exclude with nothing else to narrow on a
+// gated lane, where the lane may inherit opa.gate from the top level, and a
+// resource pattern the lane's protocol cannot reach.
 //
 // Exported for the control plane. A rule is valid alone and the listener it
 // binds to decides whether the lane is gated; served unchecked, the sidecar
@@ -1903,13 +1898,15 @@ func ValidateLaneTriggers(cfg Config) []string {
 		gc, opa, _ := cfg.resolve(lc)
 		gated := opa.enabled() && opa.Gate
 		if lc.Analyzer != nil {
-			problems = append(problems, validateGatedExclude(
-				lc.Analyzer.Trigger, gated, lc.Name+": analyzer block")...)
+			where := lc.Name + ": analyzer block"
+			problems = append(problems, validateGatedExclude(lc.Analyzer.Trigger, gated, where)...)
+			problems = append(problems, validateTriggerOnLane(lc.Analyzer.Trigger, lc, where)...)
 		}
 		for _, r := range gc.Rules {
 			if r.Type == policy.MatchAIAnalysis {
-				problems = append(problems, validateGatedExclude(r.Trigger, gated,
-					fmt.Sprintf("%s: ai_analysis rule %q", lc.Name, r.Name))...)
+				where := fmt.Sprintf("%s: ai_analysis rule %q", lc.Name, r.Name)
+				problems = append(problems, validateGatedExclude(r.Trigger, gated, where)...)
+				problems = append(problems, validateTriggerOnLane(r.Trigger, lc, where)...)
 			}
 		}
 	}

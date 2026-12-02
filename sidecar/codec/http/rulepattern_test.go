@@ -50,6 +50,42 @@ func TestADotSegmentRuleMatchesItsUnresolvedRequest(t *testing.T) {
 	}
 }
 
+// The resolved resource never holds an empty segment, so a pattern with one
+// is refused. The unresolved form keeps "//" beside a dot segment, so a
+// pattern that can match that raw path, through a dot segment or a wildcard
+// standing on one, loads and denies it.
+func TestAnEmptySegmentIsNamedOnlyInTheRawPath(t *testing.T) {
+	s := decodeRequest(t, codechttp.New(codechttp.Options{}), get("api.example.com", "/api//users"))
+	if s.HTTP.Resource != "/api/users" {
+		t.Fatalf("resource %q; want the empty segment resolved", s.HTTP.Resource)
+	}
+	_, err := policy.NewRules([]policy.Rule{
+		policy.Rule{Name: "empty", Type: policy.MatchHTTPResource}.WithResources("/api//users"),
+	})
+	want := `empty: resource "/api//users" matches no request as written: it has an empty segment`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("NewRules = %v, want the rule refused with %q", err, want)
+	}
+
+	for pattern, target := range map[string]string{
+		"/admin//../public": "/admin//../public",
+		"/admin//**":        "/admin//../public",
+		"/api//*":           "/api//..",
+	} {
+		rules, err := policy.NewRules([]policy.Rule{
+			policy.Rule{Name: "raw", Type: policy.MatchHTTPResource}.WithResources(pattern),
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", pattern, err)
+		}
+		s = decodeRequest(t, codechttp.New(codechttp.Options{}), get("api.example.com", target))
+		if s.Metadata[inspect.MetadataHTTPResourceUnresolved] != target || !rules.Evaluate(s).Denied {
+			t.Errorf("%s allowed %s; resource %q, unresolved %q", pattern, target,
+				s.HTTP.Resource, s.Metadata[inspect.MetadataHTTPResourceUnresolved])
+		}
+	}
+}
+
 // The trade-off, pinned on purpose. A client may send a literal "*" in a
 // path segment, and the resource keeps it, so a rule naming /api/v1*/users
 // matched that one request before. Such a rule is almost always a failed
@@ -91,7 +127,7 @@ func TestRulePatternAcceptsTheCodecsNormalizedForms(t *testing.T) {
 		if strings.Contains(resource, "*") {
 			collapsed++
 		}
-		if err := policy.ValidRulePattern(resource); err != nil {
+		if err := policy.ValidRulePattern(resource, policy.ReachNormalized); err != nil {
 			t.Errorf("%s arrives as %q, and a rule naming it is refused: %v", target, resource, err)
 		}
 		if !policy.MatchResource(resource, resource) {

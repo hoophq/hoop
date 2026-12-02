@@ -248,6 +248,11 @@ type Config struct {
 	// detector; a drifted pii section then stays on the restart path.
 	load  Loader
 	build PluginBuilder
+	// served is a document the control plane served. A resource pattern no
+	// request on the lane can reach is not refused there: the lane runs
+	// without it and warns (patternreach.go). A config file, -validate and
+	// the plane's own checks leave it false and refuse.
+	served bool
 	// codecPlugins holds the loaded modules, by protocol, and
 	// codecPluginInfo what the log and -validate report about each.
 	// loadCodecPlugins fills both on the sidecar host; the reloader carries
@@ -911,6 +916,16 @@ func LoadConfig(path string) (*Config, error) {
 // github.com/hoophq/hoop/sidecar/config/yaml) gets the same strict decode, the
 // same deprecation folding and the same validation as the file path.
 func LoadConfigBytes(data []byte) (*Config, error) {
+	return loadConfigBytes(data, false)
+}
+
+// loadServedConfigBytes is LoadConfigBytes for a document the control plane
+// served: see Config.served.
+func loadServedConfigBytes(data []byte) (*Config, error) {
+	return loadConfigBytes(data, true)
+}
+
+func loadConfigBytes(data []byte, served bool) (*Config, error) {
 	var cfg Config
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields() // a typo in a key must not silently disable a control
@@ -922,6 +937,7 @@ func LoadConfigBytes(data []byte) (*Config, error) {
 	if err := cfg.normalize(); err != nil {
 		return nil, err
 	}
+	cfg.served = served
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -1416,7 +1432,7 @@ func (c *Config) validate(onHost bool) error {
 	// limit its license lifts. buildLanes is the single site instead.
 
 	problems = append(problems, c.MCP.validate()...)
-	problems = append(problems, c.RuleLibrary.validate()...)
+	problems = append(problems, c.RuleLibrary.validate(c.served)...)
 	problems = append(problems, c.ICA.validate(onHost, c.Listeners)...)
 	if c.ICA != nil && c.ICA.DiagnosticRecording != nil && !c.Admin.ICAReadinessJSON {
 		problems = append(problems, "ica.diagnostic_recording requires admin.ica_readiness_json: true for truthful recording readiness")
@@ -1642,7 +1658,7 @@ func (c *Config) validateLane(lc ListenerConfig, name string, onHost bool) []str
 
 	localRules, aiRules := splitAnalyzerRules(gc.Rules)
 	problems = append(problems, validateLaneAnalysis(aiRules, lc.Analyzer, c.Analyzer, opa,
-		name, lc)...)
+		name, lc, c.served)...)
 
 	if opa != nil && opa.URL == "" && !opa.off() {
 		problems = append(problems, name+
@@ -1880,9 +1896,22 @@ func (c *Config) validateLane(lc ListenerConfig, name string, onHost bool) []str
 	// port is bound and on the control plane's save, which runs this and
 	// never builds a lane: a pii rule beside an http_resource rule whose
 	// pattern matches nothing must not hide that pattern from the plane.
-	if len(localRules) > 0 {
+	//
+	// A served document is checked as the lane compiles it: as the release
+	// before ENG-1239 did, with every resource pattern kept (CompileRules).
+	// buildLanes warns about the ones a config file would refuse.
+	switch {
+	case len(localRules) == 0:
+	case c.served:
+		if err := policy.CheckCompile(localRules, true); err != nil {
+			problems = append(problems, name+": "+err.Error())
+		}
+	default:
 		if err := policy.ValidateRules(localRules, true); err != nil {
 			problems = append(problems, name+": "+err.Error())
+		}
+		for _, p := range ValidateRuleResourcesOnLane(localRules, lc) {
+			problems = append(problems, name+": "+p)
 		}
 	}
 
@@ -2025,6 +2054,14 @@ type Plugin interface {
 // start.
 func buildPolicy(lane string, gc GuardrailsConfig, la *LaneAnalyzerConfig,
 	opa *OPAConfig, det Plugin, ac *analyzerDeps) (policy.Evaluator, error) {
+	return buildLanePolicy(lane, gc, la, opa, det, ac, false)
+}
+
+// buildLanePolicy is buildPolicy for a document that may be served: a served
+// one compiles its rules as the release before ENG-1239 did, a resource
+// pattern no request can reach included (policy.CompileRules).
+func buildLanePolicy(lane string, gc GuardrailsConfig, la *LaneAnalyzerConfig,
+	opa *OPAConfig, det Plugin, ac *analyzerDeps, served bool) (policy.Evaluator, error) {
 	// DEPRECATED ai_analysis rules are lifted out before Rules sees them:
 	// they need a provider and a deadline, which a local matcher has no
 	// business holding, and Rules refuses one that reaches it.
@@ -2034,9 +2071,12 @@ func buildPolicy(lane string, gc GuardrailsConfig, la *LaneAnalyzerConfig,
 	if len(localRules) > 0 {
 		var rules *policy.Rules
 		var err error
-		if det != nil {
+		switch {
+		case served:
+			rules, err = policy.CompileRules(localRules, det)
+		case det != nil:
 			rules, err = policy.NewRulesWithScanner(localRules, det)
-		} else {
+		default:
 			rules, err = policy.NewRules(localRules)
 		}
 		if err != nil {
