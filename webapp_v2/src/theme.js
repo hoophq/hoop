@@ -222,6 +222,12 @@ export const theme = createTheme({
   // Switch and Stepper icons are round by Mantine's own default.
   defaultRadius: 0,
 
+  // What floats over the page (Menu, Combobox, Popover) takes `float`, so it
+  // stands off the page. Mantine's own steps are too soft for that.
+  shadows: {
+    float: '0 2px 6px rgba(0, 0, 0, 0.10), 0 16px 40px -8px rgba(0, 0, 0, 0.30)',
+  },
+
   fontFamily: "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', system-ui, sans-serif",
   fontFamilyMonospace: "Menlo, Consolas, 'Bitstream Vera Sans Mono', monospace",
   white: "#FCFCFD",
@@ -398,11 +404,11 @@ export const theme = createTheme({
     Spotlight: SpotlightTheme,
     // A menu floats over the page, like a combobox dropdown
     // (components/Input/theme.js): it keeps the same shadow.
-    Menu: Menu.extend({ defaultProps: { shadow: 'md' } }),
+    Menu: Menu.extend({ defaultProps: { shadow: 'float' } }),
     // The filter dropdowns (ValueFilter, FilterPopover, the date picker) are
     // Popovers. Without a shadow they read as part of the page.
     Popover: Popover.extend({
-      defaultProps: { shadow: 'md', transitionProps: { transition: 'fade', duration: 120 } },
+      defaultProps: { shadow: 'float', transitionProps: { transition: 'fade', duration: 120 } },
     }),
     AppShell: AppShellTheme,
     Badge: BadgeTheme,

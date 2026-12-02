@@ -55,7 +55,8 @@ What each color means. These rules are not in the repo:
 - **No shadows on page content.** Separate areas with a border
   (`withBorder`) or a surface step (`Paper variant`).
 - **What floats has a shadow.** A dropdown, a menu, a popover or a date
-  picker opens over the page, so it takes the `md` shadow and stands off it.
+  picker opens over the page, so it takes the `float` shadow (`theme.js`)
+  and stands off it.
   The theme gives it (`Popover`, `Menu`, `Combobox` in `src/theme.js` and
   `components/Input/theme.js`): a page passes no `shadow` prop.
 
