@@ -726,6 +726,8 @@ func (a *Agent) buildConnectionParams(pkt *pb.Packet) (*pb.AgentConnectionParams
 		}
 	}
 
+	a.setPostgresConnectionCheck(connType, connParams.EnvVars)
+
 	if b64EncPaswd, ok := connParams.EnvVars["envvar:PASS"]; ok {
 		switch connType {
 		case pb.ConnectionTypePostgres:

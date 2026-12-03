@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"github.com/hoophq/libhoop"
@@ -21,6 +22,35 @@ const postgresFastMaskingFlag = "experimental.postgres_fast_masking"
 // the type has none, so clients that parse values by type can read it
 // (ENG-1233).
 const postgresMaskedTypedPlaceholderFlag = "experimental.postgres_masked_typed_placeholder"
+
+// postgresConnectionCheckFlag makes Postgres end a statement once its psql
+// client is gone, at any depth under the session process (ENG-1366).
+const postgresConnectionCheckFlag = "experimental.postgres_connection_check"
+
+// postgresConnectionCheckOption makes the server poll the client socket every
+// second while a statement runs. PostgreSQL 13 and older refuse it at connect.
+const postgresConnectionCheckOption = "-c client_connection_check_interval=1000"
+
+// setPostgresConnectionCheck appends postgresConnectionCheckOption to the
+// session's PGOPTIONS when the flag is on. A kill closes the psql socket, and
+// the server then ends the statement, which the SIGINT path of ENG-1143 does
+// not reach when psql runs under bash or in the interactive console.
+func (a *Agent) setPostgresConnectionCheck(connType pb.ConnectionType, envVars map[string]any) {
+	if envVars == nil || (connType != pb.ConnectionTypePostgres && connType != pb.ConnectionTypeCommandLine) {
+		return
+	}
+	if !a.flags.IsEnabled(postgresConnectionCheckFlag) {
+		return
+	}
+	value := postgresConnectionCheckOption
+	if enc, ok := envVars["envvar:PGOPTIONS"]; ok {
+		current, err := base64.StdEncoding.DecodeString(fmt.Sprintf("%v", enc))
+		if err == nil && strings.TrimSpace(string(current)) != "" {
+			value = strings.TrimSpace(string(current)) + " " + postgresConnectionCheckOption
+		}
+	}
+	envVars["envvar:PGOPTIONS"] = b64Enc([]byte(value))
+}
 
 func (a *Agent) processPGProtocol(pkt *pb.Packet) {
 	sessionID := string(pkt.Spec[pb.SpecGatewaySessionID])

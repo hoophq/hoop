@@ -82,6 +82,13 @@ var catalog = map[string]Flag{
 		Stability:   StabilityExperimental,
 		Components:  []Component{ComponentAgent},
 	},
+	"experimental.postgres_connection_check": {
+		Name:        "experimental.postgres_connection_check",
+		Description: "Ends the running Postgres query when a session is killed, also for psql called from a bash runbook and for the interactive psql console. The agent adds client_connection_check_interval=1000 to PGOPTIONS of Postgres and command-line sessions. Needs PostgreSQL 14 or newer: an older server refuses the connection. Through pgbouncer the query can keep running.",
+		Default:     false,
+		Stability:   StabilityExperimental,
+		Components:  []Component{ComponentAgent},
+	},
 	"experimental.postgres_masked_typed_placeholder": {
 		Name:        "experimental.postgres_masked_typed_placeholder",
 		Description: "On Postgres, show masked values of non-text columns as a fixed value of the column type (1970-01-01 for a date, 0 for a number, 00000000-0000-0000-0000-000000000000 for a UUID), and as NULL when the type has none. IDEs such as DBeaver cannot read a masked date and show an error.",
