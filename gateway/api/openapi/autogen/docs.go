@@ -9302,8 +9302,14 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Filter by connection's name",
+                        "description": "Filter by connection's name, case-sensitive. % matches any characters and _ one character (e.g. %-prd-%, URL-encoded as %25-prd-%25)",
                         "name": "connection",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Filter by the current tags of the session's connection, supports '=' and '!=' (e.g. key1=value1,key2!=value2). All conditions must match.",
+                        "name": "tag_selector",
                         "in": "query"
                     },
                     {
@@ -21520,6 +21526,22 @@ const docTemplate = `{
                     "type": "string",
                     "format": "uuid",
                     "example": "0CD7F941-2BB8-4F9F-93B0-11620D4652AB"
+                },
+                "origin": {
+                    "description": "The product surface that started this session. Absent for sessions\ncreated before this value was recorded.",
+                    "type": "string",
+                    "enum": [
+                        "cli",
+                        "webapp",
+                        "api",
+                        "mcp",
+                        "runbooks",
+                        "proxymanager",
+                        "agent",
+                        "sidecar",
+                        "unknown"
+                    ],
+                    "example": "cli"
                 },
                 "recording_format": {
                     "description": "How to render the event stream. Absent for recordings created before\nthis field was persisted; clients should keep their legacy viewer.\n* pty - terminal output, replay it with a terminal emulator\n* exec - plain text output of a command without a TTY\n* rdp - RDP frames\n* raw - protocol bytes, do not interpret them as terminal output\n* ssh - hoop SSH frames; pty channels carry terminal output",

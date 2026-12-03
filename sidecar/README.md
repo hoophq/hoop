@@ -573,6 +573,32 @@ reports `refused`. The sidecar page shows `refused`, the version and the
 reason until a document applies; `not_applied` there is the shape of a boot
 crash-loop.
 
+**A resource pattern that matches no request as written (ENG-1239).** An
+older sidecar loaded a rule such as `resources: ["/repro.v1.*/Upload"]`, and
+the rule matched only a path holding that literal `*`, so it did not deny the
+calls it named (see [Guardrails and OPA](#guardrails-and-opa)). An upgraded
+plane refuses such a pattern at the save, but a document saved before keeps
+it. An upgraded sidecar does not refuse that document: it runs every pattern
+as the older sidecar did, and logs a warning that names each one. A config
+file that holds one is refused at startup and in `-validate`. After the
+upgrade, fix each pattern the sidecar log names.
+
+OpenShell profile rules get the same split, decided by who named the
+profiles. Inline `openshell.profiles` or an `openshell.profiles_file`
+reference in a sidecar config file, and the `hoop start openshell` config,
+are refused when the OpenShell engine starts; the error names the profile,
+the rule and the pattern. Inline `openshell.profiles` or an
+`openshell.profiles_file` reference in a document the plane served load as
+before: each such pattern is warned about once, at start, and once per file
+content when the watcher reloads the profiles file. The plane does not check
+OpenShell profiles at the save, so it cannot refuse one there. A change to the
+`openshell` block itself is not applied by a reload: the sidecar reports that
+a restart is required and keeps the running block. A handover between the
+plane and the config file that keeps the block applies, and the profiles
+file then follows the new owner at its next reload: a reload after a handover
+to the file refuses an edit that adds such a pattern and keeps the running
+profiles.
+
 **Escape hatch.** `PATCH /api/sidecars/<name>` with
 `{"configuration": {"load_from_disk": true}}` hands the sidecar back to its
 own config file. The plane then serves only that flag and the license, so the
@@ -1084,7 +1110,7 @@ instead of a port (see [Transport](#transport)), `upstream_tls` encrypts the
 connection to the backend (see [Upstream TLS](#upstream-tls)),
 `idle_timeout_sec` closes an idle connection (leave it unset for interactive
 sessions, since psql idles between keystrokes), and `max_conns` bounds
-concurrency.
+concurrency (see [Connection limit](#connection-limit)).
 
 `identity_header` names the request header an authenticating proxy in front
 sets from a verified credential, and is valid on `http`, `grpc` and `spanner`
@@ -1133,6 +1159,46 @@ under `name`. The sidecar removes the header before the upstream, and the
 token reaches no audit row, no policy input and no analyzer prompt. `http`
 lanes only, and exclusive with `identity_header` and `google_identity`. See
 [A public URL: caller tokens](#a-public-url-caller-tokens).
+
+#### Connection limit
+
+`max_conns` is the number of connections a lane holds open at once. Unset or
+0 uses 200 per listener; -1 is unlimited. A relay lane closes a connection
+past it at accept and logs `connection refused, at capacity` with
+`max_conns` and `refused`: the first refusal at once, then at most one line
+every 10 seconds, with the number refused since the last line. A grpc,
+spanner or ssh lane leaves it in the kernel's accept queue until a slot
+frees. An ica lane ignores it: `ica.max_sessions` (default 32) bounds ICA
+sessions across the process, and an mcp lane refuses a positive value.
+Memory follows open sessions (~0.25 MiB each once it ran a statement), so
+without a limit an overload grows memory until the OOM kill, and the
+restart reconnects every client at once. Older sidecars read unset as
+unlimited: after the upgrade every relay, grpc, spanner and ssh listener
+without `max_conns` takes 200, so set it on a lane that needs more before
+you upgrade. The control plane refuses a value below -1 on save. It stores
+one that a sidecar older than 1.245 imports as sent, and the next save asks
+for -1 or more; a sidecar reads one as -1 and warns, except on an ica lane.
+
+Size a listener from this table (ENG-1191: one sidecar with three listeners,
+postgres, mysql and http, small statements and bodies, a model at about
+0.8 s). CPU is 0.6 mCPU per request per second with the analyzer off and
+1.6 mCPU per model call per second with it on; keep it under 70% of the
+limit. Memory is 20 MiB, plus 0.07 MiB per session that never ran a
+statement, plus 0.25 MiB per session that did; keep it under two thirds of
+the limit, because the Go heap grows past its live size between
+collections. Set `max_conns` on every relay, grpc, spanner and ssh listener,
+at the sessions the memory limit allows.
+
+| Load per sidecar (3 listeners) | CPU request / limit | Memory request / limit | `max_conns` per listener |
+|---|---|---|---|
+| Analyzer off, ≤ 250 req/s, ≤ 500 open sessions | 200m / 500m | 128Mi / 256Mi | 200 |
+| Analyzer off, ≤ 500 req/s, ≤ 1,200 open sessions | 350m / 500m | 256Mi / 512Mi | 400 |
+| Analyzer on, ≤ 100 model calls/s, ≤ 500 open sessions | 200m / 500m | 128Mi / 256Mi | 200 |
+| Analyzer on, ≤ 200 model calls/s, ≤ 1,200 open sessions | 350m / 500m | 256Mi / 512Mi | 400 |
+
+Above the last rows, add a replica where the sidecar is shared, or raise the
+limits where it runs in the app's pod. Nothing above 500m / 512Mi was
+measured.
 
 ### 2. Know how a listener inherits
 
@@ -5817,6 +5883,56 @@ reason in `metadata.parse_error`, so a rule naming `unknown` refuses them.
 
 An HTTP rule never matches a SQL statement and vice versa, so a mixed set
 cannot deny the wrong protocol.
+
+**A resource pattern must be able to match.** `*` stands for one whole
+segment, and `**` only as the trailing `/**`. A gRPC resource is
+`/package.Service/Method`, so the service name is one segment. These forms
+are refused, because a rule holding one would deny nothing it was written
+for:
+
+- a segment that mixes `*` with other text (`/repro.v1.*/Upload`,
+  `/api/v1*/users`). On an http lane, `*.` and an extension of one to five
+  letters (`/reports/*.pdf`) is the exception. That is how the HTTP codec
+  writes a dynamic segment with an extension: `/reports/12345.pdf` arrives as
+  `/reports/*.pdf`. A grpc or spanner lane keeps the method path as the
+  client sent it, so `*` inside a segment is no wildcard there:
+  `/*.Alpha/Upload` matches only a method path that holds that literal `*`,
+  and is refused as a literal `*` beside text is on an http lane;
+- a `**` that does not end the pattern;
+- an empty segment (`/api//users`): the resource arrives with it resolved;
+- in an analyzer trigger and in `match_ignore`, a `.` or `..` segment: they
+  read only the resolved resource.
+
+A config file, `-validate` and the control plane's save refuse such a
+pattern, with the message `http.sql.fields` gives: `resource
+"/repro.v1.*/Upload" matches no request as written`. The check covers the
+`resources` of `http_resource` and `http_header` rules, the same rules in
+`rule_library.guardrails`, an analyzer `trigger.resources` and its `any` and
+`exclude` items, and `match_ignore`. Write `/repro.v1.Alpha/*` or
+`/api/v1/**` instead.
+
+Resources are alternatives. `rule_library` serves every lane, so it keeps a
+`*.ext` pattern, and a library rule keeps every pattern on every lane. The
+sidecar logs a warning for each pattern the lane's check refuses in a
+guardrail written for it, such as `*.ext` on a grpc or spanner lane.
+
+A document the control plane serves is not refused for such a pattern. The
+plane checks on write, so it can serve a document it stored before this
+check, and one shared lane would stop every sidecar. The sidecar runs every
+pattern of that document as the release before this check did, and logs one
+warning for each at startup and once for each new document. Nothing is left
+out: the check also refuses `/api/v1*/users`, which still matches a request
+whose path holds that literal star, and a rule the older sidecar enforced
+keeps enforcing.
+
+In a rule, `.` and `..` segments stay legal, and so does an empty segment
+beside one, or beside a `*` or `/**` that can stand on one: a rule also
+matches the resource before its dot segments resolve, and that form keeps
+`//` (`/admin//**` matches `/admin//../public`). `""` and `//` match the
+root, as `/` does. Any other segment is compared as text, so a rule that
+named a path segment holding a literal `*` beside other text, other than the
+normalized form, matched only a client that sent that star. Such a segment
+can no longer be named in a rule.
 
 **An `http_header` rule reads the request whose intent is in its headers.**
 kubectl fetches a Secret's table view with
