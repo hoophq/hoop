@@ -65,8 +65,10 @@
 (rf/reg-event-db
  :authentication->set-provider
  (fn [db [_ provider]]
-   (-> db
-       (assoc-in [:authentication :data :selected-provider] provider))))
+   (cond-> (assoc-in db [:authentication :data :selected-provider] provider)
+     (and (= provider "pingfederate")
+          (empty? (get-in db [:authentication :data :config :custom-scopes])))
+     (assoc-in [:authentication :data :config :custom-scopes] ["groups"]))))
 
 ;; Update authentication protocol (oidc or saml)
 (rf/reg-event-db
