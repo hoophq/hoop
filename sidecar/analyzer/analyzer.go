@@ -273,6 +273,10 @@ type Result struct {
 	// sends it to the client after Title when the lane sets no message. It
 	// never reaches the audit trail.
 	Explanation string
+
+	// judged is the content the model read. The cache shares a verdict
+	// across values, so only that content gets Explanation.
+	judged [sha256.Size]byte
 }
 
 // Provider performs one classification.

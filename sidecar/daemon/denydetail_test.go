@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -73,6 +74,27 @@ func TestAGRPCDenialStatusCarriesTheDetail(t *testing.T) {
 	if st := grpcDeniedStatus(gate.Decision{Message: detailTitle}); st.Message != detailTitle {
 		t.Errorf("no detail: message = %q", st.Message)
 	}
+}
+
+func TestAGRPCDenialStatusIsAuditedWithoutTheDetail(t *testing.T) {
+	sess := session.New(inspect.GRPC, session.Identity{Subject: "alice@example.com"})
+	sink := &sshTestSink{}
+	g, err := gate.NewStatementGate(sess, gate.Config{Protocol: inspect.GRPC, Policy: detailPolicy{}, Audit: sink})
+	if err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	r := &grpcRPCState{gate: g, release: func() {}, log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		stmts: &laneStatements{path: "/files.v1.Files/Delete", service: "files.v1.Files", method: "Delete",
+			protocol: inspect.GRPC, metadataAllow: []string{"grpc-message"}}}
+
+	st := r.requestMessage(context.Background(), `{"path":"/srv"}`, false, 1)
+	if st == nil || st.Message != detailJoined {
+		t.Fatalf("request status = %+v, want %q", st, detailJoined)
+	}
+	// libhoop hands the status it writes back to ResponseStatus.
+	trailers := http.Header{"Grpc-Status": {"7"}, "Grpc-Message": {st.Message}}
+	r.responseStatus(context.Background(), trailers, st.Code, st.Message)
+	assertTrailHasNoDetail(t, sink.snapshot())
 }
 
 type explainingToolModel struct{}

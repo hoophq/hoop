@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -777,19 +778,20 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	v := policy.Deny(e.cfg.Rule, msg)
 	v.Source = policy.SourceAnalyzer
 	v.Annotations = notes
-	v.Detail = e.blockDetail(res)
+	v.Detail = e.blockDetail(c)
 	return v
 }
 
 const maxDetailBytes = 1024
 
 // blockDetail is the explanation a block sends to the client: one line, no
-// control characters. Empty when the lane sets its own message.
-func (e *Evaluator) blockDetail(res Result) string {
-	if e.cfg.Message != "" {
+// control characters. Empty when the lane sets its own message, or when the
+// verdict is cached from content with other values.
+func (e *Evaluator) blockDetail(c classified) string {
+	if e.cfg.Message != "" || c.res.judged != sha256.Sum256([]byte(c.text)) {
 		return ""
 	}
-	s := strings.Join(strings.FieldsFunc(res.Explanation, func(r rune) bool {
+	s := strings.Join(strings.FieldsFunc(c.res.Explanation, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r)
 	}), " ")
 	if len(s) <= maxDetailBytes {
@@ -1048,6 +1050,7 @@ func (e *Evaluator) classify(
 		return classified{status: StatusError, err: err}
 	}
 
+	res.judged = sha256.Sum256([]byte(text))
 	e.cache.put(cacheKey, *res)
 	return classified{res: *res, text: text, status: StatusOK, key: cacheKey}
 }

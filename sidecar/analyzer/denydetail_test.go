@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -55,6 +56,35 @@ func TestABlockSendsTheExplanationAsDetail(t *testing.T) {
 		if strings.Contains(val, "WHERE clause") {
 			t.Errorf("annotation %s carries the explanation: %q", k, val)
 		}
+	}
+}
+
+func TestACachedVerdictSendsTheExplanationOnlyForTheSameValues(t *testing.T) {
+	ev := mustNew(t, analyzer.Config{
+		Rule: "risky",
+		Provider: explainingProvider{
+			level: analyzer.RiskHigh, title: "deletes one customer", explanation: "It deletes the customer with id 41.",
+		},
+		Trigger:   deleteTrigger(),
+		Actions:   analyzer.ActionMap{analyzer.RiskHigh: analyzer.ActionBlock},
+		CacheSize: 16,
+		CacheTTL:  time.Minute,
+	})
+	judged := sqlStmt("DELETE FROM customers WHERE id = 41", inspect.OpDelete, "customers")
+	other := sqlStmt("DELETE FROM customers WHERE id = 42", inspect.OpDelete, "customers")
+
+	if v := ev.Evaluate(judged); v.Detail == "" {
+		t.Fatal("the judged statement got no detail")
+	}
+	v := ev.Evaluate(other)
+	if !v.Denied || v.Message != "deletes one customer" {
+		t.Fatalf("other values: Denied, Message = %v, %q; want the cached block", v.Denied, v.Message)
+	}
+	if v.Detail != "" {
+		t.Errorf("other values got the explanation of id 41: %q", v.Detail)
+	}
+	if v := ev.Evaluate(judged); v.Detail == "" {
+		t.Error("a cache hit for the same values lost the detail")
 	}
 }
 

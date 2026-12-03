@@ -573,7 +573,7 @@ func buildGRPCServer(
 			d := g.EvaluateStatement(ctx, state.stmts.request(info.Request))
 			state.logDecisionError("request headers", d)
 			if !d.Allowed {
-				return handler, grpcDeniedStatus(d), nil
+				return handler, state.denied(d), nil
 			}
 			return handler, nil, nil
 		}
@@ -726,6 +726,20 @@ type grpcRPCState struct {
 	// goroutine, and a bidirectional call has both running at once.
 	requestAt atomic.Int64
 	answered  atomic.Bool
+
+	denial atomic.Pointer[grpcDenial]
+}
+
+type grpcDenial struct{ text, title string }
+
+// denied is the status for d. libhoop gives that status to responseStatus,
+// which then audits the title without the detail.
+func (r *grpcRPCState) denied(d gate.Decision) *codecgrpc.Status {
+	st := grpcDeniedStatus(d)
+	if d.Detail != "" {
+		r.denial.Store(&grpcDenial{text: st.Message, title: d.Message})
+	}
+	return st
 }
 
 // evalCtx is the context a statement is judged under: the callback's own,
@@ -830,7 +844,7 @@ func (r *grpcRPCState) judgeRequestMessage(ctx context.Context, rendered string,
 					r.stmts.spannerSQL(sql, rendered, truncated, index, i+1, req.database, dialect, d))
 				r.logDecisionError("request message", dec)
 				if !dec.Allowed {
-					return grpcDeniedStatus(dec)
+					return r.denied(dec)
 				}
 			}
 			return nil
@@ -843,7 +857,7 @@ func (r *grpcRPCState) judgeRequestMessage(ctx context.Context, rendered string,
 		r.stmts.message(inspect.FromClient, rendered, truncated, index))
 	r.logDecisionError("request message", d)
 	if !d.Allowed {
-		return grpcDeniedStatus(d)
+		return r.denied(d)
 	}
 	return nil
 }
@@ -855,7 +869,7 @@ func (r *grpcRPCState) evaluateSpannerUnreadable(ctx context.Context, rendered s
 	d := r.gate.EvaluateStatement(ctx, r.stmts.spannerUnreadable(rendered, truncated, index, reason))
 	r.logDecisionError("request message", d)
 	if !d.Allowed {
-		return grpcDeniedStatus(d)
+		return r.denied(d)
 	}
 	return nil
 }
@@ -872,7 +886,7 @@ func (r *grpcRPCState) responseMessage(
 		r.stmts.message(inspect.FromServer, rendered, truncated, index))
 	r.logDecisionError("response message", d)
 	if !d.Allowed {
-		return grpcDeniedStatus(d)
+		return r.denied(d)
 	}
 	return nil
 }
@@ -887,10 +901,15 @@ func (r *grpcRPCState) responseStatus(
 	// A unary error answers with trailers alone, so the status is the
 	// first answer when no message preceded it.
 	r.firstAnswer(ctx)
+	if dn := r.denial.Load(); dn != nil && message == dn.text {
+		message = dn.title
+		trailers = trailers.Clone()
+		trailers.Del("Grpc-Message")
+	}
 	d := r.gate.EvaluateStatement(ctx, r.stmts.trailer(trailers, code, message))
 	r.logDecisionError("response trailers", d)
 	if !d.Allowed {
-		return grpcDeniedStatus(d)
+		return r.denied(d)
 	}
 	return nil
 }

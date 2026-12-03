@@ -454,7 +454,7 @@ func (e *Evaluator) resolveHandoff(stmt inspect.Statement, ec *policy.EvalContex
 	if d.cause != nil {
 		v := e.deny(notes, msg+": "+d.reason+", so the statement is blocked")
 		v.Err = d.cause
-		v.Detail = e.blockDetail(c.res)
+		v.Detail = e.blockDetail(c)
 		return v
 	}
 	const blocked = "the hand-off agent blocked the statement"
@@ -464,7 +464,7 @@ func (e *Evaluator) resolveHandoff(stmt inspect.Statement, ec *policy.EvalContex
 		denial = blocked + ": " + q
 	}
 	v := e.deny(notes, msg+": "+denial)
-	v.Detail = e.blockDetail(c.res)
+	v.Detail = e.blockDetail(c)
 	return v
 }
 
