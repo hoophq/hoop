@@ -387,10 +387,16 @@ type Config struct {
 	// a level needs a Provider that is a ToolCaller.
 	Rules map[RiskLevel]LevelRules
 
-	// CompileGuardrail compiles one guardrail, existing or AI-created, the
-	// way the lane compiles a config rule. Nil uses policy.NewRules, which
-	// refuses a pii rule.
+	// CompileGuardrail compiles one guardrail the AI creates, the way the
+	// lane compiles a config rule. Nil uses policy.NewRules, which refuses
+	// a pii rule.
 	CompileGuardrail func(policy.Rule) (policy.Evaluator, error)
+
+	// CompileLibraryGuardrail compiles one existing guardrail a level
+	// offers. Nil uses CompileGuardrail. Apart because a library rule is
+	// not new authoring: the lane may compile it as it always has, while a
+	// created rule gets every check a rule written today gets.
+	CompileLibraryGuardrail func(policy.Rule) (policy.Evaluator, error)
 
 	// CompileMask compiles one data masking rule, existing or AI-created,
 	// the way the lane compiles a config rule. Required when a level has

@@ -43,7 +43,7 @@ require (
 	github.com/hoophq/hoop/agent v0.0.0-20260730225053-339623147f24
 	github.com/hoophq/hoop/common v0.0.0-00010101000000-000000000000
 	github.com/hoophq/hoop/sidecar v0.0.0-00010101000000-000000000000
-	github.com/hoophq/libhoop v0.0.0-20261126191547-f1c84d5799f6
+	github.com/hoophq/libhoop v0.0.0-20261201171747-1fb9e70c1f91
 	github.com/hoophq/mcpproxy v0.2.1
 	github.com/jackc/pgx/v5 v5.9.2
 	github.com/lib/pq v1.12.3

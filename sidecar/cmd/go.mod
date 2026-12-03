@@ -42,7 +42,8 @@ require (
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.29.0 // indirect
 	github.com/hoophq/alcatraz/ner v0.23.0 // indirect
-	github.com/hoophq/libhoop v0.0.0-20261126191547-f1c84d5799f6 // indirect
+	github.com/hoophq/hoop-openshell v0.1.1 // indirect
+	github.com/hoophq/libhoop v0.0.0-20261201171747-1fb9e70c1f91 // indirect
 	github.com/hoophq/mcpproxy v0.2.1 // indirect
 	github.com/klauspost/compress v1.18.5 // indirect
 	github.com/knights-analytics/hugot v0.7.7 // indirect
@@ -102,6 +103,7 @@ require (
 	github.com/hoophq/hoop/sidecar/ica v0.0.0
 	github.com/hoophq/hoop/sidecar/mcp v0.0.0
 	github.com/hoophq/hoop/sidecar/mcpgateway v0.0.0
+	github.com/hoophq/hoop/sidecar/openshell v0.0.0
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
@@ -118,6 +120,8 @@ replace github.com/hoophq/hoop/sidecar/descriptors/gcs => ../descriptors/gcs
 replace github.com/hoophq/hoop/sidecar/mcp => ../mcp
 
 replace github.com/hoophq/hoop/sidecar/mcpgateway => ../mcpgateway
+
+replace github.com/hoophq/hoop/sidecar/openshell => ../openshell
 
 replace github.com/hoophq/hoop/sidecar/ica => ../ica
 

@@ -232,6 +232,7 @@ func Put(c *gin.Context) {
 		Input:       req.Input,
 		Output:      req.Output,
 		SidecarSpec: bind.EffectiveSpec(),
+		RulepackID:  existing.RulepackID,
 		UpdatedAt:   time.Now().UTC(),
 	}
 

@@ -504,6 +504,14 @@ func Main(version string, load Loader, build PluginBuilder) error {
 	}
 
 	if *validate {
+		// A served document loaded without the resource patterns no
+		// request can reach; -validate reports them, as for a file.
+		if cfg.served {
+			cfg.served = false
+			if err := cfg.Validate(); err != nil {
+				return err
+			}
+		}
 		lanes, err := Validate(cfg, det)
 		if err != nil {
 			return err
@@ -663,6 +671,9 @@ func Validate(cfg *Config, det Plugin) ([]LaneInfo, error) {
 		return nil, err
 	}
 	if err := checkMCP(cfg); err != nil {
+		return nil, err
+	}
+	if err := checkOpenShell(cfg); err != nil {
 		return nil, err
 	}
 	if err := checkICA(cfg); err != nil {
@@ -962,6 +973,9 @@ func Run(cfg *Config, det Plugin) error {
 	if err := checkMCP(cfg); err != nil {
 		return err
 	}
+	if err := checkOpenShell(cfg); err != nil {
+		return err
+	}
 	if err := checkICA(cfg); err != nil {
 		return err
 	}
@@ -1212,6 +1226,9 @@ func Run(cfg *Config, det Plugin) error {
 	if health == nil {
 		health = newHealthStatus()
 	}
+	if cfg.OpenShell != nil {
+		health.setOpenShellState(laneStarting)
+	}
 	rt.startAll(built, func() { health.serving(rt.set, icaReadinessJSONFor(cfg), licState.get) })
 
 	switch {
@@ -1314,6 +1331,30 @@ func Run(cfg *Config, det Plugin) error {
 			// operator who configured the block expects agents to reach it.
 			if serr := serve(ctx, cfg.MCP.Listen, cfg.cp, log); serr != nil {
 				log.Error("mcp server failed", "listen", cfg.MCP.Listen, "error", serr)
+				fail(serr)
+			}
+		}()
+	}
+	if cfg.OpenShell != nil {
+		serve := registeredOpenShellServer()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer health.setOpenShellState(laneClosed)
+			lim := capsFor(cfg.lic)
+			deps := OpenShellDeps{
+				Audit:             auditSink,
+				Version:           Version,
+				FailOnAuditError:  cfg.Audit.failOnAuditError(),
+				MaxGuardrailRules: lim.guardrails,
+				MaxMaskRules:      lim.mask,
+				OnReady:           func() { health.setOpenShellState(laneOpen) },
+				Logger:            log,
+				Served:            rl.servedNow(),
+				WatchServed:       rl.watchServed,
+			}
+			if serr := serve(ctx, cfg.OpenShell, deps); serr != nil {
+				log.Error("openshell middleware server failed", "listen", cfg.OpenShell.Listen, "error", serr)
 				fail(serr)
 			}
 		}()
@@ -1481,6 +1522,11 @@ type lane struct {
 	// lane with no OPA is the case this exists for.
 	notes []string
 
+	// patternNotes are the notes, also in notes, of resource patterns no
+	// request on this lane can reach, left out or kept inert. A reload
+	// logs them, since a served document carries them (patternreach.go).
+	patternNotes []string
+
 	// metrics is the process-wide counter this lane's gates report into,
 	// keyed by protocol. Run sets it after buildLanes; a lane built by
 	// Validate or a test leaves it nil and counts nothing.
@@ -1539,6 +1585,11 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 	for i, lc := range cfg.Listeners {
 		name := lc.displayName(i)
 		gc, opa, mc := cfg.resolve(lc)
+		// A served document runs every resource pattern as before ENG-1239,
+		// and the lane warns about each one a config file would refuse.
+		// Validation refused them all in a config file. See patternreach.go.
+		laneNotes := servedPatternNotes(lc, gc.Rules)
+		patternNotes := laneNotes
 
 		if errs := checkPIIEntities(gc.Rules, det); len(errs) > 0 {
 			for _, e := range errs {
@@ -1570,10 +1621,11 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 				resolved := *la
 				resolved.ai = ai
 				la = &resolved
+				patternNotes = append(patternNotes, ai.patternNotes...)
 			}
 			aiNotes = notes
 		}
-		pol, err := buildPolicy(name, gc, la, opa, det, ac)
+		pol, err := buildLanePolicy(name, gc, la, opa, det, ac, cfg.served)
 		if err != nil {
 			problems = append(problems, name+": "+err.Error())
 			continue
@@ -1609,7 +1661,9 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 			analyzers:    collectAnalyzers(pol),
 			trustRoots:   roots,
 			maskScope:    laneMaskScope(lc),
+			patternNotes: patternNotes,
 		}
+		ln.notes = append(ln.notes, laneNotes...)
 		for _, rule := range skippedMask {
 			ln.notes = append(ln.notes, fmt.Sprintf("mcp: top-level %s names columns and does not apply to lane %q", rule, name))
 		}
@@ -1638,6 +1692,9 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 		}
 		if isICA(lc) {
 			ln.notes = append(ln.notes, icaLaneNotes(lc)...)
+		}
+		if n := maxConnsNote(lc); n != "" {
+			ln.notes = append(ln.notes, n)
 		}
 		// Said, not silently skipped: libhoop builds this lane's upstream
 		// pool from file paths, so the trust bundle cannot reach it, and an
@@ -1871,7 +1928,7 @@ func buildServer(
 		Metrics:     ln.metrics,
 		Telemetry:   ln.telemetry,
 		IdleTimeout: time.Duration(lc.IdleTimeoutSec) * time.Second,
-		MaxConns:    lc.MaxConns,
+		MaxConns:    lc.connLimit(),
 		Logger:      log.With("listener", ln.name),
 	})
 }
