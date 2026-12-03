@@ -15,6 +15,7 @@ import (
 	"github.com/hoophq/hoop/sidecar/inspect"
 	"github.com/hoophq/hoop/sidecar/policy"
 	"github.com/hoophq/hoop/sidecar/session"
+	codecgrpc "github.com/hoophq/libhoop/v2/codec/grpc"
 )
 
 const (
@@ -76,24 +77,40 @@ func TestAGRPCDenialStatusCarriesTheDetail(t *testing.T) {
 	}
 }
 
-func TestAGRPCDenialStatusIsAuditedWithoutTheDetail(t *testing.T) {
+func detailRPC(t *testing.T) (*grpcRPCState, *sshTestSink) {
+	t.Helper()
 	sess := session.New(inspect.GRPC, session.Identity{Subject: "alice@example.com"})
 	sink := &sshTestSink{}
 	g, err := gate.NewStatementGate(sess, gate.Config{Protocol: inspect.GRPC, Policy: detailPolicy{}, Audit: sink})
 	if err != nil {
 		t.Fatalf("gate: %v", err)
 	}
-	r := &grpcRPCState{gate: g, release: func() {}, log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	return &grpcRPCState{gate: g, release: func() {}, log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		stmts: &laneStatements{path: "/files.v1.Files/Delete", service: "files.v1.Files", method: "Delete",
-			protocol: inspect.GRPC, metadataAllow: []string{"grpc-message"}}}
+			protocol: inspect.GRPC, metadataAllow: []string{"grpc-message"}}}, sink
+}
 
+// libhoop hands the status it writes back to ResponseStatus.
+func writeStatusBack(r *grpcRPCState, st *codecgrpc.Status) {
+	trailers := http.Header{"Grpc-Status": {"7"}, "Grpc-Message": {st.Message}}
+	r.responseStatus(context.Background(), trailers, st.Code, st.Message)
+}
+
+func TestAGRPCDenialStatusIsAuditedWithoutTheDetail(t *testing.T) {
+	r, sink := detailRPC(t)
 	st := r.requestMessage(context.Background(), `{"path":"/srv"}`, false, 1)
 	if st == nil || st.Message != detailJoined {
 		t.Fatalf("request status = %+v, want %q", st, detailJoined)
 	}
-	// libhoop hands the status it writes back to ResponseStatus.
-	trailers := http.Header{"Grpc-Status": {"7"}, "Grpc-Message": {st.Message}}
-	r.responseStatus(context.Background(), trailers, st.Code, st.Message)
+	writeStatusBack(r, st)
+	assertTrailHasNoDetail(t, sink.snapshot())
+}
+
+func TestAnEarlierGRPCDenialIsAuditedWithoutTheDetail(t *testing.T) {
+	r, sink := detailRPC(t)
+	first := r.denied(gate.Decision{Message: detailTitle, Detail: detailReason})
+	r.denied(gate.Decision{Message: detailTitle, Detail: "The response holds a secret."})
+	writeStatusBack(r, first)
 	assertTrailHasNoDetail(t, sink.snapshot())
 }
 

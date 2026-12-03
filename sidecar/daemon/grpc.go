@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -727,19 +728,33 @@ type grpcRPCState struct {
 	requestAt atomic.Int64
 	answered  atomic.Bool
 
-	denial atomic.Pointer[grpcDenial]
+	// denials maps each denial text with a detail to its title. A
+	// bidirectional call can deny on both sides before either status is
+	// audited.
+	denialMu sync.Mutex
+	denials  map[string]string
 }
-
-type grpcDenial struct{ text, title string }
 
 // denied is the status for d. libhoop gives that status to responseStatus,
 // which then audits the title without the detail.
 func (r *grpcRPCState) denied(d gate.Decision) *codecgrpc.Status {
 	st := grpcDeniedStatus(d)
 	if d.Detail != "" {
-		r.denial.Store(&grpcDenial{text: st.Message, title: d.Message})
+		r.denialMu.Lock()
+		if r.denials == nil {
+			r.denials = map[string]string{}
+		}
+		r.denials[st.Message] = d.Message
+		r.denialMu.Unlock()
 	}
 	return st
+}
+
+func (r *grpcRPCState) deniedTitle(text string) (string, bool) {
+	r.denialMu.Lock()
+	defer r.denialMu.Unlock()
+	title, ok := r.denials[text]
+	return title, ok
 }
 
 // evalCtx is the context a statement is judged under: the callback's own,
@@ -901,8 +916,8 @@ func (r *grpcRPCState) responseStatus(
 	// A unary error answers with trailers alone, so the status is the
 	// first answer when no message preceded it.
 	r.firstAnswer(ctx)
-	if dn := r.denial.Load(); dn != nil && message == dn.text {
-		message = dn.title
+	if title, ok := r.deniedTitle(message); ok {
+		message = title
 		trailers = trailers.Clone()
 		trailers.Del("Grpc-Message")
 	}
