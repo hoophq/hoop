@@ -143,7 +143,7 @@ open ready for review, with the GitHub label `from-agent-support`.
   (dockerd >/tmp/dockerd.log 2>&1 &)
   for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
   docker pull postgres:16 || true
-  docker pull hoophq/agent-tools:noble-20260709-6890906 || true
+  docker pull hoophq/agent-tools:noble-20260807-a473330 || true
   pkill dockerd || true
   mkdir -p ~/.claude
   cat > ~/.claude/settings.json <<'EOF'

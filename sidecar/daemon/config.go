@@ -86,6 +86,13 @@ type Config struct {
 	// refuses the block in a build that did not link it.
 	MCP *MCPConfig `json:"mcp,omitempty" cap:"mcp" since:"1.199.0"`
 
+	// OpenShell serves the NVIDIA OpenShell Supervisor Middleware gRPC hook
+	// alongside this sidecar's listeners, sharing the process audit sink
+	// (TUI, SQLite sessions, JSONL, OTLP) and lifecycle. Absent means off.
+	// The engine lives in the nested sidecar/openshell module; checkOpenShell
+	// refuses the block in a build that did not link it.
+	OpenShell *OpenShellConfig `json:"openshell,omitempty" cap:"openshell"`
+
 	// ICA configures the OCR/NER runtime that every ica lane in the process
 	// shares: asset paths, bounds, and overrides of the engine's production
 	// profile. With no block, the engine runs that profile. The engine lives
@@ -255,6 +262,11 @@ type Config struct {
 	// detector; a drifted pii section then stays on the restart path.
 	load  Loader
 	build PluginBuilder
+	// served is a document the control plane served. A resource pattern no
+	// request on the lane can reach is not refused there: the lane runs
+	// without it and warns (patternreach.go). A config file, -validate and
+	// the plane's own checks leave it false and refuse.
+	served bool
 	// codecPlugins holds the loaded modules, by protocol, and
 	// codecPluginInfo what the log and -validate report about each.
 	// loadCodecPlugins fills both on the sidecar host; the reloader carries
@@ -439,8 +451,11 @@ type ListenerConfig struct {
 	// psql; leaving it unset is the safe default.
 	IdleTimeoutSec int `json:"idle_timeout_sec,omitempty" label:"Idle timeout (seconds)" help:"0 disables it (an mcp listener keeps the 30-minute default). A short value breaks interactive sessions."`
 
-	// MaxConns bounds concurrency. Zero is unlimited.
-	MaxConns int `json:"max_conns,omitempty" label:"Max connections" help:"0 is unlimited." protocols:"!mcp"`
+	// MaxConns bounds the concurrent connections a lane accepts. Unset (0)
+	// is DefaultMaxConns, -1 is unlimited. A server reads connLimit, never
+	// this field. An ica lane ignores it: ica.max_sessions bounds its
+	// sessions across the process.
+	MaxConns int `json:"max_conns,omitempty" label:"Max connections" help:"Unset or 0 uses 200 per listener. -1 is unlimited. An ica listener ignores it and uses ica.max_sessions." min:"-1" protocols:"!mcp"`
 
 	// Guardrails overrides the top-level default for this listener.
 	//
@@ -918,6 +933,16 @@ func LoadConfig(path string) (*Config, error) {
 // github.com/hoophq/hoop/sidecar/config/yaml) gets the same strict decode, the
 // same deprecation folding and the same validation as the file path.
 func LoadConfigBytes(data []byte) (*Config, error) {
+	return loadConfigBytes(data, false)
+}
+
+// loadServedConfigBytes is LoadConfigBytes for a document the control plane
+// served: see Config.served.
+func loadServedConfigBytes(data []byte) (*Config, error) {
+	return loadConfigBytes(data, true)
+}
+
+func loadConfigBytes(data []byte, served bool) (*Config, error) {
 	var cfg Config
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields() // a typo in a key must not silently disable a control
@@ -929,6 +954,7 @@ func LoadConfigBytes(data []byte) (*Config, error) {
 	if err := cfg.normalize(); err != nil {
 		return nil, err
 	}
+	cfg.served = served
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -1393,7 +1419,7 @@ func (c *Config) validate(onHost bool) error {
 	// loud) once it does. Either way the plane supplies the running set,
 	// and resolveConfigSource checks that what it sent has at least one,
 	// so an empty config still cannot start.
-	if onHost && len(c.Listeners) == 0 && !c.controlPlaneConfigured() {
+	if onHost && len(c.Listeners) == 0 && c.OpenShell == nil && !c.controlPlaneConfigured() {
 		problems = append(problems, "no listeners configured")
 	}
 
@@ -1423,7 +1449,9 @@ func (c *Config) validate(onHost bool) error {
 	// limit its license lifts. buildLanes is the single site instead.
 
 	problems = append(problems, c.MCP.validate()...)
-	problems = append(problems, c.RuleLibrary.validate()...)
+	problems = append(problems, c.OpenShell.validate()...)
+	problems = append(problems, c.checkOpenShellListenClash()...)
+	problems = append(problems, c.RuleLibrary.validate(c.served)...)
 	problems = append(problems, c.ICA.validate(onHost, c.Listeners)...)
 	if c.ICA != nil && c.ICA.DiagnosticRecording != nil && !c.Admin.ICAReadinessJSON {
 		problems = append(problems, "ica.diagnostic_recording requires admin.ica_readiness_json: true for truthful recording readiness")
@@ -1649,7 +1677,7 @@ func (c *Config) validateLane(lc ListenerConfig, name string, onHost bool) []str
 
 	localRules, aiRules := splitAnalyzerRules(gc.Rules)
 	problems = append(problems, validateLaneAnalysis(aiRules, lc.Analyzer, c.Analyzer, opa,
-		name, lc)...)
+		name, lc, c.served)...)
 
 	if opa != nil && opa.URL == "" && !opa.off() {
 		problems = append(problems, name+
@@ -1881,13 +1909,28 @@ func (c *Config) validateLane(lc ListenerConfig, name string, onHost bool) []str
 		}
 	}
 
-	// Local rule compilation is checked at build time against the real
-	// scanner, not here: a pii rule needs one, and NewRules without it fails
-	// for the wrong reason. Rules with no pii type can still be compiled
-	// early, which catches a bad regex before a port is bound.
-	if len(localRules) > 0 && !anyPII(localRules) {
-		if _, err := policy.NewRules(localRules); err != nil {
+	// Local rule compilation is checked here as if a scanner were attached:
+	// whether one is comes from the host, and build checks it against the
+	// real one. Everything else about the rules is refused now, before a
+	// port is bound and on the control plane's save, which runs this and
+	// never builds a lane: a pii rule beside an http_resource rule whose
+	// pattern matches nothing must not hide that pattern from the plane.
+	//
+	// A served document is checked as the lane compiles it: as the release
+	// before ENG-1239 did, with every resource pattern kept (CompileRules).
+	// buildLanes warns about the ones a config file would refuse.
+	switch {
+	case len(localRules) == 0:
+	case c.served:
+		if err := policy.CheckCompile(localRules, true); err != nil {
 			problems = append(problems, name+": "+err.Error())
+		}
+	default:
+		if err := policy.ValidateRules(localRules, true); err != nil {
+			problems = append(problems, name+": "+err.Error())
+		}
+		for _, p := range ValidateRuleResourcesOnLane(localRules, lc) {
+			problems = append(problems, name+": "+p)
 		}
 	}
 
@@ -2030,6 +2073,14 @@ type Plugin interface {
 // start.
 func buildPolicy(lane string, gc GuardrailsConfig, la *LaneAnalyzerConfig,
 	opa *OPAConfig, det Plugin, ac *analyzerDeps) (policy.Evaluator, error) {
+	return buildLanePolicy(lane, gc, la, opa, det, ac, false)
+}
+
+// buildLanePolicy is buildPolicy for a document that may be served: a served
+// one compiles its rules as the release before ENG-1239 did, a resource
+// pattern no request can reach included (policy.CompileRules).
+func buildLanePolicy(lane string, gc GuardrailsConfig, la *LaneAnalyzerConfig,
+	opa *OPAConfig, det Plugin, ac *analyzerDeps, served bool) (policy.Evaluator, error) {
 	// DEPRECATED ai_analysis rules are lifted out before Rules sees them:
 	// they need a provider and a deadline, which a local matcher has no
 	// business holding, and Rules refuses one that reaches it.
@@ -2039,9 +2090,12 @@ func buildPolicy(lane string, gc GuardrailsConfig, la *LaneAnalyzerConfig,
 	if len(localRules) > 0 {
 		var rules *policy.Rules
 		var err error
-		if det != nil {
+		switch {
+		case served:
+			rules, err = policy.CompileRules(localRules, det)
+		case det != nil:
 			rules, err = policy.NewRulesWithScanner(localRules, det)
-		} else {
+		default:
 			rules, err = policy.NewRules(localRules)
 		}
 		if err != nil {
