@@ -45,8 +45,13 @@ func (a *Agent) setPostgresConnectionCheck(connType pb.ConnectionType, envVars m
 	value := postgresConnectionCheckOption
 	if enc, ok := envVars["envvar:PGOPTIONS"]; ok {
 		current, err := base64.StdEncoding.DecodeString(fmt.Sprintf("%v", enc))
-		if err == nil && strings.TrimSpace(string(current)) != "" {
-			value = strings.TrimSpace(string(current)) + " " + postgresConnectionCheckOption
+		if err != nil {
+			// Keep a value we cannot read rather than drop the user's options.
+			log.Warnf("PGOPTIONS is not base64, not adding %v: %v", postgresConnectionCheckOption, err)
+			return
+		}
+		if trimmed := strings.TrimSpace(string(current)); trimmed != "" {
+			value = trimmed + " " + postgresConnectionCheckOption
 		}
 	}
 	envVars["envvar:PGOPTIONS"] = b64Enc([]byte(value))

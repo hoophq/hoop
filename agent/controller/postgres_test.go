@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/hoophq/hoop/agent/config"
 	pb "github.com/hoophq/hoop/common/proto"
 )
 
@@ -113,3 +114,38 @@ func TestSetPostgresConnectionCheckNilEnv(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+func TestFinalizeSessionEnvPostgresConnectionCheck(t *testing.T) {
+	const opt = "-c client_connection_check_interval=1000"
+	t.Setenv("PGOPTIONS", "-c application_name=host")
+	for _, tt := range []struct {
+		name string
+		mode string
+		env  map[string]any
+		want string
+	}{
+		{name: "standard agent", mode: pb.AgentModeStandardType,
+			env: map[string]any{}, want: opt},
+		{name: "embedded agent keeps the host PGOPTIONS", mode: pb.AgentModeEmbeddedType,
+			env: map[string]any{}, want: "-c application_name=host " + opt},
+		{name: "PGOPTIONS not base64 is kept", mode: pb.AgentModeStandardType,
+			env: map[string]any{"envvar:PGOPTIONS": "%%%"}, want: ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := &Agent{config: &config.Config{AgentMode: tt.mode}}
+			snapshot, _ := json.Marshal(map[string]bool{postgresConnectionCheckFlag: true})
+			a.flags.Update(map[string][]byte{pb.SpecFeatureFlagsKey: snapshot})
+			a.finalizeSessionEnv(pb.ConnectionTypeCommandLine, tt.env)
+			got := tt.env["envvar:PGOPTIONS"]
+			if tt.want == "" {
+				if got != "%%%" {
+					t.Fatalf("PGOPTIONS = %v, want it unchanged", got)
+				}
+				return
+			}
+			if got != b64Enc([]byte(tt.want)) {
+				t.Fatalf("PGOPTIONS = %v, want %q", got, tt.want)
+			}
+		})
+	}
+}

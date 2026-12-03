@@ -84,7 +84,7 @@ var catalog = map[string]Flag{
 	},
 	"experimental.postgres_connection_check": {
 		Name:        "experimental.postgres_connection_check",
-		Description: "Ends the running Postgres query when a session is killed, also for psql called from a bash runbook and for the interactive psql console. The agent adds client_connection_check_interval=1000 to PGOPTIONS of Postgres and command-line sessions. Needs PostgreSQL 14 or newer: an older server refuses the connection. Through pgbouncer the query can keep running.",
+		Description: "Ends the running Postgres query when a session is killed, also for psql called from a bash runbook and for the interactive psql console. The agent adds client_connection_check_interval=1000 to PGOPTIONS of Postgres and command-line sessions. Needs PostgreSQL 14 or newer: an older server refuses the connection. Through pgbouncer the query can keep running, and a pooler that refuses startup options (such as the Neon pooled host) refuses the connection: use a direct host.",
 		Default:     false,
 		Stability:   StabilityExperimental,
 		Components:  []Component{ComponentAgent},
