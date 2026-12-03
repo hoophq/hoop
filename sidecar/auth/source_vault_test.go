@@ -65,6 +65,10 @@ func startVault(t *testing.T) *fakeVault {
 		_ = json.NewEncoder(w).Encode(map[string]any{"lease_id": "database/creds/appdb-rw/abc", "lease_duration": 300,
 			"data": map[string]string{"username": "v-k8s-appdb-rw-xyz", "password": "dyn-pw"}})
 	}))
+	mux.HandleFunc("GET /v1/database/creds/no-user", authed(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"lease_id": "database/creds/no-user/def", "lease_duration": 300,
+			"data": map[string]string{"password": "dyn-pw"}})
+	}))
 	mux.HandleFunc("PUT /v1/sys/leases/revoke", authed(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			LeaseID string `json:"lease_id"`
@@ -169,6 +173,22 @@ func TestVaultSourceDynamicCredentialIsRevokedOnRelease(t *testing.T) {
 	}
 	if got := f.revoked.Load().(string); got != "database/creds/appdb-rw/abc" {
 		t.Errorf("revoked %q", got)
+	}
+}
+
+// An answer without a user is no credential, but Vault issued its lease:
+// the source revokes it, because no login will.
+func TestVaultSourceRevokesTheLeaseOfAMalformedAnswer(t *testing.T) {
+	f := startVault(t)
+	v := vaultSourceFor(t, f, daemon.VaultAuthConfig{Type: daemon.VaultAuthTokenFile, TokenFile: writeToken(t, "hvs.file")})
+
+	_, err := v.Credential(context.Background(), daemon.CredentialEntry{Name: "tmp", Source: daemon.SourceVault, Path: "database/creds/no-user"})
+	if err == nil || !strings.Contains(err.Error(), "no username and password") {
+		t.Fatalf("err = %v", err)
+	}
+
+	if got := f.revoked.Load().(string); got != "database/creds/no-user/def" {
+		t.Errorf("revoked %q, want the lease of the refused answer", got)
 	}
 }
 

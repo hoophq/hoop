@@ -113,16 +113,23 @@ func (v *vaultSource) Credential(ctx context.Context, e daemon.CredentialEntry) 
 			Username string `json:"username"`
 			Password string `json:"password"`
 		}
-		if err := json.Unmarshal(ans.Data, &d); err != nil || d.Username == "" || d.Password == "" {
-			return daemon.Credential{}, fmt.Errorf("credential %q: %s answered with no username and password", e.Name, e.Path)
-		}
 		lease := ans.LeaseID
-		return daemon.Credential{User: d.Username, Password: d.Password, Release: func(ctx context.Context) error {
+		release := func(ctx context.Context) error {
 			if lease == "" {
 				return nil
 			}
 			return v.revoke(ctx, lease)
-		}}, nil
+		}
+
+		if err := json.Unmarshal(ans.Data, &d); err != nil || d.Username == "" || d.Password == "" {
+			// Vault issued the lease with this answer; no login will release it.
+			if rerr := release(ctx); rerr != nil {
+				return daemon.Credential{}, fmt.Errorf("credential %q: %s answered with no username and password; its lease was not revoked: %w", e.Name, e.Path, rerr)
+			}
+			return daemon.Credential{}, fmt.Errorf("credential %q: %s answered with no username and password", e.Name, e.Path)
+		}
+
+		return daemon.Credential{User: d.Username, Password: d.Password, Release: release}, nil
 	}
 	data, err := vaultKVData(ans.Data)
 	if err != nil {
