@@ -115,7 +115,7 @@ func (p *sidePath) Exchange(ctx context.Context, req []byte, resp inspect.CheckR
 	deadline := time.Now().Add(checkDrainTimeout)
 	if c, ok := resp.(inspect.InBandCancel); ok {
 		if b := c.Cancel(); b != nil {
-			if _, err := p.upstream.Write(b); err != nil {
+			if err := p.writeBy(b, deadline); err != nil {
 				p.complete(d, err)
 				p.end(errors.New("the upstream write of a resource check cancel failed"))
 				return err
@@ -141,6 +141,17 @@ func (p *sidePath) Exchange(ctx context.Context, req []byte, resp inspect.CheckR
 	p.end(errCheckNotDrained)
 	_ = p.upstream.Close()
 	return errCheckNotDrained
+}
+
+func (p *sidePath) writeBy(b []byte, deadline time.Time) error {
+	if err := p.upstream.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	_, err := p.upstream.Write(b)
+	if rerr := p.upstream.SetWriteDeadline(time.Time{}); err == nil {
+		err = rerr
+	}
+	return err
 }
 
 // cancel waits for the server to close, so the cancel cannot reach a later

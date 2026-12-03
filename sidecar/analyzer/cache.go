@@ -172,12 +172,23 @@ func (c *cache) put(key string, res Result) {
 		expireAt: c.now().Add(c.ttl),
 	})
 	c.entries[key] = el
+	c.evict()
+}
 
-	for el := c.order.Back(); el != nil && c.order.Len() > c.size; {
+// evict keeps at most size entries that no open statement pins.
+func (c *cache) evict() {
+	unpinned := c.order.Len()
+	for k := range c.pinned {
+		if _, ok := c.entries[k]; ok {
+			unpinned--
+		}
+	}
+	for el := c.order.Back(); el != nil && unpinned > c.size; {
 		prev := el.Prev()
 		if ent := el.Value.(*cacheEntry); c.pinned[ent.key] == 0 {
 			c.order.Remove(el)
 			delete(c.entries, ent.key)
+			unpinned--
 		}
 		el = prev
 	}
@@ -210,6 +221,7 @@ func (c *cache) unpin(key string) {
 		return
 	}
 	delete(c.pinned, key)
+	c.evict()
 }
 
 const (

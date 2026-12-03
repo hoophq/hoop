@@ -266,6 +266,33 @@ func (r *inBand) Cancel() []byte {
 	return []byte("attn")
 }
 
+type stuckCancel struct{ endsAt }
+
+func (r *stuckCancel) Cancel() []byte { return make([]byte, 64<<20) }
+
+func TestAnInBandCancelTheUpstreamDoesNotReadEndsTheConnection(t *testing.T) {
+	f := newSideFixture(t)
+	f.pump()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- f.path.Exchange(ctx, []byte("check"), &stuckCancel{}, nil) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the exchange ended without an error")
+		}
+	case <-time.After(checkDrainTimeout + 2*time.Second):
+		t.Fatal("the cancel write was not bounded by the drain deadline")
+	}
+	select {
+	case <-f.ended:
+	default:
+		t.Fatal("the connection was not ended")
+	}
+}
+
 func TestATimedOutCheckIsCancelledInBandAndDrained(t *testing.T) {
 	f := newSideFixture(t)
 	f.pump()

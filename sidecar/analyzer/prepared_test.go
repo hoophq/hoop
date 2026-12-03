@@ -223,6 +223,27 @@ func TestAnOpenPreparedStatementKeepsItsVerdict(t *testing.T) {
 	}
 }
 
+func TestOpenStatementsLeaveRoomForClosedTexts(t *testing.T) {
+	p := &stubProvider{level: analyzer.RiskLow}
+	ev := mustNew(t, analyzer.Config{Provider: p, Trigger: analyzer.Trigger{All: true}, Actions: analyzer.ActionMap{analyzer.RiskLow: analyzer.ActionAllow}})
+	g := mysqlGate(t, ev, nil)
+	const closed = "SELECT name FROM customers WHERE id = ?"
+
+	for i := range uint32(300) {
+		prepare(t, g, 10+i, "SELECT name FROM orders WHERE id = "+strconv.Itoa(int(i)))
+	}
+	prepare(t, g, 1, closed)
+	client(t, g, myStmt(0x19, 1))
+	for i := range uint32(10) {
+		prepare(t, g, 400+i, "SELECT name FROM items WHERE id = "+strconv.Itoa(int(i)))
+		client(t, g, myStmt(0x19, 400+i))
+	}
+	prepare(t, g, 2, closed)
+	if got := p.calls.Load(); got != 311 {
+		t.Fatalf("calls = %d, want 311: 300 open statements pushed a closed text out of the memo", got)
+	}
+}
+
 // The hand-off agent's decision rides with the memo: an execute asks neither
 // the classifier nor the agent again.
 func TestPreparedRunReusesTheHandoffDecision(t *testing.T) {
