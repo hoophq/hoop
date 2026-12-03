@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"sync"
 
 	codectypes "github.com/hoophq/libhoop/v2/codec/types"
 	"github.com/jcmturner/gofork/encoding/asn1"
@@ -26,13 +27,18 @@ import (
 // the context that speaks for it.
 type initiator struct {
 	client *client.Client
+
+	// mu guards the fields below and the client's destruction.
+	mu       sync.Mutex
+	requests int
+	released bool
 }
 
 // Initiate obtains a service ticket for spn (a TGT first, when the client
 // has none yet) and returns a context whose first Step yields the initial
 // token. gokrb5 takes no context, so the KDC exchange runs on its own
 // goroutine and ctx bounds the wait; gokrb5's own socket timeouts end the
-// goroutine after an abandoned wait.
+// goroutine after an abandoned wait, and the client lives until then.
 func (i *initiator) Initiate(ctx context.Context, spn string) (codectypes.GSSContext, error) {
 	type ticket struct {
 		tkt messages.Ticket
@@ -40,7 +46,14 @@ func (i *initiator) Initiate(ctx context.Context, spn string) (codectypes.GSSCon
 		err error
 	}
 	ch := make(chan ticket, 1)
+
+	i.mu.Lock()
+	i.requests++
+	i.mu.Unlock()
+
 	go func() {
+		defer i.requestDone()
+
 		if err := i.client.AffirmLogin(); err != nil {
 			ch <- ticket{err: err}
 			return
@@ -48,6 +61,7 @@ func (i *initiator) Initiate(ctx context.Context, spn string) (codectypes.GSSCon
 		tkt, key, err := i.client.GetServiceTicket(spn)
 		ch <- ticket{tkt: tkt, key: key, err: err}
 	}()
+
 	select {
 	case <-ctx.Done():
 		return nil, fmt.Errorf("kerberos: service ticket for %s: %w", spn, ctx.Err())
@@ -56,6 +70,28 @@ func (i *initiator) Initiate(ctx context.Context, spn string) (codectypes.GSSCon
 			return nil, fmt.Errorf("kerberos: service ticket for %s: %w", spn, t.err)
 		}
 		return newContext(i.client.Credentials, t.tkt, t.key)
+	}
+}
+
+// release destroys the client now, or when its last ticket request ends:
+// gokrb5's Destroy is not safe beside a request.
+func (i *initiator) release() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	i.released = true
+	if i.requests == 0 {
+		i.client.Destroy()
+	}
+}
+
+func (i *initiator) requestDone() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	i.requests--
+	if i.released && i.requests == 0 {
+		i.client.Destroy()
 	}
 }
 

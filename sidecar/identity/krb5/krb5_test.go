@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hoophq/hoop/sidecar/daemon"
 	"github.com/jcmturner/gofork/encoding/asn1"
@@ -329,6 +332,92 @@ func TestInitiateHonoursContext(t *testing.T) {
 	cancel()
 	if _, err := cred.GSS.Initiate(ctx, "MSSQLSvc/db:1433"); err == nil || !strings.Contains(err.Error(), "MSSQLSvc/db:1433") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A login that timed out leaves its ticket request with gokrb5, which takes
+// no context. Release must not destroy the client under that request.
+func TestReleaseWaitsForAnAbandonedTicketRequest(t *testing.T) {
+	f := writeFixtures(t)
+
+	kdc, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = kdc.Close() })
+
+	// One KDC over TCP only: it accepts the request and does not answer.
+	conf := "[libdefaults]\n default_realm = TEST.GOKRB5\n dns_lookup_kdc = false\n udp_preference_limit = 1\n" +
+		" default_tkt_enctypes = aes256-cts-hmac-sha1-96\n default_tgs_enctypes = aes256-cts-hmac-sha1-96\n" +
+		"[realms]\n TEST.GOKRB5 = {\n  kdc = " + kdc.Addr().String() + "\n }\n"
+	if err := os.WriteFile(f.conf, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := kdc.Accept()
+		if err != nil {
+			return
+		}
+		accepted <- conn
+	}()
+
+	src, err := build(&daemon.CredentialSourcesConfig{Kerberos: &daemon.KerberosSourceConfig{Keytab: f.keytab, Config: f.conf}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, err := src.Credential(context.Background(), daemon.CredentialEntry{Name: "svc", Principal: "testuser1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gss := cred.GSS.(*initiator)
+
+	destroyed := func() bool {
+		gss.mu.Lock()
+		defer gss.mu.Unlock()
+
+		return gss.client.Credentials.UserName() == ""
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	failed := make(chan error, 1)
+	go func() {
+		_, err := gss.Initiate(ctx, "MSSQLSvc/db:1433")
+		failed <- err
+	}()
+
+	var held net.Conn
+	select {
+	case held = <-accepted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the ticket request did not reach the KDC")
+	}
+
+	cancel()
+	if err := <-failed; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Initiate = %v, want the context error", err)
+	}
+
+	if err := cred.Release(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if destroyed() {
+		t.Fatal("the client was destroyed under a running ticket request")
+	}
+
+	// The KDC goes away: the request ends, and the client with it.
+	_ = kdc.Close()
+	_ = held.Close()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for !destroyed() {
+		if time.Now().After(deadline) {
+			t.Fatal("the client was not destroyed after its ticket request ended")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

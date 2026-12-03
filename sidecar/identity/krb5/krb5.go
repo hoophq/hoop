@@ -64,7 +64,8 @@ func build(cfg *daemon.CredentialSourcesConfig) (daemon.CredentialSource, error)
 // Credential builds a Kerberos client for the entry's principal from the
 // configured material and returns it as a GSS initiator. Release destroys
 // the client, which stops the TGT renewal gokrb5 starts after a keytab
-// login; without it every login would leave a goroutine behind.
+// login; without it every login would leave a goroutine behind. A ticket
+// request that outlived its login delays the destruction until it ends.
 func (s *source) Credential(_ context.Context, entry daemon.CredentialEntry) (daemon.Credential, error) {
 	conf, err := config.Load(s.config)
 	if err != nil {
@@ -80,11 +81,13 @@ func (s *source) Credential(_ context.Context, entry daemon.CredentialEntry) (da
 	if err != nil {
 		return daemon.Credential{}, fmt.Errorf("credential %q: %w", entry.Name, err)
 	}
+	gss := &initiator{client: cl}
+
 	return daemon.Credential{
 		User: user,
-		GSS:  &initiator{client: cl},
+		GSS:  gss,
 		Release: func(context.Context) error {
-			cl.Destroy()
+			gss.release()
 			return nil
 		},
 	}, nil
