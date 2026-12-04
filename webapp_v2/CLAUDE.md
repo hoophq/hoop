@@ -284,10 +284,9 @@ Authentication follows the same logic as the original webapp (ClojureScript):
 - `services/api.js` - Axios interceptor for auth header and 401 handling
 - `components/ProtectedRoute.jsx` - Route protection wrapper; `GatewayProtectedRoute.jsx` adds the agents swap
 - `pages/Auth/Login/` - Login page (detects auth method from gateway)
-- `pages/Auth/Register/` - Local auth signup form
-- `pages/Auth/Signup/` - IDP org setup (post-OAuth)
-- `pages/Auth/Callback/` - OAuth login callback
-- `pages/Auth/SignupCallback/` - OAuth signup callback → redirects to `/signup`
+- `pages/Auth/Setup/` - First admin of a single-tenant instance (`isSetupPending` in `services/auth.js`); every other visitor goes to `/login`
+- `pages/Auth/Callback/` - OAuth login callback, also served at `/signup/callback`
+- `/signup` and `/register` redirect to `/setup`. A multi-tenant org is made at the IdP callback, not on a page
 
 ### Auth Flow
 1. **Check token**: If no token in localStorage, redirect to `/login` (saves current URL)
@@ -295,7 +294,7 @@ Authentication follows the same logic as the original webapp (ClojureScript):
 3. **Validate user**: If user data is empty/invalid, clear token and redirect to login
 4. **401 Handling**: On any API 401 response, save URL, clear token, redirect to login
 5. **OAuth Callback**: On `/auth/callback`, extract token from cookie/query, save to localStorage, redirect to saved URL or home
-6. **OAuth Signup**: On `/signup/callback`, extract token, redirect to `/signup` for org setup
+6. **First admin**: `/login` sends a single-tenant instance with no user to `/setup`
 
 ### Environment Variables
 Env vars (`VITE_API_URL`, `SEGMENT_WRITE_KEY`, `API_URL`, `VITE_CLJS_URL`): see the table in `README.md` (Environment Variables).

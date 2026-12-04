@@ -313,3 +313,28 @@ func TestNoManagedPlaneKeepsGetStarted(t *testing.T) {
 		t.Fatalf("first item %q, choosing=%v", m.home.items[0].id, m.choosing)
 	}
 }
+
+// A plane reached with --token has no name and no saved login: the screen
+// names the host, and the next run passes the plane, the file and the token.
+func TestATokenPlaneNamesTheHostAndTheNextRun(t *testing.T) {
+	dir := t.TempDir()
+	m := homeModel(t, dir, validateFile)
+	m.managed = &ManagedPlane{URL: "https://cp.example.com", Token: "hsc_x", ByToken: true}
+	m.buildHome()
+	screen := ansi.Strip(m.render())
+	for _, want := range []string{"Finish the setup here", "Connected to cp.example.com", "Configure in hoop instead"} {
+		if !strings.Contains(screen, want) {
+			t.Errorf("the token screen does not show %q", want)
+		}
+	}
+	if got, want := m.managed.nextRun("/srv/config.yaml"),
+		"HOOP_CONTROL_PLANE_URL=https://cp.example.com hoop start sidecar --config /srv/config.yaml --token <your token>"; got != want {
+		t.Errorf("next run = %q, want %q", got, want)
+	}
+	if got := testPlane.nextRun("/srv/config.yaml"); got != "hoop start sidecar" {
+		t.Errorf("a saved login's next run = %q, want the bare command", got)
+	}
+	if m.managed.as() != "" || testPlane.as() != ` as "edge-1"` {
+		t.Errorf("as() = %q / %q", m.managed.as(), testPlane.as())
+	}
+}
