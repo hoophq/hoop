@@ -462,7 +462,15 @@ func sidecarCredentialGiven() bool {
 }
 
 func sidecarTokenGiven() bool {
-	return sidecarTokenFlag != "" || os.Getenv(daemon.SidecarTokenEnv) != ""
+	return sidecarToken() != ""
+}
+
+// sidecarToken is this run's token: --token, which outranks its env var.
+func sidecarToken() string {
+	if sidecarTokenFlag != "" {
+		return sidecarTokenFlag
+	}
+	return os.Getenv(daemon.SidecarTokenEnv)
 }
 
 // waitForPlaneConfig runs setup until the plane holds a listener for this
@@ -477,11 +485,15 @@ func waitForPlaneConfig(ctx context.Context, out io.Writer, login *savedSidecarL
 	}
 	// A plane older than the page link answers without one; its sidecar
 	// list is where the web app is served on every hosted plane.
-	page, name := login.Page, login.Name
+	page, who := login.Page, "This sidecar"
 	if page == "" {
 		page = normalizePlaneURL(login.URL) + "/sidecars"
 	}
-	fmt.Fprintf(out, "\nSidecar %q has no listeners yet. Add one in the web app:\n\n  %s\n\nWaiting for its configuration...\n", name, page)
+	// A token run does not know its name: the handshake does not say it.
+	if login.Name != "" {
+		who = fmt.Sprintf("Sidecar %q", login.Name)
+	}
+	fmt.Fprintf(out, "\n%s has no listeners yet. Add one in the web app:\n\n  %s\n\nWaiting for its configuration...\n", who, page)
 	for {
 		select {
 		case <-ctx.Done():

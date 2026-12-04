@@ -152,7 +152,9 @@ registration with --token, which outranks HOOP_SIDECAR_TOKEN. The handshake
 then supplies the whole running config and --config becomes optional. A
 Control Plane holding no configuration leaves the sidecar on its config
 file and shows that file in the web app, so an existing sidecar connects by
-adding the URL and passing the token, nothing else. The plane takes the file
+adding the URL and passing the token, nothing else. At a terminal, a token
+with no config file on a plane that holds nothing opens the setup screen,
+connected: set up a file here, or configure the sidecar in the web app. The plane takes the file
 only when an admin selects "Manage in Hoop"; from then on the plane owns it,
 and listeners still in the file are ignored with a warning. The
 token is shown once when the sidecar is created; a lost one means
@@ -379,12 +381,19 @@ needs a restart.`,
 			return err
 		}
 		err = setup(cmd.Context())
+		// A token and no file, at a terminal: the plane has nothing to serve
+		// yet, so the setup happens here, as it does after a login. The
+		// token is not saved: the next run passes it again.
+		byToken := login == nil && interactive && sidecarTokenGiven()
+		if byToken && sidecarConfigFlag == "" && errors.Is(err, daemon.ErrPlaneHasNoConfig) {
+			login = &savedSidecarLogin{URL: os.Getenv(daemon.ControlPlaneURLEnv), Token: sidecarToken()}
+		}
 		if login != nil && sidecarConfigFlag == "" && errors.Is(err, daemon.ErrPlaneHasNoConfig) {
 			// Logged in, and nothing to run yet: at a terminal the setup
 			// happens here, connected, and the file stays on this machine.
 			if interactive && !waitOnPlane {
 				boot, ferr := firstRun("", &sidecartui.ManagedPlane{
-					URL: login.URL, Token: login.Token, Name: login.Name, Page: login.Page})
+					URL: login.URL, Token: login.Token, Name: login.Name, Page: login.Page, ByToken: byToken})
 				if ferr != nil || boot == nil {
 					return ferr
 				}
@@ -397,8 +406,10 @@ needs a restart.`,
 					if err := refusePlainPlane(boot.ConfigPath); err != nil {
 						return err
 					}
-					if err := rememberSidecarConfig(login, boot.ConfigPath); err != nil {
-						return err
+					if !byToken {
+						if err := rememberSidecarConfig(login, boot.ConfigPath); err != nil {
+							return err
+						}
 					}
 					sidecarConfigFlag = boot.ConfigPath
 					err = setup(cmd.Context())

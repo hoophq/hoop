@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Anchor, Grid, Group, SimpleGrid, Stack, Text, ThemeIcon, Title } from '@mantine/core'
 import { Boxes, Container, ExternalLink, SquareTerminal } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import Accordion from '@/components/Accordion'
 import Button from '@/components/Button'
 import CodeSnippet from '@/components/CodeSnippet'
 import SelectionCard from '@/components/SelectionCard'
@@ -68,6 +69,39 @@ function DocLink({ href, children }) {
     <Anchor href={href} target="_blank" rel="noopener noreferrer" size="xs">
       {children}
     </Anchor>
+  )
+}
+
+/**
+ * The config file is the reader's: what it names depends on the resources the
+ * sidecar fronts, which this page does not know. The reference comes first;
+ * the Postgres file is a worked example for a reader who wants to see one run.
+ */
+function ConfigReference({ children, example }) {
+  return (
+    <Stack gap="sm">
+      {children}
+      <Button
+        component="a"
+        href={docsUrl.sidecar.configFile}
+        target="_blank"
+        rel="noopener noreferrer"
+        variant="outline"
+        size="xs"
+        rightSection={<ExternalLink size={14} aria-hidden="true" />}
+        w="fit-content"
+      >
+        Config File Reference
+      </Button>
+      <Accordion>
+        <Accordion.Item value="example">
+          <Accordion.Control>Try it with a Postgres example</Accordion.Control>
+          <Accordion.Panel>
+            <Stack gap="sm">{example}</Stack>
+          </Accordion.Panel>
+        </Accordion.Item>
+      </Accordion>
+    </Stack>
   )
 }
 
@@ -192,6 +226,13 @@ ${K8S_ENV(url)}`
 const k8sConnectEnv = (url) => `# add to your Deployment's container spec
 ${K8S_ENV(url)}`
 
+// A shell command that writes the file, so the reader runs it instead of
+// guessing where the text goes. The quoted 'EOF' keeps the shell from expanding
+// anything inside it.
+const writeFile = (path, content) => `cat > ${path} <<'EOF'
+${content}
+EOF`
+
 const HOLDS_TOKEN = 'This file holds the token. Keep it out of a repository.'
 const RUN_NOTE = 'Run this on the host that reaches your resources.'
 
@@ -214,32 +255,10 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
     onCreate(name.trim())
   }
 
-  // Shown once, in one place: the token is a bearer credential the control
-  // plane never returns again. The deploy snippets below reference it, but this
-  // is where the reader is told to copy it.
-  const tokenBlock = {
-    key: 'token',
-    title: 'Copy the sidecar token',
-    node: (
-      <>
-        <CodeSnippet code={token} />
-        <Note>
-          <Text component="span" fw={700}>
-            Shown once.
-          </Text>
-          {' Copy it before you continue. Leaving this page discards it; delete the sidecar to get a new one.'}
-        </Note>
-      </>
-    ),
-  }
-
-  const configFileLink = <DocLink href={docsUrl.sidecar.configFile}>Config File Reference</DocLink>
-
   // The create flow branches on the deploy target. Kubernetes keeps the full
   // manifest in the docs; Docker and the CLI show the whole flow on screen.
   const targetBlocks = {
     k8s: [
-      tokenBlock,
       {
         key: 'deploy',
         title: 'Deploy it',
@@ -256,12 +275,24 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
                   label: 'Helm chart',
                   node: (
                     <Stack gap="sm">
-                      <Note>Write a values.yaml:</Note>
-                      <CodeSnippet code={helmValues(controlPlaneUrl, token)} />
-                      <Note>
-                        {`config is the sidecar config file. The Control Plane copies it once, on the first start. It needs at least one entry in listeners. Each listener needs a laneServices entry with its port. ${HOLDS_TOKEN}`}
-                      </Note>
-                      <Note>Install the chart:</Note>
+                      <Note>{`Write values.yaml with the control plane block. ${HOLDS_TOKEN}`}</Note>
+                      <CodeSnippet code={writeFile('values.yaml', helmConnectValues(controlPlaneUrl, token))} />
+                      <ConfigReference
+                        example={
+                          <>
+                            <Note>This values.yaml replaces the one above and fronts one Postgres database:</Note>
+                            <CodeSnippet code={writeFile('values.yaml', helmValues(controlPlaneUrl, token))} />
+                            <Note>Replace &lt;your-database-host&gt; with the host of your database.</Note>
+                          </>
+                        }
+                      >
+                        <Note>
+                          Then add your sidecar config file under config, one level in: a listener for each resource
+                          the sidecar fronts, at least one. Each listener also needs a laneServices entry with its
+                          port. The Control Plane copies config once, on the first start.
+                        </Note>
+                      </ConfigReference>
+                      <Note>Install the chart from the same folder:</Note>
                       <CodeSnippet code={HELM_INSTALL} />
                     </Stack>
                   ),
@@ -292,24 +323,30 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
       },
     ],
     docker: [
-      tokenBlock,
       {
         key: 'config',
         title: 'Write the config file',
         node: (
           <>
-            <Note>
-              Create config.yaml in the folder where you run docker run. The Control Plane copies it once, on the
-              first start.
-            </Note>
-            <CodeSnippet code={dockerConfig} />
-            <Note>
-              {
-                'listeners names the database the sidecar sits in front of; the file needs at least one. admin.listen serves the health checks (/healthz, /readyz) and nothing that reads data. In a container, use 0.0.0.0: a published port cannot reach the container 127.0.0.1. The '
+            <ConfigReference
+              example={
+                <>
+                  <Note>Run this on the Docker host. It writes a config.yaml that fronts one Postgres database:</Note>
+                  <CodeSnippet code={writeFile('config.yaml', dockerConfig)} />
+                  <Note>
+                    Replace &lt;your-database-host&gt; with the host of your database. admin.listen serves the health
+                    checks (/healthz, /readyz) and nothing that reads data.
+                  </Note>
+                </>
               }
-              {configFileLink}
-              {' has every key.'}
-            </Note>
+            >
+              <Note>
+                Write config.yaml on the Docker host, in the folder you run docker run from: the container mounts
+                ./config.yaml. It needs a listener for each resource the sidecar fronts, at least one. In a container,
+                every listen address uses 0.0.0.0: a published port cannot reach the container 127.0.0.1. The Control
+                Plane copies the file once, on the first start.
+              </Note>
+            </ConfigReference>
           </>
         ),
       },
@@ -320,6 +357,7 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
           <>
             <CodeSnippet code={dockerRun(imageRef, controlPlaneUrl, token)} />
             <Note>
+              {'Run it from the same folder. '}
               <DocLink href={docsUrl.sidecar.containerImages}>Container Images</DocLink>
               {' has the image flavours.'}
             </Note>
@@ -339,20 +377,27 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
           </Note>
         ),
       },
-      tokenBlock,
       {
         key: 'config',
         title: 'Write the config file',
         node: (
           <>
-            <CodeSnippet code={cliConfig(controlPlaneUrl)} />
-            <Note>
-              {
-                'The Control Plane copies this file once, on the first start. It needs at least one entry in listeners. The token is a flag, not a config file key. The '
+            <ConfigReference
+              example={
+                <>
+                  <Note>Run this on the host that runs the sidecar. It writes a config.yaml that fronts one Postgres database:</Note>
+                  <CodeSnippet code={writeFile('config.yaml', cliConfig(controlPlaneUrl))} />
+                  <Note>
+                    Replace &lt;your-database-host&gt; with the host of your database. admin.listen serves the health
+                    checks (/healthz, /readyz) and nothing that reads data.
+                  </Note>
+                </>
               }
-              {configFileLink}
-              {' has every key.'}
-            </Note>
+            >
+              <Note>
+                {`Write config.yaml on the host that runs the sidecar, with control_plane_url: ${controlPlaneUrl}. It needs a listener for each resource the sidecar fronts, at least one. The token is a flag, not a config file key. The Control Plane copies the file once, on the first start.`}
+              </Note>
+            </ConfigReference>
           </>
         ),
       },
@@ -362,7 +407,22 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
         node: (
           <>
             <CodeSnippet code={`hoop start sidecar --config config.yaml --token "${token}"`} />
-            <Note>{RUN_NOTE}</Note>
+            <Note>{`${RUN_NOTE} Run it from the folder that holds config.yaml.`}</Note>
+            {/* Secondary: with no file, the CLI opens its setup wizard,
+                connected to the Control Plane. Needs a person at a terminal. */}
+            <Stack gap="xs" mt="md">
+              <Text size="sm" fw={600}>
+                Or start it without a config file
+              </Text>
+              <Note>
+                Skip step 2 and pass only the token. The sidecar opens a setup wizard in your terminal: set up what it
+                protects there, or choose to configure it in Hoop. Run it in an interactive terminal, not in a script.
+              </Note>
+              <CodeSnippet
+                variant="gray"
+                code={`HOOP_CONTROL_PLANE_URL=${controlPlaneUrl} hoop start sidecar --token "${token}"`}
+              />
+            </Stack>
           </>
         ),
       },
@@ -373,7 +433,6 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
   // installed: point it at Hoop, take the token, restart it where it runs.
   const connectBlocks = {
     k8s: [
-      tokenBlock,
       {
         key: 'start',
         title: 'Point it at Hoop and restart it',
@@ -415,7 +474,6 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
       },
     ],
     docker: [
-      tokenBlock,
       {
         key: 'start',
         title: 'Point it at Hoop and restart it',
@@ -447,7 +505,6 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
           </>
         ),
       },
-      tokenBlock,
       {
         key: 'start',
         title: 'Restart your sidecar with the token',
@@ -553,6 +610,15 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
                   ))}
                 </SimpleGrid>
               </Stack>
+
+              {/* The token is a bearer credential the control plane never
+                  returns again. Every block below already holds it. */}
+              <Note>
+                <Text component="span" fw={700}>
+                  The token is shown once.
+                </Text>
+                {' The commands below already hold it. Leaving this page discards it; delete the sidecar to get a new one.'}
+              </Note>
 
               {blocks.map((block, i) => (
                 <NumberedBlock key={block.key} n={i + 1} title={block.title}>

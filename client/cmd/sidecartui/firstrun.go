@@ -53,6 +53,31 @@ type FirstRunOptions struct {
 // Page is the sidecar's page in the web app.
 type ManagedPlane struct {
 	URL, Token, Name, Page string
+	// ByToken is a plane this run reached with --token, not a saved login.
+	// Name is empty then, and the next run passes the token again.
+	ByToken bool
+}
+
+// as names the sidecar in a status line: ` as "name"`, or "" when the
+// plane did not say it.
+func (p ManagedPlane) as() string {
+	if p.Name == "" {
+		return ""
+	}
+	return fmt.Sprintf(" as %q", p.Name)
+}
+
+// nextRun is the command that starts this sidecar again. A saved login
+// needs nothing; a token run names the plane, the file and the token.
+func (p ManagedPlane) nextRun(configPath string) string {
+	if !p.ByToken {
+		return "hoop start sidecar"
+	}
+	cmd := daemon.ControlPlaneURLEnv + "=" + p.URL + " hoop start sidecar"
+	if configPath != "" {
+		cmd += " --config " + configPath
+	}
+	return cmd + " --token <your token>"
 }
 
 // LoginTicket is what the person approves in the browser: the link, which
@@ -883,13 +908,13 @@ func RunFirstRun(opts FirstRunOptions, serve func(context.Context, daemon.FirstR
 		}
 		switch {
 		case fm.planeReady:
-			fmt.Fprintf(os.Stdout, "hoop sidecar: %q runs the configuration set in hoop at %s\n  next time: hoop start sidecar\n",
-				fm.managed.Name, fm.managed.URL)
+			fmt.Fprintf(os.Stdout, "hoop sidecar: running%s on the configuration set in hoop at %s\n  next time: %s\n",
+				fm.managed.as(), fm.managed.URL, fm.managed.nextRun(""))
 		case fm.managed != nil && fm.boot.ConfigPath == "":
-			fmt.Fprintf(os.Stdout, "hoop sidecar: %q waits for its configuration from %s\n", fm.managed.Name, fm.managed.URL)
+			fmt.Fprintf(os.Stdout, "hoop sidecar: waiting%s for its configuration from %s\n", fm.managed.as(), fm.managed.URL)
 		case fm.managed != nil:
-			fmt.Fprintf(os.Stdout, "hoop sidecar: booting %s as %q, connected to %s\n  next time: hoop start sidecar\n",
-				fm.boot.ConfigPath, fm.managed.Name, fm.managed.URL)
+			fmt.Fprintf(os.Stdout, "hoop sidecar: booting %s%s, connected to %s\n  next time: %s\n",
+				fm.boot.ConfigPath, fm.managed.as(), fm.managed.URL, fm.managed.nextRun(fm.boot.ConfigPath))
 		case fm.boot.ControlPlaneURL != "":
 			fmt.Fprintf(os.Stdout, "hoop sidecar: connecting to %s\n", fm.boot.ControlPlaneURL)
 			fmt.Fprintf(os.Stdout, "  to reconnect later: %s=%s hoop start sidecar --token <your token>\n",

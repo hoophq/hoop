@@ -74,11 +74,9 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS. Every `/onboard
 | `/organization/users` | React | Done — with free-form groups |
 | `/sessions` | React (`experimental.sessions_react`, on by default; off → CLJS) | Done (DES-261) — source and verdict per row, filters in the URL. No ID search or Workflow filter yet |
 | `/login` | React | Done |
-| `/register` | React | Done (local auth signup) |
-| `/signup` | React | Done (IDP org setup) |
-| `/setup` | React | Done |
-| `/auth/callback` | React | Done |
-| `/signup/callback` | React | Done (IDP signup callback) |
+| `/register`, `/signup` | React | Redirect to `/setup` |
+| `/setup` | React | Done (first admin; `/login` once the instance has a user) |
+| `/auth/callback`, `/signup/callback` | React | Done |
 | `/agents` | React | Done |
 | `/agents/new` | React | Done |
 | `/settings/infrastructure` | React | Done |
@@ -280,7 +278,7 @@ blocks"); full props in `COMPONENTS.md`.
   from `GET /connection-credentials` instead of localStorage
 - CommandPalette (cmd+k / Spotlight) — fully functional with search and connection actions
 - Sidebar — collapsible, persists state, synced with CLJS sidebar hiding via `window.__hoopReactShellPresent`
-- Auth pages — Login, Register (local), Signup (IDP org setup), Setup, Callback, SignupCallback
+- Auth pages — Login, Setup, Callback
 - Agents page (list + create wizard)
 - Configure Role page (`/roles/:connectionName/configure`) — write-only credentials, four tabs (Details, Credentials, Terminal Access, Native Access). Backward-compat Review section deliberately omitted. Carries the CLJS features added after the migration started: `application/ssh-local` (proxy/local Connection Type radio in the SSH renderer, PR #1576), the Google Vertex AI provider for `httpproxy/claude-code` (PR #1560, gated by `experimental.claude_code_vertex`) and IAM federation for `custom/bigquery` (ENG-910).
 - Settings pages — Infrastructure, License, API Keys, Attributes, Protection Rules, Audit Logs, Experimental
