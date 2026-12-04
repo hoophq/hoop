@@ -47,9 +47,14 @@ func init() {
 		Example: example,
 	}
 	run := &cobra.Command{
-		Use:          "run claude",
-		Short:        "Run Claude Code in an OpenShell sandbox",
-		Long:         "Run Claude Code with the local Hoop sandbox profile.\nThe sandbox starts with an empty workspace and is deleted after the session.",
+		Use:   "run claude",
+		Short: "Run Claude Code in an OpenShell sandbox",
+		Long: `Run Claude Code with the local Hoop sandbox profile.
+The sandbox starts with an empty workspace and is deleted after the session.
+
+Set gateway, workspace, image, and provider in ~/.hoop/sandbox/claude.json.
+Copy agents/claude/policy.yaml from the hoop-openshell Claude pack to
+~/.hoop/sandbox/claude-policy.yaml.`,
 		Example:      example,
 		ValidArgs:    []string{"claude"},
 		Args:         cobra.MatchAll(cobra.ExactArgs(1), cobra.OnlyValidArgs),
@@ -72,7 +77,7 @@ func runClaudeSandbox(cmd *cobra.Command, _ []string) error {
 	}
 	policyPath := filepath.Join(dir, "claude-policy.yaml")
 	if info, err := os.Stat(policyPath); err != nil || !info.Mode().IsRegular() {
-		return fmt.Errorf("install the Claude sandbox policy at %s (see docs/sandbox-runtime.md)", policyPath)
+		return fmt.Errorf("install the Claude sandbox policy at %s.\nSee `hoop sandbox run --help`", policyPath)
 	}
 	binary, err := exec.LookPath("openshell")
 	if err != nil {
@@ -144,13 +149,13 @@ func loadSandboxLaunchProfile(path string) (sandboxLaunchProfile, error) {
 	var profile sandboxLaunchProfile
 	data, err := os.Open(path)
 	if err != nil {
-		return profile, fmt.Errorf("open Claude launch profile: %w. See docs/sandbox-runtime.md", err)
+		return profile, fmt.Errorf("open Claude launch profile: %w.\nSee `hoop sandbox run --help`", err)
 	}
 	defer data.Close()
 	dec := json.NewDecoder(data)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&profile); err != nil || dec.Decode(new(json.RawMessage)) != io.EOF {
-		return profile, fmt.Errorf("invalid Claude launch profile at %s. See docs/sandbox-runtime.md", path)
+		return profile, fmt.Errorf("invalid Claude launch profile at %s.\nSee `hoop sandbox run --help`", path)
 	}
 	for _, value := range []string{profile.Gateway, profile.Workspace, profile.Image, profile.Provider} {
 		if strings.TrimSpace(value) == "" || strings.HasPrefix(value, "-") {
