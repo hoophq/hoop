@@ -23,7 +23,7 @@ require (
 	github.com/getsentry/sentry-go v0.45.1
 	github.com/google/go-cmp v0.7.0
 	github.com/google/uuid v1.6.0
-	github.com/hoophq/hoop-openshell v0.1.1
+	github.com/hoophq/hoop-openshell v0.2.0
 	github.com/hoophq/hoop/agent v0.0.0-20260730225053-339623147f24
 	github.com/hoophq/hoop/gateway v0.0.0-00010101000000-000000000000
 	github.com/hoophq/hoop/sidecar v0.0.0

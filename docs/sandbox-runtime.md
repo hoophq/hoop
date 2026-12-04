@@ -39,15 +39,14 @@ supervisors must reach Hoop's OpenShell middleware over authenticated TLS.
    `hoop-guard`. Keep the pre-credential HTTP request binding enabled. Run the
    middleware outside the sandbox with the `llm-dlp` profile. For the standalone
    `hoop start openshell` command, use `--audit-redact-statements`.
-2. Get the [Claude pack from hoop-openshell](https://github.com/hoophq/hoop-openshell/tree/38167d0c34958ce9d09221697f6f0691026116c3/agents/claude).
+2. Get the [Claude pack from hoop-openshell v0.2.0](https://github.com/hoophq/hoop-openshell/tree/v0.2.0/agents/claude).
    Build the image on the Docker daemon the gateway uses, then import the
    provider profile.
    Set `ANTHROPIC_API_KEY` securely in the operator's environment for provisioning
    only. Do not put the key in launch config or pass it to `hoop sandbox run`.
 
    ```sh
-   git clone https://github.com/hoophq/hoop-openshell.git
-   git -C hoop-openshell checkout --detach 38167d0c34958ce9d09221697f6f0691026116c3
+   git clone --branch v0.2.0 --single-branch https://github.com/hoophq/hoop-openshell.git
    pack=hoop-openshell/agents/claude
    docker build -t hoop-claude:2.1.114 "$pack"
    openshell --gateway dev --workspace default profile import -f "$pack/provider.yaml"
