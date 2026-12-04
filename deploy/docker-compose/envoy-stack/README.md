@@ -362,7 +362,7 @@ example:
 
 ```
 sum by (hoop_lane, hoop_verdict) (rate(hoop_sidecar_statements_total[1m]))
-histogram_quantile(0.99, sum by (le, hoop_stage) (rate(hoop_sidecar_statement_duration_seconds_bucket[1m])))
+histogram_quantile(0.99, sum by (le, hoop_stage, service_version) (rate(hoop_sidecar_statement_duration_seconds_bucket[1m])))
 ```
 
 Traces (one per connection, a span per statement and per stage) and the
