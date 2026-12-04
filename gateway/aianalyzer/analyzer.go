@@ -60,7 +60,8 @@ func ProviderConfig(p *models.AIProvider) laia.ProviderConfig {
 }
 
 // OrgProvider returns the org's session analyzer provider. An org that saved
-// none uses the model Hoop hosts, so no admin must select it.
+// none uses the model Hoop hosts, so no admin must select it. Why:
+// journeys/sidecar-with-ai-analyzer.md.
 func OrgProvider(db *gorm.DB, orgID uuid.UUID) (*models.AIProvider, error) {
 	p, err := models.GetAIProviderWithDB(db, orgID, models.AISessionAnalyzerFeature)
 	if errors.Is(err, gorm.ErrRecordNotFound) {

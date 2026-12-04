@@ -212,6 +212,10 @@ When implementing a new feature, behavior change, or non-trivial code path, **as
 
 See `DEV.md` "Feature Flags" section for the full developer guide and file reference.
 
+## User Journeys
+
+`journeys/` holds the user journeys the business depends on, with the reason for each default. Before you change a step or a default of a journey there, read its file. Update it in the same PR. `journeys/README.md` has the rules.
+
 ## Architecture Decision Records
 
 Before a structural change — one that spans modules, is expensive to
@@ -344,6 +348,7 @@ When merging `main` into a feature branch:
 | Role definitions | `gateway/api/apiroutes/roles.go` |
 | Plugin registration | `gateway/main.go` (search `RegisteredPlugins`) |
 | SQL migrations | `gateway/migrations/` |
+| User journeys and their rationale | `journeys/` |
 | ADR policy & index | `hoophq/adr` repo, `README.md` |
 | Dev run script | `scripts/dev/run.sh` |
 | Env sample | `.env.sample` |

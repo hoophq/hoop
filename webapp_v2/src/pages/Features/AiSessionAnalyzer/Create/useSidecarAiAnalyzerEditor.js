@@ -217,6 +217,7 @@ export function specToForm(spec, ruleName, reviewers) {
 // decides a hold. High risk waits for a person: the AI selects the approvers
 // from every group and notifies them in Slack, in a channel and by direct
 // message. Slack notifies only once it is set up, so it is safe to save before.
+// Why each default: journeys/sidecar-with-ai-analyzer.md.
 const RECOMMENDED_ACTIONS = { low: 'allow', medium: HANDOFF_ACTION, high: REVIEW_ACTION }
 const RECOMMENDED_HANDOFF_ALLOWED = ['allow', 'warn', 'block', HANDOFF_HOLD]
 const RECOMMENDED_SLACK_DELIVERY = 'both'

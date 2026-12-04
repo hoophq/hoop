@@ -49,6 +49,8 @@ const PROVIDERS = [
   },
 ]
 
+// The gateway uses the Hoop model when none is saved (aianalyzer.OrgProvider).
+// Why: journeys/sidecar-with-ai-analyzer.md.
 const DEFAULT_PROVIDER = 'hoop'
 
 const emptyDraft = () => ({ model: '', apiKey: '', apiUrl: '' })
