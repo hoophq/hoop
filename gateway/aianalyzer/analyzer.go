@@ -12,6 +12,7 @@ package aianalyzer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/hoophq/hoop/gateway/models"
 	sidecaranalyzer "github.com/hoophq/hoop/sidecar/analyzer"
 	"github.com/hoophq/libhoop/hostedllm"
+	"gorm.io/gorm"
 )
 
 // hostedBaseURL is the OpenAI base URL of the model Hoop hosts: the SDK posts
@@ -50,6 +52,21 @@ func ProviderConfig(p *models.AIProvider) laia.ProviderConfig {
 		Model:      sidecaranalyzer.HostedModel,
 		HTTPClient: hostedClient,
 	}
+}
+
+// OrgProvider returns the org's session analyzer provider. An org that saved
+// none uses the model Hoop hosts, so no admin must select it.
+func OrgProvider(db *gorm.DB, orgID uuid.UUID) (*models.AIProvider, error) {
+	p, err := models.GetAIProviderWithDB(db, orgID, models.AISessionAnalyzerFeature)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return &models.AIProvider{
+			OrgID:    orgID,
+			Feature:  string(models.AISessionAnalyzerFeature),
+			Provider: models.AIProviderHoop,
+			Model:    sidecaranalyzer.HostedModel,
+		}, nil
+	}
+	return p, err
 }
 
 // RiskLevel re-exports the engine's risk level so existing gateway callers keep
@@ -95,8 +112,8 @@ func RiskLevelKey(level RiskLevel) models.RiskLevelKey {
 // customPrompt, when non-nil and non-empty, is prepended to the default system
 // prompt while preserving the tool-calling contract.
 func AnalyzeSession(ctx context.Context, orgID uuid.UUID, content string, customPrompt *string) (*SessionAnalysisResult, error) {
-	provider, err := models.GetAIProvider(orgID, models.AISessionAnalyzerFeature)
-	if err != nil || provider == nil {
+	provider, err := OrgProvider(models.DB, orgID)
+	if err != nil {
 		return nil, fmt.Errorf("session analyzer: failed to load ai provider: %w", err)
 	}
 
@@ -118,8 +135,8 @@ func AnalyzeSession(ctx context.Context, orgID uuid.UUID, content string, custom
 //
 // Callers should wrap ctx with a deadline to bound the loop's latency.
 func AnalyzeSessionAgentic(ctx context.Context, orgID uuid.UUID, content, customPrompt string, executor laia.ToolExecutor, tools []laia.Tool) (*laia.AgenticResult, error) {
-	provider, err := models.GetAIProvider(orgID, models.AISessionAnalyzerFeature)
-	if err != nil || provider == nil {
+	provider, err := OrgProvider(models.DB, orgID)
+	if err != nil {
 		return nil, fmt.Errorf("session analyzer: failed to load ai provider: %w", err)
 	}
 

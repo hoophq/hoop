@@ -144,7 +144,7 @@ func orgClient(ctx context.Context, db *gorm.DB, orgID string) (laia.LLMClient, 
 	if err != nil {
 		return nil, err
 	}
-	provider, err := models.GetAIProviderWithDB(db.WithContext(ctx), id, models.AISessionAnalyzerFeature)
+	provider, err := aianalyzer.OrgProvider(db.WithContext(ctx), id)
 	if err != nil {
 		return nil, err
 	}

@@ -117,11 +117,11 @@ func toOpenapiRiskTier(tier *models.AISessionAnalyzerRiskTier) *openapi.AISessio
 // GetSessionAnalyzerProvider
 //
 //	@Summary		Get AI Session Analyzer Provider
-//	@Description	Get the AI provider configured for the session analyzer feature in the organization
+//	@Description	Get the AI provider of the session analyzer feature in the organization. With none saved, it is the model Hoop hosts.
 //	@Tags			AI
 //	@Produce		json
 //	@Success		200		{object}	openapi.AIProviderResponse
-//	@Failure		404,500	{object}	openapi.HTTPError
+//	@Failure		500		{object}	openapi.HTTPError
 //	@Router			/ai/session-analyzer/providers [get]
 func GetSessionAnalyzerProvider(c *gin.Context) {
 	ctx := storagev2.ParseContext(c)
@@ -131,15 +131,12 @@ func GetSessionAnalyzerProvider(c *gin.Context) {
 		return
 	}
 
-	p, err := models.GetAIProvider(orgID, models.AISessionAnalyzerFeature)
-	switch err {
-	case gorm.ErrRecordNotFound:
-		c.JSON(http.StatusNotFound, gin.H{"message": "resource not found"})
-	case nil:
-		c.JSON(http.StatusOK, toProviderResponse(*p))
-	default:
+	p, err := aianalyzer.OrgProvider(models.DB, orgID)
+	if err != nil {
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed fetching AI provider: %v", err)
+		return
 	}
+	c.JSON(http.StatusOK, toProviderResponse(*p))
 }
 
 // UpsertSessionAnalyzerProvider
@@ -194,7 +191,7 @@ func UpsertSessionAnalyzerProvider(c *gin.Context) {
 // DeleteSessionAnalyzerProvider
 //
 //	@Summary		Delete AI Session Analyzer Provider
-//	@Description	Delete the AI provider configured for the session analyzer feature in the organization
+//	@Description	Delete the AI provider saved for the session analyzer feature in the organization. The org then uses the model Hoop hosts.
 //	@Tags			AI
 //	@Produce		json
 //	@Success		204

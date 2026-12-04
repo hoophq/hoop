@@ -13,8 +13,8 @@ import (
 )
 
 // No released agent can sign requests to the model Hoop hosts. An org on the
-// hoop provider sends the agent no analyzer params; another provider still
-// reaches it.
+// hoop provider, saved or by default, sends the agent no analyzer params;
+// another provider still reaches it.
 func TestAISessionAnalyzerParamsSkipHoopProvider(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping embedded database test in -short mode")
@@ -31,9 +31,13 @@ func TestAISessionAnalyzerParamsSkipHoopProvider(t *testing.T) {
 		ConnectionType: "application", ConnectionSubType: "httpproxy"}
 	require.True(t, agentEnforcesAIAnalysis(pctx.ProtoConnectionType()))
 
-	_, err := models.UpsertAIProvider(orgID, models.AISessionAnalyzerFeature, models.AIProviderHoop, nil, nil, "qwen3-4b")
-	require.NoError(t, err)
 	params, err := getAISessionAnalyzerParams(pctx)
+	require.NoError(t, err)
+	require.Nil(t, params)
+
+	_, err = models.UpsertAIProvider(orgID, models.AISessionAnalyzerFeature, models.AIProviderHoop, nil, nil, "qwen3-4b")
+	require.NoError(t, err)
+	params, err = getAISessionAnalyzerParams(pctx)
 	require.NoError(t, err)
 	require.Nil(t, params)
 

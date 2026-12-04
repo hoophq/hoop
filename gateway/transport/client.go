@@ -21,6 +21,7 @@ import (
 	pbagent "github.com/hoophq/hoop/common/proto/agent"
 	pbclient "github.com/hoophq/hoop/common/proto/client"
 	pbgateway "github.com/hoophq/hoop/common/proto/gateway"
+	"github.com/hoophq/hoop/gateway/aianalyzer"
 	"github.com/hoophq/hoop/gateway/analytics"
 	"github.com/hoophq/hoop/gateway/api/openapi"
 	"github.com/hoophq/hoop/gateway/federation"
@@ -452,13 +453,8 @@ func getAISessionAnalyzerParams(pctx *plugintypes.Context) (*pb.AISessionAnalyze
 		return nil, fmt.Errorf("failed obtaining ai session analyzer rule: %w", err)
 	}
 
-	provider, err := models.GetAIProvider(orgID, models.AISessionAnalyzerFeature)
+	provider, err := aianalyzer.OrgProvider(models.DB, orgID)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			log.With("sid", pctx.SID, "connection", pctx.ConnectionName).
-				Warnf("ai session analyzer rule %q is configured but no ai provider is set; skipping analysis", rule.Name)
-			return nil, nil
-		}
 		return nil, fmt.Errorf("failed obtaining ai provider: %w", err)
 	}
 	// The agent cannot sign requests to the model Hoop hosts: no released

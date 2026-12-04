@@ -843,7 +843,7 @@ const docTemplate = `{
         },
         "/ai/session-analyzer/providers": {
             "get": {
-                "description": "Get the AI provider configured for the session analyzer feature in the organization",
+                "description": "Get the AI provider of the session analyzer feature in the organization. With none saved, it is the model Hoop hosts.",
                 "produces": [
                     "application/json"
                 ],
@@ -856,12 +856,6 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/openapi.AIProviderResponse"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/openapi.HTTPError"
                         }
                     },
                     "500": {
@@ -917,7 +911,7 @@ const docTemplate = `{
                 }
             },
             "delete": {
-                "description": "Delete the AI provider configured for the session analyzer feature in the organization",
+                "description": "Delete the AI provider saved for the session analyzer feature in the organization. The org then uses the model Hoop hosts.",
                 "produces": [
                     "application/json"
                 ],
