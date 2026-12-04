@@ -106,8 +106,10 @@ The gateway pushes its own signals to an OTLP collector: sidecar handshakes,
 session event ingest, the database pool and API latency per route. It is push
 only; nothing scrapes the gateway. The keys are the standard `OTEL_*`
 variables with a `HOOP_` prefix, with the same transports as the sidecar
-`telemetry` block, so one collector serves both. A malformed value stops
-startup.
+`telemetry` block, so one collector serves both. A malformed value does not
+stop the gateway: it logs a warning and treats the value as unset. An invalid
+endpoint, or a CA file that cannot be read or holds no PEM certificate, turns
+the export off: the host trust store never replaces a CA you set.
 
 The gateway does not read the standard `OTEL_*` names. A platform can inject
 them into every pod (the EKS CloudWatch Observability add-on does), and an
@@ -123,10 +125,11 @@ export.
 | `config.HOOP_OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | `grpc` or `http/protobuf`. |
 | `config.HOOP_OTEL_EXPORTER_OTLP_HEADERS` | empty | `key=value,key2=value2`, values URL-encoded. Sent on every export: an `authorization` header for a vendor. |
 | `config.HOOP_OTEL_EXPORTER_OTLP_INSECURE` | `false` | `true` sends a `host:port` endpoint in the clear. A URL's scheme decides for itself. |
-| `config.HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE` | host trust store | Path, inside the container, of a PEM file with the collector's CA. |
+| `config.HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE` | host trust store | Path, inside the container, of a PEM file with the collector's CA. A file that cannot be read or holds no PEM certificate turns the export off. |
 | `config.HOOP_OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Milliseconds one export may take. |
 | `config.HOOP_OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Milliseconds between metric exports. |
 | `config.HOOP_OTEL_TRACES_SAMPLER` | empty | Empty sends no spans. Else a standard sampler, such as `parentbased_traceidratio`. |
 | `config.HOOP_OTEL_TRACES_SAMPLER_ARG` | `1` | The ratio of the `traceidratio` samplers, `0` to `1`. |
+| `config.HOOP_OTEL_LOGS_EXPORTER` | empty | Empty or `none` sends no log records. `otlp` sends one log record per security audit log row, best effort. Without the endpoint it is not read. Another value is ignored with a warning. The record carries the actor subject, which is an email with local login and often with SAML. |
 | `config.HOOP_OTEL_SERVICE_NAME` | `hoop-gateway` | `service.name` on every signal. |
 | `config.HOOP_OTEL_RESOURCE_ATTRIBUTES` | empty | `key=value,...` added to every signal, such as `deployment.environment=prod`. |

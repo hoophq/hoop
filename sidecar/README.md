@@ -1578,14 +1578,15 @@ A sidecar older than 1.198.0 cannot decode `rate_limit`, so the control plane
 refuses to serve a document that carries it to one.
 
 **`resource_check: true` gives the model the database's own estimates.** On
-a postgres lane, before a select, insert, update or delete that the trigger
-selects, the sidecar reads the size and indexes of each table the statement
-names and its `EXPLAIN` plan (never `ANALYZE`), on the client's own
-connection. The prompt then carries lines such as `Table orders: about 12M
-rows, 3.1 GB, indexes: ...` and the plan, so one SELECT can rate low on a
-small table and high on a large unindexed one.
+a postgres, mysql or mssql lane, before a select, insert, update or delete
+that the trigger selects, the sidecar reads the size and indexes of each
+table the statement names, on the client's own connection. On postgres, and
+on mysql for a select, it also reads the `EXPLAIN` plan (never `ANALYZE`). The prompt then
+carries lines such as `Table orders: about 12M rows, 3.1 GB, indexes: ...`
+and the plan, so one SELECT can rate low on a small table and high on a large
+unindexed one.
 
-- The check is one write, read-only and local to its own transaction:
+- On postgres, the check is one write, read-only and local to its own transaction:
   `transaction_read_only`, `lock_timeout` and `statement_timeout` bound it to
   500 ms. Past that the sidecar sends a CancelRequest on a new connection; an
   upstream that does not finish within 2 s more has the client connection
@@ -1634,12 +1635,60 @@ small table and high on a large unindexed one.
 - A view or foreign table is named as such, without a size.
 - A statement with `$n` parameters gets a generic plan, with the parameter
   types the client sent, on PostgreSQL 12 or later.
+- On mysql, the check runs on MySQL 5.7.20 or later (never MariaDB, TiDB or
+  Vitess), before a `COM_QUERY` only, when the last OK packet shows
+  autocommit on and no open transaction. A failed `SET` of its limits gives
+  no facts and ends the check on that connection. Sizes come from
+  `information_schema.TABLES`, indexes from `information_schema.STATISTICS`.
+  During the check `lock_wait_timeout` is 1 s, `transaction_read_only` is on
+  and `max_execution_time` is 400 ms; all three are restored after. The plan
+  is read for a select only, because `EXPLAIN` runs the statement's functions
+  and subqueries; it runs as a prepared statement whose text exists only if
+  both limits hold, so it cannot run a second statement or write. The catalog
+  read ignores `sql_select_limit`. MySQL has no cancel, so an upstream that does not
+  answer within 2.5 s has the client connection closed. A temporary table is
+  named as such, without a size. The session keeps the check's user
+  variables (`@_hoop_chk_*`), set to `NULL`.
+- On mssql, the check is one SQL batch before a SQL batch only: outside a
+  transaction (`metadata["mssql.transaction"]` is `0`), with MARS off, on
+  TDS 7.2 or later. Sizes come from `sys.partitions` and
+  `sys.allocation_units`, indexes from `sys.indexes`, which needs SQL Server
+  2017 or later. A server error other than a lock or a timeout ends the
+  check on that connection. The read runs in `sp_executesql` with `SET ROWCOUNT 0`,
+  which ends with it, and leaves `@@IDENTITY` as it was. It reads no plan:
+  `SHOWPLAN` changes the session. It reads nothing while
+  `IMPLICIT_TRANSACTIONS` is on. Past 500 ms the sidecar sends an attention
+  and drains the reply. A temporary table or synonym is named as such,
+  without a size. A table in another database or on a linked server gets
+  no line: the catalog views are the current database's.
+- On mysql and mssql nothing is cached: the database a name resolves in and
+  a temporary table that hides it can change without the sidecar seeing it.
+- A statement that reads the previous result gets no check, and neither do
+  the others in the same client write: on mysql `ROW_COUNT()`,
+  `FOUND_ROWS()`, `@@warning_count`, `@@error_count`, `GET DIAGNOSTICS`,
+  `last_query_cost`, `optimizer_trace`, `profiling`, `session_status`,
+  `status_by_thread`, and `SHOW` with `WARNINGS`, `ERRORS`, `STATUS` or
+  `PROFILE`; on mssql `@@ROWCOUNT`, `ROWCOUNT_BIG()`, `@@ERROR`,
+  `@@FETCH_STATUS` and `@@CURSOR_ROWS`. Words count outside literals, quoted
+  names and comments (inside a mysql `/*!` comment too); a text with an
+  unterminated literal or comment gets no check. On mysql the scan follows
+  the session's `NO_BACKSLASH_ESCAPES` and reads `"..."` with and without
+  `ANSI_QUOTES`. A session status counter
+  still counts the check's own statements.
+- Every check of a client write runs before its first statement, so a write
+  that changes what a later name resolves to gets no check: on mysql, a write
+  of more than one statement where one starts with `USE`, `CREATE`, `DROP`,
+  `ALTER`, `RENAME`, `TRUNCATE`, `CALL` or `EXECUTE`, or names `sql_mode`; on mssql, a batch with `USE`, `CREATE`,
+  `DROP`, `ALTER` or `TRUNCATE` before a select, insert, update, delete,
+  merge or `EXEC`.
+- A MySQL prepared statement (`COM_STMT_*`) and an MSSQL RPC request get no
+  check.
 - The prompt block is capped at 2 KiB. A check needs room in the lane's
   `max_calls` and `rate_limit` but spends neither.
 - A failed or partial check classifies as without it and logs `resource
   check failed`, `resource check incomplete` or `resource check cancelled`
-  with the SQLSTATE. Every
-  statement it sends starts with `/* hoop sidecar resource check */`.
+  with the SQLSTATE or error number. Every statement it sends starts with
+  `/* hoop sidecar resource check */`.
 - Other protocols accept the field and do nothing. A control plane serves it
   only to a sidecar that reports `analyzer_resource_check`.
 
@@ -1790,7 +1839,12 @@ An `approvers.<level>` entry has these keys:
 |---|---|
 | `type` | `human` or `ai_agent`. Required |
 | `groups` | who may approve a `human` level. Empty: the administrators |
+| `owners` | when true, the sidecar's owners may approve a `human` level, beside any `groups`. With `groups` empty, only the owners approve. Default delivery is Slack direct messages, with no organization default channel |
 | `routing` | AI routing of a `human` level's approval request; see below. The alternative to `groups` |
+| `notify` | how the approvers of a `human` level with `groups` are told; see below. `routing` has its own |
+| `escalate` | after `after_sec` seconds (60 to 604800) with no decision, adds `groups` to the review and sends their members a Slack direct message |
+| `all_groups_must_approve` | when true, every approver group (including `owners` when set) must approve before the statement is released, matching Access Request Rules |
+| `min_approvals` | number of approver groups that must approve (default 1; refused beside `all_groups_must_approve` or above the group count) |
 | `prompt` | replaces the approval agent's guidance on an `ai_agent` level |
 
 A `human` level files its approval request with the risk level and no
@@ -1812,6 +1866,12 @@ These are refused at load, by `-validate`, and by the control plane at save:
 | `prompt` on a `human` level | no agent reads it |
 | a blank entry in `groups` | it matches no group |
 | `groups` and `routing` on one entry | they are alternatives |
+| `notify` and `routing` on one entry | a level with routing sets `routing.notify` |
+| `notify` on an `ai_agent` level | nobody would tell those people |
+| `owners` and `routing` on one entry | they are alternatives |
+| `owners` on an `ai_agent` level | nobody would ask those people |
+| `escalate` on an `ai_agent` level, delay out of range, or empty/blank `escalate.groups` | invalid escalation |
+| `all_groups_must_approve` or `min_approvals` on `ai_agent`, both set together, or `min_approvals` above the group count | invalid approval count |
 | a blank entry in `routing.candidates` or in a `channels_candidates` | it matches no group or channel |
 | `approvers.<level>` on a level whose action does not hold | nothing is held |
 
@@ -1905,6 +1965,64 @@ cannot read `routing`, and the control plane refuses to serve it a block that
 sets one, naming the capability. There is no downgrade: static `groups` or an
 `approval_rule` would page other people.
 
+**Telling the approvers of fixed groups (`notify`).** A `human` level with
+`groups` posts its approval request in the listener's Slack channels, or in
+the organization default channel. `notify` changes who is told, with no AI
+agent:
+
+```yaml
+      approvers:
+        high:
+          type: human
+          groups: [payments-approvers]
+          notify:
+            slack: {delivery: dm}
+```
+
+It has the keys of `routing.notify`, and nothing selects among them:
+
+| `delivery` | Who is told |
+|---|---|
+| `dm` (default) | every active or invited user of the groups, by direct message. No channel gets a post, also when no user can be reached |
+| `channel` | every channel in `channels_candidates` that is a channel of the listener, or the default channel. With none: the channels a level without `notify` posts to |
+| `both` | both |
+
+A user with no Slack ID is not reached, and the approval request records it.
+The groups still decide who may approve: `notify` changes only who is told.
+
+The sidecar does nothing with `notify`. A sidecar that reports
+`analyzer_level_approvers` and not `analyzer_approver_notify` is served the
+block without it, and the control plane still acts on it. A sidecar that
+cannot read `approvers` is refused a block that sets `notify`: under the
+`approval_rule` its hold would post in a channel.
+
+**Sidecar owners as approvers (`owners`).** Setting `owners: true` on a `human`
+level lets the sidecar's owners approve its held statements, beside any
+`groups` on the same entry. With `groups` empty, only the owners approve (not
+the administrators).
+
+An owner level defaults to Slack direct messages and never uses the
+organization default channel. When `notify.slack` sets `delivery: channel` or
+`both` with `channels_candidates` from the listener's Slack channels, each
+named channel receives a one-line notice that a review is waiting for the
+owner, with no statement and no buttons.
+
+The sidecar does nothing with `owners`. A sidecar that reports
+`analyzer_level_approvers` and not `analyzer_approver_owners` is served the
+block without it, and the control plane still acts on it. A sidecar that
+cannot read `approvers` is refused a block that sets `owners`.
+
+**Escalating unanswered approval requests (`escalate`).** Setting
+`escalate: {after_sec: 900, groups: [risk]}` on a `human` level adds those
+groups to a pending review when nobody decides within `after_sec` seconds and
+notifies their members by Slack direct message (never a channel). Reviews
+that were already decided or expired are not escalated.
+
+The sidecar does nothing with `escalate`. A sidecar that reports
+`analyzer_level_approvers` and not `analyzer_approver_escalate` is served the
+block without it, and the control plane still runs the escalation. A sidecar
+that cannot read `approvers` is refused a block that sets `escalate`.
+
 **The approval agent (`type: ai_agent`).** The lane's own provider and model
 decide in the sidecar, at once, with no wait and no poll. Nothing is filed
 with the control plane: the decision is recorded in the statement's audit
@@ -1985,8 +2103,8 @@ otherwise none, and only administrators approve. So no one approves a level
 on an older sidecar that they could not approve on a new one: more
 oversight, not less. A block with `approvers` and no `approval_rule` is
 refused to such a sidecar, naming the capability and the release that adds
-it. So is a block whose `approvers` set `routing`, with or without an
-`approval_rule`.
+it. So is a block whose `approvers` set `routing`, `notify`, `owners`,
+`escalate`, `all_groups_must_approve` or `min_approvals`, with or without an `approval_rule`.
 
 **Handing off to the AI agent (`ai-handoff`).** The analyzer classifies the
 statement as before, then a second model turn, the hand-off agent, selects
@@ -3281,13 +3399,27 @@ Other stages carry `hoop.outcome` as `allow` or `deny`. Two queries worth
 having, in PromQL after the collector's Prometheus exporter:
 
 ```
-histogram_quantile(0.99, sum by (le, hoop_lane, hoop_stage) (rate(hoop_sidecar_statement_duration_seconds_bucket[5m])))
+histogram_quantile(0.99, sum by (le, hoop_lane, hoop_stage, service_version) (rate(hoop_sidecar_statement_duration_seconds_bucket[5m])))
 sum by (hoop_lane) (rate(hoop_sidecar_statement_duration_seconds_sum{hoop_stage="policy"}[5m]))
   / sum by (hoop_lane) (rate(hoop_sidecar_statement_duration_seconds_sum[5m]))
 ```
 
-The first is p99 per lane and stage; the second is the share of a lane's
-time the sidecar itself costs.
+The first is p99 per lane, stage and version; the second is the share of a
+lane's time the sidecar itself costs.
+
+The bucket bounds, in seconds: 0.00005, 0.0001, 0.00025, 0.0005, 0.001,
+0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300
+and 600. A local policy stage takes microseconds and lands in the first
+bucket. A quantile interpolates inside its bucket, so a stage under 50µs
+reads between 0 and 50µs; `_sum` over `_count` gives its mean.
+
+Older builds start the bounds at 0.001. During a rollout the bounds under
+1ms count only upgraded sidecars, so a quantile summed over versions is
+wrong: equal traffic at 20µs from old and new builds reads p95 about
+950µs. For this reason the first query keeps `service_version` in its `by`
+clause. That label exists only when the collector turns resource attributes
+into labels; without it, read only the bounds from 1ms up until every
+sidecar runs the new bounds.
 
 ### Traces
 
@@ -4835,6 +4967,16 @@ the codec keeps the prepare's text against that id and attributes the execute
 to it. A prepare the codec never saw — a connection adopted mid-flight — makes
 the execute an `unknown` operation, which a rule naming `unknown` refuses.
 That is the fail-closed direction.
+
+**The analyzer classifies a prepared statement once per connection.** Each
+`COM_STMT_EXECUTE` and `COM_STMT_FETCH` reuses the verdict of its
+`COM_STMT_PREPARE` (`ai_status: cached`), with the hand-off and rule agents'
+decisions, and a new hold still runs. `COM_STMT_CLOSE` and `COM_STMT_RESET`
+run nothing and are not classified. Codecs mark these steps with the
+`sql.prepared` metadata key (`prepare`, `run`, `release`, `reset`). The memo
+keys on the database and the exact text. It keeps the text of every open
+statement, up to 1024 open texts, and the last 256 closed ones; past that, a
+text asks the model again.
 
 **Three negotiated features are refused rather than forwarded**, each with
 `ErrStreamUnsafe`, which the gate turns into a denial regardless of policy:
