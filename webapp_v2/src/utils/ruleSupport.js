@@ -6,9 +6,8 @@ export const AGENT_ONLY = 'Agent only'
 // The two guardrail engines the agent runs, on statements and on results.
 export const AGENT_GUARDRAIL_TYPES = ['deny_words_list', 'pattern_match']
 
-// An org without agents sees no agent field and no engine tag, unless the
-// stored rule already carries agent bindings: then the admin can still see
-// and remove them.
+// Without agents, no agent field or engine tag, unless the stored rule has
+// agent bindings: the admin must still see and remove them.
 export const showsAgentFields = (agentsEnabled, hadAgentBindings) => agentsEnabled || hadAgentBindings
 
 // What a guardrail rule checks. Only the agent checks results, with its two

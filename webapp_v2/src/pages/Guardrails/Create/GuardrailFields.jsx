@@ -30,9 +30,8 @@ import { useGuardrailsStore } from '../store'
 import { AGENT_DLP_REQUIRED } from '../helpers'
 import { emptyRule } from './useGuardrailEditor'
 
-// One form for agents and sidecars. The sidecar vocabulary is the superset;
-// an option one engine does not run carries a RuleSupportTag. Without agents
-// there is one engine, so no tag.
+// One form for agents and sidecars. An option one engine does not run carries
+// a RuleSupportTag; without agents there is one engine, so no tag.
 
 const TypeOption = ({ option }) => (
   <TaggedOption option={option} tagged={!AGENT_GUARDRAIL_TYPES.includes(option.value)} side="sidecar" />
@@ -45,6 +44,9 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, types, operati
   const set = (patch) => onChange({ ...rule, ...patch })
   const has = (field) => type?.fields.includes(field)
   const output = rule.direction === 'output'
+  // Read once: a stored Results rule keeps its Checks field after a switch.
+  const [wasOutput] = useState(output)
+  const checks = agents || wasOutput
   const scope = type?.scope ?? operations
 
   return (
@@ -92,10 +94,10 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, types, operati
             allowDeselect={false}
             w={200}
           />
-          {(agents || output) && (
+          {checks && (
             <Select
               label="Checks"
-              data={guardrailDirections(rule.type, agents || output)}
+              data={guardrailDirections(rule.type, checks)}
               value={rule.direction}
               onChange={(v) => set({ direction: v ?? 'input' })}
               renderOption={DirectionOption}
@@ -377,7 +379,7 @@ export default function GuardrailFields({ editor }) {
         }
       >
         <Stack gap="md">
-          {agentHalfDiffers && (
+          {agentsEnabled && agentHalfDiffers && (
             <Alert color="amber" variant="light" icon={<Info size={16} />}>
               {AGENT_HALF_DIFFERS.guardrail}
             </Alert>

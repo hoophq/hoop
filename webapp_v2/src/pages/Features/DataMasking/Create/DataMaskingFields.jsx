@@ -109,7 +109,7 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, strategies, ss
               data={entityOptionsFor(agents, rule.entities)}
               value={rule.entities}
               onChange={(v) => set({ entities: v })}
-              renderOption={agents ? EntityOption : undefined}
+              renderOption={EntityOption}
               maxValues={maxEntities}
               searchable
               clearable
@@ -327,7 +327,7 @@ export default function DataMaskingFields({ editor }) {
         }
       >
         <Stack gap="md">
-          {agentHalfDiffers && (
+          {agentsEnabled && agentHalfDiffers && (
             <Alert color="amber" variant="light" icon={<Info size={16} />}>
               {AGENT_HALF_DIFFERS.datamasking}
             </Alert>
