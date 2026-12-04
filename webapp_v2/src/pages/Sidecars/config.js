@@ -181,6 +181,17 @@ export function analyzerModel(config) {
   return section.model ? `${section.provider} · ${section.model}` : section.provider
 }
 
+// The listeners of a config-file sidecar that run AI Analyzer, as its reported
+// file sets them: { sidecar, listener, analyzer } where `analyzer` is
+// laneAnalyzer's answer. Empty for a sidecar that Hoop configures.
+export function fileAnalyzerListeners(sidecar) {
+  if (!usesConfigFile(sidecar)) return []
+  const config = reportedConfiguration(sidecar)
+  return (config?.listeners ?? [])
+    .map((listener) => ({ sidecar, listener, analyzer: laneAnalyzer(listener, config) }))
+    .filter((entry) => entry.analyzer.on)
+}
+
 // A config-file sidecar runs the file it reported, not the stored document.
 export function analyzerLabel(sidecar) {
   const fromFile = usesConfigFile(sidecar)
