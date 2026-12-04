@@ -293,7 +293,8 @@ func (p *slackPlugin) OnUpdate(oldState, newState plugintypes.PluginResource) er
 
 			}
 			if oldSlackConfig.slackAppToken != newSlackConfig.slackAppToken ||
-				oldSlackConfig.slackBotToken != newSlackConfig.slackBotToken {
+				oldSlackConfig.slackBotToken != newSlackConfig.slackBotToken ||
+				oldSlackConfig.slackChannel != newSlackConfig.slackChannel {
 				log.Warnf("configuration has changed, (re)starting slack instance %v", newState.GetOrgID())
 				if slackInstance != nil {
 					slackInstance.Close()
@@ -314,7 +315,7 @@ func (p *slackPlugin) OnUpdate(oldState, newState plugintypes.PluginResource) er
 					live.SetLookupByEmail(newSlackConfig.lookupByEmail)
 				}
 				if cur, ok := p.running[newState.GetOrgID()]; ok {
-					cur.cfg = *newSlackConfig
+					cur.cfg.lookupByEmail = newSlackConfig.lookupByEmail
 					p.running[newState.GetOrgID()] = cur
 				}
 			}

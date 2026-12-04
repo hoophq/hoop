@@ -65,11 +65,16 @@
 (rf/reg-event-db
  :authentication->set-provider
  (fn [db [_ provider]]
-   (cond-> (assoc-in db [:authentication :data :selected-provider] provider)
-     (and (= provider "pingfederate")
-          (empty? (get-in db [:authentication :data :config :custom-scopes])))
-     (assoc-in [:authentication :data :config :custom-scopes] ["groups"]))))
+   (let [scopes (get-in db [:authentication :data :config :custom-scopes])
+         auto-seeded? (get-in db [:authentication :data :config :custom-scopes-auto-seeded?])]
+     (cond-> (assoc-in db [:authentication :data :selected-provider] provider)
+       (and (= provider "pingfederate") (empty? scopes))
+       (-> (assoc-in [:authentication :data :config :custom-scopes] ["groups"])
+           (assoc-in [:authentication :data :config :custom-scopes-auto-seeded?] true))
 
+       (and (not= provider "pingfederate") auto-seeded? (= scopes ["groups"]))
+       (-> (assoc-in [:authentication :data :config :custom-scopes] [])
+           (assoc-in [:authentication :data :config :custom-scopes-auto-seeded?] false))))))
 ;; Update authentication protocol (oidc or saml)
 (rf/reg-event-db
  :authentication->set-protocol
@@ -86,7 +91,9 @@
 (rf/reg-event-db
  :authentication->update-config-field
  (fn [db [_ field value]]
-   (assoc-in db [:authentication :data :config field] value)))
+   (cond-> (assoc-in db [:authentication :data :config field] value)
+     (= field :custom-scopes)
+     (assoc-in [:authentication :data :config :custom-scopes-auto-seeded?] false))))
 
 ;; Choose how the OIDC client authenticates: "secret" or "federated-token"
 (rf/reg-event-db

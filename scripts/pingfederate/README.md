@@ -21,11 +21,9 @@ Starts a local PingFederate OIDC provider whose policy releases `email`, `name`,
 
 ## Trust the certificate & point Hoop at PingFederate
 
-- **Docker dev (`make run-dev`):**
+- **Docker dev (`make run-dev`):** add `IDP_URI='https://hoop:hoop-secret@host.docker.internal:9031?groupsclaim=groups&scopes=groups'` to your `.env` (or configure **Settings → Authentication → PingFederate** in the web app after starting), then run:
   ```bash
-  HOOPDEV_CA_CERT="$PWD/scripts/pingfederate/pingfed.crt" \
-  IDP_URI='https://hoop:hoop-secret@host.docker.internal:9031?groupsclaim=groups&scopes=groups' \
-  make run-dev
+  HOOPDEV_CA_CERT="$PWD/scripts/pingfederate/pingfed.crt" make run-dev
   ```
 - **Local Go binary (`hoop start control-plane`):**
   - macOS: trust `scripts/pingfederate/pingfed.crt` in your login keychain (`security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db scripts/pingfederate/pingfed.crt`).

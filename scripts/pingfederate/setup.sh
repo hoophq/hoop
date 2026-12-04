@@ -112,16 +112,16 @@ openssl s_client -connect localhost:9031 -showcerts </dev/null 2>/dev/null \
   | openssl x509 -outform PEM > "$CERT_PATH"
 
 # 10. Smoke-check /userinfo for alice and many
-ALICE_TOK="$(curl -sk -X POST "$ISSUER_URL/as/token.oauth2" -u hoop:hoop-secret \
-  -d 'grant_type=password&username=alice&password=Alice123!&scope=openid+profile+email+groups' | jq -r '.access_token')"
-MANY_TOK="$(curl -sk -X POST "$ISSUER_URL/as/token.oauth2" -u hoop:hoop-secret \
-  -d 'grant_type=password&username=many&password=Many123!&scope=openid+profile+email+groups' | jq -r '.access_token')"
+ALICE_TOK="$(curl -skf -X POST "$ISSUER_URL/as/token.oauth2" -u hoop:hoop-secret \
+  -d 'grant_type=password&username=alice&password=Alice123!&scope=openid+profile+email+groups' | jq -er '.access_token')"
+MANY_TOK="$(curl -skf -X POST "$ISSUER_URL/as/token.oauth2" -u hoop:hoop-secret \
+  -d 'grant_type=password&username=many&password=Many123!&scope=openid+profile+email+groups' | jq -er '.access_token')"
 
 echo "PingFederate configured:"
 echo -n "  alice /userinfo -> "
-curl -sk "$ISSUER_URL/idp/userinfo.openid" -H "Authorization: Bearer $ALICE_TOK" | jq -c .
+curl -skf "$ISSUER_URL/idp/userinfo.openid" -H "Authorization: Bearer $ALICE_TOK" | jq -ce '{sub, email, name, groups}'
 echo -n "  many  /userinfo -> "
-curl -sk "$ISSUER_URL/idp/userinfo.openid" -H "Authorization: Bearer $MANY_TOK" | jq -c '{sub, email, name, groups_count: (.groups | length)}'
+curl -skf "$ISSUER_URL/idp/userinfo.openid" -H "Authorization: Bearer $MANY_TOK" | jq -ce '{sub, email, name, groups_count: (.groups | length)}'
 echo ""
 echo "Test users:"
 echo "  alice / Alice123!   -> alice@example.com  (admin, hoop-admins)"

@@ -30,14 +30,13 @@ docker run -d --name "$CONTAINER_NAME" \
   -e PING_IDENTITY_DEVOPS_KEY \
   -e SERVER_PROFILE_URL=https://github.com/pingidentity/pingidentity-server-profiles.git \
   -e SERVER_PROFILE_PATH=getting-started/pingfederate \
-  -p 9999:9999 -p 9031:9031 \
+  -p 127.0.0.1:9999:9999 -p 127.0.0.1:9031:9031 \
   pingidentity/pingfederate:edge >/dev/null
 
 echo "container $CONTAINER_NAME started; waiting for admin API on https://localhost:9999 (first pull is ~1 GB)..."
 for _ in $(seq 1 180); do
-  if curl -sk -u 'administrator:2FederateM0re' -H 'X-XSRF-Header: PingFederate' \
+  if curl -skf -u 'administrator:2FederateM0re' -H 'X-XSRF-Header: PingFederate' \
     https://localhost:9999/pf-admin-api/v1/version >/dev/null 2>&1; then
-    echo "PingFederate is ready."
     echo "  admin:  https://localhost:9999/pingfederate/app  (administrator / 2FederateM0re)"
     echo "  issuer: https://localhost:9031/.well-known/openid-configuration"
     echo "next: run $(dirname "$0")/setup.sh"
