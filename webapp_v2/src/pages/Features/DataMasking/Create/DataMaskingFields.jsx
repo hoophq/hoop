@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { Group, Paper, Stack, Text } from '@mantine/core'
 import { Info, Plus, Trash2 } from 'lucide-react'
 import ActionIcon from '@/components/ActionIcon'
@@ -15,21 +15,22 @@ import SidecarTargetPicker from '@/components/SidecarTargetPicker'
 import TagsInput from '@/components/TagsInput'
 import TextInput from '@/components/TextInput'
 import Tooltip from '@/components/Tooltip'
+import { useAgentsEnabled } from '@/modes/agents'
 import { useUserStore } from '@/stores/useUserStore'
 import { docsUrl } from '@/utils/docsUrl'
-import { AGENT_HALF_DIFFERS, agentSkipsMessage } from '@/utils/ruleSupport'
+import { AGENT_HALF_DIFFERS, agentSkipsMessage, showsAgentFields } from '@/utils/ruleSupport'
 import { laneFeatureBlocked } from '@/pages/Sidecars/config'
 import { ENTITY_TYPES, SSH_ONLY_STRATEGY, maskPreview } from '@/pages/sidecarRuleVocabulary'
 import { useDataMaskingStore } from '../store'
 import {
-  ENTITY_OPTIONS,
   NO_COLUMNS_ON_MCP,
-  PRESET_OPTIONS,
   RULE_DRIVEN_PROVIDERS,
+  entityOptionsFor,
   getPresetValues,
   matchOptions,
   normalizeEntityName,
   presetFor,
+  presetOptionsFor,
 } from '../helpers'
 import { emptyCustomEntity, emptyRule } from './useDataMaskingEditor'
 
@@ -47,7 +48,7 @@ const MatchOption = ({ option }) => <TaggedOption option={option} tagged={option
 // The sidecar's detector loads ENTITY_TYPES; the rest is the agent's DLP provider.
 const EntityOption = ({ option }) => <TaggedOption option={option} tagged={!ENTITY_TYPES.includes(option.value)} side="agent" />
 
-function RuleEditor({ rule, index, onChange, onRemove, removable, strategies, sshBound, mcpBound, maxEntities }) {
+function RuleEditor({ rule, index, onChange, onRemove, removable, strategies, sshBound, mcpBound, maxEntities, agents }) {
   const set = (patch) => onChange({ ...rule, ...patch })
   const matches = matchOptions(mcpBound)
   const value = sshBound ? SSH_ONLY_STRATEGY : rule.strategy
@@ -83,7 +84,7 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, strategies, ss
             data={matches}
             value={rule.match}
             onChange={(v) => set({ match: v ?? 'entities' })}
-            renderOption={MatchOption}
+            renderOption={agents ? MatchOption : undefined}
             allowDeselect={false}
             error={mcpBound && rule.match === 'columns' ? NO_COLUMNS_ON_MCP : undefined}
             w={220}
@@ -97,7 +98,7 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, strategies, ss
             <Select
               label="Preset (optional)"
               placeholder="Fill the entity types from a preset"
-              data={PRESET_OPTIONS}
+              data={presetOptionsFor(agents)}
               value={presetFor(rule.entities)}
               onChange={(k) => k && set({ entities: getPresetValues(k).slice(0, maxEntities ?? Infinity) })}
               allowDeselect={false}
@@ -105,7 +106,7 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, strategies, ss
             <MultiSelect
               label="Entity types"
               placeholder="Select entity types..."
-              data={ENTITY_OPTIONS}
+              data={entityOptionsFor(agents, rule.entities)}
               value={rule.entities}
               onChange={(v) => set({ entities: v })}
               renderOption={EntityOption}
@@ -121,7 +122,7 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, strategies, ss
         {/* Top-aligned: the Strategy hint sits under its input. */}
         <Group align="flex-start" gap="sm" wrap="nowrap">
           <Select
-            label={<TaggedLabel text="Strategy" side="sidecar" />}
+            label={agents ? <TaggedLabel text="Strategy" side="sidecar" /> : 'Strategy'}
             data={strategies.map((s) => ({ value: s.value, label: s.label }))}
             value={value}
             onChange={(v) => set({ strategy: v ?? 'redact' })}
@@ -149,9 +150,11 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, strategies, ss
             />
           )}
         </Group>
-        <Text size="sm" c="dimmed">
-          Agents mask with their DLP provider; strategy, keep-last and mask character apply to sidecars.
-        </Text>
+        {agents && (
+          <Text size="sm" c="dimmed">
+            Agents mask with their DLP provider; strategy, keep-last and mask character apply to sidecars.
+          </Text>
+        )}
 
         {sshBound && (
           <Text size="sm" c="dimmed">
@@ -223,6 +226,9 @@ export default function DataMaskingFields({ editor }) {
     agentHalfDiffers,
   } = editor
   const isFreeLicense = useUserStore((s) => s.isFreeLicense)
+  // Read once: clearing a binding while editing must not hide its section.
+  const [hadAgentBindings] = useState(agentBound || customEntities.length > 0)
+  const agentsEnabled = showsAgentFields(useAgentsEnabled(), hadAgentBindings)
   const redactProvider = useUserStore((s) => s.redactProvider)
   const agentReady = RULE_DRIVEN_PROVIDERS.includes(redactProvider)
   const attributeOptions = useDataMaskingStore((s) => s.attributes).map((a) => a.name)
@@ -253,48 +259,54 @@ export default function DataMaskingFields({ editor }) {
             value={description}
             onChange={(e) => setDescription(e.currentTarget.value)}
           />
-          <TextInput
-            label={<TaggedLabel text="Analyzer confidence threshold (Optional)" side="agent" />}
-            type="number"
-            min={1}
-            max={100}
-            placeholder="85"
-            value={scoreThreshold}
-            onChange={(e) => {
-              const v = e.currentTarget.value
-              setScoreThreshold(v === '' ? '' : Number(v))
-            }}
-            description="Minimum confidence level (1-100) a detection needs to be masked. Defaults to 85% for new rules. Leave empty to mask every detection regardless of confidence. Custom entity types with a score below this value are never masked."
-          />
+          {agentsEnabled && (
+            <TextInput
+              label={<TaggedLabel text="Analyzer confidence threshold (Optional)" side="agent" />}
+              type="number"
+              min={1}
+              max={100}
+              placeholder="85"
+              value={scoreThreshold}
+              onChange={(e) => {
+                const v = e.currentTarget.value
+                setScoreThreshold(v === '' ? '' : Number(v))
+              }}
+              description="Minimum confidence level (1-100) a detection needs to be masked. Defaults to 85% for new rules. Leave empty to mask every detection regardless of confidence. Custom entity types with a score below this value are never masked."
+            />
+          )}
         </Stack>
       </SectionRow>
 
-      <SectionRow
-        title="Resource Role configuration"
-        description={
-          agentReady ? 'Agent traffic. Select the Resource Roles where this rule applies.' : AGENT_PROVIDER_REQUIRED
-        }
-      >
-        <ConnectionsMultiSelect value={connectionIds} onChange={setConnectionIds} disabled={!agentReady} />
-      </SectionRow>
+      {agentsEnabled && (
+        <>
+          <SectionRow
+            title="Resource Role configuration"
+            description={
+              agentReady ? 'Agent traffic. Select the Resource Roles where this rule applies.' : AGENT_PROVIDER_REQUIRED
+            }
+          >
+            <ConnectionsMultiSelect value={connectionIds} onChange={setConnectionIds} disabled={!agentReady} />
+          </SectionRow>
 
-      <SectionRow
-        title="Attribute configuration"
-        description={
-          agentReady ? 'Agent traffic. Select which attributes apply this rule.' : AGENT_PROVIDER_REQUIRED
-        }
-      >
-        <MultiSelect
-          label="Attributes"
-          placeholder="Select attributes..."
-          data={attributeOptions}
-          value={attributes}
-          onChange={setAttributes}
-          disabled={!agentReady}
-          searchable
-          clearable
-        />
-      </SectionRow>
+          <SectionRow
+            title="Attribute configuration"
+            description={
+              agentReady ? 'Agent traffic. Select which attributes apply this rule.' : AGENT_PROVIDER_REQUIRED
+            }
+          >
+            <MultiSelect
+              label="Attributes"
+              placeholder="Select attributes..."
+              data={attributeOptions}
+              value={attributes}
+              onChange={setAttributes}
+              disabled={!agentReady}
+              searchable
+              clearable
+            />
+          </SectionRow>
+        </>
+      )}
 
       <SectionRow
         title="Distribute to listeners"
@@ -315,7 +327,7 @@ export default function DataMaskingFields({ editor }) {
         }
       >
         <Stack gap="md">
-          {agentHalfDiffers && (
+          {agentsEnabled && agentHalfDiffers && (
             <Alert color="amber" variant="light" icon={<Info size={16} />}>
               {AGENT_HALF_DIFFERS.datamasking}
             </Alert>
@@ -337,6 +349,7 @@ export default function DataMaskingFields({ editor }) {
               sshBound={sshBound}
               mcpBound={mcpBound}
               maxEntities={isFreeLicense ? 1 : undefined}
+              agents={agentsEnabled}
               removable={rules.length > 1}
               onChange={(next) => setRules(rules.map((r, j) => (j === i ? next : r)))}
               onRemove={() => setRules(rules.filter((_, j) => j !== i))}
@@ -354,30 +367,32 @@ export default function DataMaskingFields({ editor }) {
         </Stack>
       </SectionRow>
 
-      <SectionRow
-        title="Custom entity types"
-        badge={<RuleSupportTag side="agent" />}
-        description="A regex the agent's DLP provider detects as its own entity. Sidecars have no custom recognizer."
-      >
-        <Stack gap="md">
-          {customEntities.map((entity, i) => (
-            <CustomEntityRow
-              key={entity.key}
-              entity={entity}
-              onChange={(next) => setCustomEntities(customEntities.map((c, j) => (j === i ? next : c)))}
-              onRemove={() => setCustomEntities(customEntities.filter((_, j) => j !== i))}
-            />
-          ))}
-          <Button
-            variant="light"
-            leftSection={<Plus size={16} />}
-            onClick={() => setCustomEntities([...customEntities, emptyCustomEntity()])}
-            w="fit-content"
-          >
-            Add custom entity
-          </Button>
-        </Stack>
-      </SectionRow>
+      {agentsEnabled && (
+        <SectionRow
+          title="Custom entity types"
+          badge={<RuleSupportTag side="agent" />}
+          description="A regex the agent's DLP provider detects as its own entity. Sidecars have no custom recognizer."
+        >
+          <Stack gap="md">
+            {customEntities.map((entity, i) => (
+              <CustomEntityRow
+                key={entity.key}
+                entity={entity}
+                onChange={(next) => setCustomEntities(customEntities.map((c, j) => (j === i ? next : c)))}
+                onRemove={() => setCustomEntities(customEntities.filter((_, j) => j !== i))}
+              />
+            ))}
+            <Button
+              variant="light"
+              leftSection={<Plus size={16} />}
+              onClick={() => setCustomEntities([...customEntities, emptyCustomEntity()])}
+              w="fit-content"
+            >
+              Add custom entity
+            </Button>
+          </Stack>
+        </SectionRow>
+      )}
     </Stack>
   )
 }

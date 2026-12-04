@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { agentsEnabled } from '@/modes/agents'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import { showSnackbar } from '@/utils/snackbar'
 import { maskingAgentBlockers } from '@/utils/ruleSupport'
@@ -100,10 +101,10 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
   const [customEntities, setCustomEntities] = useState(
     () => stored?.custom_entity_types?.map((c) => ({ key: newKey(), name: c.name, regex: c.regex })) ?? [],
   )
-  // Percent, '' = unset. A new blank rule starts at 85; a stored or template
-  // rule keeps its own value so saving adds no threshold it did not have.
+  // Percent, '' = unset. A new rule starts at 85, or unset without agents (only they
+  // read it); a stored or template rule keeps its own value.
   const [scoreThreshold, setScoreThreshold] = useState(() =>
-    stored ? scoreToPercent(stored.score_threshold) : 85,
+    stored ? scoreToPercent(stored.score_threshold) : agentsEnabled() ? 85 : '',
   )
 
   const protocols = useMemo(() => targetProtocols(targets, sidecars), [targets, sidecars])
