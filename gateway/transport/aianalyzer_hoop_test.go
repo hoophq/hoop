@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/hoophq/hoop/common/featureflag"
+	"github.com/hoophq/hoop/gateway/aianalyzer"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/pglite/pglitetest"
 	plugintypes "github.com/hoophq/hoop/gateway/transport/plugins/types"
@@ -31,6 +32,13 @@ func TestAISessionAnalyzerParamsSkipHoopProvider(t *testing.T) {
 		ConnectionType: "application", ConnectionSubType: "httpproxy"}
 	require.True(t, agentEnforcesAIAnalysis(pctx.ProtoConnectionType()))
 
+	// No provider saved: the org uses the model Hoop hosts.
+	p, err := aianalyzer.OrgProvider(models.DB, orgID)
+	require.NoError(t, err)
+	require.Equal(t, models.AIProviderHoop, p.Provider)
+	require.Equal(t, "qwen3-4b", p.Model)
+	require.Nil(t, p.ApiUrl)
+	require.Nil(t, p.ApiKey)
 	params, err := getAISessionAnalyzerParams(pctx)
 	require.NoError(t, err)
 	require.Nil(t, params)
@@ -48,4 +56,7 @@ func TestAISessionAnalyzerParamsSkipHoopProvider(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, params)
 	require.Equal(t, "openai", params.Provider)
+	p, err = aianalyzer.OrgProvider(models.DB, orgID)
+	require.NoError(t, err)
+	require.Equal(t, "openai", p.Provider)
 }
