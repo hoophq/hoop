@@ -19,7 +19,7 @@ hoop-inspect ───OTLP──┘                                │
 ./control-plane/run.sh start-cp   # start it again
 ./control-plane/run.sh revoke     # delete the managed sidecar: its token stops working
 ./control-plane/run.sh alerts     # the alerts Alertmanager holds
-./control-plane/run.sh down       # tear down, including the binary and the token
+./control-plane/run.sh down       # tear down, including the binary, the token and the password
 ```
 
 `run.sh` works from any directory. Needs Go, `docker`, `curl` and
@@ -32,17 +32,22 @@ hoop-inspect ───OTLP──┘                                │
 2. Runs `../run.sh` with this overlay in `COMPOSE_FILE`: the base stack,
    Postgres (`cp-db`, tmpfs) and the control plane. The control plane pushes
    its metrics with `HOOP_OTEL_EXPORTER_OTLP_ENDPOINT` (`control-plane.env`).
-3. Seeds the control plane: registers `admin@example.com`, turns on
-   `experimental.sidecar_session_events`, and creates the sidecar
-   `envoy-stack-managed` with `sidecar-config.json`. That configuration has a
-   `telemetry` block and one lane, `cp-httpbin`, in front of the base stack's
-   httpbin. The token goes to `.state/sidecar.env`.
+3. Seeds the control plane: registers `admin@example.com` with a random
+   password, turns on `experimental.sidecar_session_events`, and creates the
+   sidecar `envoy-stack-managed` with `sidecar-config.json`. That
+   configuration has a `telemetry` block and one lane, `cp-httpbin`, in front
+   of the base stack's httpbin. The token goes to `.state/sidecar.env`.
 4. Starts the profile `managed`: the sidecar, and `traffic`, five requests a
    second through `cp-httpbin`.
 
 The control plane is on <http://127.0.0.1:18009> (`CONTROL_PLANE_PORT`
 moves it); the rest keeps the base stack's ports. The managed sidecar's
 lane is reached over the compose network only.
+
+The admin password is in `.state/admin-password` (mode 0600). The first run
+makes it at random; the next runs read it, until `down` removes it. The
+control plane allows requests from any origin, so a fixed password would
+let any web page you open log in to it.
 
 ## The control plane stops
 

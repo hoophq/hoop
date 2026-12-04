@@ -22,10 +22,10 @@
 # alert waits for the next failure. A collection gap longer than W can also
 # hide a reset. Not every first failure after a restart fires.
 #
-# increase() extrapolates, so the counts in the summaries are rounded and
-# approximate. On a Prometheus with no history (this stack keeps none
-# across restarts), a counter that failed before reads as new and fires
-# once, for at most W.
+# After a Prometheus restart (this stack keeps no history) or a gap in
+# collection longer than W, a counter above zero fires once more, for at
+# most W, with no new failure. So the control plane summaries print no
+# count: they name the two conditions.
 #
 # telemetry/alerts.test.yml tests these rules (README, "Alerts").
 groups:
@@ -47,7 +47,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: 'Control plane: {{ printf "%.0f" $value }} sidecar handshakes {{ $labels.hoop_outcome }} in 5m'
+          summary: 'Control plane: sidecar handshakes {{ $labels.hoop_outcome }} (the counter rose in the last 5m, or is above zero with no sample from 5m ago)'
           description: >-
             rejected: a sidecar sends an unknown or revoked token, or has no
             seat. error: the control plane failed (5xx); read its log.
@@ -69,7 +69,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: 'Control plane: {{ printf "%.0f" $value }} session event batches shed in 5m'
+          summary: 'Control plane: session event batches shed (the counter rose in the last 5m, or is above zero with no sample from 5m ago)'
           description: >-
             The control plane answered 503 to session event batches. Sidecars
             send them again. Check the database pool

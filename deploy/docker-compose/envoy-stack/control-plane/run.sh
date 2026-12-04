@@ -9,7 +9,7 @@
 #   ./control-plane/run.sh start-cp   start it again
 #   ./control-plane/run.sh revoke     delete the managed sidecar: its token stops working
 #   ./control-plane/run.sh alerts     the alerts Alertmanager holds
-#   ./control-plane/run.sh down       tear down, including volumes, the binary and the token
+#   ./control-plane/run.sh down       tear down, including volumes, the binary, the token and the password
 #
 # CONTROL_PLANE_PORT (default 18009) is the control plane's port on the host.
 # COMPOSE_FILE and COMPOSE_PROJECT_NAME work as in compose; a COMPOSE_FILE of
@@ -49,16 +49,30 @@ build() {
     c_ok "control-plane/bin/hoop ($arch)"
 }
 
+# admin_password prints the admin password of this stack. The first run
+# makes a random one in $state/admin-password (mode 0600, git-ignored); a
+# fixed one would let any web page you visit log in to this plane.
+admin_password() {
+    if [[ ! -s $state/admin-password ]]; then
+        mkdir -p "$state"
+        (umask 077 && python3 -c 'import secrets; print(secrets.token_urlsafe(24))' >"$state/admin-password")
+    fi
+    cat "$state/admin-password"
+}
+
 # admin_token prints a session token: it registers the admin on a fresh
 # plane, and logs in on one that has it.
 admin_token() {
-    local body='{"email":"admin@example.com","password":"Dev-Passw0rd","name":"Admin"}' path t
+    local password path t
+    password=$(admin_password)
     for path in register login; do
-        t=$(curl -s -D - -o /dev/null -H 'content-type: application/json' -d "$body" \
-            "$api/api/localauth/$path" | sed -nE 's/^[Tt]oken: (.*)\r?$/\1/p' | tr -d '\r')
+        # The body goes on stdin: an argument shows the password in ps.
+        t=$(printf '{"email":"admin@example.com","password":"%s","name":"Admin"}' "$password" |
+            curl -s -D - -o /dev/null -H 'content-type: application/json' --data-binary @- \
+                "$api/api/localauth/$path" | sed -nE 's/^[Tt]oken: (.*)\r?$/\1/p' | tr -d '\r')
         [[ -n "$t" ]] && { printf '%s' "$t"; return; }
     done
-    die "no admin token from $api/api/localauth"
+    die "no admin token from $api/api/localauth with the password in $state/admin-password"
 }
 
 seed() {
@@ -97,7 +111,7 @@ up)
     seed
     c_step "Starting the managed sidecar and its traffic"
     compose up -d --wait managed-sidecar traffic
-    c_ok "control plane $api (admin@example.com / Dev-Passw0rd)"
+    c_ok "control plane $api (admin@example.com, password in $state/admin-password)"
     c_ok "alertmanager :9093, prometheus :9090 (Status > Target health is empty), grafana :3000"
     cat <<'EOF'
 

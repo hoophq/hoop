@@ -32,7 +32,7 @@ REBUILD=""
 [[ "${1:-}" == "--rebuild" ]] && REBUILD=1
 
 need() { command -v "$1" >/dev/null || die "missing required tool: $1"; }
-need docker; need curl; need openssl; need python3; need go
+need docker; need curl; need openssl; need python3
 
 # --------------------------------------------------------------- 0. TLS certs
 # Two independent hops, two certs.
@@ -85,6 +85,7 @@ image=$(docker compose config --format json |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["hoop-inspect"]["image"])')
 bin=$PWD/sidecar/bin/hoop-inspect
 if [[ -n "$REBUILD" ]] || ! docker image inspect "$image" >/dev/null 2>&1; then
+    need go
     arch=$(docker version --format '{{.Server.Arch}}')
     # `go env` reads the environment and `go env -w`; default only when both are empty.
     goprivate=$(go env GOPRIVATE)

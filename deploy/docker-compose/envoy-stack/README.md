@@ -418,9 +418,9 @@ an OpenTelemetry counter is already 1, and `increase()` sees no growth in
 one sample. The rules cannot see this: a restart whose first failure has the
 value the old process last exported (1 after 1) reads as an unchanged
 counter, so the alert waits for the next failure; a collection gap longer
-than the window can also hide a reset. A Prometheus with no history fires
-once on a counter that failed before, for at most the window. Test the
-rules without a stack:
+than the window can also hide a reset. After a Prometheus restart or a gap
+in collection longer than the window, a counter above zero fires once more,
+with no new failure. Test the rules without a stack:
 
 ```bash
 docker run --rm -v "$PWD/telemetry:/t:ro" --entrypoint promtool \
