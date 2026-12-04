@@ -17,11 +17,12 @@ import { RULE_KIND_ANALYZER, newRuleHint, newRulePath } from '@/utils/ruleTraffi
 import { useAiSessionAnalyzerStore } from './store'
 import RuleListItem from './components/RuleListItem'
 import AnalyzerEmptyState from './sections/AnalyzerEmptyState'
+import FileAnalyzerRules from './sections/FileAnalyzerRules'
 import List from '@/components/List'
 
 // A sidecar rule reaches listeners, never a resource role, so each traffic has
 // its own filter.
-export default function RulesTab({ providerConfigured, onGoConfigure, newTraffics }) {
+export default function RulesTab({ providerConfigured, onGoConfigure, newTraffics, fileRules }) {
   const navigate = useNavigate()
 
   const list = useAiSessionAnalyzerStore((s) => s.list)
@@ -66,6 +67,12 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
 
   const goCreate = () =>
     navigate(newRulePath('/features/ai-session-analyzer/rules/new', newTraffics[0]))
+
+  // Rules a sidecar sets in its config file are in effect, so they take the
+  // empty state's place. The create button sits in the header then.
+  if (list.length === 0 && fileRules.length > 0) {
+    return <FileAnalyzerRules rules={fileRules} />
+  }
 
   // While the list is empty the create menu sits here, not in the header.
   if (list.length === 0 && mixed) {
@@ -158,6 +165,8 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
           ))}
         </List>
       )}
+
+      <FileAnalyzerRules rules={fileRules} />
     </Stack>
   )
 }

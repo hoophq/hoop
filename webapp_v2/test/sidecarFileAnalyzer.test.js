@@ -1,34 +1,54 @@
-import { describe, expect, it } from 'vitest'
-import { analyzesFromFile } from '@/pages/Sidecars/config'
+import { describe, expect, it, vi } from 'vitest'
+
+vi.mock('@/services/sidecars', () => ({ sidecarsService: {} }))
+vi.mock('@/stores/useAuthStore', () => ({ useAuthStore: { subscribe: () => () => {} } }))
+
+const { fileAnalyzerListeners } = await import('@/pages/Sidecars/config')
+const { fileRuleSummary } = await import('@/pages/Features/AiSessionAnalyzer/useFileAnalyzerRules')
 
 const fromFile = (reported) => ({
+  id: 's1',
+  name: 'data-sidecar',
   configuration: { load_from_disk: true },
   reported_configuration: reported,
 })
+const names = (sidecar) => fileAnalyzerListeners(sidecar).map((e) => e.listener.name)
 
-describe('analyzesFromFile', () => {
-  it('is false for a provider with no listener that analyzes', () => {
-    expect(analyzesFromFile(fromFile({ analyzer: { provider: 'openai' }, listeners: [{ name: 'pg' }] }))).toBe(false)
+describe('fileAnalyzerListeners', () => {
+  it('skips a provider with no listener that analyzes', () => {
+    expect(names(fromFile({ analyzer: { provider: 'openai' }, listeners: [{ name: 'pg' }] }))).toEqual([])
   })
 
-  it('is true for a listener with an analyzer block', () => {
-    expect(analyzesFromFile(fromFile({ listeners: [{ name: 'pg', analyzer: { trigger: {} } }] }))).toBe(true)
+  it('lists a listener with an analyzer block', () => {
+    expect(names(fromFile({ listeners: [{ name: 'pg', analyzer: { high: 'block' } }, { name: 'api' }] }))).toEqual(['pg'])
   })
 
-  it('is true for a top-level ai_analysis rule the listener inherits', () => {
+  it('lists a listener that inherits a top-level ai_analysis rule', () => {
     const reported = { guardrails: { rules: [{ type: 'ai_analysis' }] }, listeners: [{ name: 'pg' }] }
-    expect(analyzesFromFile(fromFile(reported))).toBe(true)
+    expect(names(fromFile(reported))).toEqual(['pg'])
   })
 
-  it('is false when the listener drops the top-level rules with an empty list', () => {
+  it('skips a listener that drops the top-level rules with an empty list', () => {
     const reported = {
       guardrails: { rules: [{ type: 'ai_analysis' }] },
       listeners: [{ name: 'pg', guardrails: { rules: [] } }],
     }
-    expect(analyzesFromFile(fromFile(reported))).toBe(false)
+    expect(names(fromFile(reported))).toEqual([])
   })
 
-  it('is false for a sidecar that Hoop configures', () => {
-    expect(analyzesFromFile({ configuration: {}, reported_configuration: { listeners: [{ analyzer: {} }] } })).toBe(false)
+  it('skips a sidecar that Hoop configures', () => {
+    expect(names({ configuration: {}, reported_configuration: { listeners: [{ name: 'pg', analyzer: {} }] } })).toEqual([])
+  })
+})
+
+describe('fileRuleSummary', () => {
+  it('names the action of each set level', () => {
+    expect(fileRuleSummary({ block: { high: 'require_review', medium: 'warn' }, deprecated: [] })).toBe(
+      'High: Hold for approval · Medium: Warn',
+    )
+  })
+
+  it('names the deprecated guardrail rules', () => {
+    expect(fileRuleSummary({ block: null, deprecated: [{ rule: { name: 'risky' } }] })).toBe('Guardrail rule risky')
   })
 })

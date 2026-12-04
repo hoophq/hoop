@@ -9,9 +9,9 @@ import { useRuleTraffics } from '@/modes'
 import { useUserStore } from '@/stores/useUserStore'
 import { TRAFFIC_AGENT, newRulePath } from '@/utils/ruleTraffic'
 import { useAiSessionAnalyzerStore } from './store'
+import { useFileAnalyzerRules } from './useFileAnalyzerRules'
 import { FREE_LICENSE_LIMIT_MESSAGE } from './helpers'
 import RulesTab from './RulesTab'
-import FileAnalyzersCallout from './sections/FileAnalyzersCallout'
 import SidecarAnalyzers from './sections/SidecarAnalyzers'
 
 // ConfigureTab comes from Router.jsx: an un-prefixed page cannot import a
@@ -31,6 +31,7 @@ export default function AiSessionAnalyzer({ ConfigureTab }) {
   const providerStatus = useAiSessionAnalyzerStore((s) => s.providerStatus)
   const fetchList = useAiSessionAnalyzerStore((s) => s.fetchList)
   const fetchProvider = useAiSessionAnalyzerStore((s) => s.fetchProvider)
+  const fileRules = useFileAnalyzerRules()
 
   const tab = searchParams.get('tab') === 'configure' ? 'configure' : 'rules'
   const setTab = (value) =>
@@ -65,7 +66,7 @@ export default function AiSessionAnalyzer({ ConfigureTab }) {
             Score session risk with AI and block or route risky commands.
           </Text>
         </Stack>
-        {tab === 'rules' && list.length > 0 && (
+        {tab === 'rules' && (list.length > 0 || fileRules.length > 0) && (
           <NewRuleButton
             traffics={newTraffics}
             onCreate={(kind) => navigate(newRulePath('/features/ai-session-analyzer/rules/new', kind))}
@@ -83,8 +84,6 @@ export default function AiSessionAnalyzer({ ConfigureTab }) {
         <FreeLicenseCallout message={FREE_LICENSE_LIMIT_MESSAGE} variant="limit" />
       )}
 
-      {tab === 'rules' && <FileAnalyzersCallout />}
-
       {tab === 'configure' ? (
         <Box>
           <ConfigureTab onSaved={() => setTab('rules')} mixed={mixed} />
@@ -95,6 +94,7 @@ export default function AiSessionAnalyzer({ ConfigureTab }) {
           providerConfigured={Boolean(provider)}
           onGoConfigure={() => setTab('configure')}
           newTraffics={newTraffics}
+          fileRules={fileRules}
         />
       )}
     </Stack>

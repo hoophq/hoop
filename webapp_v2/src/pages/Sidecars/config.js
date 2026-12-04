@@ -181,25 +181,15 @@ export function analyzerModel(config) {
   return section.model ? `${section.provider} · ${section.model}` : section.provider
 }
 
-// A listener analyzes when it has an analyzer block or resolves an ai_analysis
-// guardrail rule: Config.laneAnalyzes (sidecar/daemon/analyzer.go). Listener
-// rules come before the top-level ones; an explicit empty list drops them
-// (Config.resolve, sidecar/daemon/config.go).
-function listenerAnalyzes(config, listener) {
-  if (listener?.analyzer) return true
-  const own = listener?.guardrails?.rules
-  const shared = config?.guardrails?.rules ?? []
-  let rules = shared
-  if (own && own.length === 0) rules = []
-  else if (own) rules = [...own, ...shared]
-  return rules.some((rule) => rule?.type === 'ai_analysis')
-}
-
-// A config-file sidecar whose reported file has a listener that analyzes.
-export function analyzesFromFile(sidecar) {
-  if (!usesConfigFile(sidecar)) return false
+// The listeners of a config-file sidecar that run AI Analyzer, as its reported
+// file sets them: { sidecar, listener, analyzer } where `analyzer` is
+// laneAnalyzer's answer. Empty for a sidecar that Hoop configures.
+export function fileAnalyzerListeners(sidecar) {
+  if (!usesConfigFile(sidecar)) return []
   const config = reportedConfiguration(sidecar)
-  return (config?.listeners ?? []).some((listener) => listenerAnalyzes(config, listener))
+  return (config?.listeners ?? [])
+    .map((listener) => ({ sidecar, listener, analyzer: laneAnalyzer(listener, config) }))
+    .filter((entry) => entry.analyzer.on)
 }
 
 // A config-file sidecar runs the file it reported, not the stored document.
