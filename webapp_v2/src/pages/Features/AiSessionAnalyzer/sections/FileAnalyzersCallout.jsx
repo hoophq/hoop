@@ -4,9 +4,8 @@ import { Text } from '@mantine/core'
 import { Info } from 'lucide-react'
 import Button from '@/components/Button'
 import Callout from '@/pages/Sidecars/components/Callout'
-import { analyzerLabel, usesConfigFile } from '@/pages/Sidecars/config'
+import { analyzesFromFile } from '@/pages/Sidecars/config'
 import { useSidecarStore } from '@/stores/useSidecarStore'
-import { useUserStore } from '@/stores/useUserStore'
 
 // DES-259: names each sidecar that runs AI Analyzer from its own config file.
 // Hoop reads that file but does not manage its rules, so Rules does not list them.
@@ -19,17 +18,14 @@ export default function FileAnalyzersCallout() {
   const navigate = useNavigate()
   const sidecars = useSidecarStore((s) => s.sidecars)
   const fetchSidecars = useSidecarStore((s) => s.fetchSidecars)
-  const isFreeLicense = useUserStore((s) => s.isFreeLicense)
-  const serverInfoLoaded = useUserStore((s) => s.serverInfoLoaded)
-  // Every sidecar route answers 403 without an Enterprise license.
-  const locked = !serverInfoLoaded || isFreeLicense
-
+  // A free organization holds one sidecar too, so no license gate here.
   useEffect(() => {
-    if (!locked) fetchSidecars()
-  }, [locked, fetchSidecars])
+    fetchSidecars()
+  }, [fetchSidecars])
 
-  if (locked) return null
-  const fromFile = sidecars.filter((s) => usesConfigFile(s) && analyzerLabel(s).set)
+  // A failed fetch leaves the list empty: the notice is a hint, and
+  // Configuration › Sidecars shows the error.
+  const fromFile = sidecars.filter(analyzesFromFile)
   if (fromFile.length === 0) return null
 
   const one = fromFile.length === 1
