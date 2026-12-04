@@ -429,6 +429,12 @@
           "help": "0 uses the lane default."
         },
         {
+          "key": "refuse_over_limit",
+          "type": "boolean",
+          "label": "Refuse a message over the limit",
+          "help": "Refuses a request message larger than max payload bytes instead of forwarding it with only its first part inspected. Needs capture payload."
+        },
+        {
           "key": "strict",
           "type": "boolean",
           "label": "Strict decoding",
