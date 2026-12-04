@@ -66,7 +66,7 @@ export default function AiSessionAnalyzer({ ConfigureTab }) {
             Score session risk with AI and block or route risky commands.
           </Text>
         </Stack>
-        {tab === 'rules' && (list.length > 0 || fileRules.length > 0) && (
+        {tab === 'rules' && (list.length > 0 || fileRules.rules.length > 0) && (
           <NewRuleButton
             traffics={newTraffics}
             onCreate={(kind) => navigate(newRulePath('/features/ai-session-analyzer/rules/new', kind))}

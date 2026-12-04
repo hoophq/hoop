@@ -4,7 +4,7 @@ vi.mock('@/services/sidecars', () => ({ sidecarsService: {} }))
 vi.mock('@/stores/useAuthStore', () => ({ useAuthStore: { subscribe: () => () => {} } }))
 
 const { fileAnalyzerListeners } = await import('@/pages/Sidecars/config')
-const { fileRuleSummary } = await import('@/pages/Features/AiSessionAnalyzer/useFileAnalyzerRules')
+const { fileRuleSummary, fileRulesFor } = await import('@/pages/Features/AiSessionAnalyzer/useFileAnalyzerRules')
 
 const fromFile = (reported) => ({
   id: 's1',
@@ -50,5 +50,31 @@ describe('fileRuleSummary', () => {
 
   it('names the deprecated guardrail rules', () => {
     expect(fileRuleSummary({ block: null, deprecated: [{ rule: { name: 'risky' } }] })).toBe('Guardrail rule risky')
+  })
+
+  it('names both forms on a lane that is migrating', () => {
+    expect(fileRuleSummary({ block: { high: 'block' }, deprecated: [{ rule: { name: 'risky' } }] })).toBe(
+      'High: Block · Guardrail rule risky',
+    )
+  })
+})
+
+describe('fileRulesFor', () => {
+  const rules = [
+    { sidecarId: 's1', listenerName: 'pg' },
+    { sidecarId: 's1', listenerName: 'api' },
+    { sidecarId: 's2', listenerName: 'pg' },
+  ]
+
+  it('keeps every row with no selection', () => {
+    expect(fileRulesFor(rules, null)).toHaveLength(3)
+  })
+
+  it('keeps the rows of a selected sidecar', () => {
+    expect(fileRulesFor(rules, { sidecarId: 's1', listenerName: '' })).toHaveLength(2)
+  })
+
+  it('keeps the row of a selected listener', () => {
+    expect(fileRulesFor(rules, { sidecarId: 's1', listenerName: 'api' })).toEqual([rules[1]])
   })
 })
