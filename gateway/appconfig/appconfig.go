@@ -324,10 +324,7 @@ func Load() error {
 		return err
 	}
 
-	otlp, err := loadOTLPExport()
-	if err != nil {
-		return err
-	}
+	otlp := loadOTLPExport()
 
 	runtimeConfig = Config{
 		apiKey:                          os.Getenv("API_KEY"),

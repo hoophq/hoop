@@ -170,7 +170,7 @@ config:
   # session event ingest, database pool, API latency) to an OTLP collector.
   # Off while the endpoint is empty. Nothing scrapes the gateway. The names
   # are the standard OTEL_* ones with a HOOP_ prefix: a platform can inject
-  # the standard ones into every pod. A malformed value stops startup.
+  # the standard ones into every pod. A malformed value is ignored with a warning.
   # HOOP_OTEL_EXPORTER_OTLP_ENDPOINT: 'otel-collector:4317'   # a URL, or host:port for grpc
   # HOOP_OTEL_EXPORTER_OTLP_PROTOCOL: 'grpc'                  # grpc | http/protobuf
   # HOOP_OTEL_EXPORTER_OTLP_HEADERS: ''                       # k=v,k2=v2, values URL-encoded

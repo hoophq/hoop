@@ -646,6 +646,27 @@ func TestStartClearsTheStoppedQueue(t *testing.T) {
 	assert.Equal(t, int64(0), sent+dropped, "export is off: nothing counts")
 }
 
+// A Start that fails (here: its CA file is gone) leaves export off, so the
+// gateway can run without it: no exporter is current, the last lifecycle's
+// queue is cleared, and AuditRecord counts nothing.
+func TestAFailedStartLeavesExportOff(t *testing.T) {
+	_, e := startLogTest(t, &memLogs{})
+	require.NoError(t, Shutdown(context.Background()))
+	err := Start(&appconfig.OTLPExport{
+		Protocol: appconfig.OTLPProtocolGRPC, Host: "127.0.0.1:4317", CAFile: "/nonexistent/hoop-otlp-ca.pem",
+		Timeout: time.Second, Interval: time.Hour, Sampler: "always_on", SamplerArg: 1, Logs: true,
+	}, "test", nil)
+	require.Error(t, err)
+	assert.Nil(t, current.Load())
+	auditMu.RLock()
+	assert.Nil(t, stopped)
+	auditMu.RUnlock()
+
+	AuditRecord(AuditEntry{ID: "off", Success: true})
+	sent, dropped := e.logs.counts.read()
+	assert.Equal(t, int64(0), sent+dropped, "export is off: nothing counts")
+}
+
 // pauseAuditRecord starts one AuditRecord and returns once the call has
 // picked its exporter and paused there. free lets it go on; the test's
 // cleanup frees it too and waits for it.

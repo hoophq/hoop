@@ -27,7 +27,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -131,7 +130,8 @@ var onFatal sync.Once
 // Start builds the exporters cfg names and starts pushing. A nil cfg is
 // export off, and Start does nothing else. Every Start ends the last
 // lifecycle: AuditRecord no longer counts into a stopped queue. db is the
-// pool the gauges read; nil registers none.
+// pool the gauges read; nil registers none. On an error Start shuts down
+// what it built and export stays off: the caller may run without it.
 //
 // It removes every OTEL_* variable first, whoever calls it, so no
 // OpenTelemetry code here runs while one is set. gateway.Run already did,
@@ -188,7 +188,7 @@ func Start(cfg *appconfig.OTLPExport, version string, db *sql.DB) error {
 	// signal. The signals recorded until then go out first.
 	onFatal.Do(func() { log.OnFatal(flushOnFatal) })
 	// The host only: an endpoint path can carry a vendor key, the reason
-	// appconfig keeps the endpoint out of its errors.
+	// appconfig keeps the endpoint out of its warnings.
 	log.Infof("telemetry enabled, host=%s, protocol=%s, interval=%s, traces=%v, logs=%v",
 		cfg.Host, cfg.Protocol, cfg.Interval, cfg.Sampler != "", cfg.Logs)
 	return nil
@@ -471,23 +471,6 @@ func clientTLS(cfg *appconfig.OTLPExport) (*tls.Config, error) {
 	return tlsCfg, nil
 }
 
-// endpointURL is the export target with its scheme. The SDK exporters read
-// the OTEL_* variables again on their own, and apply
-// OTEL_EXPORTER_OTLP_INSECURE after the endpoint's scheme. Every exporter
-// is therefore handed the full URL and an explicit secure or insecure
-// option, so appconfig's decision is the one that holds. net/url builds it,
-// so a path that holds a % stays escaped and the SDK can parse it.
-func endpointURL(cfg *appconfig.OTLPExport, signalPath string) string {
-	u := url.URL{Scheme: "https", Host: cfg.Host, Path: cfg.Path + signalPath}
-	if cfg.Insecure {
-		u.Scheme = "http"
-	}
-	if signalPath == "" {
-		u.Path = ""
-	}
-	return u.String()
-}
-
 // httpClient is the OTLP/HTTP exporters' client: the TLS choice made here,
 // and a recorder that keeps the status of the last answer, so a failed
 // export can name it without its text. The SDK ignores WithTimeout once it
@@ -505,9 +488,13 @@ func newMetricExporter(ctx context.Context, cfg *appconfig.OTLPExport) (sdkmetri
 		return nil, err
 	}
 	if cfg.Protocol == appconfig.OTLPProtocolHTTP {
+		ep, err := cfg.EndpointURL("/v1/metrics")
+		if err != nil {
+			return nil, err
+		}
 		client, rec := httpClient(tlsCfg, cfg.Timeout)
 		opts := []otlpmetrichttp.Option{
-			otlpmetrichttp.WithEndpointURL(endpointURL(cfg, "/v1/metrics")),
+			otlpmetrichttp.WithEndpointURL(ep),
 			otlpmetrichttp.WithHeaders(cfg.Headers),
 			otlpmetrichttp.WithTimeout(cfg.Timeout),
 			otlpmetrichttp.WithHTTPClient(client),
@@ -523,8 +510,12 @@ func newMetricExporter(ctx context.Context, cfg *appconfig.OTLPExport) (sdkmetri
 		}
 		return metricExporter{Exporter: exp, rec: rec}, nil
 	}
+	ep, err := cfg.EndpointURL("")
+	if err != nil {
+		return nil, err
+	}
 	opts := []otlpmetricgrpc.Option{
-		otlpmetricgrpc.WithEndpointURL(endpointURL(cfg, "")),
+		otlpmetricgrpc.WithEndpointURL(ep),
 		otlpmetricgrpc.WithHeaders(cfg.Headers),
 		otlpmetricgrpc.WithTimeout(cfg.Timeout),
 	}
@@ -546,9 +537,13 @@ func newTraceExporter(ctx context.Context, cfg *appconfig.OTLPExport) (sdktrace.
 		return nil, err
 	}
 	if cfg.Protocol == appconfig.OTLPProtocolHTTP {
+		ep, err := cfg.EndpointURL("/v1/traces")
+		if err != nil {
+			return nil, err
+		}
 		client, rec := httpClient(tlsCfg, cfg.Timeout)
 		opts := []otlptracehttp.Option{
-			otlptracehttp.WithEndpointURL(endpointURL(cfg, "/v1/traces")),
+			otlptracehttp.WithEndpointURL(ep),
 			otlptracehttp.WithHeaders(cfg.Headers),
 			otlptracehttp.WithTimeout(cfg.Timeout),
 			otlptracehttp.WithHTTPClient(client),
@@ -564,8 +559,12 @@ func newTraceExporter(ctx context.Context, cfg *appconfig.OTLPExport) (sdktrace.
 		}
 		return spanExporter{SpanExporter: exp, rec: rec}, nil
 	}
+	ep, err := cfg.EndpointURL("")
+	if err != nil {
+		return nil, err
+	}
 	opts := []otlptracegrpc.Option{
-		otlptracegrpc.WithEndpointURL(endpointURL(cfg, "")),
+		otlptracegrpc.WithEndpointURL(ep),
 		otlptracegrpc.WithHeaders(cfg.Headers),
 		otlptracegrpc.WithTimeout(cfg.Timeout),
 	}

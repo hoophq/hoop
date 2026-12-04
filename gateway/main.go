@@ -128,8 +128,10 @@ func Run() {
 		if err == nil {
 			err = telemetry.Start(cfg, ver.Version, sqlDB)
 		}
+		// The export never stops the gateway: Start leaves nothing running
+		// when it fails, and the gateway runs without it.
 		if err != nil {
-			log.Fatalf("failed starting the OpenTelemetry export, reason=%v", err)
+			log.Warnf("the OpenTelemetry export is off: it failed to start, reason=%v", err)
 		}
 	}
 

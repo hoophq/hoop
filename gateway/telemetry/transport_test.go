@@ -153,3 +153,20 @@ func TestAPanicInTheHandlerIsRecordedAsAnError(t *testing.T) {
 		})
 	}
 }
+
+// An exporter never gets a URL the SDK cannot parse: the SDK would keep its
+// default endpoint, localhost:4317, and send the headers there. Each
+// exporter refuses such a host, whoever built the config.
+func TestAnExporterRefusesAHostTheSDKWouldReplace(t *testing.T) {
+	ctx := context.Background()
+	for _, protocol := range []string{appconfig.OTLPProtocolGRPC, appconfig.OTLPProtocolHTTP} {
+		cfg := &appconfig.OTLPExport{Protocol: protocol, Host: "collector:notaport", Insecure: true,
+			Headers: map[string]string{"authorization": "Bearer s3cr3t"}, Timeout: time.Second, Interval: time.Hour}
+		_, err := newMetricExporter(ctx, cfg)
+		assert.Error(t, err, "metrics over %s", protocol)
+		_, err = newTraceExporter(ctx, cfg)
+		assert.Error(t, err, "traces over %s", protocol)
+		_, err = newLogExporter(ctx, cfg)
+		assert.Error(t, err, "logs over %s", protocol)
+	}
+}

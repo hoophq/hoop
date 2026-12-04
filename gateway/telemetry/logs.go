@@ -514,9 +514,13 @@ func newLogExporter(ctx context.Context, cfg *appconfig.OTLPExport) (sdklog.Expo
 		return nil, err
 	}
 	if cfg.Protocol == appconfig.OTLPProtocolHTTP {
+		ep, err := cfg.EndpointURL("/v1/logs")
+		if err != nil {
+			return nil, err
+		}
 		client, rec := httpClient(tlsCfg, cfg.Timeout)
 		opts := []otlploghttp.Option{
-			otlploghttp.WithEndpointURL(endpointURL(cfg, "/v1/logs")),
+			otlploghttp.WithEndpointURL(ep),
 			otlploghttp.WithHeaders(cfg.Headers),
 			otlploghttp.WithTimeout(cfg.Timeout),
 			otlploghttp.WithHTTPClient(client),
@@ -532,8 +536,12 @@ func newLogExporter(ctx context.Context, cfg *appconfig.OTLPExport) (sdklog.Expo
 		}
 		return logExporter{Exporter: exp, rec: rec}, nil
 	}
+	ep, err := cfg.EndpointURL("")
+	if err != nil {
+		return nil, err
+	}
 	opts := []otlploggrpc.Option{
-		otlploggrpc.WithEndpointURL(endpointURL(cfg, "")),
+		otlploggrpc.WithEndpointURL(ep),
 		otlploggrpc.WithHeaders(cfg.Headers),
 		otlploggrpc.WithTimeout(cfg.Timeout),
 	}
