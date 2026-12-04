@@ -15,6 +15,7 @@ import Switch from '@/components/Switch'
 import TagsInput from '@/components/TagsInput'
 import TextInput from '@/components/TextInput'
 import Tooltip from '@/components/Tooltip'
+import { useAgentsEnabled } from '@/modes/agents'
 import { useUserStore } from '@/stores/useUserStore'
 import { docsUrl } from '@/utils/docsUrl'
 import { AGENT_GUARDRAIL_TYPES, AGENT_HALF_DIFFERS, agentSkipsMessage } from '@/utils/ruleSupport'
@@ -281,6 +282,8 @@ export default function GuardrailFields({ editor }) {
     agentHalfDiffers,
   } = editor
   const isFreeLicense = useUserStore((s) => s.isFreeLicense)
+  // An org without agents sees no agent section.
+  const agentsEnabled = useAgentsEnabled()
   // Agents enforce guardrails through a DLP provider; sidecars need none.
   const hasRedactCredentials = useUserStore((s) => s.hasRedactCredentials)
   const attributeOptions = useGuardrailsStore((s) => s.attributes).map((a) => a.name)
@@ -311,40 +314,44 @@ export default function GuardrailFields({ editor }) {
         </Stack>
       </SectionRow>
 
-      <SectionRow
-        title="Associate Resource Roles"
-        description={
-          hasRedactCredentials
-            ? 'Agent traffic. Select the Resource Roles where this guardrail applies.'
-            : AGENT_DLP_REQUIRED
-        }
-      >
-        <ConnectionsMultiSelect
-          value={connectionIds}
-          onChange={setConnectionIds}
-          disabled={!hasRedactCredentials}
-        />
-      </SectionRow>
+      {agentsEnabled && (
+        <>
+          <SectionRow
+            title="Associate Resource Roles"
+            description={
+              hasRedactCredentials
+                ? 'Agent traffic. Select the Resource Roles where this guardrail applies.'
+                : AGENT_DLP_REQUIRED
+            }
+          >
+            <ConnectionsMultiSelect
+              value={connectionIds}
+              onChange={setConnectionIds}
+              disabled={!hasRedactCredentials}
+            />
+          </SectionRow>
 
-      <SectionRow
-        title="Attribute configuration"
-        description={
-          hasRedactCredentials
-            ? 'Agent traffic. Select which attributes apply this guardrail.'
-            : AGENT_DLP_REQUIRED
-        }
-      >
-        <MultiSelect
-          label="Attributes"
-          placeholder="Select attributes..."
-          data={attributeOptions}
-          value={attributes}
-          onChange={setAttributes}
-          disabled={!hasRedactCredentials}
-          searchable
-          clearable
-        />
-      </SectionRow>
+          <SectionRow
+            title="Attribute configuration"
+            description={
+              hasRedactCredentials
+                ? 'Agent traffic. Select which attributes apply this guardrail.'
+                : AGENT_DLP_REQUIRED
+            }
+          >
+            <MultiSelect
+              label="Attributes"
+              placeholder="Select attributes..."
+              data={attributeOptions}
+              value={attributes}
+              onChange={setAttributes}
+              disabled={!hasRedactCredentials}
+              searchable
+              clearable
+            />
+          </SectionRow>
+        </>
+      )}
 
       <SectionRow
         title="Distribute to listeners"
