@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -9,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/hoophq/hoop/sidecar/inspect"
 	"github.com/hoophq/hoop/sidecar/policy"
@@ -257,9 +260,9 @@ type Config struct {
 	// expensive.
 	Trigger Trigger
 
-	// Message overrides the model's Title in the denial the user reads.
-	// Empty uses the Title, which is the more useful default: it tells the
-	// developer what the classifier objected to.
+	// Message overrides the model's Title and Explanation in the denial the
+	// user reads. Empty uses them, which is the more useful default: it
+	// tells the developer what the classifier objected to.
 	Message string
 
 	// Guidance replaces the default risk guidance in the system prompt.
@@ -775,7 +778,32 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	v := policy.Deny(e.cfg.Rule, msg)
 	v.Source = policy.SourceAnalyzer
 	v.Annotations = notes
+	v.Detail = e.blockDetail(c)
 	return v
+}
+
+const maxDetailBytes = 1024
+
+// blockDetail is the explanation a block sends to the client: one line, no
+// control or format characters (bidi, zero width). Empty when the lane sets
+// its own message, or when the verdict is cached from content with other
+// values.
+func (e *Evaluator) blockDetail(c classified) string {
+	if e.cfg.Message != "" || c.res.judged != sha256.Sum256([]byte(c.text)) {
+		return ""
+	}
+	s := strings.Join(strings.FieldsFunc(c.res.Explanation, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	}), " ")
+	if len(s) <= maxDetailBytes {
+		return s
+	}
+	const cutMark = "..."
+	cut := maxDetailBytes - len(cutMark)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + cutMark
 }
 
 // requestApproval holds a statement under its approver: the approval agent
@@ -1044,9 +1072,11 @@ func (e *Evaluator) classify(
 		return classified{status: StatusError, err: err}
 	}
 
-	e.cache.put(cacheKey, *res)
-	memo.put(textKey, *res)
-	return classified{res: *res, text: text, status: StatusOK, key: cacheKey, memo: memo, textKey: textKey}
+	r := *res
+	r.judged = sha256.Sum256([]byte(text))
+	e.cache.put(cacheKey, r)
+	memo.put(textKey, r)
+	return classified{res: r, text: text, status: StatusOK, key: cacheKey, memo: memo, textKey: textKey}
 }
 
 // failure renders a classification error according to the fail mode.
