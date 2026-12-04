@@ -222,23 +222,24 @@ func TestLoadOTLPExportReadsTheCA(t *testing.T) {
 
 // The other HOOP_OTEL_* variables are read only once the endpoint turns the
 // export on: a stray malformed one does not stop a gateway that exports
-// nothing. HOOP_OTEL_LOGS_EXPORTER is the exception, below.
+// nothing.
 func TestLoadOTLPExportIgnoresMalformedValuesWithoutAnEndpoint(t *testing.T) {
 	setOTLPEnv(t, map[string]string{
 		"HOOP_OTEL_EXPORTER_OTLP_PROTOCOL": "http/json",
 		"HOOP_OTEL_EXPORTER_OTLP_TIMEOUT":  "soon",
 		"HOOP_OTEL_TRACES_SAMPLER":         "sometimes",
 		"HOOP_OTEL_TRACES_SAMPLER_ARG":     "NaN",
+		"HOOP_OTEL_LOGS_EXPORTER":          "console",
 	})
 	cfg, err := loadOTLPExport()
 	require.NoError(t, err)
 	assert.Nil(t, cfg)
 }
 
-// HOOP_OTEL_LOGS_EXPORTER is read with or without the endpoint: unset or
-// none sends no log records; otlp without an endpoint, or any other value,
-// stops startup. An operator who asked for the audit log on the collector
-// must not get a gateway that silently sends nothing.
+// HOOP_OTEL_LOGS_EXPORTER, with the endpoint: unset or none sends no log
+// records, otlp sends the audit log, and any other value stops startup.
+// Without the endpoint it is not read, as the other HOOP_OTEL_* variables:
+// export is off.
 func TestLoadOTLPExportLogs(t *testing.T) {
 	for _, tc := range []struct {
 		name, endpoint, logs string
@@ -249,9 +250,9 @@ func TestLoadOTLPExportLogs(t *testing.T) {
 		{name: "none", endpoint: "c:4317", logs: "none"},
 		{name: "otlp", endpoint: "c:4317", logs: "otlp", wantLogs: true},
 		{name: "none without an endpoint", logs: "none", wantOff: true},
-		{name: "otlp without an endpoint", logs: "otlp", wantErr: "HOOP_OTEL_LOGS_EXPORTER=otlp needs HOOP_OTEL_EXPORTER_OTLP_ENDPOINT"},
+		{name: "otlp without an endpoint", logs: "otlp", wantOff: true},
 		{name: "another value", endpoint: "c:4317", logs: "console", wantErr: "invalid HOOP_OTEL_LOGS_EXPORTER"},
-		{name: "another value without an endpoint", logs: "OTLP", wantErr: "invalid HOOP_OTEL_LOGS_EXPORTER"},
+		{name: "another value without an endpoint", logs: "OTLP", wantOff: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setOTLPEnv(t, map[string]string{

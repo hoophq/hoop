@@ -65,9 +65,7 @@ type OTLPExport struct {
 // loadOTLPExport reads the HOOP_OTEL_* variables.
 // HOOP_OTEL_EXPORTER_OTLP_ENDPOINT turns export on; every other variable
 // only tunes it, and a malformed one stops startup like any other bad value
-// here. HOOP_OTEL_LOGS_EXPORTER is read even without the endpoint: audit
-// data leaves the process only when it says otlp, and an operator who asked
-// for that must not get a gateway that silently sends nothing.
+// here.
 //
 // The names are the standard OTEL_* ones with a HOOP_ prefix. The standard
 // names are never read: a platform can inject them into every pod (the EKS
@@ -87,6 +85,10 @@ type OTLPExport struct {
 //	HOOP_OTEL_SERVICE_NAME               default hoop-gateway
 //	HOOP_OTEL_RESOURCE_ATTRIBUTES        k=v,k2=v2, values URL-encoded
 func loadOTLPExport() (*OTLPExport, error) {
+	endpoint := os.Getenv("HOOP_OTEL_EXPORTER_OTLP_ENDPOINT")
+	if endpoint == "" {
+		return nil, nil
+	}
 	var logs bool
 	switch v := os.Getenv("HOOP_OTEL_LOGS_EXPORTER"); v {
 	case "", "none":
@@ -94,13 +96,6 @@ func loadOTLPExport() (*OTLPExport, error) {
 		logs = true
 	default:
 		return nil, fmt.Errorf("invalid HOOP_OTEL_LOGS_EXPORTER %q (want none|otlp)", v)
-	}
-	endpoint := os.Getenv("HOOP_OTEL_EXPORTER_OTLP_ENDPOINT")
-	if endpoint == "" {
-		if logs {
-			return nil, errors.New("HOOP_OTEL_LOGS_EXPORTER=otlp needs HOOP_OTEL_EXPORTER_OTLP_ENDPOINT")
-		}
-		return nil, nil
 	}
 	cfg := &OTLPExport{
 		Protocol:    OTLPProtocolGRPC,

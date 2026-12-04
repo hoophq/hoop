@@ -306,7 +306,7 @@ are rendered by the gateway chart and not by this one; naming one under
 | `config.HOOP_OTEL_EXPORTER_OTLP_PROTOCOL` / `_HEADERS` / `_INSECURE` / `_CERTIFICATE` / `_TIMEOUT` | `grpc` / `''` / `false` / host trust store / `10000` | The standard OTLP exporter variables with a `HOOP_` prefix: `grpc` or `http/protobuf`; `key=value,...` headers, values URL-encoded; the CA as a PEM file; milliseconds per export. A malformed value stops startup |
 | `config.HOOP_OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Milliseconds between metric exports |
 | `config.HOOP_OTEL_TRACES_SAMPLER` / `_ARG` | `''` / `1` | Empty sends no spans. Else a standard sampler, such as `parentbased_traceidratio` with a ratio |
-| `config.HOOP_OTEL_LOGS_EXPORTER` | `''` | Empty or `none` sends no log records. `otlp` sends one log record per security audit log row, best effort; it needs the endpoint, and another value stops startup. The record carries the actor subject, which is an email with local login and often with SAML |
+| `config.HOOP_OTEL_LOGS_EXPORTER` | `''` | Empty or `none` sends no log records. `otlp` sends one log record per security audit log row, best effort. Without the endpoint it is not read; with it, another value stops startup. The record carries the actor subject, which is an email with local login and often with SAML |
 | `config.HOOP_OTEL_SERVICE_NAME` | `hoop-control-plane` | `service.name` on every signal. The gateway chart leaves the binary's default, `hoop-gateway` |
 | `config.HOOP_OTEL_RESOURCE_ATTRIBUTES` | `''` | `key=value,...` added to every signal, such as `deployment.environment=prod` |
 | `extraSecret` | `{}` | Extra environment variables, rendered into a Secret |

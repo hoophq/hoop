@@ -100,19 +100,46 @@ type exporter struct {
 	httpDuration      metric.Float64Histogram
 }
 
+// current is the running export. Its writes and stopped's are under
+// auditMu; the hooks in http.go load it without the lock, because they
+// only record into the providers and keep no count.
 var current atomic.Pointer[exporter]
+
+// stopped is the exporter the last Shutdown took out of current, until the
+// next Start clears it. Only AuditRecord reads it: a record emitted after
+// Shutdown started reaches the stopped queue, which counts it as dropped.
+// The count reaches the collector only if the record comes before the
+// final metrics collection.
+//
+// auditMu fences the lifecycle for AuditRecord. AuditRecord holds it for
+// reading from the load of current to the emit, so a Shutdown or a Start
+// returns only after every call that picked the old exporter has counted
+// into it. It is never taken with a queue lock held, and the flush runs
+// outside it.
+var (
+	auditMu sync.RWMutex
+	stopped *exporter
+)
+
+// afterAuditPick, when set, runs in AuditRecord after it picked the
+// exporter. A test pauses the call with it. Nil in production.
+var afterAuditPick func()
 
 // onFatal registers flushOnFatal with the logger once per process.
 var onFatal sync.Once
 
 // Start builds the exporters cfg names and starts pushing. A nil cfg is
-// export off, and Start does nothing. db is the pool the gauges read; nil
-// registers none.
+// export off, and Start does nothing else. Every Start ends the last
+// lifecycle: AuditRecord no longer counts into a stopped queue. db is the
+// pool the gauges read; nil registers none.
 //
 // It removes every OTEL_* variable first, whoever calls it, so no
 // OpenTelemetry code here runs while one is set. gateway.Run already did,
 // and logged the names; a second call finds none.
 func Start(cfg *appconfig.OTLPExport, version string, db *sql.DB) error {
+	auditMu.Lock()
+	stopped = nil
+	auditMu.Unlock()
 	if _, err := DropOTELEnv(); err != nil {
 		return fmt.Errorf("telemetry: removing OTEL_* from the environment: %w", err)
 	}
@@ -154,7 +181,9 @@ func Start(cfg *appconfig.OTLPExport, version string, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
+	auditMu.Lock()
 	current.Store(e)
+	auditMu.Unlock()
 	// A startup error after this point exits through log.Fatal, not a
 	// signal. The signals recorded until then go out first.
 	onFatal.Do(func() { log.OnFatal(flushOnFatal) })
@@ -271,14 +300,20 @@ func observePool(m metric.Meter, db *sql.DB) error {
 
 // Shutdown flushes and stops the export, bounded by ctx. The hooks go back
 // to doing nothing first, so a request in flight does not record into a
-// provider that is shutting down. Safe to call when export never started.
-// Its error is the bounded description of describe, never an exporter's
-// text, so a caller may log it.
+// provider that is shutting down; AuditRecord goes to stopped instead.
+// Safe to call when export never started, and a second call changes
+// nothing. Its error is the bounded description of describe, never an
+// exporter's text, so a caller may log it.
 func Shutdown(ctx context.Context) error {
-	e := current.Swap(nil)
+	auditMu.Lock()
+	e := current.Load()
 	if e == nil {
+		auditMu.Unlock()
 		return nil
 	}
+	stopped = e
+	current.Store(nil)
+	auditMu.Unlock()
 	if err := e.shutdown(ctx); err != nil {
 		return errors.New(describe(err))
 	}

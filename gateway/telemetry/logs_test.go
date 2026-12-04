@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,14 +25,17 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 // memLogs is an in-memory log exporter. With gate set, Export waits for it
-// to close or for its context to end; with fail set, Export returns it.
+// to close or for its context to end; with fail set, Export returns it;
+// with onShutdown set, Shutdown runs it.
 type memLogs struct {
-	gate    chan struct{}
-	entered chan struct{}
-	fail    error
+	gate       chan struct{}
+	entered    chan struct{}
+	fail       error
+	onShutdown func()
 
 	mu  sync.Mutex
 	got []sdklog.Record
@@ -60,7 +66,12 @@ func (m *memLogs) Export(ctx context.Context, records []sdklog.Record) error {
 	return nil
 }
 
-func (*memLogs) Shutdown(context.Context) error   { return nil }
+func (m *memLogs) Shutdown(context.Context) error {
+	if m.onShutdown != nil {
+		m.onShutdown()
+	}
+	return nil
+}
 func (*memLogs) ForceFlush(context.Context) error { return nil }
 
 func (m *memLogs) records() []sdklog.Record {
@@ -565,4 +576,225 @@ func TestTheLastMetricsExportWaitsForTheLogsCount(t *testing.T) {
 	assert.Equal(t, int64(5), dropped)
 	assert.Equal(t, int64(1), mexp.exports.Load(), "the last metrics export went out")
 	assert.Equal(t, int64(5), mexp.dropped.Load(), "it carries the settled count")
+}
+
+// A row written after Shutdown took the exporter out of current (an audit
+// insert in a goroutine that ends during SIGTERM) reaches the stopped
+// queue: it is counted as dropped. Here it comes before the final metrics
+// collection, so the last metrics export carries it.
+func TestAnAuditRecordAfterShutdownStartedIsCountedAsDropped(t *testing.T) {
+	logs := &memLogs{}
+	// The queue shuts the exporter down after intake stopped and after
+	// Shutdown set current to nil, before the metrics stop.
+	logs.onShutdown = func() { AuditRecord(AuditEntry{ID: "late", Success: true}) }
+	q := newRecordQueue(logs, logQueueSize, time.Second)
+	mexp := &memMetrics{}
+	reader := sdkmetric.NewPeriodicReader(mexp, sdkmetric.WithInterval(time.Hour))
+	e, err := newExporter(buildResource(&appconfig.OTLPExport{}, "test"), reader, nil, q, sdktrace.AlwaysSample(), nil)
+	require.NoError(t, err)
+	current.Store(e)
+	AuditRecord(AuditEntry{ID: "r0", Success: true})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, Shutdown(ctx))
+	require.Nil(t, current.Load())
+
+	sent, dropped := q.counts.read()
+	assert.Equal(t, int64(1), sent)
+	assert.Equal(t, int64(1), dropped)
+	assert.Equal(t, []string{"r0"}, logs.ids())
+	assert.Equal(t, int64(1), mexp.dropped.Load(), "the last metrics export carries the late record")
+}
+
+// After Shutdown returned, AuditRecord neither panics nor waits. The
+// stopped queue counts the record as dropped, but no metrics export reads
+// that count: the final one has run.
+func TestAnAuditRecordAfterShutdownReturnedDoesNotBlock(t *testing.T) {
+	_, e := startLogTest(t, &memLogs{})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, Shutdown(ctx))
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		AuditRecord(AuditEntry{ID: "late", Success: true})
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("AuditRecord waited after Shutdown returned")
+	}
+	sent, dropped := e.logs.counts.read()
+	assert.Equal(t, int64(0), sent)
+	assert.Equal(t, int64(1), dropped)
+}
+
+// A Start after an enabled Shutdown ends that lifecycle, a Start with
+// export off too: AuditRecord no longer counts into the stopped queue. A
+// second Shutdown is safe.
+func TestStartClearsTheStoppedQueue(t *testing.T) {
+	_, e := startLogTest(t, &memLogs{})
+	require.NoError(t, Shutdown(context.Background()))
+	require.NoError(t, Shutdown(context.Background()), "a second Shutdown")
+	require.NoError(t, Start(nil, "test", nil))
+	require.Nil(t, current.Load())
+
+	AuditRecord(AuditEntry{ID: "off", Success: true})
+	sent, dropped := e.logs.counts.read()
+	assert.Equal(t, int64(0), sent+dropped, "export is off: nothing counts")
+}
+
+// pauseAuditRecord starts one AuditRecord and returns once the call has
+// picked its exporter and paused there. free lets it go on; the test's
+// cleanup frees it too and waits for it.
+func pauseAuditRecord(t *testing.T, id string) (free func()) {
+	t.Helper()
+	picked := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	free = func() { once.Do(func() { close(release) }) }
+	afterAuditPick = func() {
+		close(picked)
+		<-release
+	}
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		free()
+		<-done
+		afterAuditPick = nil
+	})
+	go func() {
+		defer close(done)
+		AuditRecord(AuditEntry{ID: id, Success: true})
+	}()
+	select {
+	case <-picked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("AuditRecord never picked an exporter")
+	}
+	return free
+}
+
+// heldBack runs step in a goroutine while an AuditRecord is paused, fails
+// the test if step returns before free lets the call go on, and returns
+// step's result. The wait before free only gives an unfenced step time to
+// return early; the pass does not depend on it.
+func heldBack(t *testing.T, free func(), step func() int64) int64 {
+	t.Helper()
+	result := make(chan int64, 1)
+	go func() { result <- step() }()
+	select {
+	case n := <-result:
+		t.Fatalf("returned while a paused AuditRecord held the exporter (count=%d)", n)
+	case <-time.After(200 * time.Millisecond):
+	}
+	free()
+	select {
+	case n := <-result:
+		return n
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not return after the paused AuditRecord ended")
+	}
+	return 0
+}
+
+// An AuditRecord paused after it picked the running exporter holds
+// Shutdown back, and the Start after it: when Start returns, the record
+// went into the old queue before it closed, and the flush sent it.
+func TestStartWaitsForAnAuditRecordOnTheRunningExporter(t *testing.T) {
+	logs := &memLogs{}
+	_, e := startLogTest(t, logs)
+	free := pauseAuditRecord(t, "paused")
+	settled := heldBack(t, free, func() int64 {
+		assert.NoError(t, Shutdown(context.Background()))
+		assert.NoError(t, Start(nil, "test", nil))
+		sent, dropped := e.logs.counts.read()
+		return sent + dropped
+	})
+	assert.Equal(t, int64(1), settled, "the paused record settled before Start returned")
+	assert.Equal(t, []string{"paused"}, logs.ids())
+}
+
+// An AuditRecord paused after it picked the stopped queue holds Start
+// back: when Start returns, that record has counted, in the old lifecycle.
+func TestStartWaitsForAnAuditRecordOnTheStoppedQueue(t *testing.T) {
+	_, e := startLogTest(t, &memLogs{})
+	require.NoError(t, Shutdown(context.Background()))
+	free := pauseAuditRecord(t, "paused")
+	dropped := heldBack(t, free, func() int64 {
+		assert.NoError(t, Start(nil, "test", nil))
+		_, d := e.logs.counts.read()
+		return d
+	})
+	assert.Equal(t, int64(1), dropped, "the paused record counted before Start returned")
+}
+
+// partialResponse is an OTLP partial success: the collector rejected one
+// record of the batch.
+var partialResponse = &collogspb.ExportLogsServiceResponse{
+	PartialSuccess: &collogspb.ExportLogsPartialSuccess{RejectedLogRecords: 1},
+}
+
+// partialLogs is a gRPC collector that answers every export with
+// partialResponse.
+type partialLogs struct {
+	collogspb.UnimplementedLogsServiceServer
+}
+
+func (partialLogs) Export(context.Context, *collogspb.ExportLogsServiceRequest) (*collogspb.ExportLogsServiceResponse, error) {
+	return partialResponse, nil
+}
+
+// A collector that rejects one record of three counts the whole batch as
+// dropped: the OTLP log exporters (v0.20.0) return a partial success as an
+// error, and keep the rejected count in a type of their internal package.
+// When this test fails, count the accepted records as sent, and change the
+// counters' descriptions and the docs.
+func TestAPartialSuccessCountsTheWholeBatchAsDropped(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	srv := grpc.NewServer()
+	collogspb.RegisterLogsServiceServer(srv, partialLogs{})
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+	t.Cleanup(func() {
+		srv.Stop()
+		if err := <-served; err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			t.Errorf("grpc collector: %v", err)
+		}
+	})
+	hs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		body, err := proto.Marshal(partialResponse)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(hs.Close)
+
+	for _, cfg := range []*appconfig.OTLPExport{
+		{Protocol: appconfig.OTLPProtocolGRPC, Host: ln.Addr().String()},
+		{Protocol: appconfig.OTLPProtocolHTTP, Host: hs.Listener.Addr().String()},
+	} {
+		t.Run(cfg.Protocol, func(t *testing.T) {
+			cfg.Insecure, cfg.Timeout, cfg.Interval = true, 5*time.Second, time.Hour
+			exp, err := newLogExporter(context.Background(), cfg)
+			require.NoError(t, err)
+			q := newRecordQueue(exp, logQueueSize, cfg.Timeout)
+			lp := sdklog.NewLoggerProvider(sdklog.WithProcessor(q))
+			t.Cleanup(func() { _ = lp.Shutdown(context.Background()) })
+			for i := range 3 {
+				lp.Logger("test").Emit(context.Background(), auditRecord(AuditEntry{ID: fmt.Sprint(i), Success: true}))
+			}
+			require.NoError(t, q.ForceFlush(context.Background()))
+			sent, dropped := q.counts.read()
+			assert.Equal(t, int64(0), sent)
+			assert.Equal(t, int64(3), dropped)
+		})
+	}
 }

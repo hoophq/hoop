@@ -70,12 +70,26 @@ type AuditEntry struct {
 
 // AuditRecord sends a as one log record, when audit log records are on.
 // Call it after the row is written: the database is the record of truth,
-// and the collector gets a subset of it. It never waits: a collector that
-// is down costs dropped records, counted, and nothing else.
+// and the collector gets a subset of it. It never waits on the collector:
+// a collector that is down costs dropped records, counted, and nothing
+// else. After Shutdown took the exporter out, a record goes to its stopped
+// queue, which counts it as dropped. That count reaches the collector only
+// when the record comes before the final metrics collection; Shutdown does
+// not wait for the audit writers, so a row written after that collection
+// is not counted by this process.
 func AuditRecord(a AuditEntry) {
+	// Held to the emit: see auditMu.
+	auditMu.RLock()
+	defer auditMu.RUnlock()
 	e := current.Load()
+	if e == nil {
+		e = stopped
+	}
 	if e == nil || e.logger == nil {
 		return
+	}
+	if afterAuditPick != nil {
+		afterAuditPick()
 	}
 	e.logger.Emit(context.Background(), auditRecord(a))
 }
@@ -116,15 +130,18 @@ func auditRecord(a AuditEntry) otellog.Record {
 
 // observeQueue registers the counters an operator reads to tell a gap the
 // gateway made from one the collector made: records the collector
-// accepted, and records the gateway dropped.
+// accepted, and records the gateway dropped. A batch the collector accepts
+// in part counts whole as dropped: see export.
 func observeQueue(m metric.Meter, q *recordQueue) error {
 	sent, err := m.Int64ObservableCounter("hoop.gateway.audit.records.sent",
-		metric.WithDescription("Audit log records the collector accepted."), metric.WithUnit("{record}"))
+		metric.WithDescription("Audit log records the collector accepted, in batches it accepted in full."),
+		metric.WithUnit("{record}"))
 	if err != nil {
 		return err
 	}
 	dropped, err := m.Int64ObservableCounter("hoop.gateway.audit.records.dropped",
-		metric.WithDescription("Audit log records not sent: the queue was full, the export failed, or the gateway stopped first."),
+		metric.WithDescription("Audit log records not counted as sent: the queue was full, the export failed, "+
+			"the collector rejected part of the batch, or the gateway stopped first."),
 		metric.WithUnit("{record}"))
 	if err != nil {
 		return err
@@ -219,7 +236,9 @@ func (c *queueCounts) settle(n int, sent bool) {
 	}
 }
 
-// refuse counts a record the queue never took.
+// refuse counts a record the queue never took: one emitted after Shutdown
+// stopped intake. It counts after abandon too: a refusal before the final
+// metrics collection is in the last metrics export; a later one is not.
 func (c *queueCounts) refuse() {
 	c.mu.Lock()
 	c.dropped++
@@ -382,6 +401,13 @@ func (q *recordQueue) finish(batch []sdklog.Record) {
 // export sends one batch, bounded by the export timeout and runCtx. A
 // failed batch is dropped: a retry would hold newer records behind a
 // collector that is down.
+//
+// A partial success, where the collector rejects some records of the
+// batch, counts the whole batch as dropped. The OTLP log exporters
+// (otlploggrpc and otlploghttp v0.20.0) return it as an error, and the
+// rejected count is only in a type of their internal package. The count of
+// accepted records is then low and the drop count high, never the reverse.
+// TestAPartialSuccessCountsTheWholeBatchAsDropped fails when that changes.
 func (q *recordQueue) export(batch []sdklog.Record) {
 	if len(batch) == 0 {
 		return
