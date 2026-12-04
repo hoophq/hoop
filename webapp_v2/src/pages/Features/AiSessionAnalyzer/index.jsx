@@ -1,10 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Box, Group, Stack, Text, Title } from '@mantine/core'
 import FreeLicenseCallout from '@/components/FreeLicenseCallout'
 import NewRuleButton from '@/components/NewRuleButton'
 import PageLoader from '@/components/PageLoader'
-import FullBleed from '@/layout/FullBleed'
 import { useNewRuleTraffics } from '@/hooks/useNewRuleTraffics'
 import { useRuleTraffics } from '@/modes'
 import { useUserStore } from '@/stores/useUserStore'
@@ -12,12 +11,8 @@ import { TRAFFIC_AGENT, newRulePath } from '@/utils/ruleTraffic'
 import { useAiSessionAnalyzerStore } from './store'
 import { FREE_LICENSE_LIMIT_MESSAGE } from './helpers'
 import RulesTab from './RulesTab'
-import AiSessionAnalyzerPromotion from './components/AiSessionAnalyzerPromotion'
+import FileAnalyzersCallout from './sections/FileAnalyzersCallout'
 import SidecarAnalyzers from './sections/SidecarAnalyzers'
-
-// The CLJS activation journey writes the same key, so both stacks agree on
-// what "seen" means.
-const PROMOTION_SEEN_STORAGE_KEY = 'ai-session-analyzer-promotion-seen'
 
 // ConfigureTab comes from Router.jsx: an un-prefixed page cannot import a
 // Gateway* file.
@@ -41,14 +36,6 @@ export default function AiSessionAnalyzer({ ConfigureTab }) {
   const setTab = (value) =>
     setSearchParams(value === 'configure' ? { tab: value } : {}, { replace: true })
 
-  const [promotionSeen, setPromotionSeen] = useState(() =>
-    Boolean(localStorage.getItem(PROMOTION_SEEN_STORAGE_KEY)),
-  )
-  const markPromotionSeen = () => {
-    localStorage.setItem(PROMOTION_SEEN_STORAGE_KEY, 'true')
-    setPromotionSeen(true)
-  }
-
   useEffect(() => {
     fetchList()
     fetchProvider()
@@ -64,21 +51,6 @@ export default function AiSessionAnalyzer({ ConfigureTab }) {
 
   if (listStatus === 'error' || providerStatus === 'error') {
     return <PageLoader error h={300} message="Failed to load AI Analyzer." />
-  }
-
-  // The promotion replaces the whole page, not just the empty state — an admin
-  // sees it even with rules already configured.
-  if (!promotionSeen) {
-    return (
-      <FullBleed>
-        <AiSessionAnalyzerPromotion
-          onConfigure={() => {
-            markPromotionSeen()
-            setTab('configure')
-          }}
-        />
-      </FullBleed>
-    )
   }
 
   // Free-plan parity with Guardrails and Live Data Masking: one rule per org.
@@ -110,6 +82,8 @@ export default function AiSessionAnalyzer({ ConfigureTab }) {
       {atFreeLimit && (
         <FreeLicenseCallout message={FREE_LICENSE_LIMIT_MESSAGE} variant="limit" />
       )}
+
+      {tab === 'rules' && <FileAnalyzersCallout />}
 
       {tab === 'configure' ? (
         <Box>

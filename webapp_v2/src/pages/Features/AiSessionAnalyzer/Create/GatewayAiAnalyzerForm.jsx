@@ -319,14 +319,6 @@ export default function GatewayAiAnalyzerForm() {
   const fetchAttributes = useAiSessionAnalyzerStore((s) => s.fetchAttributes)
   const fetchList = useAiSessionAnalyzerStore((s) => s.fetchList)
 
-  // Without this the post-save redirect lands on the promotion splash instead
-  // of the rule just created.
-  useEffect(() => {
-    if (template) {
-      localStorage.setItem('ai-session-analyzer-promotion-seen', 'true')
-    }
-  }, [template])
-
   // ConnectionNamesMultiSelect loads/paginates its own options, so no
   // connections fetch here. The rule list backs the free-plan limit check.
   useEffect(() => {

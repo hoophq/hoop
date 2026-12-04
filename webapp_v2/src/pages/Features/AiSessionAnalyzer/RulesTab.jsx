@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Box, Group, Stack } from '@mantine/core'
 import { Network, Rotate3d } from 'lucide-react'
 import AsyncValueFilter from '@/components/AsyncValueFilter'
+import Button from '@/components/Button'
 import SidecarListenerFilter from '@/components/SidecarListenerFilter'
 import ValueFilter from '@/components/ValueFilter'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
@@ -12,10 +13,10 @@ import NewRuleButton from '@/components/NewRuleButton'
 import { boundRuleNames } from '@/pages/Sidecars/config'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import { useConnectionIconGetter } from '@/utils/connectionIcons'
-import { docsUrl } from '@/utils/docsUrl'
 import { RULE_KIND_ANALYZER, newRuleHint, newRulePath } from '@/utils/ruleTraffic'
 import { useAiSessionAnalyzerStore } from './store'
 import RuleListItem from './components/RuleListItem'
+import AnalyzerEmptyState from './sections/AnalyzerEmptyState'
 import List from '@/components/List'
 
 // A sidecar rule reaches listeners, never a resource role, so each traffic has
@@ -69,7 +70,7 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
   // While the list is empty the create menu sits here, not in the header.
   if (list.length === 0 && mixed) {
     return (
-      <EmptyState
+      <AnalyzerEmptyState
         title="No AI Analyzer rules yet"
         description={newRuleHint(newTraffics)}
         action={
@@ -80,8 +81,6 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
             Create new rule
           </NewRuleButton>
         }
-        docsUrl={docsUrl.features.aiSessionAnalyzer}
-        docsLabel="AI Analyzer documentation"
       />
     )
   }
@@ -90,19 +89,19 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
   // state sends the admin to the Configure tab instead of the create form.
   if (list.length === 0) {
     return (
-      <EmptyState
+      <AnalyzerEmptyState
         title={
           providerConfigured
             ? 'No AI Analyzer rules yet'
             : 'AI Analyzer is not configured yet'
         }
         action={
-          providerConfigured
-            ? { label: 'Create new rule', onClick: goCreate }
-            : { label: 'Configure AI Analyzer', onClick: onGoConfigure }
+          providerConfigured ? (
+            <Button onClick={goCreate}>Create new rule</Button>
+          ) : (
+            <Button onClick={onGoConfigure}>Configure AI Analyzer</Button>
+          )
         }
-        docsUrl={docsUrl.features.aiSessionAnalyzer}
-        docsLabel="AI Analyzer documentation"
       />
     )
   }
