@@ -6255,6 +6255,11 @@
             "example": false,
             "readOnly": true,
             "type": "boolean"
+          },
+          "viewer_is_owner": {
+            "description": "True when the caller is an owner of the review's sidecar and the review allows owners to approve",
+            "readOnly": true,
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -6474,10 +6479,11 @@
             "type": "array"
           },
           "mode": {
-            "description": "ai: the AI selected the groups. static: the AI routing fell back, every candidate got the approval request",
+            "description": "ai: the AI selected the groups. static: the AI routing fell back, every candidate got the approval request. groups: the level has static groups and notify, and no AI was asked",
             "enum": [
               "ai",
-              "static"
+              "static",
+              "groups"
             ],
             "example": "ai",
             "readOnly": true,
@@ -7539,6 +7545,43 @@
           "repository": {
             "description": "Repository name",
             "example": "github.com/myorg/myrunbooks",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.SCIMTokenCreated": {
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "rotated_at": {
+            "type": "string"
+          },
+          "scim_base_url": {
+            "example": "https://hoop.example.com/api/scim/v2",
+            "type": "string"
+          },
+          "token": {
+            "example": "hscim_...",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.SCIMTokenStatus": {
+        "properties": {
+          "configured": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "rotated_at": {
+            "type": "string"
+          },
+          "scim_base_url": {
+            "example": "https://hoop.example.com/api/scim/v2",
             "type": "string"
           }
         },
@@ -9396,6 +9439,116 @@
         },
         "type": "object"
       },
+      "openapi.SidecarOPAApproval": {
+        "properties": {
+          "all_groups_must_approve": {
+            "type": "boolean"
+          },
+          "distinct_approvers": {
+            "type": "boolean"
+          },
+          "escalate": {
+            "$ref": "#/components/schemas/openapi.SidecarOPAEscalate"
+          },
+          "force_groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "min_approvals": {
+            "type": "integer"
+          },
+          "notify": {
+            "$ref": "#/components/schemas/openapi.SidecarOPANotify"
+          },
+          "owners": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.SidecarOPAEscalate": {
+        "properties": {
+          "after_sec": {
+            "type": "integer"
+          },
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.SidecarOPANotify": {
+        "properties": {
+          "channels": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "delivery": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.SidecarOwner": {
+        "properties": {
+          "email": {
+            "description": "The email of the owner, in lowercase",
+            "example": "ana@example.com",
+            "type": "string"
+          },
+          "matched": {
+            "description": "True when exactly one active or invited user has this email",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.SidecarOwners": {
+        "properties": {
+          "owners": {
+            "description": "The owners, in the order they were set",
+            "items": {
+              "$ref": "#/components/schemas/openapi.SidecarOwner"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.SidecarOwnersRequest": {
+        "properties": {
+          "owners": {
+            "description": "The emails of the owners, in order. An empty list removes them all",
+            "example": [
+              "ana@example.com"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "owners"
+        ],
+        "type": "object"
+      },
       "openapi.SidecarPatchRequest": {
         "properties": {
           "configuration": {
@@ -9575,6 +9728,14 @@
             "description": "The sidecar listener the statement arrived on, at most 1024 bytes",
             "example": "appdb",
             "type": "string"
+          },
+          "opa_approval": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/openapi.SidecarOPAApproval"
+              }
+            ],
+            "description": "Approval policy returned by a post-analyzer OPA decide rule (`hold: true`).\nAccepted only when the listener's composed configuration enables OPA and\nsets this risk_level to defer."
           },
           "payload": {
             "description": "The statement to approve, base64 encoded",
@@ -10371,6 +10532,39 @@
         "required": [
           "origin"
         ],
+        "type": "object"
+      },
+      "openapi.UserSlackLink": {
+        "properties": {
+          "available": {
+            "description": "True when the user can link a Slack user with a one-time code: the\nSlack integration runs",
+            "type": "boolean"
+          },
+          "linked": {
+            "description": "True when the user has a Slack user",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.UserSlackLinkCode": {
+        "properties": {
+          "code": {
+            "description": "The one-time code",
+            "example": "K7P29QXD",
+            "type": "string"
+          },
+          "command": {
+            "description": "The command to send in Slack",
+            "example": "/hoop link K7P29QXD",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "When the code stops working",
+            "example": "2026-01-01T10:10:00Z",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "openapi.WebhooksDashboardResponse": {
@@ -21515,6 +21709,88 @@
         ]
       }
     },
+    "/scim/token": {
+      "delete": {
+        "description": "Revokes the organization's SCIM 2.0 bearer token.",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Delete SCIM Token",
+        "tags": [
+          "SCIM"
+        ]
+      },
+      "get": {
+        "description": "Whether SCIM 2.0 provisioning has an active bearer token.",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.SCIMTokenStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Get SCIM Token Status",
+        "tags": [
+          "SCIM"
+        ]
+      },
+      "post": {
+        "description": "Generates a new SCIM 2.0 bearer token for the organization, replacing any previous token. The plaintext token is returned once.",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.SCIMTokenCreated"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Create or Rotate SCIM Token",
+        "tags": [
+          "SCIM"
+        ]
+      }
+    },
     "/search": {
       "get": {
         "description": "Performs a search for connections and runbooks based on the provided criteria.",
@@ -26121,6 +26397,140 @@
         ]
       }
     },
+    "/sidecars/{nameOrID}/owners": {
+      "get": {
+        "description": "The people responsible for the sidecar, by email, and whether each email matches one user.",
+        "parameters": [
+          {
+            "description": "Name or UUID of the sidecar",
+            "in": "path",
+            "name": "nameOrID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.SidecarOwners"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Get Sidecar Owners",
+        "tags": [
+          "Sidecars"
+        ]
+      },
+      "put": {
+        "description": "Replace the owners of the sidecar. An empty list removes them all. An owner is an email; the user with that email can sign in later.",
+        "parameters": [
+          {
+            "description": "Name or UUID of the sidecar",
+            "in": "path",
+            "name": "nameOrID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.SidecarOwnersRequest"
+              }
+            }
+          },
+          "description": "The request body resource",
+          "required": true,
+          "x-originalParamName": "request"
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.SidecarOwners"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Set Sidecar Owners",
+        "tags": [
+          "Sidecars"
+        ]
+      }
+    },
     "/sidecars/{nameOrID}/slack-channels": {
       "get": {
         "description": "Where the reviews of each listener of the sidecar are posted in Slack.",
@@ -27032,6 +27442,76 @@
           }
         },
         "summary": "Patch User Slack ID",
+        "tags": [
+          "User Management"
+        ]
+      }
+    },
+    "/users/self/slack/link": {
+      "get": {
+        "description": "Whether the user has a Slack user, and whether the user can link one with a one-time code.",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.UserSlackLink"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Get Own Slack Link",
+        "tags": [
+          "User Management"
+        ]
+      },
+      "post": {
+        "description": "Make the one-time code the user sends to the Hoop bot in Slack as `/hoop link \u003ccode\u003e`. Hoop links the Slack user that sends it. A new code replaces the user's previous one.",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.UserSlackLinkCode"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Create Own Slack Link Code",
         "tags": [
           "User Management"
         ]
