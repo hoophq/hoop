@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/hoophq/hoop/sidecar/analyzer"
 	"github.com/hoophq/hoop/sidecar/audit"
@@ -167,6 +168,16 @@ func TestAnOracleFrameCutsALongDetail(t *testing.T) {
 	}
 }
 
+// libmysqlclient keeps 511 bytes of an error and cuts by byte, with no mark.
+func TestAMySQLFrameCutsALongDetail(t *testing.T) {
+	frame := proxy.ProtocolDenyWriter{}.DenyStatement(denyStatement(inspect.MySQL), denyTitle,
+		strings.Repeat("é", 600), nil)
+	text := string(frame[13:])
+	if len(text) > 511 || !utf8.ValidString(text) || !strings.HasPrefix(text, denyTitle+": é") || !strings.HasSuffix(text, "...") {
+		t.Errorf("message is %d bytes: %q", len(text), text)
+	}
+}
+
 func TestAPostgresFrameDropsNULBytes(t *testing.T) {
 	f := pgErrorFields(t, proxy.PostgresErrorDetail("a\x00b", "c\x00d"))
 	if f['M'] != "ab" || f['D'] != "cd" {
@@ -281,6 +292,41 @@ func TestADenialDetailReachesACodecDenyFrame(t *testing.T) {
 	got, _ := io.ReadAll(c)
 	joined := denyTitle + ": " + denyDetail
 	if want := append([]byte{0xFF, byte(len(joined))}, joined...); !bytes.Equal(got, want) {
+		t.Errorf("deny frame = %q, want %q", got, want)
+	}
+}
+
+type titleOnlyCodec struct{ inspect.Codec }
+
+func (c titleOnlyCodec) DenyFrame(dir inspect.Direction, message string) []byte {
+	if strings.Contains(message, denyDetail) {
+		return nil
+	}
+	return c.Codec.(interface {
+		DenyFrame(inspect.Direction, string) []byte
+	}).DenyFrame(dir, message)
+}
+
+func TestACodecThatRefusesTheDetailSendsTheTitle(t *testing.T) {
+	up := newEchoUpstream(t, nil)
+	srv := startServer(t, proxy.Config{
+		Upstream:     up.addr(),
+		Protocol:     example.Protocol,
+		Policy:       detailPolicy{},
+		DenyWriter:   proxy.ProtocolDenyWriter{},
+		CodecFactory: func() inspect.Codec { return titleOnlyCodec{example.New()} },
+	})
+	c, err := net.Dial("tcp", srv.Addr().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer c.Close()
+	if _, err := c.Write(append([]byte{5}, "hello"...)); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	got, _ := io.ReadAll(c)
+	if want := append([]byte{0xFF, byte(len(denyTitle))}, denyTitle...); !bytes.Equal(got, want) {
 		t.Errorf("deny frame = %q, want %q", got, want)
 	}
 }

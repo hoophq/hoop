@@ -3,6 +3,7 @@ package analyzer_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -101,10 +102,10 @@ func TestALaneMessageReplacesTheExplanation(t *testing.T) {
 func TestADetailIsOneLineWithNoControlCharacters(t *testing.T) {
 	ev := blockEvaluator(t, explainingProvider{
 		level: analyzer.RiskHigh, title: "unbounded delete",
-		explanation: "line one\r\nline\ttwo\x00 three\x1b[31m  four\n",
+		explanation: "line one\r\nline\ttwo\x00 three\x1b[31m  four‮five​six⁦seven\n",
 	}, "")
 	v := ev.Evaluate(sqlStmt("DELETE FROM customers", inspect.OpDelete, "customers"))
-	if v.Detail != "line one line two three [31m four" {
+	if v.Detail != "line one line two three [31m four five six seven" {
 		t.Errorf("Detail = %q", v.Detail)
 	}
 }
@@ -121,6 +122,31 @@ func TestALongDetailIsCutOnARuneBoundary(t *testing.T) {
 		if unicode.IsControl(r) {
 			t.Fatalf("Detail carries a control character: %q", v.Detail)
 		}
+	}
+}
+
+type sharedResultProvider struct{ res *analyzer.Result }
+
+func (sharedResultProvider) Name() string { return "stub" }
+
+func (p sharedResultProvider) Classify(context.Context, string, string) (*analyzer.Result, error) {
+	return p.res, nil
+}
+
+func TestTheEvaluatorDoesNotWriteIntoTheProviderResult(t *testing.T) {
+	shared := &analyzer.Result{RiskLevel: analyzer.RiskHigh, Title: "unbounded delete", Explanation: "no WHERE clause"}
+	want := *shared
+	ev := mustNew(t, analyzer.Config{
+		Rule:     "risky",
+		Provider: sharedResultProvider{res: shared},
+		Trigger:  deleteTrigger(),
+		Actions:  analyzer.ActionMap{analyzer.RiskHigh: analyzer.ActionBlock},
+	})
+	if v := ev.Evaluate(sqlStmt("DELETE FROM customers", inspect.OpDelete, "customers")); v.Detail != "no WHERE clause" {
+		t.Fatalf("Detail = %q", v.Detail)
+	}
+	if !reflect.DeepEqual(*shared, want) {
+		t.Errorf("the provider's result changed: %+v", *shared)
 	}
 }
 

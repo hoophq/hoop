@@ -1548,6 +1548,7 @@ detail, which psql prints as `DETAIL`. Every other protocol sends
 `<title>: <explanation>` in its one error text. A lane `message` replaces
 both. The audit record keeps the title and never the explanation. A
 verdict cached from a statement with other values sends the title alone.
+MySQL cuts the text to 511 bytes and Oracle to 242, what their clients keep.
 
 **What the block may override.** `send`, `fail_open`, `timeout_sec`,
 `max_input_bytes`, `max_calls`, `rate_limit` and `cache` all default to the

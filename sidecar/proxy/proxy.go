@@ -370,7 +370,10 @@ func NewServer(cfg Config) (*Server, error) {
 // protocols by name.
 func (s *Server) writeDenyFrame(g *gate.Gate, target net.Conn, dir inspect.Direction, d gate.Decision, log *slog.Logger) {
 	text := policy.DenialText(d.Message, d.Detail)
-	frame, _ := g.DenyFrame(dir, text)
+	frame, framer := g.DenyFrame(dir, text)
+	if len(frame) == 0 && framer && d.Detail != "" {
+		frame, _ = g.DenyFrame(dir, d.Message)
+	}
 	if len(frame) == 0 && s.cfg.DenyWriter != nil {
 		if d.DeniedStatement != nil {
 			if writer, ok := s.cfg.DenyWriter.(statementDenyWriter); ok {

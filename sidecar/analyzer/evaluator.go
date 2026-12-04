@@ -785,14 +785,15 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 const maxDetailBytes = 1024
 
 // blockDetail is the explanation a block sends to the client: one line, no
-// control characters. Empty when the lane sets its own message, or when the
-// verdict is cached from content with other values.
+// control or format characters (bidi, zero width). Empty when the lane sets
+// its own message, or when the verdict is cached from content with other
+// values.
 func (e *Evaluator) blockDetail(c classified) string {
 	if e.cfg.Message != "" || c.res.judged != sha256.Sum256([]byte(c.text)) {
 		return ""
 	}
 	s := strings.Join(strings.FieldsFunc(c.res.Explanation, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsControl(r)
+		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 	}), " ")
 	if len(s) <= maxDetailBytes {
 		return s
@@ -1050,9 +1051,10 @@ func (e *Evaluator) classify(
 		return classified{status: StatusError, err: err}
 	}
 
-	res.judged = sha256.Sum256([]byte(text))
-	e.cache.put(cacheKey, *res)
-	return classified{res: *res, text: text, status: StatusOK, key: cacheKey}
+	r := *res
+	r.judged = sha256.Sum256([]byte(text))
+	e.cache.put(cacheKey, r)
+	return classified{res: r, text: text, status: StatusOK, key: cacheKey}
 }
 
 // failure renders a classification error according to the fail mode.

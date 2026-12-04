@@ -89,6 +89,10 @@ func (w ProtocolDenyWriter) DenyStatement(statement inspect.Statement, msg, deta
 		return PostgresErrorDetail(msg, detail)
 	case inspect.Oracle:
 		return oracleDeny(statement.Metadata, msg, detail)
+	case inspect.MySQL:
+		if detail != "" {
+			return MySQLError(cutText(policy.DenialText(msg, detail), mysqlMaxText))
+		}
 	}
 	msg = policy.DenialText(msg, detail)
 	switch {
@@ -109,6 +113,10 @@ func (w ProtocolDenyWriter) DenyStatement(statement inspect.Statement, msg, deta
 // oracleMaxText is what an ORA-01031 frame holds of the text: libhoop refuses
 // a message over 254 bytes, and "ORA-01031: " and a newline take 12.
 const oracleMaxText = 242
+
+// mysqlMaxText is what libmysqlclient keeps of an error message
+// (MYSQL_ERRMSG_SIZE 512, less the NUL). It cuts by byte, with no mark.
+const mysqlMaxText = 511
 
 // oracleDeny cuts the detail to fit one Oracle error. A frame that still
 // refuses the text gets msg alone, so the detail never costs the frame.
