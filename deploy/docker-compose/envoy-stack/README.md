@@ -33,20 +33,26 @@ Two lanes, decreasing Envoy visibility:
 ```bash
 ./run.sh              # brings the whole stack up
 ./demo.sh             # walks every lane and prints the audit trail
-./run.sh --rebuild    # rebuild the sidecar image, then up
+./run.sh --rebuild    # rebuild hoop-inspect and its image, then up
 ./run.sh down         # tear down, including volumes
 ```
 
-Needs `docker`, `curl`, `openssl`, `python3`. No local Go: the sidecar image
-compiles in `golang:1.26-alpine`, which must be at least the `go 1.26.10`
-every module in `sidecar/` declares; `docker pull golang:1.26-alpine` if
-the build stops at `requires go >= 1.26.10`.
+Needs `docker`, `curl`, `openssl`, `python3` and Go. `run.sh` builds
+`hoop-inspect` on the host, because its codecs live in the private
+`github.com/hoophq/libhoop` and `libhoop-ica` modules: your Go needs access
+to both. When `go env GOPRIVATE` is empty, `run.sh` sets it to the two
+modules. The image,
+`sidecar/Dockerfile.prebuilt`, only copies the binary, so the Docker build
+fetches no module and holds no credential. Go must be 1.26.10 or newer, the
+version every module in `sidecar/` declares; `GOTOOLCHAIN=auto`, the default,
+fetches it.
 
 Ports: `8443` HTTPS, `5433` postgres, `19000` sidecar admin (`/healthz`,
 `/readyz`), `19002` sidecar read API (`/stats`, `/config`, `/api/*`), `9901`
-Envoy admin, `3000` Grafana, `9090` Prometheus. Inside the compose network the
-postgres listener is `envoy:5432`; 5433 is only the host-side publication,
-because a laptop usually has something on 5432 already.
+Envoy admin, `3000` Grafana, `9090` Prometheus, `9093` Alertmanager. Inside
+the compose network the postgres listener is `envoy:5432`; 5433 is only the
+host-side publication, because a laptop usually has something on 5432
+already.
 
 Envoy reaches the sidecar over TCP here, which keeps the topology to one
 claim: hoop-inspect is an ordinary upstream. To close the last port and have
@@ -144,6 +150,12 @@ lane, which stops, while a `psql` session on `appdb` stays open through all
 of it. The sidecar re-reads the file on a ten-second stat or on `SIGHUP`,
 with no restart.
 
+[`control-plane/`](control-plane/README.md) adds a control plane, its
+Postgres and one sidecar it manages, seeded by `./control-plane/run.sh`.
+Both push OTLP to the same collector. Stop the control plane and its
+sidecar fleet raises an alert in Alertmanager within two minutes; revoke the
+sidecar's token and the control plane raises one. See "Alerts" below.
+
 **The running transport.** `/stats` reports the address each lane bound, so
 you can read it off the process instead of the config:
 
@@ -164,15 +176,16 @@ For the code path behind these commands, a per-command runbook and a
 troubleshooting table, read
 [ADR-0005](https://github.com/hoophq/adr/blob/main/0005-sidecar-flow.md).
 
-`run.sh` builds `hoop-inspect:local` from `../../../sidecar` on first run
-and reuses it afterwards. After a library change:
+`run.sh` builds `sidecar/bin/hoop-inspect` from `../../../sidecar` and the
+`hoop-inspect:local` image on first run, and reuses the image afterwards.
+After a library change:
 
 ```bash
 ./run.sh --rebuild
 ```
 
-The image builds `hoop-inspect` with
-[alcatraz](https://github.com/hoophq/alcatraz) PII detection linked in, so the
+The binary links
+[alcatraz](https://github.com/hoophq/alcatraz) PII detection, so the
 demo can deny a query that embeds a Brazilian CPF and redact email addresses
 out of a response. The `pii` section of `sidecar/config.yaml` names which of
 the 55 entity types are active, five here. Omitting the section activates all
@@ -188,9 +201,7 @@ cd ../../../sidecar/cmd && go run . -validate \
   -config ../../deploy/docker-compose/envoy-stack/sidecar/config.yaml
 ```
 
-That one runs on the host, so it needs Go 1.26.10 or newer. An older toolchain
-stops at `requires go >= 1.26.10`; `GOTOOLCHAIN=auto`, the default, fetches the
-right one instead.
+That one runs on the host too, with the same Go.
 
 ## The tiers
 
@@ -349,8 +360,13 @@ recording a masked value in the clear has un-masked it.
 ### Watch the metrics
 
 The sidecar pushes OTLP to the `otel-collector` service (`telemetry:` block
-in `sidecar/config.yaml`); the collector serves the metrics to Prometheus
-and Grafana renders them. Open <http://localhost:3000> (no login) and the
+in `sidecar/config.yaml`); the collector pushes the metrics on to
+Prometheus's OTLP receiver, and Grafana renders them. Nothing scrapes:
+`telemetry/prometheus.yml` has no `scrape_configs`, and Prometheus's
+**Status > Target health** page is empty. Prometheus turns every resource
+attribute into a label (`otlp:` in the same file), so `service_instance_id`
+and `deployment_environment` are on every series. Open
+<http://localhost:3000> (no login) and the
 **hoop sidecar** dashboard: statements per lane and verdict, denials by
 source, p99 per stage (`policy`, `analyzer`, `review`, `upstream`), the
 share of each statement's time the sidecar itself costs, masked values,
@@ -377,6 +393,39 @@ Point `telemetry/otelcol.yaml`'s traces and logs pipelines at a Tempo or
 Loki exporter to keep them. The series, attributes and latency stages are
 documented in the "OpenTelemetry" section of
 [`sidecar/README.md`](../../../sidecar/README.md).
+
+### Alerts
+
+Prometheus evaluates `telemetry/alerts.yml` on what was pushed and sends
+what fires to Alertmanager, <http://localhost:9093>. Every rule reads a
+metric; no rule reads a log. The stack sends no notification: add a
+receiver to `telemetry/alertmanager.yml` for Slack or a webhook.
+
+| Alert | Fires when | Series |
+|---|---|---|
+| `HoopSidecarsCannotReachControlPlane` | a sidecar counted a failed heartbeat in the last 2 minutes | `hoop_sidecar_control_plane_handshakes_total{hoop_outcome!="ok"}` |
+| `HoopControlPlaneHandshakesFailing` | the control plane answered a handshake with a 5xx or refused a token, in the last 5 minutes | `hoop_gateway_sidecar_handshakes_total{hoop_outcome=~"error\|rejected"}` |
+| `HoopSessionEventsShed` | the control plane refused session event batches with 503, in the last 5 minutes | `hoop_gateway_session_events_batches_total{hoop_outcome="shed"}` |
+
+The first two need a control plane: the
+[`control-plane/`](control-plane/README.md) overlay.
+
+Each rule reads `(increase(X[W]) > 0) or ((X > 0) unless X offset W)` per
+series. `increase()` counts across a reset: a sidecar keeps its
+`service_instance_id` when it restarts, so its counter starts again at 1 on
+the same labels. The second half catches a new series: the first sample of
+an OpenTelemetry counter is already 1, and `increase()` sees no growth in
+one sample. The rules cannot see this: a restart whose first failure has the
+value the old process last exported (1 after 1) reads as an unchanged
+counter, so the alert waits for the next failure; a collection gap longer
+than the window can also hide a reset. After a Prometheus restart or a gap
+in collection longer than the window, a counter above zero fires once more,
+with no new failure. Test the rules without a stack:
+
+```bash
+docker run --rm -v "$PWD/telemetry:/t:ro" --entrypoint promtool \
+  prom/prometheus:v3.6.0 test rules /t/alerts.test.yml
+```
 
 ## Tier 2c: producers report, OPA decides (off in this stack)
 
