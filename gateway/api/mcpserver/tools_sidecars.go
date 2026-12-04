@@ -100,14 +100,24 @@ func registerSidecarTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "sidecars_fleet_status",
 		Description: "Summarize the organization's sidecar fleet: counts by status, version and config owner, " +
-			"the stale count, and the sidecars that match the filters, problems first. Admin only.",
+			"the stale count, and the sidecars that match the filters, problems first. " +
+			"refused means a sidecar kept its old configuration, for example because a listener could not start; " +
+			"last_error says why. stale means no handshake in the last 3 minutes. Admin only.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &openWorld},
 	}, sidecarsFleetStatusHandler)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "sidecars_get",
 		Description: "Get one sidecar by name or ID: status, version, last error, listeners, " +
-			"and the rules bound to each listener. Admin only.",
+			"and the rules bound to each listener. To find a stopped listener: a listener that a configuration " +
+			"edit added and that could not start makes the status refused, with last_error naming the listener " +
+			"and its host; a sidecar with no handshake in the last 3 minutes is stale, and one that never connected " +
+			"is waiting. For a listener's traffic, call sessions_list with sidecar, listener and status open: an " +
+			"open session is a connection whose end the gateway has not recorded, and metadata.sidecar.last_event_at " +
+			"is when the gateway last received its events. " +
+			fmt.Sprintf("A stopped sidecar's sessions stay open for up to %d minutes, ", int(services.SidecarUnseenAfter.Minutes())) +
+			"so check that the sidecar is not stale. The list sorts by start time, so a long-lived " +
+			"connection is not first. No open session can also mean an idle listener. Admin only.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &openWorld},
 	}, sidecarsGetHandler)
 
