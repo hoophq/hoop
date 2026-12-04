@@ -87,14 +87,14 @@ export function ApproverCard({ card, ...props }) {
   )
 }
 
-// The card stack under a level that holds for approval: the Approver card
-// first, the action's main choice, then the AI policy settings card
-// (`policy`). Its rules still apply before the approval; its helper says so.
+// The card stack under a level that holds for approval: the AI policy
+// settings card (`policy`) first, since its rules apply before the approval
+// (f20), then the Approver card.
 export default function LevelApprover({ policy, ...props }) {
   const approver = {
     key: 'approver',
     configured: approverConfigured(props.approval),
     render: (card) => <ApproverCard card={card} {...props} />,
   }
-  return <CardStack cards={[approver, policy].filter(Boolean)} />
+  return <CardStack cards={[policy, approver].filter(Boolean)} />
 }
