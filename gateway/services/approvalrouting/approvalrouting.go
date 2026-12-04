@@ -20,6 +20,7 @@ import (
 
 	laia "github.com/hoophq/hoop/common/aianalyzer"
 	"github.com/hoophq/hoop/common/log"
+	"github.com/hoophq/hoop/gateway/aianalyzer"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/storagev2/types"
 	"github.com/hoophq/hoop/sidecar/daemon"
@@ -147,12 +148,7 @@ func orgClient(ctx context.Context, db *gorm.DB, orgID string) (laia.LLMClient, 
 	if err != nil {
 		return nil, err
 	}
-	return laia.NewLLMClient(laia.ProviderConfig{
-		Provider: provider.Provider,
-		APIURL:   provider.ApiUrl,
-		APIKey:   provider.ApiKey,
-		Model:    provider.Model,
-	})
+	return laia.NewLLMClient(aianalyzer.ProviderConfig(provider))
 }
 
 // RouteReview selects the groups of a new review and the users and channels

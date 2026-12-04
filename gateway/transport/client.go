@@ -461,6 +461,13 @@ func getAISessionAnalyzerParams(pctx *plugintypes.Context) (*pb.AISessionAnalyze
 		}
 		return nil, fmt.Errorf("failed obtaining ai provider: %w", err)
 	}
+	// The agent cannot sign requests to the model Hoop hosts: no released
+	// agent knows the hoop provider. The gateway paths use it; this one skips.
+	if provider.Provider == models.AIProviderHoop {
+		log.With("sid", pctx.SID, "connection", pctx.ConnectionName).
+			Warnf("ai session analyzer rule %q is skipped on this connection: the agent cannot use the Hoop-hosted model", rule.Name)
+		return nil, nil
+	}
 
 	params := &pb.AISessionAnalyzerParams{
 		RuleName:         rule.Name,

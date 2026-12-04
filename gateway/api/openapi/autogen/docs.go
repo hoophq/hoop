@@ -13375,7 +13375,6 @@ const docTemplate = `{
         "openapi.AIProviderRequest": {
             "type": "object",
             "required": [
-                "model",
                 "provider"
             ],
             "properties": {
@@ -13390,7 +13389,7 @@ const docTemplate = `{
                     "example": "https://api.openai.com/v1"
                 },
                 "model": {
-                    "description": "Model to use",
+                    "description": "Model to use. Required, except for hoop: the model Hoop hosts, with no api_url or api_key",
                     "type": "string",
                     "example": "gpt-4o"
                 },
@@ -13398,6 +13397,7 @@ const docTemplate = `{
                     "description": "Name for the AI provider",
                     "type": "string",
                     "enum": [
+                        "hoop",
                         "openai",
                         "anthropic",
                         "azure-openai",

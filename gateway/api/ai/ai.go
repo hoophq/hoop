@@ -23,16 +23,20 @@ import (
 
 func validateProviderRequest(p openapi.AIProviderRequest) error {
 	switch p.Provider {
-	case "openai", "anthropic":
+	case models.AIProviderHoop:
 		return nil
+	case "openai", "anthropic":
 	case "azure-openai", "custom":
 		if p.ApiUrl == nil || *p.ApiUrl == "" {
 			return fmt.Errorf("api_url is required for provider %s", p.Provider)
 		}
-		return nil
 	default:
 		return fmt.Errorf("unsupported provider: %s", p.Provider)
 	}
+	if p.Model == "" {
+		return fmt.Errorf("model is required for provider %s", p.Provider)
+	}
+	return nil
 }
 
 func validateRiskTier(orgID uuid.UUID, level string, tier openapi.AISessionAnalyzerRiskTier) error {
@@ -168,6 +172,10 @@ func UpsertSessionAnalyzerProvider(c *gin.Context) {
 		return
 	}
 
+	// The hosted model stores no URL and no key; its model is fixed.
+	if req.Provider == models.AIProviderHoop {
+		req.ApiUrl, req.ApiKey, req.Model = nil, nil, sidecaranalyzer.HostedModel
+	}
 	p, err := models.UpsertAIProvider(orgID, models.AISessionAnalyzerFeature, req.Provider, req.ApiUrl, req.ApiKey, req.Model)
 	if err != nil {
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed upserting AI provider: %v", err)

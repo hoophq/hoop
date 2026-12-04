@@ -13,12 +13,44 @@ package aianalyzer
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 
 	laia "github.com/hoophq/hoop/common/aianalyzer"
 	"github.com/hoophq/hoop/gateway/models"
+	sidecaranalyzer "github.com/hoophq/hoop/sidecar/analyzer"
+	"github.com/hoophq/libhoop/hostedllm"
 )
+
+// hostedBaseURL is the OpenAI base URL of the model Hoop hosts: the SDK posts
+// to <base>chat/completions, the path the signature covers.
+var hostedBaseURL = strings.TrimSuffix(sidecaranalyzer.HostedEndpoint, "chat/completions")
+
+// hostedClient is shared: its transport keeps the clock offset the proxy
+// reports, so one correction serves every later call.
+var hostedClient = &http.Client{Transport: &hostedllm.Transport{}}
+
+// ProviderConfig maps a stored provider to the engine's config. The Hoop
+// provider is the hosted model (DEP-161): the OpenAI dialect, no API key, and
+// every request signed by libhoop's hostedllm transport, as a sidecar does.
+func ProviderConfig(p *models.AIProvider) laia.ProviderConfig {
+	if p.Provider != models.AIProviderHoop {
+		return laia.ProviderConfig{Provider: p.Provider, APIURL: p.ApiUrl, APIKey: p.ApiKey, Model: p.Model}
+	}
+	base := hostedBaseURL
+	// The OpenAI client requires a key and sends it as a bearer token. The
+	// proxy authenticates by signature and strips it.
+	key := models.AIProviderHoop
+	return laia.ProviderConfig{
+		Provider:   "custom",
+		APIURL:     &base,
+		APIKey:     &key,
+		Model:      sidecaranalyzer.HostedModel,
+		HTTPClient: hostedClient,
+	}
+}
 
 // RiskLevel re-exports the engine's risk level so existing gateway callers keep
 // their type without importing libhoop directly.
@@ -68,12 +100,7 @@ func AnalyzeSession(ctx context.Context, orgID uuid.UUID, content string, custom
 		return nil, fmt.Errorf("session analyzer: failed to load ai provider: %w", err)
 	}
 
-	client, err := laia.NewLLMClient(laia.ProviderConfig{
-		Provider: provider.Provider,
-		APIURL:   provider.ApiUrl,
-		APIKey:   provider.ApiKey,
-		Model:    provider.Model,
-	})
+	client, err := laia.NewLLMClient(ProviderConfig(provider))
 	if err != nil {
 		return nil, fmt.Errorf("session analyzer: failed to create ai client: %w", err)
 	}
@@ -96,12 +123,7 @@ func AnalyzeSessionAgentic(ctx context.Context, orgID uuid.UUID, content, custom
 		return nil, fmt.Errorf("session analyzer: failed to load ai provider: %w", err)
 	}
 
-	client, err := laia.NewLLMClient(laia.ProviderConfig{
-		Provider: provider.Provider,
-		APIURL:   provider.ApiUrl,
-		APIKey:   provider.ApiKey,
-		Model:    provider.Model,
-	})
+	client, err := laia.NewLLMClient(ProviderConfig(provider))
 	if err != nil {
 		return nil, fmt.Errorf("session analyzer: failed to create ai client: %w", err)
 	}

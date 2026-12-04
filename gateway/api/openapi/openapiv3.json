@@ -303,13 +303,14 @@
             "type": "string"
           },
           "model": {
-            "description": "Model to use",
+            "description": "Model to use. Required, except for hoop: the model Hoop hosts, with no api_url or api_key",
             "example": "gpt-4o",
             "type": "string"
           },
           "provider": {
             "description": "Name for the AI provider",
             "enum": [
+              "hoop",
               "openai",
               "anthropic",
               "azure-openai",
@@ -320,7 +321,6 @@
           }
         },
         "required": [
-          "model",
           "provider"
         ],
         "type": "object"

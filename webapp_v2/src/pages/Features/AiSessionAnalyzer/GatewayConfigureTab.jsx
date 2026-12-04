@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { Box, Group, SimpleGrid, Stack } from '@mantine/core'
-import { PencilRuler } from 'lucide-react'
+import { Box, Group, SimpleGrid, Stack, Text } from '@mantine/core'
+import { PencilRuler, TriangleAlert } from 'lucide-react'
+import Alert from '@/components/Alert'
 import Button from '@/components/Button'
 import DocsBtnCallOut from '@/components/DocsBtnCallOut'
 import PasswordInput from '@/components/PasswordInput'
@@ -13,6 +14,14 @@ import SectionRow from './components/SectionRow'
 // The logos live in the CLJS bundle: `/images` is proxied to shadow-cljs in dev
 // and served by the gateway in production, so nothing needs copying here.
 const PROVIDERS = [
+  {
+    // The model Hoop hosts (DEP-161). The gateway signs each request, so it
+    // takes no model, URL or key.
+    id: 'hoop',
+    label: 'Hoop',
+    image: '/images/hoop-branding/SVG/hoop-symbol_black.svg',
+    hosted: true,
+  },
   {
     id: 'azure-openai',
     label: 'Azure OpenAI',
@@ -40,7 +49,7 @@ const PROVIDERS = [
   },
 ]
 
-const DEFAULT_PROVIDER = 'openai'
+const DEFAULT_PROVIDER = 'hoop'
 
 const emptyDraft = () => ({ model: '', apiKey: '', apiUrl: '' })
 
@@ -91,6 +100,10 @@ export default function GatewayConfigureTab({ onSaved, mixed = false }) {
   }
 
   const handleSave = async () => {
+    if (selected.hosted) {
+      await save({ provider: providerId })
+      return
+    }
     if (!draft.model.trim()) {
       showSnackbar({ level: 'error', text: 'Model is required.' })
       return
@@ -104,7 +117,7 @@ export default function GatewayConfigureTab({ onSaved, mixed = false }) {
       return
     }
 
-    const { ok, error } = await saveProvider({
+    await save({
       provider: providerId,
       model: draft.model,
       api_key: draft.apiKey,
@@ -112,7 +125,10 @@ export default function GatewayConfigureTab({ onSaved, mixed = false }) {
       // sent so switching from a custom provider clears the previous value.
       api_url: selected.requiresApiUrl ? draft.apiUrl : '',
     })
+  }
 
+  const save = async (payload) => {
+    const { ok, error } = await saveProvider(payload)
     if (ok) {
       showSnackbar({ level: 'success', text: 'Configuration saved.' })
       onSaved?.()
@@ -127,10 +143,7 @@ export default function GatewayConfigureTab({ onSaved, mixed = false }) {
 
   return (
     <Stack gap="xxlAlt" pb="xl">
-      <SectionRow
-        title="Select your provider"
-        description={mixed ? PROVIDER_HELP + PROVIDER_SCOPE : PROVIDER_HELP}
-      >
+      <SectionRow title="Select your provider" description={mixed ? PROVIDER_HELP + PROVIDER_SCOPE : PROVIDER_HELP}>
         <Box maw={600}>
           <SimpleGrid cols={{ base: 1, xs: 2, md: 3 }} spacing="sm">
             {PROVIDERS.map((p) => (
@@ -147,43 +160,57 @@ export default function GatewayConfigureTab({ onSaved, mixed = false }) {
         </Box>
       </SectionRow>
 
-      <SectionRow
-        title={`${selected.label} configuration`}
-        description="Set your provider model and API key to enable AI features."
-        callout={
-          selected.docsUrl && (
-            <DocsBtnCallOut text="See supported AI models" href={selected.docsUrl} />
-          )
-        }
-      >
-        <Stack gap="md" maw={600}>
-          {selected.requiresApiUrl && (
+      {selected.hosted ? (
+        <SectionRow title="Hoop model" description="Hoop hosts this model. It needs no model name or API key.">
+          <Stack gap="md" maw={600}>
+            <Alert color="yellow" variant="light" icon={<TriangleAlert size={16} />}>
+              <Text size="sm">
+                Session text, which can contain personal data, is sent to Hoop for classification. To keep it in your
+                network, select another provider. HTTP and MCP connections are not analyzed with this model yet.
+              </Text>
+            </Alert>
+            <Group justify="flex-start">
+              <Button onClick={handleSave} loading={submitting} disabled={submitting}>
+                Save
+              </Button>
+            </Group>
+          </Stack>
+        </SectionRow>
+      ) : (
+        <SectionRow
+          title={`${selected.label} configuration`}
+          description="Set your provider model and API key to enable AI features."
+          callout={selected.docsUrl && <DocsBtnCallOut text="See supported AI models" href={selected.docsUrl} />}
+        >
+          <Stack gap="md" maw={600}>
+            {selected.requiresApiUrl && (
+              <TextInput
+                label="API URL"
+                placeholder="https://your-endpoint.openai.azure.com/"
+                value={draft.apiUrl}
+                onChange={(e) => setField({ apiUrl: e.currentTarget.value })}
+              />
+            )}
             <TextInput
-              label="API URL"
-              placeholder="https://your-endpoint.openai.azure.com/"
-              value={draft.apiUrl}
-              onChange={(e) => setField({ apiUrl: e.currentTarget.value })}
+              label="Model"
+              placeholder="Enter model name (e.g. gpt-4o)"
+              value={draft.model}
+              onChange={(e) => setField({ model: e.currentTarget.value })}
             />
-          )}
-          <TextInput
-            label="Model"
-            placeholder="Enter model name (e.g. gpt-4o)"
-            value={draft.model}
-            onChange={(e) => setField({ model: e.currentTarget.value })}
-          />
-          <PasswordInput
-            label="API Key"
-            placeholder="Insert your API Key"
-            value={draft.apiKey}
-            onChange={(e) => setField({ apiKey: e.currentTarget.value })}
-          />
-          <Group justify="flex-start">
-            <Button onClick={handleSave} loading={submitting} disabled={submitting}>
-              Save
-            </Button>
-          </Group>
-        </Stack>
-      </SectionRow>
+            <PasswordInput
+              label="API Key"
+              placeholder="Insert your API Key"
+              value={draft.apiKey}
+              onChange={(e) => setField({ apiKey: e.currentTarget.value })}
+            />
+            <Group justify="flex-start">
+              <Button onClick={handleSave} loading={submitting} disabled={submitting}>
+                Save
+              </Button>
+            </Group>
+          </Stack>
+        </SectionRow>
+      )}
     </Stack>
   )
 }

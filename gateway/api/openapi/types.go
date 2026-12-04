@@ -4300,13 +4300,13 @@ type AccessRequestRuleRequest struct {
 
 type AIProviderRequest struct {
 	// Name for the AI provider
-	Provider string `json:"provider" binding:"required" enums:"openai,anthropic,azure-openai,custom" example:"openai"`
+	Provider string `json:"provider" binding:"required" enums:"hoop,openai,anthropic,azure-openai,custom" example:"openai"`
 	// Base URL of the AI API
 	ApiUrl *string `json:"api_url" example:"https://api.openai.com/v1"`
 	// API key for authentication
 	ApiKey *string `json:"api_key" example:"sk-..."`
-	// Model to use
-	Model string `json:"model" binding:"required" example:"gpt-4o"`
+	// Model to use. Required, except for hoop: the model Hoop hosts, with no api_url or api_key
+	Model string `json:"model" example:"gpt-4o"`
 }
 
 type AIProviderResponse struct {
