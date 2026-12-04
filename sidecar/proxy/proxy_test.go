@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -459,6 +460,71 @@ func TestHTTPPooledConnectionAttributesEachCaller(t *testing.T) {
 	}
 	if len(sessions) != 2 || !principals["alice@example.com"] || !principals["bob@example.com"] {
 		t.Errorf("statement sessions = %v, want one for alice and one for bob", sessions)
+	}
+}
+
+// An http lane swaps per request in its codec, so the relay resolves the
+// lane's credential once for the session record. A lane whose credential
+// does not resolve still opens the session, and names none.
+func TestHTTPSessionStartNamesTheCredential(t *testing.T) {
+	const ok = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n"
+	cases := []struct {
+		name   string
+		choose func(context.Context) (proxy.Credential, error)
+		want   map[string]string
+	}{
+		{"resolved", func(context.Context) (proxy.Credential, error) {
+			return proxy.Credential{Name: "lane", User: "svc", Password: "pw"}, nil
+		}, map[string]string{"credential": "lane", "upstream_user": "svc"}},
+		{"not resolved", func(context.Context) (proxy.Credential, error) {
+			return proxy.Credential{}, fmt.Errorf("no credential rule matches: %w", proxy.ErrLoginRefused)
+		}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			up := newEchoUpstream(t, []byte(ok))
+			sink := audit.NewMemorySink(64)
+			srv := startServer(t, proxy.Config{
+				Upstream:         up.addr(),
+				Protocol:         inspect.HTTP,
+				Connection:       "api",
+				Audit:            sink,
+				SelectCredential: tc.choose,
+			})
+
+			c, err := net.Dial("tcp", srv.Addr().String())
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			defer c.Close()
+			if _, err := c.Write([]byte("GET / HTTP/1.1\r\nHost: api\r\n\r\n")); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			c.SetReadDeadline(time.Now().Add(2 * time.Second))
+			buf := make([]byte, len(ok))
+			if _, err := io.ReadFull(c, buf); err != nil || string(buf) != ok {
+				t.Fatalf("response %q, %v", buf, err)
+			}
+			c.Close()
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) && !hasKind(sink.Events(), audit.KindSessionEnd) {
+				time.Sleep(10 * time.Millisecond)
+			}
+
+			starts := 0
+			for _, ev := range sink.Events() {
+				if ev.Kind != audit.KindSessionStart {
+					continue
+				}
+				starts++
+				if !maps.Equal(ev.Metadata, tc.want) {
+					t.Errorf("session_start metadata = %v, want %v", ev.Metadata, tc.want)
+				}
+			}
+			if starts != 1 {
+				t.Errorf("session_start rows = %d, want 1", starts)
+			}
+		})
 	}
 }
 

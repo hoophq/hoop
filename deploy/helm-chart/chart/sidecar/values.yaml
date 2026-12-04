@@ -209,6 +209,52 @@ controlPlane:
   # An integer, at least 600: Kubernetes refuses less.
   tokenExpirationSeconds: 3600
 
+# -- The SPIFFE Workload API socket, read by the `spiffe` credential source
+# (`credentials.spiffe` in the config document), which presents an X509-SVID
+# to a database. `enabled: true` mounts it read-only at /run/spire/sockets;
+# the relay reads SPIFFE_ENDPOINT_SOCKET=unix:///run/spire/sockets/agent.sock,
+# the name the SPIRE agent binds by default.
+#
+# Two ways to reach the socket. Empty `socketHostPath` uses the SPIFFE CSI
+# driver (`csi.spiffe.io`, the spire helm chart installs it): the kubelet
+# mounts the agent's socket directory per pod and no hostPath is needed, so
+# the pod runs under a restricted PodSecurity level. A path uses hostPath
+# instead, for a cluster whose SPIRE agent is a DaemonSet with no CSI driver:
+# the directory the agent binds on every node, usually /run/spire/sockets.
+spiffe:
+  enabled: false
+  socketHostPath: ''
+
+# -- Secrets the config document's credential pools read by path, one volume
+# and one read-only mount per entry. For `secret_files` (user/password files),
+# `x509` (client certificate and key) and the kerberos keytab. The relay
+# refuses a credential file that is group- or world-readable, so
+# `defaultMode` defaults to 0400 here; set it only to narrow further.
+#
+# `extraVolumes` can mount the same thing; this block exists so a pool entry
+# and the Secret behind it are declared the same way in every values file,
+# and so the mode cannot be forgotten.
+credentials:
+  secretMounts: []
+  # - name: appdb-rw
+  #   secretName: appdb-rw           # keys: user, password
+  #   mountPath: /run/secrets/appdb-rw
+  #   defaultMode: 0400
+
+# -- The Kerberos credential cache the `kerberos` credential source reads
+# (`credentials.kerberos.cache` in the config document). Exactly one of
+# `hostPath` and `secretName`, or neither:
+#   hostPath    a cache a node-level sssd or kinit keeps fresh. A directory
+#               (sssd's /var/lib/sss/db, or a per-host /run/krb5) or one file
+#   secretName  a Secret holding a long-lived cache, mounted 0400
+# Either lands at `mountPath`, read-only. A keytab is a file: mount it with
+# `credentials.secretMounts` and name it in `credentials.kerberos.keytab`.
+kerberos:
+  ccache:
+    hostPath: ''
+    secretName: ''
+    mountPath: /run/krb5
+
 # -- Usage analytics. A release build reports anonymous usage to Segment —
 # counts and config shape, never statement text, identities, rule names or
 # addresses; see "Usage analytics" in sidecar/README.md. Every identity is

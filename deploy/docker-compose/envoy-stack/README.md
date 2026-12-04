@@ -144,6 +144,12 @@ lane, which stops, while a `psql` session on `appdb` stays open through all
 of it. The sidecar re-reads the file on a ten-second stat or on `SIGHUP`,
 with no restart.
 
+[`credentials/`](credentials/README.md) swaps the login on the `appdb`
+lane: the client sends any login user and no password, OPA picks a
+credential from the lane's pool by the lane's `context`, and the sidecar
+logs in upstream as a database role it reads from files. The audit trail
+names the credential and the upstream user.
+
 **The running transport.** `/stats` reports the address each lane bound, so
 you can read it off the process instead of the config:
 

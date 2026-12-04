@@ -167,6 +167,10 @@ type sidecarIdentity struct {
 	Mirrors map[string]string
 }
 
+// credentialMetadataKey is the per-session fact a credential swap writes on
+// every event; the last value seen lands in metadata.sidecar.
+const credentialMetadataKey = "credential"
+
 // sidecarSessionPlan is the writes one session's events turn into, applied in
 // field order by applySidecarSessionPlan.
 type sidecarSessionPlan struct {
@@ -271,6 +275,12 @@ func planSidecarSession(sc sidecarIdentity, sessionID string, prior *models.Side
 		}
 		plan.Create = sess
 		startedAt = sess.CreatedAt
+	}
+
+	for _, e := range fresh {
+		if v, ok := e.Event.Metadata[credentialMetadataKey]; ok && v != "" {
+			plan.Sidecar[credentialMetadataKey] = pgText(v)
+		}
 	}
 
 	stream := sidecarStream{

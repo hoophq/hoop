@@ -749,6 +749,10 @@ func (c *filteringCodec) Filter(_ inspect.Direction, data []byte) ([]byte, error
 		return nil, nil
 	case "broken":
 		return nil, errors.New("negotiation is malformed")
+	case "hello mallory":
+		return nil, &inspect.SwapRefusal{Request: "Hello mallory", User: "mallory", Reason: errors.New("no credential rule matches")}
+	case "swap":
+		return nil, &inspect.SwapRefusal{Request: "GET /v1/items", Reason: errors.New("no credential rule matches")}
 	default:
 		return bytes.ToUpper(data), nil
 	}
@@ -943,6 +947,50 @@ func TestGateFailsClosedWhenStreamFilterFails(t *testing.T) {
 	}
 	if len(codec.decoded) != 0 {
 		t.Fatalf("decoder saw bytes after filter failure: %q", codec.decoded)
+	}
+}
+
+// A filter that could present no upstream credential refuses under rule
+// "credential", for the running session. A terminated login names its user
+// in login.user; a request names none.
+func TestGateFilesASwapRefusalUnderRuleCredential(t *testing.T) {
+	for _, tc := range []struct {
+		in        string
+		statement string
+		user      string
+	}{
+		{"hello mallory", "Hello mallory", "mallory"},
+		{"swap", "GET /v1/items", ""},
+	} {
+		t.Run(tc.in, func(t *testing.T) {
+			sink := &recordingSink{}
+			sess := newSession()
+			g, err := gate.New(sess, gate.Config{
+				Protocol:     inspect.Postgres,
+				Audit:        sink,
+				CodecFactory: func() inspect.Codec { return &filteringCodec{} },
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			d := g.Request(context.Background(), []byte(tc.in))
+			if d.Allowed || d.Rule != "credential" || !strings.Contains(d.Message, "no credential rule matches") {
+				t.Fatalf("decision = %+v", d)
+			}
+			ev := sink.find(audit.KindViolation)
+			if ev == nil {
+				t.Fatal("no violation recorded")
+			}
+			if ev.Rule != "credential" || ev.Allowed || ev.Statement != tc.statement {
+				t.Fatalf("violation = rule %q allowed %v statement %q", ev.Rule, ev.Allowed, ev.Statement)
+			}
+			if ev.SessionID != sess.ID {
+				t.Fatalf("violation session = %q, want the running session %q", ev.SessionID, sess.ID)
+			}
+			if got := ev.Metadata["login.user"]; got != tc.user {
+				t.Fatalf("login.user = %q, want %q", got, tc.user)
+			}
+		})
 	}
 }
 
