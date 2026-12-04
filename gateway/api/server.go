@@ -54,6 +54,7 @@ import (
 	reviewapi "github.com/hoophq/hoop/gateway/api/review"
 	apirulepacks "github.com/hoophq/hoop/gateway/api/rulepacks"
 	apirunbooks "github.com/hoophq/hoop/gateway/api/runbooks"
+	apiscim "github.com/hoophq/hoop/gateway/api/scim"
 	searchapi "github.com/hoophq/hoop/gateway/api/search"
 	apiserverconfig "github.com/hoophq/hoop/gateway/api/serverconfig"
 	apiserverinfo "github.com/hoophq/hoop/gateway/api/serverinfo"
@@ -371,6 +372,16 @@ func (api *Api) buildSidecarRoutes(r *apiroutes.Router) {
 		r.AuthMiddleware,
 		api.AuditMiddleware(),
 		apisidecar.PutSlackChannels)
+	// The people responsible for the sidecar.
+	r.GET("/sidecars/:nameOrID/owners",
+		apiroutes.AdminOnlyAccessRole,
+		r.AuthMiddleware,
+		apisidecar.GetOwners)
+	r.PUT("/sidecars/:nameOrID/owners",
+		apiroutes.AdminOnlyAccessRole,
+		r.AuthMiddleware,
+		api.AuditMiddleware(),
+		apisidecar.PutOwners)
 }
 
 // sidecarOf names the sidecar a request authenticated as, for the telemetry
@@ -497,6 +508,15 @@ func (api *Api) buildRoutes(r *apiroutes.Router) {
 		r.AuthMiddleware,
 		api.TrackRequest(analytics.EventUpdateUser),
 		userapi.PatchSlackID)
+	// Every role links its own Slack user: see the role note below.
+	r.GET("/users/self/slack/link",
+		apiroutes.ReadOnlyAccessRole,
+		r.AuthMiddleware,
+		userapi.GetSlackLink)
+	r.POST("/users/self/slack/link",
+		apiroutes.ReadOnlyAccessRole,
+		r.AuthMiddleware,
+		userapi.PostSlackLink)
 	// Every role answers the onboarding origin survey, which is what
 	// ReadOnlyAccessRole grants: omitting the role middleware would deny
 	// auditors, since isGroupAllowed only lets that group through routes that
@@ -530,6 +550,23 @@ func (api *Api) buildRoutes(r *apiroutes.Router) {
 		r.AuthMiddleware,
 		api.AuditMiddleware(),
 		userapi.DeleteGroup)
+
+	// SCIM 2.0 provisioning: admin token management and RFC 7644 endpoints.
+	r.GET("/scim/token",
+		apiroutes.AdminOnlyAccessRole,
+		r.AuthMiddleware,
+		apiscim.GetTokenStatus)
+	r.POST("/scim/token",
+		apiroutes.AdminOnlyAccessRole,
+		r.AuthMiddleware,
+		api.AuditMiddleware(),
+		apiscim.CreateOrRotateToken)
+	r.DELETE("/scim/token",
+		apiroutes.AdminOnlyAccessRole,
+		r.AuthMiddleware,
+		api.AuditMiddleware(),
+		apiscim.DeleteToken)
+	apiscim.RegisterSCIMRoutes(r)
 
 	r.GET("/serviceaccounts",
 		apiroutes.ReadOnlyAccessRole,

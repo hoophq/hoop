@@ -1122,7 +1122,9 @@ func TestASlackIDReadErrorIsNotShownToTheApprovalViewers(t *testing.T) {
 
 	rev := seedStatusReview(t, sc, models.ReviewStatusPending)
 	const secret = "host=QuixoticDBHost user=hoop database=hoopdb"
-	failQueries(t, func(sql string) bool { return strings.Contains(sql, "SELECT id, slack_id FROM private.users") },
+	failQueries(t, func(sql string) bool {
+		return strings.Contains(sql, "SELECT id, slack_id") && strings.Contains(sql, "FROM private.users")
+	},
 		errors.New("failed to connect to `"+secret+"`"))
 	approvalrouting.Notify(context.Background(), models.DB, statusTestOrgID, d,
 		approvalrouting.ReviewCard{ReviewID: rev.ID, SessionID: rev.SessionID, Groups: []string{"sre"}},

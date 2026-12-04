@@ -1,0 +1,10 @@
+# Alertmanager receives what telemetry/alerts.yml fires. This stack sends no
+# notification: read the alerts at http://localhost:9093. To get them in
+# Slack, PagerDuty or a webhook, add a receiver here and point the route at
+# it.
+route:
+  receiver: none
+  group_by: [alertname, deployment_environment]
+
+receivers:
+  - name: none
