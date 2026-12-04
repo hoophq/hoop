@@ -61,7 +61,8 @@ only; nothing scrapes the gateway. The keys are the standard `OTEL_*`
 variables with a `HOOP_` prefix, with the same transports as the sidecar
 `telemetry` block, so one collector serves both. A malformed value does not
 stop the gateway: it logs a warning and treats the value as unset. An invalid
-endpoint turns the export off.
+endpoint, or a CA file that cannot be read or holds no PEM certificate, turns
+the export off: the host trust store never replaces a CA you set.
 
 The gateway does not read the standard `OTEL_*` names. A platform can inject
 them into every pod (the EKS CloudWatch Observability add-on does), and an
@@ -77,7 +78,7 @@ export.
 | `config.HOOP_OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | `grpc` or `http/protobuf`. |
 | `config.HOOP_OTEL_EXPORTER_OTLP_HEADERS` | empty | `key=value,key2=value2`, values URL-encoded. Sent on every export: an `authorization` header for a vendor. |
 | `config.HOOP_OTEL_EXPORTER_OTLP_INSECURE` | `false` | `true` sends a `host:port` endpoint in the clear. A URL's scheme decides for itself. |
-| `config.HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE` | host trust store | Path, inside the container, of a PEM file with the collector's CA. |
+| `config.HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE` | host trust store | Path, inside the container, of a PEM file with the collector's CA. A file that cannot be read or holds no PEM certificate turns the export off. |
 | `config.HOOP_OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Milliseconds one export may take. |
 | `config.HOOP_OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Milliseconds between metric exports. |
 | `config.HOOP_OTEL_TRACES_SAMPLER` | empty | Empty sends no spans. Else a standard sampler, such as `parentbased_traceidratio`. |

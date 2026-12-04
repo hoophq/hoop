@@ -68,8 +68,11 @@ type OTLPExport struct {
 // HOOP_OTEL_EXPORTER_OTLP_ENDPOINT turns export on; every other variable
 // only tunes it. Without the endpoint no other variable is read. No value
 // stops the gateway: an invalid one is logged as a warning and treated as
-// unset, as the OpenTelemetry specification says for its own variables. An
-// invalid endpoint turns the export off.
+// unset, as the OpenTelemetry specification says for its own variables.
+// Two cases turn the export off instead, because a fallback would send the
+// signals and the headers to a collector the operator did not choose: an
+// invalid endpoint, and a certificate that cannot be read or holds no PEM
+// certificate (the host trust store would then vouch for the collector).
 //
 // The names are the standard OTEL_* ones with a HOOP_ prefix. The standard
 // names are never read: a platform can inject them into every pod (the EKS
@@ -116,22 +119,25 @@ func loadOTLPExport() *OTLPExport {
 		ignoreOTLP("HOOP_OTEL_EXPORTER_OTLP_ENDPOINT", err.Error(), "the OpenTelemetry export is off")
 		return nil
 	}
+	if ca := os.Getenv("HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE"); ca != "" {
+		const off = "the OpenTelemetry export is off"
+		pem, err := os.ReadFile(ca)
+		if err != nil {
+			ignoreOTLP("HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE", fmt.Sprintf("cannot read it, reason=%v", err), off)
+			return nil
+		}
+		if !x509.NewCertPool().AppendCertsFromPEM(pem) {
+			ignoreOTLP("HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE", fmt.Sprintf("%q holds no PEM certificate", ca), off)
+			return nil
+		}
+		cfg.CAFile = ca
+	}
 	switch v := os.Getenv("HOOP_OTEL_LOGS_EXPORTER"); v {
 	case "", "none":
 	case "otlp":
 		cfg.Logs = true
 	default:
 		ignoreOTLP("HOOP_OTEL_LOGS_EXPORTER", fmt.Sprintf("%q is not none or otlp", v), "no log records are sent")
-	}
-	if ca := os.Getenv("HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE"); ca != "" {
-		const instead = "using the host trust store"
-		if pem, err := os.ReadFile(ca); err != nil {
-			ignoreOTLP("HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE", fmt.Sprintf("cannot read it, reason=%v", err), instead)
-		} else if !x509.NewCertPool().AppendCertsFromPEM(pem) {
-			ignoreOTLP("HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE", fmt.Sprintf("%q holds no PEM certificate", ca), instead)
-		} else {
-			cfg.CAFile = ca
-		}
 	}
 	cfg.Headers = otlpPairs("HOOP_OTEL_EXPORTER_OTLP_HEADERS", "no headers are sent")
 	cfg.Resource = otlpPairs("HOOP_OTEL_RESOURCE_ATTRIBUTES", "no attributes are added")

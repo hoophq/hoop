@@ -198,11 +198,11 @@ func withDefaults(want OTLPExport) OTLPExport {
 
 // An invalid value does not stop the gateway: it is treated as unset, as
 // the OpenTelemetry specification says, and one warning names the
-// variable. An invalid endpoint turns the export off.
+// variable. An invalid endpoint or certificate turns the export off.
 func TestLoadOTLPExportIgnoresAnInvalidValue(t *testing.T) {
 	dir := t.TempDir()
 	notPEM := filepath.Join(dir, "not.pem")
-	require.NoError(t, os.WriteFile(notPEM, []byte("hello"), 0o600))
+	require.NoError(t, os.WriteFile(notPEM, []byte("s3cr3t, not a certificate"), 0o600))
 	const ep = "HOOP_OTEL_EXPORTER_OTLP_ENDPOINT"
 	for _, tc := range []struct {
 		env  string
@@ -213,8 +213,10 @@ func TestLoadOTLPExportIgnoresAnInvalidValue(t *testing.T) {
 		{"HOOP_OTEL_EXPORTER_OTLP_PROTOCOL", "http/json", &OTLPExport{Host: "c:4317"}},
 		{"HOOP_OTEL_EXPORTER_OTLP_INSECURE", "yes please", &OTLPExport{Host: "c:4317"}},
 		{"HOOP_OTEL_EXPORTER_OTLP_HEADERS", "a=b,c", &OTLPExport{Host: "c:4317"}},
-		{"HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE", "/nonexistent/ca.pem", &OTLPExport{Host: "c:4317"}},
-		{"HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE", notPEM, &OTLPExport{Host: "c:4317"}},
+		// A CA that cannot be used turns the export off: the host trust store
+		// must not vouch for the collector instead.
+		{"HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE", "/nonexistent/ca.pem", nil},
+		{"HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE", notPEM, nil},
 		{"HOOP_OTEL_EXPORTER_OTLP_TIMEOUT", "10s", &OTLPExport{Host: "c:4317"}},
 		{"HOOP_OTEL_METRIC_EXPORT_INTERVAL", "0", &OTLPExport{Host: "c:4317"}},
 		{"HOOP_OTEL_TRACES_SAMPLER", "sometimes", &OTLPExport{Host: "c:4317"}},
@@ -228,6 +230,7 @@ func TestLoadOTLPExportIgnoresAnInvalidValue(t *testing.T) {
 			cfg, warned := loadWarned(t)
 			require.Len(t, warned, 1)
 			assert.Contains(t, warned[0], "ignored "+tc.env+": ")
+			assert.NotContains(t, warned[0], "s3cr3t", "the warning holds no file content")
 			if tc.want == nil {
 				assert.Nil(t, cfg)
 				return
@@ -239,15 +242,16 @@ func TestLoadOTLPExportIgnoresAnInvalidValue(t *testing.T) {
 }
 
 // appconfig.Load does not stop on an invalid HOOP_OTEL_* value: every one
-// at once still loads, with the defaults; an invalid endpoint loads with
-// the export off.
+// at once still loads, with the defaults; an invalid endpoint or an
+// unreadable certificate loads with the export off.
 func TestLoadDoesNotStopOnAnInvalidOTLPValue(t *testing.T) {
 	for _, tc := range []struct {
-		name, endpoint string
-		wantOff        bool
+		name, endpoint, ca string
+		wantOff            bool
 	}{
-		{"every other value invalid", "c:4317", false},
-		{"invalid endpoint", "ftp://c:4317", true},
+		{"every other value invalid", "c:4317", "", false},
+		{"invalid endpoint", "ftp://c:4317", "", true},
+		{"unreadable certificate", "c:4317", "/nonexistent/ca.pem", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("POSTGRES_DB_URI", "postgres://u:p@localhost:5432/db")
@@ -256,7 +260,7 @@ func TestLoadDoesNotStopOnAnInvalidOTLPValue(t *testing.T) {
 				"HOOP_OTEL_EXPORTER_OTLP_PROTOCOL":    "http/json",
 				"HOOP_OTEL_EXPORTER_OTLP_INSECURE":    "yes please",
 				"HOOP_OTEL_EXPORTER_OTLP_HEADERS":     "Bearer s3cr3t",
-				"HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE": "/nonexistent/ca.pem",
+				"HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE": tc.ca,
 				"HOOP_OTEL_EXPORTER_OTLP_TIMEOUT":     "soon",
 				"HOOP_OTEL_METRIC_EXPORT_INTERVAL":    "-1",
 				"HOOP_OTEL_TRACES_SAMPLER":            "xray",
