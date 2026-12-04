@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -30,9 +31,13 @@ import (
 // to <base>chat/completions, the path the signature covers.
 var hostedBaseURL = strings.TrimSuffix(sidecaranalyzer.HostedEndpoint, "chat/completions")
 
+// hostedTimeout bounds one call to the hosted model. Some callers (the audit
+// plugin) pass a context with no deadline.
+const hostedTimeout = 60 * time.Second
+
 // hostedClient is shared: its transport keeps the clock offset the proxy
 // reports, so one correction serves every later call.
-var hostedClient = &http.Client{Transport: &hostedllm.Transport{}}
+var hostedClient = &http.Client{Transport: &hostedllm.Transport{}, Timeout: hostedTimeout}
 
 // ProviderConfig maps a stored provider to the engine's config. The Hoop
 // provider is the hosted model (DEP-161): the OpenAI dialect, no API key, and

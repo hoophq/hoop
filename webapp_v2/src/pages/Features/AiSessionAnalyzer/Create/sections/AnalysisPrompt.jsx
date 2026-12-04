@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { Stack, Text } from '@mantine/core'
 import Alert from '@/components/Alert'
-import { useAiSessionAnalyzerStore } from '../../store'
+import { selectPromptsLoading, useAiSessionAnalyzerStore } from '../../store'
 import PromptCard from '../../components/PromptCard'
 
 // The sidecars of `targets` whose own file sets analyzer.prompt: there it
@@ -20,28 +20,26 @@ function sidecarsWithOwnPrompt(targets, sidecars) {
 export default function AnalysisPrompt({ prompt, onChange, targets, sidecars }) {
   const guidance = useAiSessionAnalyzerStore((s) => s.sidecarPrompts.guidance)
   const status = useAiSessionAnalyzerStore((s) => s.systemPromptStatus)
+  const promptsLoading = useAiSessionAnalyzerStore(selectPromptsLoading)
   const fetchSystemPrompt = useAiSessionAnalyzerStore((s) => s.fetchSystemPrompt)
 
   useEffect(() => {
     fetchSystemPrompt()
   }, [fetchSystemPrompt])
 
-  if (status === 'error') {
-    return (
-      <Alert color="red" title="Failed to load the default prompt.">
-        Refresh the page to try again. A prompt you write here still replaces it.
-      </Alert>
-    )
-  }
-
   const ownPrompt = sidecarsWithOwnPrompt(targets, sidecars)
   return (
     <Stack gap="xs">
+      {status === 'error' && (
+        <Alert color="red" title="Failed to load the default prompt.">
+          Refresh the page to see it. You can still write a prompt for this rule.
+        </Alert>
+      )}
       <PromptCard
         prompt={prompt}
         onChange={onChange}
         defaultPrompt={guidance}
-        loading={status !== 'success'}
+        loading={promptsLoading}
         rulesNote="Hoop adds its output rules after this prompt."
       />
       {prompt === '' && ownPrompt.length > 0 && (

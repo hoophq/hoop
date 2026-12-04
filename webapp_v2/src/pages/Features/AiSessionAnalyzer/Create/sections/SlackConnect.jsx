@@ -40,6 +40,10 @@ const SLACK_MANIFEST = {
         'groups:write',
         'mpim:write',
         'chat:write.public',
+        // The gateway reads approvers' Slack accounts and emails (users.info,
+        // users.lookupByEmail) to verify who acts on a review.
+        'users:read',
+        'users:read.email',
       ],
     },
   },
@@ -58,8 +62,9 @@ const CREATE_APP_URL = `https://api.slack.com/apps?new_app=1&manifest_json=${enc
 const errorText = (error) => error?.response?.data?.message || error?.message
 
 // Saves the tokens on the slack plugin, as the Slack page does. PUT config
-// replaces every envvar, so the stored ones are kept. The gateway starts the
-// Slack app on save and refuses tokens it cannot start with.
+// replaces every envvar, so the stored ones are kept, except the channel: an
+// empty channel field removes a stored one. The gateway starts the Slack app
+// on save and refuses tokens it cannot start with.
 async function saveTokens(envvars) {
   let stored = {}
   try {
@@ -69,7 +74,8 @@ async function saveTokens(envvars) {
     if (error?.response?.status !== 404) throw error
     await pluginsService.create({ name: 'slack', connections: [] })
   }
-  await pluginsService.updateConfig('slack', { ...stored, ...envvars })
+  const { SLACK_CHANNEL: _channel, ...kept } = stored
+  await pluginsService.updateConfig('slack', { ...kept, ...envvars })
 }
 
 // Sets up the Slack app from the approver card, without leaving the form:

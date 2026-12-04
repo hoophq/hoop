@@ -6,7 +6,7 @@ import CardStack from '../../components/CardStack'
 import PromptCard from '../../components/PromptCard'
 import SettingsCard from '../../components/SettingsCard'
 import { APPROVER_RULE, approverConfigured } from '../useSidecarAiAnalyzerEditor'
-import { useAiSessionAnalyzerStore } from '../../store'
+import { selectPromptsLoading, useAiSessionAnalyzerStore } from '../../store'
 import ApprovalRouting from './ApprovalRouting'
 
 const APPROVER_ICONS = { [APPROVER_AI]: Bot, [APPROVER_HUMAN]: User }
@@ -41,7 +41,7 @@ function ApproverOption({ value, label, description, selected, onSelect }) {
 // file names its rule.
 function WhoApproves({ approval, approvalRule, groupOptions, groupsLoaded, onApprover, onChange }) {
   const defaultPrompt = useAiSessionAnalyzerStore((s) => s.sidecarPrompts.approval)
-  const promptStatus = useAiSessionAnalyzerStore((s) => s.systemPromptStatus)
+  const promptsLoading = useAiSessionAnalyzerStore(selectPromptsLoading)
   if (approval.approver === APPROVER_RULE) {
     return (
       <Text size="sm" c="dimmed">
@@ -69,8 +69,9 @@ function WhoApproves({ approval, approvalRule, groupOptions, groupsLoaded, onApp
           prompt={approval.prompt}
           onChange={(prompt) => onChange({ prompt })}
           defaultPrompt={defaultPrompt}
-          loading={promptStatus !== 'success'}
+          loading={promptsLoading}
           rulesNote="Hoop adds its fixed rules after this prompt."
+          bordered={false}
           placeholder="e.g. Approve only if the statement has a WHERE clause."
         />
       )}

@@ -21,7 +21,8 @@ const reflow = (text) =>
 // whether it is the default or a custom one; "View and edit full prompt"
 // opens the whole text. Text equal to the default saves as no prompt, so the
 // rule keeps following the default. `rulesNote` names what Hoop appends.
-export default function PromptCard({ prompt, onChange, defaultPrompt, loading, rulesNote, placeholder }) {
+// `bordered` is false inside a panel that already draws a border.
+export default function PromptCard({ prompt, onChange, defaultPrompt, loading, rulesNote, placeholder, bordered = true }) {
   const fallback = defaultPrompt ? reflow(defaultPrompt) : ''
   // The text in the open field. Emptying it keeps the field empty, and saves
   // as the default.
@@ -75,36 +76,40 @@ export default function PromptCard({ prompt, onChange, defaultPrompt, loading, r
     )
   }
 
+  const card = (
+    <Stack gap="sm">
+      <Group justify="space-between" align="center" wrap="nowrap">
+        <Group gap="xs" align="center">
+          <Text size="sm" fw={500}>
+            Prompt
+          </Text>
+          <Badge variant="light" color="gray">
+            {custom ? 'Custom' : 'Default'}
+          </Badge>
+        </Group>
+        <Button
+          variant="transparent"
+          size="xs"
+          px={0}
+          leftSection={<SquarePen size={14} />}
+          disabled={loading && !shown}
+          onClick={() => setDraft(shown)}
+        >
+          View and edit full prompt
+        </Button>
+      </Group>
+      <Text size="sm" c="dimmed" lineClamp={2}>
+        {shown || (loading ? 'Loading the default prompt...' : 'Failed to load the default prompt.')}
+      </Text>
+      <Text size="xs" c="dimmed">
+        {custom ? `Customized for this rule. ${rulesNote}` : rulesNote}
+      </Text>
+    </Stack>
+  )
+  if (!bordered) return card
   return (
     <Paper withBorder variant="subtle" p="md">
-      <Stack gap="sm">
-        <Group justify="space-between" align="center" wrap="nowrap">
-          <Group gap="xs" align="center">
-            <Text size="sm" fw={500}>
-              Prompt
-            </Text>
-            <Badge variant="light" color={custom ? 'indigo' : 'gray'}>
-              {custom ? 'Custom' : 'Default'}
-            </Badge>
-          </Group>
-          <Button
-            variant="transparent"
-            size="xs"
-            px={0}
-            leftSection={<SquarePen size={14} />}
-            disabled={loading && !shown}
-            onClick={() => setDraft(shown)}
-          >
-            View and edit full prompt
-          </Button>
-        </Group>
-        <Text size="sm" c="dimmed" lineClamp={2}>
-          {shown || (loading ? 'Loading the default prompt...' : 'Failed to load the default prompt.')}
-        </Text>
-        <Text size="xs" c="dimmed">
-          {custom ? `Customized for this rule. ${rulesNote}` : rulesNote}
-        </Text>
-      </Stack>
+      {card}
     </Paper>
   )
 }

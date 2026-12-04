@@ -5,7 +5,7 @@ import { HANDOFF_CHOICES, HANDOFF_HOLD } from '@/pages/sidecarRuleVocabulary'
 import CardStack from '../../components/CardStack'
 import PromptCard from '../../components/PromptCard'
 import SettingsCard from '../../components/SettingsCard'
-import { useAiSessionAnalyzerStore } from '../../store'
+import { selectPromptsLoading, useAiSessionAnalyzerStore } from '../../store'
 import { approverConfigured, handoffConfigured } from '../useSidecarAiAnalyzerEditor'
 import { ApproverCard } from './LevelApprover'
 
@@ -60,7 +60,7 @@ export default function LevelHandoff({
   onApproval,
 }) {
   const defaultPrompt = useAiSessionAnalyzerStore((s) => s.sidecarPrompts.handoff)
-  const promptStatus = useAiSessionAnalyzerStore((s) => s.systemPromptStatus)
+  const promptsLoading = useAiSessionAnalyzerStore(selectPromptsLoading)
   const holds = handoff.allowed.includes(HANDOFF_HOLD)
   const handoffCard = {
     key: 'handoff',
@@ -78,7 +78,7 @@ export default function LevelHandoff({
             prompt={handoff.prompt}
             onChange={onPrompt}
             defaultPrompt={defaultPrompt}
-            loading={promptStatus !== 'success'}
+            loading={promptsLoading}
             rulesNote="Hoop adds its fixed rules after this prompt."
             placeholder="e.g. Block any write that has no WHERE clause."
           />

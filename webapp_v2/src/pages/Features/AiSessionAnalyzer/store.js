@@ -313,3 +313,7 @@ useAuthStore.subscribe((state, prev) => {
     useAiSessionAnalyzerStore.getState().resetAccessRequestOverlap()
   }
 })
+
+// True while the default prompts are on their way. A failed fetch is not
+// loading: a prompt card then lets the admin write a prompt with no default.
+export const selectPromptsLoading = (s) => s.systemPromptStatus === 'idle' || s.systemPromptStatus === 'loading'

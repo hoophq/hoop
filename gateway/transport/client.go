@@ -431,7 +431,8 @@ func agentEnforcesAIAnalysis(connType pb.ConnectionType) bool {
 //   - the connection is not one the agent analyzes inline (the HTTP-family
 //     types and mcpproxy; DB/exec analysis runs gateway-side),
 //   - the connection has no analyzer rule (the feature is opt-in), or
-//   - no AI provider is configured for the org (can't analyze without one).
+//   - the org's provider is the model Hoop hosts, saved or by default: the
+//     agent cannot sign requests to it.
 func getAISessionAnalyzerParams(pctx *plugintypes.Context) (*pb.AISessionAnalyzerParams, error) {
 	if !featureflag.IsEnabled(pctx.OrgID, "experimental.http_session_analyzer") {
 		return nil, nil

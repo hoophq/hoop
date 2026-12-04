@@ -166,7 +166,7 @@ export default function GatewayConfigureTab({ onSaved, mixed = false }) {
             <Alert color="yellow" variant="light" icon={<TriangleAlert size={16} />}>
               <Text size="sm">
                 Session text, which can contain personal data, is sent to Hoop for classification. To keep it in your
-                network, select another provider. HTTP and MCP connections are not analyzed with this model yet.
+                network, select another provider. HTTP, Kubernetes and MCP connections are not analyzed with this model yet.
               </Text>
             </Alert>
             <Group justify="flex-start">
