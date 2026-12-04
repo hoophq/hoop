@@ -22,7 +22,7 @@ import (
 const (
 	sessionsSidecarIndex              = "index_sessions_sidecar"
 	sessionsDeniedIndex               = "index_sessions_denied"
-	sessionsSidecarDeniedIndexVersion = 158
+	sessionsSidecarDeniedIndexVersion = 159
 	planSidecarID                     = "00000000-0000-0000-0000-00000000f007"
 )
 
@@ -117,7 +117,7 @@ func TestSidecarAndDeniedFiltersUseTheirIndexes(t *testing.T) {
 	})
 }
 
-// Migration 000158 rolls both ways, and a gateway built before it still starts
+// Migration 000159 rolls both ways, and a gateway built before it still starts
 // on a database that has it.
 func TestSessionsSidecarDeniedIndexMigration(t *testing.T) {
 	if testing.Short() {
@@ -150,7 +150,7 @@ func TestSessionsSidecarDeniedIndexMigration(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(oldSource, e.Name()), data, 0o600))
 	}
 	require.NoError(t, modelsbootstrap.MigrateDB(inst.MigrateDSN(), oldSource),
-		"a gateway without 000158 must start on a database past it")
+		"a gateway without 000159 must start on a database past it")
 	require.Equal(t, 2, indexes("after old gateway"))
 
 	migrateTo(t, inst, func(m *migrate.Migrate) error { return m.Steps(-1) })
