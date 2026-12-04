@@ -2638,6 +2638,7 @@ A hold needs `grpc.capture_payload`:
 without it no message reaches the analyzer. The http consequences apply:
 
 - A message larger than `grpc.max_payload_bytes` denies without filing.
+  With `grpc.refuse_over_limit` it is refused before the hold.
 - A message carrying a request id, a nonce or a transaction id never matches
   twice. Metadata is not filed, so a trace header does not break a match.
 - The request headers reach the upstream before the gate decides; the message
@@ -3772,6 +3773,47 @@ mask rules, a method with no `string_fields` entry is refused
 such as a number at a path declared a string, refuse the response
 (`INTERNAL`). The listener form turns `raw` on; `string_fields` is set in the
 config file.
+
+**A message over the inspection limit.** `max_payload_bytes` (64 KiB
+unless set) cuts the rendering that policy, the analyzer and the audit trail
+read. It does not cut the message. By default the lane judges the first part
+and forwards the whole message, so a value after the cut reaches the
+upstream unseen by any rule. OPA can refuse such a message on
+`input.http.body_truncated`; a local rule cannot do it reliably.
+`refuse_over_limit` refuses it:
+
+```yaml
+    grpc:
+      descriptors: /etc/hoop/billing.pb
+      capture_payload: true
+      max_payload_bytes: 65536      # optional: the default
+      refuse_over_limit: true
+```
+
+- A request message whose rendering is longer than the limit does not
+  reach the upstream. The client gets `RESOURCE_EXHAUSTED`,
+  `request message larger than the inspection limit of 65536 bytes (grpc.max_payload_bytes)`,
+  and `x-hoop-denied: policy`.
+- No rule judges the message. The audit trail records a violation under
+  rule `inspection-limit`, with the same message.
+- On a stream, the messages before it reach the upstream. It and the
+  messages after it do not.
+- One exception until ENG-1238 lands: on a bidirectional stream where the
+  upstream already answered, the client gets `INTERNAL` without
+  `x-hoop-denied`. The refused message still never reaches the upstream.
+- It measures only the messages the lane renders. A message forwarded
+  before the schema loads (`discover.fail_open`), on a method the
+  descriptors do not define, or that the descriptors cannot decode (lenient
+  lane) is not measured.
+- The limit applies to the rendering (protojson, or the field-number JSON
+  of `raw`), not to the wire bytes. Escaped text makes a rendering longer
+  than its message.
+- Responses are not refused. A response over the limit is judged on its
+  first part and reaches the client whole.
+- It needs `capture_payload`: `-validate` refuses it without. It works with
+  `descriptors`, `raw`, `discover` (once the schema loads) and on `spanner`
+  lanes. A control plane serves it only to a sidecar that reports
+  `grpc_refuse_over_limit`.
 
 The Postgres codec is stateful because one `RowDescription` describes every
 `DataRow` after it, and those land in different TCP reads. That is why the
