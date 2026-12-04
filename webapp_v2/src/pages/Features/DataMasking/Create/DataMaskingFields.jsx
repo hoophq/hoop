@@ -24,13 +24,13 @@ import { ENTITY_TYPES, SSH_ONLY_STRATEGY, maskPreview } from '@/pages/sidecarRul
 import { useDataMaskingStore } from '../store'
 import {
   NO_COLUMNS_ON_MCP,
-  PRESET_OPTIONS,
   RULE_DRIVEN_PROVIDERS,
   entityOptionsFor,
+  getPresetValues,
   matchOptions,
   normalizeEntityName,
   presetFor,
-  presetValuesFor,
+  presetOptionsFor,
 } from '../helpers'
 import { emptyCustomEntity, emptyRule } from './useDataMaskingEditor'
 
@@ -98,9 +98,9 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, strategies, ss
             <Select
               label="Preset (optional)"
               placeholder="Fill the entity types from a preset"
-              data={PRESET_OPTIONS}
+              data={presetOptionsFor(agents)}
               value={presetFor(rule.entities)}
-              onChange={(k) => k && set({ entities: presetValuesFor(k, agents).slice(0, maxEntities ?? Infinity) })}
+              onChange={(k) => k && set({ entities: getPresetValues(k).slice(0, maxEntities ?? Infinity) })}
               allowDeselect={false}
             />
             <MultiSelect

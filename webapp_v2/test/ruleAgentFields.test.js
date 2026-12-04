@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { ENTITY_OPTIONS, entityOptionsFor, presetValuesFor } from '@/pages/Features/DataMasking/helpers'
+import {
+  ENTITY_OPTIONS,
+  PRESET_OPTIONS,
+  entityOptionsFor,
+  getPresetValues,
+  presetFor,
+  presetOptionsFor,
+} from '@/pages/Features/DataMasking/helpers'
 import { ENTITY_TYPES } from '@/pages/sidecarRuleVocabulary'
 import { guardrailDirections, showsAgentFields } from '@/utils/ruleSupport'
 
@@ -44,10 +51,21 @@ describe('entityOptionsFor', () => {
   })
 })
 
-describe('presetValuesFor', () => {
-  it('fills only sidecar entities without agents', () => {
-    for (const key of ['CONTACT_INFORMATION', 'FINANCIAL_DATA', 'NETWORK_IDENTIFIERS']) {
-      expect(presetValuesFor(key, false).every((v) => ENTITY_TYPES.includes(v))).toBe(true)
+describe('presetOptionsFor', () => {
+  it('lists every preset with agents', () => {
+    expect(presetOptionsFor(true)).toEqual(PRESET_OPTIONS)
+  })
+
+  // A preset the sidecar cannot fill whole would clear or half-fill the rule.
+  it('lists only presets the sidecar fills whole without agents', () => {
+    const options = presetOptionsFor(false)
+    expect(options.length).toBeGreaterThan(0)
+    expect(options.length).toBeLessThan(PRESET_OPTIONS.length)
+    for (const { value } of options) {
+      const values = getPresetValues(value)
+      expect(values.length).toBeGreaterThan(0)
+      expect(values.every((v) => ENTITY_TYPES.includes(v))).toBe(true)
+      expect(presetFor(values)).toBe(value)
     }
   })
 })
