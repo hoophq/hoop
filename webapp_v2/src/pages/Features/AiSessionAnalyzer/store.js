@@ -49,6 +49,8 @@ export const useAiSessionAnalyzerStore = create((set, get) => ({
   providerStatus: 'idle',
 
   systemPrompt: '',
+  // The sidecar's default prompts: risk guidance, hand-off and approval.
+  sidecarPrompts: { guidance: '', handoff: '', approval: '' },
   systemPromptStatus: 'idle',
 
   accessRequestRules: [],
@@ -139,7 +141,15 @@ export const useAiSessionAnalyzerStore = create((set, get) => ({
     set({ systemPromptStatus: 'loading' })
     try {
       const { data } = await aiSessionAnalyzerService.getSystemPrompt()
-      set({ systemPrompt: data?.prompt ?? '', systemPromptStatus: 'success' })
+      set({
+        systemPrompt: data?.prompt ?? '',
+        sidecarPrompts: {
+          guidance: data?.sidecar_guidance ?? '',
+          handoff: data?.sidecar_handoff_prompt ?? '',
+          approval: data?.sidecar_approval_prompt ?? '',
+        },
+        systemPromptStatus: 'success',
+      })
     } catch {
       set({ systemPromptStatus: 'error' })
     }

@@ -3,9 +3,10 @@ import { Bot, FileCheck2, User } from 'lucide-react'
 import Radio from '@/components/Radio'
 import { APPROVER_AI, APPROVER_HUMAN, APPROVERS } from '@/pages/sidecarRuleVocabulary'
 import CardStack from '../../components/CardStack'
-import PromptField from '../../components/PromptField'
+import PromptCard from '../../components/PromptCard'
 import SettingsCard from '../../components/SettingsCard'
 import { APPROVER_RULE, approverConfigured } from '../useSidecarAiAnalyzerEditor'
+import { useAiSessionAnalyzerStore } from '../../store'
 import ApprovalRouting from './ApprovalRouting'
 
 const APPROVER_ICONS = { [APPROVER_AI]: Bot, [APPROVER_HUMAN]: User }
@@ -18,7 +19,6 @@ function ApproverOption({ value, label, description, selected, onSelect }) {
       aria-checked={selected}
       onClick={onSelect}
       p="sm"
-      bdrs="md"
       bd={`1px solid var(${selected ? '--hoop-border-selected' : '--hoop-border-strong'})`}
       bg={selected ? 'var(--hoop-tint-indigo)' : 'var(--mantine-color-body)'}
     >
@@ -40,6 +40,8 @@ function ApproverOption({ value, label, description, selected, onSelect }) {
 // members of some groups, static or AI-routed. A bare hold from an imported
 // file names its rule.
 function WhoApproves({ approval, approvalRule, groupOptions, groupsLoaded, onApprover, onChange }) {
+  const defaultPrompt = useAiSessionAnalyzerStore((s) => s.sidecarPrompts.approval)
+  const promptStatus = useAiSessionAnalyzerStore((s) => s.systemPromptStatus)
   if (approval.approver === APPROVER_RULE) {
     return (
       <Text size="sm" c="dimmed">
@@ -63,11 +65,13 @@ function WhoApproves({ approval, approvalRule, groupOptions, groupsLoaded, onApp
         ))}
       </SimpleGrid>
       {approval.approver === APPROVER_AI && (
-        <PromptField
+        <PromptCard
           prompt={approval.prompt}
           onChange={(prompt) => onChange({ prompt })}
+          defaultPrompt={defaultPrompt}
+          loading={promptStatus !== 'success'}
+          rulesNote="Hoop adds its fixed rules after this prompt."
           placeholder="e.g. Approve only if the statement has a WHERE clause."
-          helper="The agent approves or rejects with these instructions. Empty uses the default prompt."
         />
       )}
       {approval.approver === APPROVER_HUMAN && (
@@ -90,11 +94,11 @@ export function ApproverCard({ card, ...props }) {
 // The card stack under a level that holds for approval: the AI policy
 // settings card (`policy`) first, since its rules apply before the approval
 // (f20), then the Approver card.
-export default function LevelApprover({ policy, ...props }) {
+export default function LevelApprover({ policy, initialKey, ...props }) {
   const approver = {
     key: 'approver',
     configured: approverConfigured(props.approval),
     render: (card) => <ApproverCard card={card} {...props} />,
   }
-  return <CardStack cards={[policy, approver].filter(Boolean)} />
+  return <CardStack cards={[policy, approver].filter(Boolean)} initialKey={initialKey} />
 }

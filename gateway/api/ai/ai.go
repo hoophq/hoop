@@ -17,6 +17,7 @@ import (
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/services"
 	"github.com/hoophq/hoop/gateway/storagev2"
+	sidecaranalyzer "github.com/hoophq/hoop/sidecar/analyzer"
 	"gorm.io/gorm"
 )
 
@@ -713,14 +714,17 @@ func toSessionAnalyzerRuleResponse(r *models.AISessionAnalyzerRules) openapi.AIS
 // GetSessionAnalyzerSystemPrompt
 //
 //	@Summary		Get AI Session Analyzer System Prompt
-//	@Description	Returns the read-only system prompt that the gateway prepends before any custom_prompt configured on a rule
+//	@Description	Returns the read-only system prompt that the gateway prepends before any custom_prompt configured on a rule, and the default prompts of a sidecar rule
 //	@Tags			AI
 //	@Produce		json
 //	@Success		200	{object}	openapi.AISessionAnalyzerSystemPrompt
 //	@Router			/ai/session-analyzer/system-prompt [get]
 func GetSessionAnalyzerSystemPrompt(c *gin.Context) {
 	c.JSON(http.StatusOK, openapi.AISessionAnalyzerSystemPrompt{
-		Prompt: aianalyzer.SessionAnalyzerSystemPrompt,
+		Prompt:                aianalyzer.SessionAnalyzerSystemPrompt,
+		SidecarGuidance:       sidecaranalyzer.PromptGuidance,
+		SidecarHandoffPrompt:  sidecaranalyzer.DefaultHandoffPrompt,
+		SidecarApprovalPrompt: sidecaranalyzer.DefaultApprovalPrompt,
 	})
 }
 

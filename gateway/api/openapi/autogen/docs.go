@@ -1188,7 +1188,7 @@ const docTemplate = `{
         },
         "/ai/session-analyzer/system-prompt": {
             "get": {
-                "description": "Returns the read-only system prompt that the gateway prepends before any custom_prompt configured on a rule",
+                "description": "Returns the read-only system prompt that the gateway prepends before any custom_prompt configured on a rule, and the default prompts of a sidecar rule",
                 "produces": [
                     "application/json"
                 ],
@@ -13718,6 +13718,18 @@ const docTemplate = `{
             "properties": {
                 "prompt": {
                     "description": "The read-only system prompt the gateway prepends before any custom_prompt configured on a rule",
+                    "type": "string"
+                },
+                "sidecar_approval_prompt": {
+                    "description": "The sidecar approval agent's default prompt",
+                    "type": "string"
+                },
+                "sidecar_guidance": {
+                    "description": "The sidecar's default risk guidance. A sidecar rule's prompt replaces it for that rule only",
+                    "type": "string"
+                },
+                "sidecar_handoff_prompt": {
+                    "description": "The sidecar hand-off agent's default prompt",
                     "type": "string"
                 }
             }

@@ -4336,6 +4336,12 @@ type AISessionAnalyzerRiskTier struct {
 type AISessionAnalyzerSystemPrompt struct {
 	// The read-only system prompt the gateway prepends before any custom_prompt configured on a rule
 	Prompt string `json:"prompt"`
+	// The sidecar's default risk guidance. A sidecar rule's prompt replaces it for that rule only
+	SidecarGuidance string `json:"sidecar_guidance"`
+	// The sidecar hand-off agent's default prompt
+	SidecarHandoffPrompt string `json:"sidecar_handoff_prompt"`
+	// The sidecar approval agent's default prompt
+	SidecarApprovalPrompt string `json:"sidecar_approval_prompt"`
 }
 
 type AISessionAnalyzerRiskEvaluation struct {
