@@ -703,8 +703,8 @@ func newSessionListShape(isAuditorOrAdmin bool, opt SessionOption) sessionListSh
 	if len(opt.JiraIssueKey) > 0 {
 		sh.sessionConditions = append(sh.sessionConditions, sessionListJiraCondition)
 	}
-	// The guard keyed off start_date alone; end_date is defaulted to now by the
-	// caller whenever start_date is set.
+	// The guard keyed off start_date alone; the caller fills the open end of the
+	// range (sessionapi.DefaultDateRange).
 	if opt.StartDate.Valid {
 		sh.sessionConditions = append(sh.sessionConditions, sessionListDateRangeCondition)
 	}

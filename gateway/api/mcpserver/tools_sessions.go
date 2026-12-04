@@ -183,23 +183,17 @@ func sessionsListHandler(ctx context.Context, _ *mcp.CallToolRequest, args sessi
 		if err != nil {
 			return errResult("invalid start_date format, expected RFC3339 (e.g. 2024-01-01T00:00:00Z)"), nil, nil
 		}
-		option.StartDate = sql.NullString{String: t.Format(time.RFC3339), Valid: true}
+		option.StartDate = sql.NullString{String: t.UTC().Format(time.RFC3339), Valid: true}
 	}
 	if args.EndDate != "" {
 		t, err := time.Parse(time.RFC3339, args.EndDate)
 		if err != nil {
 			return errResult("invalid end_date format, expected RFC3339 (e.g. 2024-12-31T23:59:59Z)"), nil, nil
 		}
-		option.EndDate = sql.NullString{String: t.Format(time.RFC3339), Valid: true}
+		option.EndDate = sql.NullString{String: t.UTC().Format(time.RFC3339), Valid: true}
 	}
 
-	// If start_date is set but end_date is not, default to now
-	if option.StartDate.Valid && !option.EndDate.Valid {
-		option.EndDate = sql.NullString{
-			String: time.Now().UTC().Format(time.RFC3339),
-			Valid:  true,
-		}
-	}
+	sessionapi.DefaultDateRange(&option)
 
 	sessionList, err := models.ListSessions(sc.OrgID, sc.UserID, sc.IsAuditorOrAdminUser(), option)
 	if err != nil {
@@ -274,19 +268,33 @@ func sessionsGetContentHandler(ctx context.Context, _ *mcp.CallToolRequest, args
 		"status":     session.Status,
 		"verb":       session.Verb,
 	}
-	if includeInput {
-		input, err := session.GetBlobInput()
+	switch {
+	case session.Origin == proto.SessionOriginSidecar && (includeInput || includeOutput):
+		input, output, err := sessionapi.ParseSidecarSessionStream(session)
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed reading session input: %w", err)
+			return nil, nil, fmt.Errorf("failed reading session stream: %w", err)
 		}
-		result["input"] = string(input)
-	}
-	if includeOutput {
-		output, err := sessionapi.ParseSessionOutput(session)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed reading session output: %w", err)
+		if includeInput {
+			result["input"] = input
 		}
-		result["output"] = output
+		if includeOutput {
+			result["output"] = output
+		}
+	case session.Origin != proto.SessionOriginSidecar:
+		if includeInput {
+			input, err := session.GetBlobInput()
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed reading session input: %w", err)
+			}
+			result["input"] = string(input)
+		}
+		if includeOutput {
+			output, err := sessionapi.ParseSessionOutput(session)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed reading session output: %w", err)
+			}
+			result["output"] = output
+		}
 	}
 	if session.ExitCode != nil {
 		result["exit_code"] = *session.ExitCode

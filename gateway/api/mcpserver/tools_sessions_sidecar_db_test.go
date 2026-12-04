@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -126,6 +127,12 @@ func TestSessionsListSidecarAndDeniedFilters(t *testing.T) {
 		require.Contains(t, refusal, want, "%+v", in)
 	}
 
+	cut := time.Now().Add(-150 * time.Second)
+	items, _ = listSessions(t, ctx, sessionsListInput{Sidecar: "pay", StartDate: cut.In(time.FixedZone("", -3*3600)).Format(time.RFC3339)})
+	require.Equal(t, []string{sessPayDenied, sessPayAllowed}, sessionIDs(items), "start_date keeps its offset")
+	items, _ = listSessions(t, ctx, sessionsListInput{Sidecar: "pay", EndDate: cut.UTC().Format(time.RFC3339)})
+	require.Equal(t, []string{sessPayReports}, sessionIDs(items), "end_date alone filters")
+
 	items, _ = listSessions(t, ctx, sessionsListInput{Sidecar: "pay", Listener: "appdb", Denied: true})
 	require.Len(t, items, 1)
 	require.Equal(t, proto.SessionOriginSidecar, items[0]["origin"])
@@ -176,4 +183,41 @@ func TestSessionsGetShowsTheSidecarDenial(t *testing.T) {
 	require.Len(t, got.GuardRailsInfo, 1)
 	require.Equal(t, "no-delete", got.GuardRailsInfo[0].RuleName)
 	require.Equal(t, "DELETE is not allowed on this listener", got.GuardRailsInfo[0].Message)
+}
+
+func TestSessionsGetContentReadsSidecarStatements(t *testing.T) {
+	ctx := withStorageContext(context.Background(), startMirrorsDB(t))
+	seedSidecarSessions(t)
+
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	stream, err := json.Marshal([][]any{
+		{0, "i", b64("SELECT 1")},
+		{0.1, "o", b64("1 row")},
+		{1, "i", b64("DELETE FROM ledger")},
+		{1.000001, "e", b64(`denied by rule "no-delete": DELETE is not allowed on this listener`)},
+	})
+	require.NoError(t, err)
+	blobID := models.SessionStreamBlobID(sessPayDenied)
+	require.NoError(t, models.DB.Table("private.blobs").Create(models.Blob{
+		ID: blobID, OrgID: mirrorsTestOrgID, BlobStream: stream, Type: "session-stream",
+	}).Error)
+	require.NoError(t, models.DB.Exec(`UPDATE private.sessions SET blob_stream_id = ? WHERE id = ?`, blobID, sessPayDenied).Error)
+
+	content := func(in sessionsGetContentInput) map[string]any {
+		res, _, err := sessionsGetContentHandler(ctx, nil, in)
+		require.NoError(t, err)
+		text := resultText(t, res)
+		require.False(t, res.IsError, text)
+		var got map[string]any
+		require.NoError(t, json.Unmarshal([]byte(text), &got))
+		return got
+	}
+	got := content(sessionsGetContentInput{ID: sessPayDenied})
+	require.Equal(t, "SELECT 1\nDELETE FROM ledger", got["input"])
+	require.Equal(t, "1 row\ndenied by rule \"no-delete\": DELETE is not allowed on this listener", got["output"])
+
+	no := false
+	got = content(sessionsGetContentInput{ID: sessPayDenied, IncludeInput: &no})
+	require.NotContains(t, got, "input")
+	require.Contains(t, got, "output")
 }
