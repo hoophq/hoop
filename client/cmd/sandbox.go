@@ -54,8 +54,8 @@ No OpenShell CLI installation is required.
 
 Set gateway, workspace, image, and provider in ~/.hoop/sandbox/claude.json.
 The gateway must already be registered in the local OpenShell configuration.
-Copy agents/claude/policy.yaml from the hoop-openshell Claude pack to
-~/.hoop/sandbox/claude-policy.yaml.`,
+Hoop uses a built-in policy unless ~/.hoop/sandbox/claude-policy.yaml exists.
+A local policy must preserve isolation and require Hoop inspection.`,
 		Example:      example,
 		ValidArgs:    []string{"claude"},
 		Args:         cobra.MatchAll(cobra.ExactArgs(1), cobra.OnlyValidArgs),

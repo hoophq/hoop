@@ -1,11 +1,57 @@
 package cmd
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	openshell "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 )
+
+func TestLoadClaudeSandboxPolicy(t *testing.T) {
+	t.Run("missing override uses default", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "claude-policy.yaml")
+		policy, err := loadClaudeSandboxPolicy(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := policy.NetworkMiddlewares["hoop-dlp"].OnError; got != "fail_closed" {
+			t.Errorf("default policy on_error = %q, want fail_closed", got)
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		content string
+		wantErr bool
+	}{
+		{"valid override", strings.Replace(defaultClaudeSandboxPolicy, "    config:", "    order: 10\n    config:", 1), false},
+		{"malformed override", "version: [", true},
+		{"unsafe override", strings.Replace(defaultClaudeSandboxPolicy, "fail_closed", "fail_open", 1), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "claude-policy.yaml")
+			if err := os.WriteFile(path, []byte(tc.content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			policy, err := loadClaudeSandboxPolicy(path)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("invalid override did not block launch")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := policy.NetworkMiddlewares["hoop-dlp"].Order; got != 10 {
+				t.Errorf("override order = %d, want 10", got)
+			}
+		})
+	}
+}
 
 func TestCheckClaudeSandboxPolicy(t *testing.T) {
 	const version = 1

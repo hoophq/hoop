@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -14,19 +15,35 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Decode only the Claude pack's authored schema. Unsupported fields must not
-// disappear when converting the policy to the SDK's wire types.
+//go:embed claude-policy.yaml
+var defaultClaudeSandboxPolicy string
+
 func loadClaudeSandboxPolicy(path string) (*openshell.SandboxPolicy, error) {
+	const maxPolicySize = 64 << 10
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		// A dangling override link is an error, not a missing override.
+		if _, linkErr := os.Lstat(path); errors.Is(linkErr, os.ErrNotExist) {
+			return decodeClaudeSandboxPolicy(strings.NewReader(defaultClaudeSandboxPolicy))
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxPolicySize {
+		return nil, errors.New("expected a regular policy file of at most 64 KiB")
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	if info, err := file.Stat(); err != nil {
-		return nil, err
-	} else if !info.Mode().IsRegular() || info.Size() > 64<<10 {
-		return nil, errors.New("expected a regular policy file of at most 64 KiB")
-	}
+	return decodeClaudeSandboxPolicy(io.LimitReader(file, maxPolicySize))
+}
+
+// Decode only the Claude pack's authored schema. Unsupported fields must not
+// disappear when converting the policy to the SDK's wire types.
+func decodeClaudeSandboxPolicy(r io.Reader) (*openshell.SandboxPolicy, error) {
 	var doc struct {
 		Version    uint32 `yaml:"version"`
 		Filesystem struct {
@@ -48,7 +65,7 @@ func loadClaudeSandboxPolicy(path string) (*openshell.SandboxPolicy, error) {
 			} `yaml:"endpoints"`
 		} `yaml:"network_middlewares"`
 	}
-	dec := yaml.NewDecoder(io.LimitReader(file, 64<<10))
+	dec := yaml.NewDecoder(r)
 	dec.KnownFields(true)
 	if err := dec.Decode(&doc); err != nil || dec.Decode(new(yaml.Node)) != io.EOF {
 		return nil, errors.New("expected one Claude sandbox policy from the hoop-openshell pack")
