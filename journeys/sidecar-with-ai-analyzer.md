@@ -31,7 +31,7 @@ section, so step 3 cannot bind yet on that path.
 | Setting | Default | Why | Source |
 |---|---|---|---|
 | Sidecar analyzer, CLI wizard | On, Hoop-hosted model (`qwen3-4b`) | The first verdict needs no LLM account or key. A key file the admin already has wins. | DES-244 |
-| Sidecar analyzer, no provider set | Hoop model without an Enterprise license; refuses to start with one | Enterprise customers choose where statement text goes. A lapsed Enterprise license must not start sending text to Hoop. | `sidecar/daemon/analyzer.go` |
+| Sidecar analyzer, no provider set | Hoop model without an Enterprise license; refuses to start with one | Security: Enterprise customers control where statement text goes and do not send it to Hoop by default. A lapsed Enterprise license must not start sending text to Hoop. | `sidecar/daemon/analyzer.go`, confirmed by the design owner (DES-269) |
 | Gateway provider, none saved | Hoop-hosted model | "Do not ask the user to select what can be selected by default." Session analysis and approval routing work with no setup. | DES-269, design owner |
 | Agents (HTTP, Kubernetes, MCP) | Not analyzed with the Hoop model | Released agents cannot sign requests to it. A provider an agent cannot use would fail open, so the gateway sends none and logs why. | DES-269 |
 
@@ -69,9 +69,11 @@ section, so step 3 cannot bind yet on that path.
 
 ## Gaps and open questions
 
-- **Enterprise license.** The sidecar refuses the Hoop default for Enterprise
-  customers. The gateway default (DES-269) does not check the license. Decide
-  if the gateway follows the sidecar rule.
+- **Enterprise license (decided).** An Enterprise license must not default to
+  the Hoop model: Enterprise customers control where text goes. The sidecar
+  does this. The gateway default (DES-269) does not check the license yet:
+  an Enterprise org with no saved provider gets the Hoop model. Fix in a
+  later PR.
 - **Two rule defaults.** The CLI wizard writes high block, medium warn, low
   allow. A rule made in the web writes the table above. Decide which one is the
   product default.
