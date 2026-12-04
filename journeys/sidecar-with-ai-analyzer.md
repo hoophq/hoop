@@ -15,7 +15,9 @@ input we remove is a step where a trial can stop.
 Fastest today, through the CLI:
 
 1. `hoop start sidecar`. The wizard turns the analyzer on, on the model Hoop
-   hosts, with no key (DES-244). It writes the lane's analyzer block.
+   hosts, with no key (DES-244). It writes the lane's analyzer block. Not for
+   every protocol: an MCP lane refuses an analyzer, and gRPC and Spanner start
+   with it off, because they need descriptors that no default can name.
 2. The sidecar connects to the control plane and checks in.
 3. Optional: AI Analyzer > Create new rule > Sidecar. Type a name, select the
    listener, Save. The defaults below are ready (DES-269).
@@ -30,7 +32,7 @@ section, so step 3 cannot bind yet on that path.
 
 | Setting | Default | Why | Source |
 |---|---|---|---|
-| Sidecar analyzer, CLI wizard | On, Hoop-hosted model (`qwen3-4b`) | The first verdict needs no LLM account or key. A key file the admin already has wins. | DES-244 |
+| Sidecar analyzer, CLI wizard | On, Hoop-hosted model (`qwen3-4b`). Off for MCP, gRPC and Spanner lanes | The first verdict needs no LLM account or key. A key file the admin already has wins. | DES-244 |
 | Sidecar analyzer, no provider set | Hoop model without an Enterprise license; refuses to start with one | Security: Enterprise customers control where statement text goes and do not send it to Hoop by default. A lapsed Enterprise license must not start sending text to Hoop. | `sidecar/daemon/analyzer.go`, confirmed by the design owner (DES-269) |
 | Gateway provider, none saved | Hoop-hosted model | "Do not ask the user to select what can be selected by default." Session analysis and approval routing work with no setup. | DES-269, design owner |
 | Agents (HTTP, Kubernetes, MCP) | Not analyzed with the Hoop model | Released agents cannot sign requests to it. A provider an agent cannot use would fail open, so the gateway sends none and logs why. | DES-269 |
@@ -39,7 +41,7 @@ section, so step 3 cannot bind yet on that path.
 
 | Setting | Default | Why | Source |
 |---|---|---|---|
-| Low risk | Allow | Most statements are reads. Holding them adds friction and no safety. | DES-269 |
+| Low risk | Allow | The AI rated the statement low risk. A hold adds friction for the user and no safety. | DES-269 |
 | Medium risk | Hand off to an AI agent: allow, warn, block or hold | An agent with the statement in context decides, and nobody is paged. Hold stays possible for unclear cases. | DES-269 |
 | Medium hold approver | AI agent | A second AI agent checks the request and rejects it when in doubt. It keeps people out of the medium loop. | DES-269, design owner |
 | High risk | Hold for a person | Human in the loop for statements that can break production. This is the ticket's requirement. | DES-269 |
