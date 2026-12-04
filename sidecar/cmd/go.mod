@@ -43,7 +43,7 @@ require (
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.29.0 // indirect
 	github.com/hoophq/alcatraz/ner v0.23.0 // indirect
 	github.com/hoophq/hoop-openshell v0.1.1 // indirect
-	github.com/hoophq/libhoop v0.0.0-20261204165651-a1005bb43f96 // indirect
+	github.com/hoophq/libhoop v0.0.0-20261204180610-bb837bbef72c // indirect
 	github.com/hoophq/mcpproxy v0.2.1 // indirect
 	github.com/klauspost/compress v1.18.5 // indirect
 	github.com/knights-analytics/hugot v0.7.7 // indirect
