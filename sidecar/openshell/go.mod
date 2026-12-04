@@ -9,7 +9,7 @@ require (
 	github.com/hoophq/hoop-openshell v0.1.1
 	github.com/hoophq/hoop/sidecar v0.0.0
 	github.com/hoophq/hoop/sidecar/pii/alcatraz v0.0.0
-	github.com/hoophq/libhoop v0.0.0-20261201171747-1fb9e70c1f91
+	github.com/hoophq/libhoop v0.0.0-20261203182040-159fbb62052f
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.11
 	gopkg.in/yaml.v3 v3.0.1
