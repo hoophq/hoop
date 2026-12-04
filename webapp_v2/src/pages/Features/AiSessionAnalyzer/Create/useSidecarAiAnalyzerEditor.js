@@ -8,6 +8,7 @@ import {
   AI_RULE_FEATURES,
   APPROVER_AI,
   APPROVER_HUMAN,
+  HANDOFF_ACTION,
   HANDOFF_CHOICES,
   HANDOFF_HOLD,
   REVIEW_ACTION,
@@ -211,6 +212,36 @@ export function specToForm(spec, ruleName, reviewers) {
   return form
 }
 
+// The recommended setup of a new rule (DES-269). Low risk runs. Medium risk
+// goes to an AI agent that allows, warns, blocks or holds; a second AI agent
+// decides a hold. High risk waits for a person: the AI selects the approvers
+// from every group and notifies them in Slack, in a channel and by direct
+// message. Slack notifies only once it is set up, so it is safe to save before.
+// Why each default: journeys/sidecar-with-ai-analyzer.md.
+const RECOMMENDED_ACTIONS = { low: 'allow', medium: HANDOFF_ACTION, high: REVIEW_ACTION }
+const RECOMMENDED_HANDOFF_ALLOWED = ['allow', 'warn', 'block', HANDOFF_HOLD]
+const RECOMMENDED_SLACK_DELIVERY = 'both'
+
+const recommendedApproval = () => {
+  const routing = emptyRouting(ROUTING_AI)
+  routing.notify.slack = { ...routing.notify.slack, on: true, delivery: RECOMMENDED_SLACK_DELIVERY }
+  return { ...emptyApproval(), approver: APPROVER_HUMAN, routing }
+}
+
+// The recommended part of a form: the level actions, the hand-off and the
+// approvers.
+const recommendedLevels = () => ({
+  ...RECOMMENDED_ACTIONS,
+  handoff: { ...emptyHandoffs(), medium: { prompt: '', allowed: [...RECOMMENDED_HANDOFF_ALLOWED] } },
+  approval: { ...emptyApprovals(), medium: { ...emptyApproval(), approver: APPROVER_AI }, high: recommendedApproval() },
+})
+
+// The denial a new rule starts with. Without a period: on a hold the sidecar
+// appends ": <reason>" to it.
+const RECOMMENDED_MESSAGE = 'Refused by risk analysis'
+
+export const recommendedForm = () => ({ ...specToForm(null), ...recommendedLevels(), message: RECOMMENDED_MESSAGE })
+
 // A level can hold: its action is a hold, or a hand-off that allows one.
 function canHold(f, level) {
   if (isHoldAction(f[level])) return true
@@ -356,8 +387,9 @@ export function useSidecarAiAnalyzerEditor({ rule: stored, ruleName, isEdit, tar
   const [description, setDescription] = useState(stored?.description ?? '')
   const [targets, setTargets] = useState(stored?.sidecar_targets ?? seed)
   // Groups of the rule's own approval rule: an older spec's bare hold reads them.
+  // A new rule starts from the recommended setup.
   const [form, setForm] = useState(() =>
-    specToForm(stored?.sidecar_spec, stored?.name, stored?.reviewers_groups ?? []),
+    stored ? specToForm(stored.sidecar_spec, stored.name, stored.reviewers_groups ?? []) : recommendedForm(),
   )
   const set = (patch) => setForm((f) => ({ ...f, ...patch }))
   // A level that starts to hold or hand off gets the default approver, not a

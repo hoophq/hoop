@@ -276,7 +276,7 @@ export function writeLevelHandoff(handoff) {
 export const APPROVER_AI = 'ai_agent'
 export const APPROVER_HUMAN = 'human'
 export const APPROVERS = [
-  { value: APPROVER_AI, label: 'AI agent', description: 'AI approves or rejects the request. No person is necessary.' },
+  { value: APPROVER_AI, label: 'AI agent', description: 'A second AI agent checks the request and rejects it when in doubt. No person is necessary.' },
   { value: APPROVER_HUMAN, label: 'Human', description: 'A person approves or rejects the request. AI can select groups.' },
 ]
 

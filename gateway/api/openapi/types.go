@@ -4390,13 +4390,13 @@ type AccessRequestRuleRequest struct {
 
 type AIProviderRequest struct {
 	// Name for the AI provider
-	Provider string `json:"provider" binding:"required" enums:"openai,anthropic,azure-openai,custom" example:"openai"`
+	Provider string `json:"provider" binding:"required" enums:"hoop,openai,anthropic,azure-openai,custom" example:"openai"`
 	// Base URL of the AI API
 	ApiUrl *string `json:"api_url" example:"https://api.openai.com/v1"`
 	// API key for authentication
 	ApiKey *string `json:"api_key" example:"sk-..."`
-	// Model to use
-	Model string `json:"model" binding:"required" example:"gpt-4o"`
+	// Model to use. Required, except for hoop: the model Hoop hosts, with no api_url or api_key
+	Model string `json:"model" example:"gpt-4o"`
 }
 
 type AIProviderResponse struct {
@@ -4426,6 +4426,12 @@ type AISessionAnalyzerRiskTier struct {
 type AISessionAnalyzerSystemPrompt struct {
 	// The read-only system prompt the gateway prepends before any custom_prompt configured on a rule
 	Prompt string `json:"prompt"`
+	// The sidecar's default risk guidance. A sidecar rule's prompt replaces it for that rule only
+	SidecarGuidance string `json:"sidecar_guidance"`
+	// The sidecar hand-off agent's default prompt
+	SidecarHandoffPrompt string `json:"sidecar_handoff_prompt"`
+	// The sidecar approval agent's default prompt
+	SidecarApprovalPrompt string `json:"sidecar_approval_prompt"`
 }
 
 type AISessionAnalyzerRiskEvaluation struct {

@@ -843,7 +843,7 @@ const docTemplate = `{
         },
         "/ai/session-analyzer/providers": {
             "get": {
-                "description": "Get the AI provider configured for the session analyzer feature in the organization",
+                "description": "Get the AI provider of the session analyzer feature in the organization. With none saved, it is the model Hoop hosts.",
                 "produces": [
                     "application/json"
                 ],
@@ -856,12 +856,6 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/openapi.AIProviderResponse"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/openapi.HTTPError"
                         }
                     },
                     "500": {
@@ -917,7 +911,7 @@ const docTemplate = `{
                 }
             },
             "delete": {
-                "description": "Delete the AI provider configured for the session analyzer feature in the organization",
+                "description": "Delete the AI provider saved for the session analyzer feature in the organization. The org then uses the model Hoop hosts.",
                 "produces": [
                     "application/json"
                 ],
@@ -1188,7 +1182,7 @@ const docTemplate = `{
         },
         "/ai/session-analyzer/system-prompt": {
             "get": {
-                "description": "Returns the read-only system prompt that the gateway prepends before any custom_prompt configured on a rule",
+                "description": "Returns the read-only system prompt that the gateway prepends before any custom_prompt configured on a rule, and the default prompts of a sidecar rule",
                 "produces": [
                     "application/json"
                 ],
@@ -13603,7 +13597,6 @@ const docTemplate = `{
         "openapi.AIProviderRequest": {
             "type": "object",
             "required": [
-                "model",
                 "provider"
             ],
             "properties": {
@@ -13618,7 +13611,7 @@ const docTemplate = `{
                     "example": "https://api.openai.com/v1"
                 },
                 "model": {
-                    "description": "Model to use",
+                    "description": "Model to use. Required, except for hoop: the model Hoop hosts, with no api_url or api_key",
                     "type": "string",
                     "example": "gpt-4o"
                 },
@@ -13626,6 +13619,7 @@ const docTemplate = `{
                     "description": "Name for the AI provider",
                     "type": "string",
                     "enum": [
+                        "hoop",
                         "openai",
                         "anthropic",
                         "azure-openai",
@@ -13946,6 +13940,18 @@ const docTemplate = `{
             "properties": {
                 "prompt": {
                     "description": "The read-only system prompt the gateway prepends before any custom_prompt configured on a rule",
+                    "type": "string"
+                },
+                "sidecar_approval_prompt": {
+                    "description": "The sidecar approval agent's default prompt",
+                    "type": "string"
+                },
+                "sidecar_guidance": {
+                    "description": "The sidecar's default risk guidance. A sidecar rule's prompt replaces it for that rule only",
+                    "type": "string"
+                },
+                "sidecar_handoff_prompt": {
+                    "description": "The sidecar hand-off agent's default prompt",
                     "type": "string"
                 }
             }

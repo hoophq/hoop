@@ -28,6 +28,7 @@ import {
 } from '../approvalRouting'
 import classes from '../Create.module.css'
 import ApprovalGroups from './ApprovalGroups'
+import SlackConnect from './SlackConnect'
 
 // The Slack page is the integrations page every gateway has.
 const INTEGRATIONS_PATH = '/integrations/slack'
@@ -135,11 +136,12 @@ function NotifyFields({ route, channels, copy, onChange }) {
 // Teams waits for ENG-705.
 function NotifyRow({ integration, integrated, route, channels, copy, onChange }) {
   const { key, label, description } = integration
+  const fetchRoutingIntegrations = useAiSessionAnalyzerStore((s) => s.fetchRoutingIntegrations)
   let note
   if (!integrated && key === 'slack') {
     note = (
       <Text size="xs" c="dimmed">
-        {'Not set up. Set it up in '}
+        {'Not set up. Connect it here, or in '}
         <Anchor component={Link} to={INTEGRATIONS_PATH} size="xs">
           Integrations
         </Anchor>
@@ -182,6 +184,9 @@ function NotifyRow({ integration, integrated, route, channels, copy, onChange })
         )}
       </Group>
       {integrated && route.on && <NotifyFields route={route} channels={channels} copy={copy} onChange={onChange} />}
+      {integrated && route.on && key === 'slack' &&
+        helper('Approvers get a direct message once they link Slack with /hoop subscribe.')}
+      {!integrated && key === 'slack' && <SlackConnect onConnected={fetchRoutingIntegrations} />}
     </Stack>
   )
 }
@@ -200,6 +205,10 @@ function KeptEntries({ entries }) {
   )
 }
 
+// A Slack entry with no channels and no other keys: the Connect panel stands
+// in for it, and a save writes it as it is.
+const plainRoute = (route) => route.channels.length === 0 && Object.keys(route.rest).length === 0
+
 // The notify card of a human level. `routing.mode` picks the words and the
 // shape of a kept entry: `routing.notify` of an AI-routed level, the level's
 // own `notify` with groups.
@@ -211,12 +220,16 @@ function Notify({ routing, onRoute }) {
   const loaded = status === 'success'
   // An entry for an integration that is not set up stays as stored.
   const kept = [
-    ...NOTIFY_INTEGRATIONS.filter(({ key }) => routing.notify[key].on && !integrations[key].integrated).map(
+    ...NOTIFY_INTEGRATIONS.filter(
+      ({ key }) => routing.notify[key].on && !integrations[key].integrated && !(key === 'slack' && plainRoute(routing.notify[key])),
+    ).map(
       ({ key }) => [key, notifyRouteToSpec(routing.notify[key], explicit)],
     ),
     ...Object.entries(routing.otherNotify),
   ]
   const anyOn = NOTIFY_INTEGRATIONS.some(({ key }) => integrations[key].integrated && routing.notify[key].on)
+  // Slack is on but waits for its Connect panel: no note about today's behavior.
+  const slackPending = !integrations.slack.integrated && routing.notify.slack.on
 
   let body
   if (status === 'error') {
@@ -257,7 +270,7 @@ function Notify({ routing, onRoute }) {
           {body}
           {(loaded || status === 'error') && <KeptEntries entries={kept} />}
         </Paper>
-        {loaded && !anyOn && helper("Notifications follow today's behavior.")}
+        {loaded && !anyOn && !slackPending && helper("Notifications follow today's behavior.")}
       </Stack>
     </Stack>
   )
