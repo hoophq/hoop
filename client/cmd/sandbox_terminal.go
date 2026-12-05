@@ -13,7 +13,7 @@ import (
 	"golang.org/x/term"
 )
 
-func attachClaudeSandbox(ctx context.Context, cmd *cobra.Command, exec openshell.ExecInterface, workspace, name string) (int, error) {
+func attachSandboxTerminal(ctx context.Context, cmd *cobra.Command, exec openshell.ExecInterface, workspace, name string, command []string) (int, error) {
 	stdin := cmd.InOrStdin()
 	stdout := cmd.OutOrStdout()
 	input, err := cancelreader.NewReader(stdin)
@@ -43,7 +43,7 @@ func attachClaudeSandbox(ctx context.Context, cmd *cobra.Command, exec openshell
 	if file, ok := stdout.(*os.File); !ok || !term.IsTerminal(int(file.Fd())) {
 		opts.Env = map[string]string{"TERM": "dumb", "NO_COLOR": "1"}
 	}
-	session, err := exec.Interactive(ctx, workspace, name, []string{"/usr/local/bin/claude"}, uint32(width), uint32(height), opts)
+	session, err := exec.Interactive(ctx, workspace, name, command, uint32(width), uint32(height), opts)
 	if err != nil {
 		return -1, err
 	}

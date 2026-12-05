@@ -51,7 +51,7 @@ type runningSandboxSidecar struct {
 	stop      func() error
 }
 
-func startEmbeddedSandboxSidecar(ctx context.Context, sandboxDir string, opts sandboxSidecarOptions) (*runningSandboxSidecar, error) {
+func startEmbeddedSandboxSidecar(ctx context.Context, sandboxDir string, opts sandboxSidecarOptions, agentBinaries []string) (*runningSandboxSidecar, error) {
 	if err := os.MkdirAll(sandboxDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create sandbox state directory: %w", err)
 	}
@@ -89,12 +89,12 @@ func startEmbeddedSandboxSidecar(ctx context.Context, sandboxDir string, opts sa
 		return nil, fmt.Errorf("configure embedded sidecar: %w", err)
 	}
 
-	// Keep Claude's interactive terminal free of JSONL audit output.
+	// Keep the agent's interactive terminal free of JSONL audit output.
 	if cfg.Audit.File == "" || cfg.Audit.File == "-" {
 		cfg.Audit.File = filepath.Join(sandboxDir, "sidecar-audit.jsonl")
 	}
 
-	routes, err := buildSandboxListenerRoutes(cfg.Listeners, sidecarHost)
+	routes, err := buildSandboxListenerRoutes(cfg.Listeners, sidecarHost, agentBinaries)
 	if err != nil {
 		_ = logFile.Close()
 		return nil, err
@@ -156,7 +156,7 @@ func validateSandboxSidecarHost(host string) error {
 	return nil
 }
 
-func buildSandboxListenerRoutes(listeners []daemon.ListenerConfig, sidecarHost string) ([]sandboxListenerRoute, error) {
+func buildSandboxListenerRoutes(listeners []daemon.ListenerConfig, sidecarHost string, agentBinaries []string) ([]sandboxListenerRoute, error) {
 	if err := validateSandboxSidecarHost(sidecarHost); err != nil {
 		return nil, err
 	}
@@ -192,7 +192,7 @@ func buildSandboxListenerRoutes(listeners []daemon.ListenerConfig, sidecarHost s
 			Host:       sidecarHost,
 			Port:       port,
 			AllowedIPs: allowedIPs,
-			Binaries:   sandboxListenerBinaries(strings.ToLower(strings.TrimSpace(l.Protocol))),
+			Binaries:   sandboxListenerBinaries(strings.ToLower(strings.TrimSpace(l.Protocol)), agentBinaries),
 		})
 	}
 	return routes, nil
@@ -325,14 +325,10 @@ func applySandboxListenerRoutes(policy *openshell.SandboxPolicy, routes []sandbo
 	}
 }
 
-func sandboxListenerBinaries(protocol string) []string {
+func sandboxListenerBinaries(protocol string, agentBinaries []string) []string {
 	// OpenShell requires an explicit binaries list (empty matches nothing) and
 	// propagates access to subprocesses spawned by a listed executable.
-	bins := []string{
-		"/usr/local/bin/claude",
-		"/usr/local/bin/node",
-		"/usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
-	}
+	bins := slices.Clone(agentBinaries)
 	switch protocol {
 	case "postgres":
 		bins = append(bins, "/usr/bin/psql", "/usr/lib/postgresql/*/bin/psql")
