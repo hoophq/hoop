@@ -1,0 +1,337 @@
+package cmd
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	openshell "github.com/ai-openshell/sdk-go/openshell/v1"
+	openshellgateway "github.com/ai-openshell/sdk-go/openshell/v1/gateway"
+	"github.com/hoophq/hoop/client/upgrade"
+	"github.com/spf13/cobra"
+)
+
+const sandboxOpenShellVersion = "0.1.11"
+
+type sandboxLaunchProfile struct {
+	Gateway       string   `json:"gateway"`
+	Workspace     string   `json:"workspace"`
+	Image         string   `json:"image"`
+	Provider      string   `json:"provider,omitempty"`
+	Providers     []string `json:"providers,omitempty"`
+	SidecarConfig string   `json:"sidecar_config,omitempty"`
+	SidecarHost   string   `json:"sidecar_host,omitempty"`
+}
+
+var sandboxRunFlags = struct {
+	SidecarConfig  string
+	SidecarToken   string
+	SidecarLicense string
+	SidecarHost    string
+}{}
+
+type sandboxExitError struct {
+	code int
+	err  error
+}
+
+func (e *sandboxExitError) Error() string { return e.err.Error() }
+func (e *sandboxExitError) Unwrap() error { return e.err }
+
+func init() {
+	const example = "  hoop sandbox run claude\n  hoop sandbox run omp\n  hoop sandbox run omp --sidecar-config ~/.hoop/sandbox/sidecar.yaml"
+	sandbox := &cobra.Command{
+		Use:     "sandbox",
+		Short:   "Manage isolated coding agent sessions",
+		Example: example,
+	}
+	run := &cobra.Command{
+		Use:   "run <agent>",
+		Short: "Run a coding agent in an OpenShell sandbox",
+		Long: `Run Claude Code (claude) or Oh My Pi (omp) with a local Hoop sandbox profile.
+The sandbox starts with an empty workspace and is deleted after the session.
+No OpenShell CLI installation is required.
+
+Configure ~/.hoop/sandbox/<agent>.json with gateway, workspace, image, and
+provider (or providers for multi-provider agents such as omp: Anthropic,
+OpenAI, and Vertex AI). The gateway must already be registered locally.
+Hoop uses a built-in fail-closed policy unless ~/.hoop/sandbox/<agent>-policy.yaml
+exists; a local policy must preserve isolation and require Hoop inspection.
+
+Pass --sidecar-config or --sidecar-token (same config as hoop start sidecar)
+to run an embedded Hoop Sidecar for database, API, and OpenShell inspection.`,
+		Example:      example,
+		ValidArgs:    []string{"claude", "omp"},
+		Args:         cobra.MatchAll(cobra.ExactArgs(1), cobra.OnlyValidArgs),
+		SilenceUsage: true,
+		RunE:         runSandboxAgent,
+	}
+	run.Flags().StringVar(&sandboxRunFlags.SidecarConfig, "sidecar-config", "", "Path to Hoop Sidecar config file (YAML or JSON)")
+	run.Flags().StringVar(&sandboxRunFlags.SidecarToken, "sidecar-token", "", "Control plane token for the embedded Hoop Sidecar")
+	run.Flags().StringVar(&sandboxRunFlags.SidecarLicense, "sidecar-license", "", "License path or document for the embedded Hoop Sidecar")
+	run.Flags().StringVar(&sandboxRunFlags.SidecarHost, "sidecar-host", "", "DNS hostname the sandbox uses to reach Sidecar listeners")
+	sandbox.AddCommand(run)
+	rootCmd.AddCommand(sandbox)
+}
+
+func runSandboxAgent(cmd *cobra.Command, args []string) error {
+	agent, ok := sandboxAgents[args[0]]
+	if !ok {
+		return fmt.Errorf("unsupported sandbox agent %q. Supported agents: claude, omp", args[0])
+	}
+	layout, err := upgrade.DefaultLayout()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(layout.Home, "sandbox")
+	profile, providers, err := loadSandboxLaunchProfile(agent, filepath.Join(dir, agent.ProfileFile))
+	if err != nil {
+		return err
+	}
+	policyPath := filepath.Join(dir, agent.PolicyFile)
+	policy, err := loadSandboxPolicy(agent, policyPath)
+	if err != nil {
+		return fmt.Errorf("load %s sandbox policy at %s: %w.\nSee `hoop sandbox run --help`", agent.DisplayName, policyPath, err)
+	}
+
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	sidecarOpts := sandboxSidecarOptions{
+		ConfigPath: firstNonEmpty(sandboxRunFlags.SidecarConfig, profile.SidecarConfig),
+		Token:      strings.TrimSpace(sandboxRunFlags.SidecarToken),
+		License:    strings.TrimSpace(sandboxRunFlags.SidecarLicense),
+		Host:       firstNonEmpty(sandboxRunFlags.SidecarHost, profile.SidecarHost),
+	}
+	var routes []sandboxListenerRoute
+	if sidecarOpts.enabled() {
+		running, err := startEmbeddedSandboxSidecar(ctx, dir, sidecarOpts, agent.AgentBinaries)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if serr := running.stop(); serr != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Warning: embedded sidecar shutdown failed: %v\n", serr)
+			}
+		}()
+		routes = running.Routes
+		applySandboxListenerRoutes(policy, routes)
+		for _, r := range routes {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Sidecar listener %s (%s) ready at %s:%d.\n", r.Name, r.Protocol, r.Host, r.Port)
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "Sidecar audit log: %s\n", running.AuditFile)
+	}
+
+	client, err := newSandboxClient(profile.Gateway)
+	if err != nil {
+		return fmt.Errorf("connect to OpenShell gateway %q: %w.\nCheck its local configuration and credentials", profile.Gateway, err)
+	}
+	defer client.Close()
+	if err := checkSandboxGateway(ctx, client); err != nil {
+		return err
+	}
+	name := agent.SandboxPrefix + strings.ToLower(rand.Text()[:12])
+	return runSandboxSession(ctx, cmd, agent, client, name, profile, providers, policy, routes)
+}
+
+func newSandboxClient(name string) (*openshell.Client, error) {
+	cfg, err := openshellgateway.LoadConfig(name)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.AuthMode == openshellgateway.AuthModeMTLS {
+		dir := filepath.Join(cfg.Dir, "mtls")
+		return openshell.NewClient(openshell.Config{
+			Address: cfg.Endpoint,
+			TLS: &openshell.TLSConfig{
+				CAFile: filepath.Join(dir, "ca.crt"), CertFile: filepath.Join(dir, "tls.crt"), KeyFile: filepath.Join(dir, "tls.key"),
+			},
+		})
+	}
+	return openshellgateway.NewClient(name)
+}
+
+func checkSandboxGateway(ctx context.Context, client *openshell.Client) error {
+	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	info, err := client.Health().GetGatewayInfo(checkCtx)
+	if err != nil {
+		return sandboxCommandError(ctx, "check the OpenShell gateway", err)
+	}
+	if info == nil || info.Version != sandboxOpenShellVersion {
+		return fmt.Errorf("the configured gateway must run OpenShell %s", sandboxOpenShellVersion)
+	}
+	for _, extension := range info.Extensions {
+		if extension.Kind == openshell.ExtensionKindSupervisorMiddleware && extension.ConfiguredName == "hoop-guard" &&
+			extension.ImplementationName == "hoop/openshell-middleware" &&
+			slices.Contains(extension.SupportedCapabilities, "openshell.supervisor-middleware.http-hooks") {
+			return nil
+		}
+	}
+	return errors.New("the configured gateway does not advertise Hoop HTTP inspection. Check `hoop openshell init --help`")
+}
+
+func loadSandboxLaunchProfile(agent sandboxAgentSpec, path string) (sandboxLaunchProfile, []string, error) {
+	var profile sandboxLaunchProfile
+	data, err := os.Open(path)
+	if err != nil {
+		return profile, nil, fmt.Errorf("open %s launch profile: %w.\nSee `hoop sandbox run --help`", agent.DisplayName, err)
+	}
+	defer data.Close()
+	dec := json.NewDecoder(data)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&profile); err != nil || dec.Decode(new(json.RawMessage)) != io.EOF {
+		return profile, nil, fmt.Errorf("invalid %s launch profile at %s.\nSee `hoop sandbox run --help`", agent.DisplayName, path)
+	}
+	for _, value := range []string{profile.Gateway, profile.Workspace, profile.Image} {
+		if strings.TrimSpace(value) == "" || strings.HasPrefix(value, "-") {
+			return profile, nil, fmt.Errorf("set gateway, workspace, and image in %s", path)
+		}
+	}
+	if filepath.IsAbs(profile.Image) || strings.HasPrefix(profile.Image, ".") ||
+		strings.HasSuffix(profile.Image, ".tar") || strings.HasSuffix(profile.Image, ".tar.gz") || strings.HasSuffix(profile.Image, ".tgz") {
+		return profile, nil, fmt.Errorf("set image to an OCI image reference in %s, for example %s", path, agent.ExampleImage)
+	}
+	providers, err := resolveSandboxProviders(agent, profile, path)
+	if err != nil {
+		return profile, nil, err
+	}
+	return profile, providers, nil
+}
+
+func resolveSandboxProviders(agent sandboxAgentSpec, profile sandboxLaunchProfile, path string) ([]string, error) {
+	single := strings.TrimSpace(profile.Provider)
+	if single != "" && len(profile.Providers) > 0 {
+		return nil, fmt.Errorf("set either provider or providers in %s, not both", path)
+	}
+	raw := profile.Providers
+	if single != "" {
+		raw = []string{single}
+	}
+	if len(raw) == 0 {
+		return nil, fmt.Errorf("set provider or providers in %s", path)
+	}
+	if len(raw) > agent.MaxProviders {
+		return nil, fmt.Errorf("%s supports at most %d provider(s) in %s", agent.DisplayName, agent.MaxProviders, path)
+	}
+	out := make([]string, 0, len(raw))
+	for _, p := range raw {
+		p = strings.TrimSpace(p)
+		if p == "" || strings.HasPrefix(p, "-") {
+			return nil, fmt.Errorf("invalid provider name in %s", path)
+		}
+		if slices.Contains(out, p) {
+			return nil, fmt.Errorf("duplicate provider %q in %s", p, path)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func runSandboxSession(ctx context.Context, cmd *cobra.Command, agent sandboxAgentSpec, client *openshell.Client, name string, profile sandboxLaunchProfile, providers []string, policy *openshell.SandboxPolicy, routes []sandboxListenerRoute) (runErr error) {
+	sandboxes := client.Sandboxes()
+	workspace := profile.Workspace
+	// A detached, ephemeral main process bounds the sandbox's lifetime even
+	// if Hoop is killed. The agent starts only after checking the applied policy.
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := deleteSandbox(cleanupCtx, sandboxes, workspace, name); err != nil {
+			runErr = errors.Join(runErr, fmt.Errorf("could not confirm deletion of sandbox %s: %w.\nAsk the OpenShell gateway operator to delete it", name, err))
+		}
+	}()
+
+	startCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	_, err := sandboxes.Create(startCtx, workspace, name, &openshell.SandboxSpec{
+		Template:    &openshell.SandboxTemplate{Image: profile.Image},
+		Environment: sandboxListenerEnv(routes),
+		Providers:   providers,
+		Policy:      policy,
+		Command:     []string{"/bin/sleep", "28800"},
+	}, openshell.WithAnnotations(map[string]string{"openshell.nvidia.com/retention": "ephemeral"}))
+	if err != nil {
+		return sandboxCommandError(ctx, fmt.Sprintf("create %s sandbox", agent.DisplayName), err)
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "Starting sandbox %s.\n", name)
+	sandbox, err := sandboxes.WaitReady(startCtx, workspace, name)
+	if err != nil {
+		return sandboxCommandError(ctx, fmt.Sprintf("wait for %s sandbox", agent.DisplayName), err)
+	}
+	config, err := client.Config().GetSandbox(startCtx, workspace, name)
+	if err != nil {
+		return sandboxCommandError(ctx, "read effective sandbox policy", err)
+	}
+	if err := checkSandboxPolicy(agent, config, sandbox.Status.CurrentPolicyVersion, len(providers), routes); err != nil {
+		return fmt.Errorf("%s was not started: %w.\nCheck the %s policy and providers in OpenShell", agent.DisplayName, err, agent.DisplayName)
+	}
+	cancel()
+
+	exit, err := attachSandboxTerminal(ctx, cmd, client.Exec(), workspace, name, agent.Command)
+	if ctx.Err() != nil {
+		return sandboxCommandError(ctx, fmt.Sprintf("run %s", agent.DisplayName), ctx.Err())
+	}
+	if err != nil {
+		err = fmt.Errorf("%s terminal session: %w", agent.DisplayName, err)
+	}
+	if exit > 0 {
+		return &sandboxExitError{code: exit, err: errors.Join(fmt.Errorf("%s exited with status %d", agent.DisplayName, exit), err)}
+	}
+	return err
+}
+
+func deleteSandbox(ctx context.Context, sandboxes openshell.SandboxInterface, workspace, name string) error {
+	result, err := sandboxes.Delete(ctx, workspace, name, openshell.DeleteOptions{AllowMissing: true})
+	if err != nil {
+		return err
+	}
+	switch result.Outcome {
+	case openshell.DeletionCompleted, openshell.DeletionAlreadyAbsent:
+		return nil
+	case openshell.DeletionAccepted:
+	default:
+		return errors.New("OpenShell did not acknowledge deletion")
+	}
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			sandbox, err := sandboxes.Get(ctx, workspace, name)
+			if openshell.IsNotFound(err) || (err == nil && sandbox != nil && sandbox.ID != result.SandboxID) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func sandboxCommandError(ctx context.Context, action string, err error) error {
+	if ctx.Err() != nil {
+		return &sandboxExitError{code: 130, err: fmt.Errorf("interrupted while trying to %s", action)}
+	}
+	return fmt.Errorf("failed to %s: %w", action, err)
+}

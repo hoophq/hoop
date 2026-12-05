@@ -101,6 +101,8 @@ type setupOptions struct {
 	ctx             context.Context
 	bootLog         io.Writer
 	health          *HealthListener
+	logWriter       io.Writer
+	onReady         func()
 }
 
 // WithoutBootRetry makes a failed first handshake return at once, whatever
@@ -125,6 +127,19 @@ func WithContext(ctx context.Context) Option {
 // JSON line. Nil keeps stderr.
 func WithBootLog(w io.Writer) Option {
 	return func(o *setupOptions) { o.bootLog = w }
+}
+
+// WithLogWriter directs operational JSON log lines from SetupWith and RunContext
+// to w instead of stderr. Use this when embedding the sidecar alongside an
+// interactive terminal session. Nil keeps stderr.
+func WithLogWriter(w io.Writer) Option {
+	return func(o *setupOptions) { o.logWriter = w }
+}
+
+// WithOnReady registers a callback invoked once every startup lane (including
+// openshell when configured) reports ready.
+func WithOnReady(fn func()) Option {
+	return func(o *setupOptions) { o.onReady = fn }
 }
 
 // WithLicense supplies a license from the command line, which outranks
@@ -232,6 +247,8 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 	cfg.deprecatedAlias = o.deprecatedAlias
 	cfg.localReviewer = o.localReviewer
 	cfg.localReviewerFirst = o.localFirst
+	cfg.logWriter = o.logWriter
+	cfg.onReady = o.onReady
 	cfg.configPath = path
 	setConfigFormat(cfg, path)
 	cfg.lic = resolveLicenseFor(cfg.cp, o.licenseFlag, cfg.License)
@@ -251,7 +268,7 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 	}
 	// The detector may load a model and say so; the process logger is
 	// installed first so that line has the same shape as every other.
-	newLogger(cfg.LogLevel)
+	newLoggerFor(cfg.logWriter, cfg.LogLevel)
 	det, err := build(cfg.PII)
 	if err != nil {
 		_ = cfg.closeCodecPlugins()
@@ -964,6 +981,16 @@ func noticeLicenseExpiry(lic license.Status, lastNotified int, log *slog.Logger)
 // in Go carries the zero Status, so an embedder who never calls UseLicense
 // gets the caps rather than a bypass.
 func Run(cfg *Config, det Plugin) error {
+	ctx, stop := signal.NotifyContext(context.Background(),
+		os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return RunContext(ctx, cfg, det)
+}
+
+// RunContext is Run with a caller-owned lifecycle context instead of an
+// internal signal handler. Cancelling ctx shuts down every listener and flushes
+// audit and telemetry before returning.
+func RunContext(parentCtx context.Context, cfg *Config, det Plugin) error {
 	// The entry point's early health listener serves through Run, and stops
 	// with it, whatever stops Run.
 	defer func() { _ = cfg.healthListener.Close() }()
@@ -995,7 +1022,7 @@ func Run(cfg *Config, det Plugin) error {
 		return errors.New(`config has an "mcp" block but this process has no control plane ` +
 			"connection; start it through Setup so the plane is reached first")
 	}
-	log := newLogger(cfg.LogLevel)
+	log := newLoggerFor(cfg.logWriter, cfg.LogLevel)
 	reportLicense(log, cfg.lic)
 	limit := capsFor(cfg.lic)
 	log.Info("rule limits",
@@ -1095,10 +1122,10 @@ func Run(cfg *Config, det Plugin) error {
 	tel := newTelemetry(cfg, log)
 	defer tel.close()
 
-	ctx, stop := signal.NotifyContext(context.Background(),
-		os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	ctx, cancel := context.WithCancel(ctx)
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
 	// Started whatever this config needs today: both facts the watchdog
@@ -1392,6 +1419,9 @@ func Run(cfg *Config, det Plugin) error {
 				fail(serr)
 			}
 		}()
+	}
+	if cfg.onReady != nil {
+		go notifyWhenReady(ctx, health, cfg.onReady)
 	}
 	var (
 		stoppedByLicense bool
@@ -1991,10 +2021,33 @@ func buildMasker(mc MaskConfig, det Plugin, proto inspect.Protocol, hasGRPCSchem
 	return det.BuildMasker(mc.Rules)
 }
 
-func newLogger(level string) *slog.Logger {
+func newLoggerFor(w io.Writer, level string) *slog.Logger {
+	if w != nil {
+		return jsonLogger(w, level)
+	}
 	l := jsonLogger(os.Stderr, level)
 	slog.SetDefault(l)
 	return l
+}
+
+func notifyWhenReady(ctx context.Context, health *healthStatus, fn func()) {
+	if health.report().Status == "ready" {
+		fn()
+		return
+	}
+	t := time.NewTicker(20 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if health.report().Status == "ready" {
+				fn()
+				return
+			}
+		}
+	}
 }
 
 // jsonLogger is the process log shape on w, without making it the default:

@@ -6,7 +6,7 @@ module github.com/hoophq/hoop/sidecar/openshell
 go 1.26.10
 
 require (
-	github.com/hoophq/hoop-openshell v0.1.1
+	github.com/hoophq/hoop-openshell v0.3.0
 	github.com/hoophq/hoop/sidecar v0.0.0
 	github.com/hoophq/hoop/sidecar/pii/alcatraz v0.0.0
 	github.com/hoophq/libhoop v0.0.0-20261204180610-bb837bbef72c

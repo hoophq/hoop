@@ -72,8 +72,8 @@ github.com/hoophq/alcatraz v0.23.0 h1:KsFXDo8jDd4Ah328rrT0jgoqeSrtgjc10/bEM+6F4A
 github.com/hoophq/alcatraz v0.23.0/go.mod h1:B5ZNcwna5qCRZpVN6MMjmUbzEDpk5Q04jnKxqfZucdM=
 github.com/hoophq/alcatraz/ner v0.23.0 h1:6JVKEQALt0Ww5f7bkgOZF/mChRqsveOoAMeB6EK8m+U=
 github.com/hoophq/alcatraz/ner v0.23.0/go.mod h1:5Tg+Umlanahu9LIHSRTP4g7Jx4ESCv6oq2Z8o8I78ZA=
-github.com/hoophq/hoop-openshell v0.1.1 h1:ERi+CZgrwo1v60mqHwxqbd2KkChpHrNpnCO268xB3D0=
-github.com/hoophq/hoop-openshell v0.1.1/go.mod h1:BR+NJ6/rAHofBB89x1UA9mhHoe7KZH/Y0wV1+YrkDiA=
+github.com/hoophq/hoop-openshell v0.3.0 h1:BAT5D3Zh61LnBqLErjWe95uSFoLLkT2EYCQYJsulv2E=
+github.com/hoophq/hoop-openshell v0.3.0/go.mod h1:BR+NJ6/rAHofBB89x1UA9mhHoe7KZH/Y0wV1+YrkDiA=
 github.com/hoophq/libhoop v0.0.0-20261204180610-bb837bbef72c h1:PiB/IjslIzGQTfay1UmCpCDBZEYNtoyisoB5IITa7mU=
 github.com/hoophq/libhoop v0.0.0-20261204180610-bb837bbef72c/go.mod h1:g0+whcHAPsvbtIcrorFc27RoyyZ5/DSZ4gcwqKWyrtw=
 github.com/janpfeifer/go-benchmarks v0.1.1 h1:gLLy07/JrOKSnMWeUxSnjTdhkglgmrNR2IBDnR4kRqw=

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -47,6 +48,10 @@ https://hoop.dev/docs`,
 func Execute() {
 	err := rootCmd.Execute()
 	if err != nil {
+		var sandboxExit *sandboxExitError
+		if errors.As(err, &sandboxExit) {
+			os.Exit(sandboxExit.code)
+		}
 		os.Exit(1)
 	}
 }
