@@ -4,6 +4,7 @@ import { showSnackbar } from '@/utils/snackbar'
 import PasswordInput from '@/components/PasswordInput'
 import TextInput from '@/components/TextInput'
 import Button from '@/components/Button'
+import Switch from '@/components/Switch'
 
 const SLACK_DOCS_URL = 'https://hoop.dev/docs/integrations/slack'
 
@@ -34,19 +35,33 @@ function SlackConfigurationsTab({
   const savedBotToken = plugin?.config?.envvars?.SLACK_BOT_TOKEN
   const savedAppToken = plugin?.config?.envvars?.SLACK_APP_TOKEN
   const savedSlackChannel = plugin?.config?.envvars?.SLACK_CHANNEL
+  const savedLookupByEmail = plugin?.config?.envvars?.SLACK_LOOKUP_BY_EMAIL
+  const savedLookupEnabled = ['true', '1'].includes(decodeBase64Safe(savedLookupByEmail).trim().toLowerCase())
 
   const [botToken, setBotToken] = useState(() => decodeBase64Safe(savedBotToken))
   const [appToken, setAppToken] = useState(() => decodeBase64Safe(savedAppToken))
   const [slackChannel, setSlackChannel] = useState(() => decodeBase64Safe(savedSlackChannel))
+  const [lookupByEmail, setLookupByEmail] = useState(() => savedLookupEnabled)
 
   // Re-sync the inputs when the saved values change (e.g. after a refetch
   // following save) — state-during-render pattern, keyed by the raw values.
-  const [prevSaved, setPrevSaved] = useState({ bot: savedBotToken, app: savedAppToken, channel: savedSlackChannel })
-  if (prevSaved.bot !== savedBotToken || prevSaved.app !== savedAppToken || prevSaved.channel !== savedSlackChannel) {
-    setPrevSaved({ bot: savedBotToken, app: savedAppToken, channel: savedSlackChannel })
+  const [prevSaved, setPrevSaved] = useState({
+    bot: savedBotToken,
+    app: savedAppToken,
+    channel: savedSlackChannel,
+    lookup: savedLookupByEmail,
+  })
+  if (
+    prevSaved.bot !== savedBotToken ||
+    prevSaved.app !== savedAppToken ||
+    prevSaved.channel !== savedSlackChannel ||
+    prevSaved.lookup !== savedLookupByEmail
+  ) {
+    setPrevSaved({ bot: savedBotToken, app: savedAppToken, channel: savedSlackChannel, lookup: savedLookupByEmail })
     setBotToken(decodeBase64Safe(savedBotToken))
     setAppToken(decodeBase64Safe(savedAppToken))
     setSlackChannel(decodeBase64Safe(savedSlackChannel))
+    setLookupByEmail(savedLookupEnabled)
   }
 
   function handleSave() {
@@ -62,6 +77,9 @@ function SlackConfigurationsTab({
       }
       if (slackChannel.trim()) {
         payload.SLACK_CHANNEL = btoa(slackChannel.trim())
+      }
+      if (lookupByEmail) {
+        payload.SLACK_LOOKUP_BY_EMAIL = btoa('true')
       }
     } catch {
       showSnackbar({ level: 'error', text: 'Tokens must contain only ASCII characters.' })
@@ -100,6 +118,12 @@ function SlackConfigurationsTab({
             description={channelDescription}
             value={slackChannel}
             onChange={(e) => setSlackChannel(e.currentTarget.value)}
+          />
+          <Switch
+            label="Automatically link Slack users by email"
+            description="Look up and link matching Slack members by email on OIDC/SAML login and for sidecar owner DMs. Requires users:read and users:read.email on your Slack app."
+            checked={lookupByEmail}
+            onChange={(e) => setLookupByEmail(e.currentTarget.checked)}
           />
           <Group justify="flex-end">
             <Button onClick={handleSave} loading={saving}>
