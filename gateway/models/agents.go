@@ -211,7 +211,8 @@ func UpdateAgentStatus(orgID, agentID string, status AgentStatusType, metadata m
 	})
 }
 
-// update all agent resource and connections to offline status
+// UpdateAllAgentsToOffline runs at boot, when no agent stream survives. It skips sidecar
+// mirrors: a sidecar's check-in sets them, on any replica (MarkSidecarConnectionsOnline).
 func UpdateAllAgentsToOffline() error {
 	sess := &gorm.Session{AllowGlobalUpdate: true}
 	return DB.Session(sess).Transaction(func(tx *gorm.DB) error {
@@ -223,9 +224,10 @@ func UpdateAllAgentsToOffline() error {
 			return err
 		}
 
-		return tx.Table(tableConnections).Updates(map[string]any{
-			"status": ConnectionStatusOffline,
-		}).Error
+		return tx.Table(tableConnections).
+			Where("sidecar_id IS NULL AND status <> ?", ConnectionStatusOffline).
+			Updates(map[string]any{"status": ConnectionStatusOffline}).
+			Error
 	})
 }
 
