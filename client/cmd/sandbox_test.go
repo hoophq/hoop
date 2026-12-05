@@ -8,6 +8,7 @@ import (
 
 	openshell "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
+	"github.com/hoophq/hoop/sidecar/daemon"
 )
 
 func TestLoadClaudeSandboxPolicy(t *testing.T) {
@@ -83,7 +84,7 @@ func TestCheckClaudeSandboxPolicy(t *testing.T) {
 			},
 		}
 	}
-	if err := checkClaudeSandboxPolicy(newConfig(), version); err != nil {
+	if err := checkClaudeSandboxPolicy(newConfig(), version, nil); err != nil {
 		t.Fatalf("rejects policy for isolated Claude sandbox: %v", err)
 	}
 	for _, tc := range []struct {
@@ -119,9 +120,72 @@ func TestCheckClaudeSandboxPolicy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := newConfig()
 			tc.mutate(cfg)
-			if err := checkClaudeSandboxPolicy(cfg, version); err == nil {
+			if err := checkClaudeSandboxPolicy(cfg, version, nil); err == nil {
 				t.Fatal("launcher would start Claude with this policy")
 			}
 		})
+	}
+
+	t.Run("sidecar listener routes verified exactly", func(t *testing.T) {
+		routes, err := buildSandboxListenerRoutes([]daemon.ListenerConfig{
+			{Name: "appdb", Protocol: "postgres", Listen: "127.0.0.1:15432", Upstream: "127.0.0.1:5432"},
+			{Name: "internal-api", Protocol: "http", Listen: "http://127.0.0.1:18080", Upstream: "http://127.0.0.1:8080"},
+			{Name: "local-sock", Protocol: "postgres", Network: "unix", Listen: "/tmp/pg.sock", Upstream: "127.0.0.1:5432"},
+		}, defaultSandboxSidecarHost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(routes) != 2 {
+			t.Fatalf("got %d routes, want 2 (unix skipped)", len(routes))
+		}
+		cfg := newConfig()
+		applySandboxListenerRoutes(cfg.Policy, routes)
+		if err := checkClaudeSandboxPolicy(cfg, version, routes); err != nil {
+			t.Fatalf("rejects valid sidecar listener routes: %v", err)
+		}
+		env := sandboxListenerEnv(routes)
+		if env["HOOP_LISTENER_APPDB_HOST"] != defaultSandboxSidecarHost || env["HOOP_LISTENER_APPDB_PORT"] != "15432" || env["HOOP_LISTENER_APPDB_PROTOCOL"] != "postgres" {
+			t.Fatalf("unexpected listener env: %v", env)
+		}
+
+		for _, tc := range []struct {
+			name   string
+			mutate func(*openshell.SandboxConfig)
+		}{
+			{"wrong listener port", func(c *openshell.SandboxConfig) {
+				r := c.Policy.NetworkPolicies["hoop_listener_appdb"]
+				r.Endpoints[0].Port = 5432
+				c.Policy.NetworkPolicies["hoop_listener_appdb"] = r
+			}},
+			{"wider allowed_ips", func(c *openshell.SandboxConfig) {
+				r := c.Policy.NetworkPolicies["hoop_listener_appdb"]
+				r.Endpoints[0].AllowedIPs = []string{"0.0.0.0/0"}
+				c.Policy.NetworkPolicies["hoop_listener_appdb"] = r
+			}},
+			{"unexpected extra rule", func(c *openshell.SandboxConfig) {
+				c.Policy.NetworkPolicies["hoop_listener_rogue"] = c.Policy.NetworkPolicies["hoop_listener_appdb"]
+			}},
+			{"missing expected listener", func(c *openshell.SandboxConfig) {
+				delete(c.Policy.NetworkPolicies, "hoop_listener_internal_api")
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				bad := newConfig()
+				applySandboxListenerRoutes(bad.Policy, routes)
+				tc.mutate(bad)
+				if err := checkClaudeSandboxPolicy(bad, version, routes); err == nil {
+					t.Fatal("launcher would start Claude with mismatched sidecar policy")
+				}
+			})
+		}
+	})
+}
+
+func TestBuildSandboxListenerRoutesRejectsIPLiteralHost(t *testing.T) {
+	_, err := buildSandboxListenerRoutes([]daemon.ListenerConfig{
+		{Name: "appdb", Protocol: "postgres", Listen: "127.0.0.1:15432", Upstream: "127.0.0.1:5432"},
+	}, "127.0.0.1")
+	if err == nil {
+		t.Fatal("expected IP literal sidecar host to be rejected")
 	}
 }

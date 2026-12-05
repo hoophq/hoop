@@ -24,11 +24,20 @@ import (
 const sandboxOpenShellVersion = "0.1.11"
 
 type sandboxLaunchProfile struct {
-	Gateway   string `json:"gateway"`
-	Workspace string `json:"workspace"`
-	Image     string `json:"image"`
-	Provider  string `json:"provider"`
+	Gateway       string `json:"gateway"`
+	Workspace     string `json:"workspace"`
+	Image         string `json:"image"`
+	Provider      string `json:"provider"`
+	SidecarConfig string `json:"sidecar_config,omitempty"`
+	SidecarHost   string `json:"sidecar_host,omitempty"`
 }
+
+var sandboxRunFlags = struct {
+	SidecarConfig  string
+	SidecarToken   string
+	SidecarLicense string
+	SidecarHost    string
+}{}
 
 type sandboxExitError struct {
 	code int
@@ -39,7 +48,7 @@ func (e *sandboxExitError) Error() string { return e.err.Error() }
 func (e *sandboxExitError) Unwrap() error { return e.err }
 
 func init() {
-	const example = "  hoop sandbox run claude"
+	const example = "  hoop sandbox run claude\n  hoop sandbox run claude --sidecar-config ~/.hoop/sandbox/sidecar.yaml"
 	sandbox := &cobra.Command{
 		Use:     "sandbox",
 		Short:   "Manage isolated coding agent sessions",
@@ -55,13 +64,20 @@ No OpenShell CLI installation is required.
 Set gateway, workspace, image, and provider in ~/.hoop/sandbox/claude.json.
 The gateway must already be registered in the local OpenShell configuration.
 Hoop uses a built-in policy unless ~/.hoop/sandbox/claude-policy.yaml exists.
-A local policy must preserve isolation and require Hoop inspection.`,
+A local policy must preserve isolation and require Hoop inspection.
+
+Pass --sidecar-config or --sidecar-token (same config as hoop start sidecar)
+to run an embedded Hoop Sidecar for database, API, and OpenShell inspection.`,
 		Example:      example,
 		ValidArgs:    []string{"claude"},
 		Args:         cobra.MatchAll(cobra.ExactArgs(1), cobra.OnlyValidArgs),
 		SilenceUsage: true,
 		RunE:         runClaudeSandbox,
 	}
+	run.Flags().StringVar(&sandboxRunFlags.SidecarConfig, "sidecar-config", "", "Path to Hoop Sidecar config file (YAML or JSON)")
+	run.Flags().StringVar(&sandboxRunFlags.SidecarToken, "sidecar-token", "", "Control plane token for the embedded Hoop Sidecar")
+	run.Flags().StringVar(&sandboxRunFlags.SidecarLicense, "sidecar-license", "", "License path or document for the embedded Hoop Sidecar")
+	run.Flags().StringVar(&sandboxRunFlags.SidecarHost, "sidecar-host", "", "DNS hostname the sandbox uses to reach Sidecar listeners")
 	sandbox.AddCommand(run)
 	rootCmd.AddCommand(sandbox)
 }
@@ -84,6 +100,32 @@ func runClaudeSandbox(cmd *cobra.Command, _ []string) error {
 
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	sidecarOpts := sandboxSidecarOptions{
+		ConfigPath: firstNonEmpty(sandboxRunFlags.SidecarConfig, profile.SidecarConfig),
+		Token:      strings.TrimSpace(sandboxRunFlags.SidecarToken),
+		License:    strings.TrimSpace(sandboxRunFlags.SidecarLicense),
+		Host:       firstNonEmpty(sandboxRunFlags.SidecarHost, profile.SidecarHost),
+	}
+	var routes []sandboxListenerRoute
+	if sidecarOpts.enabled() {
+		running, err := startEmbeddedSandboxSidecar(ctx, dir, sidecarOpts)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if serr := running.stop(); serr != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Warning: embedded sidecar shutdown failed: %v\n", serr)
+			}
+		}()
+		routes = running.Routes
+		applySandboxListenerRoutes(policy, routes)
+		for _, r := range routes {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Sidecar listener %s (%s) ready at %s:%d.\n", r.Name, r.Protocol, r.Host, r.Port)
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "Sidecar audit log: %s\n", running.AuditFile)
+	}
+
 	client, err := newSandboxClient(profile.Gateway)
 	if err != nil {
 		return fmt.Errorf("connect to OpenShell gateway %q: %w.\nCheck its local configuration and credentials", profile.Gateway, err)
@@ -93,7 +135,7 @@ func runClaudeSandbox(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	name := "hoop-c-" + strings.ToLower(rand.Text()[:12])
-	return runClaudeSandboxSession(ctx, cmd, client, name, profile, policy)
+	return runClaudeSandboxSession(ctx, cmd, client, name, profile, policy, routes)
 }
 
 func newSandboxClient(name string) (*openshell.Client, error) {
@@ -157,7 +199,16 @@ func loadSandboxLaunchProfile(path string) (sandboxLaunchProfile, error) {
 	return profile, nil
 }
 
-func runClaudeSandboxSession(ctx context.Context, cmd *cobra.Command, client *openshell.Client, name string, profile sandboxLaunchProfile, policy *openshell.SandboxPolicy) (runErr error) {
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func runClaudeSandboxSession(ctx context.Context, cmd *cobra.Command, client *openshell.Client, name string, profile sandboxLaunchProfile, policy *openshell.SandboxPolicy, routes []sandboxListenerRoute) (runErr error) {
 	sandboxes := client.Sandboxes()
 	workspace := profile.Workspace
 	// A detached, ephemeral main process bounds the sandbox's lifetime even
@@ -173,10 +224,11 @@ func runClaudeSandboxSession(ctx context.Context, cmd *cobra.Command, client *op
 	startCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	_, err := sandboxes.Create(startCtx, workspace, name, &openshell.SandboxSpec{
-		Template:  &openshell.SandboxTemplate{Image: profile.Image},
-		Providers: []string{profile.Provider},
-		Policy:    policy,
-		Command:   []string{"/bin/sleep", "28800"},
+		Template:    &openshell.SandboxTemplate{Image: profile.Image},
+		Environment: sandboxListenerEnv(routes),
+		Providers:   []string{profile.Provider},
+		Policy:      policy,
+		Command:     []string{"/bin/sleep", "28800"},
 	}, openshell.WithAnnotations(map[string]string{"openshell.nvidia.com/retention": "ephemeral"}))
 	if err != nil {
 		return sandboxCommandError(ctx, "create Claude sandbox", err)
@@ -190,7 +242,7 @@ func runClaudeSandboxSession(ctx context.Context, cmd *cobra.Command, client *op
 	if err != nil {
 		return sandboxCommandError(ctx, "read effective sandbox policy", err)
 	}
-	if err := checkClaudeSandboxPolicy(config, sandbox.Status.CurrentPolicyVersion); err != nil {
+	if err := checkClaudeSandboxPolicy(config, sandbox.Status.CurrentPolicyVersion, routes); err != nil {
 		return fmt.Errorf("Claude was not started: %w.\nCheck the Claude policy and provider in OpenShell", err)
 	}
 	cancel()

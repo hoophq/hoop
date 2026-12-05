@@ -129,30 +129,86 @@ func sandboxPolicyPathsEqual(got, sorted []string) bool {
 	return slices.Equal(got, sorted)
 }
 
-func checkClaudeSandboxPolicy(config *openshell.SandboxConfig, applied uint32) error {
+func checkClaudeSandboxPolicy(config *openshell.SandboxConfig, applied uint32, routes []sandboxListenerRoute) error {
 	if config == nil || config.PolicySource != openshell.PolicySourceSandbox || applied == 0 || config.PolicyVersion != applied {
 		return errors.New("OpenShell did not report the applied sandbox policy")
 	}
 	if err := checkClaudePolicyBase(config.Policy, true); err != nil {
 		return err
 	}
-	if len(config.Policy.NetworkPolicies) != 1 {
+	if len(config.Policy.NetworkPolicies) != 1+len(routes) {
+		return errors.New("unexpected network policy rules in the effective Claude policy")
+	}
+	expectedRoutes := make(map[string]sandboxListenerRoute, len(routes))
+	for _, r := range routes {
+		expectedRoutes[r.RuleName] = r
+	}
+	providerCount := 0
+	matchedRoutes := 0
+	for key, rule := range config.Policy.NetworkPolicies {
+		if strings.HasPrefix(key, "_provider_") {
+			providerCount++
+			if len(rule.Endpoints) != len(claudeProviderHosts) {
+				return errors.New("expected only Anthropic provider endpoints")
+			}
+			seen := 0
+			for _, ep := range rule.Endpoints {
+				host := slices.Index(claudeProviderHosts[:], ep.Host)
+				if host < 0 || seen&(1<<host) != 0 || !isInspectedClaudeEndpoint(ep) {
+					return fmt.Errorf("unexpected Anthropic endpoint policy for %q", ep.Host)
+				}
+				seen |= 1 << host
+			}
+			continue
+		}
+		route, ok := expectedRoutes[key]
+		if !ok {
+			return fmt.Errorf("unexpected network policy rule %q", key)
+		}
+		if !isExpectedSidecarListenerRule(rule, route) {
+			return fmt.Errorf("effective policy for Sidecar listener %q does not match the Sidecar config", route.Name)
+		}
+		matchedRoutes++
+	}
+	if providerCount != 1 {
 		return errors.New("expected one Anthropic provider network rule")
 	}
-	for key, rule := range config.Policy.NetworkPolicies {
-		if !strings.HasPrefix(key, "_provider_") || len(rule.Endpoints) != len(claudeProviderHosts) {
-			return errors.New("expected only Anthropic provider endpoints")
-		}
-		seen := 0
-		for _, ep := range rule.Endpoints {
-			host := slices.Index(claudeProviderHosts[:], ep.Host)
-			if host < 0 || seen&(1<<host) != 0 || !isInspectedClaudeEndpoint(ep) {
-				return fmt.Errorf("unexpected Anthropic endpoint policy for %q", ep.Host)
-			}
-			seen |= 1 << host
-		}
+	if matchedRoutes != len(routes) {
+		return errors.New("not all Sidecar listener routes were applied in the effective policy")
 	}
 	return nil
+}
+
+func isExpectedSidecarListenerRule(rule types.NetworkPolicyRule, route sandboxListenerRoute) bool {
+	if len(rule.Endpoints) != 1 || len(rule.Binaries) != len(route.Binaries) {
+		return false
+	}
+	gotBins := make([]string, len(rule.Binaries))
+	for i, b := range rule.Binaries {
+		gotBins[i] = b.Path
+	}
+	wantBins := slices.Clone(route.Binaries)
+	slices.Sort(gotBins)
+	slices.Sort(wantBins)
+	if !slices.Equal(gotBins, wantBins) {
+		return false
+	}
+	ep := rule.Endpoints[0]
+	if ep.Host != route.Host || ep.Port != route.Port ||
+		(len(ep.Ports) != 0 && !slices.Equal(ep.Ports, []uint32{route.Port})) ||
+		ep.Protocol != "tcp" || ep.TLS != types.NetworkTLSModeSkip {
+		return false
+	}
+	gotIPs := slices.Clone(ep.AllowedIPs)
+	wantIPs := slices.Clone(route.AllowedIPs)
+	slices.Sort(gotIPs)
+	slices.Sort(wantIPs)
+	if !slices.Equal(gotIPs, wantIPs) {
+		return false
+	}
+	// Clear only the exact checked fields; refuse any unexpected field.
+	ep.Host, ep.Port, ep.Ports, ep.Protocol, ep.TLS, ep.AllowedIPs = "", 0, nil, "", 0, nil
+	return reflect.ValueOf(ep).IsZero()
 }
 
 func isInspectedClaudeEndpoint(ep types.PolicyNetworkEndpoint) bool {

@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -273,6 +274,12 @@ type Config struct {
 	// them onto each new document, since the list is baseline.
 	codecPlugins    map[inspect.Protocol]CodecPlugin
 	codecPluginInfo []CodecPluginInfo
+	// logWriter directs operational slog JSON lines away from stderr when an
+	// embedder owns the terminal (for example `hoop sandbox run claude`).
+	logWriter io.Writer
+	// onReady fires once every startup lane (and openshell, if configured) is
+	// serving. Nil when no caller waits on readiness in-process.
+	onReady func()
 }
 
 // piiNER reports whether the pii section sets a ner block, and the backend
