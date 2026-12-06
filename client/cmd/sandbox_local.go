@@ -1,0 +1,1107 @@
+package cmd
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/hoophq/hoop/client/cmd/styles"
+	"github.com/hoophq/hoop/client/upgrade"
+	"github.com/spf13/cobra"
+)
+
+const (
+	sandboxLocalGatewayName     = "hoop-local"
+	sandboxLocalGatewayPort     = 17671
+	sandboxLocalMiddlewarePort  = 17672
+	sandboxLocalAdminPort       = 17673
+	sandboxLocalMaxDownloadSize = 256 << 20
+	sandboxLocalReleaseBaseURL  = "https://github.com/ai-openshell/openshell/releases/download/v" + sandboxOpenShellVersion
+)
+
+type openshellBinaryAsset struct {
+	BinaryName string
+	Filename   string
+	SHA256     string
+}
+
+var openshellLocalAssets = map[string][]openshellBinaryAsset{
+	"darwin/arm64": {
+		{
+			BinaryName: "openshell-gateway",
+			Filename:   "openshell-gateway-aarch64-apple-darwin.tar.gz",
+			SHA256:     "2c3652b46acc7a6b57938dcc72344677225cf91b8c1ce17bcee1870f3fe2b05a",
+		},
+		{
+			BinaryName: "openshell-driver-docker",
+			Filename:   "openshell-driver-docker-aarch64-apple-darwin.tar.gz",
+			SHA256:     "e4bc0e36cae9766ca24ba08430ccbda00136938ac2dc230004a148ecb2869344",
+		},
+	},
+	"linux/amd64": {
+		{
+			BinaryName: "openshell-gateway",
+			Filename:   "openshell-gateway-x86_64-unknown-linux-gnu.tar.gz",
+			SHA256:     "c8b298875cbcdaaf35227e081194db21ad65944e5da2814f31c1583d563a9b2a",
+		},
+		{
+			BinaryName: "openshell-driver-docker",
+			Filename:   "openshell-driver-docker-x86_64-unknown-linux-gnu.tar.gz",
+			SHA256:     "41b1c9097b5010d5936858514244eb094109e8bf2f14bb32531b4cbbe2168ba0",
+		},
+	},
+	"linux/arm64": {
+		{
+			BinaryName: "openshell-gateway",
+			Filename:   "openshell-gateway-aarch64-unknown-linux-gnu.tar.gz",
+			SHA256:     "924892e157eda4a886b1eacb5587872218f1118d9fb8ff1aee38b88edaa7fca1",
+		},
+		{
+			BinaryName: "openshell-driver-docker",
+			Filename:   "openshell-driver-docker-aarch64-unknown-linux-gnu.tar.gz",
+			SHA256:     "434370a807c61f4eb61135d14fc6ea5200ce80c1fa783ccc8f95ab0e325964e0",
+		},
+	},
+}
+
+type localSandboxPaths struct {
+	SandboxDir    string
+	BinDir        string
+	BinPath       string
+	DriverBinPath string
+	LocalDir      string
+	PKIDir        string
+	CACert        string
+	CAKey         string
+	ServerCert    string
+	ServerKey     string
+	ClientCert    string
+	ClientKey     string
+	JWTSigningKey string
+	JWTPublicKey  string
+	JWTKid        string
+	GatewayTOML   string
+	StateDir      string
+	LogsDir       string
+	MiddlewareLog string
+	GatewayLog    string
+	AuditLog      string
+	MiddlewarePID string
+	GatewayPID    string
+	OpenShellDir  string
+	GatewayBundle string
+}
+
+func resolveLocalSandboxPaths() (localSandboxPaths, error) {
+	layout, err := upgrade.DefaultLayout()
+	if err != nil {
+		return localSandboxPaths{}, err
+	}
+	openshellDir, err := openshellUserConfigDir()
+	if err != nil {
+		return localSandboxPaths{}, err
+	}
+	sandboxDir := filepath.Join(layout.Home, "sandbox")
+	localDir := filepath.Join(sandboxDir, "local")
+	pkiDir := filepath.Join(localDir, "pki")
+	logsDir := filepath.Join(localDir, "logs")
+	binDir := filepath.Join(sandboxDir, "bin", sandboxOpenShellVersion)
+	return localSandboxPaths{
+		SandboxDir:    sandboxDir,
+		BinDir:        binDir,
+		BinPath:       filepath.Join(binDir, "openshell-gateway"),
+		DriverBinPath: filepath.Join(binDir, "openshell-driver-docker"),
+		LocalDir:      localDir,
+		PKIDir:        pkiDir,
+		CACert:        filepath.Join(pkiDir, "ca.crt"),
+		CAKey:         filepath.Join(pkiDir, "ca.key"),
+		ServerCert:    filepath.Join(pkiDir, "server", "tls.crt"),
+		ServerKey:     filepath.Join(pkiDir, "server", "tls.key"),
+		ClientCert:    filepath.Join(pkiDir, "client", "tls.crt"),
+		ClientKey:     filepath.Join(pkiDir, "client", "tls.key"),
+		JWTSigningKey: filepath.Join(pkiDir, "jwt", "signing.pem"),
+		JWTPublicKey:  filepath.Join(pkiDir, "jwt", "public.pem"),
+		JWTKid:        filepath.Join(pkiDir, "jwt", "kid"),
+		GatewayTOML:   filepath.Join(localDir, "gateway.toml"),
+		StateDir:      filepath.Join(localDir, "state"),
+		LogsDir:       logsDir,
+		MiddlewareLog: filepath.Join(logsDir, "middleware.log"),
+		GatewayLog:    filepath.Join(logsDir, "gateway.log"),
+		AuditLog:      filepath.Join(logsDir, "audit.jsonl"),
+		MiddlewarePID: filepath.Join(localDir, "middleware.pid"),
+		GatewayPID:    filepath.Join(localDir, "gateway.pid"),
+		OpenShellDir:  openshellDir,
+		GatewayBundle: filepath.Join(openshellDir, "gateways", sandboxLocalGatewayName),
+	}, nil
+}
+
+func openshellUserConfigDir() (string, error) {
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		if !filepath.IsAbs(xdg) {
+			return "", fmt.Errorf("XDG_CONFIG_HOME must be an absolute path, got %q", xdg)
+		}
+		return filepath.Join(xdg, "openshell"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("cannot determine home directory: %w", err)
+	}
+	return filepath.Join(home, ".config", "openshell"), nil
+}
+
+type localDockerEnv struct {
+	SocketPath    string
+	DockerDesktop bool
+}
+
+func detectLocalDocker(ctx context.Context) (localDockerEnv, error) {
+	candidates := dockerSocketCandidates()
+	var lastErr error
+	for _, sock := range candidates {
+		info, err := probeDockerSocket(ctx, sock)
+		if err == nil {
+			return localDockerEnv{
+				SocketPath:    sock,
+				DockerDesktop: strings.Contains(strings.ToLower(info.OperatingSystem), "docker desktop"),
+			}, nil
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return localDockerEnv{}, fmt.Errorf("Docker is not running (%w).\nStart Docker Desktop, OrbStack, or Docker Engine and retry", lastErr)
+	}
+	return localDockerEnv{}, errors.New("Docker socket not found.\nInstall and start Docker Desktop, OrbStack, or Docker Engine and retry")
+}
+
+func dockerSocketCandidates() []string {
+	var out []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		for _, existing := range out {
+			if existing == p {
+				return
+			}
+		}
+		out = append(out, p)
+	}
+	if dh := strings.TrimSpace(os.Getenv("DOCKER_HOST")); strings.HasPrefix(dh, "unix://") {
+		if u, err := url.Parse(dh); err == nil && u.Path != "" {
+			add(u.Path)
+		}
+	}
+	add("/var/run/docker.sock")
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		add(filepath.Join(home, ".orbstack", "run", "docker.sock"))
+		add(filepath.Join(home, ".docker", "run", "docker.sock"))
+		add(filepath.Join(home, ".colima", "default", "docker.sock"))
+		add(filepath.Join(home, ".rd", "docker.sock"))
+	}
+	if xdgRun := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdgRun != "" {
+		add(filepath.Join(xdgRun, "docker.sock"))
+	}
+	return out
+}
+
+type dockerInfoResponse struct {
+	OperatingSystem string `json:"OperatingSystem"`
+}
+
+func probeDockerSocket(ctx context.Context, sockPath string) (dockerInfoResponse, error) {
+	var info dockerInfoResponse
+	if _, err := os.Stat(sockPath); err != nil {
+		return info, err
+	}
+	dialer := &net.Dialer{Timeout: 2 * time.Second}
+	client := &http.Client{
+		Timeout: 3 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return dialer.DialContext(ctx, "unix", sockPath)
+			},
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker/info", nil)
+	if err != nil {
+		return info, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return info, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return info, fmt.Errorf("docker /info returned %s", resp.Status)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&info); err != nil {
+		return info, fmt.Errorf("decode docker /info: %w", err)
+	}
+	return info, nil
+}
+
+func ensureLocalOpenShellBinaries(ctx context.Context, out io.Writer, paths localSandboxPaths) (bool, error) {
+	key := runtime.GOOS + "/" + runtime.GOARCH
+	assets, ok := openshellLocalAssets[key]
+	if !ok {
+		return false, fmt.Errorf("--local is not supported on %s (supported: darwin/arm64, linux/amd64, linux/arm64).\nConnect to a remote OpenShell gateway with --gateway NAME", key)
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("HOOP_OPENSHELL_GATEWAY_BASE_URL")), "/")
+	if baseURL == "" {
+		baseURL = sandboxLocalReleaseBaseURL
+	}
+	changed := false
+	for _, asset := range assets {
+		destPath := filepath.Join(paths.BinDir, asset.BinaryName)
+		if st, err := os.Stat(destPath); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			continue
+		}
+		downloadURL := baseURL + "/" + asset.Filename
+		if out != nil {
+			fmt.Fprintf(out, "Downloading %s %s (%s)...\n", asset.BinaryName, sandboxOpenShellVersion, key)
+		}
+		if err := downloadAndInstallOpenShellBinary(ctx, downloadURL, asset.SHA256, asset.BinaryName, destPath); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+func downloadAndInstallOpenShellBinary(ctx context.Context, downloadURL, expectedSHA256, binaryName, destPath string) error {
+	destDir := filepath.Dir(destPath)
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return fmt.Errorf("create gateway bin directory %s: %w", destDir, err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return fmt.Errorf("build download request: %w", err)
+	}
+	client := &http.Client{Timeout: 5 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("download %s: %w", downloadURL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download %s: unexpected HTTP status %s", downloadURL, resp.Status)
+	}
+
+	tmpArchive, err := os.CreateTemp(destDir, "."+binaryName+"-*.tar.gz")
+	if err != nil {
+		return fmt.Errorf("create temp archive: %w", err)
+	}
+	tmpArchivePath := tmpArchive.Name()
+	defer os.Remove(tmpArchivePath)
+
+	h := sha256.New()
+	limited := io.LimitReader(resp.Body, sandboxLocalMaxDownloadSize+1)
+	n, err := io.Copy(io.MultiWriter(tmpArchive, h), limited)
+	if closeErr := tmpArchive.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return fmt.Errorf("save archive from %s: %w", downloadURL, err)
+	}
+	if n > sandboxLocalMaxDownloadSize {
+		return fmt.Errorf("archive %s exceeds maximum allowed size", downloadURL)
+	}
+	gotSHA := hex.EncodeToString(h.Sum(nil))
+	if !strings.EqualFold(gotSHA, expectedSHA256) {
+		return fmt.Errorf("SHA-256 mismatch for %s: got %s, expected %s", downloadURL, gotSHA, expectedSHA256)
+	}
+
+	return extractOpenShellBinary(tmpArchivePath, binaryName, destPath)
+}
+
+func extractOpenShellBinary(archivePath, binaryName, destPath string) error {
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return fmt.Errorf("open downloaded archive: %w", err)
+	}
+	defer f.Close()
+
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return fmt.Errorf("read gzip archive: %w", err)
+	}
+	defer gz.Close()
+
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("read tar archive: %w", err)
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		if filepath.Base(hdr.Name) != binaryName {
+			continue
+		}
+		tmpBin, err := os.CreateTemp(filepath.Dir(destPath), "."+binaryName+"-bin-*")
+		if err != nil {
+			return fmt.Errorf("create temp %s binary: %w", binaryName, err)
+		}
+		tmpBinPath := tmpBin.Name()
+		cleanup := true
+		defer func() {
+			if cleanup {
+				_ = os.Remove(tmpBinPath)
+			}
+		}()
+		if _, err := io.Copy(tmpBin, io.LimitReader(tr, sandboxLocalMaxDownloadSize)); err != nil {
+			_ = tmpBin.Close()
+			return fmt.Errorf("extract %s: %w", binaryName, err)
+		}
+		if err := tmpBin.Chmod(0o755); err != nil {
+			_ = tmpBin.Close()
+			return fmt.Errorf("chmod %s: %w", binaryName, err)
+		}
+		if err := tmpBin.Close(); err != nil {
+			return fmt.Errorf("close %s: %w", binaryName, err)
+		}
+		if err := os.Rename(tmpBinPath, destPath); err != nil {
+			return fmt.Errorf("install %s to %s: %w", binaryName, destPath, err)
+		}
+		cleanup = false
+		return nil
+	}
+	return fmt.Errorf("%s binary not found in downloaded archive", binaryName)
+}
+
+func ensureLocalSandboxPKI(paths localSandboxPaths) (bool, error) {
+	if localSandboxPKIValid(paths) {
+		return false, nil
+	}
+	for _, dir := range []string{
+		paths.PKIDir,
+		filepath.Dir(paths.ServerCert),
+		filepath.Dir(paths.ClientCert),
+		filepath.Dir(paths.JWTSigningKey),
+	} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return false, fmt.Errorf("create PKI directory %s: %w", dir, err)
+		}
+	}
+
+	now := time.Now().UTC().Add(-5 * time.Minute)
+	expiry := now.AddDate(10, 0, 0)
+
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return false, fmt.Errorf("generate CA key: %w", err)
+	}
+	caSerial, err := randomCertSerial()
+	if err != nil {
+		return false, err
+	}
+	caTpl := &x509.Certificate{
+		SerialNumber:          caSerial,
+		Subject:               pkix.Name{CommonName: "hoop-openshell-local-ca"},
+		NotBefore:             now,
+		NotAfter:              expiry,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTpl, caTpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		return false, fmt.Errorf("create CA certificate: %w", err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		return false, err
+	}
+
+	serverKey, serverDER, err := issueSignedECDSACert(caCert, caKey, &x509.Certificate{
+		Subject:     pkix.Name{CommonName: "openshell-server"},
+		NotBefore:   now,
+		NotAfter:    expiry,
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames: []string{
+			"localhost",
+			"openshell",
+			"openshell.localhost",
+			"host.docker.internal",
+			"host.containers.internal",
+			"host.openshell.internal",
+		},
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
+	})
+	if err != nil {
+		return false, fmt.Errorf("create server certificate: %w", err)
+	}
+
+	clientKey, clientDER, err := issueSignedECDSACert(caCert, caKey, &x509.Certificate{
+		Subject: pkix.Name{
+			CommonName:         "openshell-client",
+			OrganizationalUnit: []string{"openshell-user"},
+		},
+		NotBefore:   now,
+		NotAfter:    expiry,
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	})
+	if err != nil {
+		return false, fmt.Errorf("create client certificate: %w", err)
+	}
+
+	jwtPub, jwtPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return false, fmt.Errorf("generate JWT signing key: %w", err)
+	}
+	jwtPrivDER, err := x509.MarshalPKCS8PrivateKey(jwtPriv)
+	if err != nil {
+		return false, fmt.Errorf("marshal JWT private key: %w", err)
+	}
+	jwtPubDER, err := x509.MarshalPKIXPublicKey(jwtPub)
+	if err != nil {
+		return false, fmt.Errorf("marshal JWT public key: %w", err)
+	}
+	kidBytes := make([]byte, 16)
+	if _, err := rand.Read(kidBytes); err != nil {
+		return false, fmt.Errorf("generate JWT kid: %w", err)
+	}
+
+	caKeyPEM, err := marshalECPrivateKeyPEM(caKey)
+	if err != nil {
+		return false, err
+	}
+	serverKeyPEM, err := marshalECPrivateKeyPEM(serverKey)
+	if err != nil {
+		return false, err
+	}
+	clientKeyPEM, err := marshalECPrivateKeyPEM(clientKey)
+	if err != nil {
+		return false, err
+	}
+
+	files := []struct {
+		path string
+		data []byte
+		mode os.FileMode
+	}{
+		{paths.CACert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), 0o644},
+		{paths.CAKey, caKeyPEM, 0o600},
+		{paths.ServerCert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverDER}), 0o644},
+		{paths.ServerKey, serverKeyPEM, 0o600},
+		{paths.ClientCert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: clientDER}), 0o644},
+		{paths.ClientKey, clientKeyPEM, 0o600},
+		{paths.JWTSigningKey, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: jwtPrivDER}), 0o600},
+		{paths.JWTPublicKey, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: jwtPubDER}), 0o644},
+		{paths.JWTKid, []byte(hex.EncodeToString(kidBytes) + "\n"), 0o644},
+	}
+	for _, f := range files {
+		if _, err := writeFileAtomicIfChanged(f.path, f.data, f.mode); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func localSandboxPKIValid(paths localSandboxPaths) bool {
+	required := []string{
+		paths.CACert, paths.CAKey,
+		paths.ServerCert, paths.ServerKey,
+		paths.ClientCert, paths.ClientKey,
+		paths.JWTSigningKey, paths.JWTPublicKey, paths.JWTKid,
+	}
+	for _, p := range required {
+		if st, err := os.Stat(p); err != nil || st.Size() == 0 {
+			return false
+		}
+	}
+	caPEM, err := os.ReadFile(paths.CACert)
+	if err != nil {
+		return false
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return false
+	}
+	checkAt := time.Now().Add(30 * 24 * time.Hour)
+	for _, check := range []struct {
+		path  string
+		usage x509.ExtKeyUsage
+	}{
+		{paths.ServerCert, x509.ExtKeyUsageServerAuth},
+		{paths.ClientCert, x509.ExtKeyUsageClientAuth},
+	} {
+		raw, err := os.ReadFile(check.path)
+		if err != nil {
+			return false
+		}
+		block, _ := pem.Decode(raw)
+		if block == nil {
+			return false
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return false
+		}
+		if _, err := cert.Verify(x509.VerifyOptions{
+			Roots:       pool,
+			CurrentTime: checkAt,
+			KeyUsages:   []x509.ExtKeyUsage{check.usage},
+		}); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func issueSignedECDSACert(ca *x509.Certificate, caKey *ecdsa.PrivateKey, tpl *x509.Certificate) (*ecdsa.PrivateKey, []byte, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	serial, err := randomCertSerial()
+	if err != nil {
+		return nil, nil, err
+	}
+	tpl.SerialNumber = serial
+	der, err := x509.CreateCertificate(rand.Reader, tpl, ca, &key.PublicKey, caKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	return key, der, nil
+}
+
+func randomCertSerial() (*big.Int, error) {
+	limit := new(big.Int).Lsh(big.NewInt(1), 128)
+	n, err := rand.Int(rand.Reader, limit)
+	if err != nil {
+		return nil, fmt.Errorf("generate certificate serial: %w", err)
+	}
+	return n, nil
+}
+
+func marshalECPrivateKeyPEM(key *ecdsa.PrivateKey) ([]byte, error) {
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, fmt.Errorf("marshal EC private key: %w", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), nil
+}
+
+func renderLocalGatewayTOML(paths localSandboxPaths, docker localDockerEnv) string {
+	netMode := "host"
+	mwEndpoint := fmt.Sprintf("https://127.0.0.1:%d", sandboxLocalMiddlewarePort)
+	if docker.DockerDesktop {
+		netMode = "bridge"
+		mwEndpoint = fmt.Sprintf("https://host.docker.internal:%d", sandboxLocalMiddlewarePort)
+	}
+	return fmt.Sprintf(`[openshell]
+version = 2
+
+[openshell.gateway]
+compute_driver = "docker"
+guest_tls_ca = %q
+
+[openshell.gateway.gateway_jwt]
+signing_key_path = %q
+public_key_path = %q
+kid_path = %q
+gateway_id = %q
+ttl_secs = 3600
+
+[openshell.drivers.docker]
+socket_path = %q
+supervisor_network_mode = %q
+
+[[openshell.supervisor.middleware]]
+name = "hoop-guard"
+grpc_endpoint = %q
+tls_ca_cert_path = %q
+max_payload_bytes = 4194304
+timeout = "2s"
+binding_policy = "exact"
+bindings = ["http_request_pre_credentials", "http_response_pre_return", "websocket_message_pre_credentials"]
+`,
+		paths.CACert,
+		paths.JWTSigningKey,
+		paths.JWTPublicKey,
+		paths.JWTKid,
+		sandboxLocalGatewayName,
+		docker.SocketPath,
+		netMode,
+		mwEndpoint,
+		paths.CACert,
+	)
+}
+
+func ensureLocalOpenShellClientBundle(paths localSandboxPaths) (bool, error) {
+	mtlsDir := filepath.Join(paths.GatewayBundle, "mtls")
+	if err := os.MkdirAll(mtlsDir, 0o700); err != nil {
+		return false, fmt.Errorf("create OpenShell gateway directory %s: %w", mtlsDir, err)
+	}
+	meta := map[string]any{
+		"name":             sandboxLocalGatewayName,
+		"gateway_endpoint": fmt.Sprintf("https://127.0.0.1:%d", sandboxLocalGatewayPort),
+		"is_remote":        false,
+		"gateway_port":     sandboxLocalGatewayPort,
+		"auth_mode":        "mtls",
+	}
+	metaRaw, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return false, err
+	}
+	metaRaw = append(metaRaw, '\n')
+
+	changed := false
+	c, err := writeFileAtomicIfChanged(filepath.Join(paths.GatewayBundle, "metadata.json"), metaRaw, 0o600)
+	if err != nil {
+		return false, err
+	}
+	changed = changed || c
+
+	copies := []struct {
+		src  string
+		dst  string
+		mode os.FileMode
+	}{
+		{paths.CACert, filepath.Join(mtlsDir, "ca.crt"), 0o644},
+		{paths.ClientCert, filepath.Join(mtlsDir, "tls.crt"), 0o644},
+		{paths.ClientKey, filepath.Join(mtlsDir, "tls.key"), 0o600},
+	}
+	for _, cp := range copies {
+		raw, err := os.ReadFile(cp.src)
+		if err != nil {
+			return false, fmt.Errorf("read %s: %w", cp.src, err)
+		}
+		c, err := writeFileAtomicIfChanged(cp.dst, raw, cp.mode)
+		if err != nil {
+			return false, err
+		}
+		changed = changed || c
+	}
+
+	// Only set active_gateway if none is configured yet so existing OpenShell users keep their active gateway.
+	activePath := filepath.Join(paths.OpenShellDir, "active_gateway")
+	if _, err := os.Stat(activePath); errors.Is(err, os.ErrNotExist) {
+		if _, err := writeFileAtomicIfChanged(activePath, []byte(sandboxLocalGatewayName+"\n"), 0o644); err != nil {
+			return false, err
+		}
+	}
+	return changed, nil
+}
+
+func ensureLocalSandboxStack(ctx context.Context, out io.Writer) error {
+	paths, err := resolveLocalSandboxPaths()
+	if err != nil {
+		return err
+	}
+	for _, dir := range []string{paths.LocalDir, paths.StateDir, paths.LogsDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("create local sandbox directory %s: %w", dir, err)
+		}
+	}
+
+	if _, err := ensureLocalOpenShellBinaries(ctx, out, paths); err != nil {
+		return err
+	}
+	dockerEnv, err := detectLocalDocker(ctx)
+	if err != nil {
+		return err
+	}
+	pkiChanged, err := ensureLocalSandboxPKI(paths)
+	if err != nil {
+		return err
+	}
+	tomlChanged, err := writeFileAtomicIfChanged(paths.GatewayTOML, []byte(renderLocalGatewayTOML(paths, dockerEnv)), 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := ensureLocalOpenShellClientBundle(paths); err != nil {
+		return err
+	}
+
+	if !pkiChanged && !tomlChanged && localMiddlewareHealthy(ctx) && localGatewayHealthy(ctx) {
+		return nil
+	}
+
+	if pkiChanged || !localMiddlewareHealthy(ctx) {
+		if pid, ok := readLocalPID(paths.MiddlewarePID); ok {
+			stopLocalProcess(pid, 3*time.Second)
+		}
+		if out != nil {
+			fmt.Fprintln(out, "Starting local Hoop OpenShell middleware...")
+		}
+		if err := startLocalMiddlewareProcess(ctx, paths); err != nil {
+			return err
+		}
+	}
+
+	if pkiChanged || tomlChanged || !localGatewayHealthy(ctx) {
+		if pid, ok := readLocalPID(paths.GatewayPID); ok {
+			stopLocalProcess(pid, 3*time.Second)
+		}
+		if out != nil {
+			fmt.Fprintln(out, "Starting local OpenShell gateway...")
+		}
+		if err := startLocalGatewayProcess(ctx, paths); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func startLocalMiddlewareProcess(ctx context.Context, paths localSandboxPaths) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve hoop executable: %w", err)
+	}
+	logFile, err := os.OpenFile(paths.MiddlewareLog, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("open middleware log %s: %w", paths.MiddlewareLog, err)
+	}
+	defer logFile.Close()
+
+	cmd := exec.Command(exe,
+		"start", "openshell",
+		"--listen", fmt.Sprintf("127.0.0.1:%d", sandboxLocalMiddlewarePort),
+		"--admin-listen", fmt.Sprintf("127.0.0.1:%d", sandboxLocalAdminPort),
+		"--tls-cert", paths.ServerCert,
+		"--tls-key", paths.ServerKey,
+		"--gateway-id", sandboxLocalGatewayName,
+		"--pubkey-file", paths.JWTPublicKey,
+		"--audit-log", paths.AuditLog,
+		"--audit-redact-statements",
+	)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.Stdin = nil
+	detachSandboxProcess(cmd)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start local Hoop middleware: %w", err)
+	}
+	pid := cmd.Process.Pid
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	if _, err := writeFileAtomicIfChanged(paths.MiddlewarePID, []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
+		return err
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if localMiddlewareHealthy(ctx) {
+			return nil
+		}
+		select {
+		case <-exited:
+			return fmt.Errorf("local Hoop middleware exited early (see %s):\n%s", paths.MiddlewareLog, tailLogFile(paths.MiddlewareLog, 12))
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("timed out waiting for local Hoop middleware on 127.0.0.1:%d (see %s):\n%s", sandboxLocalMiddlewarePort, paths.MiddlewareLog, tailLogFile(paths.MiddlewareLog, 12))
+}
+
+func startLocalGatewayProcess(ctx context.Context, paths localSandboxPaths) error {
+	logFile, err := os.OpenFile(paths.GatewayLog, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("open gateway log %s: %w", paths.GatewayLog, err)
+	}
+	defer logFile.Close()
+
+	stateHome := localGatewayRuntimeStateDir(paths.StateDir)
+	if err := os.MkdirAll(stateHome, 0o700); err != nil {
+		return fmt.Errorf("create gateway runtime state dir %s: %w", stateHome, err)
+	}
+	dbURL := "sqlite://" + filepath.Join(paths.StateDir, "gateway.db") + "?mode=rwc"
+
+	cmd := exec.Command(paths.BinPath,
+		"--config", paths.GatewayTOML,
+		"--name", sandboxLocalGatewayName,
+		"--bind-address", "127.0.0.1",
+		"--port", strconv.Itoa(sandboxLocalGatewayPort),
+		"--db-url", dbURL,
+		"--tls-cert", paths.ServerCert,
+		"--tls-key", paths.ServerKey,
+		"--tls-client-ca", paths.CACert,
+		"--enable-mtls-auth", "true",
+	)
+	cmd.Env = append(os.Environ(),
+		"XDG_STATE_HOME="+stateHome,
+		"OPENSHELL_TELEMETRY_ENABLED=false",
+	)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.Stdin = nil
+	detachSandboxProcess(cmd)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start local OpenShell gateway: %w", err)
+	}
+	pid := cmd.Process.Pid
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	if _, err := writeFileAtomicIfChanged(paths.GatewayPID, []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
+		return err
+	}
+
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if localGatewayHealthy(ctx) {
+			return nil
+		}
+		select {
+		case <-exited:
+			return fmt.Errorf("local OpenShell gateway exited early (see %s):\n%s", paths.GatewayLog, tailLogFile(paths.GatewayLog, 12))
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("timed out waiting for local OpenShell gateway on 127.0.0.1:%d (see %s):\n%s", sandboxLocalGatewayPort, paths.GatewayLog, tailLogFile(paths.GatewayLog, 12))
+}
+
+// localGatewayRuntimeStateDir ensures the parent directory OpenShell uses for
+// its ephemeral Unix domain socket (<dir>/openshell/run/docker/<id>/driver.sock)
+// stays safely below macOS's 104-byte SUN_LEN limit. Persistent gateway state
+// is always stored in paths.StateDir via --db-url.
+func localGatewayRuntimeStateDir(stateDir string) string {
+	if len(stateDir) <= 60 || runtime.GOOS == "windows" {
+		return stateDir
+	}
+	sum := sha256.Sum256([]byte(stateDir))
+	return filepath.Join("/tmp", "hoop-os-"+hex.EncodeToString(sum[:4]))
+}
+
+func localMiddlewareHealthy(ctx context.Context) bool {
+	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/readyz", sandboxLocalAdminPort), nil)
+	if err != nil {
+		return false
+	}
+	resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+func localGatewayHealthy(ctx context.Context) bool {
+	client, err := newSandboxClient(sandboxLocalGatewayName)
+	if err != nil {
+		return false
+	}
+	defer client.Close()
+	checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return checkSandboxGateway(checkCtx, client) == nil
+}
+
+func readLocalPID(path string) (int, bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 0 {
+		return 0, false
+	}
+	return pid, true
+}
+
+func writeFileAtomicIfChanged(path string, data []byte, mode os.FileMode) (bool, error) {
+	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) {
+		return false, nil
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false, fmt.Errorf("create directory %s: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".hoop-atomic-*.tmp")
+	if err != nil {
+		return false, fmt.Errorf("create temp file in %s: %w", dir, err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return false, fmt.Errorf("chmod %s: %w", path, err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return false, fmt.Errorf("write %s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return false, fmt.Errorf("close %s: %w", path, err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return false, fmt.Errorf("replace %s: %w", path, err)
+	}
+	cleanup = false
+	return true, nil
+}
+
+func tailLogFile(path string, lines int) string {
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return "(no log output)"
+	}
+	all := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	if len(all) > lines {
+		all = all[len(all)-lines:]
+	}
+	return strings.Join(all, "\n")
+}
+
+var sandboxLocalStatusOutput string
+
+func newSandboxLocalCmd() *cobra.Command {
+	localCmd := &cobra.Command{
+		Use:   "local",
+		Short: "Manage the local OpenShell sandbox stack",
+		Long:  "Inspect or stop the local OpenShell gateway and Hoop middleware managed by `hoop sandbox init --local`.",
+	}
+
+	statusCmd := &cobra.Command{
+		Use:          "status",
+		Short:        "Show local OpenShell stack status",
+		Example:      "  hoop sandbox local status\n  hoop sandbox local status -o json",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE:         runSandboxLocalStatus,
+	}
+	statusCmd.Flags().StringVarP(&sandboxLocalStatusOutput, "output", "o", "table", "Output format. One of: (table|json)")
+
+	stopCmd := &cobra.Command{
+		Use:          "stop",
+		Short:        "Stop the local OpenShell gateway and Hoop middleware",
+		Long:         "Stop the local Hoop-managed OpenShell gateway and middleware processes. Safe to run repeatedly.",
+		Example:      "  hoop sandbox local stop",
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE:         runSandboxLocalStop,
+	}
+
+	localCmd.AddCommand(statusCmd, stopCmd)
+	return localCmd
+}
+
+func runSandboxLocalStatus(cmd *cobra.Command, _ []string) error {
+	format := strings.ToLower(strings.TrimSpace(sandboxLocalStatusOutput))
+	if format != "table" && format != "json" {
+		return fmt.Errorf("--output must be table or json, got %q", sandboxLocalStatusOutput)
+	}
+	paths, err := resolveLocalSandboxPaths()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	binInstalled := false
+	if st1, err1 := os.Stat(paths.BinPath); err1 == nil && !st1.IsDir() {
+		if st2, err2 := os.Stat(paths.DriverBinPath); err2 == nil && !st2.IsDir() {
+			binInstalled = true
+		}
+	}
+	mwHealthy := localMiddlewareHealthy(ctx)
+	gwHealthy := localGatewayHealthy(ctx)
+	mwPID, _ := readLocalPID(paths.MiddlewarePID)
+	gwPID, _ := readLocalPID(paths.GatewayPID)
+
+	if format == "json" {
+		enc := json.NewEncoder(cmd.OutOrStdout())
+		enc.SetEscapeHTML(false)
+		return enc.Encode(map[string]any{
+			"gateway_name":     sandboxLocalGatewayName,
+			"gateway_endpoint": fmt.Sprintf("https://127.0.0.1:%d", sandboxLocalGatewayPort),
+			"binary_installed": binInstalled,
+			"binary_path":      paths.BinPath,
+			"middleware":       map[string]any{"healthy": mwHealthy, "pid": mwPID},
+			"gateway":          map[string]any{"healthy": gwHealthy, "pid": gwPID},
+			"audit_log":        paths.AuditLog,
+		})
+	}
+
+	statusLabel := func(healthy bool) string {
+		if healthy {
+			return "running"
+		}
+		return "stopped"
+	}
+	binLabel := "not installed"
+	if binInstalled {
+		binLabel = "installed (" + sandboxOpenShellVersion + ")"
+	}
+	rows := [][]string{
+		{"openshell-gateway binary", binLabel, paths.BinPath},
+		{"hoop-guard middleware", statusLabel(mwHealthy), fmt.Sprintf("https://127.0.0.1:%d", sandboxLocalMiddlewarePort)},
+		{"openshell-gateway", statusLabel(gwHealthy), fmt.Sprintf("https://127.0.0.1:%d", sandboxLocalGatewayPort)},
+		{"audit log", "-", paths.AuditLog},
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), styles.RenderTable([]string{"COMPONENT", "STATUS", "DETAIL"}, rows))
+	return nil
+}
+
+func runSandboxLocalStop(cmd *cobra.Command, _ []string) error {
+	paths, err := resolveLocalSandboxPaths()
+	if err != nil {
+		return err
+	}
+	stoppedAny := false
+	for _, proc := range []struct {
+		name    string
+		pidPath string
+	}{
+		{"OpenShell gateway", paths.GatewayPID},
+		{"Hoop middleware", paths.MiddlewarePID},
+	} {
+		if pid, ok := readLocalPID(proc.pidPath); ok {
+			if stopLocalProcess(pid, 5*time.Second) {
+				fmt.Fprintf(cmd.OutOrStdout(), "Stopped local %s (pid %d).\n", proc.name, pid)
+				stoppedAny = true
+			}
+			_ = os.Remove(proc.pidPath)
+		}
+	}
+	if !stoppedAny {
+		fmt.Fprintln(cmd.OutOrStdout(), "Local sandbox stack is already stopped.")
+	}
+	return nil
+}

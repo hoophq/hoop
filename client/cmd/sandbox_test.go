@@ -1,6 +1,14 @@
 package cmd
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -282,5 +290,177 @@ func TestBuildSandboxListenerRoutesRejectsIPLiteralHost(t *testing.T) {
 	}, "127.0.0.1", sandboxAgents["claude"].AgentBinaries)
 	if err == nil {
 		t.Fatal("expected IP literal sidecar host to be rejected")
+	}
+}
+
+func TestDecodeEmbeddedProviderProfiles(t *testing.T) {
+	for agentID, agent := range sandboxAgents {
+		for _, preset := range agent.ProviderPresets {
+			t.Run(agentID+"/"+preset.Key, func(t *testing.T) {
+				prof, err := decodeEmbeddedProviderProfile(preset.ProfileYAML)
+				if err != nil {
+					t.Fatalf("failed decoding embedded profile: %v", err)
+				}
+				if prof.ID == "" || len(prof.Endpoints) == 0 || len(prof.Binaries) == 0 {
+					t.Fatalf("embedded profile %q is incomplete", prof.ID)
+				}
+				for _, ep := range prof.Endpoints {
+					if !strings.Contains(strings.Join(agent.AllowedHosts, ","), ep.Host) {
+						t.Errorf("endpoint host %q not in agent %s AllowedHosts", ep.Host, agentID)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestSelectSandboxProviderPresets(t *testing.T) {
+	omp := sandboxAgents["omp"]
+	got, err := selectSandboxProviderPresets(omp, nil)
+	if err != nil || len(got) != 1 || got[0].Key != "anthropic" {
+		t.Fatalf("default OMP preset = %v, err = %v", got, err)
+	}
+	got, err = selectSandboxProviderPresets(omp, []string{"anthropic", "openai", "vertex", "openai"})
+	if err != nil || len(got) != 3 {
+		t.Fatalf("multi-provider OMP presets = %v, err = %v", got, err)
+	}
+	if _, err := selectSandboxProviderPresets(omp, []string{"unknown"}); err == nil {
+		t.Fatal("expected unsupported provider error")
+	}
+}
+
+func TestWriteSandboxLaunchProfileIdempotent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "omp.json")
+	prof := sandboxLaunchProfile{
+		Gateway:   "dev",
+		Workspace: "default",
+		Image:     "hoophq/sandbox-omp:19.4.4",
+		Providers: []string{"omp-anthropic", "omp-openai"},
+	}
+	changed, err := writeSandboxLaunchProfile(path, prof)
+	if err != nil || !changed {
+		t.Fatalf("first write: changed=%v err=%v", changed, err)
+	}
+	changed, err = writeSandboxLaunchProfile(path, prof)
+	if err != nil || changed {
+		t.Fatalf("second identical write: changed=%v err=%v", changed, err)
+	}
+	prof.Providers = append(prof.Providers, "omp-vertex")
+	changed, err = writeSandboxLaunchProfile(path, prof)
+	if err != nil || !changed {
+		t.Fatalf("updated write: changed=%v err=%v", changed, err)
+	}
+}
+
+func TestProviderProfilesEqualIgnoresServerMetadata(t *testing.T) {
+	desired, err := decodeEmbeddedProviderProfile(embeddedOMPVertexProviderProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverCopy := desired
+	serverCopy.ResourceVersion = 7
+	serverCopy.Scope = "workspace"
+	serverCopy.Source = "embedded:omp-vertex.yaml"
+	serverCopy.Annotations = map[string]string{"managed": "true"}
+	serverCopy.Endpoints = append([]types.NetworkEndpoint(nil), desired.Endpoints...)
+	for i := range serverCopy.Endpoints {
+		serverCopy.Endpoints[i].Ports = []uint32{443}
+	}
+	if !providerProfilesEqual(&serverCopy, &desired) {
+		t.Fatal("expected server-normalized profile to equal desired profile")
+	}
+	serverCopy.Endpoints[0].Host = "evil.example.com"
+	if providerProfilesEqual(&serverCopy, &desired) {
+		t.Fatal("expected host drift to be detected")
+	}
+}
+
+func TestDownloadAndInstallOpenShellGateway(t *testing.T) {
+	var archive bytes.Buffer
+	gz := gzip.NewWriter(&archive)
+	tw := tar.NewWriter(gz)
+	payload := []byte("#!/bin/sh\necho openshell-gateway\n")
+	if err := tw.WriteHeader(&tar.Header{
+		Name: "openshell-gateway",
+		Mode: 0o755,
+		Size: int64(len(payload)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(archive.Bytes())
+	validSHA := hex.EncodeToString(sum[:])
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(archive.Bytes())
+	}))
+	defer srv.Close()
+
+	dest := filepath.Join(t.TempDir(), "bin", "openshell-gateway")
+	if err := downloadAndInstallOpenShellBinary(context.Background(), srv.URL, strings.Repeat("0", 64), "openshell-gateway", dest); err == nil {
+		t.Fatal("expected SHA-256 mismatch to fail")
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("expected failed checksum not to leave binary at %s", dest)
+	}
+	if err := downloadAndInstallOpenShellBinary(context.Background(), srv.URL, validSHA, "openshell-gateway", dest); err != nil {
+		t.Fatalf("valid download failed: %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("unexpected extracted binary content")
+	}
+}
+
+func TestEnsureLocalSandboxPKIIdempotent(t *testing.T) {
+	root := t.TempDir()
+	pki := filepath.Join(root, "pki")
+	paths := localSandboxPaths{
+		PKIDir:        pki,
+		CACert:        filepath.Join(pki, "ca.crt"),
+		CAKey:         filepath.Join(pki, "ca.key"),
+		ServerCert:    filepath.Join(pki, "server", "tls.crt"),
+		ServerKey:     filepath.Join(pki, "server", "tls.key"),
+		ClientCert:    filepath.Join(pki, "client", "tls.crt"),
+		ClientKey:     filepath.Join(pki, "client", "tls.key"),
+		JWTSigningKey: filepath.Join(pki, "jwt", "signing.pem"),
+		JWTPublicKey:  filepath.Join(pki, "jwt", "public.pem"),
+		JWTKid:        filepath.Join(pki, "jwt", "kid"),
+	}
+	changed, err := ensureLocalSandboxPKI(paths)
+	if err != nil || !changed {
+		t.Fatalf("first PKI generation: changed=%v err=%v", changed, err)
+	}
+	changed, err = ensureLocalSandboxPKI(paths)
+	if err != nil || changed {
+		t.Fatalf("second PKI call should be no-op: changed=%v err=%v", changed, err)
+	}
+}
+
+func TestRenderLocalGatewayTOML(t *testing.T) {
+	paths := localSandboxPaths{
+		CACert:        "/tmp/ca.crt",
+		JWTSigningKey: "/tmp/signing.pem",
+		JWTPublicKey:  "/tmp/public.pem",
+		JWTKid:        "/tmp/kid",
+	}
+	hostTOML := renderLocalGatewayTOML(paths, localDockerEnv{SocketPath: "/var/run/docker.sock", DockerDesktop: false})
+	if !strings.Contains(hostTOML, `supervisor_network_mode = "host"`) || !strings.Contains(hostTOML, `grpc_endpoint = "https://127.0.0.1:17672"`) {
+		t.Fatalf("unexpected host-mode TOML:\n%s", hostTOML)
+	}
+	desktopTOML := renderLocalGatewayTOML(paths, localDockerEnv{SocketPath: "/Users/dev/.docker/run/docker.sock", DockerDesktop: true})
+	if !strings.Contains(desktopTOML, `supervisor_network_mode = "bridge"`) || !strings.Contains(desktopTOML, `grpc_endpoint = "https://host.docker.internal:17672"`) {
+		t.Fatalf("unexpected Docker Desktop TOML:\n%s", desktopTOML)
 	}
 }

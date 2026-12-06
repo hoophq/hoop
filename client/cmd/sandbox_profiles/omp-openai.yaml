@@ -1,0 +1,25 @@
+id: hoop-omp-openai
+display_name: OpenAI (Oh My Pi)
+description: OpenAI API access for the Hoop Oh My Pi image
+category: agent
+inference_capable: true
+
+credentials:
+  - name: api_key
+    description: OpenAI API key
+    env_vars: [OPENAI_API_KEY]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+
+discovery:
+  credentials: [api_key]
+endpoints:
+  - host: api.openai.com
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+binaries:
+  - /usr/local/bin/bun
+  - /usr/local/bin/omp

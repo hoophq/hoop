@@ -64,7 +64,7 @@ func decodeSandboxPolicy(agent sandboxAgentSpec, r io.Reader) (*openshell.Sandbo
 	dec := yaml.NewDecoder(r)
 	dec.KnownFields(true)
 	if err := dec.Decode(&doc); err != nil || dec.Decode(new(yaml.Node)) != io.EOF {
-		return nil, fmt.Errorf("expected one %s sandbox policy from the hoop-openshell pack", agent.DisplayName)
+		return nil, fmt.Errorf("expected one valid %s sandbox policy", agent.DisplayName)
 	}
 	policy := &openshell.SandboxPolicy{
 		Version: doc.Version,

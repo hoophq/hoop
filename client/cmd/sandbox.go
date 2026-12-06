@@ -49,7 +49,7 @@ func (e *sandboxExitError) Error() string { return e.err.Error() }
 func (e *sandboxExitError) Unwrap() error { return e.err }
 
 func init() {
-	const example = "  hoop sandbox run claude\n  hoop sandbox run omp\n  hoop sandbox run omp --sidecar-config ~/.hoop/sandbox/sidecar.yaml"
+	const example = "  hoop sandbox init claude --local\n  hoop sandbox run claude\n  hoop sandbox init omp --local --providers anthropic,openai,vertex\n  hoop sandbox run omp --sidecar-config ~/.hoop/sandbox/sidecar.yaml"
 	sandbox := &cobra.Command{
 		Use:     "sandbox",
 		Short:   "Manage isolated coding agent sessions",
@@ -80,7 +80,11 @@ to run an embedded Hoop Sidecar for database, API, and OpenShell inspection.`,
 	run.Flags().StringVar(&sandboxRunFlags.SidecarToken, "sidecar-token", "", "Control plane token for the embedded Hoop Sidecar")
 	run.Flags().StringVar(&sandboxRunFlags.SidecarLicense, "sidecar-license", "", "License path or document for the embedded Hoop Sidecar")
 	run.Flags().StringVar(&sandboxRunFlags.SidecarHost, "sidecar-host", "", "DNS hostname the sandbox uses to reach Sidecar listeners")
+	sandbox.AddCommand(newSandboxInitCmd())
 	sandbox.AddCommand(run)
+	sandbox.AddCommand(newSandboxListCmd())
+	sandbox.AddCommand(newSandboxDeleteCmd())
+	sandbox.AddCommand(newSandboxLocalCmd())
 	rootCmd.AddCommand(sandbox)
 }
 
@@ -106,6 +110,12 @@ func runSandboxAgent(cmd *cobra.Command, args []string) error {
 
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if profile.Gateway == sandboxLocalGatewayName {
+		if err := ensureLocalSandboxStack(ctx, cmd.ErrOrStderr()); err != nil {
+			return err
+		}
+	}
 
 	sidecarOpts := sandboxSidecarOptions{
 		ConfigPath: firstNonEmpty(sandboxRunFlags.SidecarConfig, profile.SidecarConfig),
@@ -185,7 +195,7 @@ func loadSandboxLaunchProfile(agent sandboxAgentSpec, path string) (sandboxLaunc
 	var profile sandboxLaunchProfile
 	data, err := os.Open(path)
 	if err != nil {
-		return profile, nil, fmt.Errorf("open %s launch profile: %w.\nSee `hoop sandbox run --help`", agent.DisplayName, err)
+		return profile, nil, fmt.Errorf("open %s launch profile: %w.\nRun `hoop sandbox init %s` or see `hoop sandbox run --help`", agent.DisplayName, err, agent.ID)
 	}
 	defer data.Close()
 	dec := json.NewDecoder(data)
@@ -268,7 +278,13 @@ func runSandboxSession(ctx context.Context, cmd *cobra.Command, agent sandboxAge
 		Providers:   providers,
 		Policy:      policy,
 		Command:     []string{"/bin/sleep", "28800"},
-	}, openshell.WithAnnotations(map[string]string{"openshell.nvidia.com/retention": "ephemeral"}))
+	},
+		openshell.WithLabels(map[string]string{
+			sandboxManagedLabelKey: "true",
+			sandboxAgentLabelKey:   agent.ID,
+		}),
+		openshell.WithAnnotations(map[string]string{"openshell.nvidia.com/retention": "ephemeral"}),
+	)
 	if err != nil {
 		return sandboxCommandError(ctx, fmt.Sprintf("create %s sandbox", agent.DisplayName), err)
 	}
@@ -300,30 +316,37 @@ func runSandboxSession(ctx context.Context, cmd *cobra.Command, agent sandboxAge
 }
 
 func deleteSandbox(ctx context.Context, sandboxes openshell.SandboxInterface, workspace, name string) error {
+	_, err := deleteSandboxIdempotent(ctx, sandboxes, workspace, name)
+	return err
+}
+
+func deleteSandboxIdempotent(ctx context.Context, sandboxes openshell.SandboxInterface, workspace, name string) (existed bool, err error) {
 	result, err := sandboxes.Delete(ctx, workspace, name, openshell.DeleteOptions{AllowMissing: true})
 	if err != nil {
-		return err
+		return false, err
 	}
 	switch result.Outcome {
-	case openshell.DeletionCompleted, openshell.DeletionAlreadyAbsent:
-		return nil
+	case openshell.DeletionAlreadyAbsent:
+		return false, nil
+	case openshell.DeletionCompleted:
+		return true, nil
 	case openshell.DeletionAccepted:
 	default:
-		return errors.New("OpenShell did not acknowledge deletion")
+		return false, errors.New("OpenShell did not acknowledge deletion")
 	}
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return true, ctx.Err()
 		case <-ticker.C:
 			sandbox, err := sandboxes.Get(ctx, workspace, name)
 			if openshell.IsNotFound(err) || (err == nil && sandbox != nil && sandbox.ID != result.SandboxID) {
-				return nil
+				return true, nil
 			}
 			if err != nil {
-				return err
+				return true, err
 			}
 		}
 	}

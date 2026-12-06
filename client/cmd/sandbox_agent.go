@@ -21,6 +21,7 @@ type sandboxAgentSpec struct {
 	AllowedHosts    []string
 	RequireAllHosts bool
 	MaxProviders    int
+	ProviderPresets []sandboxProviderPreset
 }
 
 var sandboxAgents = map[string]sandboxAgentSpec{
@@ -31,7 +32,7 @@ var sandboxAgents = map[string]sandboxAgentSpec{
 		PolicyFile:    "claude-policy.yaml",
 		DefaultPolicy: defaultClaudeSandboxPolicy,
 		SandboxPrefix: "hoop-c-",
-		ExampleImage:  "hoop-claude:2.1.114",
+		ExampleImage:  "hoophq/sandbox-claude:2.1.114",
 		Command:       []string{"/usr/local/bin/claude"},
 		AgentBinaries: []string{
 			"/usr/local/bin/claude",
@@ -41,6 +42,14 @@ var sandboxAgents = map[string]sandboxAgentSpec{
 		AllowedHosts:    []string{"api.anthropic.com", "platform.claude.com"},
 		RequireAllHosts: true,
 		MaxProviders:    1,
+		ProviderPresets: []sandboxProviderPreset{{
+			Key:                 "anthropic",
+			DisplayName:         "Anthropic API key",
+			DefaultProviderName: "hoop-claude",
+			CredentialEnvVar:    "ANTHROPIC_API_KEY",
+			ProfileYAML:         embeddedClaudeProviderProfile,
+			SourceName:          "embedded:claude.yaml",
+		}},
 	},
 	"omp": {
 		ID:            "omp",
@@ -49,7 +58,7 @@ var sandboxAgents = map[string]sandboxAgentSpec{
 		PolicyFile:    "omp-policy.yaml",
 		DefaultPolicy: defaultOMPSandboxPolicy,
 		SandboxPrefix: "hoop-o-",
-		ExampleImage:  "hoop-omp:19.4.4",
+		ExampleImage:  "hoophq/sandbox-omp:19.4.4",
 		Command:       []string{"/usr/local/bin/omp"},
 		AgentBinaries: []string{
 			"/usr/local/bin/bun",
@@ -65,5 +74,31 @@ var sandboxAgents = map[string]sandboxAgentSpec{
 		},
 		RequireAllHosts: false,
 		MaxProviders:    3,
+		ProviderPresets: []sandboxProviderPreset{
+			{
+				Key:                 "anthropic",
+				DisplayName:         "Anthropic API key",
+				DefaultProviderName: "omp-anthropic",
+				CredentialEnvVar:    "ANTHROPIC_API_KEY",
+				ProfileYAML:         embeddedOMPAnthropicProviderProfile,
+				SourceName:          "embedded:omp-anthropic.yaml",
+			},
+			{
+				Key:                 "openai",
+				DisplayName:         "OpenAI API key",
+				DefaultProviderName: "omp-openai",
+				CredentialEnvVar:    "OPENAI_API_KEY",
+				ProfileYAML:         embeddedOMPOpenAIProviderProfile,
+				SourceName:          "embedded:omp-openai.yaml",
+			},
+			{
+				Key:                 "vertex",
+				DisplayName:         "Google Cloud API key",
+				DefaultProviderName: "omp-vertex",
+				CredentialEnvVar:    "GOOGLE_CLOUD_API_KEY",
+				ProfileYAML:         embeddedOMPVertexProviderProfile,
+				SourceName:          "embedded:omp-vertex.yaml",
+			},
+		},
 	},
 }
