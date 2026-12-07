@@ -964,7 +964,7 @@ func (e *Evaluator) record(notes map[string]string, c classified, prior map[stri
 	if c.res.recordTitle != "" {
 		vals[MetadataAITitle] = c.res.recordTitle
 	}
-	if c.res.recordExplanation != "" {
+	if c.res.recordExplanation != "" && c.judgedHere() {
 		vals[MetadataAIExplanation] = c.res.recordExplanation
 	}
 	c.check.write(vals)

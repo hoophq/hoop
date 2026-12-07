@@ -1546,8 +1546,9 @@ trigger did not select it. A MySQL `/*! */`, MariaDB `/*M! */` or TiDB
 title and explanation. Postgres puts the explanation in the `ErrorResponse`
 detail, which psql prints as `DETAIL`. Every other protocol sends
 `<title>: <explanation>` in its one error text. A lane `message` replaces
-both. The audit record keeps the title and never the explanation. A
-verdict cached from a statement with other values sends the title alone.
+both. The audit record's deny message is the title alone; the explanation
+goes only to `metadata.ai_explanation` (see the audit record). A verdict
+cached from a statement with other values sends the title alone.
 MySQL cuts the text to 511 bytes and Oracle to 242, what their clients keep.
 
 **What the block may override.** `send`, `fail_open`, `timeout_sec`,
@@ -2899,7 +2900,8 @@ dashboards and policies keyed on them keep working.
 reasoning, from the analyzer whose level the record shows, after the
 detector redacts them as it does the agents' reasons. A build with no
 detector records neither. A sink with `audit.redact_statements` drops the
-reasoning: the model can quote the statement.
+reasoning: the model can quote the statement. A verdict cached from a
+statement with other values records no reasoning.
 On a lane with `resource_check`, `metadata.resource_check` holds the block the
 model read, after the same detector. `resource_check_status` is `ran`,
 `partial`, `cancelled`, `failed`, `cached` or `skipped`, `resource_check_ms`

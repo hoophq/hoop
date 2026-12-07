@@ -212,12 +212,14 @@ func assertNotInTrail(t *testing.T, sink *audit.MemorySink) {
 
 // The analyzer's explanation reaches a psql client as DETAIL, and the
 // statement's audit record keeps the title only.
-func TestAnAnalyzerBlockSendsItsExplanationToThePostgresClientOnly(t *testing.T) {
+func analyzerBlock(t *testing.T, recordRedact func(string) string) (map[byte]string, *audit.MemorySink, *echoUpstream) {
+	t.Helper()
 	ev, err := analyzer.New(analyzer.Config{
-		Rule:     "appdb",
-		Provider: explainingModel{},
-		Trigger:  analyzer.Trigger{All: true},
-		Actions:  analyzer.ActionMap{analyzer.RiskHigh: analyzer.ActionBlock},
+		Rule:         "appdb",
+		Provider:     explainingModel{},
+		Trigger:      analyzer.Trigger{All: true},
+		Actions:      analyzer.ActionMap{analyzer.RiskHigh: analyzer.ActionBlock},
+		RecordRedact: recordRedact,
 	})
 	if err != nil {
 		t.Fatalf("analyzer.New: %v", err)
@@ -243,23 +245,42 @@ func TestAnAnalyzerBlockSendsItsExplanationToThePostgresClientOnly(t *testing.T)
 	}
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	frame, _ := io.ReadAll(c)
-	f := pgErrorFields(t, frame)
+	return pgErrorFields(t, frame), sink, up
+}
+
+func violationOf(t *testing.T, sink *audit.MemorySink) audit.Event {
+	t.Helper()
+	for _, e := range sink.Events() {
+		if e.Kind == audit.KindViolation {
+			return e
+		}
+	}
+	t.Fatalf("no violation recorded: %+v", sink.Events())
+	return audit.Event{}
+}
+
+func TestAnAnalyzerBlockSendsItsExplanationToThePostgresClientOnly(t *testing.T) {
+	f, sink, up := analyzerBlock(t, nil)
 	if f['M'] != denyTitle || f['D'] != denyDetail {
 		t.Errorf("message %q, detail %q", f['M'], f['D'])
 	}
 	if len(up.got()) != 0 {
 		t.Error("the blocked statement reached the upstream")
 	}
-	var violation bool
-	for _, e := range sink.Events() {
-		if e.Kind == audit.KindViolation {
-			violation = e.Message == denyTitle
-		}
-	}
-	if !violation {
-		t.Errorf("no violation recorded with the title: %+v", sink.Events())
+	if e := violationOf(t, sink); e.Message != denyTitle {
+		t.Errorf("violation message = %q, want the title", e.Message)
 	}
 	assertNotInTrail(t, sink)
+}
+
+// With a detector, the trail keeps the reasoning in ai_explanation; the deny
+// message stays the title.
+func TestAnAnalyzerBlockRecordsItsReasoningOutsideTheDenyMessage(t *testing.T) {
+	_, sink, _ := analyzerBlock(t, func(s string) string { return s })
+	e := violationOf(t, sink)
+	if e.Message != denyTitle || e.Metadata[analyzer.MetadataAIExplanation] != denyDetail {
+		t.Errorf("message %q, ai_explanation %q", e.Message, e.Metadata[analyzer.MetadataAIExplanation])
+	}
 }
 
 type detailPolicy struct{}

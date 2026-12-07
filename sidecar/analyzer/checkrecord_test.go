@@ -166,6 +166,23 @@ func TestTheTrailTextAndProseGoThroughTheRecordRedactor(t *testing.T) {
 	}
 }
 
+func TestACachedVerdictRecordsTheReasoningOnlyForTheSameValues(t *testing.T) {
+	ev := recordEvaluator(t, &stubProvider{level: analyzer.RiskLow})
+	judged := sqlStmt("DELETE FROM customers WHERE id = 41", inspect.OpDelete, "customers")
+	other := sqlStmt("DELETE FROM customers WHERE id = 42", inspect.OpDelete, "customers")
+
+	if got := ev.EvaluateWith(judged, &policy.EvalContext{}).Annotations; got[analyzer.MetadataAIExplanation] != "because reasons" {
+		t.Fatalf("the judged statement: %+v", got)
+	}
+	got := ev.EvaluateWith(other, &policy.EvalContext{}).Annotations
+	if got[analyzer.MetadataAITitle] != "dangerous statement" {
+		t.Errorf("a cache hit lost the title: %+v", got)
+	}
+	if got[analyzer.MetadataAIExplanation] != "" {
+		t.Errorf("other values recorded the reasoning of id 41: %q", got[analyzer.MetadataAIExplanation])
+	}
+}
+
 func TestNoDetectorNoProse(t *testing.T) {
 	got := checkEvaluator(t, &stubProvider{level: analyzer.RiskHigh}, nil).EvaluateWith(
 		sqlStmt("SELECT * FROM orders", inspect.OpSelect, "orders"), &policy.EvalContext{ResourceCheck: bigOrders()}).Annotations
