@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/getsentry/sentry-go"
 	"github.com/google/uuid"
@@ -33,6 +34,7 @@ import (
 	"github.com/hoophq/hoop/gateway/idp"
 	"github.com/hoophq/hoop/gateway/jobs/credentialsweeper"
 	"github.com/hoophq/hoop/gateway/jobs/featureflagrefresh"
+	"github.com/hoophq/hoop/gateway/jobs/reviewescalation"
 	"github.com/hoophq/hoop/gateway/jobs/sidecarmirrorstatus"
 	"github.com/hoophq/hoop/gateway/jobs/sidecarsessionreaper"
 	"github.com/hoophq/hoop/gateway/models"
@@ -61,9 +63,22 @@ import (
 
 // Run boots the gateway.
 func Run() {
+	// First, before appconfig.Load and any goroutine: the OpenTelemetry SDK
+	// reads OTEL_* by itself, and a platform can inject them. The gateway
+	// reads HOOP_OTEL_*. `hoop standalone` runs its agent in this process,
+	// so that agent loses OTEL_* too.
+	droppedOTEL, dropErr := telemetry.DropOTELEnv()
 	bootstrap.Start()
 	ver := version.Get()
 	bootstrap.Header(ver.Version, ver.Platform, ver.GitCommit)
+
+	if dropErr != nil {
+		log.Warnf("failed removing OTEL_* variables from the environment, reason=%v", dropErr)
+	}
+	if len(droppedOTEL) > 0 {
+		log.Infof("ignored %d OTEL_* variables from the environment; the gateway reads HOOP_OTEL_*, names=%s",
+			len(droppedOTEL), strings.Join(droppedOTEL, ","))
+	}
 
 	if err := appconfig.Load(); err != nil {
 		log.Fatalf("failed loading gateway configuration, reason=%v", err)
@@ -114,8 +129,10 @@ func Run() {
 		if err == nil {
 			err = telemetry.Start(cfg, ver.Version, sqlDB)
 		}
+		// The export never stops the gateway: Start leaves nothing running
+		// when it fails, and the gateway runs without it.
 		if err != nil {
-			log.Fatalf("failed starting the OpenTelemetry export, reason=%v", err)
+			log.Warnf("the OpenTelemetry export is off: it failed to start, reason=%v", err)
 		}
 	}
 
@@ -324,6 +341,9 @@ func runGateway(tlsConfig *tls.Config, apiURL, defaultOrgID string, isOrgMultiTe
 
 	// A flag change through another replica reaches this one.
 	go featureflagrefresh.Run(context.Background(), models.DB)
+
+	// Escalate unanswered pending sidecar reviews after their configured delay.
+	go reviewescalation.Run(context.Background(), models.DB)
 
 	if grpc.ShouldDebugGrpc() {
 		log.SetGrpcLogger()

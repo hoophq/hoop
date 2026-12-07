@@ -36,7 +36,12 @@ import SettingsApiKeysCreated from '@/pages/Settings/ApiKeys/Created'
 import SettingsAttributes from '@/pages/Settings/Attributes'
 import SettingsAttributesForm from '@/pages/Settings/Attributes/Form'
 import SettingsProtectionRules from '@/pages/Settings/ProtectionRules'
+import OnboardingStart from '@/pages/Onboarding'
 import OnboardingProtectionRules from '@/pages/Onboarding/ProtectionRules'
+import OnboardingResourceProviders from '@/pages/Onboarding/ResourceProviders'
+import OnboardingSetup from '@/pages/Onboarding/Setup'
+import OnboardingUnsupportedResource from '@/pages/Onboarding/Setup/UnsupportedResource'
+import OnboardingLayout from '@/layout/OnboardingLayout'
 import SettingsAuditLogs from '@/pages/Settings/AuditLogs'
 import SettingsServerLogs from '@/pages/Settings/ServerLogs'
 import Users from '@/pages/Organization/Users'
@@ -69,6 +74,8 @@ import AwsConnect from '@/pages/Integrations/AwsConnect'
 import AwsConnectSetup from '@/pages/Integrations/AwsConnect/Setup'
 import ComplianceReport from '@/pages/ComplianceReport'
 import Reviews from '@/pages/Reviews'
+import Sessions from '@/pages/Sessions'
+import BySessionsFlag from '@/modes/BySessionsFlag'
 import Sidecars from '@/pages/Sidecars'
 import SidecarSetup from '@/pages/Sidecars/Setup'
 import SidecarLogin from '@/pages/Sidecars/Login'
@@ -177,6 +184,20 @@ function Router() {
           link resolves to one approval. Every signed-in user reaches it: an
           approver's groups come from the identity provider, not from a role. */}
       <Route path="/approvals" element={<Page><Reviews /></Page>} />
+      {/* /sessions/:id and /sessions/filtered stay CLJS. */}
+      <Route
+        path="/sessions"
+        element={
+          <BySessionsFlag
+            react={
+              <Page>
+                <Sessions />
+              </Page>
+            }
+            cljs={CatchAll}
+          />
+        }
+      />
       <Route path="/approvals/:sessionId" element={<Page><Reviews /></Page>} />
       <Route path="/reviews" element={<ReviewsRedirect />} />
       <Route path="/reviews/:sessionId" element={<ReviewsRedirect />} />
@@ -720,8 +741,61 @@ function Router() {
         }
       />
 
-      {/* Onboarding — no shell (mirrors :auth layout in the legacy app). The rest
-          of the onboarding is ClojureScript. */}
+      {/* Onboarding: no shell (the :auth layout in the legacy app). The CLJS
+          :onboarding panels and the splat below stay until ENG-922, so a
+          rollback is reverting these routes. */}
+      <Route
+        path="/onboarding"
+        element={
+          <Guard>
+            <OnboardingStart />
+          </Guard>
+        }
+      />
+      <Route
+        path="/onboarding/setup"
+        element={
+          <Guard adminOnly>
+            <OnboardingSetup />
+          </Guard>
+        }
+      />
+      <Route
+        path="/onboarding/setup/agent"
+        element={
+          <Guard adminOnly>
+            <OnboardingLayout>
+              <AgentsCreate onboarding />
+            </OnboardingLayout>
+          </Guard>
+        }
+      />
+      <Route
+        path="/onboarding/setup/resource"
+        element={
+          <ByResourceSetup
+            catalogPath="/onboarding/setup"
+            react={
+              <Guard adminOnly>
+                <ResourceSetup onboarding />
+              </Guard>
+            }
+            cljs={
+              <Guard adminOnly>
+                <OnboardingUnsupportedResource />
+              </Guard>
+            }
+          />
+        }
+      />
+      <Route
+        path="/onboarding/resource-providers"
+        element={
+          <Guard adminOnly>
+            <OnboardingResourceProviders />
+          </Guard>
+        }
+      />
       <Route
         path="/onboarding/protection-rules"
         element={

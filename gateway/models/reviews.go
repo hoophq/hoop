@@ -100,6 +100,7 @@ type Review struct {
 	AccessRequestRuleName *string        `gorm:"column:access_request_rule_name"`
 	ForceApprovalGroups   pq.StringArray `gorm:"column:force_approval_groups;type:text[]"`
 	MinApprovals          *int           `gorm:"column:min_approvals"`
+	DistinctApprovers     bool           `gorm:"column:distinct_approvers"`
 
 	CreatedAt       time.Time         `gorm:"column:created_at"`
 	RevokedAt       *time.Time        `gorm:"column:revoked_at"`
@@ -110,6 +111,12 @@ type Review struct {
 	// from the rule at filing. A gateway review sets neither.
 	ExpiresAt      *time.Time `gorm:"column:expires_at"`
 	ApprovalTTLSec *int       `gorm:"column:approval_ttl_sec"`
+	// EscalateAt is when an unanswered pending review escalates to
+	// EscalateGroups by direct message; nil means no escalation. EscalatedAt
+	// is stamped once by ClaimDueEscalations.
+	EscalateAt     *time.Time     `gorm:"column:escalate_at"`
+	EscalateGroups pq.StringArray `gorm:"column:escalate_groups;type:text[]"`
+	EscalatedAt    *time.Time     `gorm:"column:escalated_at;->"`
 
 	// ReservedAt is when a sidecar reserved this approval to settle it after
 	// the upstream answers. Set only while the review is PROCESSING.
@@ -337,11 +344,14 @@ func (r *Review) GetBlobInput() (string, error) {
 type ReviewViewer struct {
 	UserID           string
 	Groups           []string
+	OwnedSidecarIDs  []string
 	IsAuditorOrAdmin bool
 }
 
-// reviewVisibilityCondition: the requester, a reviewer group member, or a force approver as
-// doForcedReview resolves one. A sidecar review has no requester and reads no connection.
+// reviewVisibilityCondition: the requester, a reviewer group member, an owner
+// of the review's sidecar (when the review includes sidecar-owners), or a
+// force approver as doForcedReview resolves one. A sidecar review has no
+// requester and reads no connection.
 const reviewVisibilityCondition = `
 	AND (
 		(COALESCE(rv.listener_name, '') = '' AND rv.owner_id = ?)
@@ -350,8 +360,17 @@ const reviewVisibilityCondition = `
 			WHERE vg.review_id = rv.id AND NOT vg.added_on_denial
 				AND vg.group_name = ANY((?)::text[])
 		)
+		OR (
+			COALESCE(rv.sidecar_id::text, '') <> ''
+			AND rv.sidecar_id::text = ANY((?)::text[])
+			AND EXISTS (
+				SELECT 1 FROM private.review_groups AS og
+				WHERE og.review_id = rv.id AND NOT og.added_on_denial
+					AND og.group_name = 'sidecar-owners'
+			)
+		)
 		OR CASE
-			WHEN rv.access_request_rule_name IS NOT NULL AND rv.force_approval_groups IS NOT NULL
+			WHEN (rv.access_request_rule_name IS NOT NULL OR COALESCE(rv.listener_name, '') <> '') AND rv.force_approval_groups IS NOT NULL
 				THEN rv.force_approval_groups && (?)::text[]
 			ELSE COALESCE(rv.listener_name, '') = '' AND EXISTS (
 				SELECT 1 FROM private.connections AS fc
@@ -365,8 +384,9 @@ func (v *ReviewViewer) condition() (string, []any) {
 	if v == nil || v.IsAuditorOrAdmin {
 		return "", nil
 	}
-	groups := pq.StringArray(append([]string{}, v.Groups...))
-	return reviewVisibilityCondition, []any{v.UserID, groups, groups, groups}
+	groups := pq.StringArray(StripReservedReviewGroups(v.Groups))
+	owned := pq.StringArray(append([]string{}, v.OwnedSidecarIDs...))
+	return reviewVisibilityCondition, []any{v.UserID, groups, owned, groups, groups}
 }
 
 func GetReviewByIdOrSid(orgID, id string) (*Review, error) {
@@ -386,7 +406,7 @@ func getReviewByIdOrSid(db *gorm.DB, orgID, id string, viewer *ReviewViewer) (*R
 		id, org_id, session_id, connection_name, connection_id, sidecar_id, listener_name,
 		type, access_duration_sec, status,
 		blob_input_id, input_env_vars, input_client_args, time_window, access_request_rule_name,
-		force_approval_groups, min_approvals, owner_id, owner_email, owner_name, owner_slack_id,
+		force_approval_groups, min_approvals, distinct_approvers, owner_id, owner_email, owner_name, owner_slack_id,
 		( SELECT jsonb_agg(
 				jsonb_build_object(
 					'id', rg.id,
@@ -429,7 +449,7 @@ func ListReviews(db *gorm.DB, orgID string, viewer ReviewViewer) (*[]Review, err
 		id, org_id, session_id, connection_name, connection_id, sidecar_id, listener_name,
 		type, access_duration_sec, status,
 		blob_input_id, input_env_vars, input_client_args, access_request_rule_name,
-		force_approval_groups, min_approvals, owner_id, owner_email, owner_name, owner_slack_id,
+		force_approval_groups, min_approvals, distinct_approvers, owner_id, owner_email, owner_name, owner_slack_id,
 		( SELECT jsonb_agg(
 				jsonb_build_object(
 					'id', rg.id,
@@ -525,10 +545,19 @@ func publishReviewCreated(db *gorm.DB, rev *Review) {
 		log.With("review", rev.ID).Warnf("failed reading the approvers of the review, reason=%v", err)
 		return
 	}
+	var ownerEmails []string
+	if rev.SidecarID.Valid && rev.SidecarID.String != "" && ReviewHasSidecarOwners(rev.ReviewGroups) {
+		emails, err := ListSidecarOwnerEmails(db, rev.OrgID, rev.SidecarID.String)
+		if err != nil {
+			log.With("review", rev.ID).Warnf("failed reading the owners of the sidecar, reason=%v", err)
+		} else {
+			ownerEmails = emails
+		}
+	}
 	liveevents.Publish(rev.OrgID, liveevents.Event{
 		Type:     liveevents.ReviewCreated,
 		ID:       rev.ID,
-		Audience: &liveevents.Audience{Groups: groups, OwnerID: rev.OwnerID},
+		Audience: &liveevents.Audience{Groups: StripReservedReviewGroups(groups), Emails: ownerEmails, OwnerID: rev.OwnerID},
 	})
 }
 
@@ -540,7 +569,7 @@ func reviewApproverGroups(db *gorm.DB, rev *Review) ([]string, error) {
 		groups = append(groups, rg.GroupName)
 	}
 	switch {
-	case rev.AccessRequestRuleName != nil && rev.ForceApprovalGroups != nil:
+	case (rev.AccessRequestRuleName != nil || rev.isSidecar()) && len(rev.ForceApprovalGroups) > 0:
 		groups = append(groups, rev.ForceApprovalGroups...)
 	case !rev.isSidecar():
 		var force pq.StringArray
@@ -804,7 +833,7 @@ const sidecarReviewSelect = `
 		id, org_id, session_id, connection_name, connection_id, sidecar_id, listener_name,
 		statement_hash, type, access_duration_sec, status,
 		blob_input_id, input_env_vars, input_client_args, time_window, access_request_rule_name,
-		force_approval_groups, min_approvals, owner_id, owner_email, owner_name, owner_slack_id,
+		force_approval_groups, min_approvals, distinct_approvers, owner_id, owner_email, owner_name, owner_slack_id,
 		( SELECT jsonb_agg(
 				jsonb_build_object(
 					'id', rg.id,

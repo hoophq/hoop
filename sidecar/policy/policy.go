@@ -48,6 +48,10 @@ type Verdict struct {
 	// leaking rule internals.
 	Message string
 
+	// Detail reaches the end user after Message when Denied. The audit
+	// trail never records it.
+	Detail string
+
 	// Rule identifies which rule produced a denial, for audit correlation.
 	// Empty on allow.
 	Rule string
@@ -130,6 +134,18 @@ func Deny(rule, msg string) Verdict {
 // DenyRule is Deny for a local rule: the rule's type is the source.
 func DenyRule(rule Rule, msg string) Verdict {
 	return Verdict{Denied: true, Message: msg, Rule: rule.Name, Source: string(rule.Type)}
+}
+
+// DenialText is a denial's message and detail on one line, for an error
+// frame with one text field.
+func DenialText(message, detail string) string {
+	switch {
+	case detail == "":
+		return message
+	case message == "":
+		return detail
+	}
+	return message + ": " + detail
 }
 
 // Evaluator produces a verdict for a statement. Rules and OPAClient both
@@ -224,6 +240,10 @@ type EvalContext struct {
 
 	// ResourceCheck is nil when the lane's codec has no check.
 	ResourceCheck ResourceChecker
+
+	// Conn is what evaluators keep for the connection between its
+	// statements. Nil keeps nothing.
+	Conn *ConnState
 
 	// review is the hold a producer asked for, run by the outermost Chain
 	// after every evaluator allowed (ADR-0030). depth is how many Chains
@@ -749,7 +769,30 @@ type Rules struct {
 // NewRules compiles a rule set. It returns an error listing every rule that
 // failed to compile, so a bad config surfaces at startup rather than on the
 // first request that happens to hit it.
-func NewRules(rules []Rule) (*Rules, error) { return newRules(rules, false) }
+func NewRules(rules []Rule) (*Rules, error) { return newRules(rules, false, true) }
+
+// CompileRules builds a rule set as NewRulesWithScanner does, without
+// refusing a resource pattern no request can reach (ValidRulePattern). A nil
+// Scanner behaves as NewRules.
+//
+// It is for a rule set that must run as the release before that check: a
+// document a control plane served, which the plane may have stored before
+// it checked. Such a pattern matches what it matched then: nothing, or a
+// request whose path holds that literal text. The caller warns about it.
+func CompileRules(rules []Rule, s Scanner) (*Rules, error) {
+	out, err := newRules(rules, s != nil, false)
+	if err != nil {
+		return nil, err
+	}
+	out.scanner = s
+	return out, nil
+}
+
+// CheckCompile reports what CompileRules would refuse, without building.
+func CheckCompile(rules []Rule, hasScanner bool) error {
+	_, err := newRules(rules, hasScanner, false)
+	return err
+}
 
 // ValidateRules reports what this build would refuse about a rule set, without
 // building one.
@@ -764,14 +807,15 @@ func NewRules(rules []Rule) (*Rules, error) { return newRules(rules, false) }
 // a pii rule. A real sidecar links one; pass false to validate for a build
 // that does not.
 func ValidateRules(rules []Rule, hasScanner bool) error {
-	_, err := newRules(rules, hasScanner)
+	_, err := newRules(rules, hasScanner, true)
 	return err
 }
 
 // newRules is the shared constructor. hasScanner tells PII validation whether
 // a Scanner will be attached, so a PII rule without one fails at startup
-// instead of quietly allowing every statement.
-func newRules(rules []Rule, hasScanner bool) (*Rules, error) {
+// instead of quietly allowing every statement. checkResources refuses a
+// resource pattern no request can reach.
+func newRules(rules []Rule, hasScanner, checkResources bool) (*Rules, error) {
 	var problems []string
 	out := make([]Rule, 0, len(rules))
 
@@ -838,7 +882,7 @@ func newRules(rules []Rule, hasScanner bool) (*Rules, error) {
 			problems = append(problems, r.Name+
 				": ai_analysis rules are evaluated by the analyzer, not by the local rule set")
 		case MatchHTTPResource, MatchHTTPStatus, MatchHTTPHeader:
-			if err := r.validateHTTP(); err != nil {
+			if err := r.validateHTTP(checkResources); err != nil {
 				problems = append(problems, err.Error())
 			}
 		case MatchGRPCStatus:

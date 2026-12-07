@@ -109,6 +109,42 @@ type UserPatchSlackID struct {
 	SlackID string `json:"slack_id" binding:"required" example:"U053ELZHB53"`
 }
 
+// UserSlackLink is the state of the user's link to a Slack user.
+type UserSlackLink struct {
+	// True when the user can link a Slack user with a one-time code: the
+	// Slack integration runs
+	Available bool `json:"available"`
+	// True when the user has a Slack user
+	Linked bool `json:"linked"`
+}
+
+// UserSlackLinkCode is the one-time code that links the user to the Slack
+// user that sends it to the Hoop bot.
+type UserSlackLinkCode struct {
+	// The one-time code
+	Code string `json:"code" example:"K7P29QXD"`
+	// The command to send in Slack
+	Command string `json:"command" example:"/hoop link K7P29QXD"`
+	// When the code stops working
+	ExpiresAt time.Time `json:"expires_at" example:"2026-01-01T10:10:00Z"`
+}
+
+// SCIMTokenStatus reports whether SCIM 2.0 provisioning has an active bearer token.
+type SCIMTokenStatus struct {
+	Configured  bool       `json:"configured"`
+	SCIMBaseURL string     `json:"scim_base_url" example:"https://hoop.example.com/api/scim/v2"`
+	CreatedAt   *time.Time `json:"created_at,omitempty"`
+	RotatedAt   *time.Time `json:"rotated_at,omitempty"`
+}
+
+// SCIMTokenCreated is returned once when an admin creates or rotates the SCIM bearer token.
+type SCIMTokenCreated struct {
+	Token       string    `json:"token" example:"hscim_..."`
+	SCIMBaseURL string    `json:"scim_base_url" example:"https://hoop.example.com/api/scim/v2"`
+	CreatedAt   time.Time `json:"created_at"`
+	RotatedAt   time.Time `json:"rotated_at"`
+}
+
 // UserSignupOriginRequest carries the answer to the onboarding
 // "How did you hear about Hoop?" survey. A user may answer only once.
 type UserSignupOriginRequest struct {
@@ -322,6 +358,26 @@ type SidecarListenerSlackChannels struct {
 	Name string `json:"name" example:"payments-pg"`
 	// Slack channel ids
 	Channels []string `json:"channels" example:"C0987654321"`
+}
+
+// SidecarOwnersRequest replaces the owners of a sidecar.
+type SidecarOwnersRequest struct {
+	// The emails of the owners, in order. An empty list removes them all
+	Owners []string `json:"owners" binding:"required" example:"ana@example.com"`
+}
+
+// SidecarOwners is the people responsible for a sidecar.
+type SidecarOwners struct {
+	// The owners, in the order they were set
+	Owners []SidecarOwner `json:"owners"`
+}
+
+// SidecarOwner is one owner of a sidecar.
+type SidecarOwner struct {
+	// The email of the owner, in lowercase
+	Email string `json:"email" example:"ana@example.com"`
+	// True when exactly one active or invited user has this email
+	Matched bool `json:"matched"`
 }
 
 type SidecarUpdateRequest struct {
@@ -586,6 +642,36 @@ type SidecarReviewRequest struct {
 	// subject or an email. Sent only for a level with AI routing; every user
 	// it names is never routed to nor notified. At most 256 characters
 	Principal string `json:"principal,omitempty" binding:"max=256" example:"ana@example.com"`
+	// Approval policy returned by a post-analyzer OPA decide rule (`hold: true`).
+	// Accepted only when the listener's composed configuration enables OPA and
+	// sets this risk_level to defer.
+	OPAApproval *SidecarOPAApproval `json:"opa_approval,omitempty"`
+}
+
+// SidecarOPAApproval is the dynamic approver policy returned by OPA on PhaseDecide.
+type SidecarOPAApproval struct {
+	Owners               bool                `json:"owners,omitempty"`
+	Groups               []string            `json:"groups,omitempty"`
+	AllGroupsMustApprove bool                `json:"all_groups_must_approve,omitempty"`
+	MinApprovals         int                 `json:"min_approvals,omitempty"`
+	DistinctApprovers    bool                `json:"distinct_approvers,omitempty"`
+	ForceGroups          []string            `json:"force_groups,omitempty"`
+	Notify               *SidecarOPANotify   `json:"notify,omitempty"`
+	Escalate             *SidecarOPAEscalate `json:"escalate,omitempty"`
+	Reason               string              `json:"reason,omitempty"`
+}
+
+// SidecarOPANotify is an optional notification override returned by OPA.
+type SidecarOPANotify struct {
+	Delivery string   `json:"delivery,omitempty"`
+	Channels []string `json:"channels,omitempty"`
+}
+
+// SidecarOPAEscalate is an optional escalation override returned by OPA.
+type SidecarOPAEscalate struct {
+	AfterSec int      `json:"after_sec,omitempty"`
+	Groups   []string `json:"groups,omitempty"`
+
 }
 
 // SidecarReviewClaimRequest is the optional body of a claim. An empty body
@@ -1369,6 +1455,7 @@ const (
 	SessionOptionStatus              SessionOptionKey = "status"
 	SessionOptionVerb                SessionOptionKey = "verb"
 	SessionOptionInput               SessionOptionKey = "input"
+	SessionOptionTagSelector         SessionOptionKey = "tag_selector"
 )
 
 var AvailableSessionOptions = []SessionOptionKey{
@@ -1388,6 +1475,7 @@ var AvailableSessionOptions = []SessionOptionKey{
 	SessionOptionStatus,
 	SessionOptionVerb,
 	SessionOptionInput,
+	SessionOptionTagSelector,
 }
 
 type SessionStatusType string
@@ -1546,6 +1634,9 @@ type Session struct {
 	IdentityType string `json:"identity_type" enums:"user,machine,sidecar" example:"user"`
 	// The machine identity ID if this session was created by a machine identity
 	MachineIdentityID *string `json:"machine_identity_id,omitempty" format:"uuid" example:"BF997324-5A27-4778-806A-41EE83598494"`
+	// The product surface that started this session. Absent for sessions
+	// created before this value was recorded.
+	Origin string `json:"origin,omitempty" enums:"cli,webapp,api,mcp,runbooks,proxymanager,agent,sidecar,unknown" example:"cli"`
 }
 
 type ProvisionSession struct {
@@ -1762,12 +1853,16 @@ type Review struct {
 	ViaHandoff bool `json:"via_handoff,omitempty" readonly:"true" example:"false"`
 	// The AI routing decision. Absent on an approval request with static routing
 	Routing *ReviewRouting `json:"routing,omitempty" readonly:"true"`
+	// True when the caller is an owner of the review's sidecar and the review allows owners to approve
+	ViewerIsOwner bool `json:"viewer_is_owner,omitempty" readonly:"true"`
 }
 
-// ReviewRouting is the AI routing decision of an approval request (ENG-663).
+// ReviewRouting is how an approval request found its approvers and who was
+// told: the AI routing decision (ENG-663), or the notify of a level with
+// static groups.
 type ReviewRouting struct {
-	// ai: the AI selected the groups. static: the AI routing fell back, every candidate got the approval request
-	Mode string `json:"mode" enums:"ai,static" readonly:"true" example:"ai"`
+	// ai: the AI selected the groups. static: the AI routing fell back, every candidate got the approval request. groups: the level has static groups and notify, and no AI was asked
+	Mode string `json:"mode" enums:"ai,static,groups" readonly:"true" example:"ai"`
 	// Why the AI routing fell back. Set with mode static
 	FallbackCause string `json:"fallback_cause,omitempty" enums:"no_provider,timeout,provider_error,no_tool_call,refusal,invalid_decision,no_valid_group" readonly:"true" example:"timeout"`
 	// Detail of the fallback: fixed text per cause. Provider errors, database errors and the model's own words are in the gateway log only
@@ -4295,13 +4390,13 @@ type AccessRequestRuleRequest struct {
 
 type AIProviderRequest struct {
 	// Name for the AI provider
-	Provider string `json:"provider" binding:"required" enums:"openai,anthropic,azure-openai,custom" example:"openai"`
+	Provider string `json:"provider" binding:"required" enums:"hoop,openai,anthropic,azure-openai,custom" example:"openai"`
 	// Base URL of the AI API
 	ApiUrl *string `json:"api_url" example:"https://api.openai.com/v1"`
 	// API key for authentication
 	ApiKey *string `json:"api_key" example:"sk-..."`
-	// Model to use
-	Model string `json:"model" binding:"required" example:"gpt-4o"`
+	// Model to use. Required, except for hoop: the model Hoop hosts, with no api_url or api_key
+	Model string `json:"model" example:"gpt-4o"`
 }
 
 type AIProviderResponse struct {
@@ -4331,6 +4426,12 @@ type AISessionAnalyzerRiskTier struct {
 type AISessionAnalyzerSystemPrompt struct {
 	// The read-only system prompt the gateway prepends before any custom_prompt configured on a rule
 	Prompt string `json:"prompt"`
+	// The sidecar's default risk guidance. A sidecar rule's prompt replaces it for that rule only
+	SidecarGuidance string `json:"sidecar_guidance"`
+	// The sidecar hand-off agent's default prompt
+	SidecarHandoffPrompt string `json:"sidecar_handoff_prompt"`
+	// The sidecar approval agent's default prompt
+	SidecarApprovalPrompt string `json:"sidecar_approval_prompt"`
 }
 
 type AISessionAnalyzerRiskEvaluation struct {

@@ -16,4 +16,8 @@ export const usersService = {
   listGroups: () => api.get('/users/groups'),
   // The signed-in user's Slack id, from the Slack app's link.
   updateSlackId: (slackId) => api.patch('/users/self/slack', { slack_id: slackId }),
+  // → { available, linked }. `available`: the flag is on and the org's Slack integration runs.
+  getSlackLink: () => api.get('/users/self/slack/link'),
+  // → 201 { code, command, expires_at }; replaces the user's previous code. 412 when not available.
+  createSlackLinkCode: () => api.post('/users/self/slack/link'),
 }

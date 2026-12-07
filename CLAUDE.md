@@ -139,7 +139,8 @@ Protocol-specific proxy servers configured through `models.ServerMiscConfig` (st
 - **TLS termination**: `gateway/proxyproto/tlstermination/`
 
 ## Configuration
-- **Env-first** via `gateway/appconfig/appconfig.go`. A malformed `API_URL`, Postgres URI, `AUTH_METHOD`, GCP credential JSON, TLS, SPIFFE, `RDP_PII_GUARD_POLICY`, `HOOP_LICENSE`, `ANALYTICS_TRACKING` or `ORG_ID` stops startup. So does a malformed `OTEL_*` variable, but only while `OTEL_EXPORTER_OTLP_ENDPOINT` is set; unset, the others are not read.
+- **Env-first** via `gateway/appconfig/appconfig.go`. A malformed `API_URL`, Postgres URI, `AUTH_METHOD`, GCP credential JSON, TLS, SPIFFE, `RDP_PII_GUARD_POLICY`, `HOOP_LICENSE`, `ANALYTICS_TRACKING` or `ORG_ID` stops startup. A malformed `HOOP_OTEL_*` value does not: the gateway logs a warning and treats it as unset. An invalid endpoint, or a CA file that cannot be read or holds no PEM certificate, turns the export off instead: never fall back to another collector or to the host trust store. Without `HOOP_OTEL_EXPORTER_OTLP_ENDPOINT` the others are not read. An export that fails to start is off, with a warning.
+- Never read a variable a platform can inject into every pod, such as `OTEL_*`: use a `HOOP_`-prefixed name (`HOOP_OTEL_*`). An injected value must not stop or configure the gateway. `gateway.Run` removes every `OTEL_*` variable from the process first (`telemetry.DropOTELEnv`), so the OTel SDK, which reads them by itself, sees none.
 - `RDP_PII_SNAPSHOT_INTERVAL`, `RDP_PII_SCORE_THRESHOLD`, and `EVENT_ROUTING_WORKERS` fall back to a default instead.
 - `HOOP_LICENSE` (license JSON or a file path) is stored on the default org at every boot. Its analytics mode is set at every boot by `analytics.ModeAtBoot`: no valid enterprise license → `identified`, always; enterprise → `ANALYTICS_TRACKING=enabled` → `identified`, `disabled` → `disabled`, unset → the stored mode (`disabled` for an org created on this boot). `HOOP_LICENSE` and `ANALYTICS_TRACKING=disabled` are not accepted with `ORG_MULTI_TENANT`.
 - `ORG_ID` (UUID) is the id the default org is created with on a fresh database, so `API_KEY=<org-id>|<secret>` can be written before the first boot; an existing org with another id stops startup. Not accepted with `ORG_MULTI_TENANT`.
@@ -179,7 +180,7 @@ Protocol-specific proxy servers configured through `models.ServerMiscConfig` (st
 - **DLP**: Presidio or GCP; configured via env, consumed in agent terminal execution (`agent/controller/terminal.go`).
 - **Review/Approval**: Slack (`gateway/slack/service.go`), Jira (`gateway/jira/`, `gateway/api/integrations/`).
 - **AI Clients**: OpenAI-compatible (`openai`, `azure-openai`, `custom`) + Anthropic for session analysis (`gateway/aianalyzer/`).
-- **Monitoring**: Sentry (error tracking), Honeycomb, Segment (analytics), Intercom. OpenTelemetry: the gateway pushes OTLP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (`gateway/telemetry/`). Push only: add no scrape endpoint.
+- **Monitoring**: Sentry (error tracking), Honeycomb, Segment (analytics), Intercom. OpenTelemetry: the gateway pushes OTLP when `HOOP_OTEL_EXPORTER_OTLP_ENDPOINT` is set (`gateway/telemetry/`). Push only: add no scrape endpoint.
 - **Webhooks**: `gateway/transport/plugins/webhooks/`, configurable via API (`gateway/api/webhooks/`).
 
 ## Deployment
@@ -210,6 +211,10 @@ When implementing a new feature, behavior change, or non-trivial code path, **as
 4. **The flag is a kill switch, not a hiding place** — a customer who hits a problem turns the feature off at **Settings → Experimental** (`/settings/experimental`, admin only). It is not a way to ship unfinished work; see "No Hacks" test 3.
 
 See `DEV.md` "Feature Flags" section for the full developer guide and file reference.
+
+## User Journeys
+
+`journeys/` holds the user journeys the business depends on, with the reason for each default. Before you change a step or a default of a journey there, read its file. Update it in the same PR. `journeys/README.md` has the rules.
 
 ## Architecture Decision Records
 
@@ -343,6 +348,7 @@ When merging `main` into a feature branch:
 | Role definitions | `gateway/api/apiroutes/roles.go` |
 | Plugin registration | `gateway/main.go` (search `RegisteredPlugins`) |
 | SQL migrations | `gateway/migrations/` |
+| User journeys and their rationale | `journeys/` |
 | ADR policy & index | `hoophq/adr` repo, `README.md` |
 | Dev run script | `scripts/dev/run.sh` |
 | Env sample | `.env.sample` |

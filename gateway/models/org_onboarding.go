@@ -108,9 +108,14 @@ func GetOrgOnboardingStatus(db *gorm.DB, orgID, adminGroupName string) (*OrgOnbo
 				SELECT 1 FROM private.datamasking_rules
 				WHERE org_id = @org_id AND managed_by IS NULL
 			),
+			-- An org with no saved provider uses the model Hoop hosts, so a
+			-- rule alone also completes this step.
 			'ai_analyzer_enabled', EXISTS (
 				SELECT 1 FROM private.ai_providers
 				WHERE org_id = @org_id AND feature = @analyzer_feature
+			) OR EXISTS (
+				SELECT 1 FROM private.ai_session_analyzer_rules
+				WHERE org_id = @org_id
 			),
 			'protection_level_set', o.default_protection_profile IS NOT NULL
 		) AS live_checks,

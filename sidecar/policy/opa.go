@@ -106,6 +106,11 @@ type OPAClient struct {
 	// no round trip. For a lane whose policy is written against requests,
 	// where a response message costs a call that can only ever say yes.
 	SkipResponses bool
+
+	// OnHold, when set on a PhaseDecide client, resolves a policy decision
+	// that returned `hold: true` by filing an approval request with the
+	// returned approver policy. When nil, `hold: true` fails closed (denies).
+	OnHold func(ctx context.Context, stmt inspect.Statement, ec *EvalContext, ap OPAApproval) Verdict
 }
 
 // Phase names which of a two-phase lane's OPA calls this is. It reaches Rego
@@ -188,11 +193,51 @@ type opaResponse struct {
 	Result json.RawMessage `json:"result"`
 }
 
+// OPAApproval is the approval policy an OPA decide-phase rule may return
+// alongside `hold: true`.
+type OPAApproval struct {
+	Hold                 bool         `json:"hold,omitempty"`
+	Owners               bool         `json:"owners,omitempty"`
+	Groups               []string     `json:"groups,omitempty"`
+	AllGroupsMustApprove bool         `json:"all_groups_must_approve,omitempty"`
+	MinApprovals         int          `json:"min_approvals,omitempty"`
+	DistinctApprovers    bool         `json:"distinct_approvers,omitempty"`
+	ForceGroups          []string     `json:"force_groups,omitempty"`
+	Notify               *OPANotify   `json:"notify,omitempty"`
+	Escalate             *OPAEscalate `json:"escalate,omitempty"`
+	Reason               string       `json:"reason,omitempty"`
+}
+
+// OPANotify is an optional notification override returned by OPA.
+type OPANotify struct {
+	Delivery string   `json:"delivery,omitempty"`
+	Channels []string `json:"channels,omitempty"`
+}
+
+// OPAEscalate is an optional escalation override returned by OPA.
+type OPAEscalate struct {
+	AfterSec int      `json:"after_sec,omitempty"`
+	Groups   []string `json:"groups,omitempty"`
+}
+
 type opaResultObject struct {
 	Allow   *bool  `json:"allow"`
 	Denied  *bool  `json:"denied"`
 	Message string `json:"message"`
 	Rule    string `json:"rule"`
+
+	// Hold asks the sidecar to file an approval request on PhaseDecide using
+	// the sibling approver policy fields.
+	Hold                 *bool        `json:"hold"`
+	Owners               bool         `json:"owners"`
+	Groups               []string     `json:"groups"`
+	AllGroupsMustApprove bool         `json:"all_groups_must_approve"`
+	MinApprovals         int          `json:"min_approvals"`
+	DistinctApprovers    bool         `json:"distinct_approvers"`
+	ForceGroups          []string     `json:"force_groups"`
+	Notify               *OPANotify   `json:"notify"`
+	Escalate             *OPAEscalate `json:"escalate"`
+	Reason               string       `json:"reason"`
 
 	// Request asks for producers to run, keyed by source. Read only on the
 	// gate phase: true runs one its own configuration would have skipped,
@@ -339,10 +384,10 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 	if timeout <= 0 {
 		timeout = 2 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.URL, bytes.NewReader(body))
 	if err != nil {
 		return c.failure(fmt.Errorf("policy/opa: building request: %w", err))
 	}
@@ -428,6 +473,27 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 	switch {
 	case obj.Denied != nil && *obj.Denied:
 		return c.deny(messageOr(obj.Message, "denied by policy"), obj.Rule)
+	case c.Phase == PhaseDecide && obj.Hold != nil && *obj.Hold:
+		ap := OPAApproval{
+			Hold:                 true,
+			Owners:               obj.Owners,
+			Groups:               obj.Groups,
+			AllGroupsMustApprove: obj.AllGroupsMustApprove,
+			MinApprovals:         obj.MinApprovals,
+			DistinctApprovers:    obj.DistinctApprovers,
+			ForceGroups:          obj.ForceGroups,
+			Notify:               obj.Notify,
+			Escalate:             obj.Escalate,
+			Reason:               messageOr(obj.Reason, obj.Message),
+		}
+		if c.OnHold == nil {
+			return c.deny(messageOr(ap.Reason, "statement held by policy; no approval backend configured"), obj.Rule)
+		}
+		holdCtx := ctx
+		if ec != nil && ec.ConnCtx != nil {
+			holdCtx = ec.ConnCtx
+		}
+		return c.OnHold(holdCtx, stmt, ec, ap)
 	case obj.Denied != nil && !*obj.Denied:
 		return Allow()
 	case obj.Allow != nil && *obj.Allow:
