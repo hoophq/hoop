@@ -113,29 +113,61 @@ func globsMatch(globs []string, name string) bool {
 	return slices.ContainsFunc(globs, func(g string) bool { return ToolGlob(g, name) })
 }
 
-// resourceForms returns uri and, when it differs, uri with its percent escapes
-// decoded and its dot segments resolved: a server reads either, so a deny
-// matches either and an allow needs both. A file URI is also written as
-// file:///path, since file:/path and file://localhost/path name the same file
-// (RFC 8089).
+// resourceForms returns uri and, when they differ, uri with its percent
+// escapes decoded and its dot segments resolved, and a file URI's path alone
+// as file:///path. A server reads any of them, so a deny matches any form and
+// an allow needs all. The path form exists because RFC 8089 names one file by
+// file:/p and file://localhost/p, and many servers ignore the host; it is read
+// by hand, as url.Parse refuses hosts such as %6Cocalhost.
 func resourceForms(uri string) []string {
-	u, err := url.Parse(uri)
-	if err != nil || u.Opaque != "" || u.Path == "" {
-		return []string{uri}
+	forms := []string{uri}
+	add := func(s string) {
+		if !slices.Contains(forms, s) {
+			forms = append(forms, s)
+		}
 	}
-	clean := path.Clean(u.Path)
-	if strings.HasSuffix(u.Path, "/") && !strings.HasSuffix(clean, "/") {
+	if u, err := url.Parse(uri); err == nil && u.Opaque == "" && u.Path != "" {
+		n := *u
+		n.Path, n.RawPath = cleanPath(u.Path), ""
+		add(n.String())
+	}
+	if p, ok := filePath(uri); ok {
+		add("file://" + p)
+	}
+	return forms
+}
+
+// filePath returns the decoded, cleaned path of a file URI, without its
+// authority, query and fragment.
+func filePath(uri string) (string, bool) {
+	if len(uri) < 5 || !strings.EqualFold(uri[:5], "file:") {
+		return "", false
+	}
+	rest := uri[5:]
+	if strings.HasPrefix(rest, "//") {
+		i := strings.IndexByte(rest[2:], '/')
+		if i < 0 {
+			return "", false
+		}
+		rest = rest[2+i:]
+	}
+	if i := strings.IndexAny(rest, "?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	p, err := url.PathUnescape(rest)
+	if err != nil || !strings.HasPrefix(p, "/") {
+		return "", false
+	}
+	return cleanPath(p), true
+}
+
+// cleanPath resolves the dot segments of p and keeps its trailing slash.
+func cleanPath(p string) string {
+	clean := path.Clean(p)
+	if strings.HasSuffix(p, "/") && !strings.HasSuffix(clean, "/") {
 		clean += "/"
 	}
-	n := *u
-	n.Path, n.RawPath = clean, ""
-	if n.Scheme == "file" && (n.Host == "" || strings.EqualFold(n.Host, "localhost")) {
-		n.Host, n.OmitHost = "", false
-	}
-	if s := n.String(); s != uri {
-		return []string{uri, s}
-	}
-	return []string{uri}
+	return clean
 }
 
 // ToolGlob matches name against pattern. `*` matches any run of characters;

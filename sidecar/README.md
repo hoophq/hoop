@@ -4483,8 +4483,10 @@ guardrails:
 - A URI is judged as sent and with its escapes decoded and its dot segments
   resolved. A deny matches either form; an allow needs both. So
   `file:///tmp/../etc/passwd` and `file:///%65tc/passwd` match
-  `file:///etc/*`. A `file:` URI is also judged as `file:///<path>`, so
-  `file:/etc/passwd` and `file://localhost/etc/passwd` match too.
+  `file:///etc/*`. A `file:` URI is also judged by its path alone, as
+  `file:///<path>`, whatever its host: `file:/etc/passwd`,
+  `file://localhost/etc/passwd` and `file://fileserver/etc/passwd` match
+  too.
 - Case counts: `file:///ETC/passwd` does not match `file:///etc/*`. In
   front of a case-insensitive file system, use `allow`.
 - An enforcing rule leaves its denied entries out of `resources/list` and

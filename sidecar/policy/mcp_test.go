@@ -141,8 +141,10 @@ func TestMCPResourceRule(t *testing.T) {
 				"file:///etc/passwd", "secret://db/password",
 				"file:///tmp/../etc/passwd", "file:///%65tc/passwd", "FILE:///etc/passwd", "file:///etc%2Fpasswd",
 				"file://localhost/etc/passwd", "file://LOCALHOST/etc/passwd", "file:/etc/passwd", "file:////etc/passwd",
+				"file://fileserver/etc/passwd", "file://127.0.0.1/etc/passwd", "file://%6Cocalhost/etc/passwd",
+				"file://localhost:0/etc/passwd", "file://me@localhost/etc/passwd",
 			},
-			pass: []string{"file:///home/me/notes.txt", "customer://42/scan", "file:///etcetera", "file://fileserver/etc/passwd"},
+			pass: []string{"file:///home/me/notes.txt", "customer://42/scan", "file:///etcetera", "file://etc/passwd"},
 		},
 		{
 			name: "allow",
