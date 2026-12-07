@@ -115,7 +115,9 @@ func globsMatch(globs []string, name string) bool {
 
 // resourceForms returns uri and, when it differs, uri with its percent escapes
 // decoded and its dot segments resolved: a server reads either, so a deny
-// matches either and an allow needs both.
+// matches either and an allow needs both. A file URI is also written as
+// file:///path, since file:/path and file://localhost/path name the same file
+// (RFC 8089).
 func resourceForms(uri string) []string {
 	u, err := url.Parse(uri)
 	if err != nil || u.Opaque != "" || u.Path == "" {
@@ -127,6 +129,9 @@ func resourceForms(uri string) []string {
 	}
 	n := *u
 	n.Path, n.RawPath = clean, ""
+	if n.Scheme == "file" && (n.Host == "" || strings.EqualFold(n.Host, "localhost")) {
+		n.Host, n.OmitHost = "", false
+	}
 	if s := n.String(); s != uri {
 		return []string{uri, s}
 	}

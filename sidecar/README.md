@@ -4483,7 +4483,10 @@ guardrails:
 - A URI is judged as sent and with its escapes decoded and its dot segments
   resolved. A deny matches either form; an allow needs both. So
   `file:///tmp/../etc/passwd` and `file:///%65tc/passwd` match
-  `file:///etc/*`.
+  `file:///etc/*`. A `file:` URI is also judged as `file:///<path>`, so
+  `file:/etc/passwd` and `file://localhost/etc/passwd` match too.
+- Case counts: `file:///ETC/passwd` does not match `file:///etc/*`. In
+  front of a case-insensitive file system, use `allow`.
 - An enforcing rule leaves its denied entries out of `resources/list` and
   `prompts/list`. A list result the lane cannot read is withheld with
   `-32010` and recorded as `mcp_list_unreadable`; the session stays open.

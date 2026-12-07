@@ -140,13 +140,14 @@ func TestMCPResourceRule(t *testing.T) {
 			deny: []string{
 				"file:///etc/passwd", "secret://db/password",
 				"file:///tmp/../etc/passwd", "file:///%65tc/passwd", "FILE:///etc/passwd", "file:///etc%2Fpasswd",
+				"file://localhost/etc/passwd", "file://LOCALHOST/etc/passwd", "file:/etc/passwd", "file:////etc/passwd",
 			},
-			pass: []string{"file:///home/me/notes.txt", "customer://42/scan", "file:///etcetera"},
+			pass: []string{"file:///home/me/notes.txt", "customer://42/scan", "file:///etcetera", "file://fileserver/etc/passwd"},
 		},
 		{
 			name: "allow",
 			rule: `[{"name":"r","type":"mcp_resource","allow":["file:///srv/public/*"]}]`,
-			deny: []string{"file:///etc/passwd", "file:///srv/public/../../etc/passwd", "file:///srv/public/%2e%2e/secret"},
+			deny: []string{"file:///etc/passwd", "file:///srv/public/../../etc/passwd", "file:///srv/public/%2e%2e/secret", "file://localhost/etc/passwd"},
 			pass: []string{"file:///srv/public/readme.md", "file:///srv/public/docs/a.md"},
 		},
 	} {

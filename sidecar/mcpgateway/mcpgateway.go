@@ -466,7 +466,7 @@ func (s *server) toolLabel(tool string) string {
 }
 
 func (s *server) Notes() []string {
-	return []string{fmt.Sprintf("mcp: proxies %s over %s; tool calls are judged by this lane's rules", s.lane.Upstream, s.lane.Transport)}
+	return []string{fmt.Sprintf("mcp: proxies %s over %s; tool calls, resource reads, prompts and lists are judged by this lane's rules", s.lane.Upstream, s.lane.Transport)}
 }
 
 // EndSessions implements daemon.MCPGatewayServer: every open sidecar session
