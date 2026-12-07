@@ -127,6 +127,8 @@ func TestUnreadableRequestParamsAreRefused(t *testing.T) {
 		{"resources/read", `{"URI":"customer://1"}`, `"URI" is "uri" in another case`},
 		{"prompts/get", `{"name":"review_code","Arguments":{"lang":"go"}}`, `"Arguments" is "arguments" in another case`},
 		{"tools/call", `{"name":"echo","Arguments":{"text":"x"}}`, `"Arguments"`},
+		{"prompts/get", `{"name":"review_code","arguments":{"lang":"rm","lang":"go"}}`, `key "lang" repeats`},
+		{"prompts/get", `{"name":"review_code","arguments":{"lang":"go","x":[{"a":1,"a":2}]}}`, `key "a" repeats`},
 	} {
 		r := c.rpc(t, p.method, p.params)
 		if r.Error == nil || r.Error.Code != -32602 || !strings.Contains(r.Error.Message, p.want) {

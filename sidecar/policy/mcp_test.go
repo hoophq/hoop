@@ -152,6 +152,15 @@ func TestMCPResourceRule(t *testing.T) {
 			pass: []string{"file:///home/me/notes.txt", "customer://42/scan", "file:///etcetera", "file://etc/passwd"},
 		},
 		{
+			name: "web",
+			rule: `[{"name":"r","type":"mcp_resource","resources":["https://internal.example/*"]}]`,
+			deny: []string{
+				"https://internal.example/secret", "https:internal.example/secret", "https:/internal.example/secret",
+				"https:///internal.example/secret", "HTTPS:\x5c\x5cinternal.example\x5csecret",
+			},
+			pass: []string{"https://public.example/internal.example/x", "custom:internal.example/secret"},
+		},
+		{
 			name: "allow",
 			rule: `[{"name":"r","type":"mcp_resource","allow":["file:///srv/public/*"]}]`,
 			deny: []string{

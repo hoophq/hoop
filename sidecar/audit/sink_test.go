@@ -836,6 +836,12 @@ func TestRedactStatementsCoversResourceURICredentials(t *testing.T) {
 		"https://svc:hunter2@api.example/v1/doc?token=abc123#frag": "@api.example/v1/doc?sha256:",
 		"secret://db/password?key=abc123":                          "secret://db/password?sha256:",
 		"file:///srv/public/readme.md":                             "file:///srv/public/readme.md",
+		"https://api.example/team@x/doc":                           "https://api.example/team@x/doc",
+		// a WHATWG parser finds user info in each of these
+		"https:/\x09/svc:hunter2@api.example/doc":       `"mcp.resource":"sha256:`,
+		"https:\x5c\x5csvc:hunter2@api.example/doc":     `"mcp.resource":"sha256:`,
+		"https:svc:hunter2@api.example/doc":             `"mcp.resource":"sha256:`,
+		"https:///svc:hunter2@api.example/doc?x=abc123": `"mcp.resource":"sha256:`,
 	} {
 		var buf bytes.Buffer
 		sink := NewJSONLSink(&buf, SinkOptions{RedactStatements: true})

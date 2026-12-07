@@ -138,7 +138,8 @@ func resourceForms(uri string) []string {
 // whatwgURI rewrites uri as a WHATWG URL parser, such as Node's new URL, reads
 // it before parsing: leading and trailing controls and spaces trimmed, tabs
 // and line breaks removed, and a backslash before the query read as a slash
-// in a special scheme.
+// in a special scheme. A special scheme other than file takes any number of
+// slashes before its host, none included: https:host/x is https://host/x.
 func whatwgURI(uri string) string {
 	w := strings.TrimFunc(uri, func(r rune) bool { return r <= ' ' })
 	w = strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(w)
@@ -146,7 +147,8 @@ func whatwgURI(uri string) string {
 	if i <= 0 {
 		return w
 	}
-	switch strings.ToLower(w[:i]) {
+	scheme := strings.ToLower(w[:i])
+	switch scheme {
 	case "file", "http", "https", "ws", "wss", "ftp":
 	default:
 		return w
@@ -155,7 +157,11 @@ func whatwgURI(uri string) string {
 	if j := strings.IndexAny(w, "?#"); j >= 0 {
 		end = j
 	}
-	return strings.ReplaceAll(w[:end], `\`, "/") + w[end:]
+	w = strings.ReplaceAll(w[:end], `\`, "/") + w[end:]
+	if scheme == "file" {
+		return w
+	}
+	return scheme + "://" + strings.TrimLeft(w[i+1:], "/")
 }
 
 func uriForms(uri string) []string {

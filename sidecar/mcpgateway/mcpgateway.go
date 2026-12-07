@@ -705,6 +705,9 @@ func mcpRequest(method string, params json.RawMessage) (daemon.MCPRequest, error
 // reads a word written with JSON escapes as the server does. A null is no
 // value.
 func canonicalJSON(v json.RawMessage) (json.RawMessage, error) {
+	if err := repeatedKey(v); err != nil {
+		return nil, err
+	}
 	dec := json.NewDecoder(bytes.NewReader(v))
 	dec.UseNumber()
 	var x any
@@ -856,6 +859,55 @@ func toolCallParams(params json.RawMessage) (string, json.RawMessage, error) {
 		return "", nil, errors.New("a tool name is required")
 	}
 	return name, fields["arguments"], nil
+}
+
+// repeatedKey refuses a key that repeats in one object of v, at any depth:
+// decoding keeps its last value, and a server may read the first.
+func repeatedKey(v json.RawMessage) error {
+	type object struct {
+		keys    map[string]bool
+		wantKey bool
+	}
+	var stack []*object // nil for an array
+	valueEnded := func() {
+		if n := len(stack); n > 0 && stack[n-1] != nil {
+			stack[n-1].wantKey = true
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(v))
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if n := len(stack); n > 0 && stack[n-1] != nil && stack[n-1].wantKey {
+			if tok == json.Delim('}') {
+				stack = stack[:n-1]
+				valueEnded()
+				continue
+			}
+			k, _ := tok.(string)
+			if stack[n-1].keys[k] {
+				return fmt.Errorf("key %q repeats", k)
+			}
+			stack[n-1].keys[k], stack[n-1].wantKey = true, false
+			continue
+		}
+		switch tok {
+		case json.Delim('{'):
+			stack = append(stack, &object{keys: map[string]bool{}, wantKey: true})
+		case json.Delim('['):
+			stack = append(stack, nil)
+		case json.Delim(']'):
+			stack = stack[:len(stack)-1]
+			valueEnded()
+		default:
+			valueEnded()
+		}
+	}
 }
 
 // exactParams reads params as an object, as exactFields does.

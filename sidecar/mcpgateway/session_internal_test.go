@@ -175,6 +175,21 @@ func TestAnUnreadableListIsWithheld(t *testing.T) {
 	}
 }
 
+func TestRepeatedKeyLooksInEveryObject(t *testing.T) {
+	for v, repeats := range map[string]bool{
+		`{"a":1,"b":{"a":2},"c":[{"a":3},{"a":4}],"d":[]}`: false,
+		`{}`:                            false,
+		`"text"`:                        false,
+		`{"a":1,"a":2}`:                 true,
+		`{"a":{"b":[1,{"c":1,"c":2}]}}`: true,
+		`[{"a":1},{"b":{},"b":[]}]`:     true,
+	} {
+		if err := repeatedKey(json.RawMessage(v)); (err != nil) != repeats {
+			t.Errorf("%s: err = %v, want repeat %v", v, err, repeats)
+		}
+	}
+}
+
 type closeCounter struct {
 	nopSession
 	closed *atomic.Int32
