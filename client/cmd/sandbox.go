@@ -272,9 +272,10 @@ func runSandboxSession(ctx context.Context, cmd *cobra.Command, agent sandboxAge
 
 	startCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
+	sessionEnv := sandboxSessionEnv(agent, routes)
 	_, err := sandboxes.Create(startCtx, workspace, name, &openshell.SandboxSpec{
 		Template:    &openshell.SandboxTemplate{Image: profile.Image},
-		Environment: sandboxListenerEnv(routes),
+		Environment: sessionEnv,
 		Providers:   providers,
 		Policy:      policy,
 		Command:     []string{"/bin/sleep", "28800"},
@@ -302,7 +303,7 @@ func runSandboxSession(ctx context.Context, cmd *cobra.Command, agent sandboxAge
 	}
 	cancel()
 
-	exit, err := attachSandboxTerminal(ctx, cmd, client.Exec(), workspace, name, agent.Command)
+	exit, err := attachSandboxTerminal(ctx, cmd, client.Exec(), workspace, name, agent.Command, agent.DefaultEnv)
 	if ctx.Err() != nil {
 		return sandboxCommandError(ctx, fmt.Sprintf("run %s", agent.DisplayName), ctx.Err())
 	}
@@ -313,6 +314,21 @@ func runSandboxSession(ctx context.Context, cmd *cobra.Command, agent sandboxAge
 		return &sandboxExitError{code: exit, err: errors.Join(fmt.Errorf("%s exited with status %d", agent.DisplayName, exit), err)}
 	}
 	return err
+}
+
+func sandboxSessionEnv(agent sandboxAgentSpec, routes []sandboxListenerRoute) map[string]string {
+	listenerEnv := sandboxListenerEnv(routes)
+	if len(agent.DefaultEnv) == 0 && len(listenerEnv) == 0 {
+		return nil
+	}
+	env := make(map[string]string, len(agent.DefaultEnv)+len(listenerEnv))
+	for k, v := range agent.DefaultEnv {
+		env[k] = v
+	}
+	for k, v := range listenerEnv {
+		env[k] = v
+	}
+	return env
 }
 
 func deleteSandbox(ctx context.Context, sandboxes openshell.SandboxInterface, workspace, name string) error {

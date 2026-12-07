@@ -17,6 +17,7 @@ type sandboxAgentSpec struct {
 	SandboxPrefix   string
 	ExampleImage    string
 	Command         []string
+	DefaultEnv      map[string]string
 	AgentBinaries   []string
 	AllowedHosts    []string
 	RequireAllHosts bool
@@ -60,6 +61,13 @@ var sandboxAgents = map[string]sandboxAgentSpec{
 		SandboxPrefix: "hoop-o-",
 		ExampleImage:  "hoophq/sandbox-omp:19.4.4",
 		Command:       []string{"/usr/local/bin/omp"},
+		// Disable OMP HTTP request body compression so OpenShell + Hoop DLP can
+		// inspect JSON payloads before credential injection, and skip the
+		// interactive OAuth onboarding wizard (credentials are injected by OpenShell).
+		DefaultEnv: map[string]string{
+			"PI_REQUEST_COMPRESSION": "0",
+			"OMP_SKIP_SETUP":         "1",
+		},
 		AgentBinaries: []string{
 			"/usr/local/bin/bun",
 			"/usr/local/bin/omp",

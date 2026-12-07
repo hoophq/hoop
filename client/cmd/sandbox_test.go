@@ -541,3 +541,13 @@ func TestResolveSidecarAllowedIPsDockerDesktopBridge(t *testing.T) {
 		t.Fatalf("expected only 127.0.0.1/32 outside Docker Desktop, got %v", gotHost)
 	}
 }
+
+func TestSandboxSessionEnvForOMP(t *testing.T) {
+	env := sandboxSessionEnv(sandboxAgents["omp"], nil)
+	if env["PI_REQUEST_COMPRESSION"] != "0" {
+		t.Fatalf("expected PI_REQUEST_COMPRESSION=0 for omp, got %q", env["PI_REQUEST_COMPRESSION"])
+	}
+	if env["OMP_SKIP_SETUP"] != "1" {
+		t.Fatalf("expected OMP_SKIP_SETUP=1 for omp, got %q", env["OMP_SKIP_SETUP"])
+	}
+}

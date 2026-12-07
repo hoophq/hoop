@@ -15,7 +15,7 @@ import (
 	"golang.org/x/term"
 )
 
-func attachSandboxTerminal(ctx context.Context, cmd *cobra.Command, exec openshell.ExecInterface, workspace, name string, command []string) (int, error) {
+func attachSandboxTerminal(ctx context.Context, cmd *cobra.Command, exec openshell.ExecInterface, workspace, name string, command []string, extraEnv map[string]string) (int, error) {
 	stdin := cmd.InOrStdin()
 	stdout := cmd.OutOrStdout()
 	input, err := cancelreader.NewReader(stdin)
@@ -42,8 +42,18 @@ func attachSandboxTerminal(ctx context.Context, cmd *cobra.Command, exec openshe
 	}
 
 	opts := openshell.ExecOptions{WorkDir: "/workspace", NoLoginShell: true}
+	if len(extraEnv) > 0 {
+		opts.Env = make(map[string]string, len(extraEnv)+2)
+		for k, v := range extraEnv {
+			opts.Env[k] = v
+		}
+	}
 	if file, ok := stdout.(*os.File); !ok || !term.IsTerminal(int(file.Fd())) {
-		opts.Env = map[string]string{"TERM": "dumb", "NO_COLOR": "1"}
+		if opts.Env == nil {
+			opts.Env = make(map[string]string, 2)
+		}
+		opts.Env["TERM"] = "dumb"
+		opts.Env["NO_COLOR"] = "1"
 	}
 	session, err := exec.Interactive(ctx, workspace, name, command, uint32(width), uint32(height), opts)
 	if err != nil {

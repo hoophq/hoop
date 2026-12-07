@@ -12,4 +12,6 @@ RUN bun install -g @oh-my-pi/pi-coding-agent@19.4.4 \
 USER bun
 WORKDIR /workspace
 ENV HOME=/tmp \
-    OMP_CONFIG_DIR=/tmp/omp
+    OMP_CONFIG_DIR=/tmp/omp \
+    PI_REQUEST_COMPRESSION=0 \
+    OMP_SKIP_SETUP=1
