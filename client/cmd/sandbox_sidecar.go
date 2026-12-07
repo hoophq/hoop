@@ -268,14 +268,43 @@ func parsePortUint32(raw string) (uint32, error) {
 }
 
 func resolveSidecarAllowedIPs(bindHost, sidecarHost string) ([]string, error) {
+	var desktopBridgeIPs []string
+	if sidecarHost == defaultSandboxSidecarHost || sidecarHost == "host.docker.internal" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		env, err := detectLocalDocker(ctx)
+		cancel()
+		if err == nil && env.DockerDesktop {
+			desktopBridgeIPs = []string{"192.168.65.254/32"}
+		}
+	}
+	return resolveSidecarAllowedIPsWithBridge(bindHost, sidecarHost, desktopBridgeIPs)
+}
+
+func resolveSidecarAllowedIPsWithBridge(bindHost, sidecarHost string, desktopBridgeIPs []string) ([]string, error) {
+	addBridgeIPs := func(base []string) []string {
+		out := slices.Clone(base)
+		for _, cidr := range desktopBridgeIPs {
+			if !slices.Contains(out, cidr) {
+				out = append(out, cidr)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
 	if ip := net.ParseIP(strings.TrimSpace(bindHost)); ip != nil && !ip.IsUnspecified() {
+		if ip.IsLoopback() && (sidecarHost == defaultSandboxSidecarHost || sidecarHost == "host.docker.internal") {
+			return addBridgeIPs([]string{ipToHostCIDR(ip)}), nil
+		}
 		return []string{ipToHostCIDR(ip)}, nil
 	}
 	if strings.EqualFold(strings.TrimSpace(bindHost), "localhost") {
+		if sidecarHost == defaultSandboxSidecarHost || sidecarHost == "host.docker.internal" {
+			return addBridgeIPs([]string{"127.0.0.1/32"}), nil
+		}
 		return []string{"127.0.0.1/32"}, nil
 	}
 	if sidecarHost == defaultSandboxSidecarHost || sidecarHost == "host.docker.internal" {
-		return []string{"127.0.0.1/32"}, nil
+		return addBridgeIPs([]string{"127.0.0.1/32"}), nil
 	}
 	ips, err := net.LookupIP(sidecarHost)
 	if err != nil || len(ips) == 0 {

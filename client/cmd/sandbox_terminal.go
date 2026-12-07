@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -48,12 +50,15 @@ func attachSandboxTerminal(ctx context.Context, cmd *cobra.Command, exec openshe
 		return -1, err
 	}
 	inputDone := make(chan struct{})
+	inputErrCh := make(chan error, 1)
 	go func() {
 		defer close(inputDone)
-		io.Copy(session, input)
+		if _, err := io.Copy(session, input); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, cancelreader.ErrCanceled) && ctx.Err() == nil {
+			inputErrCh <- err
+			cancel()
+		}
 		openshell.CloseInteractiveInput(session)
 	}()
-
 	var stopResize func()
 	if isTTY {
 		stopResize = relaySandboxResize(ctx, int(file.Fd()), session)
@@ -69,8 +74,14 @@ func attachSandboxTerminal(ctx context.Context, cmd *cobra.Command, exec openshe
 			<-inputDone
 		}
 	}()
-	if _, err := io.Copy(stdout, session); err != nil {
-		return -1, err
+	_, copyErr := io.Copy(stdout, session)
+	select {
+	case err := <-inputErrCh:
+		return -1, fmt.Errorf("stdin relay failed: %w", err)
+	default:
+	}
+	if copyErr != nil {
+		return -1, copyErr
 	}
 	return session.ExitCode()
 }

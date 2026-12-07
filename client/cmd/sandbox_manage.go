@@ -125,22 +125,23 @@ func runSandboxList(cmd *cobra.Command, _ []string) error {
 	})
 
 	if format == "json" {
-		enc := json.NewEncoder(cmd.OutOrStdout())
-		enc.SetEscapeHTML(false)
+		items := make([]map[string]string, 0, len(sandboxes))
 		for _, sb := range sandboxes {
-			row := map[string]string{
+			items = append(items, map[string]string{
 				"name":      sb.Name,
 				"agent":     sb.Labels[sandboxAgentLabelKey],
 				"phase":     string(sb.Status.Phase),
 				"workspace": workspace,
 				"gateway":   gatewayName,
 				"created":   sb.CreatedAt.UTC().Format(time.RFC3339),
-			}
-			if err := enc.Encode(row); err != nil {
-				return err
-			}
+			})
 		}
-		return nil
+		raw, err := json.MarshalIndent(items, "", "  ")
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(raw))
+		return err
 	}
 
 	if len(sandboxes) == 0 {
@@ -227,6 +228,23 @@ func runSandboxDelete(cmd *cobra.Command, args []string) error {
 	var errs []error
 	for _, name := range targets {
 		delCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		if !sandboxDeleteFlags.All {
+			sb, err := client.Sandboxes().Get(delCtx, workspace, name)
+			if err != nil {
+				cancel()
+				if openshell.IsNotFound(err) {
+					fmt.Fprintf(cmd.OutOrStdout(), "Sandbox %s already absent.\n", name)
+					continue
+				}
+				errs = append(errs, fmt.Errorf("check sandbox %s: %w", name, err))
+				continue
+			}
+			if sb.Labels[sandboxManagedLabelKey] != "true" {
+				cancel()
+				errs = append(errs, fmt.Errorf("refusing to delete sandbox %s: not managed by Hoop (missing label %s=true)", name, sandboxManagedLabelKey))
+				continue
+			}
+		}
 		existed, err := deleteSandboxIdempotent(delCtx, client.Sandboxes(), workspace, name)
 		cancel()
 		if err != nil {

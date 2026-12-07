@@ -247,7 +247,10 @@ func upsertSandboxProviderProfile(ctx context.Context, profiles openshell.Profil
 				}
 				return "", false, fmt.Errorf("import provider profile %q: %w", profile.ID, err)
 			}
-			if res == nil || !res.Imported {
+			if res == nil {
+				return "", false, fmt.Errorf("import provider profile %q rejected: empty response", profile.ID)
+			}
+			if !res.Imported {
 				return "", false, fmt.Errorf("import provider profile %q rejected: %s", profile.ID, formatProfileDiagnostics(res.Diagnostics))
 			}
 			return profile.ID, true, nil
@@ -263,7 +266,10 @@ func upsertSandboxProviderProfile(ctx context.Context, profiles openshell.Profil
 			}
 			return "", false, fmt.Errorf("update provider profile %q: %w", profile.ID, err)
 		}
-		if res == nil || !res.Updated {
+		if res == nil {
+			return "", false, fmt.Errorf("update provider profile %q rejected: empty response", profile.ID)
+		}
+		if !res.Updated {
 			return "", false, fmt.Errorf("update provider profile %q rejected: %s", profile.ID, formatProfileDiagnostics(res.Diagnostics))
 		}
 		return profile.ID, true, nil

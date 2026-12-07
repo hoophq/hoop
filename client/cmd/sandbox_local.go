@@ -10,6 +10,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
@@ -555,21 +556,18 @@ func localSandboxPKIValid(paths localSandboxPaths) bool {
 	}
 	checkAt := time.Now().Add(30 * 24 * time.Hour)
 	for _, check := range []struct {
-		path  string
-		usage x509.ExtKeyUsage
+		certPath string
+		keyPath  string
+		usage    x509.ExtKeyUsage
 	}{
-		{paths.ServerCert, x509.ExtKeyUsageServerAuth},
-		{paths.ClientCert, x509.ExtKeyUsageClientAuth},
+		{paths.ServerCert, paths.ServerKey, x509.ExtKeyUsageServerAuth},
+		{paths.ClientCert, paths.ClientKey, x509.ExtKeyUsageClientAuth},
 	} {
-		raw, err := os.ReadFile(check.path)
-		if err != nil {
+		pair, err := tls.LoadX509KeyPair(check.certPath, check.keyPath)
+		if err != nil || len(pair.Certificate) == 0 {
 			return false
 		}
-		block, _ := pem.Decode(raw)
-		if block == nil {
-			return false
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
+		cert, err := x509.ParseCertificate(pair.Certificate[0])
 		if err != nil {
 			return false
 		}
@@ -581,7 +579,43 @@ func localSandboxPKIValid(paths localSandboxPaths) bool {
 			return false
 		}
 	}
-	return true
+	return localSandboxJWTKeysValid(paths)
+}
+
+func localSandboxJWTKeysValid(paths localSandboxPaths) bool {
+	privPEM, err := os.ReadFile(paths.JWTSigningKey)
+	if err != nil {
+		return false
+	}
+	privBlock, _ := pem.Decode(privPEM)
+	if privBlock == nil {
+		return false
+	}
+	privAny, err := x509.ParsePKCS8PrivateKey(privBlock.Bytes)
+	if err != nil {
+		return false
+	}
+	privKey, ok := privAny.(ed25519.PrivateKey)
+	if !ok {
+		return false
+	}
+	pubPEM, err := os.ReadFile(paths.JWTPublicKey)
+	if err != nil {
+		return false
+	}
+	pubBlock, _ := pem.Decode(pubPEM)
+	if pubBlock == nil {
+		return false
+	}
+	pubAny, err := x509.ParsePKIXPublicKey(pubBlock.Bytes)
+	if err != nil {
+		return false
+	}
+	pubKey, ok := pubAny.(ed25519.PublicKey)
+	if !ok {
+		return false
+	}
+	return privKey.Public().(ed25519.PublicKey).Equal(pubKey)
 }
 
 func issueSignedECDSACert(ca *x509.Certificate, caKey *ecdsa.PrivateKey, tpl *x509.Certificate) (*ecdsa.PrivateKey, []byte, error) {
@@ -756,7 +790,7 @@ func ensureLocalSandboxStack(ctx context.Context, out io.Writer) error {
 
 	if pkiChanged || !localMiddlewareHealthy(ctx) {
 		if pid, ok := readLocalPID(paths.MiddlewarePID); ok {
-			stopLocalProcess(pid, 3*time.Second)
+			stopLocalProcess(pid, "start openshell", 3*time.Second)
 		}
 		if out != nil {
 			fmt.Fprintln(out, "Starting local Hoop OpenShell middleware...")
@@ -768,7 +802,7 @@ func ensureLocalSandboxStack(ctx context.Context, out io.Writer) error {
 
 	if pkiChanged || tomlChanged || !localGatewayHealthy(ctx) {
 		if pid, ok := readLocalPID(paths.GatewayPID); ok {
-			stopLocalProcess(pid, 3*time.Second)
+			stopLocalProcess(pid, "openshell-gateway", 3*time.Second)
 		}
 		if out != nil {
 			fmt.Fprintln(out, "Starting local OpenShell gateway...")
@@ -812,6 +846,13 @@ func startLocalMiddlewareProcess(ctx context.Context, paths localSandboxPaths) e
 	pid := cmd.Process.Pid
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
+	ready := false
+	defer func() {
+		if !ready {
+			stopLocalProcess(pid, "", 3*time.Second)
+			_ = os.Remove(paths.MiddlewarePID)
+		}
+	}()
 	if _, err := writeFileAtomicIfChanged(paths.MiddlewarePID, []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
 		return err
 	}
@@ -819,6 +860,7 @@ func startLocalMiddlewareProcess(ctx context.Context, paths localSandboxPaths) e
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if localMiddlewareHealthy(ctx) {
+			ready = true
 			return nil
 		}
 		select {
@@ -839,9 +881,9 @@ func startLocalGatewayProcess(ctx context.Context, paths localSandboxPaths) erro
 	}
 	defer logFile.Close()
 
-	stateHome := localGatewayRuntimeStateDir(paths.StateDir)
-	if err := os.MkdirAll(stateHome, 0o700); err != nil {
-		return fmt.Errorf("create gateway runtime state dir %s: %w", stateHome, err)
+	stateHome, err := ensureLocalGatewayRuntimeStateDir(paths.StateDir)
+	if err != nil {
+		return err
 	}
 	dbURL := "sqlite://" + filepath.Join(paths.StateDir, "gateway.db") + "?mode=rwc"
 
@@ -870,6 +912,13 @@ func startLocalGatewayProcess(ctx context.Context, paths localSandboxPaths) erro
 	pid := cmd.Process.Pid
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
+	ready := false
+	defer func() {
+		if !ready {
+			stopLocalProcess(pid, "", 3*time.Second)
+			_ = os.Remove(paths.GatewayPID)
+		}
+	}()
 	if _, err := writeFileAtomicIfChanged(paths.GatewayPID, []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
 		return err
 	}
@@ -877,6 +926,7 @@ func startLocalGatewayProcess(ctx context.Context, paths localSandboxPaths) erro
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		if localGatewayHealthy(ctx) {
+			ready = true
 			return nil
 		}
 		select {
@@ -890,16 +940,36 @@ func startLocalGatewayProcess(ctx context.Context, paths localSandboxPaths) erro
 	return fmt.Errorf("timed out waiting for local OpenShell gateway on 127.0.0.1:%d (see %s):\n%s", sandboxLocalGatewayPort, paths.GatewayLog, tailLogFile(paths.GatewayLog, 12))
 }
 
-// localGatewayRuntimeStateDir ensures the parent directory OpenShell uses for
-// its ephemeral Unix domain socket (<dir>/openshell/run/docker/<id>/driver.sock)
-// stays safely below macOS's 104-byte SUN_LEN limit. Persistent gateway state
-// is always stored in paths.StateDir via --db-url.
-func localGatewayRuntimeStateDir(stateDir string) string {
+// ensureLocalGatewayRuntimeStateDir ensures the parent directory OpenShell uses
+// for its ephemeral Unix domain socket (<dir>/openshell/run/docker/<id>/driver.sock)
+// stays safely below macOS's 104-byte SUN_LEN limit and is owned exclusively by
+// the current user. Persistent gateway state stays in paths.StateDir via --db-url.
+func ensureLocalGatewayRuntimeStateDir(stateDir string) (string, error) {
 	if len(stateDir) <= 60 || runtime.GOOS == "windows" {
-		return stateDir
+		if err := os.MkdirAll(stateDir, 0o700); err != nil {
+			return "", fmt.Errorf("create gateway runtime state dir %s: %w", stateDir, err)
+		}
+		return stateDir, nil
+	}
+	if xdgRun := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdgRun != "" && filepath.IsAbs(xdgRun) {
+		candidate := filepath.Join(xdgRun, "hoop-os")
+		if len(candidate) <= 60 {
+			if err := os.MkdirAll(candidate, 0o700); err == nil {
+				if err := verifyOwnedPrivateDir(candidate); err == nil {
+					return candidate, nil
+				}
+			}
+		}
 	}
 	sum := sha256.Sum256([]byte(stateDir))
-	return filepath.Join("/tmp", "hoop-os-"+hex.EncodeToString(sum[:4]))
+	dir := filepath.Join("/tmp", fmt.Sprintf("hoop-os-%d-%s", os.Getuid(), hex.EncodeToString(sum[:4])))
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", fmt.Errorf("create gateway runtime state dir %s: %w", dir, err)
+	}
+	if err := verifyOwnedPrivateDir(dir); err != nil {
+		return "", err
+	}
+	return dir, nil
 }
 
 func localMiddlewareHealthy(ctx context.Context) bool {
@@ -1086,14 +1156,15 @@ func runSandboxLocalStop(cmd *cobra.Command, _ []string) error {
 	}
 	stoppedAny := false
 	for _, proc := range []struct {
-		name    string
-		pidPath string
+		name           string
+		pidPath        string
+		expectedSubstr string
 	}{
-		{"OpenShell gateway", paths.GatewayPID},
-		{"Hoop middleware", paths.MiddlewarePID},
+		{"OpenShell gateway", paths.GatewayPID, "openshell-gateway"},
+		{"Hoop middleware", paths.MiddlewarePID, "start openshell"},
 	} {
 		if pid, ok := readLocalPID(proc.pidPath); ok {
-			if stopLocalProcess(pid, 5*time.Second) {
+			if stopLocalProcess(pid, proc.expectedSubstr, 5*time.Second) {
 				fmt.Fprintf(cmd.OutOrStdout(), "Stopped local %s (pid %d).\n", proc.name, pid)
 				stoppedAny = true
 			}

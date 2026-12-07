@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -462,5 +463,81 @@ func TestRenderLocalGatewayTOML(t *testing.T) {
 	desktopTOML := renderLocalGatewayTOML(paths, localDockerEnv{SocketPath: "/Users/dev/.docker/run/docker.sock", DockerDesktop: true})
 	if !strings.Contains(desktopTOML, `supervisor_network_mode = "bridge"`) || !strings.Contains(desktopTOML, `grpc_endpoint = "https://host.docker.internal:17672"`) {
 		t.Fatalf("unexpected Docker Desktop TOML:\n%s", desktopTOML)
+	}
+}
+
+func TestLocalSandboxPKIRegeneratesOnCorruptedKeys(t *testing.T) {
+	root := t.TempDir()
+	pki := filepath.Join(root, "pki")
+	paths := localSandboxPaths{
+		PKIDir:        pki,
+		CACert:        filepath.Join(pki, "ca.crt"),
+		CAKey:         filepath.Join(pki, "ca.key"),
+		ServerCert:    filepath.Join(pki, "server", "tls.crt"),
+		ServerKey:     filepath.Join(pki, "server", "tls.key"),
+		ClientCert:    filepath.Join(pki, "client", "tls.crt"),
+		ClientKey:     filepath.Join(pki, "client", "tls.key"),
+		JWTSigningKey: filepath.Join(pki, "jwt", "signing.pem"),
+		JWTPublicKey:  filepath.Join(pki, "jwt", "public.pem"),
+		JWTKid:        filepath.Join(pki, "jwt", "kid"),
+	}
+	if _, err := ensureLocalSandboxPKI(paths); err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt server private key (non-empty invalid PEM): must fail validation and regenerate.
+	if err := os.WriteFile(paths.ServerKey, []byte("corrupted-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if localSandboxPKIValid(paths) {
+		t.Fatal("expected corrupted server TLS key to fail PKI validation")
+	}
+	changed, err := ensureLocalSandboxPKI(paths)
+	if err != nil || !changed {
+		t.Fatalf("expected PKI repair after key corruption: changed=%v err=%v", changed, err)
+	}
+	// Corrupt JWT signing key: must also fail validation.
+	if err := os.WriteFile(paths.JWTSigningKey, []byte("not-a-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if localSandboxPKIValid(paths) {
+		t.Fatal("expected corrupted JWT key to fail PKI validation")
+	}
+}
+
+func TestVerifyOwnedPrivateDirRejectsSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix ownership checks not applicable on windows")
+	}
+	tmp := t.TempDir()
+	realDir := filepath.Join(tmp, "real")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyOwnedPrivateDir(realDir); err != nil {
+		t.Fatalf("expected owned dir to pass: %v", err)
+	}
+	link := filepath.Join(tmp, "link")
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyOwnedPrivateDir(link); err == nil {
+		t.Fatal("expected symlink to be rejected")
+	}
+}
+
+func TestResolveSidecarAllowedIPsDockerDesktopBridge(t *testing.T) {
+	got, err := resolveSidecarAllowedIPsWithBridge("", defaultSandboxSidecarHost, []string{"192.168.65.254/32"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != "127.0.0.1/32" || got[1] != "192.168.65.254/32" {
+		t.Fatalf("expected loopback + desktop bridge /32 CIDRs, got %v", got)
+	}
+	gotHost, err := resolveSidecarAllowedIPsWithBridge("127.0.0.1", defaultSandboxSidecarHost, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gotHost) != 1 || gotHost[0] != "127.0.0.1/32" {
+		t.Fatalf("expected only 127.0.0.1/32 outside Docker Desktop, got %v", gotHost)
 	}
 }
