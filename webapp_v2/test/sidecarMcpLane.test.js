@@ -9,6 +9,7 @@ import {
   GUARDRAIL_RULE_TYPES,
   REVIEW_ACTION,
   analyzerActionsFor,
+  mcpListKey,
   operationsFor,
   ruleTypesFor,
 } from '@/pages/sidecarRuleVocabulary'
@@ -29,7 +30,7 @@ describe('an mcp lane', () => {
   })
 
   it('has its own operations', () => {
-    expect(operationsFor('mcp')).toEqual(['call', 'show'])
+    expect(operationsFor('mcp')).toEqual(['call', 'get', 'show'])
   })
 
   it('is the only lane offered mcp_tool', () => {
@@ -85,6 +86,31 @@ describe('an mcp lane', () => {
     }
     expect(detail({ tools: ['*delete*'] })).toBe('MCP tool · deny *delete*')
     expect(detail({ allow: ['get_*', 'list_*'] })).toBe('MCP tool · allow only get_*, list_*')
+  })
+
+  it('offers mcp_resource and mcp_prompt on an mcp lane only, scoped to get', () => {
+    for (const value of ['mcp_resource', 'mcp_prompt']) {
+      expect(types(['mcp'])).toContain(value)
+      expect(types(['http'])).not.toContain(value)
+      expect(GUARDRAIL_RULE_TYPES.find((t) => t.value === value).scope).toEqual(['get'])
+    }
+  })
+
+  it('edits the deny key of each MCP rule type, or allow', () => {
+    expect(mcpListKey('mcp_tool', 'deny')).toBe('tools')
+    expect(mcpListKey('mcp_resource', 'deny')).toBe('resources')
+    expect(mcpListKey('mcp_prompt', 'deny')).toBe('prompts')
+    expect(mcpListKey('mcp_prompt', 'allow')).toBe('allow')
+  })
+
+  it('names the URIs and prompts of listener mcp_resource and mcp_prompt rules', () => {
+    const detail = (rule) => {
+      const listener = { name: 'tools', protocol: 'mcp', guardrails: { rules: [{ name: 'r', ...rule }] } }
+      const guardrails = featureList(listener, { listeners: [listener] }, []).find((f) => f.key === 'guardrails')
+      return guardrails.rules[0].detail
+    }
+    expect(detail({ type: 'mcp_resource', resources: ['file:///etc/*'] })).toBe('MCP resource · deny file:///etc/*')
+    expect(detail({ type: 'mcp_prompt', allow: ['review_*'] })).toBe('MCP prompt · allow only review_*')
   })
 
   it('takes mask and analyzer rules, and a mixed sidecar binds them to every lane', () => {

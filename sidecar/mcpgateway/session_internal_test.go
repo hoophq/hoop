@@ -27,7 +27,12 @@ func (nopSession) ID() string { return "sidecar" }
 func (nopSession) ToolCall(context.Context, string, []byte) daemon.MCPVerdict {
 	return daemon.MCPVerdict{Allowed: true}
 }
-func (nopSession) Hidden(string) bool { return false }
+func (nopSession) Hidden(string) bool         { return false }
+func (nopSession) HiddenResource(string) bool { return false }
+func (nopSession) HiddenPrompt(string) bool   { return false }
+func (nopSession) Request(context.Context, daemon.MCPRequest) daemon.MCPVerdict {
+	return daemon.MCPVerdict{Allowed: true}
+}
 func (nopSession) ToolList(context.Context, []daemon.MCPToolInfo, []string) daemon.MCPVerdict {
 	return daemon.MCPVerdict{Allowed: true}
 }
@@ -118,6 +123,37 @@ func TestAnUnreadableCatalogEndsTheSession(t *testing.T) {
 		}
 		if len(rec.acts) != 1 || !strings.HasPrefix(rec.acts[0], "mcp_catalog_unreadable") {
 			t.Errorf("%s: activities %v", result, rec.acts)
+		}
+	}
+}
+
+// A resources/list or prompts/list result the lane cannot read is withheld:
+// the client gets an error and the session goes on.
+func TestAnUnreadableListIsWithheld(t *testing.T) {
+	rec := &recordingSession{}
+	built, err := Build(daemon.MCPGatewayLane{
+		Name: "u", Listen: "127.0.0.1:0", Upstream: "http://127.0.0.1:1/mcp",
+		Open: func(context.Context, daemon.MCPCaller) (daemon.MCPLaneSession, error) { return rec, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := built.(*server)
+	for _, c := range []struct{ method, result string }{
+		{mcpwire.MethodResourcesList, `{"resources":[{"uri":"file:///a"},{"name":"no uri"}]}`},
+		{mcpwire.MethodResourcesList, `{"resources":"none"}`},
+		{mcpwire.MethodPromptsList, `{}`},
+		{mcpwire.MethodPromptsList, `{"prompts":[{"name":7}]}`},
+	} {
+		rec.acts = nil
+		m := &inspect.Msg{Dir: inspect.S2C, CorrelatedMethod: c.method,
+			Env: &jsonrpc.Message{ID: jsonrpc.ID{Raw: json.RawMessage("2")}, Result: json.RawMessage(c.result)}}
+		d := (&hideCheck{s: s}).Inspect(context.Background(), session.New("m1", inspect.Identity{}), m)
+		if d.Verdict != inspect.Deny || !strings.Contains(d.Reason, c.method+" result unreadable") {
+			t.Errorf("%s %s: %+v", c.method, c.result, d)
+		}
+		if len(rec.acts) != 1 || !strings.HasPrefix(rec.acts[0], "mcp_list_unreadable") {
+			t.Errorf("%s %s: activities %v", c.method, c.result, rec.acts)
 		}
 	}
 }

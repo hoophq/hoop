@@ -85,6 +85,22 @@ export const GUARDRAIL_RULE_TYPES = [
     protocols: ['mcp'],
     scope: ['call'],
   },
+  {
+    // A resources/read, by URI.
+    value: 'mcp_resource',
+    label: 'MCP resource',
+    fields: ['resources', 'allow'],
+    protocols: ['mcp'],
+    scope: ['get'],
+  },
+  {
+    // A prompts/get, by prompt name.
+    value: 'mcp_prompt',
+    label: 'MCP prompt',
+    fields: ['prompts', 'allow'],
+    protocols: ['mcp'],
+    scope: ['get'],
+  },
 ]
 
 // Every operations value, by the protocol that produces it. The field is the
@@ -103,8 +119,8 @@ export const OPERATIONS = {
     'sftp_rename', 'sftp_mkdir', 'sftp_rmdir', 'sftp_list', 'sftp_stat',
     'sftp_setstat', 'sftp_symlink',
   ],
-  // call is a tools/call, show the tools/list catalog.
-  mcp: ['call', 'show'],
+  // call is a tools/call, get a resources/read or prompts/get, show a list.
+  mcp: ['call', 'get', 'show'],
 }
 
 // Which operations family a listener protocol produces.
@@ -127,10 +143,47 @@ export const GUARDRAIL_ACTIONS = [
   { value: 'defer', label: 'Report a finding, let Rego decide' },
 ]
 
-export const MCP_TOOL_LISTS = [
-  { value: 'tools', label: 'Deny these tools' },
-  { value: 'allow', label: 'Allow only these tools' },
-]
+// The two lists of each MCP rule type: `deny` names the key that denies,
+// `allow` lets only its globs through.
+export const MCP_RULE_LISTS = {
+  mcp_tool: {
+    deny: 'tools',
+    label: 'Tools',
+    names: 'Tool names',
+    lists: [
+      { value: 'deny', label: 'Deny these tools' },
+      { value: 'allow', label: 'Allow only these tools' },
+    ],
+    placeholder: { deny: '*delete*', allow: 'get_*' },
+    description: '* matches any run of characters; case counts. A denied tool is also left out of tools/list.',
+  },
+  mcp_resource: {
+    deny: 'resources',
+    label: 'Resources',
+    names: 'Resource URIs',
+    lists: [
+      { value: 'deny', label: 'Deny these resources' },
+      { value: 'allow', label: 'Allow only these resources' },
+    ],
+    placeholder: { deny: 'file:///etc/*', allow: 'file:///srv/public/*' },
+    description:
+      '* matches any run of characters; case counts. A URI is also judged with its escapes decoded and its dot segments resolved. A denied resource is also left out of resources/list.',
+  },
+  mcp_prompt: {
+    deny: 'prompts',
+    label: 'Prompts',
+    names: 'Prompt names',
+    lists: [
+      { value: 'deny', label: 'Deny these prompts' },
+      { value: 'allow', label: 'Allow only these prompts' },
+    ],
+    placeholder: { deny: '*secret*', allow: 'review_*' },
+    description: '* matches any run of characters; case counts. A denied prompt is also left out of prompts/list.',
+  },
+}
+
+// The rule key a picked MCP list edits.
+export const mcpListKey = (type, list) => (list === 'allow' ? 'allow' : MCP_RULE_LISTS[type]?.deny)
 
 // ---------------------------------------------------------------------------
 // Data masking

@@ -1,6 +1,7 @@
 import {
   AI_RULE_FEATURES,
   APPROVER_HUMAN,
+  MCP_RULE_LISTS,
   appliesAIRules,
   isHandoffAction,
   isHoldAction,
@@ -35,6 +36,8 @@ const RULE_TYPE_LABELS = {
   http_status: 'HTTP status',
   grpc_status: 'gRPC status',
   mcp_tool: 'MCP tool',
+  mcp_resource: 'MCP resource',
+  mcp_prompt: 'MCP prompt',
 }
 
 // LaneAnalyzerConfig.HighRisk/MediumRisk/LowRisk (sidecar/daemon/analyzer.go).
@@ -152,8 +155,12 @@ function ruleMatcher(rule) {
     case 'grpc_status':
       return [join(rule.methods), join(rule.statuses)].filter(Boolean).join(' ') || null
     case 'mcp_tool':
+    case 'mcp_resource':
+    case 'mcp_prompt': {
       if (join(rule.allow)) return `allow only ${join(rule.allow)}`
-      return join(rule.tools) ? `deny ${join(rule.tools)}` : null
+      const denied = join(rule[MCP_RULE_LISTS[rule.type].deny])
+      return denied ? `deny ${denied}` : null
+    }
     default:
       return null
   }

@@ -144,8 +144,11 @@ func TestEveryRuleTypeFormBuildsAValidRule(t *testing.T) {
 		policy.MatchHTTPHeader:   {"headers": "x-env=prod|staging"},
 		policy.MatchGRPCStatus:   {"statuses": "UNAVAILABLE"},
 		policy.MatchMetadata:     {"metadata": "grpc.method=DeleteUser|DropTable"},
+		policy.MatchMCPTool:      {"tools": "*delete*"},
+		policy.MatchMCPResource:  {"uris": "file:///etc/*"},
+		policy.MatchMCPPrompt:    {"prompts": "dump_*"},
 	}
-	for _, protocol := range []string{"postgres", "http", "grpc"} {
+	for _, protocol := range []string{"postgres", "http", "grpc", "mcp"} {
 		for _, typ := range ruleTypesFor(protocol, false) {
 			d, _ := newDraft(protocol, noMachine())
 			f := ruleForm(policy.Rule{Type: policy.MatchType(typ)}, protocol, false, true)

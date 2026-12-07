@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import { showSnackbar } from '@/utils/snackbar'
 import { AGENT_GUARDRAIL_TYPES, guardrailAgentBlockers } from '@/utils/ruleSupport'
-import { operationsFor, ruleTypesFor } from '@/pages/sidecarRuleVocabulary'
+import { MCP_RULE_LISTS, mcpListKey, operationsFor, ruleTypesFor } from '@/pages/sidecarRuleVocabulary'
 import { useGuardrailsStore } from '../store'
 
 export const emptyRule = () => ({
@@ -23,15 +23,16 @@ export const emptyRule = () => ({
   methods: [],
   statuses: [],
   tools: [],
+  prompts: [],
   allow: [],
-  // Form state only: the list an mcp_tool rule edits.
-  mcpList: 'tools',
+  // Form state only: the list an MCP rule edits, deny or allow.
+  mcpList: 'deny',
 })
 
 const withKey = (rule) => ({
   ...emptyRule(),
   ...rule,
-  mcpList: rule.allow?.length > 0 ? 'allow' : 'tools',
+  mcpList: rule.allow?.length > 0 ? 'allow' : 'deny',
   key: Math.random().toString(36).slice(2),
 })
 
@@ -59,7 +60,10 @@ function rulesToSpec(rules, typeFields) {
     .filter((r) => r.name.trim() !== '')
     .map((r) => {
       const rule = { name: r.name.trim(), type: r.type }
+      // An MCP rule sets one list; a list carried over from another type stays out.
+      const mcpKey = MCP_RULE_LISTS[r.type] && mcpListKey(r.type, r.mcpList)
       for (const field of typeFields(r.type)) {
+        if (mcpKey && field !== mcpKey) continue
         const v = r[field]
         if (Array.isArray(v) ? v.length > 0 : v !== '' && v !== false) rule[field] = v
       }

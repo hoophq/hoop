@@ -4367,7 +4367,7 @@ listeners:
 | `caller_token` | none | Admits only callers with a token from a file. See Auth. |
 | `identity_header` | none | The header whose value names the caller. See Auth. |
 | `downstream_tls` | none | `cert_file` and `key_file`: the lane serves MCP clients over TLS. |
-| `guardrails`, `opa` | the top-level blocks | The rules and OPA for this lane. `mcp_tool` rules decide which tools it offers. |
+| `guardrails`, `opa` | the top-level blocks | The rules and OPA for this lane. `mcp_tool`, `mcp_resource` and `mcp_prompt` rules decide which tools, resources and prompts it offers. |
 | `mask` | the top-level block | The mask rules for tool and resource results. See "Masking results". |
 | `analyzer` | none | A model rates each tool call. See "Analyzer". |
 | `mcp_gateway` | none | The upstream transport and the session policy. See "`mcp_gateway` keys". |
@@ -4383,8 +4383,14 @@ It masks these strings of a `tools/call`, `resources/read` and
 - `contents[].text`
 - every string value of `structuredContent`, up to 128 levels deep
 
+and these strings of a `prompts/get` result:
+
+- `messages[].content.text`
+- `messages[].content.resource.text`
+
 Object keys, numbers and every other field are not masked: the client reads
-them as protocol. Prompts and upstream error messages are not masked.
+them as protocol. Prompt descriptions and upstream error messages are not
+masked.
 
 - A rule finds values by entity. The redactor hands the lane a string, not
   its key, so a rule that names `columns` never fires. Validate refuses
@@ -4461,6 +4467,39 @@ A rule edit applies without a restart and ends the open MCP sessions; the
 next session gets the new catalog. A control plane serves an `mcp_tool`
 rule only to a sidecar that reports the type.
 
+#### Resources and prompts: `mcp_resource` and `mcp_prompt`
+
+`mcp_resource` judges a `resources/read` by its URI; `mcp_prompt` judges a
+`prompts/get` by the prompt name. Each sets its deny list (`resources` or
+`prompts`) or `allow`, not both. Globs work as in `mcp_tool`.
+
+```yaml
+guardrails:
+  rules:
+    - {name: no-etc, type: mcp_resource, resources: ["file:///etc/*", "secret://*"]}
+    - {name: reviews-only, type: mcp_prompt, allow: ["review_*"]}
+```
+
+- A URI is judged as sent and with its escapes decoded and its dot segments
+  resolved. A deny matches either form; an allow needs both. So
+  `file:///tmp/../etc/passwd` and `file:///%65tc/passwd` match
+  `file:///etc/*`.
+- An enforcing rule leaves its denied entries out of `resources/list` and
+  `prompts/list`. A list result the lane cannot read is withheld with
+  `-32010` and recorded as `mcp_list_unreadable`; the session stays open.
+  `resources/templates/list` is not filtered: a read of a templated URI is
+  judged as any read.
+- A denied request gets JSON-RPC error `-32010` with
+  `denied by the hoop sidecar (rule <name>): <message>`. The server never
+  sees it.
+- Params without a string `uri` or `name`, or with keys that differ only in
+  case, are refused as invalid params (`-32602`).
+- Each type reads only its own requests: an `mcp_tool` allow list does not
+  refuse a read or a prompt.
+
+Other rule types and OPA judge these requests too; see the statements
+below.
+
 #### `mcp_gateway` keys
 
 | Key | Default | Effect | The client gets |
@@ -4518,6 +4557,26 @@ input for a call, beside the `context` every lane sends:
  "metadata": {"mcp.method": "tools/call", "mcp.tool": "get_file_contents", "mcp.session": "<id>"}}
 ```
 
+Each `resources/read`, `prompts/get`, `resources/list`,
+`resources/templates/list` and `prompts/list` is one statement,
+`direction: client`, judged by rules and OPA before the server sees it:
+
+| Request | `operation` | Text | Metadata beside `mcp.method` and `mcp.session` |
+|---|---|---|---|
+| `resources/read` | `get` | the URI | `mcp.resource` |
+| `prompts/get` | `get` | the name, its arguments JSON on the next line | `mcp.prompt` |
+| a list | `show` | the method | none |
+
+OPA without an answer denies them, as it denies a call, unless
+`opa.fail_open`. A policy that allows only some tools by `mcp.tool` now
+denies these requests too. To keep them open, allow them by method:
+
+```rego
+allow if input.metadata["mcp.method"] in {"resources/list", "resources/templates/list", "resources/read", "prompts/list", "prompts/get"}
+```
+
+The analyzer and a `table` rule skip them.
+
 `opa: {responses: false}` keeps the catalog from OPA. mcpproxy's
 `approval_tools` is refused: a hold comes from the analyzer (see
 [Analyzer](#analyzer)). [`deploy/docker-compose/envoy-stack/mcp`](../deploy/docker-compose/envoy-stack/mcp/README.md)
@@ -4525,10 +4584,10 @@ runs one session through a lane.
 
 One sidecar session per MCP session: it opens on the first message,
 records `initialize` as an activity (client name, version, protocol
-version), one statement per `tools/call` (allowed or denied, with the
-rule) and one `tools/list` catalog statement, and closes on the client
-DELETE or the idle timeout. A `resources/read` or a `prompts/get` leaves no
-statement. mcpproxy refusals (a budget, a rug pull) reach the session as
+version), one statement per `tools/call`, `resources/read`, `prompts/get`
+and list request (allowed or denied, with the rule) and one `tools/list`
+catalog statement, and closes on the client DELETE or the idle timeout.
+mcpproxy refusals (a budget, a rug pull) reach the session as
 activities. A session the lane ends records `mcp_session_killed` with the
 reason: a rug pull with `on_rug_pull: kill`, a catalog it cannot read, or a
 catalog a rule or OPA denies. A rule reload ends the open MCP
@@ -4786,13 +4845,13 @@ unread.
 
 | Feature | Args | Descriptions | Text | Structured | Resources | Prompts |
 |---|---|---|---|---|---|---|
-| Guardrails | judged | judged | no | no | no | no |
-| OPA | judged | judged | no | no | no | no |
-| Masking | no | no | masked | masked | masked | no |
+| Guardrails | judged | judged | no | no | judged | judged |
+| OPA | judged | judged | no | no | judged | judged |
+| Masking | no | no | masked | masked | masked | masked |
 | SQL rules | judged | no | no | no | no | no |
 | Analyzer | rated | no | no | no | no | no |
 | Approvals | held | no | no | no | no | no |
-| Audit | recorded | recorded | counted | counted | counted | no |
+| Audit | recorded | recorded | counted | counted | recorded, counted | recorded, counted |
 
 - Args are the arguments of a `tools/call`. SQL rules read the SQL in
   an `mcp_gateway.sql` argument.
@@ -4801,11 +4860,11 @@ unread.
   keeps them from OPA.
 - Text is a result's `content[].text`; Structured is its
   `structuredContent`.
-- Resources are `resources/read` results: the text is masked, a `blob` is
-  not.
-- Recorded: one statement per call and one per list. Counted: a `masked`
-  row with the count of masked values, never the text. A `resources/read`
-  leaves no statement.
+- Resources are `resources/read` requests, judged by URI, and their results:
+  the text is masked, a `blob` is not. Prompts are `prompts/get` requests,
+  judged by name and arguments, and their messages.
+- Recorded: one statement per request and one per list. Counted: a `masked`
+  row with the count of masked values, never the text.
 
 The tests that pin each cell:
 
@@ -4813,16 +4872,20 @@ The tests that pin each cell:
 |---|---|
 | Guardrails, arguments | `daemon` TestMCPLaneRuleTypes; `mcpgateway` TestARuleDenialIsAToolError; `policy` TestMCPToolRule |
 | Guardrails, descriptions | `daemon` TestMCPLaneRuleTypes; `mcpgateway` TestADeniedCatalogEndsTheSession, TestAHiddenToolIsAbsentFromTheCatalogAndRefused |
+| Guardrails, resources and prompts | `policy` TestMCPResourceRule, TestMCPPromptRule, TestMCPRuleTypesReadOnlyTheirRequests; `daemon` TestMCPLaneJudgesResourcesAndPrompts, TestMCPLaneRuleTypesOnRequests, TestMCPLaneHidesResourcesAndPromptsRulesDeny; `mcpgateway` TestResourcesAndPromptsAreJudged, TestListsHideWhatRulesDeny, TestAnUnreadableListIsWithheld, TestUnreadableRequestParamsAreRefused |
 | OPA, arguments and descriptions | `daemon` TestMCPLaneConsultsOPA; `mcpgateway` TestADeniedCatalogEndsTheSession |
+| OPA, resources and prompts | `daemon` TestMCPLaneConsultsOPAOnRequests |
 | Masking, `content[].text` | `mcpgateway` TestAToolResultTextIsMasked |
 | Masking, `structuredContent` | `mcpgateway` TestEveryStructuredContentStringIsMasked |
 | Masking, resources | `mcpgateway` TestAResourceReadIsMasked, TestANestedResourceTextIsMasked, TestAResourceBlobIsNotMasked |
+| Masking, prompts | `mcpgateway` TestAPromptIsMasked |
 | SQL rules, arguments | `daemon` TestAnMCPSQLToolCallIsJudgedPerStatement, TestAnMCPSQLArgumentTheLaneCannotReadIsRefused; `e2e` TestMCPSQLArgumentIsJudged |
 | Analyzer, arguments | `daemon` TestMCPLaneAnalyzerRefusesOneCall, TestMCPLaneAnalyzerReadsTheCallAndTheSQLOfASQLTool; `analyzer` TestMCPBuilderSendsTheToolNameAndArguments |
 | Approvals, arguments | `daemon` TestMCPLaneHoldReleasesAnApprovedCall, TestMCPLaneHoldRefusesARejectedCall, TestMCPLaneHoldAnswersAPendingCallWithTheApproval; `mcpgateway` TestAHeldCallAnswersWithinTheRequestTimeout |
 | Audit, arguments | `daemon` TestMCPLaneSessionRecordsOneStatementPerCall |
 | Audit, descriptions | `daemon` TestMCPLaneRecordsHiddenTools |
-| Audit, results and resources | `mcpgateway` TestAToolResultTextIsMasked, TestEveryStructuredContentStringIsMasked, TestAResourceReadIsMasked; `daemon` TestMCPLaneSessionMasksAndRecordsTheCount |
+| Audit, resources and prompts | `daemon` TestMCPLaneJudgesResourcesAndPrompts |
+| Audit, results and resources | `mcpgateway` TestAToolResultTextIsMasked, TestEveryStructuredContentStringIsMasked, TestAResourceReadIsMasked, TestAPromptIsMasked; `daemon` TestMCPLaneSessionMasksAndRecordsTheCount |
 
 #### Limits
 
@@ -4840,7 +4903,8 @@ The tests that pin each cell:
   either way.
 - A client that never sends `DELETE` keeps its session open until
   `idle_timeout_sec`.
-- `resources/read` and `prompts/get` are not judged and leave no statement.
+- The analyzer and approvals read tool calls only: a `resources/read` or a
+  `prompts/get` is not rated or held.
 
 ### Postgres: trace ids from the startup packet
 
@@ -5976,7 +6040,8 @@ hands every statement to Rego.
 
 **The local rule types.** SQL: `deny_words_list`, `pattern_match` (RE2),
 `operation`, `table`, `procedure`. HTTP: `http_resource`, `http_status`,
-`http_header`. gRPC: `grpc_status`. Cross-protocol: `pii` (see [Masking and
+`http_header`. gRPC: `grpc_status`. MCP: `mcp_tool`, `mcp_resource`,
+`mcp_prompt`. Cross-protocol: `pii` (see [Masking and
 PII](#masking-and-pii)) and `metadata`, which reads `Statement.Metadata`:
 the rule ANDs keys, ORs the values under one key, lowercases both sides and
 compares them for equality; a key the statement lacks never matches. It is

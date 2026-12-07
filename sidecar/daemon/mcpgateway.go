@@ -262,6 +262,15 @@ const MCPRequestTimeout = 5 * time.Minute
 // mcpHoldWait leaves an approved call a minute of MCPRequestTimeout to run.
 const mcpHoldWait = MCPRequestTimeout - time.Minute
 
+// MCPRequest is a client request other than a tool call.
+type MCPRequest struct {
+	Method string
+	// Name is the URI of a resources/read or the prompt of a prompts/get.
+	Name string
+	// Args are the arguments of a prompts/get.
+	Args []byte
+}
+
 // MCPToolInfo is one tool of a tools/list answer.
 type MCPToolInfo struct {
 	Name        string
@@ -274,8 +283,14 @@ type MCPLaneSession interface {
 	ID() string
 	ToolCall(ctx context.Context, tool string, args []byte) MCPVerdict
 	// Hidden reports whether an mcp_tool rule denies tool, so tools/list
-	// leaves it out. It records nothing.
+	// leaves it out. It records nothing; so do HiddenResource and
+	// HiddenPrompt, for mcp_resource and mcp_prompt rules and their lists.
 	Hidden(tool string) bool
+	HiddenResource(uri string) bool
+	HiddenPrompt(name string) bool
+	// Request judges a client request other than a tool call: a list, a
+	// resources/read or a prompts/get.
+	Request(ctx context.Context, req MCPRequest) MCPVerdict
 	// ToolList judges the catalog the client sees; hidden names the tools
 	// left out of it.
 	ToolList(ctx context.Context, tools []MCPToolInfo, hidden []string) MCPVerdict
@@ -522,15 +537,53 @@ func (s *mcpLaneSession) ToolCall(ctx context.Context, tool string, args []byte)
 	return s.evaluate(ctx, stmt)
 }
 
+func (s *mcpLaneSession) Request(ctx context.Context, req MCPRequest) MCPVerdict {
+	return s.evaluate(ctx, mcpRequestStatement(req, s.mcpSID))
+}
+
+func mcpRequestStatement(req MCPRequest, mcpSID string) inspect.Statement {
+	stmt := inspect.Statement{
+		Protocol:  inspect.MCP,
+		Direction: inspect.FromClient,
+		Text:      req.Method,
+		Operation: inspect.OpShow,
+		Metadata:  map[string]string{inspect.MetadataMCPMethod: req.Method, inspect.MetadataMCPSession: mcpSID},
+	}
+	switch req.Method {
+	case "resources/read":
+		stmt.Operation, stmt.Text = inspect.OpGet, req.Name
+		stmt.Metadata[inspect.MetadataMCPResource] = req.Name
+	case "prompts/get":
+		stmt.Operation, stmt.Text = inspect.OpGet, req.Name
+		if len(req.Args) > 0 {
+			stmt.Text += "\n" + string(req.Args)
+		}
+		stmt.Metadata[inspect.MetadataMCPPrompt] = req.Name
+	}
+	return stmt
+}
+
 func (s *mcpLaneSession) Hidden(tool string) bool {
+	return s.hides(inspect.OpCall, inspect.MetadataMCPTool, tool)
+}
+
+func (s *mcpLaneSession) HiddenResource(uri string) bool {
+	return s.hides(inspect.OpGet, inspect.MetadataMCPResource, uri)
+}
+
+func (s *mcpLaneSession) HiddenPrompt(name string) bool {
+	return s.hides(inspect.OpGet, inspect.MetadataMCPPrompt, name)
+}
+
+func (s *mcpLaneSession) hides(op inspect.Operation, key, name string) bool {
 	if s.hide == nil {
 		return false
 	}
 	return s.hide.Evaluate(inspect.Statement{
 		Protocol:  inspect.MCP,
 		Direction: inspect.FromClient,
-		Operation: inspect.OpCall,
-		Metadata:  map[string]string{inspect.MetadataMCPTool: tool},
+		Operation: op,
+		Metadata:  map[string]string{key: name},
 	}).Denied
 }
 
@@ -552,13 +605,19 @@ func (s *mcpLaneSession) ToolList(ctx context.Context, tools []MCPToolInfo, hidd
 	return s.evaluate(ctx, stmt)
 }
 
-// mcpHideRules returns the rules that hide tools from an mcp lane's
-// tools/list: its mcp_tool rules that deny outright. A deferring rule leaves
-// the decision to OPA, so it hides nothing.
+// mcpHideRules returns the rules that hide tools, resources and prompts from
+// an mcp lane's lists: its mcp_tool, mcp_resource and mcp_prompt rules that
+// deny outright. A deferring rule leaves the decision to OPA, so it hides
+// nothing.
 func mcpHideRules(rules []policy.Rule) (*policy.Rules, error) {
 	var hide []policy.Rule
 	for _, r := range rules {
-		if r.Type == policy.MatchMCPTool && r.Action != policy.ActionDefer {
+		switch r.Type {
+		case policy.MatchMCPTool, policy.MatchMCPResource, policy.MatchMCPPrompt:
+		default:
+			continue
+		}
+		if r.Action != policy.ActionDefer {
 			hide = append(hide, r)
 		}
 	}
