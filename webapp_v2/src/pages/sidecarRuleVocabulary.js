@@ -276,19 +276,46 @@ export function writeLevelHandoff(handoff) {
 export const APPROVER_AI = 'ai_agent'
 export const APPROVER_HUMAN = 'human'
 export const APPROVERS = [
-  { value: APPROVER_AI, label: 'AI agent', description: 'AI approves or rejects the request. No person is necessary.' },
+  { value: APPROVER_AI, label: 'AI agent', description: 'A second AI agent checks the request and rejects it when in doubt. No person is necessary.' },
   { value: APPROVER_HUMAN, label: 'Human', description: 'A person approves or rejects the request. AI can select groups.' },
 ]
 
 // readLevelApprover reads `approvers.<level>` of a stored analyzer spec. It is
 // null when the level has no entry: the spec's approval_rule decides that hold.
 // `routing` is the human level's AI routing (ENG-663) as stored, else null.
+// `notify` is how a human level with groups tells its approvers, else null.
 export function readLevelApprover(spec, level) {
   const entry = spec?.approvers?.[level]
   if (entry?.type === APPROVER_HUMAN) {
-    return { approver: APPROVER_HUMAN, groups: entry.groups ?? [], prompt: '', routing: entry.routing ?? null }
+    return {
+      approver: APPROVER_HUMAN,
+      groups: entry.groups ?? [],
+      owners: Boolean(entry.owners),
+      allGroupsMustApprove: Boolean(entry.all_groups_must_approve),
+      minApprovals: Number(entry.min_approvals) > 0 ? Number(entry.min_approvals) : '',
+      distinctApprovers: Boolean(entry.distinct_approvers),
+      forceGroups: Array.isArray(entry.force_groups) ? entry.force_groups : [],
+      prompt: '',
+      routing: entry.routing ?? null,
+      notify: entry.notify ?? null,
+      escalate: entry.escalate ?? null,
+    }
   }
-  if (entry?.type === APPROVER_AI) return { approver: APPROVER_AI, groups: [], prompt: entry.prompt ?? '', routing: null }
+  if (entry?.type === APPROVER_AI) {
+    return {
+      approver: APPROVER_AI,
+      groups: [],
+      owners: false,
+      allGroupsMustApprove: false,
+      minApprovals: '',
+      distinctApprovers: false,
+      forceGroups: [],
+      prompt: entry.prompt ?? '',
+      routing: null,
+      notify: null,
+      escalate: null,
+    }
+  }
   return null
 }
 

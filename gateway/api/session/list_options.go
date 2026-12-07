@@ -72,13 +72,13 @@ func parseSessionListOptions(qs url.Values) (models.SessionOption, error) {
 			if err != nil {
 				return option, invalidOption(optKey, "start_date or end_date in wrong format")
 			}
-			option.StartDate = sql.NullString{String: optTimeVal.Format(time.RFC3339), Valid: true}
+			option.StartDate = sql.NullString{String: optTimeVal.UTC().Format(time.RFC3339), Valid: true}
 		case openapi.SessionOptionEndDate:
 			optTimeVal, err := time.Parse(time.RFC3339, queryOptVal)
 			if err != nil {
 				return option, invalidOption(optKey, "start_date or end_date in wrong format")
 			}
-			option.EndDate = sql.NullString{String: optTimeVal.Format(time.RFC3339), Valid: true}
+			option.EndDate = sql.NullString{String: optTimeVal.UTC().Format(time.RFC3339), Valid: true}
 		case openapi.SessionOptionLimit:
 			limit, err := strconv.Atoi(queryOptVal)
 			if err != nil {
@@ -126,6 +126,11 @@ func parseSessionListOptions(qs url.Values) (models.SessionOption, error) {
 				return option, invalidOption(optKey, "%v", err)
 			}
 			option.Input = queryOptVal
+		case openapi.SessionOptionTagSelector:
+			if err := models.ValidateSessionTagSelector(queryOptVal); err != nil {
+				return option, invalidOption(optKey, "%v", err)
+			}
+			option.TagSelector = queryOptVal
 		case openapi.SessionOptionCount:
 			countMode, err := models.ParseSessionCountMode(queryOptVal)
 			if err != nil {
@@ -135,8 +140,18 @@ func parseSessionListOptions(qs url.Values) (models.SessionOption, error) {
 		}
 	}
 
-	if option.StartDate.Valid && !option.EndDate.Valid {
-		option.EndDate = sql.NullString{String: time.Now().UTC().Format(time.RFC3339), Valid: true}
-	}
+	DefaultDateRange(&option)
 	return option, nil
+}
+
+// DefaultDateRange fills the open end of a date range: a start alone runs
+// until now, an end alone from the epoch. Dates must be UTC: created_at has
+// no time zone, so Postgres drops an offset.
+func DefaultDateRange(o *models.SessionOption) {
+	switch {
+	case o.StartDate.Valid && !o.EndDate.Valid:
+		o.EndDate = sql.NullString{String: time.Now().UTC().Format(time.RFC3339), Valid: true}
+	case o.EndDate.Valid && !o.StartDate.Valid:
+		o.StartDate = sql.NullString{String: time.Unix(0, 0).UTC().Format(time.RFC3339), Valid: true}
+	}
 }

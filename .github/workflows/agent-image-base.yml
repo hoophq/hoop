@@ -1,0 +1,40 @@
+# The agent images (hoophq/hoopdev, hoophq/hoopdev-ng) are built from the
+# agent-tools base pinned in Dockerfile.dev plus rootfs/. release.yml skips
+# hoopdev-ng with a warning when the pin has no "-clean" variant, so a bad pin
+# or a wrapper that needs the legacy shell must fail here, before merge
+# (ENG-1212).
+name: agent-image-base
+
+on:
+  pull_request:
+    paths:
+      - Dockerfile.dev
+      - scripts/dev/Dockerfile
+      - rootfs/opt/hoop/bin/mongo
+      - scripts/ci/check-agent-image-mongo.sh
+      - .github/workflows/agent-image-base.yml
+
+concurrency:
+  group: agent-image-base-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mongo-wrapper:
+    name: Agent Image Base And Mongo Wrapper (${{ matrix.arch }})
+    # release.yml publishes both architectures: run the shells on each.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Both bases exist and the mongo wrapper picks the right shell
+        run: scripts/ci/check-agent-image-mongo.sh

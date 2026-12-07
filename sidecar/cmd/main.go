@@ -101,6 +101,8 @@ import (
 	_ "github.com/hoophq/hoop/sidecar/mcp"
 	// The mcp lane engine: mcpproxy stays in its own module.
 	_ "github.com/hoophq/hoop/sidecar/mcpgateway"
+	// The OpenShell Supervisor Middleware engine an "openshell" block turns on.
+	_ "github.com/hoophq/hoop/sidecar/openshell"
 	"github.com/hoophq/hoop/sidecar/pii/alcatraz"
 	// The OpenTelemetry exporter a "telemetry" block turns on, same rule:
 	// the SDK and its OTLP exporters stay in sidecar/telemetry/otlp's own

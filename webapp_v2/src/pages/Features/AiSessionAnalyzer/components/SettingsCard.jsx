@@ -5,20 +5,17 @@ import classes from '../Create/Create.module.css'
 // A collapsible card under a risk level (AI policy settings, Approver,
 // Hand-off): icon, title, subtitle and chevron in a header that is green while
 // open. The stack owns `open` (CardStack): one card of a level is open at a
-// time. A closed card shows a green check when `done`, else a grey circle; an
-// open one a white circle. `badge` sits beside the title. The body is an inner
+// time. A closed card shows a green check when `done`. `badge` sits beside
+// the title. The body is an inner
 // bordered panel, or bare when `panel` is false.
 export default function SettingsCard({ icon: Icon, title, subtitle, badge, done, open, onToggle, panel = true, children }) {
-  let status
-  if (!open && done) {
-    status = (
+  // A closed card that is configured shows a green check; any other shows nothing.
+  const status =
+    !open && done ? (
       <ThemeIcon size={22} variant="light" color="green" aria-label="Configured">
         <Check size={12} aria-hidden="true" />
       </ThemeIcon>
-    )
-  } else {
-    status = <Box w={22} h={22} bdrs="xl" bg={open ? 'var(--mantine-color-body)' : 'var(--hoop-surface-strong)'} />
-  }
+    ) : null
   return (
     <Paper withBorder className={classes.clipped}>
       <UnstyledButton

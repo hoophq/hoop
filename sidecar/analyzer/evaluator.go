@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -9,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/hoophq/hoop/sidecar/inspect"
 	"github.com/hoophq/hoop/sidecar/policy"
@@ -257,9 +260,9 @@ type Config struct {
 	// expensive.
 	Trigger Trigger
 
-	// Message overrides the model's Title in the denial the user reads.
-	// Empty uses the Title, which is the more useful default: it tells the
-	// developer what the classifier objected to.
+	// Message overrides the model's Title and Explanation in the denial the
+	// user reads. Empty uses them, which is the more useful default: it
+	// tells the developer what the classifier objected to.
 	Message string
 
 	// Guidance replaces the default risk guidance in the system prompt.
@@ -385,10 +388,16 @@ type Config struct {
 	// a level needs a Provider that is a ToolCaller.
 	Rules map[RiskLevel]LevelRules
 
-	// CompileGuardrail compiles one guardrail, existing or AI-created, the
-	// way the lane compiles a config rule. Nil uses policy.NewRules, which
-	// refuses a pii rule.
+	// CompileGuardrail compiles one guardrail the AI creates, the way the
+	// lane compiles a config rule. Nil uses policy.NewRules, which refuses
+	// a pii rule.
 	CompileGuardrail func(policy.Rule) (policy.Evaluator, error)
+
+	// CompileLibraryGuardrail compiles one existing guardrail a level
+	// offers. Nil uses CompileGuardrail. Apart because a library rule is
+	// not new authoring: the lane may compile it as it always has, while a
+	// created rule gets every check a rule written today gets.
+	CompileLibraryGuardrail func(policy.Rule) (policy.Evaluator, error)
 
 	// CompileMask compiles one data masking rule, existing or AI-created,
 	// the way the lane compiles a config rule. Required when a level has
@@ -775,7 +784,32 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	v := policy.Deny(e.cfg.Rule, msg)
 	v.Source = policy.SourceAnalyzer
 	v.Annotations = notes
+	v.Detail = e.blockDetail(c)
 	return v
+}
+
+const maxDetailBytes = 1024
+
+// blockDetail is the explanation a block sends to the client: one line, no
+// control or format characters (bidi, zero width). Empty when the lane sets
+// its own message, or when the verdict is cached from content with other
+// values.
+func (e *Evaluator) blockDetail(c classified) string {
+	if e.cfg.Message != "" || !c.judgedHere() {
+		return ""
+	}
+	s := strings.Join(strings.FieldsFunc(c.res.Explanation, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	}), " ")
+	if len(s) <= maxDetailBytes {
+		return s
+	}
+	const cutMark = "..."
+	cut := maxDetailBytes - len(cutMark)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + cutMark
 }
 
 // requestApproval holds a statement under its approver: the approval agent
@@ -982,6 +1016,17 @@ type classified struct {
 	key string
 
 	check checkRecord
+
+	// memo is the connection's prepared-statement memo, nil for other
+	// statements. It keys on the database and the exact text, not the shape.
+	memo    *cache
+	textKey string
+}
+
+// judgedHere reports that the model read this content, not other values
+// that share its cache entry.
+func (c classified) judgedHere() bool {
+	return c.res.judged == sha256.Sum256([]byte(c.text))
 }
 
 // classify runs the trigger, cache, budget and provider for one statement.
@@ -1004,6 +1049,13 @@ func (e *Evaluator) classify(
 	}
 	builder, ok := BuilderFor(stmt.Protocol)
 	if !ok {
+		return classified{}
+	}
+	switch stmt.Metadata[inspect.MetadataPrepared] {
+	case inspect.PreparedRelease:
+		preparedMemo(e, stmt, ec).unpin(preparedKey(e.promptKey, stmt))
+		return classified{}
+	case inspect.PreparedReset:
 		return classified{}
 	}
 
@@ -1035,13 +1087,22 @@ func (e *Evaluator) classify(
 	}
 
 	cacheKey := e.promptKey + ":" + content.CacheKey
+	memo, textKey := preparedMemo(e, stmt, ec), preparedKey(e.promptKey, stmt)
 	block, check := e.resourceBlock(ctx, stmt, ec)
 	if block != "" {
 		text += "\n\n" + block
 		cacheKey += ":" + fingerprint(block)
+		memo = nil
+	}
+	if stmt.Metadata[inspect.MetadataPrepared] == inspect.PreparedPrepare {
+		memo.pin(textKey)
+	}
+	if res, hit := memo.get(textKey); hit {
+		return classified{res: res, text: text, status: StatusCached, key: cacheKey, memo: memo, textKey: textKey, check: check}
 	}
 	if cached, hit := e.cache.get(cacheKey); hit {
-		return classified{res: cached, text: text, status: StatusCached, key: cacheKey, check: check}
+		memo.put(textKey, cached)
+		return classified{res: cached, text: text, status: StatusCached, key: cacheKey, memo: memo, textKey: textKey, check: check}
 	}
 	// Reserve a slot atomically, against max_calls and the rate together.
 	//
@@ -1079,9 +1140,12 @@ func (e *Evaluator) classify(
 		return classified{status: StatusError, err: err}
 	}
 
-	e.recordProse(res)
-	e.cache.put(cacheKey, *res)
-	return classified{res: *res, text: text, status: StatusOK, key: cacheKey, check: check}
+	r := *res
+	r.judged = sha256.Sum256([]byte(text))
+	e.recordProse(&r)
+	e.cache.put(cacheKey, r)
+	memo.put(textKey, r)
+	return classified{res: r, text: text, status: StatusOK, key: cacheKey, memo: memo, textKey: textKey, check: check}
 }
 
 // failure renders a classification error according to the fail mode.

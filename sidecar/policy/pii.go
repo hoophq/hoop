@@ -69,7 +69,7 @@ type ScopedScanner interface {
 // NewRulesWithScanner is NewRules with a Scanner available to MatchPII rules.
 // A nil Scanner behaves as NewRules, so any PII rule then fails validation.
 func NewRulesWithScanner(rules []Rule, s Scanner) (*Rules, error) {
-	out, err := newRules(rules, s != nil)
+	out, err := newRules(rules, s != nil, true)
 	if err != nil {
 		return nil, err
 	}
