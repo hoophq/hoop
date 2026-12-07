@@ -6,7 +6,7 @@ go 1.26.10
 
 require (
 	github.com/hoophq/hoop/sidecar v0.0.0
-	github.com/hoophq/mcpproxy v0.2.2-0.20261207181022-56ae9c270551
+	github.com/hoophq/mcpproxy v0.2.2-0.20261207195008-82694cb738c6
 	github.com/modelcontextprotocol/go-sdk v1.7.0
 )
 

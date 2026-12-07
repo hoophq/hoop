@@ -160,7 +160,7 @@ require (
 	github.com/hoophq/alcatraz v0.23.0 // indirect
 	github.com/hoophq/alcatraz/ner v0.23.0 // indirect
 	github.com/hoophq/libhoop-ica v0.13.0 // indirect
-	github.com/hoophq/mcpproxy v0.2.2-0.20261207181022-56ae9c270551 // indirect
+	github.com/hoophq/mcpproxy v0.2.2-0.20261207195008-82694cb738c6 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	github.com/jackc/puddle/v2 v2.2.2 // indirect
