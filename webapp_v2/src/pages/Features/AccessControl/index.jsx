@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Group, Stack, Text, Title } from '@mantine/core'
-import { Rotate3d } from 'lucide-react'
+import { Rotate3d, Search } from 'lucide-react'
 import AsyncValueFilter from '@/components/AsyncValueFilter'
 import Button from '@/components/Button'
 import PageLoader from '@/components/PageLoader'
 import Pagination from '@/components/Pagination'
+import TextInput from '@/components/TextInput'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
 import EmptyState from '@/layout/EmptyState'
 import FullBleed from '@/layout/FullBleed'
@@ -17,6 +18,7 @@ import {
   GROUPS_PAGE_SIZE,
   allGroups,
   groupsWithPermissions,
+  matchesGroupName,
   pageCount,
   pageSlice,
   usersByGroup,
@@ -43,6 +45,7 @@ export default function AccessControl() {
   const installPlugin = useAccessControlStore((s) => s.installPlugin)
 
   const [selectedRole, setSelectedRole] = useState(null)
+  const [nameSearch, setNameSearch] = useState('')
   const [page, setPage] = useState(1)
 
   const roleFilter = usePaginatedConnections({ pageSize: 50 })
@@ -77,6 +80,7 @@ export default function AccessControl() {
   const processedGroups = useMemo(
     () =>
       groupNames
+        .filter((name) => matchesGroupName(name, nameSearch))
         .filter(
           (name) =>
             !selectedRole ||
@@ -87,13 +91,18 @@ export default function AccessControl() {
           connections: permissions[name] ?? [],
           users: members[name] ?? [],
         })),
-    [groupNames, permissions, selectedRole, members],
+    [groupNames, nameSearch, permissions, selectedRole, members],
   )
   const visibleGroups = pageSlice(processedGroups, page, GROUPS_PAGE_SIZE)
   const groupPages = pageCount(processedGroups.length, GROUPS_PAGE_SIZE)
 
   const selectRole = (role) => {
     setSelectedRole(role)
+    setPage(1)
+  }
+
+  const searchName = (term) => {
+    setNameSearch(term)
     setPage(1)
   }
 
@@ -161,6 +170,14 @@ export default function AccessControl() {
       ) : (
         <>
           <Group gap="sm">
+            <TextInput
+              aria-label="Search by group name"
+              placeholder="Search by group name"
+              value={nameSearch}
+              onChange={(e) => searchName(e.currentTarget.value)}
+              leftSection={<Search size={16} />}
+              w={280}
+            />
             <AsyncValueFilter
               icon={Rotate3d}
               label="Resource Roles"
@@ -181,8 +198,8 @@ export default function AccessControl() {
           {processedGroups.length === 0 ? (
             <EmptyState
               compact
-              title={`No groups found for '${selectedRole?.label ?? ''}'`}
-              description="Try changing the Resource Roles filter to explore more groups."
+              title="No groups match your filters"
+              description="Try changing the search or the Resource Roles filter."
             />
           ) : (
             <Stack gap="md">
