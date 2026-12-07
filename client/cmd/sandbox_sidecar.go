@@ -270,6 +270,9 @@ func parsePortUint32(raw string) (uint32, error) {
 func resolveSidecarAllowedIPs(bindHost, sidecarHost string) ([]string, error) {
 	var desktopBridgeIPs []string
 	if sidecarHost == defaultSandboxSidecarHost || sidecarHost == "host.docker.internal" {
+		// Best-effort probe: developers connecting to a remote OpenShell gateway
+		// may not have Docker installed locally, so an unreachable socket falls
+		// back to 127.0.0.1/32.
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		env, err := detectLocalDocker(ctx)
 		cancel()

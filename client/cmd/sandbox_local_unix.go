@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -23,39 +24,63 @@ func localProcessOwnedAndAlive(pid int) bool {
 	return syscall.Kill(pid, 0) == nil
 }
 
-func localProcessMatchesCommand(pid int, expectedSubstr string) bool {
-	if expectedSubstr == "" {
-		return true
-	}
-	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "command=").Output()
-	if err != nil {
-		return false
-	}
-	return strings.Contains(string(out), expectedSubstr)
-}
-
-func stopLocalProcess(pid int, expectedCmdSubstr string, wait time.Duration) bool {
+func stopLocalProcess(pid int, expectedCmdSubstr string, wait time.Duration) (localStopOutcome, error) {
 	if !localProcessOwnedAndAlive(pid) {
-		return false
+		return localStopAbsent, nil
 	}
-	if !localProcessMatchesCommand(pid, expectedCmdSubstr) {
-		return false
+	if expectedCmdSubstr != "" {
+		out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "command=").Output()
+		if err != nil {
+			if !localProcessOwnedAndAlive(pid) {
+				return localStopAbsent, nil
+			}
+			return localStopFailed, fmt.Errorf("verify command for pid %d: %w", pid, err)
+		}
+		if !strings.Contains(string(out), expectedCmdSubstr) {
+			return localStopAbsent, nil
+		}
 	}
 	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
-		return false
+		if errors.Is(err, syscall.ESRCH) {
+			return localStopAbsent, nil
+		}
+		return localStopFailed, fmt.Errorf("send SIGTERM to pid %d: %w", pid, err)
 	}
 	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
 		if !localProcessOwnedAndAlive(pid) {
-			return true
+			return localStopStopped, nil
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
-		return false
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return localStopFailed, fmt.Errorf("send SIGKILL to pid %d: %w", pid, err)
 	}
-	time.Sleep(150 * time.Millisecond)
-	return true
+	killDeadline := time.Now().Add(time.Second)
+	for time.Now().Before(killDeadline) {
+		if !localProcessOwnedAndAlive(pid) {
+			return localStopStopped, nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return localStopFailed, fmt.Errorf("pid %d did not exit after SIGKILL", pid)
+}
+
+func terminateStartedChild(proc *os.Process, exited <-chan error, wait time.Duration) {
+	if proc == nil {
+		return
+	}
+	_ = proc.Signal(syscall.SIGTERM)
+	select {
+	case <-exited:
+		return
+	case <-time.After(wait):
+	}
+	_ = proc.Kill()
+	select {
+	case <-exited:
+	case <-time.After(time.Second):
+	}
 }
 
 func verifyOwnedPrivateDir(dir string) error {

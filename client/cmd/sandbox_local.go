@@ -47,6 +47,14 @@ const (
 	sandboxLocalReleaseBaseURL  = "https://github.com/ai-openshell/openshell/releases/download/v" + sandboxOpenShellVersion
 )
 
+type localStopOutcome int
+
+const (
+	localStopAbsent localStopOutcome = iota
+	localStopStopped
+	localStopFailed
+)
+
 type openshellBinaryAsset struct {
 	BinaryName string
 	Filename   string
@@ -790,7 +798,11 @@ func ensureLocalSandboxStack(ctx context.Context, out io.Writer) error {
 
 	if pkiChanged || !localMiddlewareHealthy(ctx) {
 		if pid, ok := readLocalPID(paths.MiddlewarePID); ok {
-			stopLocalProcess(pid, "start openshell", 3*time.Second)
+			outcome, err := stopLocalProcess(pid, "start openshell", 3*time.Second)
+			if err != nil || outcome == localStopFailed {
+				return fmt.Errorf("stop existing local Hoop middleware (pid %d): %w", pid, err)
+			}
+			removeLocalPIDIfMatches(paths.MiddlewarePID, pid)
 		}
 		if out != nil {
 			fmt.Fprintln(out, "Starting local Hoop OpenShell middleware...")
@@ -802,7 +814,11 @@ func ensureLocalSandboxStack(ctx context.Context, out io.Writer) error {
 
 	if pkiChanged || tomlChanged || !localGatewayHealthy(ctx) {
 		if pid, ok := readLocalPID(paths.GatewayPID); ok {
-			stopLocalProcess(pid, "openshell-gateway", 3*time.Second)
+			outcome, err := stopLocalProcess(pid, "openshell-gateway", 3*time.Second)
+			if err != nil || outcome == localStopFailed {
+				return fmt.Errorf("stop existing local OpenShell gateway (pid %d): %w", pid, err)
+			}
+			removeLocalPIDIfMatches(paths.GatewayPID, pid)
 		}
 		if out != nil {
 			fmt.Fprintln(out, "Starting local OpenShell gateway...")
@@ -847,10 +863,13 @@ func startLocalMiddlewareProcess(ctx context.Context, paths localSandboxPaths) e
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 	ready := false
+	childExited := false
 	defer func() {
 		if !ready {
-			stopLocalProcess(pid, "", 3*time.Second)
-			_ = os.Remove(paths.MiddlewarePID)
+			if !childExited {
+				terminateStartedChild(cmd.Process, exited, 3*time.Second)
+			}
+			removeLocalPIDIfMatches(paths.MiddlewarePID, pid)
 		}
 	}()
 	if _, err := writeFileAtomicIfChanged(paths.MiddlewarePID, []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
@@ -865,6 +884,7 @@ func startLocalMiddlewareProcess(ctx context.Context, paths localSandboxPaths) e
 		}
 		select {
 		case <-exited:
+			childExited = true
 			return fmt.Errorf("local Hoop middleware exited early (see %s):\n%s", paths.MiddlewareLog, tailLogFile(paths.MiddlewareLog, 12))
 		case <-ctx.Done():
 			return ctx.Err()
@@ -913,10 +933,13 @@ func startLocalGatewayProcess(ctx context.Context, paths localSandboxPaths) erro
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 	ready := false
+	childExited := false
 	defer func() {
 		if !ready {
-			stopLocalProcess(pid, "", 3*time.Second)
-			_ = os.Remove(paths.GatewayPID)
+			if !childExited {
+				terminateStartedChild(cmd.Process, exited, 3*time.Second)
+			}
+			removeLocalPIDIfMatches(paths.GatewayPID, pid)
 		}
 	}()
 	if _, err := writeFileAtomicIfChanged(paths.GatewayPID, []byte(strconv.Itoa(pid)+"\n"), 0o600); err != nil {
@@ -931,6 +954,7 @@ func startLocalGatewayProcess(ctx context.Context, paths localSandboxPaths) erro
 		}
 		select {
 		case <-exited:
+			childExited = true
 			return fmt.Errorf("local OpenShell gateway exited early (see %s):\n%s", paths.GatewayLog, tailLogFile(paths.GatewayLog, 12))
 		case <-ctx.Done():
 			return ctx.Err()
@@ -938,6 +962,12 @@ func startLocalGatewayProcess(ctx context.Context, paths localSandboxPaths) erro
 		}
 	}
 	return fmt.Errorf("timed out waiting for local OpenShell gateway on 127.0.0.1:%d (see %s):\n%s", sandboxLocalGatewayPort, paths.GatewayLog, tailLogFile(paths.GatewayLog, 12))
+}
+
+func removeLocalPIDIfMatches(path string, expectedPID int) {
+	if cur, ok := readLocalPID(path); ok && cur == expectedPID {
+		_ = os.Remove(path)
+	}
 }
 
 // ensureLocalGatewayRuntimeStateDir ensures the parent directory OpenShell uses
@@ -963,13 +993,22 @@ func ensureLocalGatewayRuntimeStateDir(stateDir string) (string, error) {
 	}
 	sum := sha256.Sum256([]byte(stateDir))
 	dir := filepath.Join("/tmp", fmt.Sprintf("hoop-os-%d-%s", os.Getuid(), hex.EncodeToString(sum[:4])))
-	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return "", fmt.Errorf("create gateway runtime state dir %s: %w", dir, err)
+	if err := os.Mkdir(dir, 0o700); err == nil || errors.Is(err, os.ErrExist) {
+		if err := verifyOwnedPrivateDir(dir); err == nil {
+			return dir, nil
+		}
 	}
-	if err := verifyOwnedPrivateDir(dir); err != nil {
+	// Fallback to an unpredictable 0700 temp directory if another local user
+	// pre-planted the deterministic path.
+	tmpDir, err := os.MkdirTemp("/tmp", "hoop-os-")
+	if err != nil {
+		return "", fmt.Errorf("create fallback gateway runtime state dir: %w", err)
+	}
+	if err := verifyOwnedPrivateDir(tmpDir); err != nil {
+		_ = os.RemoveAll(tmpDir)
 		return "", err
 	}
-	return dir, nil
+	return tmpDir, nil
 }
 
 func localMiddlewareHealthy(ctx context.Context) bool {
@@ -1155,6 +1194,7 @@ func runSandboxLocalStop(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	stoppedAny := false
+	var errs []error
 	for _, proc := range []struct {
 		name           string
 		pidPath        string
@@ -1164,12 +1204,20 @@ func runSandboxLocalStop(cmd *cobra.Command, _ []string) error {
 		{"Hoop middleware", paths.MiddlewarePID, "start openshell"},
 	} {
 		if pid, ok := readLocalPID(proc.pidPath); ok {
-			if stopLocalProcess(pid, proc.expectedSubstr, 5*time.Second) {
+			outcome, err := stopLocalProcess(pid, proc.expectedSubstr, 5*time.Second)
+			if err != nil || outcome == localStopFailed {
+				errs = append(errs, fmt.Errorf("stop local %s (pid %d): %w", proc.name, pid, err))
+				continue
+			}
+			if outcome == localStopStopped {
 				fmt.Fprintf(cmd.OutOrStdout(), "Stopped local %s (pid %d).\n", proc.name, pid)
 				stoppedAny = true
 			}
-			_ = os.Remove(proc.pidPath)
+			removeLocalPIDIfMatches(proc.pidPath, pid)
 		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
 	}
 	if !stoppedAny {
 		fmt.Fprintln(cmd.OutOrStdout(), "Local sandbox stack is already stopped.")
