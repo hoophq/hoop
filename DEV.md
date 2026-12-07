@@ -1,8 +1,28 @@
 ## Development
 
-To start a development server it requires the following local tools:
+Start with the sidecar: it is the product, and it needs no gateway, agent or database.
 
-- [Golang 1.22+](https://go.dev/doc/install)
+### Sidecar
+
+```sh
+make test-sidecar                               # every module under sidecar/
+cd deploy/docker-compose/envoy-stack && ./run.sh # Envoy + sidecar + Postgres + HTTP service
+```
+
+Building needs the private libhoop modules:
+
+```sh
+export GOPRIVATE=github.com/hoophq/libhoop,github.com/hoophq/libhoop-ica
+go build -o hoop ./client                        # then: ./hoop start sidecar --config config.yaml
+```
+
+`sidecar/CLAUDE.md` has the per-module test commands, and `sidecar/README.md` the config reference. The rest of this file sets up the gateway, which the control plane also runs.
+
+### Gateway
+
+To start a gateway development server it requires the following local tools:
+
+- [Go 1.26.10](https://go.dev/doc/install)
 - [Rust](https://www.rust-lang.org/tools/install)
 - [Rust-Cross](https://github.com/cross-rs/cross)
 - [Docker](https://docs.docker.com/engine/install/)
@@ -135,7 +155,7 @@ make build-dev-client
 
 ### Data Masking Setup
 
-We use Presidio as the provider to redact sensitive data on Hoop. To run the Presidio server, you need to have Docker installed and running.
+The sidecar masks in process and needs nothing here. On the gateway, the agent masks through `DLP_PROVIDER`: `alcatraz` runs in process and needs no service. Start Presidio only to work on the `mspresidio` provider or on RDP PII analysis:
 
 ```sh
 make run-dev-presidio
@@ -143,7 +163,7 @@ make run-dev-presidio
 
 ### SPIFFE Agent Setup
 
-Hoop can authenticate agents with SPIFFE JWT-SVIDs instead of DSN tokens. For local development we ship a minter that generates a trust bundle, signing key, and a short-lived JWT on your workstation — no SPIRE server required. See [`documentation/setup/deployment/spiffe.mdx`](../documentation/setup/deployment/spiffe.mdx) for the full feature docs.
+Hoop can authenticate agents with SPIFFE JWT-SVIDs instead of DSN tokens. For local development we ship a minter that generates a trust bundle, signing key, and a short-lived JWT on your workstation: no SPIRE server required. See the [SPIFFE docs](https://hoop.dev/docs/setup/deployment/spiffe) for the full feature.
 
 1. Mint the SPIFFE artifacts and patch `.env` with `HOOP_SPIFFE_*` vars:
 
@@ -165,9 +185,9 @@ HOOP_SPIFFE_REFRESH_PERIOD=30s
 
 and emits three files under `dist/dev/spiffe/`:
 
-- `priv.pem` — RSA signing key (reused across runs, so the bundle stays stable)
-- `bundle.jwks` — JWKS trust bundle; its contents are base64-encoded into `HOOP_SPIFFE_BUNDLE_JWKS` in `.env`, so no file mount is needed in the gateway container
-- `agent.jwt` — JWT-SVID for `spiffe://local.test/agent/local-dev`, 24h TTL (re-minted every run)
+- `priv.pem`: RSA signing key (reused across runs, so the bundle stays stable)
+- `bundle.jwks`: JWKS trust bundle; its contents are base64-encoded into `HOOP_SPIFFE_BUNDLE_JWKS` in `.env`, so no file mount is needed in the gateway container
+- `agent.jwt`: JWT-SVID for `spiffe://local.test/agent/local-dev`, 24h TTL (re-minted every run)
 
 2. Start (or restart) the gateway so it picks up the new `HOOP_SPIFFE_*` vars:
 
@@ -219,7 +239,7 @@ To rotate the signing key too, delete `dist/dev/spiffe/priv.pem` before running 
 
 #### Disabling SPIFFE
 
-Edit `.env` and change `HOOP_SPIFFE_MODE=enforce` to `HOOP_SPIFFE_MODE=disabled` (or remove the managed block entirely), then restart `run-dev`. `enforce` is the only "on" value — the gateway always rejects invalid SVIDs and never falls back to DSN on a JWT-shaped token.
+Edit `.env` and change `HOOP_SPIFFE_MODE=enforce` to `HOOP_SPIFFE_MODE=disabled` (or remove the managed block entirely), then restart `run-dev`. `enforce` is the only "on" value: the gateway always rejects invalid SVIDs and never falls back to DSN on a JWT-shaped token.
 
 ## Running Tests
 
@@ -241,7 +261,7 @@ End-to-end tests under `agent/integration/` that drive the real `controller.Agen
 
 Requirements:
 
-- **Docker daemon** running on the host — [testcontainers-go](https://golang.testcontainers.org/) manages the upstream container lifecycle.
+- **Docker daemon** running on the host: [testcontainers-go](https://golang.testcontainers.org/) manages the upstream container lifecycle.
 - **Enterprise `libhoop`.** The integration suite drives real protocol proxying, which lives in the private module `github.com/hoophq/libhoop`. Set `GOPRIVATE=github.com/hoophq/libhoop` and give git credentials for the repo; without them the build fails outright rather than degrading to no-op handlers. To run against a local clone at `./libhoop`, use `make libhoop-dev`. CI authenticates with `secrets.GH_TOKEN` in its `Authenticate private modules` step.
 
 CI runs integration tests on every PR via the `Integration Test` job in `.github/workflows/pullrequest.yml`.
@@ -334,17 +354,17 @@ docker buildx build \
 `Dockerfile.tools` builds two trains, selected by the `INCLUDE_LEGACY_MONGO`
 build arg:
 
-- **legacy** (`INCLUDE_LEGACY_MONGO=true`, the default) — includes the legacy
+- **legacy** (`INCLUDE_LEGACY_MONGO=true`, the default): includes the legacy
   MongoDB 5.0 shell, which is **SSPL-licensed**. Published as
   `hoophq/agent-tools:noble-<date>-<sha>` and consumed by `hoophq/hoopdev`.
-- **clean** (`INCLUDE_LEGACY_MONGO=false`) — drops the SSPL shell and relies on
+- **clean** (`INCLUDE_LEGACY_MONGO=false`): drops the SSPL shell and relies on
   `mongosh` (Apache-2.0). Published with a `-clean` tag suffix and consumed by
   the clean image line (`hoophq/hoop-ng` / `hoophq/hoopdev-ng`, see the helm
   `hoop-ng` / `hoopagent-ng` charts).
 
 The CI license gate is two-layered: Trivy scans the apt/language layer, and
 `scripts/ci/check-manual-binaries.py` covers hand-installed (curl/tarball/zip)
-binaries that Trivy cannot see — every such binary must be declared in
+binaries that Trivy cannot see: every such binary must be declared in
 `licenses/manual-binaries.toml`, and an AGPL/SSPL binary may only appear on a
 train that explicitly allows it. To run the provenance gate against a built
 image locally:
@@ -356,7 +376,7 @@ python3 scripts/ci/check-manual-binaries.py \
 
 ## Feature Flags
 
-The codebase has a per-org feature flag system that lets you ship experimental code behind toggles. Flags default to off — merging to `main` is always safe.
+The codebase has a per-org feature flag system. A flag is a kill switch an org admin can turn off, not a place to hide unfinished work.
 
 ### Adding a new flag
 
@@ -366,7 +386,7 @@ Add one entry to the `catalog` map in `common/featureflag/featureflag.go`:
 "experimental.my_feature": {
     Name:        "experimental.my_feature",
     Description: "Short description shown to org admins",
-    Default:     false,
+    Default:     true, // false when it changes existing behavior
     Stability:   StabilityExperimental, // or StabilityBeta
     Components:  []Component{ComponentGateway, ComponentAgent},
 },
@@ -397,7 +417,7 @@ if a.flags.IsEnabled("experimental.my_feature") {
 }
 ```
 
-The agent receives flag updates from the gateway in real-time via gRPC — no polling needed.
+The agent receives flag updates from the gateway in real-time via gRPC: no polling needed.
 
 **Webapp (ClojureScript):** flags are available in the `/serverinfo` response under `feature_flags`.
 
@@ -408,9 +428,9 @@ An org admin goes to **Settings > Experimental** in the webapp and flips the swi
 ### Rules
 
 - Every experimental PR **must** gate its behavior behind `IsEnabled`. No ungated experimental code on `main`.
-- `Default` is almost always `false`. Unknown flags return `false`.
+- Pick `Default` by blast radius: a feature that only adds a code path is born `true`; one that changes existing behavior is born `false`. Unknown flags return `false`.
 - Removing a flag from the catalog disables it everywhere automatically.
-- License gating is orthogonal — feature flags compose on top of license checks.
+- License gating is orthogonal: feature flags compose on top of license checks.
 
 ### Key files
 
