@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -174,5 +175,40 @@ func TestAPlaneOwnedHeartbeatReportsNothing(t *testing.T) {
 		if len(r) != 0 {
 			t.Fatalf("heartbeat %d reported the ignored file: %s", i, r)
 		}
+	}
+}
+
+// The running document's provenance follows every applied handover, and
+// stays on a refused one. The OpenShell profiles file subscribes to it
+// (OpenShellDeps.WatchServed): it hears the value at once, then each change,
+// once, from the commit.
+func TestTheServedFlagFollowsTheHandover(t *testing.T) {
+	rl, buf := testReloader(t, reloadBase)
+	log := slog.New(slog.NewTextHandler(buf, nil))
+	if rl.servedNow() {
+		t.Fatal("a config file's document reads as served")
+	}
+	var heard []bool
+	rl.watchServed(func(v bool) { heard = append(heard, v) })
+	plane := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
+	if out := rl.apply(log, []byte(plane)); out != reloadApplied || !rl.servedNow() {
+		t.Fatalf("plane document: %v, served=%v; log:\n%s", out, rl.servedNow(), buf)
+	}
+	if out := rl.apply(log, []byte(`{"listeners":[`)); out != reloadRefused || !rl.servedNow() {
+		t.Fatalf("refused document: %v, served=%v", out, rl.servedNow())
+	}
+	rl.configPath = "sidecar.yaml"
+	rl.load = func(string) (*Config, error) {
+		return LoadConfigBytes([]byte(editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["vacuum"]`)))
+	}
+	if out := rl.adoptFile(log, ""); out != reloadApplied || rl.servedNow() {
+		t.Fatalf("handover to the file: %v, served=%v; log:\n%s", out, rl.servedNow(), buf)
+	}
+	rl.diskMode = true
+	if out := rl.apply(log, []byte(plane)); out != reloadApplied || !rl.servedNow() {
+		t.Fatalf("the plane takes over again: %v, served=%v; log:\n%s", out, rl.servedNow(), buf)
+	}
+	if want := []bool{false, true, false, true}; !slices.Equal(heard, want) {
+		t.Errorf("the subscriber heard %v, want %v", heard, want)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/codes"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
@@ -44,6 +45,14 @@ func TestTheExportKeepsAppconfigsTransportOverTheEnvironment(t *testing.T) {
 			defer func() { _ = exp.Shutdown(context.Background()) }()
 			return exp.ExportSpans(ctx, tracetest.SpanStubs{{Name: "x"}}.Snapshots())
 		},
+		"logs": func(ctx context.Context, cfg *appconfig.OTLPExport) error {
+			exp, err := newLogExporter(ctx, cfg)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = exp.Shutdown(context.Background()) }()
+			return exp.Export(ctx, []sdklog.Record{{}})
+		},
 	}
 	for _, protocol := range []string{appconfig.OTLPProtocolGRPC, appconfig.OTLPProtocolHTTP} {
 		for _, insecure := range []bool{false, true} {
@@ -64,10 +73,10 @@ func TestTheExportKeepsAppconfigsTransportOverTheEnvironment(t *testing.T) {
 					if insecure {
 						envScheme, envInsecure = "https://", "false"
 					}
-					for _, k := range []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"} {
+					for _, k := range []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"} {
 						t.Setenv(k, envScheme+addr)
 					}
-					for _, k := range []string{"OTEL_EXPORTER_OTLP_INSECURE", "OTEL_EXPORTER_OTLP_METRICS_INSECURE", "OTEL_EXPORTER_OTLP_TRACES_INSECURE"} {
+					for _, k := range []string{"OTEL_EXPORTER_OTLP_INSECURE", "OTEL_EXPORTER_OTLP_METRICS_INSECURE", "OTEL_EXPORTER_OTLP_TRACES_INSECURE", "OTEL_EXPORTER_OTLP_LOGS_INSECURE"} {
 						t.Setenv(k, envInsecure)
 					}
 
@@ -142,5 +151,22 @@ func TestAPanicInTheHandlerIsRecordedAsAnError(t *testing.T) {
 			require.Len(t, ended, 1, "the span ends")
 			assert.Equal(t, codes.Error, ended[0].Status().Code)
 		})
+	}
+}
+
+// An exporter never gets a URL the SDK cannot parse: the SDK would keep its
+// default endpoint, localhost:4317, and send the headers there. Each
+// exporter refuses such a host, whoever built the config.
+func TestAnExporterRefusesAHostTheSDKWouldReplace(t *testing.T) {
+	ctx := context.Background()
+	for _, protocol := range []string{appconfig.OTLPProtocolGRPC, appconfig.OTLPProtocolHTTP} {
+		cfg := &appconfig.OTLPExport{Protocol: protocol, Host: "collector:notaport", Insecure: true,
+			Headers: map[string]string{"authorization": "Bearer s3cr3t"}, Timeout: time.Second, Interval: time.Hour}
+		_, err := newMetricExporter(ctx, cfg)
+		assert.Error(t, err, "metrics over %s", protocol)
+		_, err = newTraceExporter(ctx, cfg)
+		assert.Error(t, err, "traces over %s", protocol)
+		_, err = newLogExporter(ctx, cfg)
+		assert.Error(t, err, "logs over %s", protocol)
 	}
 }

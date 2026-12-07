@@ -269,9 +269,14 @@ type Result struct {
 	// never quote a value the statement contained.
 	Title string
 
-	// Explanation is the model's reasoning. Longer than Title and intended
-	// for the audit trail, not the wire.
+	// Explanation is the model's reasoning, longer than Title. A block
+	// sends it to the client after Title when the lane sets no message. It
+	// never reaches the audit trail.
 	Explanation string
+
+	// judged is the content the model read. The cache shares a verdict
+	// across values, so only that content gets Explanation.
+	judged [sha256.Size]byte
 }
 
 // Provider performs one classification.

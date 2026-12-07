@@ -27,6 +27,7 @@ type schemaField struct {
 	Open            bool          `json:"open"`
 	Enum            []string      `json:"enum"`
 	Default         any           `json:"default"`
+	Min             *int          `json:"min"` // an integer's lowest value; absent is 0
 	Protocols       []string      `json:"protocols"`
 	ExceptProtocols []string      `json:"except_protocols"`
 	Fields          []schemaField `json:"fields"`
@@ -125,6 +126,9 @@ func newListenerForm(protocol string, prefill map[string]string, source string) 
 				f.kind, f.on = fBool, prefill[dotted] == "true"
 			case s.Type == "integer":
 				f.kind = fInt
+				if s.Min != nil {
+					f.min = *s.Min
+				}
 			case s.Type == "string" && len(s.Enum) > 0 && !s.Open:
 				f.kind = fEnum
 				f.options = s.Enum
@@ -243,6 +247,9 @@ func (lf *listenerForm) value() (daemon.ListenerConfig, error) {
 				n, err := strconv.Atoi(t)
 				if err != nil {
 					return daemon.ListenerConfig{}, fmt.Errorf("%s: %q is not a whole number", f.label, t)
+				}
+				if n < f.min {
+					return daemon.ListenerConfig{}, fmt.Errorf("%s: %d is below %d; write %d or more", f.label, n, f.min, f.min)
 				}
 				set(x.path, n)
 			}

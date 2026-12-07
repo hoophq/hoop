@@ -30,6 +30,53 @@ Setup steps: "Credentials from an existing Secret" in [../../README.md](../../RE
 |---|---|---|
 | `config.POSTGRES_MAX_OPEN_CONNS` | `50` | Most PostgreSQL connections one pod opens. Past it a query waits in process instead of taking a server slot, so a burst of API requests cannot exhaust `max_connections` for every caller. The database serves the sum over every pod: size the sum at 2-4 x its vCPUs and divide by the pods that can run at once (the control-plane chart does this from `postgresPool.connectionBudget`). |
 
+## Probes
+
+The gateway opens the API port (8009) last, after its config, the database
+migrations and the default organization. The readiness probe checks that port,
+so the pod is Ready only when the gateway serves, and `helm --wait` fails on a
+gateway that does not start. The `hoopgateway` container has no liveness probe:
+it can restart a busy gateway.
+
+With `deploymentStrategy: Recreate`, a failed upgrade still removes the old
+pod. Use `helm upgrade --wait --timeout <longer than your longest migration>`.
+Helm's default timeout is 5 minutes. Do not use `--atomic`: a rollback during
+a migration stops it halfway, the database stays dirty, and the gateway does
+not start until you fix it by hand. If the wait fails, look at the pod first.
+Run `helm rollback` only when the gateway crashes, or does not answer after it
+started; never while a migration still runs.
+
+| Value | Default | Description |
+|---|---|---|
+| `readinessProbe.enabled` | `true` | Only `false` removes the readiness probe. The pod is then Ready when its containers start. |
+| `readinessProbe.periodSeconds` | `10` | Seconds between two checks. |
+| `readinessProbe.timeoutSeconds` | `5` | Seconds one check may take. |
+| `readinessProbe.failureThreshold` | `3` | Failed checks before the Service stops sending traffic to the pod. |
+| `startupProbe.enabled` | `false` | `true` adds a startup probe. It is a deadline: when it ends, the kubelet restarts the container. That stops a migration that runs longer and leaves the database dirty, and the gateway does not start until you fix it by hand. |
+| `startupProbe.periodSeconds` | `10` | Seconds between two checks. |
+| `startupProbe.timeoutSeconds` | `5` | Seconds one check may take. |
+| `startupProbe.failureThreshold` | `360` | Failed checks before the kubelet restarts the container: 1 hour with `periodSeconds: 10`. Set it above your longest migration. |
+
+A field you do not set gets the default above. A release from an older chart,
+upgraded with `--reuse-values`, has no probe values and gets the defaults too.
+
+With no handler, each probe opens a TCP connection to the container port `api`
+(8009). This works with TLS on or off and with any `API_URL` path. If you
+change the gateway's API port with `PORT`, set the same port in the probe. Set
+`httpGet`, `tcpSocket`, `exec` or `grpc` to replace the TCP check. Every other
+Kubernetes probe field goes to the pod as you write it. An `httpGet` probe must
+match the listener: the path is `<API_URL path>/api/healthz`, and with
+`TLS_CERT` and `TLS_KEY` set it needs `scheme: HTTPS`. If not, the pod never
+becomes Ready.
+
+```yaml
+readinessProbe:
+  httpGet:
+    path: /api/healthz
+    port: api
+    scheme: HTTPS
+```
+
 ## Entra ID without a client secret
 
 | Value | Default | Description |
@@ -58,19 +105,31 @@ rotated value replaces the stored one. None takes effect with
 The gateway pushes its own signals to an OTLP collector: sidecar handshakes,
 session event ingest, the database pool and API latency per route. It is push
 only; nothing scrapes the gateway. The keys are the standard `OTEL_*`
-variables, with the same transports as the sidecar `telemetry` block, so one
-collector serves both. A malformed value stops startup.
+variables with a `HOOP_` prefix, with the same transports as the sidecar
+`telemetry` block, so one collector serves both. A malformed value does not
+stop the gateway: it logs a warning and treats the value as unset. An invalid
+endpoint, or a CA file that cannot be read or holds no PEM certificate, turns
+the export off: the host trust store never replaces a CA you set.
+
+The gateway does not read the standard `OTEL_*` names. A platform can inject
+them into every pod (the EKS CloudWatch Observability add-on does), and an
+injected value must not stop or configure the gateway. At start the gateway
+removes every `OTEL_*` variable from its environment and logs their names,
+never their values. A `config.OTEL_*` key fails the chart render. Releases
+1.325.0 to 1.328.0 read the standard names: rename those keys to keep the
+export.
 
 | Value | Default | Description |
 |---|---|---|
-| `config.OTEL_EXPORTER_OTLP_ENDPOINT` | empty | Turns the export on. A URL (`http://otel-collector:4317`), or `host:port` for `grpc`. An `http://` URL sends in the clear. |
-| `config.OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | `grpc` or `http/protobuf`. |
-| `config.OTEL_EXPORTER_OTLP_HEADERS` | empty | `key=value,key2=value2`, values URL-encoded. Sent on every export: an `authorization` header for a vendor. |
-| `config.OTEL_EXPORTER_OTLP_INSECURE` | `false` | `true` sends a `host:port` endpoint in the clear. A URL's scheme decides for itself. |
-| `config.OTEL_EXPORTER_OTLP_CERTIFICATE` | host trust store | Path, inside the container, of a PEM file with the collector's CA. |
-| `config.OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Milliseconds one export may take. |
-| `config.OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Milliseconds between metric exports. |
-| `config.OTEL_TRACES_SAMPLER` | empty | Empty sends no spans. Else a standard sampler, such as `parentbased_traceidratio`. |
-| `config.OTEL_TRACES_SAMPLER_ARG` | `1` | The ratio of the `traceidratio` samplers, `0` to `1`. |
-| `config.OTEL_SERVICE_NAME` | `hoop-gateway` | `service.name` on every signal. |
-| `config.OTEL_RESOURCE_ATTRIBUTES` | empty | `key=value,...` added to every signal, such as `deployment.environment=prod`. |
+| `config.HOOP_OTEL_EXPORTER_OTLP_ENDPOINT` | empty | Turns the export on. A URL (`http://otel-collector:4317`), or `host:port` for `grpc`. An `http://` URL sends in the clear. |
+| `config.HOOP_OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | `grpc` or `http/protobuf`. |
+| `config.HOOP_OTEL_EXPORTER_OTLP_HEADERS` | empty | `key=value,key2=value2`, values URL-encoded. Sent on every export: an `authorization` header for a vendor. |
+| `config.HOOP_OTEL_EXPORTER_OTLP_INSECURE` | `false` | `true` sends a `host:port` endpoint in the clear. A URL's scheme decides for itself. |
+| `config.HOOP_OTEL_EXPORTER_OTLP_CERTIFICATE` | host trust store | Path, inside the container, of a PEM file with the collector's CA. A file that cannot be read or holds no PEM certificate turns the export off. |
+| `config.HOOP_OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Milliseconds one export may take. |
+| `config.HOOP_OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Milliseconds between metric exports. |
+| `config.HOOP_OTEL_TRACES_SAMPLER` | empty | Empty sends no spans. Else a standard sampler, such as `parentbased_traceidratio`. |
+| `config.HOOP_OTEL_TRACES_SAMPLER_ARG` | `1` | The ratio of the `traceidratio` samplers, `0` to `1`. |
+| `config.HOOP_OTEL_LOGS_EXPORTER` | empty | Empty or `none` sends no log records. `otlp` sends one log record per security audit log row, best effort. Without the endpoint it is not read. Another value is ignored with a warning. The record carries the actor subject, which is an email with local login and often with SAML. |
+| `config.HOOP_OTEL_SERVICE_NAME` | `hoop-gateway` | `service.name` on every signal. |
+| `config.HOOP_OTEL_RESOURCE_ATTRIBUTES` | empty | `key=value,...` added to every signal, such as `deployment.environment=prod`. |

@@ -254,3 +254,66 @@ func TestACheckWaitsForNoClientWrite(t *testing.T) {
 		t.Fatal("a refused check reached the upstream")
 	}
 }
+
+// inBand is cancelled on its own connection, and done at "Z" once cancelled.
+type inBand struct {
+	endsAt
+	cancelled bool
+}
+
+func (r *inBand) Cancel() []byte {
+	r.cancelled = true
+	return []byte("attn")
+}
+
+type stuckCancel struct{ endsAt }
+
+func (r *stuckCancel) Cancel() []byte { return make([]byte, 64<<20) }
+
+func TestAnInBandCancelTheUpstreamDoesNotReadEndsTheConnection(t *testing.T) {
+	f := newSideFixture(t)
+	f.pump()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- f.path.Exchange(ctx, []byte("check"), &stuckCancel{}, nil) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the exchange ended without an error")
+		}
+	case <-time.After(checkDrainTimeout + 2*time.Second):
+		t.Fatal("the cancel write was not bounded by the drain deadline")
+	}
+	select {
+	case <-f.ended:
+	default:
+		t.Fatal("the connection was not ended")
+	}
+}
+
+func TestATimedOutCheckIsCancelledInBandAndDrained(t *testing.T) {
+	f := newSideFixture(t)
+	f.pump()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	resp := &inBand{}
+	done := make(chan error, 1)
+	go func() { done <- f.path.Exchange(ctx, []byte("check"), resp, []byte("cancel")) }()
+	if got := readExactly(t, f.server, 9); string(got) != "checkattn" {
+		t.Fatalf("the upstream got %q", got)
+	}
+	if _, err := f.server.Write([]byte("ackZ")); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, policy.ErrCheckCancelled) {
+		t.Fatalf("got %v, want ErrCheckCancelled", err)
+	}
+	select {
+	case c := <-f.accepted:
+		t.Fatalf("a cancel connection was opened: %v", c.RemoteAddr())
+	default:
+	}
+}

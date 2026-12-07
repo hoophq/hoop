@@ -470,8 +470,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le, hoop_stage, hoop_engine) (rate(hoop_sidecar_statement_duration_seconds_bucket{hoop_lane=~\"$lane\"}[1m])))",
-          "legendFormat": "{{hoop_stage}} {{hoop_engine}}"
+          "expr": "histogram_quantile(0.99, sum by (le, hoop_stage, hoop_engine, service_version) (rate(hoop_sidecar_statement_duration_seconds_bucket{hoop_lane=~\"$lane\"}[1m])))",
+          "legendFormat": "{{hoop_stage}} {{hoop_engine}} {{service_version}}"
         }
       ],
       "fieldConfig": {
@@ -519,8 +519,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.50, sum by (le, hoop_stage, hoop_engine) (rate(hoop_sidecar_statement_duration_seconds_bucket{hoop_lane=~\"$lane\"}[1m])))",
-          "legendFormat": "{{hoop_stage}} {{hoop_engine}}"
+          "expr": "histogram_quantile(0.50, sum by (le, hoop_stage, hoop_engine, service_version) (rate(hoop_sidecar_statement_duration_seconds_bucket{hoop_lane=~\"$lane\"}[1m])))",
+          "legendFormat": "{{hoop_stage}} {{hoop_engine}} {{service_version}}"
         }
       ],
       "fieldConfig": {
@@ -617,8 +617,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le, hoop_lane, hoop_pairing) (rate(hoop_sidecar_statement_duration_seconds_bucket{hoop_lane=~\"$lane\", hoop_stage=\"upstream\"}[1m])))",
-          "legendFormat": "{{hoop_lane}} {{hoop_pairing}}"
+          "expr": "histogram_quantile(0.99, sum by (le, hoop_lane, hoop_pairing, service_version) (rate(hoop_sidecar_statement_duration_seconds_bucket{hoop_lane=~\"$lane\", hoop_stage=\"upstream\"}[1m])))",
+          "legendFormat": "{{hoop_lane}} {{hoop_pairing}} {{service_version}}"
         }
       ],
       "fieldConfig": {
@@ -666,8 +666,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.50, sum by (le, hoop_outcome) (rate(hoop_sidecar_statement_duration_seconds_bucket{hoop_lane=~\"$lane\", hoop_stage=\"review\"}[5m])))",
-          "legendFormat": "{{hoop_outcome}}"
+          "expr": "histogram_quantile(0.50, sum by (le, hoop_outcome, service_version) (rate(hoop_sidecar_statement_duration_seconds_bucket{hoop_lane=~\"$lane\", hoop_stage=\"review\"}[5m])))",
+          "legendFormat": "{{hoop_outcome}} {{service_version}}"
         }
       ],
       "fieldConfig": {

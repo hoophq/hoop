@@ -33,14 +33,14 @@ func TestSetPostgresFastMasking(t *testing.T) {
 	}
 }
 
-func TestSetPostgresMaskedTypedNull(t *testing.T) {
+func TestSetPostgresMaskedTypedPlaceholder(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
 		flags map[string]bool
 		want  string
 	}{
-		{name: "flag on", flags: map[string]bool{postgresMaskedTypedNullFlag: true}, want: "true"},
-		{name: "flag off", flags: map[string]bool{postgresMaskedTypedNullFlag: false}},
+		{name: "flag on", flags: map[string]bool{postgresMaskedTypedPlaceholderFlag: true}, want: "true"},
+		{name: "flag off", flags: map[string]bool{postgresMaskedTypedPlaceholderFlag: false}},
 		{name: "no snapshot from the gateway", flags: nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -50,10 +50,10 @@ func TestSetPostgresMaskedTypedNull(t *testing.T) {
 				a.flags.Update(map[string][]byte{pb.SpecFeatureFlagsKey: snapshot})
 			}
 			opts := map[string]string{}
-			a.setPostgresMaskedTypedNull(opts)
-			got, ok := opts["postgres_null_masked_typed_cells"]
+			a.setPostgresMaskedTypedPlaceholder(opts)
+			got, ok := opts["postgres_masked_typed_placeholders"]
 			if got != tt.want || ok != (tt.want != "") {
-				t.Fatalf("opts[postgres_null_masked_typed_cells] = %q (set=%v), want %q", got, ok, tt.want)
+				t.Fatalf("opts[postgres_masked_typed_placeholders] = %q (set=%v), want %q", got, ok, tt.want)
 			}
 		})
 	}

@@ -23,6 +23,7 @@ require (
 	github.com/getsentry/sentry-go v0.45.1
 	github.com/google/go-cmp v0.7.0
 	github.com/google/uuid v1.6.0
+	github.com/hoophq/hoop-openshell v0.1.1
 	github.com/hoophq/hoop/agent v0.0.0-20260730225053-339623147f24
 	github.com/hoophq/hoop/gateway v0.0.0-00010101000000-000000000000
 	github.com/hoophq/hoop/sidecar v0.0.0
@@ -32,9 +33,10 @@ require (
 	github.com/hoophq/hoop/sidecar/descriptors/gcs v0.0.0-00010101000000-000000000000
 	github.com/hoophq/hoop/sidecar/ica v0.0.0
 	github.com/hoophq/hoop/sidecar/mcpgateway v0.0.0
-	github.com/hoophq/hoop/sidecar/pii/alcatraz v0.0.0-00010101000000-000000000000
+	github.com/hoophq/hoop/sidecar/openshell v0.0.0
+	github.com/hoophq/hoop/sidecar/pii/alcatraz v0.0.0
 	github.com/hoophq/hoop/sidecar/telemetry/otlp v0.0.0-00010101000000-000000000000
-	github.com/hoophq/libhoop v0.0.0-20261126191547-f1c84d5799f6
+	github.com/hoophq/libhoop v0.0.0-20261204180610-bb837bbef72c
 	github.com/jackc/pgx/v5 v5.9.2
 	github.com/stretchr/testify v1.11.1
 	golang.org/x/crypto v0.56.0
@@ -323,6 +325,8 @@ replace github.com/hoophq/hoop/sidecar/descriptors/gcs => ../sidecar/descriptors
 replace github.com/hoophq/hoop/sidecar/mcp => ../sidecar/mcp
 
 replace github.com/hoophq/hoop/sidecar/mcpgateway => ../sidecar/mcpgateway
+
+replace github.com/hoophq/hoop/sidecar/openshell => ../sidecar/openshell
 
 replace github.com/hoophq/hoop/sidecar/ica => ../sidecar/ica
 

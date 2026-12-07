@@ -255,7 +255,7 @@ func newRuleLevel(cfg Config, level RiskLevel, lr LevelRules) (*ruleLevel, error
 				return nil, fmt.Errorf("sidecar/analyzer: risk %q guardrail %q does not deny on a match, "+
 					"so the AI cannot apply it", level, r.Name)
 			}
-			ev, err := cfg.compileGuardrail(r)
+			ev, err := cfg.compileLibraryGuardrail(r)
 			if err != nil {
 				return nil, fmt.Errorf("sidecar/analyzer: risk %q guardrail %q: %w", level, r.Name, err)
 			}
@@ -331,6 +331,15 @@ func (cfg Config) compileGuardrail(r policy.Rule) (policy.Evaluator, error) {
 		return cfg.CompileGuardrail(r)
 	}
 	return policy.NewRules([]policy.Rule{r})
+}
+
+// compileLibraryGuardrail compiles one existing guardrail through its own
+// injected compiler, or as compileGuardrail does when there is none.
+func (cfg Config) compileLibraryGuardrail(r policy.Rule) (policy.Evaluator, error) {
+	if cfg.CompileLibraryGuardrail != nil {
+		return cfg.CompileLibraryGuardrail(r)
+	}
+	return cfg.compileGuardrail(r)
 }
 
 // libraryEntry is one allowed rule as the prompt shows it.
@@ -943,7 +952,7 @@ func (e *Evaluator) ruleTurn(ctx context.Context, stmt inspect.Statement, ec *po
 	}
 	content := approvalContent(c.text, level, c.res.Title, e.cfg.Listener, stmt.Protocol, principal(ec))
 	memoKey := ruleMemoKey(rl, content)
-	if m, ok := e.cache.decision(c.key, memoKey); ok && m.rules != nil {
+	if m, ok := e.decision(c, memoKey); ok && m.rules != nil {
 		return ruleOutcome{decision: m.rules}
 	}
 	caller, ok := e.cfg.Provider.(ToolCaller)
@@ -963,7 +972,7 @@ func (e *Evaluator) ruleTurn(ctx context.Context, stmt inspect.Statement, ec *po
 	if err != nil {
 		return failedRules(rulesUndecided, err)
 	}
-	e.cache.remember(c.key, memoKey, agentMemo{rules: d})
+	e.remember(c, memoKey, agentMemo{rules: d})
 	return ruleOutcome{decision: d}
 }
 

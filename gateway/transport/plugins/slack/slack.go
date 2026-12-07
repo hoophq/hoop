@@ -3,6 +3,7 @@ package slack
 import (
 	"encoding/base64"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -77,7 +78,7 @@ func (p *slackPlugin) Name() string { return plugintypes.PluginSlackName }
 // Slack hands each click to one open socket, so the replica handling a click
 // is rarely the one that posted the message it rewrites.
 func (p *slackPlugin) startSlackServiceInstance(orgID string, cfg *slackConfig) error {
-	opts := []slack.Option{slack.WithMessageStoreIn(models.DB)}
+	opts := []slack.Option{slack.WithMessageStoreIn(models.DB), slack.WithLookupByEmail(cfg.lookupByEmail)}
 	socket := p.holdSocketSlot(orgID)
 	log.Infof("starting slack service instance for org %v, socket=%v", orgID, socket)
 	ss, err := slack.New(
@@ -292,7 +293,8 @@ func (p *slackPlugin) OnUpdate(oldState, newState plugintypes.PluginResource) er
 
 			}
 			if oldSlackConfig.slackAppToken != newSlackConfig.slackAppToken ||
-				oldSlackConfig.slackBotToken != newSlackConfig.slackBotToken {
+				oldSlackConfig.slackBotToken != newSlackConfig.slackBotToken ||
+				oldSlackConfig.slackChannel != newSlackConfig.slackChannel {
 				log.Warnf("configuration has changed, (re)starting slack instance %v", newState.GetOrgID())
 				if slackInstance != nil {
 					slackInstance.Close()
@@ -308,6 +310,14 @@ func (p *slackPlugin) OnUpdate(oldState, newState plugintypes.PluginResource) er
 					log.Warnf("failed to rollback the initialization of slack %v, reason=%v", oldState.GetOrgID(), err)
 				}
 				return err
+			} else if oldSlackConfig.lookupByEmail != newSlackConfig.lookupByEmail {
+				if live := slack.GetServiceInstance(newState.GetOrgID()); live != nil {
+					live.SetLookupByEmail(newSlackConfig.lookupByEmail)
+				}
+				if cur, ok := p.running[newState.GetOrgID()]; ok {
+					cur.cfg.lookupByEmail = newSlackConfig.lookupByEmail
+					p.running[newState.GetOrgID()] = cur
+				}
 			}
 		}
 	}
@@ -405,6 +415,7 @@ type slackConfig struct {
 	slackBotToken string
 	slackAppToken string
 	slackChannel  string
+	lookupByEmail bool
 }
 
 func parseSlackConfig(envVars map[string]string) (*slackConfig, error) {
@@ -414,10 +425,13 @@ func parseSlackConfig(envVars map[string]string) (*slackConfig, error) {
 	slackBotToken, _ := base64.StdEncoding.DecodeString(envVars["SLACK_BOT_TOKEN"])
 	slackAppToken, _ := base64.StdEncoding.DecodeString(envVars["SLACK_APP_TOKEN"])
 	slackChannel, _ := base64.StdEncoding.DecodeString(envVars["SLACK_CHANNEL"])
+	lookupRaw, _ := base64.StdEncoding.DecodeString(envVars["SLACK_LOOKUP_BY_EMAIL"])
+	lookupStr := strings.TrimSpace(string(lookupRaw))
 	sc := slackConfig{
 		slackBotToken: string(slackBotToken),
 		slackAppToken: string(slackAppToken),
 		slackChannel:  string(slackChannel),
+		lookupByEmail: strings.EqualFold(lookupStr, "true") || lookupStr == "1",
 	}
 	if sc.slackBotToken == "" || sc.slackAppToken == "" {
 		return nil, fmt.Errorf("missing required slack credentials")
