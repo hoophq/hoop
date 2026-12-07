@@ -143,6 +143,7 @@ Read the full list in [`sidecar/README.md`](sidecar/README.md#limits) before you
 - A client that negotiates TLS end to end past the sidecar leaves nothing to inspect. Terminate it on the listener (`downstream_tls`) or in a proxy in front.
 - An `ssh` listener records no keystrokes or output for `shell` and `pty`, so there is no replay.
 - An `mcp` listener reaches remote MCP servers only; a stdio server needs an HTTP wrapper.
+- The sidecar holds no upstream credential (the `ssh` relay excepted): it forwards the client's own login or `Authorization` header, so the application keeps the key and code that skips the sidecar still reaches the upstream. Credential support is coming.
 
 ## Use the gateway when the sidecar does not cover it
 
@@ -152,6 +153,7 @@ hoop.dev began as a gateway for human access to infrastructure. It still ships a
 - **Session recording and replay**, runbooks, or the web terminal.
 - **Resources the sidecar does not reach:** RDP, AWS SSM, generic TCP, custom command-line connections, or a stdio MCP server.
 - **Interactive SSH with replay**, which the sidecar `ssh` listener does not record.
+- **The upstream credential kept from the application:** the gateway holds it, so the application never has the key.
 - **PII detection on RDP screens** (feature flags `experimental.rdp_pii_detection` and `experimental.rdp_pii_guard`), which needs Microsoft Presidio and an OCR engine.
 
 On the gateway, data masking runs on the agent through `DLP_PROVIDER`: `alcatraz` (in process, no extra service), `mspresidio` (Microsoft Presidio) or `gcp` (Google Cloud DLP, used when `DLP_PROVIDER` is unset). Presidio is never required for the sidecar. [Gateway documentation](https://hoop.dev/docs/gateway/overview).
