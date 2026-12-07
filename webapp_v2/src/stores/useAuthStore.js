@@ -22,16 +22,18 @@ const AUTH0_LOGOUT_URL = 'https://hoophq.us.auth0.com/v2/logout'
 const AUTH0_CLIENT_ID = 'DatIOCxntNv8AZrQLVnLb3tr1Y3oVwGW'
 
 // CLJS :auth->logout: a multi-tenant org that does not use SAML also signs out
-// of Auth0, else the next sign-in reuses its session. Null for every other org.
+// of Auth0, else the next sign-in reuses its session. Null for every other org,
+// and for an unknown method: /logout resolves it and forces the next login.
 export function federatedLogoutUrl({ tenancyType, authMethod, origin }) {
-  if (tenancyType !== 'multitenant' || authMethod === 'saml') return null
+  if (tenancyType !== 'multitenant' || !authMethod || authMethod === 'saml') return null
   const params = new URLSearchParams({ client_id: AUTH0_CLIENT_ID, returnTo: `${origin}/login` })
   return `${AUTH0_LOGOUT_URL}?${params}&federated`
 }
 
 // Where /logout sends the browser: an IdP org must sign in again at the IdP.
+// Unknown goes to /idplogin, as CLJS: it shows the form when the org is local.
 export function postLogoutPath(authMethod) {
-  return !authMethod || authMethod === 'local' ? '/login' : '/idplogin'
+  return authMethod === 'local' ? '/login' : '/idplogin'
 }
 
 // The account a JWT names (`sub`), or null for an opaque token: some OIDC

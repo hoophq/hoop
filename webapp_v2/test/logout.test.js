@@ -30,6 +30,7 @@ describe('federatedLogoutUrl', () => {
     ['multitenant', 'saml'],
     ['selfhosted', 'oidc'],
     ['selfhosted', 'local'],
+    ['multitenant', null],
     [undefined, null],
   ])('leaves %s/%s to /logout', (tenancyType, authMethod) => {
     expect(federatedLogoutUrl({ tenancyType, authMethod, origin })).toBeNull()
@@ -39,8 +40,8 @@ describe('federatedLogoutUrl', () => {
 describe('postLogoutPath', () => {
   it.each([
     ['local', '/login'],
-    [null, '/login'],
-    [undefined, '/login'],
+    [null, '/idplogin'],
+    [undefined, '/idplogin'],
     ['oidc', '/idplogin'],
     ['saml', '/idplogin'],
   ])('%s goes to %s', (method, path) => {
@@ -83,5 +84,11 @@ describe('logout and signOut', () => {
     useAuthStore.getState().signOut()
     expect(storage.get('jwt-token')).toBeUndefined()
     expect(assign).toHaveBeenCalledWith(AUTH0)
+  })
+
+  it('sends a multi-tenant org with an unknown auth method to /logout', () => {
+    userState = { ...userState, user: { tenancy_type: 'multitenant' }, authMethod: null }
+    useAuthStore.getState().signOut()
+    expect(assign).toHaveBeenCalledWith('/logout')
   })
 })

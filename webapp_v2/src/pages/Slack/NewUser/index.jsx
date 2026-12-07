@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import PageLoader from '@/components/PageLoader'
+import { useSlackConnectStore } from '@/features/SlackConnect/store'
 import EmptyState from '@/layout/EmptyState'
 import { usersService } from '@/services/users'
 import SlackResult from '../SlackResult'
@@ -15,7 +16,10 @@ export default function SlackNewUser() {
     () =>
       usersService
         .updateSlackId(slackId)
-        .then(() => setStatus('saved'))
+        .then(() => {
+          useSlackConnectStore.getState().markLinked()
+          setStatus('saved')
+        })
         .catch((err) => {
           setError(err.response?.data?.message ?? err.message)
           setStatus('failed')
