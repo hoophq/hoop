@@ -7132,9 +7132,11 @@ Read these before writing a policy against it.
   originates it and still inspects. See [Upstream TLS](#upstream-tls).
 - **Statements are not transactions.** The gate evaluates each one
   independently, with no cross-statement session state.
-- **No upstream credential.** Except the `ssh` relay, a lane forwards the
-  client's own login or `Authorization` header and injects none of its own, so
-  the application holds the key and can skip the sidecar. Support is coming.
+- **No upstream credential.** A lane forwards the client's own login or
+  `Authorization` header and injects none of its own, so the application holds
+  the key and can skip the sidecar. Exceptions: the `ssh` relay holds stored
+  keys, and `upstream_tls` can hold an mTLS client certificate. Support is
+  coming.
 
 ## Testing
 
