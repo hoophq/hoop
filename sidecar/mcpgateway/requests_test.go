@@ -62,7 +62,7 @@ func TestResourcesAndPromptsAreJudged(t *testing.T) {
 	}
 	for _, a := range []struct{ method, params, want string }{
 		{"resources/read", fmt.Sprintf(`{"uri":%q}`, testupstream.CustomerScanURI), testupstream.CustomerScanURI},
-		{"prompts/get", `{"name":"review_code","arguments":{"lang":"go"}}`, "Review this go change."},
+		{"prompts/get", `{"name":"review_code","arguments":{"lang":"\u0067o"}}`, "Review this go change."},
 		{"resources/list", "", testupstream.CustomerURI},
 		{"resources/templates/list", "", "resourceTemplates"},
 	} {
@@ -79,8 +79,9 @@ func TestResourcesAndPromptsAreJudged(t *testing.T) {
 	if !slices.Equal(calls, want) {
 		t.Errorf("judged %v, want %v", calls, want)
 	}
+	// Sent as "go": a guardrail reads the arguments decoded, as the server does.
 	if !strings.Contains(ln.session(0).everything(), `{"lang":"go"}`) {
-		t.Error("the prompt arguments did not reach the lane")
+		t.Error("the prompt arguments did not reach the lane decoded")
 	}
 }
 
@@ -123,6 +124,9 @@ func TestUnreadableRequestParamsAreRefused(t *testing.T) {
 		{"resources/read", fmt.Sprintf(`{"uri":"customer://1","URI":%q}`, testupstream.CustomerURI), "differ only in case"},
 		{"prompts/get", `{"name":""}`, "a string name is required"},
 		{"prompts/get", `[]`, "params are not an object"},
+		{"resources/read", `{"URI":"customer://1"}`, `"URI" is "uri" in another case`},
+		{"prompts/get", `{"name":"review_code","Arguments":{"lang":"go"}}`, `"Arguments" is "arguments" in another case`},
+		{"tools/call", `{"name":"echo","Arguments":{"text":"x"}}`, `"Arguments"`},
 	} {
 		r := c.rpc(t, p.method, p.params)
 		if r.Error == nil || r.Error.Code != -32602 || !strings.Contains(r.Error.Message, p.want) {

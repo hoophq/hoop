@@ -9,6 +9,7 @@ import {
   GUARDRAIL_RULE_TYPES,
   REVIEW_ACTION,
   analyzerActionsFor,
+  mcpListFilled,
   mcpListKey,
   operationsFor,
   ruleTypesFor,
@@ -101,6 +102,12 @@ describe('an mcp lane', () => {
     expect(mcpListKey('mcp_resource', 'deny')).toBe('resources')
     expect(mcpListKey('mcp_prompt', 'deny')).toBe('prompts')
     expect(mcpListKey('mcp_prompt', 'allow')).toBe('allow')
+  })
+
+  it('finds an MCP rule whose picked list is empty', () => {
+    expect(mcpListFilled({ type: 'mcp_resource', mcpList: 'deny', resources: ['file:///etc/*'] })).toBe(true)
+    expect(mcpListFilled({ type: 'mcp_resource', mcpList: 'deny', resources: [' '], allow: ['x'] })).toBe(false)
+    expect(mcpListFilled({ type: 'mcp_prompt', mcpList: 'allow', prompts: ['x'] })).toBe(false)
   })
 
   it('names the URIs and prompts of listener mcp_resource and mcp_prompt rules', () => {

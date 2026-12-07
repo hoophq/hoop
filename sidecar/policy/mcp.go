@@ -121,8 +121,44 @@ func globsMatch(globs []string, name string) bool {
 //
 // The URI is also split and decoded by hand, keeping an invalid escape as
 // text, as WHATWG URL parsers and Python's unquote do: url.Parse refuses
-// file:///%zz/../etc/passwd, which those servers read as /etc/passwd.
+// file:///%zz/../etc/passwd, which those servers read as /etc/passwd. The
+// forms of whatwgURI(uri) are added too.
 func resourceForms(uri string) []string {
+	forms := uriForms(uri)
+	if w := whatwgURI(uri); w != uri {
+		for _, f := range uriForms(w) {
+			if !slices.Contains(forms, f) {
+				forms = append(forms, f)
+			}
+		}
+	}
+	return forms
+}
+
+// whatwgURI rewrites uri as a WHATWG URL parser, such as Node's new URL, reads
+// it before parsing: leading and trailing controls and spaces trimmed, tabs
+// and line breaks removed, and a backslash before the query read as a slash
+// in a special scheme.
+func whatwgURI(uri string) string {
+	w := strings.TrimFunc(uri, func(r rune) bool { return r <= ' ' })
+	w = strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(w)
+	i := strings.IndexByte(w, ':')
+	if i <= 0 {
+		return w
+	}
+	switch strings.ToLower(w[:i]) {
+	case "file", "http", "https", "ws", "wss", "ftp":
+	default:
+		return w
+	}
+	end := len(w)
+	if j := strings.IndexAny(w, "?#"); j >= 0 {
+		end = j
+	}
+	return strings.ReplaceAll(w[:end], `\`, "/") + w[end:]
+}
+
+func uriForms(uri string) []string {
 	forms := []string{uri}
 	add := func(s string) {
 		if !slices.Contains(forms, s) {
@@ -138,7 +174,11 @@ func resourceForms(uri string) []string {
 	if !ok {
 		return forms
 	}
-	if p = percentDecode(p); !strings.HasPrefix(p, "/") {
+	p = percentDecode(p)
+	if scheme == "file" && authority == "" && !strings.HasPrefix(p, "/") {
+		p = "/" + p // file:etc/passwd is file:///etc/passwd to a WHATWG parser
+	}
+	if !strings.HasPrefix(p, "/") {
 		return forms
 	}
 	p = cleanPath(p)

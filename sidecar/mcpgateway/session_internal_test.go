@@ -139,22 +139,39 @@ func TestAnUnreadableListIsWithheld(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := built.(*server)
-	for _, c := range []struct{ method, result string }{
-		{mcpwire.MethodResourcesList, `{"resources":[{"uri":"file:///a"},{"name":"no uri"}]}`},
-		{mcpwire.MethodResourcesList, `{"resources":"none"}`},
-		{mcpwire.MethodPromptsList, `{}`},
-		{mcpwire.MethodPromptsList, `{"prompts":[{"name":7}]}`},
+	const errField = `"error":{"code":-32603,"message":"boom"}`
+	for _, c := range []struct{ method, response string }{
+		{mcpwire.MethodResourcesList, `"result":{"resources":[{"uri":"file:///a"},{"name":"no uri"}]}`},
+		{mcpwire.MethodResourcesList, `"result":{"resources":"none"}`},
+		{mcpwire.MethodPromptsList, `"result":{}`},
+		{mcpwire.MethodPromptsList, `"result":{"prompts":[{"name":7}]}`},
+		{mcpwire.MethodResourcesList, errField + `,"result":{"resources":[{"uri":"file:///a"}]}`},
+		{mcpwire.MethodPromptsList, errField + `,"Result":{"prompts":[{"name":"a"}]}`},
+		{mcpwire.MethodResourcesList, `"result":{"resources":[],"Resources":[{"uri":"file:///a"}]}`},
+		{mcpwire.MethodResourcesList, `"result":{"Resources":[{"uri":"file:///a"}]}`},
+		{mcpwire.MethodResourcesList, `"result":{"resources":[{"uri":"file:///ok","URI":"file:///a"}]}`},
+		{mcpwire.MethodPromptsList, `"result":{"prompts":[{"Name":"a"}]}`},
 	} {
 		rec.acts = nil
-		m := &inspect.Msg{Dir: inspect.S2C, CorrelatedMethod: c.method,
-			Env: &jsonrpc.Message{ID: jsonrpc.ID{Raw: json.RawMessage("2")}, Result: json.RawMessage(c.result)}}
+		env, err := jsonrpc.Parse([]byte(`{"jsonrpc":"2.0","id":2,` + c.response + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := &inspect.Msg{Dir: inspect.S2C, CorrelatedMethod: c.method, Env: env}
 		d := (&hideCheck{s: s}).Inspect(context.Background(), session.New("m1", inspect.Identity{}), m)
 		if d.Verdict != inspect.Deny || !strings.Contains(d.Reason, c.method+" result unreadable") {
-			t.Errorf("%s %s: %+v", c.method, c.result, d)
+			t.Errorf("%s %s: %+v", c.method, c.response, d)
 		}
 		if len(rec.acts) != 1 || !strings.HasPrefix(rec.acts[0], "mcp_list_unreadable") {
-			t.Errorf("%s %s: activities %v", c.method, c.result, rec.acts)
+			t.Errorf("%s %s: activities %v", c.method, c.response, rec.acts)
 		}
+	}
+
+	rec.acts = nil
+	m := &inspect.Msg{Dir: inspect.S2C, CorrelatedMethod: mcpwire.MethodResourcesList,
+		Env: jsonrpc.NewError(jsonrpc.ID{Raw: json.RawMessage("2")}, -32603, "boom")}
+	if d := (&hideCheck{s: s}).Inspect(context.Background(), session.New("m1", inspect.Identity{}), m); d.Verdict != inspect.Allow || len(rec.acts) != 0 {
+		t.Errorf("an error alone: %+v, activities %v", d, rec.acts)
 	}
 }
 

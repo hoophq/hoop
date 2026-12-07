@@ -155,7 +155,8 @@ export const MCP_RULE_LISTS = {
       { value: 'allow', label: 'Allow only these tools' },
     ],
     placeholder: { deny: '*delete*', allow: 'get_*' },
-    description: '* matches any run of characters; case counts. A denied tool is also left out of tools/list.',
+    description:
+      '* matches any run of characters; case counts. A tool the rule refuses is also left out of tools/list; when Rego decides, it stays.',
   },
   mcp_resource: {
     deny: 'resources',
@@ -167,7 +168,7 @@ export const MCP_RULE_LISTS = {
     ],
     placeholder: { deny: 'file:///etc/*', allow: 'file:///srv/public/*' },
     description:
-      '* matches any run of characters; case counts. A URI is also judged with its escapes decoded and its dot segments resolved. A denied resource is also left out of resources/list.',
+      '* matches any run of characters; case counts. A URI is also judged with its escapes decoded and its dot segments resolved. A resource the rule refuses is also left out of resources/list; when Rego decides, it stays.',
   },
   mcp_prompt: {
     deny: 'prompts',
@@ -178,12 +179,16 @@ export const MCP_RULE_LISTS = {
       { value: 'allow', label: 'Allow only these prompts' },
     ],
     placeholder: { deny: '*secret*', allow: 'review_*' },
-    description: '* matches any run of characters; case counts. A denied prompt is also left out of prompts/list.',
+    description:
+      '* matches any run of characters; case counts. A prompt the rule refuses is also left out of prompts/list; when Rego decides, it stays.',
   },
 }
 
 // The rule key a picked MCP list edits.
 export const mcpListKey = (type, list) => (list === 'allow' ? 'allow' : MCP_RULE_LISTS[type]?.deny)
+
+// The sidecar refuses an MCP rule whose picked list is empty.
+export const mcpListFilled = (rule) => (rule[mcpListKey(rule.type, rule.mcpList)] ?? []).some((v) => v.trim() !== '')
 
 // ---------------------------------------------------------------------------
 // Data masking

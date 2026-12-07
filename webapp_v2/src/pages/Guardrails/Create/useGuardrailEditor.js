@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import { showSnackbar } from '@/utils/snackbar'
 import { AGENT_GUARDRAIL_TYPES, guardrailAgentBlockers } from '@/utils/ruleSupport'
-import { MCP_RULE_LISTS, mcpListKey, operationsFor, ruleTypesFor } from '@/pages/sidecarRuleVocabulary'
+import { MCP_RULE_LISTS, mcpListFilled, mcpListKey, operationsFor, ruleTypesFor } from '@/pages/sidecarRuleVocabulary'
 import { useGuardrailsStore } from '../store'
 
 export const emptyRule = () => ({
@@ -146,6 +146,12 @@ export function useGuardrailEditor({ guardrail, id, isEdit, targets: seed = [], 
     const named = rules.filter((r) => r.name.trim() !== '')
     if (named.length === 0) {
       showSnackbar({ level: 'error', text: 'Give every rule a name, or remove it.' })
+      return false
+    }
+    const emptyMCP = rules.findIndex((r) => r.name.trim() !== '' && MCP_RULE_LISTS[r.type] && !mcpListFilled(r))
+    if (emptyMCP !== -1) {
+      const { names } = MCP_RULE_LISTS[rules[emptyMCP].type]
+      showSnackbar({ level: 'error', text: `Rule ${emptyMCP + 1} lists no ${names.toLowerCase()}.` })
       return false
     }
     const badOutput = rules.findIndex((r) => r.direction === 'output' && !AGENT_GUARDRAIL_TYPES.includes(r.type))

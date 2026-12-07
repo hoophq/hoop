@@ -4487,6 +4487,12 @@ guardrails:
   `file:///<path>`, whatever its host: `file:/etc/passwd`,
   `file://localhost/etc/passwd` and `file://fileserver/etc/passwd` match
   too.
+- A URI is also judged as a WHATWG parser such as Node's `new URL` reads it:
+  outer spaces and controls trimmed, tabs and line breaks removed, `\` read
+  as `/` in `file`, `http(s)`, `ws(s)` and `ftp` URIs, and `file:etc/passwd`
+  read as `file:///etc/passwd`.
+- An `mcp_resource` rule can block more than the server would: `%2F` is
+  judged as `/` in any scheme.
 - Case counts: `file:///ETC/passwd` does not match `file:///etc/*`. In
   front of a case-insensitive file system, use `allow`.
 - An enforcing rule leaves its denied entries out of `resources/list` and

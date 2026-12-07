@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -562,19 +563,46 @@ var (
 // still hold.
 func redactContentMetadata(md map[string]string) map[string]string {
 	var out map[string]string
-	for _, key := range contentMetadataKeys {
-		v, ok := md[key]
-		if !ok || v == "" {
-			continue
-		}
+	set := func(key, v string) {
 		if out == nil {
 			out = make(map[string]string, len(md))
 			maps.Copy(out, md)
 		}
-		out[key] = fingerprint(v)
+		out[key] = v
+	}
+	for _, key := range contentMetadataKeys {
+		if v := md[key]; v != "" {
+			set(key, fingerprint(v))
+		}
+	}
+	if v := md[inspect.MetadataMCPResource]; v != "" {
+		if r := redactResourceURI(v); r != v {
+			set(inspect.MetadataMCPResource, r)
+		}
 	}
 	if out == nil {
 		return md
 	}
 	return out
+}
+
+// redactResourceURI keeps a resource URI's scheme, host and path, the
+// identifier, as redactHTTPContent keeps Path, and fingerprints its user
+// info, query and fragment, where a credential rides.
+func redactResourceURI(uri string) string {
+	base, rest := uri, ""
+	if i := strings.IndexAny(uri, "?#"); i >= 0 {
+		base, rest = uri[:i], uri[i+1:]
+		rest = uri[i:i+1] + fingerprint(rest)
+	}
+	if i := strings.Index(base, "://"); i >= 0 {
+		auth := base[i+3:]
+		if j := strings.IndexByte(auth, '/'); j >= 0 {
+			auth = auth[:j]
+		}
+		if at := strings.LastIndexByte(auth, '@'); at >= 0 {
+			base = base[:i+3] + fingerprint(auth[:at]) + base[i+3+at:]
+		}
+	}
+	return base + rest
 }

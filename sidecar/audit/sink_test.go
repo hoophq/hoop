@@ -828,3 +828,32 @@ func TestRedactStatementsCoversContentMetadata(t *testing.T) {
 		t.Error("the sink redacted the caller's own map")
 	}
 }
+
+// An MCP resource URI is the identifier and stays readable, except where a
+// credential rides: its user info, query and fragment.
+func TestRedactStatementsCoversResourceURICredentials(t *testing.T) {
+	for uri, keep := range map[string]string{
+		"https://svc:hunter2@api.example/v1/doc?token=abc123#frag": "@api.example/v1/doc?sha256:",
+		"secret://db/password?key=abc123":                          "secret://db/password?sha256:",
+		"file:///srv/public/readme.md":                             "file:///srv/public/readme.md",
+	} {
+		var buf bytes.Buffer
+		sink := NewJSONLSink(&buf, SinkOptions{RedactStatements: true})
+		meta := map[string]string{inspect.MetadataMCPResource: uri}
+		if err := sink.Write(context.Background(), Event{Kind: KindStatement, Statement: uri, Metadata: meta}); err != nil {
+			t.Fatal(err)
+		}
+		line := buf.String()
+		for _, secret := range []string{"hunter2", "abc123", "frag"} {
+			if strings.Contains(line, secret) {
+				t.Errorf("%s: %q written in the clear:\n%s", uri, secret, line)
+			}
+		}
+		if !strings.Contains(line, keep) {
+			t.Errorf("%s: want %q kept:\n%s", uri, keep, line)
+		}
+		if meta[inspect.MetadataMCPResource] != uri {
+			t.Errorf("%s: the sink redacted the caller's own map", uri)
+		}
+	}
+}

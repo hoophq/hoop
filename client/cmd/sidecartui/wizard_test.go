@@ -210,6 +210,34 @@ func TestTheMCPToolFormBuildsAValidRule(t *testing.T) {
 	}
 }
 
+// An mcp lane judges resources/read and prompts/get as get, so its rules can
+// name the operation.
+func TestAnMCPLaneOffersGet(t *testing.T) {
+	ops := opsFor("mcp")
+	for _, op := range []string{"call", "get", "show"} {
+		if !slices.Contains(ops, op) {
+			t.Errorf("opsFor(mcp) = %v, want %s", ops, op)
+		}
+	}
+	if slices.Contains(ops, "post") {
+		t.Errorf("opsFor(mcp) = %v offers an HTTP method", ops)
+	}
+}
+
+// A resource URI with a comma survives an edit and a save as one entry.
+func TestAResourceURIWithACommaRoundTrips(t *testing.T) {
+	in := policy.Rule{Name: "r", Type: policy.MatchMCPResource}
+	in.Resources = []string{"secret://db/a,b", "file:///etc/*"}
+	f := ruleForm(in, "mcp", false, false)
+	r, err := ruleFromForm(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(r.Resources, in.Resources) {
+		t.Errorf("resources = %q, want %q", r.Resources, in.Resources)
+	}
+}
+
 func TestMaskFormRoundTrips(t *testing.T) {
 	in := alcatraz.Rule{Name: "cards", Entities: []string{"CREDIT_CARD"}, Strategy: alcatraz.StrategyPartial, KeepLast: 4, MaskChar: '#'}
 	out, err := maskFromForm(maskForm(in, false))
