@@ -7092,8 +7092,9 @@ Read these before writing a policy against it.
   the request the audit trail already recorded. Key a response-side SQL rule on
   `Result`, not on `Operation`.
 - **PII detection is neither sound nor complete.** A checksum-verified
-  identifier is solid; everything else is a pattern. Detecting a name column
-  takes NER, which this module does not wire, and a caller can split a value
+  identifier is solid; everything else is a pattern. Detecting a name takes
+  the NER model, which runs only with a `pii.ner` block (see [Names, places
+  and organizations](#names-places-and-organizations-ner)), and a caller can split a value
   across two responses. Masking raises the cost of accidental exposure. It
   does not replace withholding access to the table.
 - **The codec decodes HTTP/1.1 only.** An http lane terminates HTTP/2 itself

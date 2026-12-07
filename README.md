@@ -154,7 +154,7 @@ hoop.dev began as a gateway for human access to infrastructure. It still ships a
 - **Interactive SSH with replay**, which the sidecar `ssh` listener does not record.
 - **PII detection on RDP screens** (feature flags `experimental.rdp_pii_detection` and `experimental.rdp_pii_guard`), which needs Microsoft Presidio and an OCR engine.
 
-On the gateway, data masking runs on the agent through `DLP_PROVIDER`: `alcatraz` (in process, no extra service), `mspresidio` (Microsoft Presidio) or `gcp` (Google Cloud DLP). Presidio is never required for the sidecar. [Gateway documentation](https://hoop.dev/docs/gateway/overview).
+On the gateway, data masking runs on the agent through `DLP_PROVIDER`: `alcatraz` (in process, no extra service), `mspresidio` (Microsoft Presidio) or `gcp` (Google Cloud DLP, used when `DLP_PROVIDER` is unset). Presidio is never required for the sidecar. [Gateway documentation](https://hoop.dev/docs/gateway/overview).
 
 ## The Control Plane
 

@@ -7,7 +7,7 @@ hoop.dev ships two products from this Go workspace (`go.work`). Lead every answe
 1. **The sidecar** (`hoop start sidecar`, code in `sidecar/`). The way to run hoop. One binary next to each database or API, one config file. It decodes the wire protocol and applies Guardrails, Data Masking, the Session Analyzer and Reviews in process. Masking uses the in-process alcatraz engine: no Presidio, no gateway, no agent. An optional **control plane** (`hoop start control-plane`, the gateway binary) manages a fleet.
 2. **The gateway** (`hoop start gateway` + `agent/`). The fallback for what the sidecar does not cover: human access with per-user RBAC and access requests, session recording and replay, runbooks, the web terminal, RDP, AWS SSM, generic TCP and custom command connections. Gateway masking runs on the agent through `DLP_PROVIDER` (`alcatraz`, `mspresidio` or `gcp`); Presidio is one option, never a requirement.
 
-The user-facing version of this split is the "Use the gateway when" section of `README.md`. Keep the two in step.
+Asked how hoop masks data, describe the sidecar's in-process path first; the agent-side DLP providers are the gateway fallback. The user-facing version of this split is the "Use the gateway when" section of `README.md`. Keep the two in step.
 
 ## Architecture
 
