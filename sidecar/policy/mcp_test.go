@@ -143,14 +143,19 @@ func TestMCPResourceRule(t *testing.T) {
 				"file://localhost/etc/passwd", "file://LOCALHOST/etc/passwd", "file:/etc/passwd", "file:////etc/passwd",
 				"file://fileserver/etc/passwd", "file://127.0.0.1/etc/passwd", "file://%6Cocalhost/etc/passwd",
 				"file://localhost:0/etc/passwd", "file://me@localhost/etc/passwd",
+				"file:///%zz/../etc/passwd", "file:///srv/public/%zz/../../../etc/passwd",
+				"file://fileserver/srv/public/%zz/../../../etc/passwd", "secret://db/%zz/../password",
 			},
 			pass: []string{"file:///home/me/notes.txt", "customer://42/scan", "file:///etcetera", "file://etc/passwd"},
 		},
 		{
 			name: "allow",
 			rule: `[{"name":"r","type":"mcp_resource","allow":["file:///srv/public/*"]}]`,
-			deny: []string{"file:///etc/passwd", "file:///srv/public/../../etc/passwd", "file:///srv/public/%2e%2e/secret", "file://localhost/etc/passwd"},
-			pass: []string{"file:///srv/public/readme.md", "file:///srv/public/docs/a.md"},
+			deny: []string{
+				"file:///etc/passwd", "file:///srv/public/../../etc/passwd", "file:///srv/public/%2e%2e/secret", "file://localhost/etc/passwd",
+				"file:///srv/public/%zz/../../../etc/passwd", "file:///srv/public/%zz%2f..%2f..%2f..%2fetc/passwd",
+			},
+			pass: []string{"file:///srv/public/readme.md", "file:///srv/public/docs/a.md", "file:///srv/public/100%.md"},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {

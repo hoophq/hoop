@@ -117,8 +117,11 @@ func globsMatch(globs []string, name string) bool {
 // escapes decoded and its dot segments resolved, and a file URI's path alone
 // as file:///path. A server reads any of them, so a deny matches any form and
 // an allow needs all. The path form exists because RFC 8089 names one file by
-// file:/p and file://localhost/p, and many servers ignore the host; it is read
-// by hand, as url.Parse refuses hosts such as %6Cocalhost.
+// file:/p and file://localhost/p, and many servers ignore the host.
+//
+// The URI is also split and decoded by hand, keeping an invalid escape as
+// text, as WHATWG URL parsers and Python's unquote do: url.Parse refuses
+// file:///%zz/../etc/passwd, which those servers read as /etc/passwd.
 func resourceForms(uri string) []string {
 	forms := []string{uri}
 	add := func(s string) {
@@ -131,34 +134,70 @@ func resourceForms(uri string) []string {
 		n.Path, n.RawPath = cleanPath(u.Path), ""
 		add(n.String())
 	}
-	if p, ok := filePath(uri); ok {
+	scheme, authority, p, rest, ok := splitURI(uri)
+	if !ok {
+		return forms
+	}
+	if p = percentDecode(p); !strings.HasPrefix(p, "/") {
+		return forms
+	}
+	p = cleanPath(p)
+	add(scheme + ":" + authority + p + rest)
+	if scheme == "file" {
 		add("file://" + p)
 	}
 	return forms
 }
 
-// filePath returns the decoded, cleaned path of a file URI, without its
-// authority, query and fragment.
-func filePath(uri string) (string, bool) {
-	if len(uri) < 5 || !strings.EqualFold(uri[:5], "file:") {
-		return "", false
+// splitURI splits uri into its lowercased scheme, its authority with the
+// leading "//" (or none), its path, and its query and fragment.
+func splitURI(uri string) (scheme, authority, p, rest string, ok bool) {
+	i := strings.IndexByte(uri, ':')
+	if i <= 0 {
+		return "", "", "", "", false
 	}
-	rest := uri[5:]
-	if strings.HasPrefix(rest, "//") {
-		i := strings.IndexByte(rest[2:], '/')
-		if i < 0 {
-			return "", false
+	scheme, p = strings.ToLower(uri[:i]), uri[i+1:]
+	if strings.HasPrefix(p, "//") {
+		j := strings.IndexAny(p[2:], "/?#")
+		if j < 0 {
+			j = len(p) - 2
 		}
-		rest = rest[2+i:]
+		authority, p = p[:2+j], p[2+j:]
 	}
-	if i := strings.IndexAny(rest, "?#"); i >= 0 {
-		rest = rest[:i]
+	if j := strings.IndexAny(p, "?#"); j >= 0 {
+		p, rest = p[:j], p[j:]
 	}
-	p, err := url.PathUnescape(rest)
-	if err != nil || !strings.HasPrefix(p, "/") {
-		return "", false
+	return scheme, authority, p, rest, true
+}
+
+// percentDecode decodes every valid %XX escape of s and keeps any other % as
+// text.
+func percentDecode(s string) string {
+	unhex := func(c byte) (byte, bool) {
+		switch {
+		case '0' <= c && c <= '9':
+			return c - '0', true
+		case 'a' <= c && c <= 'f':
+			return c - 'a' + 10, true
+		case 'A' <= c && c <= 'F':
+			return c - 'A' + 10, true
+		}
+		return 0, false
 	}
-	return cleanPath(p), true
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			hi, ok1 := unhex(s[i+1])
+			lo, ok2 := unhex(s[i+2])
+			if ok1 && ok2 {
+				b.WriteByte(hi<<4 | lo)
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 // cleanPath resolves the dot segments of p and keeps its trailing slash.
