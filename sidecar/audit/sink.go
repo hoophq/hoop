@@ -589,8 +589,9 @@ func redactContentMetadata(md map[string]string) map[string]string {
 // redactResourceURI keeps a resource URI's scheme, host and path, the
 // identifier, as redactHTTPContent keeps Path, and fingerprints its user
 // info, query and fragment, where a credential rides. When a parser could
-// find user info this cannot place (controls, a backslash, no "//" or no
-// host before an @), the whole URI before the query goes.
+// find user info this cannot place (controls, a backslash, no "//" right
+// after the scheme, or no host before an @ outside file:), the whole URI
+// before the query goes.
 func redactResourceURI(uri string) string {
 	base, rest := uri, ""
 	if i := strings.IndexAny(uri, "?#"); i >= 0 {
@@ -599,20 +600,24 @@ func redactResourceURI(uri string) string {
 	if !strings.Contains(base, "@") {
 		return base + rest
 	}
-	i := strings.Index(base, "://")
-	if i < 0 || strings.ContainsFunc(base, func(r rune) bool { return r <= ' ' || r == '\\' }) {
-		return fingerprint(base) + rest
+	whole := fingerprint(base) + rest
+	colon := strings.IndexByte(base, ':')
+	if colon <= 0 || strings.ContainsFunc(base, func(r rune) bool { return r <= ' ' || r == '\\' }) {
+		return whole
 	}
-	auth := base[i+3:]
+	scheme, after := strings.ToLower(base[:colon]), base[colon+1:]
+	if !strings.HasPrefix(after, "//") {
+		return whole
+	}
+	auth, path := after[2:], ""
 	if j := strings.IndexByte(auth, '/'); j >= 0 {
-		auth = auth[:j]
+		auth, path = auth[:j], auth[j:]
 	}
-	at := strings.LastIndexByte(auth, '@')
-	switch {
-	case at >= 0:
-		return base[:i+3] + fingerprint(auth[:at]) + base[i+3+at:] + rest
-	case auth == "":
-		return fingerprint(base) + rest // https:///user:pass@host skips the slashes
+	if at := strings.LastIndexByte(auth, '@'); at >= 0 {
+		return base[:colon+3] + fingerprint(auth[:at]) + auth[at:] + path + rest
+	}
+	if auth == "" && scheme != "file" {
+		return whole // https:///user:pass@host: a special scheme skips the slashes
 	}
 	return base + rest
 }

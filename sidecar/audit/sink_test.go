@@ -842,6 +842,8 @@ func TestRedactStatementsCoversResourceURICredentials(t *testing.T) {
 		"https:\x5c\x5csvc:hunter2@api.example/doc":     `"mcp.resource":"sha256:`,
 		"https:svc:hunter2@api.example/doc":             `"mcp.resource":"sha256:`,
 		"https:///svc:hunter2@api.example/doc?x=abc123": `"mcp.resource":"sha256:`,
+		"https:svc:hunter2@api.example/a://b":           `"mcp.resource":"sha256:`,
+		"file:///srv/@team/report":                      "file:///srv/@team/report",
 	} {
 		var buf bytes.Buffer
 		sink := NewJSONLSink(&buf, SinkOptions{RedactStatements: true})

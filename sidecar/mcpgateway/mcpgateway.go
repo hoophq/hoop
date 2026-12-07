@@ -891,7 +891,7 @@ func repeatedKey(v json.RawMessage) error {
 			}
 			k, _ := tok.(string)
 			if stack[n-1].keys[k] {
-				return fmt.Errorf("key %q repeats", k)
+				return errors.New("an argument key repeats")
 			}
 			stack[n-1].keys[k], stack[n-1].wantKey = true, false
 			continue
