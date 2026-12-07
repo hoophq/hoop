@@ -2,10 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const getCurrentUser = vi.fn()
 const getSlackLink = vi.fn()
-const setUser = vi.fn()
+let currentUser
+const setUser = vi.fn((user) => (currentUser = user))
 vi.mock('@/services/auth', () => ({ authService: { getCurrentUser: () => getCurrentUser() } }))
 vi.mock('@/services/users', () => ({ usersService: { getSlackLink: () => getSlackLink() } }))
-vi.mock('@/stores/useUserStore', () => ({ useUserStore: { getState: () => ({ setUser }) } }))
+vi.mock('@/stores/useUserStore', () => ({ useUserStore: { getState: () => ({ user: currentUser, setUser }) } }))
 vi.mock('@/stores/useAuthStore', () => ({ useAuthStore: { subscribe: vi.fn() } }))
 vi.mock('@/utils/snackbar', () => ({ showSnackbar: vi.fn() }))
 
@@ -13,31 +14,27 @@ const { useSlackConnectStore } = await import('@/features/SlackConnect/store')
 const { canConnectSlack } = await import('@/features/SlackConnect/helpers')
 
 describe('markLinked', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     useSlackConnectStore.getState().reset()
     setUser.mockClear()
-  })
-
-  it('hides the menu item once /slack/user/new saved the link', async () => {
+    getCurrentUser.mockClear()
+    currentUser = { id: 'u1', role: 'admin', slack_id: '' }
     getSlackLink.mockResolvedValue({ data: { available: true, linked: false } })
     await useSlackConnectStore.getState().loadStatus('u1')
-    const before = { id: 'u1', slack_id: '' }
-    expect(canConnectSlack({ user: before, status: useSlackConnectStore.getState().status })).toBe(true)
-
-    getCurrentUser.mockResolvedValue({ id: 'u1', slack_id: 'S1' })
-    expect(await useSlackConnectStore.getState().markLinked()).toBe(true)
-    expect(setUser).toHaveBeenCalledWith({ id: 'u1', slack_id: 'S1' })
-    expect(canConnectSlack({ user: before, status: useSlackConnectStore.getState().status })).toBe(false)
   })
 
-  it('drops the answer for a user that signed out meanwhile', async () => {
-    let answer
-    getCurrentUser.mockReturnValue(new Promise((resolve) => (answer = resolve)))
-    const pending = useSlackConnectStore.getState().markLinked()
-    useSlackConnectStore.getState().reset()
-    answer({ id: 'u1', slack_id: 'S1' })
-    expect(await pending).toBe(false)
+  it('hides the menu item once /slack/user/new saved the link', () => {
+    expect(canConnectSlack({ user: currentUser, status: useSlackConnectStore.getState().status })).toBe(true)
+    useSlackConnectStore.getState().markLinked('u1', 'S1')
+    expect(currentUser).toEqual({ id: 'u1', role: 'admin', slack_id: 'S1' })
+    expect(canConnectSlack({ user: currentUser, status: useSlackConnectStore.getState().status })).toBe(false)
+    expect(getCurrentUser).not.toHaveBeenCalled()
+  })
+
+  it('leaves another account alone when the user changed during the save', () => {
+    currentUser = { id: 'u2', slack_id: '' }
+    useSlackConnectStore.getState().markLinked('u1', 'S1')
     expect(setUser).not.toHaveBeenCalled()
-    expect(useSlackConnectStore.getState().status).toBeNull()
+    expect(useSlackConnectStore.getState().status.linked).toBe(false)
   })
 })

@@ -36,23 +36,25 @@ export const useSlackConnectStore = create((set, get) => ({
   openModal: () => set({ modalOpened: true }),
   closeModal: () => set({ modalOpened: false }),
 
-  // The user is linked: the menu item goes away. False for a user that signed out meanwhile.
-  markLinked: async () => {
-    const requestId = statusRequestId
-    const userData = await authService.getCurrentUser().catch(() => null)
-    if (requestId !== statusRequestId) return false
-    if (userData?.id) useUserStore.getState().setUser(userData)
+  // /slack/user/new saved `slackId` for `userId`. No /userinfo read: another tab can
+  // hold another account's token. Ignored when this tab's user changed meanwhile.
+  markLinked: (userId, slackId) => {
+    const { user, setUser } = useUserStore.getState()
+    if (!userId || user?.id !== userId) return
+    setUser({ ...user, slack_id: slackId })
     set((state) => ({ status: { ...state.status, linked: true } }))
-    return true
   },
 
   // The live event and the poll both land here.
   confirmLinked: async () => {
     if (confirming) return
     confirming = true
+    const requestId = statusRequestId
     try {
-      if (!(await get().markLinked())) return
-      set({ modalOpened: false })
+      const userData = await authService.getCurrentUser().catch(() => null)
+      if (requestId !== statusRequestId) return
+      if (userData?.id) useUserStore.getState().setUser(userData)
+      set((state) => ({ status: { ...state.status, linked: true }, modalOpened: false }))
       showSnackbar({ level: 'success', text: 'Slack connected.' })
     } finally {
       confirming = false
