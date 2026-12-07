@@ -72,7 +72,7 @@ Sidecars and agents run on customer infrastructure and lag what we deploy. A cha
 | Gateway + agent | `make run-dev` | Reads `.env` (copy `.env.sample`). Cloud session: start `dockerd`, set `HOOP_RS_BUILD=0` and `HOOPDEV_CA_CERT` |
 | Control plane on the host | `make run-dev-control-plane` | Port 8019 unless `PORT` is set |
 | Gateway without Docker | `scripts/dev/run-sandbox.sh start` | Embedded PGlite (`POSTGRES_DB_URI=pglite:///<dir>`), one stack at a time |
-| Dev CLI | `make build-dev-client` | Output `$HOME/.hoop/dev/hoop` |
+| Dev CLI | `make build-dev-client` | Output `$HOME/.hoop/bin/hoop` |
 | Web app into the gateway | `make build-dev-webapp` | Then rerun `make run-dev` |
 | Frontend dev | `cd webapp_v2 && npm run dev:full` | Vite :5173 + shadow-cljs :8280; hard-reload after a CLJS edit |
 | OpenAPI | `make generate-openapi-docs` | After any API route or schema change |

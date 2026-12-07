@@ -166,8 +166,8 @@ The control plane is the gateway binary: `hoop start control-plane` starts the s
 
 ```bash
 make run-dev-postgres
-make run-dev                                                    # gateway on :8009
-cd webapp_v2 && npm run dev                                     # UI on :5173
+make run-dev-control-plane                                      # control plane on :8019
+cd webapp_v2 && API_URL=http://localhost:8019 npm run dev       # UI on :5173
 ```
 
 ## Why This Exists

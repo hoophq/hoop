@@ -145,13 +145,11 @@ cd webapp_v2 && API_URL=http://127.0.0.1:8109 npm run dev
 By default versioned clients are builded to strict connect via TLS. In order to build a client that permits connecting to remote hosts without TLS, execute the instruction below:
 
 ```sh
-# generate binary at $HOME/.hoop/dev/hoop
+# generate binary at $HOME/.hoop/bin/hoop
 make build-dev-client
 ```
 
-> Append `$HOME/.hoop/dev` to your `$PATH` in your profile to find commands when typing in your shell.
->
-> Note: `$HOME/.hoop/bin/hoop` is reserved as the active symlink managed by `hoop versions`; the dev binary lives in `$HOME/.hoop/dev/hoop` so the two workflows don't collide. Put `$HOME/.hoop/dev` first on `PATH` if you want your dev build to take precedence; put `$HOME/.hoop/bin` first if you want whatever `hoop versions sync` / `hoop versions upgrade` last installed.
+> `make build-dev-client` writes `$HOME/.hoop/bin/hoop`, the path `hoop versions` also manages. `scripts/dev/run-spiffe-agent.sh` still expects `$HOME/.hoop/dev/hoop`; set `HOOP_BIN` to point it at the dev build.
 
 ### Data Masking Setup
 

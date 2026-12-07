@@ -29,6 +29,7 @@ Configured through `models.ServerMiscConfig` (`private.serverconfig`, edited at 
 - `RDP_PII_SNAPSHOT_INTERVAL`, `RDP_PII_SCORE_THRESHOLD` and `EVENT_ROUTING_WORKERS` fall back to a default instead of failing.
 - `HOOP_LICENSE` is stored on the default org at every boot. Analytics mode at boot (`analytics.ModeAtBoot`): no valid enterprise license → `identified`; enterprise → `ANALYTICS_TRACKING` decides, unset keeps the stored mode. `HOOP_LICENSE`, `ANALYTICS_TRACKING=disabled` and `ORG_ID` are refused with `ORG_MULTI_TENANT`.
 - `ORG_ID` is the id the default org gets on a fresh database, so `API_KEY=<org-id>|<secret>` can be written before the first boot. An existing org with another id stops startup.
+- `DLP_MODE` is `best-effort` (the default) or `strict`; the agent treats any other value as `best-effort`.
 - Data masking on the agent: `DLP_PROVIDER` = `gcp` (the default, `GOOGLE_APPLICATION_CREDENTIALS_JSON`), `mspresidio` (`MSPRESIDIO_ANALYZER_URL`, `MSPRESIDIO_ANONYMIZER_URL`) or `alcatraz` (in process, no credentials). The RDP PII analyzer needs Presidio and OCR whatever the provider.
 
 ## Environment variables
@@ -50,6 +51,7 @@ Add, remove or rename an env var here (or anything read with `os.Getenv`) and ch
 
 ## API changes
 
+- `make swag-fmt` formats the Swagger annotations.
 - Swagger annotations on every new or changed handler, then `make generate-openapi-docs` (output `api/openapi/autogen/`, served at `/api/openapiv2.json` and `/api/openapiv3.json`).
 - One package per domain in `api/` (e.g. `api/connections/`).
 
@@ -74,3 +76,4 @@ A test that needs a migrated database calls `pglitetest.StartMigrated(t)` (`pgli
 - AI session analysis (`aianalyzer/`): OpenAI-compatible (`openai`, `azure-openai`, `custom`) and Anthropic.
 - Monitoring: Sentry, Honeycomb, Segment, Intercom; OTLP push when `HOOP_OTEL_EXPORTER_OTLP_ENDPOINT` is set (`telemetry/`).
 - Images: `Dockerfile` (production), `Dockerfile.dev`, `Dockerfile.tools` (agent tools). Charts: `deploy/helm-chart/chart/{gateway,agent,controlplane}`. Local compose: `deploy/docker-compose/docker-compose.yml`.
+- AWS CloudFormation template for the gateway platform: `deploy/aws/`.
