@@ -30,17 +30,18 @@ describe('Sentry', () => {
   })
 
   it('tries again after a failed start, and starts once', async () => {
-    const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
     vi.spyOn(console, 'error').mockImplementation(() => {})
     sentryInit.mockImplementationOnce(() => {
       throw new Error('blocked')
     })
     initSentry({ analyticsTracking: false })
-    await settle()
+    await vi.dynamicImportSettled()
+    expect(sentryInit).toHaveBeenCalledTimes(1)
     initSentry({ analyticsTracking: false })
-    await settle()
+    await vi.dynamicImportSettled()
+    expect(sentryInit).toHaveBeenCalledTimes(2)
     initSentry({ analyticsTracking: false })
-    await settle()
+    await vi.dynamicImportSettled()
     expect(sentryInit).toHaveBeenCalledTimes(2)
   })
 })
