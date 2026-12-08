@@ -71,9 +71,9 @@ func TestTheTrailSaysWhyTheCheckDidNotRunFully(t *testing.T) {
 		{"no table", sqlStmt("SELECT 1", inspect.OpSelect), nil,
 			analyzer.CheckSkipped, "the statement names no table", false, false},
 		{"skip hook", sqlStmt("SELECT * FROM orders", inspect.OpSelect, "orders"), func(f *fakeChecker) { f.skip = true },
-			analyzer.CheckSkipped, "the statement can change the role or a setting", false, false},
+			analyzer.CheckSkipped, "a check cannot run safely before this statement", false, false},
 		{"busy", sqlStmt("SELECT * FROM orders", inspect.OpSelect, "orders"), func(f *fakeChecker) { f.ready = false },
-			analyzer.CheckSkipped, "the connection was busy; cached facts only", false, false},
+			analyzer.CheckSkipped, "the connection was busy", false, false},
 		{"failed", sqlStmt("SELECT * FROM orders", inspect.OpSelect, "orders"),
 			func(f *fakeChecker) { f.err = errors.New("write tcp 10.0.0.9:5432: broken pipe") },
 			analyzer.CheckFailed, "the check failed; classified without it", false, true},
@@ -107,6 +107,59 @@ func TestTheTrailSaysWhyTheCheckDidNotRunFully(t *testing.T) {
 				t.Errorf("duration present %v, want %v", ok, tc.ms)
 			}
 		})
+	}
+}
+
+func TestABusyConnectionSaysCachedFactsOnlyWhenTheModelGotSome(t *testing.T) {
+	chk := bigOrders()
+	ev := checkEvaluator(t, &stubProvider{level: analyzer.RiskLow}, nil)
+	ev.EvaluateWith(sqlStmt("SELECT * FROM orders", inspect.OpSelect, "orders"), &policy.EvalContext{ResourceCheck: chk})
+	chk.ready = false
+	got := ev.EvaluateWith(sqlStmt("SELECT id FROM orders", inspect.OpSelect, "orders"), &policy.EvalContext{ResourceCheck: chk}).Annotations
+	if got[analyzer.MetadataResourceCheckReason] != "the connection was busy; cached facts only" ||
+		!strings.HasPrefix(got[analyzer.MetadataResourceCheck], "Table orders") {
+		t.Errorf("reason %q, check:\n%s", got[analyzer.MetadataResourceCheckReason], got[analyzer.MetadataResourceCheck])
+	}
+}
+
+func TestACachedPlanKeepsWhyItHasNoPlan(t *testing.T) {
+	chk := bigOrders()
+	chk.planErr = "the plan is too large"
+	ev := checkEvaluator(t, &stubProvider{level: analyzer.RiskLow}, nil)
+	stmt := sqlStmt("SELECT * FROM orders", inspect.OpSelect, "orders")
+	for i, status := range []analyzer.CheckStatus{analyzer.CheckPartial, analyzer.CheckCached} {
+		got := ev.EvaluateWith(stmt, &policy.EvalContext{ResourceCheck: chk}).Annotations
+		if got[analyzer.MetadataResourceCheckStatus] != string(status) || got[analyzer.MetadataResourceCheckReason] != "plan: the plan is too large" {
+			t.Errorf("evaluation %d: status %q, reason %q", i, got[analyzer.MetadataResourceCheckStatus], got[analyzer.MetadataResourceCheckReason])
+		}
+	}
+	if len(chk.wants) != 1 {
+		t.Fatalf("checks = %d, want the second from the cache", len(chk.wants))
+	}
+}
+
+func TestTheTrailKeepsOnlyTheLinesTheModelRead(t *testing.T) {
+	p := &stubProvider{level: analyzer.RiskLow}
+	chk := bigOrders()
+	f := chk.tables["orders"]
+	f.Indexes = append(f.Indexes, inspect.IndexFacts{Name: "orders_note", Definition: "btree (note) WHERE note = '" + strings.Repeat("x", 1500) + "'"})
+	chk.tables["orders"] = f
+	names := []string{"orders"}
+	for i := range 12 {
+		n := "t" + strconv.Itoa(i) + strings.Repeat("_", 40)
+		names = append(names, n)
+		chk.tables[n] = inspect.TableFacts{Name: n, Found: true, Resolved: true, Rows: 10, Bytes: 8192}
+	}
+	got := checkEvaluator(t, p, nil).EvaluateWith(sqlStmt("SELECT * FROM orders", inspect.OpSelect, names...),
+		&policy.EvalContext{ResourceCheck: chk}).Annotations[analyzer.MetadataResourceCheck]
+	in := lastContent(p)
+	for _, n := range names[1:] {
+		if strings.Contains(got, "Table "+n) && !strings.Contains(in, "Table "+n) {
+			t.Fatalf("the trail shows %s, which the model did not read:\n%s", n, got)
+		}
+	}
+	if !strings.Contains(got, "orders_note (definition withheld)") || !strings.Contains(got, "(truncated)") {
+		t.Errorf("check text:\n%s", got)
 	}
 }
 

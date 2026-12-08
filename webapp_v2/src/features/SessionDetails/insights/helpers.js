@@ -66,7 +66,9 @@ export const itemsText = (total) => `${total} ${total === 1 ? 'item' : 'items'}`
 // gateway left out (metadata.sidecar.ai_decisions, sidecarsessions.go).
 export function sidecarDecisions(session) {
   const sidecar = session?.metadata?.sidecar || {}
-  const decisions = Array.isArray(sidecar.ai_decisions) ? sidecar.ai_decisions : []
+  const decisions = Array.isArray(sidecar.ai_decisions)
+    ? sidecar.ai_decisions.filter((d) => d && typeof d === 'object' && !Array.isArray(d))
+    : []
   return { decisions, dropped: Number(sidecar.ai_decisions_dropped) || 0 }
 }
 

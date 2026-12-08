@@ -110,6 +110,10 @@ describe('sidecar AI decisions', () => {
       dropped: 3,
     })
     expect(sidecarDecisions({ metadata: { sidecar: { ai_decisions: 'x' } } })).toEqual({ decisions: [], dropped: 0 })
+    expect(sidecarDecisions({ metadata: { sidecar: { ai_decisions: [null, 'x', [1], { seq: 1 }] } } })).toEqual({
+      decisions: [{ seq: 1 }],
+      dropped: 0,
+    })
     expect(sidecarDecisions({})).toEqual({ decisions: [], dropped: 0 })
   })
 

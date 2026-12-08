@@ -24,13 +24,13 @@ function ResourceCheck({ check }) {
         )}
       </Group>
       {check.reason && (
-        <Text size="xs" c="dimmed">
+        <Text size="xs" c="dimmed" className={classes.wrap}>
           {check.reason}
         </Text>
       )}
       {check.text && (
         <Box className={classes.trace}>
-          <Text size="xs" ff="monospace" className={classes.preWrap}>
+          <Text size="xs" ff="monospace" className={`${classes.preWrap} ${classes.wrap}`}>
             {check.text}
           </Text>
         </Box>
@@ -57,12 +57,12 @@ function Decision({ decision }) {
         )}
       </Group>
       {title && (
-        <Text size="sm" fw={500}>
+        <Text size="sm" fw={500} className={classes.wrap}>
           {title}
         </Text>
       )}
       {explanation && (
-        <Text size="xs" className={classes.preWrap}>
+        <Text size="xs" className={`${classes.preWrap} ${classes.wrap}`}>
           {explanation}
         </Text>
       )}

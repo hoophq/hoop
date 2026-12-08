@@ -113,7 +113,7 @@ func ranRecord(want inspect.CheckWant, res inspect.CheckResult, err error, d tim
 	rec := checkRecord{status: CheckRan, ran: true, duration: d}
 	switch {
 	case errors.Is(err, policy.ErrCheckNotReady):
-		return skipped("the connection was busy; cached facts only")
+		return skipped("the connection was busy")
 	case errors.Is(err, policy.ErrCheckCancelled):
 		rec.status = CheckCancelled
 		rec.reason = joinReasons("cancelled after "+CheckTimeout.String(), res)
@@ -179,7 +179,7 @@ func (e *Evaluator) resourceBlock(ctx context.Context, stmt inspect.Statement, e
 		return "", skipped("the statement names no table")
 	}
 	if rc.Skips(stmt) {
-		return "", skipped("the statement can change the role or a setting")
+		return "", skipped("a check cannot run safely before this statement")
 	}
 	facts := make(map[string]tableEntry, len(tables))
 	var missing []string
@@ -201,12 +201,17 @@ func (e *Evaluator) resourceBlock(ctx context.Context, stmt inspect.Statement, e
 	rec := checkRecord{status: CheckCached}
 	switch {
 	case len(missing) == 0 && havePlan:
+		rec.reason = joinReasons("", inspect.CheckResult{PlanErr: plan.err})
 	case !e.budget.available(e.cfg.MaxCalls, e.cfg.RateLimit):
-		rec = skipped("no room in the lane's max_calls or rate_limit; cached facts only")
+		rec = skipped("no room in the lane's max_calls or rate_limit")
 	default:
 		want := inspect.CheckWant{Tables: missing, Plan: !havePlan, Params: maxParam(stmt), Timeout: CheckTimeout}
 		res, took, err := e.runCheck(ctx, rc, stmt, want, ec)
-		rec = ranRecord(want, res, err, took)
+		recRes := res
+		if havePlan {
+			recRes.PlanErr = plan.err
+		}
+		rec = ranRecord(want, recRes, err, took)
 		if err == nil || errors.Is(err, policy.ErrCheckCancelled) {
 			after := rc.Scope()
 			if res.TablesErr == "" {
@@ -252,10 +257,13 @@ func (e *Evaluator) resourceBlock(ctx context.Context, stmt inspect.Statement, e
 			plainTL = append(plainTL, plainLine)
 		}
 	}
-	block := renderCheckBlock(tl, pl)
+	block, kept := renderCheckBlock(tl, pl)
 	trail := block
 	if withheld {
-		trail = renderCheckBlock(plainTL, pl)
+		trail = kept.render(plainTL, pl)
+	}
+	if rec.status == CheckSkipped && block != "" {
+		rec.reason += "; cached facts only"
 	}
 	if block != "" && e.cfg.Redact != nil {
 		if block = e.cfg.Redact(block); block == RefuseSentinel {
@@ -449,13 +457,41 @@ const (
 // renderCheckBlock writes numbers to two significant digits, so the verdict
 // cache key, which hashes the block, survives small statistics drift. The
 // plan keeps up to half the room, so many tables cannot push it out.
-func renderCheckBlock(tl, pl []string) string {
+func renderCheckBlock(tl, pl []string) (string, keptLines) {
 	if len(tl) == 0 && len(pl) == 0 {
-		return ""
+		return "", keptLines{}
 	}
 	room := MaxCheckBlockBytes - len(checkHeader)
-	head := fitLines(tl, room-min(linesSize(pl), room/2))
-	return checkHeader + head + fitLines(pl, room-len(head))
+	head, kt := fitLines(tl, room-min(linesSize(pl), room/2))
+	tail, kp := fitLines(pl, room-len(head))
+	return checkHeader + head + tail, keptLines{tables: kt, plan: kp}
+}
+
+// keptLines is what renderCheckBlock kept of each list, so the trail shows the
+// same lines the model read.
+type keptLines struct {
+	tables, plan fitted
+}
+
+type fitted struct {
+	n      int
+	marked bool
+}
+
+func (k keptLines) render(tl, pl []string) string {
+	return checkHeader + k.tables.render(tl) + k.plan.render(pl)
+}
+
+func (f fitted) render(lines []string) string {
+	var b strings.Builder
+	for _, l := range lines[:f.n] {
+		b.WriteByte('\n')
+		b.WriteString(l)
+	}
+	if f.marked {
+		b.WriteString(truncMark)
+	}
+	return b.String()
 }
 
 func linesSize(lines []string) int {
@@ -467,20 +503,21 @@ func linesSize(lines []string) int {
 }
 
 // fitLines writes each line after a newline, in room bytes or fewer.
-func fitLines(lines []string, room int) string {
+func fitLines(lines []string, room int) (string, fitted) {
 	var b strings.Builder
 	whole := linesSize(lines) <= room
-	for _, l := range lines {
+	for i, l := range lines {
 		if !whole && b.Len()+1+len(l)+len(truncMark) > room {
-			if b.Len()+len(truncMark) <= room {
+			marked := b.Len()+len(truncMark) <= room
+			if marked {
 				b.WriteString(truncMark)
 			}
-			break
+			return b.String(), fitted{n: i, marked: marked}
 		}
 		b.WriteByte('\n')
 		b.WriteString(l)
 	}
-	return b.String()
+	return b.String(), fitted{n: len(lines)}
 }
 
 // clean keeps a database name on one line, so it cannot pose as a line of
