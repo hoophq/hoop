@@ -285,7 +285,7 @@ func (e *Evaluator) handoff(ctx context.Context, stmt inspect.Statement, ec *pol
 		}
 		return d
 	}
-	content := approvalContent(c.text, level, c.res.Title, e.cfg.Listener, stmt.Protocol, principal(ec)) +
+	content := approvalContent(c.text, level, c.judgedTitle(), e.cfg.Listener, stmt.Protocol, principal(ec)) +
 		"\nAllowed actions: " + strings.Join(h.toolNames(), ", ")
 	memoKey := handoffKey(h, rl, content)
 	pinKey := e.pinKey(memoKey, stmt)

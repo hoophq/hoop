@@ -47,7 +47,7 @@ section, so step 3 cannot bind yet on that path.
 | High risk | Hold for a person | Human in the loop for statements that can break production. This is the ticket's requirement. | DES-269 |
 | High approvers | Selected by AI from every group | No group list to maintain before the first save. | DES-269 |
 | High notification | Slack, in a channel and by direct message | The approver sees the request where they work. Slack setup is on the same card, so it does not block the save. | DES-269 |
-| Denial message | "Refused by risk analysis" | A clear, fixed text. No period: on a hold the sidecar appends ": <reason>". Empty shows the AI's reason for each statement. | DES-269, design owner |
+| Denial message | "Refused by risk analysis" | A clear, fixed text. No period: on a hold the sidecar appends ": <reason>". Empty shows the AI's title for each statement it judged; a verdict reused for other values shows "refused by risk analysis". | DES-269, design owner |
 | Risk prompt | Shown before Risk evaluation, editable, empty saved | The admin reads what the AI uses before they change it. An edit adds to the default; text equal to the default saves as empty, so the rule follows later default changes. | DES-269 |
 
 ## Must stay true

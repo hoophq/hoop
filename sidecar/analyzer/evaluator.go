@@ -787,10 +787,19 @@ func (e *Evaluator) denyMessage(c classified) string {
 	switch {
 	case e.cfg.Message != "":
 		return e.cfg.Message
-	case c.res.Title != "" && c.judgedHere():
-		return c.res.Title
+	case c.judgedTitle() != "":
+		return c.judgedTitle()
 	}
 	return "refused by risk analysis"
+}
+
+// judgedTitle is the model's title for the content it read. A verdict cached
+// from other values has none, so no agent or client reads their values.
+func (c classified) judgedTitle() string {
+	if c.res.Title == "" || !c.judgedHere() {
+		return ""
+	}
+	return c.res.Title
 }
 
 const maxDetailBytes = 1024
@@ -834,7 +843,9 @@ func (e *Evaluator) requestApproval(stmt inspect.Statement, ec *policy.EvalConte
 	}
 	switch approver {
 	case ApproverAIAgent:
-		return e.requestAgentApproval(ctx, stmt, ec, notes, level, c.res, c.text, agentPrompt)
+		res := c.res
+		res.Title = c.judgedTitle()
+		return e.requestAgentApproval(ctx, stmt, ec, notes, level, res, c.text, agentPrompt)
 	case ApproverHuman:
 		ctx = withFiledPrincipal(withFiledLevel(ctx, level), principal(ec))
 	}

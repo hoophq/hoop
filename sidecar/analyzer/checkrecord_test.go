@@ -122,6 +122,22 @@ func TestABusyConnectionSaysCachedFactsOnlyWhenTheModelGotSome(t *testing.T) {
 	}
 }
 
+func TestACachedLineTooWideToFitIsNoCachedFact(t *testing.T) {
+	chk := bigOrders()
+	f := chk.tables["orders"]
+	for i := range 80 {
+		f.Indexes = append(f.Indexes, inspect.IndexFacts{Name: "orders_wide_index_" + strconv.Itoa(i), Definition: "btree (a, b, c, d)"})
+	}
+	chk.tables["orders"] = f
+	ev := checkEvaluator(t, &stubProvider{level: analyzer.RiskLow}, nil)
+	ev.EvaluateWith(sqlStmt("SELECT * FROM orders", inspect.OpSelect, "orders"), &policy.EvalContext{ResourceCheck: chk})
+	chk.ready = false
+	got := ev.EvaluateWith(sqlStmt("SELECT id FROM orders", inspect.OpSelect, "orders"), &policy.EvalContext{ResourceCheck: chk}).Annotations
+	if got[analyzer.MetadataResourceCheckReason] != "the connection cannot take a check now" {
+		t.Errorf("reason %q, check:\n%s", got[analyzer.MetadataResourceCheckReason], got[analyzer.MetadataResourceCheck])
+	}
+}
+
 func TestACachedPlanKeepsWhyItHasNoPlan(t *testing.T) {
 	chk := bigOrders()
 	chk.planErr = "the plan is too large"

@@ -289,7 +289,7 @@ func (e *Evaluator) resourceBlock(ctx context.Context, stmt inspect.Statement, e
 	if block != "" {
 		rec.text = strings.TrimPrefix(kept.render(recTL, recPL), checkHeader+"\n")
 	}
-	if rec.status == CheckSkipped && block != "" {
+	if rec.status == CheckSkipped && kept.tables.n+kept.plan.n > 0 {
 		rec.reason += "; cached facts only"
 	}
 	if block != "" && e.cfg.Redact != nil {
