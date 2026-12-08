@@ -8,7 +8,7 @@ import classes from './FeaturePromotion.module.css'
  * feature is empty (`mode="empty-state"`) or gated (`mode="upgrade-plan"`).
  * `image` is a filename under /images/illustrations/; `imageSrc` a full path.
  * `title` replaces "Get more with <featureName>". `imagePosition="left"` keeps
- * the left edge of a cropped image.
+ * the left edge of a cropped image. `tinted={false}` drops the illustration background.
  *
  * Usage:
  *   <FeaturePromotion
@@ -27,6 +27,7 @@ export default function FeaturePromotion({
   image,
   imageSrc,
   imagePosition = 'center',
+  tinted = true,
   description,
   featureItems = [],
   onPrimaryClick,
@@ -98,7 +99,7 @@ export default function FeaturePromotion({
         )}
       </Stack>
 
-      <Box w="50%" miw="50%" bg="var(--hoop-tint-indigo)">
+      <Box w="50%" miw="50%" bg={tinted ? 'var(--hoop-tint-indigo)' : undefined}>
         {(imageSrc || image) && (
           <Image
             src={imageSrc ?? `/images/illustrations/${image}`}

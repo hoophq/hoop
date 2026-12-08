@@ -57,6 +57,7 @@ export default function UpgradePlan() {
         mode="upgrade-plan"
         imageSrc="/images/upgrade-plan.png"
         imagePosition="left"
+        tinted={false}
         description="Upgrade to the Enterprise plan and boost your experience."
         featureItems={FEATURES}
         primaryText="Request a demo"
