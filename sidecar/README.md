@@ -2899,9 +2899,9 @@ dashboards and policies keyed on them keep working.
 `metadata.ai_title` and `metadata.ai_explanation` hold the model's title and
 reasoning, from the analyzer whose level the record shows, after the
 detector redacts them as it does the agents' reasons. A build with no
-detector records neither. A sink with `audit.redact_statements` drops the
-reasoning: the model can quote the statement. A verdict cached from a
-statement with other values records no reasoning.
+detector records neither. A sink with `audit.redact_statements` drops both:
+the model can quote the statement. A verdict cached from a statement with
+other values records neither.
 On a lane with `resource_check`, `metadata.resource_check` holds the block the
 model read, after the same detector. `resource_check_status` is `ran`,
 `partial`, `cancelled`, `failed`, `cached` or `skipped`, `resource_check_ms`

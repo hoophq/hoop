@@ -65,7 +65,8 @@ export const itemsText = (total) => `${total} ${total === 1 ? 'item' : 'items'}`
 // The sidecar analyzer's decisions on a sidecar session, and how many the
 // gateway left out (metadata.sidecar.ai_decisions, sidecarsessions.go).
 export function sidecarDecisions(session) {
-  const sidecar = session?.metadata?.sidecar || {}
+  if (session?.origin !== 'sidecar') return { decisions: [], dropped: 0 }
+  const sidecar = session.metadata?.sidecar || {}
   const decisions = Array.isArray(sidecar.ai_decisions)
     ? sidecar.ai_decisions.filter((d) => d && typeof d === 'object' && !Array.isArray(d))
     : []

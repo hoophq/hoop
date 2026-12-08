@@ -61,14 +61,13 @@ func startMySQLCheckingSidecar(t *testing.T, upstream, modelURL string) (*sideca
 
 // assertCheckRecord reads the trail's record of the check for the statement
 // that starts with prefix.
-func assertCheckRecord(t *testing.T, s *sidecar, prefix, status, text string) {
+func assertCheckRecord(t *testing.T, s *sidecar, prefix, status, reason, text string) {
 	t.Helper()
 	ev := s.waitForAudit(t, prefix, func(ev auditEvent) bool {
 		return strings.HasPrefix(ev.Statement, prefix) && ev.Metadata["resource_check_status"] != ""
 	})
 	m := ev.Metadata
-	if m["resource_check_status"] != status || !strings.Contains(m["resource_check"], text) ||
-		(status == "skipped") != (m["resource_check_reason"] != "") {
+	if m["resource_check_status"] != status || !strings.Contains(m["resource_check"], text) || m["resource_check_reason"] != reason {
 		t.Errorf("%s: status %q, reason %q, check:\n%s", prefix, m["resource_check_status"], m["resource_check_reason"], m["resource_check"])
 	}
 }
@@ -113,7 +112,7 @@ func TestMySQLResourceCheckReachesTheModel(t *testing.T) {
 		if !strings.Contains(logs.String(), `"msg":"resource check"`) {
 			t.Fatalf("no resource check in the log")
 		}
-		assertCheckRecord(t, s, "SELECT * FROM big WHERE v = 'v42'", "ran", "Table big: about 16K rows")
+		assertCheckRecord(t, s, "SELECT * FROM big WHERE v = 'v42'", "ran", "", "Table big: about 16K rows")
 	})
 
 	ctx := context.Background()
@@ -149,7 +148,7 @@ func TestMySQLResourceCheckReachesTheModel(t *testing.T) {
 		if in := model.input(t, "UPDATE small SET v = 'x'"); strings.Contains(in, "Resource check") {
 			t.Fatalf("a check ran in a transaction:\n%s", in)
 		}
-		assertCheckRecord(t, s, "UPDATE small SET v = 'x'", "skipped", "")
+		assertCheckRecord(t, s, "UPDATE small SET v = 'x'", "skipped", "the connection cannot take a check now", "")
 	})
 }
 

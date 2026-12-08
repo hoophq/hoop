@@ -73,7 +73,7 @@ func TestTheTrailSaysWhyTheCheckDidNotRunFully(t *testing.T) {
 		{"skip hook", sqlStmt("SELECT * FROM orders", inspect.OpSelect, "orders"), func(f *fakeChecker) { f.skip = true },
 			analyzer.CheckSkipped, "a check cannot run safely before this statement", false, false},
 		{"busy", sqlStmt("SELECT * FROM orders", inspect.OpSelect, "orders"), func(f *fakeChecker) { f.ready = false },
-			analyzer.CheckSkipped, "the connection was busy", false, false},
+			analyzer.CheckSkipped, "the connection cannot take a check now", false, false},
 		{"failed", sqlStmt("SELECT * FROM orders", inspect.OpSelect, "orders"),
 			func(f *fakeChecker) { f.err = errors.New("write tcp 10.0.0.9:5432: broken pipe") },
 			analyzer.CheckFailed, "the check failed; classified without it", false, true},
@@ -116,7 +116,7 @@ func TestABusyConnectionSaysCachedFactsOnlyWhenTheModelGotSome(t *testing.T) {
 	ev.EvaluateWith(sqlStmt("SELECT * FROM orders", inspect.OpSelect, "orders"), &policy.EvalContext{ResourceCheck: chk})
 	chk.ready = false
 	got := ev.EvaluateWith(sqlStmt("SELECT id FROM orders", inspect.OpSelect, "orders"), &policy.EvalContext{ResourceCheck: chk}).Annotations
-	if got[analyzer.MetadataResourceCheckReason] != "the connection was busy; cached facts only" ||
+	if got[analyzer.MetadataResourceCheckReason] != "the connection cannot take a check now; cached facts only" ||
 		!strings.HasPrefix(got[analyzer.MetadataResourceCheck], "Table orders") {
 		t.Errorf("reason %q, check:\n%s", got[analyzer.MetadataResourceCheckReason], got[analyzer.MetadataResourceCheck])
 	}
@@ -219,20 +219,43 @@ func TestTheTrailTextAndProseGoThroughTheRecordRedactor(t *testing.T) {
 	}
 }
 
-func TestACachedVerdictRecordsTheReasoningOnlyForTheSameValues(t *testing.T) {
-	ev := recordEvaluator(t, &stubProvider{level: analyzer.RiskLow})
+func TestACachedVerdictRecordsTheProseOnlyForTheSameValues(t *testing.T) {
+	ev := recordEvaluator(t, &stubProvider{level: analyzer.RiskLow, title: "deletes customer 41"})
 	judged := sqlStmt("DELETE FROM customers WHERE id = 41", inspect.OpDelete, "customers")
 	other := sqlStmt("DELETE FROM customers WHERE id = 42", inspect.OpDelete, "customers")
 
-	if got := ev.EvaluateWith(judged, &policy.EvalContext{}).Annotations; got[analyzer.MetadataAIExplanation] != "because reasons" {
-		t.Fatalf("the judged statement: %+v", got)
+	for _, stmt := range []inspect.Statement{judged, judged} {
+		if got := ev.EvaluateWith(stmt, &policy.EvalContext{}).Annotations; got[analyzer.MetadataAITitle] != "deletes customer 41" ||
+			got[analyzer.MetadataAIExplanation] != "because reasons" {
+			t.Fatalf("the judged statement: %+v", got)
+		}
 	}
 	got := ev.EvaluateWith(other, &policy.EvalContext{}).Annotations
-	if got[analyzer.MetadataAITitle] != "dangerous statement" {
-		t.Errorf("a cache hit lost the title: %+v", got)
+	if got[analyzer.MetadataRiskLevel] != string(analyzer.RiskLow) {
+		t.Errorf("a cache hit lost the level: %+v", got)
 	}
-	if got[analyzer.MetadataAIExplanation] != "" {
-		t.Errorf("other values recorded the reasoning of id 41: %q", got[analyzer.MetadataAIExplanation])
+	for _, k := range []string{analyzer.MetadataAITitle, analyzer.MetadataAIExplanation} {
+		if got[k] != "" {
+			t.Errorf("other values recorded %s of id 41: %q", k, got[k])
+		}
+	}
+}
+
+func TestACacheHitRedactsNothing(t *testing.T) {
+	calls := 0
+	ev := mustNew(t, analyzer.Config{Provider: &stubProvider{level: analyzer.RiskLow}, Trigger: analyzer.Trigger{All: true},
+		CacheSize: 100, CacheTTL: time.Minute, ResourceCheck: true,
+		RecordRedact: func(s string) string { calls++; return strings.ReplaceAll(s, "orders_pkey", "<NAME>") }})
+	stmt := sqlStmt("SELECT * FROM orders", inspect.OpSelect, "orders")
+	first := ev.EvaluateWith(stmt, &policy.EvalContext{ResourceCheck: bigOrders()}).Annotations[analyzer.MetadataResourceCheck]
+	before := calls
+	got := ev.EvaluateWith(stmt, &policy.EvalContext{ResourceCheck: bigOrders()}).Annotations
+	if calls != before {
+		t.Errorf("a cache hit ran the record redactor %d times", calls-before)
+	}
+	if got[analyzer.MetadataResourceCheckStatus] != string(analyzer.CheckCached) || got[analyzer.MetadataResourceCheck] != first ||
+		!strings.Contains(first, "<NAME>") {
+		t.Errorf("cached check:\n%s\nfirst:\n%s", got[analyzer.MetadataResourceCheck], first)
 	}
 }
 

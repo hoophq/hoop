@@ -961,11 +961,13 @@ func (e *Evaluator) recordProse(res *Result) {
 // trail holds one decision.
 func (e *Evaluator) record(notes map[string]string, c classified, prior map[string]string) {
 	vals := make(map[string]string, len(recordKeys))
-	if c.res.recordTitle != "" {
-		vals[MetadataAITitle] = c.res.recordTitle
-	}
-	if c.res.recordExplanation != "" && c.judgedHere() {
-		vals[MetadataAIExplanation] = c.res.recordExplanation
+	if (c.res.recordTitle != "" || c.res.recordExplanation != "") && c.judgedHere() {
+		if c.res.recordTitle != "" {
+			vals[MetadataAITitle] = c.res.recordTitle
+		}
+		if c.res.recordExplanation != "" {
+			vals[MetadataAIExplanation] = c.res.recordExplanation
+		}
 	}
 	c.check.write(vals)
 	for _, k := range recordKeys {

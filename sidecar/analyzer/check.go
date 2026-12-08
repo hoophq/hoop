@@ -113,7 +113,7 @@ func ranRecord(want inspect.CheckWant, res inspect.CheckResult, err error, d tim
 	rec := checkRecord{status: CheckRan, ran: true, duration: d}
 	switch {
 	case errors.Is(err, policy.ErrCheckNotReady):
-		return skipped("the connection was busy")
+		return skipped("the connection cannot take a check now")
 	case errors.Is(err, policy.ErrCheckCancelled):
 		rec.status = CheckCancelled
 		rec.reason = joinReasons("cancelled after "+CheckTimeout.String(), res)
@@ -154,16 +154,48 @@ func checkable(op inspect.Operation) bool {
 
 func (e *Evaluator) UsesResourceCheck() bool { return e.cfg.ResourceCheck }
 
-// tableEntry and planEntry keep the rendered lines, so a cache hit renders
-// nothing.
+// tableEntry and planEntry keep the rendered lines and the trail's redacted
+// copy, so a cache hit renders and redacts nothing.
 type tableEntry struct {
-	facts inspect.TableFacts
-	line  string
+	facts  inspect.TableFacts
+	line   string
+	record string
 }
 
 type planEntry struct {
-	lines []string
-	err   string
+	lines  []string
+	record []string
+	err    string
+}
+
+func (e *Evaluator) newTableEntry(f inspect.TableFacts) tableEntry {
+	line, record := tableLine(f), tableLine(f)
+	if plain, ok := plainDefinitions(f); ok {
+		record = tableLine(plain)
+	}
+	return tableEntry{facts: f, line: line, record: e.recordLines([]string{record})[0]}
+}
+
+func (e *Evaluator) newPlanEntry(res inspect.CheckResult) planEntry {
+	lines := planLines(res.Plan)
+	return planEntry{lines: lines, record: e.recordLines(lines), err: res.PlanErr}
+}
+
+// recordLines redacts lines for the trail in one pass, or one line at a time
+// when the redactor changes the line count.
+func (e *Evaluator) recordLines(lines []string) []string {
+	redact := e.cfg.RecordRedact
+	if redact == nil || len(lines) == 0 {
+		return lines
+	}
+	if out := strings.Split(redact(strings.Join(lines, "\n")), "\n"); len(out) == len(lines) {
+		return out
+	}
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = strings.ReplaceAll(redact(l), "\n", " ")
+	}
+	return out
 }
 
 func (e *Evaluator) resourceBlock(ctx context.Context, stmt inspect.Statement, ec *policy.EvalContext) (string, checkRecord) {
@@ -216,7 +248,7 @@ func (e *Evaluator) resourceBlock(ctx context.Context, stmt inspect.Statement, e
 			after := rc.Scope()
 			if res.TablesErr == "" {
 				for _, f := range res.Tables {
-					entry := tableEntry{facts: f, line: tableLine(f)}
+					entry := e.newTableEntry(f)
 					facts[f.Name] = entry
 					if after != "" && f.Resolved {
 						e.facts.put(checkKey(after, f.Name), entry)
@@ -224,7 +256,7 @@ func (e *Evaluator) resourceBlock(ctx context.Context, stmt inspect.Statement, e
 				}
 			}
 			if want.Plan {
-				plan, havePlan = planEntry{lines: planLines(res.Plan), err: res.PlanErr}, true
+				plan, havePlan = e.newPlanEntry(res), true
 				if len(missing) > 0 || after != scope {
 					key, replaced = planKey(after, stmt, tables, facts)
 				}
@@ -237,30 +269,25 @@ func (e *Evaluator) resourceBlock(ctx context.Context, stmt inspect.Statement, e
 		}
 	}
 
-	var pl []string
+	var pl, recPL []string
 	if havePlan {
-		pl = plan.lines
+		pl, recPL = plan.lines, plan.record
 	}
-	var tl, plainTL []string
-	withheld := false
+	var tl, recTL []string
 	for _, t := range tables {
 		if f, ok := facts[t]; ok {
-			line, plainLine := f.line, f.line
-			if plain, ok := plainDefinitions(f.facts); ok {
-				plainLine, withheld = tableLine(plain), true
-			}
+			line, recLine := f.line, f.record
 			if len(pl) > 0 && sizeInPlan(f.facts) {
 				line += "; see the plan"
-				plainLine += "; see the plan"
+				recLine += "; see the plan"
 			}
 			tl = append(tl, line)
-			plainTL = append(plainTL, plainLine)
+			recTL = append(recTL, recLine)
 		}
 	}
 	block, kept := renderCheckBlock(tl, pl)
-	trail := block
-	if withheld {
-		trail = kept.render(plainTL, pl)
+	if block != "" {
+		rec.text = strings.TrimPrefix(kept.render(recTL, recPL), checkHeader+"\n")
 	}
 	if rec.status == CheckSkipped && block != "" {
 		rec.reason += "; cached facts only"
@@ -269,13 +296,10 @@ func (e *Evaluator) resourceBlock(ctx context.Context, stmt inspect.Statement, e
 		if block = e.cfg.Redact(block); block == RefuseSentinel {
 			e.reportCheck(ResourceCheckEvent{Rule: e.cfg.Rule, Err: errors.New("the redactor refused the check block; classified without it")})
 			rec.reason = "the redactor refused the check block; classified without it"
+			rec.text = ""
 			return "", rec
 		}
 	}
-	if trail != "" && e.cfg.RecordRedact != nil {
-		trail = e.cfg.RecordRedact(trail)
-	}
-	rec.text = strings.TrimPrefix(trail, checkHeader+"\n")
 	return block, rec
 }
 

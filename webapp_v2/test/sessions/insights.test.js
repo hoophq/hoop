@@ -105,16 +105,23 @@ describe('masking texts', () => {
 describe('sidecar AI decisions', () => {
   it('reads the decisions and the dropped count off the session', () => {
     const decisions = [{ seq: 2, risk_level: 'high' }]
-    expect(sidecarDecisions({ metadata: { sidecar: { ai_decisions: decisions, ai_decisions_dropped: 3 } } })).toEqual({
+    const sidecar = (meta) => ({ origin: 'sidecar', metadata: { sidecar: meta } })
+    expect(sidecarDecisions(sidecar({ ai_decisions: decisions, ai_decisions_dropped: 3 }))).toEqual({
       decisions,
       dropped: 3,
     })
-    expect(sidecarDecisions({ metadata: { sidecar: { ai_decisions: 'x' } } })).toEqual({ decisions: [], dropped: 0 })
-    expect(sidecarDecisions({ metadata: { sidecar: { ai_decisions: [null, 'x', [1], { seq: 1 }] } } })).toEqual({
+    expect(sidecarDecisions(sidecar({ ai_decisions: 'x' }))).toEqual({ decisions: [], dropped: 0 })
+    expect(sidecarDecisions(sidecar({ ai_decisions: [null, 'x', [1], { seq: 1 }] }))).toEqual({
       decisions: [{ seq: 1 }],
       dropped: 0,
     })
-    expect(sidecarDecisions({})).toEqual({ decisions: [], dropped: 0 })
+    expect(sidecarDecisions({ origin: 'sidecar' })).toEqual({ decisions: [], dropped: 0 })
+  })
+
+  it('reads no decisions off a session the sidecar did not write', () => {
+    const forged = { metadata: { sidecar: { ai_decisions: [{ seq: 1, risk_level: 'low' }] } } }
+    expect(sidecarDecisions({ ...forged, origin: 'webapp' })).toEqual({ decisions: [], dropped: 0 })
+    expect(sidecarDecisions(forged)).toEqual({ decisions: [], dropped: 0 })
   })
 
   it('names each check status in words', () => {

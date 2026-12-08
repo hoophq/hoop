@@ -336,14 +336,14 @@ const MetadataSSHEnvValue = "ssh.env_value"
 var contentMetadataKeys = []string{MetadataSSHEnvValue}
 
 // MetadataAITitle and MetadataAIExplanation carry the analyzer model's title
-// and reasoning. The reasoning can quote the statement, so a sink that
-// redacts statements drops it.
+// and reasoning. Both can quote the statement, so a sink that redacts
+// statements drops them.
 const (
 	MetadataAITitle       = "ai_title"
 	MetadataAIExplanation = "ai_explanation"
 )
 
-var proseMetadataKeys = []string{MetadataAIExplanation}
+var proseMetadataKeys = []string{MetadataAITitle, MetadataAIExplanation}
 
 // MaskedEvent records that response data was rewritten.
 func MaskedEvent(s *session.Session, entities []string, count int) Event {
