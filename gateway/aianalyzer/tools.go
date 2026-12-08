@@ -26,8 +26,9 @@ const (
 )
 
 // identifierRe validates table/schema identifiers passed to metadata queries.
-// Only alphanumerics, underscore and dot are allowed (no quoting/injection surface).
-var identifierRe = regexp.MustCompile(`^[A-Za-z0-9_.]+$`)
+// Only alphanumerics, underscore, dot and hyphen are allowed. Every script puts
+// them inside a single-quoted literal, so no character here can end it.
+var identifierRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
 // Database-selection directives the webapp/CLI prepend to session scripts when
 // the user picks a database: psql "\c <db>", mysql/mongodb "use <db>;", and
@@ -136,7 +137,7 @@ func InvestigationTools() []laia.Tool {
 					},
 					"schema": {
 						Type:        "string",
-						Description: "Schema name. Optional; when omitted, postgres searches all user schemas and mysql all databases.",
+						Description: "Schema name; for mongodb, the database. Optional; when omitted, postgres searches all user schemas, mysql all databases, and mongodb uses the session's database.",
 					},
 				},
 				Required: []string{"operation"},
@@ -486,14 +487,19 @@ ELSE
 	}
 }
 
-// mongoMetadataScript builds mongo shell JS; table names a collection.
+// mongoMetadataScript builds mongo shell JS; table names a collection and
+// schema, when set, its database.
 func mongoMetadataScript(args runMetadataQueryArgs) string {
+	database := "db"
+	if args.Schema != "" {
+		database = fmt.Sprintf("db.getSiblingDB('%s')", args.Schema)
+	}
 	if args.Operation == "table_size" {
-		return fmt.Sprintf(`var s = db.getCollection('%s').stats();
-print(JSON.stringify({ns: s.ns, count: s.count, avgObjSize: s.avgObjSize, size: s.size, storageSize: s.storageSize, totalIndexSize: s.totalIndexSize}));`, args.Table)
+		return fmt.Sprintf(`var s = %s.getCollection('%s').stats();
+print(JSON.stringify({ns: s.ns, count: s.count, avgObjSize: s.avgObjSize, size: s.size, storageSize: s.storageSize, totalIndexSize: s.totalIndexSize}));`, database, args.Table)
 	}
 	// table_indexes
-	return fmt.Sprintf(`print(JSON.stringify(db.getCollection('%s').getIndexes()));`, args.Table)
+	return fmt.Sprintf(`print(JSON.stringify(%s.getCollection('%s').getIndexes()));`, database, args.Table)
 }
 
 func oracleMetadataScript(args runMetadataQueryArgs) string {

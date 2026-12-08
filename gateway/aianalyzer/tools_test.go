@@ -241,3 +241,39 @@ func TestConnectionContextExcludesSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildMetadataScriptHyphenatedNames(t *testing.T) {
+	// ENG-991: a hyphenated mongodb database is valid; schema selects it.
+	script, errMsg := buildMetadataScript("mongodb", runMetadataQueryArgs{Operation: "table_indexes", Table: "ticket_payload", Schema: "ticket-archiver"})
+	if errMsg != "" {
+		t.Fatalf("hyphenated schema rejected: %s", errMsg)
+	}
+	if want := "db.getSiblingDB('ticket-archiver').getCollection('ticket_payload').getIndexes()"; !strings.Contains(script, want) {
+		t.Errorf("mongodb indexes script must read %s:\n%s", want, script)
+	}
+	script, _ = buildMetadataScript("mongodb", runMetadataQueryArgs{Operation: "table_size", Table: "ticket_payload", Schema: "ticket-archiver"})
+	if !strings.Contains(script, "db.getSiblingDB('ticket-archiver').getCollection('ticket_payload').stats()") {
+		t.Errorf("mongodb stats script ignores schema:\n%s", script)
+	}
+	// Without schema, mongodb keeps the session/default database.
+	script, _ = buildMetadataScript("mongodb", runMetadataQueryArgs{Operation: "table_indexes", Table: "ticket_payload"})
+	if strings.Contains(script, "getSiblingDB") || !strings.Contains(script, "db.getCollection('ticket_payload')") {
+		t.Errorf("mongodb without schema must use db:\n%s", script)
+	}
+
+	for _, subtype := range []string{"postgres", "mysql", "mssql", "mongodb", "oracledb"} {
+		if _, errMsg := buildMetadataScript(subtype, runMetadataQueryArgs{Operation: "table_indexes", Table: "ticket-payload", Schema: "ticket-archiver"}); errMsg != "" {
+			t.Errorf("%s: hyphenated identifiers rejected: %s", subtype, errMsg)
+		}
+	}
+
+	// Characters that could end the quoted literal stay rejected.
+	for _, bad := range []string{"a'b", "a;b", "a b", `a"b`, "a)b", "a\\b", "a`b", "a\nb"} {
+		if _, errMsg := buildMetadataScript("mongodb", runMetadataQueryArgs{Operation: "table_indexes", Table: "t", Schema: bad}); !strings.Contains(errMsg, "invalid schema identifier") {
+			t.Errorf("schema %q not rejected: %q", bad, errMsg)
+		}
+		if _, errMsg := buildMetadataScript("postgres", runMetadataQueryArgs{Operation: "table_indexes", Table: bad}); !strings.Contains(errMsg, "invalid table identifier") {
+			t.Errorf("table %q not rejected: %q", bad, errMsg)
+		}
+	}
+}
