@@ -499,7 +499,10 @@ func mssqlObjectName(schema, table string) string {
 	}
 	parts := strings.Split(name, ".")
 	for i, p := range parts {
-		parts[i] = "[" + p + "]"
+		// An empty part is an omitted schema ("db..orders"): keep it empty.
+		if p != "" {
+			parts[i] = "[" + p + "]"
+		}
 	}
 	return strings.Join(parts, ".")
 }
@@ -542,7 +545,8 @@ func oracleMetadataScript(args runMetadataQueryArgs) string {
 	default: // table_indexes
 		ownerFilter := ""
 		if args.Schema != "" {
-			ownerFilter = " AND owner = " + oracleName(args.Schema)
+			// schema names the table's owner; all_indexes.owner is the index's.
+			ownerFilter = " AND table_owner = " + oracleName(args.Schema)
 		}
 		return fmt.Sprintf(`SELECT index_name, index_type, uniqueness, status FROM all_indexes WHERE table_name = %s%s;`, oracleName(args.Table), ownerFilter)
 	}

@@ -291,6 +291,14 @@ func TestMetadataScriptQuotesHyphenatedSQLNames(t *testing.T) {
 		t.Errorf("mssql dotted table must keep its qualification:\n%s", script)
 	}
 
+	// An omitted schema ("db..orders") stays empty, not "[]".
+	for _, op := range []string{"table_size", "table_indexes"} {
+		script, _ := buildMetadataScript("mssql", runMetadataQueryArgs{Operation: op, Table: "shop..orders"})
+		if strings.Count(script, "N'[shop]..[orders]'") != 2 {
+			t.Errorf("mssql %s must keep an omitted schema empty:\n%s", op, script)
+		}
+	}
+
 	// oracledb: a hyphenated name keeps its case; others are upper-cased.
 	script, _ = buildMetadataScript("oracledb", runMetadataQueryArgs{Operation: "table_size", Table: "order-payload", Schema: "app-owner"})
 	if !strings.Contains(script, "segment_name = 'order-payload' AND owner = 'app-owner'") {
@@ -301,7 +309,7 @@ func TestMetadataScriptQuotesHyphenatedSQLNames(t *testing.T) {
 		t.Errorf("oracle table_size without owner must keep hyphenated case:\n%s", script)
 	}
 	script, _ = buildMetadataScript("oracledb", runMetadataQueryArgs{Operation: "table_indexes", Table: "order-payload", Schema: "hr"})
-	if !strings.Contains(script, "table_name = 'order-payload' AND owner = UPPER('hr')") {
+	if !strings.Contains(script, "table_name = 'order-payload' AND table_owner = UPPER('hr')") {
 		t.Errorf("oracle table_indexes quoting wrong:\n%s", script)
 	}
 }
