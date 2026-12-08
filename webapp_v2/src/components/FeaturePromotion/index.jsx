@@ -42,7 +42,13 @@ export default function FeaturePromotion({
 
   return (
     <Flex h="100%" mih="28rem">
-      <Stack w="50%" miw="50%" p="xxlAlt" gap="xxlAlt" justify="center">
+      <Stack
+        w={{ base: '100%', md: '50%' }}
+        miw={{ base: 0, md: '50%' }}
+        p={{ base: 'lgAlt', md: 'xxlAlt' }}
+        gap="xxlAlt"
+        justify="center"
+      >
         <Stack gap="sm">
           <Title order={1} fw={700}>
             {title ?? `Get more with ${featureName}`}
@@ -99,7 +105,7 @@ export default function FeaturePromotion({
         )}
       </Stack>
 
-      <Box w="50%" miw="50%" bg={tinted ? 'var(--hoop-tint-indigo)' : undefined}>
+      <Box w="50%" miw="50%" bg={tinted ? 'var(--hoop-tint-indigo)' : undefined} visibleFrom="md">
         {(imageSrc || image) && (
           <Image
             src={imageSrc ?? `/images/illustrations/${image}`}
