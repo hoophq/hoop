@@ -244,25 +244,25 @@ func TestConnectionContextExcludesSecrets(t *testing.T) {
 
 func TestBuildMetadataScriptHyphenatedNames(t *testing.T) {
 	// ENG-991: a hyphenated mongodb database is valid; schema selects it.
-	script, errMsg := buildMetadataScript("mongodb", runMetadataQueryArgs{Operation: "table_indexes", Table: "ticket_payload", Schema: "ticket-archiver"})
+	script, errMsg := buildMetadataScript("mongodb", runMetadataQueryArgs{Operation: "table_indexes", Table: "order_payload", Schema: "order-archive"})
 	if errMsg != "" {
 		t.Fatalf("hyphenated schema rejected: %s", errMsg)
 	}
-	if want := "db.getSiblingDB('ticket-archiver').getCollection('ticket_payload').getIndexes()"; !strings.Contains(script, want) {
+	if want := "db.getSiblingDB('order-archive').getCollection('order_payload').getIndexes()"; !strings.Contains(script, want) {
 		t.Errorf("mongodb indexes script must read %s:\n%s", want, script)
 	}
-	script, _ = buildMetadataScript("mongodb", runMetadataQueryArgs{Operation: "table_size", Table: "ticket_payload", Schema: "ticket-archiver"})
-	if !strings.Contains(script, "db.getSiblingDB('ticket-archiver').getCollection('ticket_payload').stats()") {
+	script, _ = buildMetadataScript("mongodb", runMetadataQueryArgs{Operation: "table_size", Table: "order_payload", Schema: "order-archive"})
+	if !strings.Contains(script, "db.getSiblingDB('order-archive').getCollection('order_payload').stats()") {
 		t.Errorf("mongodb stats script ignores schema:\n%s", script)
 	}
 	// Without schema, mongodb keeps the session/default database.
-	script, _ = buildMetadataScript("mongodb", runMetadataQueryArgs{Operation: "table_indexes", Table: "ticket_payload"})
-	if strings.Contains(script, "getSiblingDB") || !strings.Contains(script, "db.getCollection('ticket_payload')") {
+	script, _ = buildMetadataScript("mongodb", runMetadataQueryArgs{Operation: "table_indexes", Table: "order_payload"})
+	if strings.Contains(script, "getSiblingDB") || !strings.Contains(script, "db.getCollection('order_payload')") {
 		t.Errorf("mongodb without schema must use db:\n%s", script)
 	}
 
 	for _, subtype := range []string{"postgres", "mysql", "mssql", "mongodb", "oracledb"} {
-		if _, errMsg := buildMetadataScript(subtype, runMetadataQueryArgs{Operation: "table_indexes", Table: "ticket-payload", Schema: "ticket-archiver"}); errMsg != "" {
+		if _, errMsg := buildMetadataScript(subtype, runMetadataQueryArgs{Operation: "table_indexes", Table: "order-payload", Schema: "order-archive"}); errMsg != "" {
 			t.Errorf("%s: hyphenated identifiers rejected: %s", subtype, errMsg)
 		}
 	}
@@ -281,8 +281,8 @@ func TestBuildMetadataScriptHyphenatedNames(t *testing.T) {
 func TestMetadataScriptQuotesHyphenatedSQLNames(t *testing.T) {
 	// mssql: each part is bracketed, so a hyphenated part resolves.
 	for _, op := range []string{"table_size", "table_indexes"} {
-		script, _ := buildMetadataScript("mssql", runMetadataQueryArgs{Operation: op, Table: "ticket-payload", Schema: "ticket-archiver"})
-		if strings.Count(script, "N'[ticket-archiver].[ticket-payload]'") != 2 {
+		script, _ := buildMetadataScript("mssql", runMetadataQueryArgs{Operation: op, Table: "order-payload", Schema: "order-archive"})
+		if strings.Count(script, "N'[order-archive].[order-payload]'") != 2 {
 			t.Errorf("mssql %s must bracket each part:\n%s", op, script)
 		}
 	}
@@ -292,16 +292,16 @@ func TestMetadataScriptQuotesHyphenatedSQLNames(t *testing.T) {
 	}
 
 	// oracledb: a hyphenated name keeps its case; others are upper-cased.
-	script, _ = buildMetadataScript("oracledb", runMetadataQueryArgs{Operation: "table_size", Table: "ticket-payload", Schema: "app-owner"})
-	if !strings.Contains(script, "segment_name = 'ticket-payload' AND owner = 'app-owner'") {
+	script, _ = buildMetadataScript("oracledb", runMetadataQueryArgs{Operation: "table_size", Table: "order-payload", Schema: "app-owner"})
+	if !strings.Contains(script, "segment_name = 'order-payload' AND owner = 'app-owner'") {
 		t.Errorf("oracle table_size must keep hyphenated case:\n%s", script)
 	}
-	script, _ = buildMetadataScript("oracledb", runMetadataQueryArgs{Operation: "table_size", Table: "ticket-payload"})
-	if !strings.Contains(script, "segment_name = 'ticket-payload';") {
+	script, _ = buildMetadataScript("oracledb", runMetadataQueryArgs{Operation: "table_size", Table: "order-payload"})
+	if !strings.Contains(script, "segment_name = 'order-payload';") {
 		t.Errorf("oracle table_size without owner must keep hyphenated case:\n%s", script)
 	}
-	script, _ = buildMetadataScript("oracledb", runMetadataQueryArgs{Operation: "table_indexes", Table: "ticket-payload", Schema: "hr"})
-	if !strings.Contains(script, "table_name = 'ticket-payload' AND owner = UPPER('hr')") {
+	script, _ = buildMetadataScript("oracledb", runMetadataQueryArgs{Operation: "table_indexes", Table: "order-payload", Schema: "hr"})
+	if !strings.Contains(script, "table_name = 'order-payload' AND owner = UPPER('hr')") {
 		t.Errorf("oracle table_indexes quoting wrong:\n%s", script)
 	}
 }
@@ -314,10 +314,10 @@ func TestRunMetadataQueryMongoSchemaFollowsSession(t *testing.T) {
 			Type:    "database",
 			SubType: sql.NullString{String: "mongodb", Valid: true},
 		},
-		database: "ticket-archiver",
+		database: "order-archive",
 	}
-	out, isErr := e.runMetadataQuery(context.Background(), `{"operation":"table_indexes","table":"ticket_payload","schema":"other-db"}`)
-	if !isErr || !strings.Contains(out, `the session targets database "ticket-archiver"`) {
+	out, isErr := e.runMetadataQuery(context.Background(), `{"operation":"table_indexes","table":"order_payload","schema":"other-db"}`)
+	if !isErr || !strings.Contains(out, `the session targets database "order-archive"`) {
 		t.Fatalf("conflicting schema not rejected: isErr=%v out=%q", isErr, out)
 	}
 }
