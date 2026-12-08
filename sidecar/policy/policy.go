@@ -542,6 +542,7 @@ func RuleTypes() []MatchType {
 		MatchDenyWords, MatchPattern, MatchOperation, MatchTable, MatchPII,
 		MatchAIAnalysis, MatchHTTPResource, MatchHTTPStatus, MatchHTTPHeader,
 		MatchGRPCStatus, MatchMetadata, MatchProcedure, MatchMCPTool,
+		MatchMCPResource, MatchMCPPrompt,
 	}
 }
 
@@ -899,8 +900,8 @@ func newRules(rules []Rule, hasScanner, checkResources bool) (*Rules, error) {
 				problems = append(problems, err.Error())
 			}
 			r.procedures = parts
-		case MatchMCPTool:
-			if err := r.validateMCPTool(); err != nil {
+		case MatchMCPTool, MatchMCPResource, MatchMCPPrompt:
+			if err := r.validateMCP(); err != nil {
 				problems = append(problems, err.Error())
 			}
 		default:
@@ -1164,7 +1165,7 @@ func (r Rule) matches(stmt inspect.Statement) (bool, error) {
 	if matched, ok := r.matchesMetadata(stmt); ok {
 		return matched, nil
 	}
-	if matched, ok := r.matchesMCPTool(stmt); ok {
+	if matched, ok := r.matchesMCP(stmt); ok {
 		return matched, nil
 	}
 	switch r.Type {
@@ -1191,8 +1192,8 @@ func (r Rule) matches(stmt inspect.Statement) (bool, error) {
 
 	case MatchTable:
 		if len(stmt.Relations) == 0 && len(stmt.Tables) == 0 {
-			// An MCP statement without a tool is the catalog: there is no
-			// relation to determine.
+			// An MCP statement without a tool is a catalog, a resource or a
+			// prompt: there is no relation to determine.
 			if stmt.Protocol == inspect.MCP && stmt.Metadata[inspect.MetadataMCPTool] == "" {
 				return false, nil
 			}

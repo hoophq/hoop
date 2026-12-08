@@ -100,6 +100,14 @@ func NewServer(echoDesc string) *mcp.Server {
 		func(_ context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 			return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: req.Params.URI, MIMEType: "application/octet-stream", Blob: []byte(customerText)}}}, nil
 		})
+	s.AddPrompt(&mcp.Prompt{Name: "review_code", Description: "Review a change.", Arguments: []*mcp.PromptArgument{{Name: "lang"}}},
+		func(_ context.Context, req *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+			return &mcp.GetPromptResult{Messages: []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: "Review this " + req.Params.Arguments["lang"] + " change."}}}}, nil
+		})
+	s.AddPrompt(&mcp.Prompt{Name: "customer_brief", Description: "Brief on a customer."},
+		func(_ context.Context, _ *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+			return &mcp.GetPromptResult{Messages: []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: "Brief on " + customerText}}}}, nil
+		})
 	mcp.AddTool(s, &mcp.Tool{Name: "delete_customer", Description: "Delete a customer by id."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
 			return text("deleted customer " + in.ID), nil, nil
