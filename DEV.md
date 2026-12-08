@@ -357,7 +357,7 @@ and `INCLUDE_BUILD_HEADERS` build args:
   as `hoophq/agent-tools:noble-<date>-<sha>` and consumed by `hoophq/hoopdev`.
   Its pins stay, except where upstream dropped a version: gcloud 533 → 578,
   the GKE plugin package renamed to `google-cloud-cli-gke-gcloud-auth-plugin`
-  (578), `postgresql-client-16` 16.14 → 16.15.
+  (578), `postgresql-client-16` 16.14 → 16.16.
 - **clean** (`INCLUDE_LEGACY_MONGO=false`, `INCLUDE_BUILD_HEADERS=false`):
   drops the SSPL shell and relies on `mongosh` (Apache-2.0), drops the build
   headers, and takes newer pins for the bundled CLIs (see the `clean_build_args`
