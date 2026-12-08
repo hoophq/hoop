@@ -1515,7 +1515,7 @@ type lane struct {
 	// mcpHide holds an mcp lane's enforcing mcp_tool, mcp_resource and
 	// mcp_prompt rules: what one of them denies is left out of its list. Nil
 	// when none applies.
-	mcpHide *policy.Rules
+	mcpHide *mcpHide
 
 	// notes are per-lane facts an operator has to know at startup and that
 	// no config file shows, because they are consequences of the resolved

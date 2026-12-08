@@ -805,6 +805,9 @@ func (c *hideCheck) list(ctx context.Context, ms inspect.Session, m *inspect.Msg
 	if err != nil {
 		return inspect.AllowAll // hoopCheck refuses the message
 	}
+	if !ls.HidesFrom(m.CorrelatedMethod) {
+		return inspect.AllowAll
+	}
 	if m.CorrelatedMethod == mcp.MethodPromptsList {
 		return hideEntries(ctx, ls, m, "prompts", "name", ls.HiddenPrompt)
 	}

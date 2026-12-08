@@ -113,8 +113,9 @@ func globsMatch(globs []string, name string) bool {
 	return slices.ContainsFunc(globs, func(g string) bool { return ToolGlob(g, name) })
 }
 
-// resourceForms returns uri and, when they differ, uri with its percent
-// escapes decoded and its dot segments resolved, and a file URI's path alone
+// resourceForms returns uri and, when they differ, uri with its scheme
+// lowercased, its percent escapes decoded and its dot segments resolved, and
+// a file URI's path alone
 // as file:///path. A server reads any of them, so a deny matches any form and
 // an allow needs all. The path form exists because RFC 8089 names one file by
 // file:/p and file://localhost/p, and many servers ignore the host.
@@ -185,6 +186,7 @@ func uriForms(uri string) []string {
 		p = "/" + p // file:etc/passwd is file:///etc/passwd to a WHATWG parser
 	}
 	if !strings.HasPrefix(p, "/") {
+		add(scheme + ":" + authority + p + rest)
 		return forms
 	}
 	p = cleanPath(p)

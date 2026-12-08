@@ -185,7 +185,8 @@ func TestMCPLaneConsultsOPAOnRequests(t *testing.T) {
 }
 
 // A resource or prompt an enforcing mcp_resource or mcp_prompt rule denies is
-// hidden from its list; observe mode and a deferring rule hide nothing.
+// hidden from its list; observe mode, a deferring rule and a tool rule hide
+// nothing, and leave both lists as the server sent them.
 func TestMCPLaneHidesResourcesAndPromptsRulesDeny(t *testing.T) {
 	rules := `[{"name":"no-etc","type":"mcp_resource","resources":["file:///etc/*"]},{"name":"reviews-only","type":"mcp_prompt","allow":["review_*"]}]`
 	for _, c := range []struct {
@@ -195,6 +196,7 @@ func TestMCPLaneHidesResourcesAndPromptsRulesDeny(t *testing.T) {
 		{"enforce", `{"rules":` + rules + `}`, []string{"file:///etc/passwd", "file:///%65tc/shadow", "dump_table"}},
 		{"observe", `{"mode":"observe","rules":` + rules + `}`, nil},
 		{"defer", `{"rules":[{"name":"ask-opa","type":"mcp_resource","resources":["file:///etc/*"],"action":"defer"}]}`, nil},
+		{"tools only", `{"rules":[{"name":"no-delete","type":"mcp_tool","tools":["*delete*"]}]}`, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ls := openTestMCPSession(t, `{"guardrails":`+c.guardrails+`,"listeners":[`+mcpLane+`]}`, audit.NewMemorySink(16))
@@ -214,6 +216,11 @@ func TestMCPLaneHidesResourcesAndPromptsRulesDeny(t *testing.T) {
 			}
 			if !slices.Equal(hidden, c.hidden) {
 				t.Errorf("hidden %v, want %v", hidden, c.hidden)
+			}
+			for _, list := range []string{"resources/list", "prompts/list"} {
+				if ls.HidesFrom(list) != (c.hidden != nil) {
+					t.Errorf("HidesFrom(%s) = %v", list, !(c.hidden != nil))
+				}
 			}
 		})
 	}

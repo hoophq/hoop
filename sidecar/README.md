@@ -4480,8 +4480,9 @@ guardrails:
     - {name: reviews-only, type: mcp_prompt, allow: ["review_*"]}
 ```
 
-- A URI is judged as sent and with its escapes decoded and its dot segments
-  resolved. A deny matches either form; an allow needs both. So
+- A URI is judged as sent and with its scheme lowercased, its escapes
+  decoded and its dot segments resolved. A deny matches any form; an allow
+  needs all. So `SECRET://db` matches `secret://*`, and
   `file:///tmp/../etc/passwd` and `file:///%65tc/passwd` match
   `file:///etc/*`. A `file:` URI is also judged by its path alone, as
   `file:///<path>`, whatever its host: `file:/etc/passwd`,
@@ -4493,11 +4494,18 @@ guardrails:
   read as `file:///etc/passwd`, and `https:host/x` as `https://host/x`.
 - An `mcp_resource` rule can block more than the server would: `%2F` is
   judged as `/` in any scheme.
-- Case counts: `file:///ETC/passwd` does not match `file:///etc/*`. In
-  front of a case-insensitive file system, use `allow`.
+- A deny list is best effort: a server can read one resource by URIs these
+  forms do not cover. The host and the path are compared as sent, so
+  `https://EXAMPLE.com/secret/x`, `https://example.com:443/secret/x`, a
+  percent-encoded host and `https://me@example.com/secret/x` do not match
+  `https://example.com/secret/*`, and `file:///ETC/passwd` does not match
+  `file:///etc/*`. To keep a lane to known URIs, use `allow`: every form
+  must match it, so such a URI is refused.
 - An enforcing rule leaves its denied entries out of `resources/list` and
-  `prompts/list`. A list result the lane cannot read is withheld with
-  `-32010` and recorded as `mcp_list_unreadable`; the session stays open.
+  `prompts/list`. When a rule can shorten a list, a list result the lane
+  cannot read is withheld with `-32010` and recorded as
+  `mcp_list_unreadable`; the session stays open. A list no rule shortens
+  passes as the server sent it.
   `resources/templates/list` is not filtered: a read of a templated URI is
   judged as any read.
 - A denied request gets JSON-RPC error `-32010` with
@@ -4577,6 +4585,10 @@ Each `resources/read`, `prompts/get`, `resources/list`,
 | `resources/read` | `get` | the URI | `mcp.resource` |
 | `prompts/get` | `get` | the name, its arguments JSON on the next line | `mcp.prompt` |
 | a list | `show` | the method | none |
+
+So a `deny_words_list` or `pattern_match` rule a lane inherits now reads
+URIs and prompt arguments, and an `operation: [get]` rule refuses every
+read and prompt.
 
 OPA without an answer denies them, as it denies a call, unless
 `opa.fail_open`. A policy that allows only some tools by `mcp.tool` now
@@ -4916,6 +4928,10 @@ The tests that pin each cell:
   `idle_timeout_sec`.
 - The analyzer and approvals read tool calls only: a `resources/read` or a
   `prompts/get` is not rated or held.
+- `resources/subscribe`, `resources/unsubscribe` and `completion/complete`
+  reach the server with no statement and no OPA call, also when they name
+  a denied resource or prompt. A resource a tool result embeds or links is
+  not judged by `mcp_resource`.
 
 ### Postgres: trace ids from the startup packet
 

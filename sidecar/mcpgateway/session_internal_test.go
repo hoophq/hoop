@@ -30,6 +30,7 @@ func (nopSession) ToolCall(context.Context, string, []byte) daemon.MCPVerdict {
 func (nopSession) Hidden(string) bool         { return false }
 func (nopSession) HiddenResource(string) bool { return false }
 func (nopSession) HiddenPrompt(string) bool   { return false }
+func (nopSession) HidesFrom(string) bool      { return false }
 func (nopSession) Request(context.Context, daemon.MCPRequest) daemon.MCPVerdict {
 	return daemon.MCPVerdict{Allowed: true}
 }
@@ -90,8 +91,11 @@ func TestLateMessagesOpenNoSidecarSession(t *testing.T) {
 
 type recordingSession struct {
 	nopSession
-	acts []string
+	acts  []string
+	lists bool
 }
+
+func (r *recordingSession) HidesFrom(string) bool { return r.lists }
 
 func (r *recordingSession) Hidden(tool string) bool { return tool == "delete_customer" }
 func (r *recordingSession) Record(_ context.Context, activity string, attrs map[string]string) {
@@ -130,7 +134,7 @@ func TestAnUnreadableCatalogEndsTheSession(t *testing.T) {
 // A resources/list or prompts/list result the lane cannot read is withheld:
 // the client gets an error and the session goes on.
 func TestAnUnreadableListIsWithheld(t *testing.T) {
-	rec := &recordingSession{}
+	rec := &recordingSession{lists: true}
 	built, err := Build(daemon.MCPGatewayLane{
 		Name: "u", Listen: "127.0.0.1:0", Upstream: "http://127.0.0.1:1/mcp",
 		Open: func(context.Context, daemon.MCPCaller) (daemon.MCPLaneSession, error) { return rec, nil },
@@ -172,6 +176,16 @@ func TestAnUnreadableListIsWithheld(t *testing.T) {
 		Env: jsonrpc.NewError(jsonrpc.ID{Raw: json.RawMessage("2")}, -32603, "boom")}
 	if d := (&hideCheck{s: s}).Inspect(context.Background(), session.New("m1", inspect.Identity{}), m); d.Verdict != inspect.Allow || len(rec.acts) != 0 {
 		t.Errorf("an error alone: %+v, activities %v", d, rec.acts)
+	}
+
+	rec.lists = false
+	env, err := jsonrpc.Parse([]byte(`{"jsonrpc":"2.0","id":2,"result":{}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = &inspect.Msg{Dir: inspect.S2C, CorrelatedMethod: mcpwire.MethodPromptsList, Env: env}
+	if d := (&hideCheck{s: s}).Inspect(context.Background(), session.New("m1", inspect.Identity{}), m); d.Verdict != inspect.Allow || len(rec.acts) != 0 {
+		t.Errorf("a list no rule shortens: %+v, activities %v", d, rec.acts)
 	}
 }
 

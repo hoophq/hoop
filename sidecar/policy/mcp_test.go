@@ -148,6 +148,7 @@ func TestMCPResourceRule(t *testing.T) {
 				// read as Node's new URL reads them
 				"file:///srv/public\x5c..\x5c..\x5cetc/passwd", "file:///et\x09c/passwd", "file:///e\x0atc/pass\x0dwd",
 				" file:///etc/passwd", "\x01file:///etc/passwd", "file:etc/passwd", "file:tmp/../etc/passwd",
+				"SECRET://db-password", "Secret://db",
 			},
 			pass: []string{"file:///home/me/notes.txt", "customer://42/scan", "file:///etcetera", "file://etc/passwd"},
 		},
@@ -161,6 +162,12 @@ func TestMCPResourceRule(t *testing.T) {
 			pass: []string{"https://public.example/internal.example/x", "custom:internal.example/secret"},
 		},
 		{
+			name: "scheme case",
+			rule: `[{"name":"r","type":"mcp_resource","resources":["customer://42","urn:secret:*"]}]`,
+			deny: []string{"customer://42", "CUSTOMER://42", "Customer://42", "URN:secret:db", "urn:secret:db"},
+			pass: []string{"customer://420", "customer://43", "urn:public:secret:db"},
+		},
+		{
 			name: "allow",
 			rule: `[{"name":"r","type":"mcp_resource","allow":["file:///srv/public/*"]}]`,
 			deny: []string{
@@ -169,6 +176,15 @@ func TestMCPResourceRule(t *testing.T) {
 				"file:///srv/public/..\x5c..\x5cetc/passwd", "file:///srv/public/\x09../../etc/passwd", "file:srv/public/../../etc/passwd",
 			},
 			pass: []string{"file:///srv/public/readme.md", "file:///srv/public/docs/a.md", "file:///srv/public/100%.md"},
+		},
+		{
+			name: "web allow",
+			rule: `[{"name":"r","type":"mcp_resource","allow":["https://example.com/public/*"]}]`,
+			deny: []string{
+				"https://EXAMPLE.com/public/x", "https://example.com:443/public/x", "https://%65xample.com/public/x",
+				"https://me@example.com/public/x",
+			},
+			pass: []string{"https://example.com/public/x"},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {

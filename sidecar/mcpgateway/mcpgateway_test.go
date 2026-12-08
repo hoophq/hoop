@@ -68,6 +68,7 @@ func (s *recSession) ToolCall(ctx context.Context, tool string, args []byte) dae
 func (s *recSession) Hidden(tool string) bool        { return s.hide[tool] }
 func (s *recSession) HiddenResource(uri string) bool { return s.hide[uri] }
 func (s *recSession) HiddenPrompt(name string) bool  { return s.hide[name] }
+func (s *recSession) HidesFrom(string) bool          { return len(s.hide) > 0 }
 
 // Request denies the method, or the URI or prompt it names, when deny holds
 // it.
