@@ -774,18 +774,23 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	}
 
 	e.denied.Add(1)
-	msg := e.cfg.Message
-	if msg == "" {
-		msg = res.Title
-	}
-	if msg == "" {
-		msg = "refused by risk analysis"
-	}
-	v := policy.Deny(e.cfg.Rule, msg)
+	v := policy.Deny(e.cfg.Rule, e.denyMessage(c))
 	v.Source = policy.SourceAnalyzer
 	v.Annotations = notes
 	v.Detail = e.blockDetail(c)
 	return v
+}
+
+// denyMessage is the lane's message, else the model's title for the content
+// it read, else fixed text: a verdict cached from other values can quote them.
+func (e *Evaluator) denyMessage(c classified) string {
+	switch {
+	case e.cfg.Message != "":
+		return e.cfg.Message
+	case c.res.Title != "" && c.judgedHere():
+		return c.res.Title
+	}
+	return "refused by risk analysis"
 }
 
 const maxDetailBytes = 1024

@@ -1548,7 +1548,8 @@ detail, which psql prints as `DETAIL`. Every other protocol sends
 `<title>: <explanation>` in its one error text. A lane `message` replaces
 both. The audit record's deny message is the title alone; the explanation
 goes only to `metadata.ai_explanation` (see the audit record). A verdict
-cached from a statement with other values sends the title alone.
+cached from a statement with other values sends `refused by risk analysis`
+and no explanation: the model's text can quote the other statement.
 MySQL cuts the text to 511 bytes and Oracle to 242, what their clients keep.
 
 **What the block may override.** `send`, `fail_open`, `timeout_sec`,

@@ -444,13 +444,7 @@ func (e *Evaluator) resolveHandoff(stmt inspect.Statement, ec *policy.EvalContex
 	case ActionRequireReview:
 		return hold(d.pin)
 	}
-	msg := e.cfg.Message
-	if msg == "" {
-		msg = c.res.Title
-	}
-	if msg == "" {
-		msg = "refused by risk analysis"
-	}
+	msg := e.denyMessage(c)
 	if d.cause != nil {
 		v := e.deny(notes, msg+": "+d.reason+", so the statement is blocked")
 		v.Err = d.cause
