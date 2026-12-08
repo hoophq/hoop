@@ -355,6 +355,9 @@ and `INCLUDE_BUILD_HEADERS` build args:
 - **legacy** (both args default): includes the legacy MongoDB 5.0 shell, which
   is **SSPL-licensed**, and the Python/unixODBC/kernel build headers. Published
   as `hoophq/agent-tools:noble-<date>-<sha>` and consumed by `hoophq/hoopdev`.
+  Its pins stay, except where upstream dropped a version: gcloud 533 → 578,
+  the GKE plugin package renamed to `google-cloud-cli-gke-gcloud-auth-plugin`
+  (578), `postgresql-client-16` 16.14 → 16.15.
 - **clean** (`INCLUDE_LEGACY_MONGO=false`, `INCLUDE_BUILD_HEADERS=false`):
   drops the SSPL shell and relies on `mongosh` (Apache-2.0), drops the build
   headers, and takes newer pins for the bundled CLIs (see the `clean_build_args`
@@ -370,7 +373,8 @@ an image to the clean train also means:
   image built `FROM` the clean train that `pip install`s a native extension
   (`pyodbc`, `pymssql`, …) must either install its own build dependencies or
   restrict itself to prebuilt wheels: otherwise any source build fails.
-- Newer kubectl / sqlcmd / Node / mongosh / gcloud / AWS CLI versions.
+- Newer kubectl / sqlcmd / Node / mongosh / MongoDB tools versions. gcloud and
+  the AWS CLI match the legacy train.
 
 `INCLUDE_BUILD_HEADERS=true` on the legacy train is a **compatibility
 guarantee**, not an accident: those headers are the single largest CVE
