@@ -195,7 +195,7 @@
      ;; Same logic as connection-list: get plugins + navigate
      {:fx [[:dispatch [:command-palette->close]]
            [:dispatch [:plugins->get-my-plugins]]
-           [:dispatch [:navigate :edit-connection {} :connection-name (:connection-name action)]]]}
+           [:dispatch [:navigate :configure-role {} :connection-name (:connection-name action)]]]}
 
      :external
      {:fx [[:dispatch [:command-palette->close]]]}

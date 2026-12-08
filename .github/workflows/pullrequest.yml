@@ -624,6 +624,22 @@ jobs:
       - name: Test the failed-test matcher
         run: scripts/ci/go-test-matcher_test.sh
 
+  # bidi returns nil for an unknown route name, so a stale CLJS link fails
+  # silently (ENG-1318).
+  cljs-routes:
+    name: CLJS Route Names
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Test the route check
+        run: python3 scripts/ci/check-cljs-routes_test.py
+
+      - name: Every CLJS route name is a bidi route
+        run: python3 scripts/ci/check-cljs-routes.py
+
   # Development Release builds webapp_v2 only after the CLJS bundle; fail fast here.
   webapp-v2:
     name: Webapp v2 Lint and Build
