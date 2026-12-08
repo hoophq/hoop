@@ -409,6 +409,11 @@ func buildMetadataScript(subtype string, args runMetadataQueryArgs) (script stri
 	case "mysql":
 		return mysqlMetadataScript(args), ""
 	case "mssql":
+		// sys.indexes reads the current database only, so a database-qualified
+		// name would pair another database's object id with local indexes.
+		if args.Operation != "explain" && strings.Count(mssqlObjectName(args.Schema, args.Table), ".") > 1 {
+			return "", "database-qualified names are not supported; pass schema and table of the connection's database"
+		}
 		return mssqlMetadataScript(args), ""
 	case "mongodb":
 		if args.Operation == "explain" {
@@ -499,10 +504,7 @@ func mssqlObjectName(schema, table string) string {
 	}
 	parts := strings.Split(name, ".")
 	for i, p := range parts {
-		// An empty part is an omitted schema ("db..orders"): keep it empty.
-		if p != "" {
-			parts[i] = "[" + p + "]"
-		}
+		parts[i] = "[" + p + "]"
 	}
 	return strings.Join(parts, ".")
 }

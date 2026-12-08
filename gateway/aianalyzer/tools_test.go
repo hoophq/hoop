@@ -291,11 +291,15 @@ func TestMetadataScriptQuotesHyphenatedSQLNames(t *testing.T) {
 		t.Errorf("mssql dotted table must keep its qualification:\n%s", script)
 	}
 
-	// An omitted schema ("db..orders") stays empty, not "[]".
-	for _, op := range []string{"table_size", "table_indexes"} {
-		script, _ := buildMetadataScript("mssql", runMetadataQueryArgs{Operation: op, Table: "shop..orders"})
-		if strings.Count(script, "N'[shop]..[orders]'") != 2 {
-			t.Errorf("mssql %s must keep an omitted schema empty:\n%s", op, script)
+	// Database-qualified names are refused: the index query reads only the
+	// connection's database.
+	for _, args := range []runMetadataQueryArgs{
+		{Operation: "table_indexes", Table: "shop..orders"},
+		{Operation: "table_size", Table: "shop.dbo.orders"},
+		{Operation: "table_indexes", Table: "dbo.orders", Schema: "shop"},
+	} {
+		if _, errMsg := buildMetadataScript("mssql", args); !strings.Contains(errMsg, "database-qualified") {
+			t.Errorf("mssql %+v not refused: %q", args, errMsg)
 		}
 	}
 
