@@ -166,4 +166,4 @@ After completing the migration:
 1. Update the **Routing Split** table in `CONTEXT_MIGRATION.md` — change the route status to `Done`
 2. Update the **What's Done vs Pending** section in `CONTEXT_MIGRATION.md`
 3. If any global CLJS component was removed, update the **Global Components** table in `CONTEXT_MIGRATION.md`
-4. Mark the ticket/wave row done in `MIGRATION_ROADMAP.md`
+4. Delete the CLJS panel and its bidi entry. `scripts/ci/check-cljs-routes.py` names each CLJS caller that keeps the entry

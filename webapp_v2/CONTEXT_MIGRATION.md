@@ -98,7 +98,6 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS. Every `/onboard
 | `/integrations/aws-connect`, `/integrations/aws-connect/setup` | React | Done (ENG-920). Jobs page and the wizard. The CLJS panels stay until ENG-922 |
 | `/settings/audit-logs` | React | Done |
 | `/settings/experimental` | React | Done |
-| `/organization/users` | React | Done |
 | `/features/data-masking` | React | Done |
 | `/features/data-masking/new` | React | Done |
 | `/features/data-masking/edit/:id` | React | Done |
@@ -124,8 +123,8 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS. Every `/onboard
 | `/settings/jira` | React | Done — absorbed into `/jira-templates?tab=configuration` |
 | `/integrations/slack` | React | Done — `GatewaySlack` |
 | `/slack/user/new/:slackId`, `/slack/organization/new` | React | Done (ENG-1315). The Slack app opens them after it links a user or a workspace |
-| `/upgrade-plan` | React | Done (ENG-1315). The bidi entry stays: CLJS navigates to `:upgrade-plan` |
-| `/logout`, `/idplogin` | React | Done (ENG-1315). Public routes. `useAuthStore.signOut()` is the CLJS `:auth->logout`; the bidi entries stay: CLJS navigates to `:logout-hoop` and `:idplogin-hoop` |
+| `/upgrade-plan` | React | Done (ENG-1315) |
+| `/logout`, `/idplogin` | React | Done (ENG-1315). Public routes. `useAuthStore.signOut()` is the CLJS `:auth->logout`; the `:logout-hoop` bidi entry stays: CLJS navigates to it |
 | `/integrations/webhooks` | React | Done |
 | `/guardrails` | React | Done |
 | `/guardrails/new` | React | Done |
@@ -142,7 +141,7 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS. Every `/onboard
 | `/plugins/manage/jira` | React (redirect) | Done — legacy URL → `/jira-templates?tab=configuration` |
 | `/plugins/manage/slack` | React (redirect) | Done — legacy URL → `/integrations/slack` |
 | `/plugins/manage/webhooks` | React (redirect) | Done — legacy URL → `/integrations/webhooks` |
-| `/`, `/onboarding/*`, `/*` (catch-all) | Product leaves (`modes/`) | ClojureApp (CLJS), ongoing — see `MIGRATION_ROADMAP.md` for the wave plan |
+| `/`, `/onboarding/*`, `/*` (catch-all) | Product leaves (`modes/`) | ClojureApp (CLJS), ongoing — see the Linear project "Retire the ClojureScript webapp" |
 
 ---
 
@@ -158,23 +157,21 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS. Every `/onboard
 ### All CLJS Routes (what still lives in the old app)
 
 ```
-/                             home (redirects to onboarding)
 /sessions (with experimental.sessions_react off), /sessions/filtered, /sessions/:id
 /workflows/:correlation-id
 /resources/new, /resources/:id/add-role (subtypes outside REACT_SETUP_SUBTYPES)
 /provisioning
 /features/machine-identities/*   (decision gate vs React /ai-agents-identities)
 /features/runbooks/setup, /features/runbooks/rules/*
-/plugins/*  (jira manage + review details only — slack/webhooks moved to React at /integrations/*)
 /integrations/authentication
 /client (SQL editor)
 /runbooks (runner)
 ```
 
-Dead bidi entries (route exists, panel deleted — cleanup planned in
-`MIGRATION_ROADMAP.md` Track A): `/404`, `/hoop-app`, `/plugins/manage/jira`
-(hangs on an infinite spinner today), `/plugins/reviews/:review-id`,
-`/features/runbooks/edit/:connection-id`.
+`scripts/ci/check-cljs-routes.py` (CI job "CLJS Route Names") fails when CLJS
+names a bidi route that `routes.cljs` does not define: bidi returns `nil` for
+it, so the link or navigation fails silently. Delete a bidi entry with its
+panel unless the check names a caller.
 
 Shadowed bidi entries (route + panel both alive but React matching first):
 `:resources` and `:configure-resource`, kept until ENG-922. ENG-910 deleted
@@ -212,7 +209,9 @@ cleaned up differently, and the difference matters:
   reads from `services/accessRequests.js`.
 
 Kept bidi entries whose panel was deleted because CLJS code still navigates to
-them: `/guardrails` (`:guardrails`), `/guardrails/new` (`:create-guardrail`),
+them: `/` (`:home`: the default panel and the CLJS sidebar), `/login`
+(`:login-hoop`) and `/logout` (`:logout-hoop`: `:auth->logout` and the 401
+handler in `http/request.cljs`), `/guardrails` (`:guardrails`), `/guardrails/new` (`:create-guardrail`),
 `/features/ai-session-analyzer` (`:ai-session-analyzer`) and
 `/features/ai-session-analyzer/rules/new`
 (`:create-ai-session-analyzer-rule`). React renders all four, but
@@ -274,7 +273,7 @@ blocks"); full props in `COMPONENTS.md`.
   Native Connections button with an active-session badge, and the user menu that moved
   out of the sidebar footer. `AppShell` runs `layout="alt"`; the header renders on React
   routes and on the ClojureApp catch-all alike
-- Native Connections drawer (EVL-171 / roadmap B4.0) — `features/NativeConnections/`,
+- Native Connections drawer (EVL-171) — `features/NativeConnections/`,
   the single surface for native access. Lists every natively-connectable role, runs the
   duration → credentials → countdown → disconnect flow inline, and reads live sessions
   from `GET /connection-credentials` instead of localStorage
@@ -301,9 +300,8 @@ blocks"); full props in `COMPONENTS.md`.
 
 ### Migration order
 
-The full wave plan (remaining pages, dead-CLJS cleanup batches, parity items,
-bundle-removal endgame) lives in **`MIGRATION_ROADMAP.md`**. Update that file — not
-this section — when scheduling migration work.
+The remaining work, in order, is the Linear project "Retire the ClojureScript webapp". Schedule migration work
+there, not in this file.
 
 ---
 
