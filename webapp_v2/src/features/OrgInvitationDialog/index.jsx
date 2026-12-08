@@ -55,11 +55,19 @@ export default function OrgInvitationDialog() {
       })
   }
 
+  // Closes on a failure too, as CLJS: the dialog cannot be dismissed, so a
+  // decline the gateway refuses (409) must not lock the app.
   const decline = () => {
     setDeclining(true)
     orgsService
       .respondToInvitation('decline')
-      .catch(() => {})
+      .catch((err) =>
+        showSnackbar({
+          level: 'error',
+          text: 'Failed to decline the invitation.',
+          description: err.response?.data?.message,
+        }),
+      )
       .finally(() => {
         setDeclining(false)
         clearPendingOrgInvitations()

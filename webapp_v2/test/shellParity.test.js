@@ -3,8 +3,10 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/stores/useUserStore', () => ({ useUserStore: { getState: () => ({}) } }))
 vi.mock('@/utils/snackbar', () => ({ showSnackbar: vi.fn() }))
+const sentryInit = vi.fn()
+vi.mock('@sentry/browser', () => ({ init: (...args) => sentryInit(...args), browserTracingIntegration: () => ({}) }))
 
-const { sentryEnabled } = await import('@/services/sentry')
+const { initSentry, sentryEnabled } = await import('@/services/sentry')
 const { clarityCommand } = await import('@/services/clarity')
 const { createClipboardBlocker } = await import('@/hooks/useClipboardBlock')
 
@@ -25,6 +27,21 @@ describe('Sentry', () => {
     expect(shadow).toHaveLength(2)
     expect(vite).toContain(`serve: '${shadow[0]}'`)
     expect(vite).toContain(`build: '${shadow[1]}'`)
+  })
+
+  it('tries again after a failed start, and starts once', async () => {
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    sentryInit.mockImplementationOnce(() => {
+      throw new Error('blocked')
+    })
+    initSentry({ analyticsTracking: false })
+    await settle()
+    initSentry({ analyticsTracking: false })
+    await settle()
+    initSentry({ analyticsTracking: false })
+    await settle()
+    expect(sentryInit).toHaveBeenCalledTimes(2)
   })
 })
 

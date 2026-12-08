@@ -22,5 +22,8 @@ export function initSentry({ analyticsTracking, release }) {
         integrations: [Sentry.browserTracingIntegration()],
       }),
     )
-    .catch((err) => console.error('Failed to initialize Sentry:', err))
+    .catch((err) => {
+      started = false
+      console.error('Failed to initialize Sentry:', err)
+    })
 }
