@@ -115,7 +115,6 @@ function Router() {
       <Route path="/register" element={<Register />} />
       <Route path="/auth/callback" element={<AuthCallback />} />
       <Route path="/signup/callback" element={<SignupCallback />} />
-      {/* CLJS still navigates to :logout-hoop and :idplogin-hoop: their bidi entries stay. */}
       <Route path="/logout" element={<Logout />} />
       <Route path="/idplogin" element={<Login promptLogin />} />
 

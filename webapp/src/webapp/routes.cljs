@@ -18,12 +18,7 @@
 (def routes
   (atom
    [base-route
-    {"" :home-redirect
-     "/" :home
-     "/404" :404
-     "/agents" [["" :agents]
-                ["/new" :new-agent]]
-     "/auth/callback" :auth-callback-hoop
+    {"/" :home
      "/provisioning" :provisioning
      "/resource-catalog" :resource-catalog
      "/resources" [["" :resources]
@@ -40,7 +35,6 @@
                   ["/runbooks/setup" :runbooks-setup]
                   ["/runbooks/rules/new" :create-runbooks-rule]
                   [["/runbooks/rules/edit/" :rule-id] :edit-runbooks-rule]
-                  [["/runbooks/edit/" :connection-id] :runbooks-edit]
                   ["/data-masking" :ai-data-masking]
                   ["/data-masking/new" :create-ai-data-masking]
                   [["/data-masking/edit/" :ai-data-masking-id] :edit-ai-data-masking]
@@ -58,16 +52,11 @@
      ;; had no caller outside the deleted CLJS panels and is gone.
      "/guardrails" [["" :guardrails]
                     ["/new" :create-guardrail]]
-     "/hoop-app" :hoop-app
-     "/idplogin" :idplogin-hoop
      "/integrations" [["/aws-connect" :integrations-aws-connect]
                       ["/aws-connect/setup" :integrations-aws-connect-setup]
                       ["/authentication" :integrations-authentication]]
      "/login" :login-hoop
      "/logout" :logout-hoop
-     "/plugins" [["/manage/jira" :manage-jira]
-                 [["/reviews/" :review-id] :reviews-plugin-details]]
-     "/organization" [["/users" :users]]
      "/onboarding" [["" :onboarding]
                     ["/aws-connect" :onboarding-aws-connect]
                     ;; Rendered by the React shell (webapp_v2) — the bidi entry
@@ -77,27 +66,10 @@
                     ["/setup/resource" :onboarding-setup-resource]
                     ["/setup/agent" :onboarding-setup-agent]
                     ["/resource-providers" :onboarding-resource-providers]]
-     "/register" :register-hoop
-     "/slack" [[["/user" "/new/" :slack-id] :slack-new-user]
-               [["/organization" "/new"] :slack-new-organization]]
      "/sessions" [["" :sessions]
                   ["/filtered" :sessions-list-filtered-by-ids]
                   [["/" :session-id] :session-details]]
-     ["/workflows/" :correlation-id] :workflow-details
-     "/settings" [["/license" :license-management]
-                  ["/infrastructure" :settings-infrastructure]
-                  ["/experimental" :settings-experimental]
-                  ["/audit-logs" :settings-audit-logs]
-                  ["/attributes" :settings-attributes]
-                  ["/attributes/new" :settings-attributes-new]
-                  [["/attributes/edit/" :name] :settings-attributes-edit]
-                  ["/api-keys" :settings-api-keys]
-                  ["/api-keys/new" :settings-api-keys-new]
-                  ["/api-keys/created" :settings-api-keys-created]
-                  [["/api-keys/" :id "/configure"] :settings-api-keys-configure]]
-     "/signup" :signup-hoop
-     "/signup/callback" :signup-callback-hoop
-     "/upgrade-plan" :upgrade-plan}]))
+     ["/workflows/" :correlation-id] :workflow-details}]))
 
 (defn query-params-parser
   [queries]
