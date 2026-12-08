@@ -197,6 +197,7 @@ func TestMCPLaneHidesResourcesAndPromptsRulesDeny(t *testing.T) {
 		{"observe", `{"mode":"observe","rules":` + rules + `}`, nil},
 		{"defer", `{"rules":[{"name":"ask-opa","type":"mcp_resource","resources":["file:///etc/*"],"action":"defer"}]}`, nil},
 		{"tools only", `{"rules":[{"name":"no-delete","type":"mcp_tool","tools":["*delete*"]}]}`, nil},
+		{"not get", `{"rules":[{"name":"r","type":"mcp_resource","resources":["file:///etc/*"],"operations":["show"]},{"name":"p","type":"mcp_prompt","prompts":["dump_*"],"operations":["call"]}]}`, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ls := openTestMCPSession(t, `{"guardrails":`+c.guardrails+`,"listeners":[`+mcpLane+`]}`, audit.NewMemorySink(16))

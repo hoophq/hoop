@@ -623,7 +623,8 @@ func (s *mcpLaneSession) ToolList(ctx context.Context, tools []MCPToolInfo, hidd
 }
 
 // mcpHide is an mcp lane's list filter: its mcp_tool, mcp_resource and
-// mcp_prompt rules that deny outright, and which lists they can shorten. A
+// mcp_prompt rules that deny outright, and which lists they can shorten: a
+// rule whose operations leave out get hides no resource or prompt. A
 // deferring rule leaves the decision to OPA, so it hides nothing.
 type mcpHide struct {
 	rules              *policy.Rules
@@ -638,11 +639,12 @@ func mcpHideRules(rules []policy.Rule) (*mcpHide, error) {
 		if r.Action == policy.ActionDefer {
 			continue
 		}
+		gets := len(r.Operations) == 0 || slices.Contains(r.Operations, inspect.OpGet)
 		switch r.Type {
 		case policy.MatchMCPResource:
-			h.resources = true
+			h.resources = h.resources || gets
 		case policy.MatchMCPPrompt:
-			h.prompts = true
+			h.prompts = h.prompts || gets
 		case policy.MatchMCPTool:
 		default:
 			continue

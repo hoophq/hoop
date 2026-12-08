@@ -4502,7 +4502,9 @@ guardrails:
   `file:///etc/*`. To keep a lane to known URIs, use `allow`: every form
   must match it, so such a URI is refused.
 - An enforcing rule leaves its denied entries out of `resources/list` and
-  `prompts/list`. When a rule can shorten a list, a list result the lane
+  `prompts/list`. With `action: defer` a rule hides nothing, and OPA decides
+  each request: without OPA, a deferring rule denies the request. When a
+  rule can shorten a list, a list result the lane
   cannot read is withheld with `-32010` and recorded as
   `mcp_list_unreadable`; the session stays open. A list no rule shortens
   passes as the server sent it.
@@ -4587,8 +4589,8 @@ Each `resources/read`, `prompts/get`, `resources/list`,
 | a list | `show` | the method | none |
 
 So a `deny_words_list` or `pattern_match` rule a lane inherits now reads
-URIs and prompt arguments, and an `operation: [get]` rule refuses every
-read and prompt.
+URIs and prompt arguments, and a `type: operation` rule with
+`operations: [get]` refuses every read and prompt.
 
 OPA without an answer denies them, as it denies a call, unless
 `opa.fail_open`. A policy that allows only some tools by `mcp.tool` now
