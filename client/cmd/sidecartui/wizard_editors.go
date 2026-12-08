@@ -107,6 +107,10 @@ func opsFor(protocol string) []string {
 			if ssh {
 				out = append(out, s)
 			}
+		case "mcp":
+			if op == inspect.OpGet || (!http && !ssh && op != inspect.OpUnknown) {
+				out = append(out, s)
+			}
 		default:
 			if !http && !ssh && op != inspect.OpUnknown {
 				out = append(out, s)
@@ -129,6 +133,8 @@ var ruleTypeLabel = map[string]string{
 	string(policy.MatchGRPCStatus):   "gRPC status",
 	string(policy.MatchMetadata):     "Statement metadata",
 	string(policy.MatchMCPTool):      "MCP tools",
+	string(policy.MatchMCPResource):  "MCP resources",
+	string(policy.MatchMCPPrompt):    "MCP prompts",
 }
 
 // ruleTypesFor lists the rule types a lane of protocol can evaluate, in
@@ -159,7 +165,7 @@ func ruleTypesFor(protocol string, captures bool) []string {
 			if protocol != "grpc" && protocol != "spanner" {
 				continue
 			}
-		case policy.MatchMCPTool:
+		case policy.MatchMCPTool, policy.MatchMCPResource, policy.MatchMCPPrompt:
 			if protocol != "mcp" {
 				continue
 			}
@@ -672,11 +678,11 @@ func ruleDetail(r policy.Rule) string {
 		return headerText(r.Headers)
 	case policy.MatchMetadata:
 		return headerText(r.Metadata)
-	case policy.MatchMCPTool:
+	case policy.MatchMCPTool, policy.MatchMCPResource, policy.MatchMCPPrompt:
 		if len(r.Allow) > 0 {
 			return "only " + strings.Join(r.Allow, ", ")
 		}
-		return strings.Join(r.Tools, ", ")
+		return strings.Join(slices.Concat(r.Tools, r.Resources, r.Prompts), ", ")
 	}
 	return ""
 }
@@ -754,10 +760,15 @@ func ruleForm(r policy.Rule, protocol string, captures, isNew bool) *form {
 		{id: "metadata", label: "Metadata", kind: fText, text: headerText(r.Metadata), placeholder: "grpc.method=DeleteUser|DropTable",
 			help:   "Match when every key has one of its values; keys come from the codec (grpc.*, mongodb.command, <plug-in>.verb). key=v1|v2, comma-separated.",
 			hidden: is(policy.MatchMetadata)},
-		{id: "tools", label: "Deny tools", kind: fText, text: strings.Join(r.Tools, ", "), placeholder: "*delete*, run_query",
-			help: "Tools the rule denies and hides from tools/list. * matches anything; comma-separated.", hidden: is(policy.MatchMCPTool)},
-		{id: "allow", label: "Allow only", kind: fText, text: strings.Join(r.Allow, ", "), placeholder: "get_*, list_*",
-			help: "The only tools the rule lets through. Set this or Deny tools, not both.", hidden: is(policy.MatchMCPTool)},
+		{id: "tools", label: "Deny tools", kind: fText, text: mcpText(r.Tools), placeholder: "*delete*, run_query",
+			help: "Tools the rule denies; when it refuses, they also leave tools/list. * matches anything; comma-separated.", hidden: is(policy.MatchMCPTool)},
+		{id: "uris", label: "Deny resources", kind: fText, text: mcpText(r.Resources), placeholder: "file:///etc/*, secret://*",
+			help: "Resource URIs the rule denies; when it refuses, they also leave resources/list. * matches anything; comma-separated, \x5c, for a comma.", hidden: is(policy.MatchMCPResource)},
+		{id: "prompts", label: "Deny prompts", kind: fText, text: mcpText(r.Prompts), placeholder: "*secret*, dump_*",
+			help: "Prompts the rule denies; when it refuses, they also leave prompts/list. * matches anything; comma-separated.", hidden: is(policy.MatchMCPPrompt)},
+		{id: "allow", label: "Allow only", kind: fText, text: mcpText(r.Allow), placeholder: "get_*, file:///srv/public/*",
+			help:   "The only tools, resource URIs or prompts the rule lets through. Set this or the deny list, not both. \x5c, for a comma.",
+			hidden: is(policy.MatchMCPTool, policy.MatchMCPResource, policy.MatchMCPPrompt)},
 		{id: "message", label: "Message", kind: fText, text: r.Message, placeholder: "not allowed through the sidecar",
 			help: "What the client is told when the rule refuses a statement."},
 		{id: "action", label: "On match", kind: fEnum, options: []string{"", "defer"}, text: r.Action,
@@ -868,13 +879,24 @@ func ruleFromForm(f *form) (policy.Rule, error) {
 		if len(r.Metadata) == 0 {
 			empty = "Metadata"
 		}
-	case policy.MatchMCPTool:
-		r.Tools, r.Allow = g("tools").list(), g("allow").list()
-		if len(r.Tools) > 0 && len(r.Allow) > 0 {
-			return r, errors.New("set Deny tools or Allow only, not both")
+	case policy.MatchMCPTool, policy.MatchMCPResource, policy.MatchMCPPrompt:
+		label, denied := "Deny tools", &r.Tools
+		switch r.Type {
+		case policy.MatchMCPResource:
+			label, denied = "Deny resources", &r.Resources
+			*denied = g("uris").mcpList()
+		case policy.MatchMCPPrompt:
+			label, denied = "Deny prompts", &r.Prompts
+			*denied = g("prompts").mcpList()
+		default:
+			*denied = g("tools").mcpList()
 		}
-		if len(r.Tools) == 0 && len(r.Allow) == 0 {
-			empty = "Deny tools"
+		r.Allow = g("allow").mcpList()
+		if len(*denied) > 0 && len(r.Allow) > 0 {
+			return r, fmt.Errorf("set %s or Allow only, not both", label)
+		}
+		if len(*denied) == 0 && len(r.Allow) == 0 {
+			empty = label
 		}
 	}
 	if empty != "" {

@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -565,16 +566,23 @@ func redactContentMetadata(md map[string]string) map[string]string {
 	var out map[string]string
 	clone := func() {
 		if out == nil {
-			out = maps.Clone(md)
+			out = make(map[string]string, len(md))
+			maps.Copy(out, md)
 		}
 	}
-	for _, key := range contentMetadataKeys {
-		v, ok := md[key]
-		if !ok || v == "" {
-			continue
-		}
+	set := func(key, v string) {
 		clone()
-		out[key] = fingerprint(v)
+		out[key] = v
+	}
+	for _, key := range contentMetadataKeys {
+		if v := md[key]; v != "" {
+			set(key, fingerprint(v))
+		}
+	}
+	if v := md[inspect.MetadataMCPResource]; v != "" {
+		if r := redactResourceURI(v); r != v {
+			set(inspect.MetadataMCPResource, r)
+		}
 	}
 	for _, key := range proseMetadataKeys {
 		if _, ok := md[key]; ok {
@@ -586,4 +594,40 @@ func redactContentMetadata(md map[string]string) map[string]string {
 		return md
 	}
 	return out
+}
+
+// redactResourceURI keeps a resource URI's scheme, host and path, the
+// identifier, as redactHTTPContent keeps Path, and fingerprints its user
+// info, query and fragment, where a credential rides. When a parser could
+// find user info this cannot place (controls, a backslash, no "//" right
+// after the scheme, or no host before an @ outside file:), the whole URI
+// before the query goes.
+func redactResourceURI(uri string) string {
+	base, rest := uri, ""
+	if i := strings.IndexAny(uri, "?#"); i >= 0 {
+		base, rest = uri[:i], uri[i:i+1]+fingerprint(uri[i+1:])
+	}
+	if !strings.Contains(base, "@") {
+		return base + rest
+	}
+	whole := fingerprint(base) + rest
+	colon := strings.IndexByte(base, ':')
+	if colon <= 0 || strings.ContainsFunc(base, func(r rune) bool { return r <= ' ' || r == '\\' }) {
+		return whole
+	}
+	scheme, after := strings.ToLower(base[:colon]), base[colon+1:]
+	if !strings.HasPrefix(after, "//") {
+		return whole
+	}
+	auth, path := after[2:], ""
+	if j := strings.IndexByte(auth, '/'); j >= 0 {
+		auth, path = auth[:j], auth[j:]
+	}
+	if at := strings.LastIndexByte(auth, '@'); at >= 0 {
+		return base[:colon+3] + fingerprint(auth[:at]) + auth[at:] + path + rest
+	}
+	if auth == "" && scheme != "file" {
+		return whole // https:///user:pass@host: a special scheme skips the slashes
+	}
+	return base + rest
 }

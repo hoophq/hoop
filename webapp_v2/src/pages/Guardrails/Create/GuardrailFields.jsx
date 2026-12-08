@@ -18,7 +18,7 @@ import Tooltip from '@/components/Tooltip'
 import { useUserStore } from '@/stores/useUserStore'
 import { docsUrl } from '@/utils/docsUrl'
 import { AGENT_GUARDRAIL_TYPES, AGENT_HALF_DIFFERS, agentSkipsMessage } from '@/utils/ruleSupport'
-import { ENTITY_TYPES, GUARDRAIL_ACTIONS, MCP_TOOL_LISTS } from '@/pages/sidecarRuleVocabulary'
+import { ENTITY_TYPES, GUARDRAIL_ACTIONS, MCP_RULE_LISTS, mcpListKey } from '@/pages/sidecarRuleVocabulary'
 import { useGuardrailsStore } from '../store'
 import { AGENT_DLP_REQUIRED } from '../helpers'
 import { emptyRule } from './useGuardrailEditor'
@@ -45,6 +45,9 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, types, operati
   const has = (field) => type?.fields.includes(field)
   const output = rule.direction === 'output'
   const scope = type?.scope ?? operations
+  const mcp = MCP_RULE_LISTS[type?.value]
+  const list = rule.mcpList === 'allow' ? 'allow' : 'deny'
+  const mcpKey = mcpListKey(type?.value, list)
 
   return (
     <Paper p="md" withBorder>
@@ -171,7 +174,7 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, types, operati
             clearable
           />
         )}
-        {has('resources') && (
+        {has('resources') && !mcp && (
           <TagsInput
             label="Resources"
             placeholder="/admin/**"
@@ -198,26 +201,28 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, types, operati
             clearable
           />
         )}
-        {has('tools') && (
+        {mcp && (
           <Group align="flex-end" gap="sm" wrap="nowrap">
             <Select
-              label="Tools"
-              data={MCP_TOOL_LISTS}
-              value={rule.mcpList}
+              label={mcp.label}
+              data={mcp.lists}
+              value={list}
               // A rule sets one list, so the globs move to the one picked.
               onChange={(v) => {
-                const next = v ?? 'tools'
-                if (next !== rule.mcpList) set({ mcpList: next, [next]: rule[rule.mcpList], [rule.mcpList]: [] })
+                const next = v ?? 'deny'
+                if (next === list) return
+                const to = mcpListKey(type.value, next)
+                set({ mcpList: next, [to]: rule[mcpKey], [mcpKey]: [] })
               }}
               allowDeselect={false}
-              w={220}
+              w={240}
             />
             <TagsInput
-              label="Tool names"
-              placeholder={rule.mcpList === 'allow' ? 'get_*' : '*delete*'}
-              description="* matches any run of characters; case counts. A denied tool is also left out of tools/list."
-              value={rule[rule.mcpList]}
-              onChange={(v) => set({ [rule.mcpList]: v })}
+              label={mcp.names}
+              placeholder={mcp.placeholder[list]}
+              description={mcp.description}
+              value={rule[mcpKey]}
+              onChange={(v) => set({ [mcpKey]: v })}
               flex={1}
             />
           </Group>

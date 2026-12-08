@@ -6,9 +6,10 @@ gRPC HTTP/2 endpoint and reusable protocol mechanics, while `daemon/`
 injects identity, statement, policy, audit, and masking behavior. Policy
 turns either form into allow/deny verdicts, masked responses and an audit trail.
 
-The root `CLAUDE.md` does not cover this directory. It describes the product
-modules under `go.work`; `sidecar/` contributes nine more entries and follows
-different rules. This file governs everything under `sidecar/`.
+The root `CLAUDE.md` frames the product (the sidecar first) and the
+cross-module rules; it does not cover this directory's internals. `sidecar/`
+contributes its root module plus one `go.work` entry per nested module below,
+and follows different rules. This file governs everything under `sidecar/`.
 
 The directory was called `hoopinspect/` until the CLI command became
 `hoop start sidecar`. Nothing about the module changed with the name, but two
@@ -25,7 +26,7 @@ the whole thing).
 
 `github.com/hoophq/hoop/sidecar` depends on `github.com/hoophq/libhoop`
 and nothing else. It used to depend on nothing at all, and that was the
-product pitch — vendorable without a supply-chain review, readable end to end
+product pitch: vendorable without a supply-chain review, readable end to end
 in an afternoon, compilable to `wasip1`. The protocol codecs moving to libhoop
 ended it: this module cannot describe its own inputs without naming the types
 the decoders produce.
@@ -41,7 +42,7 @@ this repository. Two mechanisms hold that:
 
 - **Types are aliased, not copied.** `inspect/wiretypes.go` declares
   `type Statement = codectypes.Statement` and so on. Same type, not a
-  conversion — which is why a libhoop codec satisfies the `Codec` interface
+  conversion, which is why a libhoop codec satisfies the `Codec` interface
   here structurally, without importing this package, and why there is one
   definition of the document a policy evaluates rather than two that drift.
 - **Behaviour is injected, not imported.** The SQL classifier (`AnalyzeSQL`)
@@ -69,6 +70,7 @@ it is removing a directory.
 | `descriptors/gcs/` | `golang.org/x/oauth2`, to read a grpc lane's descriptor set from a `gs://` URL |
 | `mcp/` | `github.com/modelcontextprotocol/go-sdk`, for the review status MCP server an `mcp:` block turns on (ADR-0021) |
 | `ica/` | `github.com/hoophq/libhoop-ica`, the Citrix ICA engine a `protocol: ica` lane embeds; registers through `daemon.RegisterICAEngine`, linked into `hoop-inspect` only |
+| `openshell/` | `github.com/hoophq/hoop-openshell`, the NVIDIA OpenShell Supervisor Middleware engine behind `hoop start openshell` |
 | `mcpgateway/` | `github.com/hoophq/mcpproxy`, the engine a `protocol: mcp` lane embeds; registers through `daemon.RegisterMCPGatewayEngine`, linked into `hoop-inspect` and `hoop start sidecar` |
 | `codec/wasm/` | `github.com/tetratelabs/wazero`, the codec plug-in host; `daemon` only sees `LoadCodecPlugin`. `sdk/` and `examples/` hold the guest side: Rust, TinyGo and C |
 | `telemetry/otlp/` | the OpenTelemetry SDK and its OTLP exporters, behind the `telemetry` block; `daemon` sees only `telemetry.Builder`, injected by `cmd` like `LoadCodecPlugin`. The contract is the root package `telemetry/` |
@@ -107,13 +109,13 @@ product's and the deploy tooling reads it. Never push either tag by hand.
 `make test-sidecar-e2e` is a separate path: it boots a real
 `mysql:8` container and runs the `hoop-inspect` binary as a subprocess in
 front of it, so it needs a working Docker daemon. It is deliberately NOT a
-dependency of `test-oss` or `test-sidecar` — those run in the unit-test job,
-which has neither Docker nor the minutes for a container boot — and has its
+dependency of `test-oss` or `test-sidecar` (those run in the unit-test job,
+which has neither Docker nor the minutes for a container boot) and has its
 own CI job instead. `e2e/` is outside `go.work`, so it only builds under
 `GOWORK=off`; the make target sets that for you. See the gotcha below.
 
 `SIDECAR_E2E_GOWORK` overrides the workspace the harness builds
-`hoop-inspect` against. Unset — which is what CI does, and what you want —
+`hoop-inspect` against. Unset (what CI does, and what you want),
 the binary resolves through the repository's own `go.work` and therefore the
 PUBLISHED libhoop pin, which is the thing under test. Point it at a
 workspace with a local `use` directive to run the suite against an unmerged
@@ -130,7 +132,7 @@ go test ./...
 go vet ./...
 
 # nested modules are NOT reached by the line above
-for m in cmd config/yaml pii/alcatraz store/sqlite analyzer/vertex descriptors/gcs mcp ica lexer/conformance codec/wasm telemetry/otlp; do
+for m in cmd config/yaml pii/alcatraz store/sqlite analyzer/vertex descriptors/gcs mcp mcpgateway openshell ica lexer/conformance codec/wasm telemetry/otlp; do
   (cd "$m" && CGO_ENABLED=0 go test ./...)
 done
 
@@ -170,8 +172,8 @@ done
 - **`sidecar/e2e` is the exception, and it is not in `go.work`.** Its
   testcontainers/docker dependency tree has no business in the workspace every
   other module resolves against. The cost is that `go` refuses to work there
-  under the workspace at all — `cd sidecar/e2e && go test` fails with
-  "directory prefix . does not contain modules listed in go.work" — so both
+  under the workspace at all: `cd sidecar/e2e && go test` fails with
+  "directory prefix . does not contain modules listed in go.work", so both
   the suite and anything building it need `GOWORK=off`. This is also why
   `test-sidecar` filters its discovered module list against `go.work` instead
   of running everything `find` turns up: unfiltered, the walk enters `e2e`,
@@ -203,7 +205,7 @@ done
 
 - **`inspect` imports no codec, and no longer ships one.** The decoders
   live in `github.com/hoophq/libhoop`, a private module, under its
-  `v2/codec/*` directory — `v2` there is a folder name, not a major version.
+  `v2/codec/*` directory; `v2` there is a folder name, not a major version.
   libhoop imports NOTHING from this repository; the types it returns are
   defined there and aliased here, so its codecs satisfy `Codec` structurally.
 
@@ -330,7 +332,7 @@ The module root holds no Go files: `go.mod`, this file and `README.md` only.
 | `analyzer/` | the model-backed evaluator, third in the policy chain |
 | `gate/` | orders inspection, policy, audit and masking into one decision |
 | `proxy/` | TCP relay that pumps both directions through a Gate |
-| `daemon/` | assembles the relay from config — sinks, evaluators, listeners — and is the CLI entry point |
+| `daemon/` | assembles the relay from config (sinks, evaluators, listeners) and is the CLI entry point |
 | `session/` | one inspected connection and the identity behind it |
 | `identity/` | resolves a request credential to the identity behind it; `google/` verifies a Google OAuth2 bearer with tokeninfo; `token/` matches a caller token against a file it re-reads |
 | `audit/` | the write side of the trail |

@@ -135,7 +135,8 @@ with the ticket ID: `EVL-86: <summary>`.
 ## 4. Implement
 
 The smallest correct change that satisfies the ticket. Follow the repo
-`CLAUDE.md`: route registration and middleware order for the gateway API,
+`CLAUDE.md` and the module's own (`gateway/CLAUDE.md`, `sidecar/CLAUDE.md`):
+route registration and middleware order for the gateway API,
 `processPacket()` dispatch for the agent, packet type constants never raw
 strings, `common/log` never `fmt.Println`, models take `*gorm.DB` and propagate
 `gorm.ErrRecordNotFound`.

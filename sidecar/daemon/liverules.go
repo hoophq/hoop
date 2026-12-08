@@ -65,7 +65,7 @@ type ruleSet struct {
 	// because the analyzer block swaps with the rules.
 	holds bool
 	// mcpHide is the mcp lane's catalog filter; it swaps with the rules.
-	mcpHide *policy.Rules
+	mcpHide *mcpHide
 
 	// Guarded by liveRules.mu. users counts gates built from this set and
 	// not yet closed; drained is set when a swap retires the set, and runs

@@ -6,6 +6,8 @@ const (
 	MetadataMCPTool        = "mcp.tool"
 	MetadataMCPSession     = "mcp.session"
 	MetadataMCPToolsHidden = "mcp.tools_hidden"
+	MetadataMCPResource    = "mcp.resource"
+	MetadataMCPPrompt      = "mcp.prompt"
 
 	// The call statement of a tool mcp_gateway.sql names counts its SQL
 	// statements; each SQL statement names its argument, dialect and index.
