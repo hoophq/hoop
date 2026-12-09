@@ -13,7 +13,7 @@
 # Build via compose: docker compose -f docker-compose.yml \
 #   -f grpc/docker-compose.grpc.yml build ledger
 
-FROM golang:1.26-alpine AS build
+FROM golang:1.26.12-alpine AS build
 WORKDIR /src
 COPY go.mod main.go reflection.go ./
 RUN CGO_ENABLED=0 go build -ldflags "-s -w" -o /out/ledger .

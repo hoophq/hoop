@@ -29,6 +29,25 @@ func TestAuthenticateCertPrincipals(t *testing.T) {
 			}
 		})
 
+		// The principals hint is for a certificate a trusted CA signed. One
+		// from another CA, or with a forged signature, gets the CA error.
+		t.Run(mode+"/no principals from an untrusted CA gets the CA error", func(t *testing.T) {
+			cert := issueCert(t, newSigner(t), nil)
+			_, err := s.authenticateCert("sid", connMeta{user: "alice"}, cert)
+			if !errors.Is(err, errUntrustedCA) {
+				t.Fatalf("got error %v, want errUntrustedCA", err)
+			}
+		})
+
+		t.Run(mode+"/no principals with a forged signature gets the CA error", func(t *testing.T) {
+			cert := issueCert(t, ca, nil)
+			cert.KeyId = "mallory@example.com"
+			_, err := s.authenticateCert("sid", connMeta{user: "alice"}, cert)
+			if !errors.Is(err, errUntrustedCA) {
+				t.Fatalf("got error %v, want errUntrustedCA", err)
+			}
+		})
+
 		t.Run(mode+"/login name as principal is accepted", func(t *testing.T) {
 			cert := issueCert(t, ca, []string{"alice"})
 			got, err := s.authenticateCert("sid", connMeta{user: "alice"}, cert)

@@ -104,13 +104,22 @@ func lookupUserByAttr(userAttr, value string) (*models.User, error) {
 var errNoPrincipals = errors.New("certificate has no principals; " +
 	"sign it with the login name as a principal: ssh-keygen -s <ca-key> -n <login name>")
 
+// errUntrustedCA refuses a certificate whose signing key is not a trusted CA.
+var errUntrustedCA = errors.New("certificate signed by an unrecognized authority")
+
 // authenticateCert checks the key a client presents and returns its
-// certificate. It accepts only a certificate that lists principals, is signed
-// by a trusted CA, and passes CertChecker.Authenticate for the login name.
+// certificate. It accepts only a certificate signed by a trusted CA that lists
+// principals and passes CertChecker.Authenticate for the login name. The CA
+// and its signature are checked first, so a certificate no trusted CA signed
+// gets no hint and its fields are not logged.
 func (s *Server) authenticateCert(sid string, c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Certificate, error) {
 	cert, ok := key.(*ssh.Certificate)
 	if !ok {
 		return nil, fmt.Errorf("only certificate-based public key authentication is accepted")
+	}
+	if !s.certChecker.IsUserAuthority(cert.SignatureKey) || !signedBy(cert) {
+		log.With("sid", sid).Infof("cert auth failed for user=%v: %v", c.User(), errUntrustedCA)
+		return nil, fmt.Errorf("certificate verification failed: %w", errUntrustedCA)
 	}
 	if len(cert.ValidPrincipals) == 0 {
 		log.With("sid", sid).Infof("cert auth failed for user=%v key-id=%q serial=%d: %v",
@@ -124,6 +133,21 @@ func (s *Server) authenticateCert(sid string, c ssh.ConnMetadata, key ssh.Public
 	log.With("sid", sid).Infof("cert auth accepted: user=%v key-id=%q serial=%d principals=%v",
 		c.User(), cert.KeyId, cert.Serial, cert.ValidPrincipals)
 	return cert, nil
+}
+
+// signedBy reports whether cert.Signature is a valid signature by
+// cert.SignatureKey over the certificate. CertChecker.Authenticate checks the
+// same, but only after it refuses a certificate with no principals. The
+// signed data is the wire form without its trailing signature field, as
+// golang.org/x/crypto/ssh signs it.
+func signedBy(cert *ssh.Certificate) bool {
+	if cert.Signature == nil {
+		return false
+	}
+	unsigned := *cert
+	unsigned.Signature = nil
+	data := unsigned.Marshal()
+	return cert.SignatureKey.Verify(data[:len(data)-4], cert.Signature) == nil
 }
 
 // buildCertChecker constructs an ssh.CertChecker that trusts any of the
