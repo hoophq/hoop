@@ -1,0 +1,25 @@
+id: hoop-omp-anthropic
+display_name: Anthropic (Oh My Pi)
+description: Anthropic API access for the Hoop Oh My Pi image
+category: agent
+inference_capable: true
+
+credentials:
+  - name: api_key
+    description: Anthropic API key
+    env_vars: [ANTHROPIC_API_KEY]
+    required: true
+    auth_style: header
+    header_name: x-api-key
+
+discovery:
+  credentials: [api_key]
+endpoints:
+  - host: api.anthropic.com
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+binaries:
+  - /usr/local/bin/bun
+  - /usr/local/bin/omp

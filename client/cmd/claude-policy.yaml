@@ -1,0 +1,17 @@
+version: 1
+
+filesystem_policy:
+  include_workdir: false
+  read_only: [/usr, /lib, /lib64, /bin, /etc/ssl, /etc/ca-certificates]
+  read_write: [/workspace, /tmp]
+landlock:
+  compatibility: hard_requirement
+
+network_middlewares:
+  hoop-dlp:
+    middleware: hoop-guard
+    on_error: fail_closed
+    config:
+      profile: llm-dlp
+    endpoints:
+      include: [api.anthropic.com, platform.claude.com]
