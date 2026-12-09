@@ -144,8 +144,11 @@ func TestEveryRuleTypeFormBuildsAValidRule(t *testing.T) {
 		policy.MatchHTTPHeader:   {"headers": "x-env=prod|staging"},
 		policy.MatchGRPCStatus:   {"statuses": "UNAVAILABLE"},
 		policy.MatchMetadata:     {"metadata": "grpc.method=DeleteUser|DropTable"},
+		policy.MatchMCPTool:      {"tools": "*delete*"},
+		policy.MatchMCPResource:  {"uris": "file:///etc/*"},
+		policy.MatchMCPPrompt:    {"prompts": "dump_*"},
 	}
-	for _, protocol := range []string{"postgres", "http", "grpc"} {
+	for _, protocol := range []string{"postgres", "http", "grpc", "mcp"} {
 		for _, typ := range ruleTypesFor(protocol, false) {
 			d, _ := newDraft(protocol, noMachine())
 			f := ruleForm(policy.Rule{Type: policy.MatchType(typ)}, protocol, false, true)
@@ -204,6 +207,34 @@ func TestTheMCPToolFormBuildsAValidRule(t *testing.T) {
 				t.Errorf("tools %q allow %q: policy refuses the rule: %v", c.tools, c.allow, err)
 			}
 		}
+	}
+}
+
+// An mcp lane judges resources/read and prompts/get as get, so its rules can
+// name the operation.
+func TestAnMCPLaneOffersGet(t *testing.T) {
+	ops := opsFor("mcp")
+	for _, op := range []string{"call", "get", "show"} {
+		if !slices.Contains(ops, op) {
+			t.Errorf("opsFor(mcp) = %v, want %s", ops, op)
+		}
+	}
+	if slices.Contains(ops, "post") {
+		t.Errorf("opsFor(mcp) = %v offers an HTTP method", ops)
+	}
+}
+
+// A resource URI with a comma survives an edit and a save as one entry.
+func TestAResourceURIWithACommaRoundTrips(t *testing.T) {
+	in := policy.Rule{Name: "r", Type: policy.MatchMCPResource}
+	in.Resources = []string{"secret://db/a,b", "file:///etc/*"}
+	f := ruleForm(in, "mcp", false, false)
+	r, err := ruleFromForm(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(r.Resources, in.Resources) {
+		t.Errorf("resources = %q, want %q", r.Resources, in.Resources)
 	}
 }
 

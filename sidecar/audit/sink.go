@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -58,7 +59,8 @@ type SinkOptions struct {
 	// fingerprint instead of the text. On an HTTP event the same policy
 	// covers every field that carries request CONTENT rather than the
 	// resource identity: Body, Target and each Query value are
-	// fingerprinted; Method, Path, Resource and Host stay.
+	// fingerprinted; Method, Path, Resource and Host stay. The analyzer's
+	// reasoning is dropped.
 	//
 	// Some shops cannot store query text at all, because literals embed the
 	// very PII the database is regulated for. A fingerprint still answers
@@ -555,26 +557,77 @@ var (
 )
 
 // redactContentMetadata fingerprints the metadata values that are statement
-// content, leaving every other key alone.
+// content and drops model prose, leaving every other key alone.
 //
 // It copies before writing. A sink in a MultiSink shares the caller's map,
 // and redacting in place would rewrite what the next sink — and the caller —
 // still hold.
 func redactContentMetadata(md map[string]string) map[string]string {
 	var out map[string]string
-	for _, key := range contentMetadataKeys {
-		v, ok := md[key]
-		if !ok || v == "" {
-			continue
-		}
+	clone := func() {
 		if out == nil {
 			out = make(map[string]string, len(md))
 			maps.Copy(out, md)
 		}
-		out[key] = fingerprint(v)
+	}
+	set := func(key, v string) {
+		clone()
+		out[key] = v
+	}
+	for _, key := range contentMetadataKeys {
+		if v := md[key]; v != "" {
+			set(key, fingerprint(v))
+		}
+	}
+	if v := md[inspect.MetadataMCPResource]; v != "" {
+		if r := redactResourceURI(v); r != v {
+			set(inspect.MetadataMCPResource, r)
+		}
+	}
+	for _, key := range proseMetadataKeys {
+		if _, ok := md[key]; ok {
+			clone()
+			delete(out, key)
+		}
 	}
 	if out == nil {
 		return md
 	}
 	return out
+}
+
+// redactResourceURI keeps a resource URI's scheme, host and path, the
+// identifier, as redactHTTPContent keeps Path, and fingerprints its user
+// info, query and fragment, where a credential rides. When a parser could
+// find user info this cannot place (controls, a backslash, no "//" right
+// after the scheme, or no host before an @ outside file:), the whole URI
+// before the query goes.
+func redactResourceURI(uri string) string {
+	base, rest := uri, ""
+	if i := strings.IndexAny(uri, "?#"); i >= 0 {
+		base, rest = uri[:i], uri[i:i+1]+fingerprint(uri[i+1:])
+	}
+	if !strings.Contains(base, "@") {
+		return base + rest
+	}
+	whole := fingerprint(base) + rest
+	colon := strings.IndexByte(base, ':')
+	if colon <= 0 || strings.ContainsFunc(base, func(r rune) bool { return r <= ' ' || r == '\\' }) {
+		return whole
+	}
+	scheme, after := strings.ToLower(base[:colon]), base[colon+1:]
+	if !strings.HasPrefix(after, "//") {
+		return whole
+	}
+	auth, path := after[2:], ""
+	if j := strings.IndexByte(auth, '/'); j >= 0 {
+		auth, path = auth[:j], auth[j:]
+	}
+	if at := strings.LastIndexByte(auth, '@'); at >= 0 {
+		return base[:colon+3] + fingerprint(auth[:at]) + auth[at:] + path + rest
+	}
+	if auth == "" && scheme != "file" {
+		return whole // https:///user:pass@host: a special scheme skips the slashes
+	}
+	return base + rest
 }

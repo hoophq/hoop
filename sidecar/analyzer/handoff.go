@@ -285,7 +285,7 @@ func (e *Evaluator) handoff(ctx context.Context, stmt inspect.Statement, ec *pol
 		}
 		return d
 	}
-	content := approvalContent(c.text, level, c.res.Title, e.cfg.Listener, stmt.Protocol, principal(ec)) +
+	content := approvalContent(c.text, level, c.judgedTitle(), e.cfg.Listener, stmt.Protocol, principal(ec)) +
 		"\nAllowed actions: " + strings.Join(h.toolNames(), ", ")
 	memoKey := handoffKey(h, rl, content)
 	pinKey := e.pinKey(memoKey, stmt)
@@ -296,7 +296,7 @@ func (e *Evaluator) handoff(ctx context.Context, stmt inspect.Statement, ec *pol
 		return handoffDecision{action: ActionRequireReview, reason: pin.reason, rules: pin.rules,
 			pin: pinRef{key: pinKey, reason: pin.reason, rules: pin.rules, reviewID: pin.reviewID}}
 	}
-	if m, ok := e.cache.decision(c.key, memoKey); ok {
+	if m, ok := e.decision(c, memoKey); ok {
 		d := handoffDecision{action: m.action, reason: m.reason}
 		if rl != nil {
 			d.rules = ruleOutcome{decision: m.rules}
@@ -347,7 +347,7 @@ func (e *Evaluator) handoff(ctx context.Context, stmt inspect.Statement, ec *pol
 	// A turn whose rule part failed is not cached: the next statement
 	// asks again rather than repeating a failure.
 	if rl == nil || d.rules.decision != nil {
-		e.cache.remember(c.key, memoKey, agentMemo{action: d.action, reason: d.reason, rules: d.rules.decision})
+		e.remember(c, memoKey, agentMemo{action: d.action, reason: d.reason, rules: d.rules.decision})
 	}
 	return withPin(d, pinKey)
 }
@@ -444,16 +444,11 @@ func (e *Evaluator) resolveHandoff(stmt inspect.Statement, ec *policy.EvalContex
 	case ActionRequireReview:
 		return hold(d.pin)
 	}
-	msg := e.cfg.Message
-	if msg == "" {
-		msg = c.res.Title
-	}
-	if msg == "" {
-		msg = "refused by risk analysis"
-	}
+	msg := e.denyMessage(c)
 	if d.cause != nil {
 		v := e.deny(notes, msg+": "+d.reason+", so the statement is blocked")
 		v.Err = d.cause
+		v.Detail = e.blockDetail(c)
 		return v
 	}
 	const blocked = "the hand-off agent blocked the statement"
@@ -462,7 +457,9 @@ func (e *Evaluator) resolveHandoff(stmt inspect.Statement, ec *policy.EvalContex
 	if q := rejectionReason(reason, min(maxReasonBytes, room)); q != "" {
 		denial = blocked + ": " + q
 	}
-	return e.deny(notes, msg+": "+denial)
+	v := e.deny(notes, msg+": "+denial)
+	v.Detail = e.blockDetail(c)
+	return v
 }
 
 // recordReason is the hand-off or rule agent's prose as the record may keep

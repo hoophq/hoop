@@ -442,6 +442,7 @@ export default function Users() {
                   <Table.Th>Email</Table.Th>
                   <Table.Th>Groups</Table.Th>
                   <Table.Th>Status</Table.Th>
+                  <Table.Th>Slack</Table.Th>
                   <Table.Th>Last login</Table.Th>
                   <Table.Th w={80} />
                 </Table.Tr>
@@ -452,14 +453,38 @@ export default function Users() {
                     <Table.Td>{user.name ?? '—'}</Table.Td>
                     <Table.Td>{user.email ?? '—'}</Table.Td>
                     <Table.Td>
-                      <Text size="sm" c="dimmed">
-                        {(user.groups ?? []).join(', ') || '—'}
-                      </Text>
+                      {(() => {
+                        const list = user.groups ?? []
+                        if (list.length === 0) return <Text size="sm" c="dimmed">—</Text>
+                        const maxVisible = 3
+                        const visible = list.slice(0, maxVisible).join(', ')
+                        const rest = list.length - maxVisible
+                        if (rest <= 0) return <Text size="sm" c="dimmed">{visible}</Text>
+                        const preview = list.slice(maxVisible, maxVisible + 20).join(', ')
+                        const suffix = rest > 20 ? `, … (+${rest - 20} more)` : ''
+                        return (
+                          <Group gap={6} wrap="nowrap">
+                            <Text size="sm" c="dimmed">{visible}</Text>
+                            <Tooltip label={preview + suffix} multiline maw={360}>
+                              <Badge variant="light" color="gray" tag chip>+{rest} more</Badge>
+                            </Tooltip>
+                          </Group>
+                        )
+                      })()}
                     </Table.Td>
                     <Table.Td>
                       <Badge variant={statusVariant(user.status)}>
                         {user.status ?? '—'}
                       </Badge>
+                    </Table.Td>
+                    <Table.Td>
+                      {user.slack_id ? (
+                        <Tooltip label={`Slack ID ${user.slack_id}`}>
+                          <Text size="sm" span>Connected</Text>
+                        </Tooltip>
+                      ) : (
+                        <Text size="sm" c="dimmed">Not connected</Text>
+                      )}
                     </Table.Td>
                     <Table.Td>
                       {user.last_login_at ? (

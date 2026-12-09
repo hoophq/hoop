@@ -20,6 +20,7 @@ import (
 
 	laia "github.com/hoophq/hoop/common/aianalyzer"
 	"github.com/hoophq/hoop/common/log"
+	"github.com/hoophq/hoop/gateway/aianalyzer"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/storagev2/types"
 	"github.com/hoophq/hoop/sidecar/daemon"
@@ -82,6 +83,13 @@ type RouteInput struct {
 	// (analyzer.StatementShape), never its literals.
 	Statement string
 	Routing   daemon.ApprovalRouting
+	// IncludeSidecarOwners includes the sidecar's owners as approvers and
+	// direct-message recipients (models.ReviewGroupSidecarOwners).
+	IncludeSidecarOwners bool
+	// NoDefaultChannel stops the org default channel from being offered or
+	// used as a fallback. A channel is posted to only when channels_candidates
+	// names it and it belongs to the listener.
+	NoDefaultChannel bool
 }
 
 // RouteDecision is the outcome of RouteReview.
@@ -143,16 +151,11 @@ func orgClient(ctx context.Context, db *gorm.DB, orgID string) (laia.LLMClient, 
 	if err != nil {
 		return nil, err
 	}
-	provider, err := models.GetAIProviderWithDB(db.WithContext(ctx), id, models.AISessionAnalyzerFeature)
+	provider, err := aianalyzer.OrgProvider(db.WithContext(ctx), id)
 	if err != nil {
 		return nil, err
 	}
-	return laia.NewLLMClient(laia.ProviderConfig{
-		Provider: provider.Provider,
-		APIURL:   provider.ApiUrl,
-		APIKey:   provider.ApiKey,
-		Model:    provider.Model,
-	})
+	return laia.NewLLMClient(aianalyzer.ProviderConfig(provider))
 }
 
 // RouteReview selects the groups of a new review and the users and channels

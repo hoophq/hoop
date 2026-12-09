@@ -61,9 +61,9 @@ type DenyWriter interface {
 // statementDenyWriter renders protocols whose native error must be correlated
 // with the denied request, or that carry the review a denial waits on. Kept
 // optional so existing DenyWriter implementations remain source-compatible.
-// review is nil unless the denial named one.
+// detail is empty and review is nil unless the denial carries one.
 type statementDenyWriter interface {
-	DenyStatement(statement inspect.Statement, message string, review *policy.Review) []byte
+	DenyStatement(statement inspect.Statement, message, detail string, review *policy.Review) []byte
 }
 
 // Config configures a Server.
@@ -369,15 +369,19 @@ func NewServer(cfg Config) (*Server, error) {
 // knows its own error frame, and the writer knows only the shipped
 // protocols by name.
 func (s *Server) writeDenyFrame(g *gate.Gate, target net.Conn, dir inspect.Direction, d gate.Decision, log *slog.Logger) {
-	frame, _ := g.DenyFrame(dir, d.Message)
+	text := policy.DenialText(d.Message, d.Detail)
+	frame, framer := g.DenyFrame(dir, text)
+	if len(frame) == 0 && framer && d.Detail != "" {
+		frame, _ = g.DenyFrame(dir, d.Message)
+	}
 	if len(frame) == 0 && s.cfg.DenyWriter != nil {
 		if d.DeniedStatement != nil {
 			if writer, ok := s.cfg.DenyWriter.(statementDenyWriter); ok {
-				frame = writer.DenyStatement(*d.DeniedStatement, d.Message, d.Review)
+				frame = writer.DenyStatement(*d.DeniedStatement, d.Message, d.Detail, d.Review)
 			}
 		}
 		if len(frame) == 0 {
-			frame = s.cfg.DenyWriter.Deny(s.cfg.Protocol, dir, d.Message)
+			frame = s.cfg.DenyWriter.Deny(s.cfg.Protocol, dir, text)
 		}
 	}
 	writeBeforeClose(target, frame, "deny frame", dir, log)
@@ -795,20 +799,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 
 	upstream, err := s.dialUpstream(ctx)
 	if err != nil {
-		log.Error("upstream dial failed", "upstream", s.cfg.Upstream, "error", err)
-		span.fail(err)
-		if s.cfg.Audit != nil {
-			if aerr := s.cfg.Audit.Write(ctx, audit.ErrorEvent(sess, err)); aerr != nil {
-				// The one audit write that happens outside a Gate, so it
-				// reports its own failure into the same counters.
-				if s.cfg.Metrics != nil {
-					s.cfg.Metrics.AuditError()
-				}
-				if s.cfg.Telemetry != nil {
-					s.cfg.Telemetry.AuditError()
-				}
-			}
-		}
+		s.dialFailed(ctx, sess, span, log, err)
 		return
 	}
 	defer upstream.Close()
@@ -904,6 +895,16 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 	// share one upstream clock: the client pump stamps what it forwards,
 	// the server pump reads the stamp when the answer arrives.
 	clock := newUpstreamClock(s.cfg.Protocol, s.cfg.Telemetry)
+	if s.cfg.Protocol == inspect.HTTP {
+		upstream = newRedialConn(upstream, func() (net.Conn, error) {
+			log.Debug("the upstream closed the connection before the first request; dialing again")
+			c, err := s.dialUpstream(connCtx)
+			if err != nil {
+				s.dialFailed(connCtx, sess, span, log, err)
+			}
+			return c, err
+		})
+	}
 	var side *sidePath
 	if g.HasResourceCheck() {
 		side = newSidePath(s, upstream, connCtx, endConn, log)
@@ -924,6 +925,24 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 	}()
 
 	wg.Wait()
+}
+
+func (s *Server) dialFailed(ctx context.Context, sess *session.Session, span *sessionSpan, log *slog.Logger, err error) {
+	log.Error("upstream dial failed", "upstream", s.cfg.Upstream, "error", err)
+	span.fail(err)
+	if s.cfg.Audit == nil {
+		return
+	}
+	if aerr := s.cfg.Audit.Write(ctx, audit.ErrorEvent(sess, err)); aerr != nil {
+		// The one audit write that happens outside a Gate, so it
+		// reports its own failure into the same counters.
+		if s.cfg.Metrics != nil {
+			s.cfg.Metrics.AuditError()
+		}
+		if s.cfg.Telemetry != nil {
+			s.cfg.Telemetry.AuditError()
+		}
+	}
 }
 
 // connIdentity is the identity an accepted connection carries before any

@@ -22,3 +22,7 @@
 .preWrap {
   white-space: pre-wrap;
 }
+
+.wrap {
+  overflow-wrap: anywhere;
+}

@@ -9,6 +9,8 @@ import { SkipLink } from './SkipLink';
 import NativeConnectionsDrawer from '@/features/NativeConnections';
 import SessionDetailsHost from '@/features/SessionDetails';
 import ApprovalNotifications from '@/features/ApprovalNotifications';
+import OrgInvitationDialog from '@/features/OrgInvitationDialog';
+import SlackConnect from '@/features/SlackConnect';
 
 const HEADER_HEIGHT = 56;
 const SIDEBAR_WIDTH = 310;
@@ -121,6 +123,8 @@ function GatewayLayout({ children }) {
       <NativeConnectionsDrawer />
       <SessionDetailsHost />
       <ApprovalNotifications />
+      <OrgInvitationDialog />
+      <SlackConnect />
     </>
   );
 }

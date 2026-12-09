@@ -48,6 +48,10 @@ type Verdict struct {
 	// leaking rule internals.
 	Message string
 
+	// Detail reaches the end user after Message when Denied. The audit
+	// trail never records it.
+	Detail string
+
 	// Rule identifies which rule produced a denial, for audit correlation.
 	// Empty on allow.
 	Rule string
@@ -130,6 +134,18 @@ func Deny(rule, msg string) Verdict {
 // DenyRule is Deny for a local rule: the rule's type is the source.
 func DenyRule(rule Rule, msg string) Verdict {
 	return Verdict{Denied: true, Message: msg, Rule: rule.Name, Source: string(rule.Type)}
+}
+
+// DenialText is a denial's message and detail on one line, for an error
+// frame with one text field.
+func DenialText(message, detail string) string {
+	switch {
+	case detail == "":
+		return message
+	case message == "":
+		return detail
+	}
+	return message + ": " + detail
 }
 
 // Evaluator produces a verdict for a statement. Rules and OPAClient both
@@ -224,6 +240,10 @@ type EvalContext struct {
 
 	// ResourceCheck is nil when the lane's codec has no check.
 	ResourceCheck ResourceChecker
+
+	// Conn is what evaluators keep for the connection between its
+	// statements. Nil keeps nothing.
+	Conn *ConnState
 
 	// review is the hold a producer asked for, run by the outermost Chain
 	// after every evaluator allowed (ADR-0030). depth is how many Chains
@@ -522,6 +542,7 @@ func RuleTypes() []MatchType {
 		MatchDenyWords, MatchPattern, MatchOperation, MatchTable, MatchPII,
 		MatchAIAnalysis, MatchHTTPResource, MatchHTTPStatus, MatchHTTPHeader,
 		MatchGRPCStatus, MatchMetadata, MatchProcedure, MatchMCPTool,
+		MatchMCPResource, MatchMCPPrompt,
 	}
 }
 
@@ -879,8 +900,8 @@ func newRules(rules []Rule, hasScanner, checkResources bool) (*Rules, error) {
 				problems = append(problems, err.Error())
 			}
 			r.procedures = parts
-		case MatchMCPTool:
-			if err := r.validateMCPTool(); err != nil {
+		case MatchMCPTool, MatchMCPResource, MatchMCPPrompt:
+			if err := r.validateMCP(); err != nil {
 				problems = append(problems, err.Error())
 			}
 		default:
@@ -1144,7 +1165,7 @@ func (r Rule) matches(stmt inspect.Statement) (bool, error) {
 	if matched, ok := r.matchesMetadata(stmt); ok {
 		return matched, nil
 	}
-	if matched, ok := r.matchesMCPTool(stmt); ok {
+	if matched, ok := r.matchesMCP(stmt); ok {
 		return matched, nil
 	}
 	switch r.Type {
@@ -1171,8 +1192,8 @@ func (r Rule) matches(stmt inspect.Statement) (bool, error) {
 
 	case MatchTable:
 		if len(stmt.Relations) == 0 && len(stmt.Tables) == 0 {
-			// An MCP statement without a tool is the catalog: there is no
-			// relation to determine.
+			// An MCP statement without a tool is a catalog, a resource or a
+			// prompt: there is no relation to determine.
 			if stmt.Protocol == inspect.MCP && stmt.Metadata[inspect.MetadataMCPTool] == "" {
 				return false, nil
 			}
