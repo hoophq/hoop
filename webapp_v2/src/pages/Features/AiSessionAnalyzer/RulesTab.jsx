@@ -14,13 +14,27 @@ import NewRuleButton from '@/components/NewRuleButton'
 import { boundRuleNames } from '@/pages/Sidecars/config'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import { useConnectionIconGetter } from '@/utils/connectionIcons'
-import { RULE_KIND_ANALYZER, TRAFFIC_AGENT, newRuleHint, newRulePath } from '@/utils/ruleTraffic'
+import {
+  RULE_KIND_ANALYZER,
+  TRAFFIC_AGENT,
+  TRAFFIC_SIDECAR,
+  newRulePath,
+} from '@/utils/ruleTraffic'
 import { useAiSessionAnalyzerStore } from './store'
 import RuleListItem from './components/RuleListItem'
 import AnalyzerEmptyState from './sections/AnalyzerEmptyState'
 import FileAnalyzerRules, { FileAnalyzerRulesError } from './sections/FileAnalyzerRules'
 import { fileRulesFor } from './useFileAnalyzerRules'
 import List from '@/components/List'
+
+// The empty state names what a rule reaches, for the rules the admin can create.
+function ruleHint(traffics) {
+  const targets = [
+    traffics.includes(TRAFFIC_SIDECAR) && 'sidecar listeners',
+    traffics.includes(TRAFFIC_AGENT) && 'Resource Roles',
+  ].filter(Boolean)
+  return `A rule tells AI Analyzer what to do with risky commands on your ${targets.join(' and ')}.`
+}
 
 // A sidecar rule reaches listeners, never a resource role, so each traffic has
 // its own filter.
@@ -100,8 +114,8 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
     return withNotice(
       <AnalyzerEmptyState
         traffics={newTraffics}
-        title="Your rules will show here"
-        description={newRuleHint(newTraffics)}
+        title="No AI Analyzer rules yet"
+        description={ruleHint(newTraffics)}
         action={
           <NewRuleButton
             traffics={newTraffics}
@@ -122,12 +136,12 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
         traffics={newTraffics}
         title={
           providerConfigured
-            ? 'Your rules will show here'
+            ? 'No AI Analyzer rules yet'
             : 'AI Analyzer is not configured yet'
         }
         description={
           providerConfigured
-            ? 'Create a rule to choose what happens to risky commands.'
+            ? ruleHint(newTraffics)
             : 'Connect an AI provider, then create your first rule.'
         }
         action={
