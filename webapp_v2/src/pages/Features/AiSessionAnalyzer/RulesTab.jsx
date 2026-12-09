@@ -15,7 +15,7 @@ import { boundRuleNames } from '@/pages/Sidecars/config'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import { useConnectionIconGetter } from '@/utils/connectionIcons'
 import { RULE_KIND_ANALYZER, TRAFFIC_AGENT, newRulePath } from '@/utils/ruleTraffic'
-import { ruleHint } from './helpers'
+import { needsProviderFirst, ruleHint } from './helpers'
 import { useAiSessionAnalyzerStore } from './store'
 import RuleListItem from './components/RuleListItem'
 import AnalyzerEmptyState from './sections/AnalyzerEmptyState'
@@ -96,42 +96,35 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
     return <FileAnalyzerRules rules={file.rules} />
   }
 
-  // While the list is empty the create menu sits here, not in the header. Agent
-  // rules need the gateway provider; sidecar rules do not.
-  if (list.length === 0 && mixed) {
+  // Agent rules need the gateway provider; sidecar rules do not. With only agent
+  // rules to create and no provider, the empty state sends the admin to Configure.
+  if (list.length === 0) {
+    const needsProvider = !providerConfigured && needsProviderFirst(newTraffics)
+    if (needsProvider) {
+      return withNotice(
+        <AnalyzerEmptyState
+          traffics={newTraffics}
+          title="AI Analyzer is not configured yet"
+          description="Connect an AI provider, then create your first rule."
+          action={<Button onClick={onGoConfigure}>Configure AI Analyzer</Button>}
+        />
+      )
+    }
+    // While the list is empty the create menu sits here, not in the header.
     return withNotice(
       <AnalyzerEmptyState
         traffics={newTraffics}
         title="No AI Analyzer rules yet"
         description={ruleHint(newTraffics)}
         action={
-          <NewRuleButton
-            traffics={newTraffics}
-            onCreate={(kind) => navigate(newRulePath('/features/ai-session-analyzer/rules/new', kind))}
-            blocked={
-              providerConfigured ? undefined : { [TRAFFIC_AGENT]: 'Configure the provider first' }
-            }
-          >
-            Create new rule
-          </NewRuleButton>
-        }
-      />
-    )
-  }
-
-  // Only agent rules need the gateway provider: without it, send the admin to Configure.
-  if (list.length === 0) {
-    const needsProvider = !providerConfigured && newTraffics.includes(TRAFFIC_AGENT)
-    return withNotice(
-      <AnalyzerEmptyState
-        traffics={newTraffics}
-        title={needsProvider ? 'AI Analyzer is not configured yet' : 'No AI Analyzer rules yet'}
-        description={
-          needsProvider ? 'Connect an AI provider, then create your first rule.' : ruleHint(newTraffics)
-        }
-        action={
-          needsProvider ? (
-            <Button onClick={onGoConfigure}>Configure AI Analyzer</Button>
+          mixed ? (
+            <NewRuleButton
+              traffics={newTraffics}
+              onCreate={(kind) => navigate(newRulePath('/features/ai-session-analyzer/rules/new', kind))}
+              blocked={providerConfigured ? undefined : { [TRAFFIC_AGENT]: 'Configure the provider first' }}
+            >
+              Create new rule
+            </NewRuleButton>
           ) : (
             <Button onClick={goCreate}>Create new rule</Button>
           )

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { levelActionsHint, ruleHint } from '@/pages/Features/AiSessionAnalyzer/helpers'
+import { levelActionsHint, needsProviderFirst, ruleHint } from '@/pages/Features/AiSessionAnalyzer/helpers'
 import { TRAFFIC_AGENT, TRAFFIC_SIDECAR } from '@/utils/ruleTraffic'
 
 describe('ruleHint', () => {
@@ -11,6 +11,15 @@ describe('ruleHint', () => {
 
   it('names no target before the traffics are known', () => {
     expect(ruleHint([])).toBe('A rule tells AI Analyzer what to do with risky commands.')
+  })
+})
+
+describe('needsProviderFirst', () => {
+  it('is true only when every creatable rule is an agent rule', () => {
+    expect(needsProviderFirst([TRAFFIC_AGENT])).toBe(true)
+    expect(needsProviderFirst([TRAFFIC_SIDECAR])).toBe(false)
+    expect(needsProviderFirst([TRAFFIC_AGENT, TRAFFIC_SIDECAR])).toBe(false)
+    expect(needsProviderFirst([])).toBe(false)
   })
 })
 

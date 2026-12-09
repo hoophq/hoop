@@ -10,6 +10,12 @@ export function ruleHint(traffics) {
   return `A rule tells AI Analyzer what to do with risky commands on your ${targets.join(' and ')}.`
 }
 
+// True when every rule the admin can create is an agent rule, which needs the
+// gateway provider. A sidecar rule carries its own.
+export function needsProviderFirst(traffics) {
+  return traffics.length > 0 && traffics.every((t) => t === TRAFFIC_AGENT)
+}
+
 const LEVEL_ACTIONS = {
   [TRAFFIC_SIDECAR]: 'allow, warn, hold for approval or block',
   [TRAFFIC_AGENT]: 'allow, block or require an access request',
