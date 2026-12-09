@@ -73,8 +73,8 @@ type AuditEntry struct {
 // Call it after the row is written: the database is the record of truth,
 // and the collector gets a subset of it. It never waits on the collector:
 // a collector that is down costs dropped records, counted, and nothing
-// else. After Shutdown took the exporter out, a record is counted as
-// dropped by its stopped queue. That count reaches the collector only
+// else. After Shutdown took the exporter out, AuditRecord counts the record
+// as dropped in the stopped exporter's counts. That count reaches the collector only
 // when the record comes before the final metrics collection; Shutdown does
 // not wait for the audit writers, so a row written after that collection
 // is not counted by this process.
@@ -288,7 +288,9 @@ func (*recordQueue) Enabled(context.Context, sdklog.EnabledParameters) bool { re
 // OnEmit enqueues a copy of r without waiting. When the queue is full the
 // oldest record goes, not the newest: the newest says what is happening
 // now, and a collector that recovers wants the recent end. After Shutdown
-// the record is counted as dropped.
+// the record is counted as dropped. With sdk/log v1.47.0 that branch is only
+// a guard: the provider stops emits before it shuts the queue down, and
+// AuditRecord counts a late record itself.
 func (q *recordQueue) OnEmit(_ context.Context, r *sdklog.Record) error {
 	rec := r.Clone()
 	q.mu.Lock()

@@ -117,7 +117,7 @@ func NewRDPSessionRecorder(
 	}
 
 	// Each recorder gets its own isolated parser instance. The WASM parser keeps
-	// per-instance mutable state (parsed bitmaps, bump allocator, and Fast-Path
+	// per-instance mutable state (parsed bitmaps, the allocator's heap, and Fast-Path
 	// fragment reassembly), so sharing one instance across concurrent RDP
 	// sessions corrupts that state and crashes the gateway. Use a background
 	// context so a canceled request context never disables the parser mid-session.
