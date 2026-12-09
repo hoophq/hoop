@@ -7,7 +7,7 @@ Checked: `(url-for :x ...)`, `[:navigate :x ...]`, and the map keys
 `:navigate`, `:route-list` and `:route-create` with a keyword value. A name
 computed at run time is not checked.
 
-Usage: scripts/ci/check-cljs-routes.py [webapp/src]   (from the repo root)
+Usage: scripts/dev/check-cljs-routes.py [webapp/src]   (from the repo root)
 """
 
 import os

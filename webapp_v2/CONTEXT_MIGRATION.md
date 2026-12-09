@@ -168,10 +168,10 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS. Every `/onboard
 /runbooks (runner)
 ```
 
-`scripts/ci/check-cljs-routes.py` (CI job "CLJS Route Names") fails when CLJS
-names a bidi route that `routes.cljs` does not define: bidi returns `nil` for
-it, so the link or navigation fails silently. Delete a bidi entry with its
-panel unless the check names a caller.
+`scripts/dev/check-cljs-routes.py` fails when CLJS names a bidi route that
+`routes.cljs` does not define: bidi returns `nil` for it, so the link or
+navigation fails silently. CI does not run it: run it after you delete a bidi
+entry or a CLJS namespace.
 
 Shadowed bidi entries (route + panel both alive but React matching first):
 `:resources` and `:configure-resource`, kept until ENG-922. ENG-910 deleted

@@ -3,7 +3,7 @@
 forever, so each case writes one reference and expects the check to pass or
 to name it.
 
-Usage: scripts/ci/check-cljs-routes_test.py   (from the repo root)
+Usage: scripts/dev/check-cljs-routes_test.py   (from the repo root)
 """
 
 import os
