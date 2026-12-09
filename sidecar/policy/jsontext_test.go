@@ -36,6 +36,7 @@ func TestTextRulesReadJSONEscapesDecoded(t *testing.T) {
 		{"deny_words unicode", policy.Rule{Name: "r", Type: policy.MatchDenyWords, Words: []string{"/etc/passwd"}}, `{"path":"/etc/p` + jsonEscape('a') + `sswd"}`},
 		{"pattern escaped key", policy.Rule{Name: "r", Type: policy.MatchPattern, Pattern: `"path": "/etc/`}, `{"p` + jsonEscape('a') + `th": "/etc/passwd"}`},
 		{"pii", policy.Rule{Name: "r", Type: policy.MatchPII, Entities: []string{"EMAIL_ADDRESS"}}, `{"to":"ada` + jsonEscape('@') + `example.com"}`},
+		{"deny_words line separator", policy.Rule{Name: "r", Type: policy.MatchDenyWords, Words: []string{"a" + string(rune(0x2028)) + "b"}}, `{"m":"a` + jsonEscape(0x2028) + `b"}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rules, err := policy.NewRulesWithScanner([]policy.Rule{c.rule}, scanner)

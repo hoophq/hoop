@@ -1,7 +1,6 @@
 package policy
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,11 +24,11 @@ func decodedText(stmt inspect.Statement) (text string, changed bool, err error) 
 		return "", false, fmt.Errorf("metadata %s=%q is not an offset into the statement", inspect.MetadataJSONOffset, at)
 	}
 	head, body := stmt.Text[:n], stmt.Text[n:]
-	if !strings.Contains(body, `\`) {
-		return "", false, nil
-	}
 	if !json.Valid([]byte(body)) {
 		return "", false, errors.New("the statement text after its JSON offset is not JSON")
+	}
+	if !strings.Contains(body, `\`) {
+		return "", false, nil
 	}
 	out, err := minimalEscapes(body)
 	if err != nil || out == body {
@@ -69,13 +68,38 @@ func minimalEscapes(s string) (string, error) {
 		if err := json.Unmarshal([]byte(tok), &v); err != nil {
 			return "", err
 		}
-		var enc bytes.Buffer
-		e := json.NewEncoder(&enc)
-		e.SetEscapeHTML(false)
-		if err := e.Encode(v); err != nil {
-			return "", err
-		}
-		b.Write(bytes.TrimSuffix(enc.Bytes(), []byte("\n")))
+		writeJSONString(&b, v)
 	}
 	return b.String(), nil
+}
+
+// writeJSONString writes v with only the escapes JSON requires: a quote, a
+// backslash and the characters below U+0020. json.Encoder also escapes U+2028
+// and U+2029, which a rule could then not match.
+func writeJSONString(b *strings.Builder, v string) {
+	b.WriteByte('"')
+	for _, r := range v {
+		switch r {
+		case '"', '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\f':
+			b.WriteString(`\f`)
+		default:
+			if r < 0x20 {
+				fmt.Fprintf(b, `\u%04x`, r)
+				continue
+			}
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
 }

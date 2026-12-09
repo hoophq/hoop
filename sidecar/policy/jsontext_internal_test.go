@@ -1,10 +1,13 @@
 package policy
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/hoophq/hoop/sidecar/inspect"
 )
+
+func esc(r rune) string { return fmt.Sprintf("%cu%04x", '\\', r) }
 
 func jsonStmt(text, offset string) inspect.Statement {
 	return inspect.Statement{Text: text, Metadata: map[string]string{inspect.MetadataJSONOffset: offset}}
@@ -20,6 +23,7 @@ func TestDecodedText(t *testing.T) {
 		{"surrogate pair", `{"e":"\ud83d\ude00"}`, `{"e":"😀"}`},
 		{"lone surrogate", `{"e":"\ud800"}`, "{\"e\":\"\uFFFD\"}"},
 		{"html stays", `{"q":"\u00e9 <b>&"}`, `{"q":"é <b>&"}`},
+		{"line separators", `{"s":"a` + esc(0x2028) + `b` + esc(0x2029) + `"}`, `{"s":"a` + string(rune(0x2028)) + `b` + string(rune(0x2029)) + `"}`},
 		{"layout stays", "{ \"b\" : \"\\/x\" ,\n  \"a\":[1, \"\\u0079\"] }", "{ \"b\" : \"/x\" ,\n  \"a\":[1, \"y\"] }"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -37,7 +41,7 @@ func TestDecodedTextUnchanged(t *testing.T) {
 		{"escaped backslash before slash", `{"path":"\\/etc"}`},
 		{"required escapes", `{"q":"say \"hi\"\n\ttab \\ \u001f"}`},
 		{"JSON in a string is decoded one level", `{"q":"{\"p\":\"\\/etc\"}"}`},
-		{"no arguments", ``},
+		{"a backslash before u2028 stays", `{"s":"` + `\\` + `u2028"}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, changed, err := decodedText(jsonStmt("t\n"+c.args, "2"))
@@ -57,6 +61,8 @@ func TestDecodedTextRefusesWhatItCannotRead(t *testing.T) {
 		{"negative", `t` + "\n" + `{"p":"\/x"}`, "-1"},
 		{"past the end", `t` + "\n" + `{"p":"\/x"}`, "99"},
 		{"not JSON", `t` + "\n" + `not json \/`, "2"},
+		{"not JSON, no backslash", `t` + "\n" + `{"p":`, "2"},
+		{"offset at the end", `t` + "\n", "2"},
 		{"offset inside the JSON", `t` + "\n" + `{"p":"\/x"}`, "4"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

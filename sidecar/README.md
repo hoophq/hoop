@@ -4603,10 +4603,13 @@ input for a call, beside the `context` every lane sends:
 
 `statement` keeps the arguments as sent. Decode them in Rego; `substring`
 counts characters, not bytes, so strip the tool name instead of using the
-offset:
+offset. A call without arguments has no `text.json_offset`, so `args` is
+undefined:
 
 ```rego
-args := json.unmarshal(trim_prefix(input.statement, concat("", [input.metadata["mcp.tool"], "\n"])))
+args := json.unmarshal(trim_prefix(input.statement, concat("", [input.metadata["mcp.tool"], "\n"]))) if {
+	input.metadata["text.json_offset"]
+}
 ```
 
 Each `resources/read`, `prompts/get`, `resources/list`,
