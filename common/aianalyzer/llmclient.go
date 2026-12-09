@@ -11,6 +11,7 @@ package aianalyzer
 import (
 	"context"
 	"fmt"
+	"net/http"
 )
 
 // Role represents the role of a participant in a conversation.
@@ -180,6 +181,10 @@ type ProviderConfig struct {
 	APIURL   *string
 	APIKey   *string
 	Model    string
+	// HTTPClient replaces the default client of an OpenAI-compatible
+	// provider. The gateway sets it to sign requests to the model Hoop hosts.
+	// Not sent to the agent.
+	HTTPClient *http.Client
 }
 
 // NewLLMClient returns an LLMClient for the given provider configuration.

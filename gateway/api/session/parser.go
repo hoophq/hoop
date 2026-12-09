@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -335,4 +336,24 @@ func ParseSessionOutput(s *models.Session) (string, error) {
 		return "", err
 	}
 	return string(out), nil
+}
+
+// ParseSidecarSessionStream returns a sidecar session's statements, and its
+// results, errors and denials, one per line. A sidecar session keeps its
+// statements in the stream, not in blob_input.
+func ParseSidecarSessionStream(s *models.Session) (input, output string, err error) {
+	if s.BlobStream == nil {
+		if s.BlobStream, err = s.GetBlobStream(); err != nil {
+			return "", "", err
+		}
+	}
+	in, err := parseBlobStream(s, sessionParseOption{events: []string{"i"}, withLineBreak: true})
+	if err != nil {
+		return "", "", err
+	}
+	out, err := parseBlobStream(s, sessionParseOption{events: []string{"o", "e"}, withLineBreak: true})
+	if err != nil {
+		return "", "", err
+	}
+	return strings.TrimSuffix(string(in), "\n"), strings.TrimSuffix(string(out), "\n"), nil
 }

@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"sort"
 	"sync"
 
@@ -420,6 +421,10 @@ type Decision struct {
 	// into a support ticket.
 	Message string
 
+	// Detail reaches the end user after Message. The audit trail and the
+	// log never carry it.
+	Detail string
+
 	// Rule identifies the policy rule that denied.
 	Rule string
 
@@ -608,6 +613,8 @@ type Gate struct {
 	// Both are set before the pumps start.
 	check inspect.ResourceCheck
 	side  SidePath
+
+	conn policy.ConnState
 }
 
 // New builds a Gate for a session.
@@ -1033,6 +1040,7 @@ func (g *Gate) EndOfStream() Decision {
 		if j.denied {
 			d.Allowed = false
 			d.Message = j.message
+			d.Detail = j.detail
 			d.Rule = j.rule
 			d.Review = j.review
 			denied := stmt
@@ -1137,6 +1145,9 @@ func (g *Gate) inspect(ctx context.Context, dir inspect.Direction, data []byte) 
 		d.Payload = ready
 	}
 	d.Statements = stmts
+	if r, ok := g.check.(inspect.ChunkStopper); ok && dir == inspect.FromClient && len(stmts) > 1 && slices.ContainsFunc(stmts, r.StopsChunkCheck) {
+		ctx = context.WithValue(ctx, chunkSkipsKey{}, true)
+	}
 
 	// Lift every request's credential off its statement before anything
 	// else can read it, including the error path below and a denial that
@@ -1367,6 +1378,7 @@ func (g *Gate) joinJudgment(ctx context.Context, d *Decision, stmt inspect.State
 	}
 	d.Allowed = false
 	d.Message = j.message
+	d.Detail = j.detail
 	d.Rule = j.rule
 	d.Review = j.review
 	denied := stmt
@@ -1381,6 +1393,7 @@ type judgment struct {
 	denied  bool
 	rule    string
 	message string
+	detail  string
 	review  *policy.Review
 
 	// err carries the non-fatal failures (a failed audit write under
@@ -1490,6 +1503,7 @@ func (g *Gate) judge(ctx context.Context, stmt inspect.Statement, requests int) 
 		denied:  verdict.Denied,
 		rule:    verdict.Rule,
 		message: verdict.Message,
+		detail:  verdict.Detail,
 		review:  verdict.Review,
 		err:     errors.Join(auditErr, verdict.Err),
 	}
@@ -1562,12 +1576,30 @@ func (g *Gate) EvaluateStatement(ctx context.Context, stmt inspect.Statement) De
 	d := Decision{Allowed: !j.denied, Statements: stmts, Err: j.err}
 	if j.denied {
 		d.Message = j.message
+		d.Detail = j.detail
 		d.Rule = j.rule
 		d.Review = j.review
 		denied := stmt
 		d.DeniedStatement = &denied
 	}
 	return d
+}
+
+// Refuse denies stmt for a reason the caller decided before any policy
+// could: a unit it cannot inspect whole, which no rule may release. The
+// denial is recorded and counted under source in the running session, as
+// a policy denial is, and a request refusal spends the approvals the call
+// still holds, as EvaluateStatement does for a request it denies.
+//
+// Built for a statement gate. The caller MUST NOT forward the unit. The
+// refusal stands when the audit write fails; Err then carries the failure.
+func (g *Gate) Refuse(ctx context.Context, stmt inspect.Statement, rule, source, message string) Decision {
+	d := g.refuse(ctx, stmt, g.session().Identity, rule, source, message)
+	if stmt.Direction == inspect.FromClient {
+		g.settleUnanswered(ctx)
+	}
+	d.Statements = []inspect.Statement{stmt}
+	return *d
 }
 
 // Masker returns the masker this gate was configured with, nil when masking
@@ -1846,9 +1878,9 @@ func (g *Gate) evaluate(ctx context.Context, stmt inspect.Statement) (policy.Ver
 	if !ok {
 		return g.policy.Evaluate(stmt), nil
 	}
-	ec := &policy.EvalContext{Context: g.policyContext(), ConnCtx: ctx, Telemetry: g.stageRecorder()}
+	ec := &policy.EvalContext{Context: g.policyContext(), ConnCtx: ctx, Telemetry: g.stageRecorder(), Conn: &g.conn}
 	if g.check != nil && g.side != nil {
-		ec.ResourceCheck = resourceCheck{check: g.check, side: g.side}
+		ec.ResourceCheck = resourceCheck{check: g.check, side: g.side, skip: chunkSkips(ctx)}
 	}
 	g.seedExchange(stmt, ec)
 	v := ce.EvaluateWith(stmt, ec)

@@ -424,16 +424,7 @@ func (a *Agent) processSessionOpen(pkt *pb.Packet) {
 		// Embedded mode usually has the context of the application.
 		// By having all environment variables in the context of execution
 		// permits a more seamless integration with internal language tooling.
-		if a.config.AgentMode == pb.AgentModeEmbeddedType {
-			for _, envKeyVal := range os.Environ() {
-				envKey, envVal, found := strings.Cut(envKeyVal, "=")
-				if !found || envKey == "HOOP_DSN" || envKey == "HOOP_KEY" {
-					continue
-				}
-				key := fmt.Sprintf("envvar:%s", envKey)
-				connParams.EnvVars[key] = b64Enc([]byte(envVal))
-			}
-		}
+		a.finalizeSessionEnv(pb.ConnectionType(pkt.Spec[pb.SpecConnectionType]), connParams.EnvVars)
 
 		if err := a.checkTCPLiveness(pkt, connParams.EnvVars); err != nil {
 			_ = a.client.Send(&pb.Packet{
@@ -815,6 +806,27 @@ func (a *Agent) decodeConnectionParams(sessionID []byte, pkt *pb.Packet) *pb.Age
 		}
 	}
 	return &connParams
+}
+
+// finalizeSessionEnv adds the agent process environment in embedded mode,
+// then the Postgres connection check, so a host PGOPTIONS keeps the option.
+func (a *Agent) finalizeSessionEnv(connType pb.ConnectionType, envVars map[string]any) {
+	if a.config != nil && a.config.AgentMode == pb.AgentModeEmbeddedType {
+		copyEmbeddedProcessEnv(envVars)
+	}
+	a.setPostgresConnectionCheck(connType, envVars)
+}
+
+// copyEmbeddedProcessEnv exposes the agent process environment to a session
+// of an embedded agent, except its credentials.
+func copyEmbeddedProcessEnv(envVars map[string]any) {
+	for _, envKeyVal := range os.Environ() {
+		envKey, envVal, found := strings.Cut(envKeyVal, "=")
+		if !found || envKey == "HOOP_DSN" || envKey == "HOOP_KEY" {
+			continue
+		}
+		envVars[fmt.Sprintf("envvar:%s", envKey)] = b64Enc([]byte(envVal))
+	}
 }
 
 func b64Enc(src []byte) string { return base64.StdEncoding.EncodeToString(src) }

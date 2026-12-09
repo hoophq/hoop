@@ -125,6 +125,24 @@ func TestParseSessionListOptions(t *testing.T) {
 			},
 		},
 		{
+			msg: "a date with an offset is compared in UTC",
+			qs:  "start_date=2026-01-01T00:00:00-03:00&end_date=2026-01-01T12:00:00-03:00",
+			want: func(o models.SessionOption) models.SessionOption {
+				o.StartDate.String, o.StartDate.Valid = "2026-01-01T03:00:00Z", true
+				o.EndDate.String, o.EndDate.Valid = "2026-01-01T15:00:00Z", true
+				return o
+			},
+		},
+		{
+			msg: "a start_date defaults to the epoch when only end_date is given",
+			qs:  "end_date=2026-01-02T00:00:00Z",
+			want: func(o models.SessionOption) models.SessionOption {
+				o.StartDate.String, o.StartDate.Valid = "1970-01-01T00:00:00Z", true
+				o.EndDate.String, o.EndDate.Valid = "2026-01-02T00:00:00Z", true
+				return o
+			},
+		},
+		{
 			msg: "an unset review status keeps the wildcard sentinel",
 			qs:  "user=alice",
 			want: func(o models.SessionOption) models.SessionOption {
@@ -178,7 +196,7 @@ func TestParseSessionListOptions(t *testing.T) {
 			require.NoError(t, err)
 
 			want := tt.want(models.NewSessionOption())
-			if want.StartDate.Valid {
+			if want.StartDate.Valid && !want.EndDate.Valid {
 				assert.True(t, got.EndDate.Valid, "end_date must default to now when start_date is set")
 				want.EndDate = got.EndDate
 			}

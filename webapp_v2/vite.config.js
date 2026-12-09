@@ -1,4 +1,4 @@
-import { defineConfig, searchForWorkspaceRoot } from 'vite';
+import { defineConfig, loadEnv, searchForWorkspaceRoot } from 'vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
@@ -64,45 +64,58 @@ function cljsStaticAssets() {
   };
 }
 
-export default defineConfig({
-  define: {
-    __BUILD_ID__: JSON.stringify(Date.now().toString()),
-    __SEGMENT_WRITE_KEY__: JSON.stringify(process.env.SEGMENT_WRITE_KEY || '043Lv52mAcoGOHWVq7n3bxZAVvocyqx0')
-  },
-  plugins: [react(), cljsStaticAssets()],
-  resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './src'),
-      '@sidecar-schema': SIDECAR_SCHEMA
-    }
-  },
-  build: {
-    outDir: 'dist',
-    sourcemap: false,
-    emptyOutDir: true
-  },
-  server: {
-    fs: {
-      allow: [searchForWorkspaceRoot(process.cwd()), SIDECAR_SCHEMA]
+// Same DSNs as the CLJS builds in webapp/shadow-cljs.edn: dev for `vite`,
+// release for `vite build`. SENTRY_DSN overrides both.
+const SENTRY_DSN = {
+  serve: 'https://38e03773be6b0d77219d6678a90ed6a5@o4504559799566336.ingest.us.sentry.io/4508377639092224',
+  build: 'https://b2bf390e5cd94bfc83c0005312d796fd@o919346.ingest.sentry.io/6707471',
+};
+
+// .env files, overridden by exported variables.
+export default defineConfig(({ command, mode }) => {
+  const env = loadEnv(mode, __dirname, '');
+  return {
+    define: {
+      __BUILD_ID__: JSON.stringify(Date.now().toString()),
+      __SEGMENT_WRITE_KEY__: JSON.stringify(env.SEGMENT_WRITE_KEY || '043Lv52mAcoGOHWVq7n3bxZAVvocyqx0'),
+      __SENTRY_DSN__: JSON.stringify(env.SENTRY_DSN || SENTRY_DSN[command]),
+      __SENTRY_SAMPLE_RATE__: JSON.stringify(env.SENTRY_SAMPLE_RATE || '1.0')
     },
-    proxy: {
-      // API requests → gateway backend.
-      // Reads API_URL from .env — same variable the CLJS build uses via shadow-cljs closure-defines.
-      '/api': {
-        target: process.env.API_URL || 'http://localhost:8009',
-        changeOrigin: true
+    plugins: [react(), cljsStaticAssets()],
+    resolve: {
+      alias: {
+        '@': path.resolve(__dirname, './src'),
+        '@sidecar-schema': SIDECAR_SCHEMA
+      }
+    },
+    build: {
+      outDir: 'dist',
+      sourcemap: false,
+      emptyOutDir: true
+    },
+    server: {
+      fs: {
+        allow: [searchForWorkspaceRoot(process.cwd()), SIDECAR_SCHEMA]
       },
-      // ClojureScript build output (JS bundle, CSS) → shadow-cljs dev server.
-      // /images, /icons, /data and /rdpclient are served from disk by
-      // cljsStaticAssets().
-      '/js': {
-        target: process.env.VITE_CLJS_URL || 'http://localhost:8280',
-        changeOrigin: true
-      },
-      '/css': {
-        target: process.env.VITE_CLJS_URL || 'http://localhost:8280',
-        changeOrigin: true
+      proxy: {
+        // API requests → gateway backend.
+        // Reads API_URL from .env — same variable the CLJS build uses via shadow-cljs closure-defines.
+        '/api': {
+          target: env.API_URL || 'http://localhost:8009',
+          changeOrigin: true
+        },
+        // ClojureScript build output (JS bundle, CSS) → shadow-cljs dev server.
+        // /images, /icons, /data and /rdpclient are served from disk by
+        // cljsStaticAssets().
+        '/js': {
+          target: env.VITE_CLJS_URL || 'http://localhost:8280',
+          changeOrigin: true
+        },
+        '/css': {
+          target: env.VITE_CLJS_URL || 'http://localhost:8280',
+          changeOrigin: true
+        }
       }
     }
-  }
+  };
 });

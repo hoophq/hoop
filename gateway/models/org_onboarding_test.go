@@ -106,10 +106,11 @@ func TestOrgOnboardingStatus(t *testing.T) {
 			},
 		},
 		{
+			// No provider saved: the org uses the model Hoop hosts.
 			key: models.StepAIAnalyzerEnabled,
 			seed: func() {
-				execSQL(t, `INSERT INTO private.ai_providers (org_id, feature, provider, model)
-					VALUES (?, 'session-analyzer', 'openai', 'gpt-4o')`, testOrgID)
+				execSQL(t, `INSERT INTO private.ai_session_analyzer_rules (org_id, name, connection_names, risk_evaluation)
+					VALUES (?, 'risky', '{}', '{}')`, testOrgID)
 			},
 		},
 		{
@@ -192,6 +193,19 @@ func TestOrgOnboardingProtectionProfileTicksRuleSteps(t *testing.T) {
 		if !status.Checks[key] {
 			t.Fatalf("%s must be satisfied by a protection profile: %+v", key, status.Checks)
 		}
+	}
+}
+
+// A saved provider still completes the AI Analyzer step, with no rule.
+func TestOrgOnboardingSavedProviderTicksAIAnalyzer(t *testing.T) {
+	startTestDB(t)
+	if onboardingStatus(t).Checks[models.StepAIAnalyzerEnabled] {
+		t.Fatal("ai_analyzer_enabled must be false before seeding")
+	}
+	execSQL(t, `INSERT INTO private.ai_providers (org_id, feature, provider, model)
+		VALUES (?, 'session-analyzer', 'openai', 'gpt-4o')`, testOrgID)
+	if !onboardingStatus(t).Checks[models.StepAIAnalyzerEnabled] {
+		t.Fatal("a saved provider must complete ai_analyzer_enabled")
 	}
 }
 

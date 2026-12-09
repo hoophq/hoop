@@ -2151,7 +2151,11 @@ func buildLanePolicy(lane string, gc GuardrailsConfig, la *LaneAnalyzerConfig,
 	}
 
 	if twoPhase {
-		chain = append(chain, opa.client(policy.PhaseDecide))
+		decide := opa.client(policy.PhaseDecide)
+		if ac != nil && ac.cp != nil && !gc.observing() {
+			decide.OnHold = buildOPAHoldHandler(lane, la, ac)
+		}
+		chain = append(chain, decide)
 	}
 
 	if len(chain) == 0 {

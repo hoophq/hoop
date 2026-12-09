@@ -1,0 +1,4 @@
+# The build context is this directory; Dockerfile.prebuilt needs only the
+# host-built binary.
+*
+!bin/hoop-inspect

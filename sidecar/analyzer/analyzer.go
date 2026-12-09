@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/hoophq/hoop/sidecar/audit"
 	"github.com/hoophq/hoop/sidecar/inspect"
 	"github.com/hoophq/hoop/sidecar/policy"
 )
@@ -53,11 +54,26 @@ func (r RiskLevel) Valid() bool {
 //
 // The vocabulary is fixed and short on purpose. audit.SinkOptions redaction
 // fingerprints Statement and the content fields of HTTP (Body, Target, Query
-// values) but never touches Event.Metadata, so anything written here lands
+// values) but leaves Event.Metadata alone, so anything written here lands
 // in the trail verbatim regardless of the operator's redact_statements
-// setting. Only classifications go here, never model prose and never a value
-// the statement carried.
+// setting. Only classifications go here, never a value the statement carried.
+// Model prose goes only through Config.RecordRedact.
 const (
+	// MetadataAITitle and MetadataAIExplanation are the model's title and
+	// reasoning, after Config.RecordRedact, on the evaluation whose risk
+	// level the trail keeps. A sink that redacts statements drops the
+	// reasoning.
+	MetadataAITitle       = audit.MetadataAITitle
+	MetadataAIExplanation = audit.MetadataAIExplanation
+
+	// The resource check behind that evaluation: the block the model read
+	// (after Config.RecordRedact), a CheckStatus, the milliseconds a check
+	// query took, and why it did not run or was partial.
+	MetadataResourceCheck       = "resource_check"
+	MetadataResourceCheckStatus = "resource_check_status"
+	MetadataResourceCheckMS     = "resource_check_ms"
+	MetadataResourceCheckReason = "resource_check_reason"
+
 	// MetadataRiskLevel is read by store.MemoryStore and the SQLite store
 	// to roll a session's highest risk up onto its record. The key name is
 	// theirs, not ours: changing it silently disables the rollup.
@@ -269,9 +285,18 @@ type Result struct {
 	// never quote a value the statement contained.
 	Title string
 
-	// Explanation is the model's reasoning. Longer than Title and intended
-	// for the audit trail, not the wire.
+	// Explanation is the model's reasoning, longer than Title. A block
+	// sends it to the client after Title when the lane sets no message. The
+	// trail keeps it redacted, never in the deny message.
 	Explanation string
+
+	// Title and Explanation as the trail keeps them, set once per call so a
+	// cached verdict is not redacted again.
+	recordTitle, recordExplanation string
+
+	// judged is the content the model read. The cache shares a verdict
+	// across values, so only that content gets Explanation.
+	judged [sha256.Size]byte
 }
 
 // Provider performs one classification.

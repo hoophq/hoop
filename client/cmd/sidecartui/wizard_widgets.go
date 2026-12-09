@@ -207,6 +207,41 @@ func (f *field) list() []string {
 	return out
 }
 
+// mcpList reads a list as list does, but a comma written \, stays in its
+// entry: a resource URI can hold one.
+func (f *field) mcpList() []string {
+	var out []string
+	var cur strings.Builder
+	flush := func() {
+		if s := strings.TrimSpace(cur.String()); s != "" {
+			out = append(out, s)
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(f.text); i++ {
+		switch {
+		case strings.HasPrefix(f.text[i:], "\x5c,"):
+			cur.WriteByte(',')
+			i++
+		case f.text[i] == ',':
+			flush()
+		default:
+			cur.WriteByte(f.text[i])
+		}
+	}
+	flush()
+	return out
+}
+
+// mcpText writes entries for mcpList.
+func mcpText(entries []string) string {
+	esc := make([]string, len(entries))
+	for i, e := range entries {
+		esc[i] = strings.ReplaceAll(e, ",", "\x5c,")
+	}
+	return strings.Join(esc, ", ")
+}
+
 type form struct {
 	title  string
 	fields []*field

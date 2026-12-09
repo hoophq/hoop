@@ -34,6 +34,7 @@ import (
 	"github.com/hoophq/hoop/gateway/idp"
 	"github.com/hoophq/hoop/gateway/jobs/credentialsweeper"
 	"github.com/hoophq/hoop/gateway/jobs/featureflagrefresh"
+	"github.com/hoophq/hoop/gateway/jobs/reviewescalation"
 	"github.com/hoophq/hoop/gateway/jobs/sidecarmirrorstatus"
 	"github.com/hoophq/hoop/gateway/jobs/sidecarsessionreaper"
 	"github.com/hoophq/hoop/gateway/models"
@@ -128,8 +129,10 @@ func Run() {
 		if err == nil {
 			err = telemetry.Start(cfg, ver.Version, sqlDB)
 		}
+		// The export never stops the gateway: Start leaves nothing running
+		// when it fails, and the gateway runs without it.
 		if err != nil {
-			log.Fatalf("failed starting the OpenTelemetry export, reason=%v", err)
+			log.Warnf("the OpenTelemetry export is off: it failed to start, reason=%v", err)
 		}
 	}
 
@@ -338,6 +341,9 @@ func runGateway(tlsConfig *tls.Config, apiURL, defaultOrgID string, isOrgMultiTe
 
 	// A flag change through another replica reaches this one.
 	go featureflagrefresh.Run(context.Background(), models.DB)
+
+	// Escalate unanswered pending sidecar reviews after their configured delay.
+	go reviewescalation.Run(context.Background(), models.DB)
 
 	if grpc.ShouldDebugGrpc() {
 		log.SetGrpcLogger()

@@ -1542,6 +1542,16 @@ comments and semicolons (a driver's `-- ping`) is not classified, as if the
 trigger did not select it. A MySQL `/*! */`, MariaDB `/*M! */` or TiDB
 `/*T! */` comment runs, so it is classified.
 
+**A block tells the client why.** The client's error carries the model's
+title and explanation. Postgres puts the explanation in the `ErrorResponse`
+detail, which psql prints as `DETAIL`. Every other protocol sends
+`<title>: <explanation>` in its one error text. A lane `message` replaces
+both. The audit record's deny message is the title alone; the explanation
+goes only to `metadata.ai_explanation` (see the audit record). A verdict
+cached from a statement with other values sends `refused by risk analysis`
+and no explanation: the model's text can quote the other statement.
+MySQL cuts the text to 511 bytes and Oracle to 242, what their clients keep.
+
 **What the block may override.** `send`, `fail_open`, `timeout_sec`,
 `max_input_bytes`, `max_calls`, `rate_limit` and `cache` all default to the
 top-level value and replace it when the block names them; `rate_limit` and
@@ -1578,14 +1588,15 @@ A sidecar older than 1.198.0 cannot decode `rate_limit`, so the control plane
 refuses to serve a document that carries it to one.
 
 **`resource_check: true` gives the model the database's own estimates.** On
-a postgres lane, before a select, insert, update or delete that the trigger
-selects, the sidecar reads the size and indexes of each table the statement
-names and its `EXPLAIN` plan (never `ANALYZE`), on the client's own
-connection. The prompt then carries lines such as `Table orders: about 12M
-rows, 3.1 GB, indexes: ...` and the plan, so one SELECT can rate low on a
-small table and high on a large unindexed one.
+a postgres, mysql or mssql lane, before a select, insert, update or delete
+that the trigger selects, the sidecar reads the size and indexes of each
+table the statement names, on the client's own connection. On postgres, and
+on mysql for a select, it also reads the `EXPLAIN` plan (never `ANALYZE`). The prompt then
+carries lines such as `Table orders: about 12M rows, 3.1 GB, indexes: ...`
+and the plan, so one SELECT can rate low on a small table and high on a large
+unindexed one.
 
-- The check is one write, read-only and local to its own transaction:
+- On postgres, the check is one write, read-only and local to its own transaction:
   `transaction_read_only`, `lock_timeout` and `statement_timeout` bound it to
   500 ms. Past that the sidecar sends a CancelRequest on a new connection; an
   upstream that does not finish within 2 s more has the client connection
@@ -1634,12 +1645,60 @@ small table and high on a large unindexed one.
 - A view or foreign table is named as such, without a size.
 - A statement with `$n` parameters gets a generic plan, with the parameter
   types the client sent, on PostgreSQL 12 or later.
+- On mysql, the check runs on MySQL 5.7.20 or later (never MariaDB, TiDB or
+  Vitess), before a `COM_QUERY` only, when the last OK packet shows
+  autocommit on and no open transaction. A failed `SET` of its limits gives
+  no facts and ends the check on that connection. Sizes come from
+  `information_schema.TABLES`, indexes from `information_schema.STATISTICS`.
+  During the check `lock_wait_timeout` is 1 s, `transaction_read_only` is on
+  and `max_execution_time` is 400 ms; all three are restored after. The plan
+  is read for a select only, because `EXPLAIN` runs the statement's functions
+  and subqueries; it runs as a prepared statement whose text exists only if
+  both limits hold, so it cannot run a second statement or write. The catalog
+  read ignores `sql_select_limit`. MySQL has no cancel, so an upstream that does not
+  answer within 2.5 s has the client connection closed. A temporary table is
+  named as such, without a size. The session keeps the check's user
+  variables (`@_hoop_chk_*`), set to `NULL`.
+- On mssql, the check is one SQL batch before a SQL batch only: outside a
+  transaction (`metadata["mssql.transaction"]` is `0`), with MARS off, on
+  TDS 7.2 or later. Sizes come from `sys.partitions` and
+  `sys.allocation_units`, indexes from `sys.indexes`, which needs SQL Server
+  2017 or later. A server error other than a lock or a timeout ends the
+  check on that connection. The read runs in `sp_executesql` with `SET ROWCOUNT 0`,
+  which ends with it, and leaves `@@IDENTITY` as it was. It reads no plan:
+  `SHOWPLAN` changes the session. It reads nothing while
+  `IMPLICIT_TRANSACTIONS` is on. Past 500 ms the sidecar sends an attention
+  and drains the reply. A temporary table or synonym is named as such,
+  without a size. A table in another database or on a linked server gets
+  no line: the catalog views are the current database's.
+- On mysql and mssql nothing is cached: the database a name resolves in and
+  a temporary table that hides it can change without the sidecar seeing it.
+- A statement that reads the previous result gets no check, and neither do
+  the others in the same client write: on mysql `ROW_COUNT()`,
+  `FOUND_ROWS()`, `@@warning_count`, `@@error_count`, `GET DIAGNOSTICS`,
+  `last_query_cost`, `optimizer_trace`, `profiling`, `session_status`,
+  `status_by_thread`, and `SHOW` with `WARNINGS`, `ERRORS`, `STATUS` or
+  `PROFILE`; on mssql `@@ROWCOUNT`, `ROWCOUNT_BIG()`, `@@ERROR`,
+  `@@FETCH_STATUS` and `@@CURSOR_ROWS`. Words count outside literals, quoted
+  names and comments (inside a mysql `/*!` comment too); a text with an
+  unterminated literal or comment gets no check. On mysql the scan follows
+  the session's `NO_BACKSLASH_ESCAPES` and reads `"..."` with and without
+  `ANSI_QUOTES`. A session status counter
+  still counts the check's own statements.
+- Every check of a client write runs before its first statement, so a write
+  that changes what a later name resolves to gets no check: on mysql, a write
+  of more than one statement where one starts with `USE`, `CREATE`, `DROP`,
+  `ALTER`, `RENAME`, `TRUNCATE`, `CALL` or `EXECUTE`, or names `sql_mode`; on mssql, a batch with `USE`, `CREATE`,
+  `DROP`, `ALTER` or `TRUNCATE` before a select, insert, update, delete,
+  merge or `EXEC`.
+- A MySQL prepared statement (`COM_STMT_*`) and an MSSQL RPC request get no
+  check.
 - The prompt block is capped at 2 KiB. A check needs room in the lane's
   `max_calls` and `rate_limit` but spends neither.
 - A failed or partial check classifies as without it and logs `resource
   check failed`, `resource check incomplete` or `resource check cancelled`
-  with the SQLSTATE. Every
-  statement it sends starts with `/* hoop sidecar resource check */`.
+  with the SQLSTATE or error number. Every statement it sends starts with
+  `/* hoop sidecar resource check */`.
 - Other protocols accept the field and do nothing. A control plane serves it
   only to a sidecar that reports `analyzer_resource_check`.
 
@@ -1790,7 +1849,12 @@ An `approvers.<level>` entry has these keys:
 |---|---|
 | `type` | `human` or `ai_agent`. Required |
 | `groups` | who may approve a `human` level. Empty: the administrators |
+| `owners` | when true, the sidecar's owners may approve a `human` level, beside any `groups`. With `groups` empty, only the owners approve. Default delivery is Slack direct messages, with no organization default channel |
 | `routing` | AI routing of a `human` level's approval request; see below. The alternative to `groups` |
+| `notify` | how the approvers of a `human` level with `groups` are told; see below. `routing` has its own |
+| `escalate` | after `after_sec` seconds (60 to 604800) with no decision, adds `groups` to the review and sends their members a Slack direct message |
+| `all_groups_must_approve` | when true, every approver group (including `owners` when set) must approve before the statement is released, matching Access Request Rules |
+| `min_approvals` | number of approver groups that must approve (default 1; refused beside `all_groups_must_approve` or above the group count) |
 | `prompt` | replaces the approval agent's guidance on an `ai_agent` level |
 
 A `human` level files its approval request with the risk level and no
@@ -1812,6 +1876,12 @@ These are refused at load, by `-validate`, and by the control plane at save:
 | `prompt` on a `human` level | no agent reads it |
 | a blank entry in `groups` | it matches no group |
 | `groups` and `routing` on one entry | they are alternatives |
+| `notify` and `routing` on one entry | a level with routing sets `routing.notify` |
+| `notify` on an `ai_agent` level | nobody would tell those people |
+| `owners` and `routing` on one entry | they are alternatives |
+| `owners` on an `ai_agent` level | nobody would ask those people |
+| `escalate` on an `ai_agent` level, delay out of range, or empty/blank `escalate.groups` | invalid escalation |
+| `all_groups_must_approve` or `min_approvals` on `ai_agent`, both set together, or `min_approvals` above the group count | invalid approval count |
 | a blank entry in `routing.candidates` or in a `channels_candidates` | it matches no group or channel |
 | `approvers.<level>` on a level whose action does not hold | nothing is held |
 
@@ -1905,6 +1975,64 @@ cannot read `routing`, and the control plane refuses to serve it a block that
 sets one, naming the capability. There is no downgrade: static `groups` or an
 `approval_rule` would page other people.
 
+**Telling the approvers of fixed groups (`notify`).** A `human` level with
+`groups` posts its approval request in the listener's Slack channels, or in
+the organization default channel. `notify` changes who is told, with no AI
+agent:
+
+```yaml
+      approvers:
+        high:
+          type: human
+          groups: [payments-approvers]
+          notify:
+            slack: {delivery: dm}
+```
+
+It has the keys of `routing.notify`, and nothing selects among them:
+
+| `delivery` | Who is told |
+|---|---|
+| `dm` (default) | every active or invited user of the groups, by direct message. No channel gets a post, also when no user can be reached |
+| `channel` | every channel in `channels_candidates` that is a channel of the listener, or the default channel. With none: the channels a level without `notify` posts to |
+| `both` | both |
+
+A user with no Slack ID is not reached, and the approval request records it.
+The groups still decide who may approve: `notify` changes only who is told.
+
+The sidecar does nothing with `notify`. A sidecar that reports
+`analyzer_level_approvers` and not `analyzer_approver_notify` is served the
+block without it, and the control plane still acts on it. A sidecar that
+cannot read `approvers` is refused a block that sets `notify`: under the
+`approval_rule` its hold would post in a channel.
+
+**Sidecar owners as approvers (`owners`).** Setting `owners: true` on a `human`
+level lets the sidecar's owners approve its held statements, beside any
+`groups` on the same entry. With `groups` empty, only the owners approve (not
+the administrators).
+
+An owner level defaults to Slack direct messages and never uses the
+organization default channel. When `notify.slack` sets `delivery: channel` or
+`both` with `channels_candidates` from the listener's Slack channels, each
+named channel receives a one-line notice that a review is waiting for the
+owner, with no statement and no buttons.
+
+The sidecar does nothing with `owners`. A sidecar that reports
+`analyzer_level_approvers` and not `analyzer_approver_owners` is served the
+block without it, and the control plane still acts on it. A sidecar that
+cannot read `approvers` is refused a block that sets `owners`.
+
+**Escalating unanswered approval requests (`escalate`).** Setting
+`escalate: {after_sec: 900, groups: [risk]}` on a `human` level adds those
+groups to a pending review when nobody decides within `after_sec` seconds and
+notifies their members by Slack direct message (never a channel). Reviews
+that were already decided or expired are not escalated.
+
+The sidecar does nothing with `escalate`. A sidecar that reports
+`analyzer_level_approvers` and not `analyzer_approver_escalate` is served the
+block without it, and the control plane still runs the escalation. A sidecar
+that cannot read `approvers` is refused a block that sets `escalate`.
+
 **The approval agent (`type: ai_agent`).** The lane's own provider and model
 decide in the sidecar, at once, with no wait and no poll. Nothing is filed
 with the control plane: the decision is recorded in the statement's audit
@@ -1985,8 +2113,8 @@ otherwise none, and only administrators approve. So no one approves a level
 on an older sidecar that they could not approve on a new one: more
 oversight, not less. A block with `approvers` and no `approval_rule` is
 refused to such a sidecar, naming the capability and the release that adds
-it. So is a block whose `approvers` set `routing`, with or without an
-`approval_rule`.
+it. So is a block whose `approvers` set `routing`, `notify`, `owners`,
+`escalate`, `all_groups_must_approve` or `min_approvals`, with or without an `approval_rule`.
 
 **Handing off to the AI agent (`ai-handoff`).** The analyzer classifies the
 statement as before, then a second model turn, the hand-off agent, selects
@@ -2631,6 +2759,7 @@ A hold needs `grpc.capture_payload`:
 without it no message reaches the analyzer. The http consequences apply:
 
 - A message larger than `grpc.max_payload_bytes` denies without filing.
+  With `grpc.refuse_over_limit` it is refused before the hold.
 - A message carrying a request id, a nonce or a transaction id never matches
   twice. Metadata is not filed, so a trace header does not break a match.
 - The request headers reach the upstream before the gate decides; the message
@@ -2767,6 +2896,20 @@ for an analyzer block, the rule name for the deprecated rule form — and
 merges as a unit with `risk_level`, so the name always belongs to the level
 shown. All three field names are unchanged from the rule-form era, so
 dashboards and policies keyed on them keep working.
+
+`metadata.ai_title` and `metadata.ai_explanation` hold the model's title and
+reasoning, from the analyzer whose level the record shows, after the
+detector redacts them as it does the agents' reasons. A build with no
+detector records neither. A sink with `audit.redact_statements` drops both:
+the model can quote the statement. A verdict cached from a statement with
+other values records neither.
+On a lane with `resource_check`, `metadata.resource_check` holds the block the
+model read, after the same detector. `resource_check_status` is `ran`,
+`partial`, `cancelled`, `failed`, `cached` or `skipped`, `resource_check_ms`
+is the check query's time, and `resource_check_reason` says why it did not
+run or ran in part. A `cached` plan can come from another statement of the
+same shape. An index definition that is not plain names is withheld from the
+record.
 
 `ai_status` and `ai_rule` are the analyzer's OWN audit vocabulary, not the
 finding it publishes to policy. The trail keeps the specific word, because an
@@ -3280,13 +3423,27 @@ Other stages carry `hoop.outcome` as `allow` or `deny`. Two queries worth
 having, in PromQL after the collector's Prometheus exporter:
 
 ```
-histogram_quantile(0.99, sum by (le, hoop_lane, hoop_stage) (rate(hoop_sidecar_statement_duration_seconds_bucket[5m])))
+histogram_quantile(0.99, sum by (le, hoop_lane, hoop_stage, service_version) (rate(hoop_sidecar_statement_duration_seconds_bucket[5m])))
 sum by (hoop_lane) (rate(hoop_sidecar_statement_duration_seconds_sum{hoop_stage="policy"}[5m]))
   / sum by (hoop_lane) (rate(hoop_sidecar_statement_duration_seconds_sum[5m]))
 ```
 
-The first is p99 per lane and stage; the second is the share of a lane's
-time the sidecar itself costs.
+The first is p99 per lane, stage and version; the second is the share of a
+lane's time the sidecar itself costs.
+
+The bucket bounds, in seconds: 0.00005, 0.0001, 0.00025, 0.0005, 0.001,
+0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300
+and 600. A local policy stage takes microseconds and lands in the first
+bucket. A quantile interpolates inside its bucket, so a stage under 50µs
+reads between 0 and 50µs; `_sum` over `_count` gives its mean.
+
+Older builds start the bounds at 0.001. During a rollout the bounds under
+1ms count only upgraded sidecars, so a quantile summed over versions is
+wrong: equal traffic at 20µs from old and new builds reads p95 about
+950µs. For this reason the first query keeps `service_version` in its `by`
+clause. That label exists only when the collector turns resource attributes
+into labels; without it, read only the bounds from 1ms up until every
+sidecar runs the new bounds.
 
 ### Traces
 
@@ -3766,6 +3923,47 @@ such as a number at a path declared a string, refuse the response
 (`INTERNAL`). The listener form turns `raw` on; `string_fields` is set in the
 config file.
 
+**A message over the inspection limit.** `max_payload_bytes` (64 KiB
+unless set) cuts the rendering that policy, the analyzer and the audit trail
+read. It does not cut the message. By default the lane judges the first part
+and forwards the whole message, so a value after the cut reaches the
+upstream unseen by any rule. OPA can refuse such a message on
+`input.http.body_truncated`; a local rule cannot do it reliably.
+`refuse_over_limit` refuses it:
+
+```yaml
+    grpc:
+      descriptors: /etc/hoop/billing.pb
+      capture_payload: true
+      max_payload_bytes: 65536      # optional: the default
+      refuse_over_limit: true
+```
+
+- A request message whose rendering is longer than the limit does not
+  reach the upstream. The client gets `RESOURCE_EXHAUSTED`,
+  `request message larger than the inspection limit of 65536 bytes (grpc.max_payload_bytes)`,
+  and `x-hoop-denied: policy`.
+- No rule judges the message. The audit trail records a violation under
+  rule `inspection-limit`, with the same message.
+- On a stream, the messages before it reach the upstream. It and the
+  messages after it do not.
+- One exception until ENG-1238 lands: on a bidirectional stream where the
+  upstream already answered, the client gets `INTERNAL` without
+  `x-hoop-denied`. The refused message still never reaches the upstream.
+- It measures only the messages the lane renders. A message forwarded
+  before the schema loads (`discover.fail_open`), on a method the
+  descriptors do not define, or that the descriptors cannot decode (lenient
+  lane) is not measured.
+- The limit applies to the rendering (protojson, or the field-number JSON
+  of `raw`), not to the wire bytes. Escaped text makes a rendering longer
+  than its message.
+- Responses are not refused. A response over the limit is judged on its
+  first part and reaches the client whole.
+- It needs `capture_payload`: `-validate` refuses it without. It works with
+  `descriptors`, `raw`, `discover` (once the schema loads) and on `spanner`
+  lanes. A control plane serves it only to a sidecar that reports
+  `grpc_refuse_over_limit`.
+
 The Postgres codec is stateful because one `RowDescription` describes every
 `DataRow` after it, and those land in different TCP reads. That is why the
 registry hands out a factory rather than an instance: two connections sharing
@@ -4185,7 +4383,7 @@ listeners:
 | `caller_token` | none | Admits only callers with a token from a file. See Auth. |
 | `identity_header` | none | The header whose value names the caller. See Auth. |
 | `downstream_tls` | none | `cert_file` and `key_file`: the lane serves MCP clients over TLS. |
-| `guardrails`, `opa` | the top-level blocks | The rules and OPA for this lane. `mcp_tool` rules decide which tools it offers. |
+| `guardrails`, `opa` | the top-level blocks | The rules and OPA for this lane. `mcp_tool`, `mcp_resource` and `mcp_prompt` rules decide which tools, resources and prompts it offers. |
 | `mask` | the top-level block | The mask rules for tool and resource results. See "Masking results". |
 | `analyzer` | none | A model rates each tool call. See "Analyzer". |
 | `mcp_gateway` | none | The upstream transport and the session policy. See "`mcp_gateway` keys". |
@@ -4201,8 +4399,14 @@ It masks these strings of a `tools/call`, `resources/read` and
 - `contents[].text`
 - every string value of `structuredContent`, up to 128 levels deep
 
+and these strings of a `prompts/get` result:
+
+- `messages[].content.text`
+- `messages[].content.resource.text`
+
 Object keys, numbers and every other field are not masked: the client reads
-them as protocol. Prompts and upstream error messages are not masked.
+them as protocol. Prompt descriptions and upstream error messages are not
+masked.
 
 - A rule finds values by entity. The redactor hands the lane a string, not
   its key, so a rule that names `columns` never fires. Validate refuses
@@ -4279,6 +4483,60 @@ A rule edit applies without a restart and ends the open MCP sessions; the
 next session gets the new catalog. A control plane serves an `mcp_tool`
 rule only to a sidecar that reports the type.
 
+#### Resources and prompts: `mcp_resource` and `mcp_prompt`
+
+`mcp_resource` judges a `resources/read` by its URI; `mcp_prompt` judges a
+`prompts/get` by the prompt name. Each sets its deny list (`resources` or
+`prompts`) or `allow`, not both. Globs work as in `mcp_tool`.
+
+```yaml
+guardrails:
+  rules:
+    - {name: no-etc, type: mcp_resource, resources: ["file:///etc/*", "secret://*"]}
+    - {name: reviews-only, type: mcp_prompt, allow: ["review_*"]}
+```
+
+- A URI is judged as sent and with its scheme lowercased, its escapes
+  decoded and its dot segments resolved. A deny matches any form; an allow
+  needs all. So `SECRET://db` matches `secret://*`, and
+  `file:///tmp/../etc/passwd` and `file:///%65tc/passwd` match
+  `file:///etc/*`. A `file:` URI is also judged by its path alone, as
+  `file:///<path>`, whatever its host: `file:/etc/passwd`,
+  `file://localhost/etc/passwd` and `file://fileserver/etc/passwd` match
+  too.
+- A URI is also judged as a WHATWG parser such as Node's `new URL` reads it:
+  outer spaces and controls trimmed, tabs and line breaks removed, `\` read
+  as `/` in `file`, `http(s)`, `ws(s)` and `ftp` URIs, and `file:etc/passwd`
+  read as `file:///etc/passwd`, and `https:host/x` as `https://host/x`.
+- An `mcp_resource` rule can block more than the server would: `%2F` is
+  judged as `/` in any scheme.
+- A deny list is best effort: a server can read one resource by URIs these
+  forms do not cover. The host and the path are compared as sent, so
+  `https://EXAMPLE.com/secret/x`, `https://example.com:443/secret/x`, a
+  percent-encoded host and `https://me@example.com/secret/x` do not match
+  `https://example.com/secret/*`, and `file:///ETC/passwd` does not match
+  `file:///etc/*`. To keep a lane to known URIs, use `allow`: every form
+  must match it, so such a URI is refused.
+- An enforcing rule leaves its denied entries out of `resources/list` and
+  `prompts/list`. With `action: defer` a rule hides nothing, and OPA decides
+  each request: without OPA, a deferring rule denies the request. When a
+  rule can shorten a list, a list result the lane
+  cannot read is withheld with `-32010` and recorded as
+  `mcp_list_unreadable`; the session stays open. A list no rule shortens
+  passes as the server sent it.
+  `resources/templates/list` is not filtered: a read of a templated URI is
+  judged as any read.
+- A denied request gets JSON-RPC error `-32010` with
+  `denied by the hoop sidecar (rule <name>): <message>`. The server never
+  sees it.
+- Params without a string `uri` or `name`, or with keys that differ only in
+  case, are refused as invalid params (`-32602`).
+- Each type reads only its own requests: an `mcp_tool` allow list does not
+  refuse a read or a prompt.
+
+Other rule types and OPA judge these requests too; see the statements
+below.
+
 #### `mcp_gateway` keys
 
 | Key | Default | Effect | The client gets |
@@ -4336,6 +4594,30 @@ input for a call, beside the `context` every lane sends:
  "metadata": {"mcp.method": "tools/call", "mcp.tool": "get_file_contents", "mcp.session": "<id>"}}
 ```
 
+Each `resources/read`, `prompts/get`, `resources/list`,
+`resources/templates/list` and `prompts/list` is one statement,
+`direction: client`, judged by rules and OPA before the server sees it:
+
+| Request | `operation` | Text | Metadata beside `mcp.method` and `mcp.session` |
+|---|---|---|---|
+| `resources/read` | `get` | the URI | `mcp.resource` |
+| `prompts/get` | `get` | the name, its arguments JSON on the next line | `mcp.prompt` |
+| a list | `show` | the method | none |
+
+So a `deny_words_list` or `pattern_match` rule a lane inherits now reads
+URIs and prompt arguments, and a `type: operation` rule with
+`operations: [get]` refuses every read and prompt.
+
+OPA without an answer denies them, as it denies a call, unless
+`opa.fail_open`. A policy that allows only some tools by `mcp.tool` now
+denies these requests too. To keep them open, allow them by method:
+
+```rego
+allow if input.metadata["mcp.method"] in {"resources/list", "resources/templates/list", "resources/read", "prompts/list", "prompts/get"}
+```
+
+The analyzer and a `table` rule skip them.
+
 `opa: {responses: false}` keeps the catalog from OPA. mcpproxy's
 `approval_tools` is refused: a hold comes from the analyzer (see
 [Analyzer](#analyzer)). [`deploy/docker-compose/envoy-stack/mcp`](../deploy/docker-compose/envoy-stack/mcp/README.md)
@@ -4343,10 +4625,10 @@ runs one session through a lane.
 
 One sidecar session per MCP session: it opens on the first message,
 records `initialize` as an activity (client name, version, protocol
-version), one statement per `tools/call` (allowed or denied, with the
-rule) and one `tools/list` catalog statement, and closes on the client
-DELETE or the idle timeout. A `resources/read` or a `prompts/get` leaves no
-statement. mcpproxy refusals (a budget, a rug pull) reach the session as
+version), one statement per `tools/call`, `resources/read`, `prompts/get`
+and list request (allowed or denied, with the rule) and one `tools/list`
+catalog statement, and closes on the client DELETE or the idle timeout.
+mcpproxy refusals (a budget, a rug pull) reach the session as
 activities. A session the lane ends records `mcp_session_killed` with the
 reason: a rug pull with `on_rug_pull: kill`, a catalog it cannot read, or a
 catalog a rule or OPA denies. A rule reload ends the open MCP
@@ -4604,13 +4886,13 @@ unread.
 
 | Feature | Args | Descriptions | Text | Structured | Resources | Prompts |
 |---|---|---|---|---|---|---|
-| Guardrails | judged | judged | no | no | no | no |
-| OPA | judged | judged | no | no | no | no |
-| Masking | no | no | masked | masked | masked | no |
+| Guardrails | judged | judged | no | no | judged | judged |
+| OPA | judged | judged | no | no | judged | judged |
+| Masking | no | no | masked | masked | masked | masked |
 | SQL rules | judged | no | no | no | no | no |
 | Analyzer | rated | no | no | no | no | no |
 | Approvals | held | no | no | no | no | no |
-| Audit | recorded | recorded | counted | counted | counted | no |
+| Audit | recorded | recorded | counted | counted | recorded, counted | recorded, counted |
 
 - Args are the arguments of a `tools/call`. SQL rules read the SQL in
   an `mcp_gateway.sql` argument.
@@ -4619,11 +4901,11 @@ unread.
   keeps them from OPA.
 - Text is a result's `content[].text`; Structured is its
   `structuredContent`.
-- Resources are `resources/read` results: the text is masked, a `blob` is
-  not.
-- Recorded: one statement per call and one per list. Counted: a `masked`
-  row with the count of masked values, never the text. A `resources/read`
-  leaves no statement.
+- Resources are `resources/read` requests, judged by URI, and their results:
+  the text is masked, a `blob` is not. Prompts are `prompts/get` requests,
+  judged by name and arguments, and their messages.
+- Recorded: one statement per request and one per list. Counted: a `masked`
+  row with the count of masked values, never the text.
 
 The tests that pin each cell:
 
@@ -4631,16 +4913,20 @@ The tests that pin each cell:
 |---|---|
 | Guardrails, arguments | `daemon` TestMCPLaneRuleTypes; `mcpgateway` TestARuleDenialIsAToolError; `policy` TestMCPToolRule |
 | Guardrails, descriptions | `daemon` TestMCPLaneRuleTypes; `mcpgateway` TestADeniedCatalogEndsTheSession, TestAHiddenToolIsAbsentFromTheCatalogAndRefused |
+| Guardrails, resources and prompts | `policy` TestMCPResourceRule, TestMCPPromptRule, TestMCPRuleTypesReadOnlyTheirRequests; `daemon` TestMCPLaneJudgesResourcesAndPrompts, TestMCPLaneRuleTypesOnRequests, TestMCPLaneHidesResourcesAndPromptsRulesDeny; `mcpgateway` TestResourcesAndPromptsAreJudged, TestListsHideWhatRulesDeny, TestAnUnreadableListIsWithheld, TestUnreadableRequestParamsAreRefused |
 | OPA, arguments and descriptions | `daemon` TestMCPLaneConsultsOPA; `mcpgateway` TestADeniedCatalogEndsTheSession |
+| OPA, resources and prompts | `daemon` TestMCPLaneConsultsOPAOnRequests |
 | Masking, `content[].text` | `mcpgateway` TestAToolResultTextIsMasked |
 | Masking, `structuredContent` | `mcpgateway` TestEveryStructuredContentStringIsMasked |
 | Masking, resources | `mcpgateway` TestAResourceReadIsMasked, TestANestedResourceTextIsMasked, TestAResourceBlobIsNotMasked |
+| Masking, prompts | `mcpgateway` TestAPromptIsMasked |
 | SQL rules, arguments | `daemon` TestAnMCPSQLToolCallIsJudgedPerStatement, TestAnMCPSQLArgumentTheLaneCannotReadIsRefused; `e2e` TestMCPSQLArgumentIsJudged |
 | Analyzer, arguments | `daemon` TestMCPLaneAnalyzerRefusesOneCall, TestMCPLaneAnalyzerReadsTheCallAndTheSQLOfASQLTool; `analyzer` TestMCPBuilderSendsTheToolNameAndArguments |
 | Approvals, arguments | `daemon` TestMCPLaneHoldReleasesAnApprovedCall, TestMCPLaneHoldRefusesARejectedCall, TestMCPLaneHoldAnswersAPendingCallWithTheApproval; `mcpgateway` TestAHeldCallAnswersWithinTheRequestTimeout |
 | Audit, arguments | `daemon` TestMCPLaneSessionRecordsOneStatementPerCall |
 | Audit, descriptions | `daemon` TestMCPLaneRecordsHiddenTools |
-| Audit, results and resources | `mcpgateway` TestAToolResultTextIsMasked, TestEveryStructuredContentStringIsMasked, TestAResourceReadIsMasked; `daemon` TestMCPLaneSessionMasksAndRecordsTheCount |
+| Audit, resources and prompts | `daemon` TestMCPLaneJudgesResourcesAndPrompts |
+| Audit, results and resources | `mcpgateway` TestAToolResultTextIsMasked, TestEveryStructuredContentStringIsMasked, TestAResourceReadIsMasked, TestAPromptIsMasked; `daemon` TestMCPLaneSessionMasksAndRecordsTheCount |
 
 #### Limits
 
@@ -4658,7 +4944,12 @@ The tests that pin each cell:
   either way.
 - A client that never sends `DELETE` keeps its session open until
   `idle_timeout_sec`.
-- `resources/read` and `prompts/get` are not judged and leave no statement.
+- The analyzer and approvals read tool calls only: a `resources/read` or a
+  `prompts/get` is not rated or held.
+- `resources/subscribe`, `resources/unsubscribe` and `completion/complete`
+  reach the server with no statement and no OPA call, also when they name
+  a denied resource or prompt. A resource a tool result embeds or links is
+  not judged by `mcp_resource`.
 
 ### Postgres: trace ids from the startup packet
 
@@ -4793,6 +5084,16 @@ the codec keeps the prepare's text against that id and attributes the execute
 to it. A prepare the codec never saw — a connection adopted mid-flight — makes
 the execute an `unknown` operation, which a rule naming `unknown` refuses.
 That is the fail-closed direction.
+
+**The analyzer classifies a prepared statement once per connection.** Each
+`COM_STMT_EXECUTE` and `COM_STMT_FETCH` reuses the verdict of its
+`COM_STMT_PREPARE` (`ai_status: cached`), with the hand-off and rule agents'
+decisions, and a new hold still runs. `COM_STMT_CLOSE` and `COM_STMT_RESET`
+run nothing and are not classified. Codecs mark these steps with the
+`sql.prepared` metadata key (`prepare`, `run`, `release`, `reset`). The memo
+keys on the database and the exact text. It keeps the text of every open
+statement, up to 1024 open texts, and the last 256 closed ones; past that, a
+text asks the model again.
 
 **Three negotiated features are refused rather than forwarded**, each with
 `ErrStreamUnsafe`, which the gate turns into a denial regardless of policy:
@@ -5347,6 +5648,13 @@ and bounded is only a body masking must rewrite as one unit; see [Masking
 and PII](#masking-and-pii). Before this, every http lane cut a response at
 8 MiB with a 403 (ENG-946).
 
+**An idle upstream that closes is dialed again.** The lane dials the
+upstream when a client connects. When the upstream closes that connection
+before either side sent a byte, for example at its read-header timeout
+while the analyzer judges the request, the lane dials once more and sends
+the request there. An upstream that answers first (a 408) or closes after a
+request ends the client's connection, as before.
+
 **Normalized resources.** `/users/12345/orders/98765` becomes
 `/users/*/orders/*`, so one rule replaces a regex per endpoint. A short slug
 like `/users/alice` survives intact: merging it with `/users/settings` would
@@ -5777,7 +6085,8 @@ hands every statement to Rego.
 
 **The local rule types.** SQL: `deny_words_list`, `pattern_match` (RE2),
 `operation`, `table`, `procedure`. HTTP: `http_resource`, `http_status`,
-`http_header`. gRPC: `grpc_status`. Cross-protocol: `pii` (see [Masking and
+`http_header`. gRPC: `grpc_status`. MCP: `mcp_tool`, `mcp_resource`,
+`mcp_prompt`. Cross-protocol: `pii` (see [Masking and
 PII](#masking-and-pii)) and `metadata`, which reads `Statement.Metadata`:
 the rule ANDs keys, ORs the values under one key, lowercases both sides and
 compares them for equality; a key the statement lacks never matches. It is
@@ -6893,8 +7202,9 @@ Read these before writing a policy against it.
   the request the audit trail already recorded. Key a response-side SQL rule on
   `Result`, not on `Operation`.
 - **PII detection is neither sound nor complete.** A checksum-verified
-  identifier is solid; everything else is a pattern. Detecting a name column
-  takes NER, which this module does not wire, and a caller can split a value
+  identifier is solid; everything else is a pattern. Detecting a name takes
+  the NER model, which runs only with a `pii.ner` block (see [Names, places
+  and organizations](#names-places-and-organizations-ner)), and a caller can split a value
   across two responses. Masking raises the cost of accidental exposure. It
   does not replace withholding access to the table.
 - **The codec decodes HTTP/1.1 only.** An http lane terminates HTTP/2 itself
@@ -6932,6 +7242,11 @@ Read these before writing a policy against it.
   originates it and still inspects. See [Upstream TLS](#upstream-tls).
 - **Statements are not transactions.** The gate evaluates each one
   independently, with no cross-statement session state.
+- **No upstream credential.** A lane forwards the client's own login or
+  `Authorization` header and injects none of its own, so the application holds
+  the key and can skip the sidecar. Exceptions: the `ssh` relay holds stored
+  keys, and `upstream_tls` can hold an mTLS client certificate. Support is
+  coming.
 
 ## Testing
 

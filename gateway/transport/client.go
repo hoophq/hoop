@@ -21,6 +21,7 @@ import (
 	pbagent "github.com/hoophq/hoop/common/proto/agent"
 	pbclient "github.com/hoophq/hoop/common/proto/client"
 	pbgateway "github.com/hoophq/hoop/common/proto/gateway"
+	"github.com/hoophq/hoop/gateway/aianalyzer"
 	"github.com/hoophq/hoop/gateway/analytics"
 	"github.com/hoophq/hoop/gateway/api/openapi"
 	"github.com/hoophq/hoop/gateway/federation"
@@ -430,7 +431,8 @@ func agentEnforcesAIAnalysis(connType pb.ConnectionType) bool {
 //   - the connection is not one the agent analyzes inline (the HTTP-family
 //     types and mcpproxy; DB/exec analysis runs gateway-side),
 //   - the connection has no analyzer rule (the feature is opt-in), or
-//   - no AI provider is configured for the org (can't analyze without one).
+//   - the org's provider is the model Hoop hosts, saved or by default: the
+//     agent cannot sign requests to it.
 func getAISessionAnalyzerParams(pctx *plugintypes.Context) (*pb.AISessionAnalyzerParams, error) {
 	if !featureflag.IsEnabled(pctx.OrgID, "experimental.http_session_analyzer") {
 		return nil, nil
@@ -452,14 +454,16 @@ func getAISessionAnalyzerParams(pctx *plugintypes.Context) (*pb.AISessionAnalyze
 		return nil, fmt.Errorf("failed obtaining ai session analyzer rule: %w", err)
 	}
 
-	provider, err := models.GetAIProvider(orgID, models.AISessionAnalyzerFeature)
+	provider, err := aianalyzer.OrgProvider(models.DB, orgID)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			log.With("sid", pctx.SID, "connection", pctx.ConnectionName).
-				Warnf("ai session analyzer rule %q is configured but no ai provider is set; skipping analysis", rule.Name)
-			return nil, nil
-		}
 		return nil, fmt.Errorf("failed obtaining ai provider: %w", err)
+	}
+	// The agent cannot sign requests to the model Hoop hosts: no released
+	// agent knows the hoop provider. The gateway paths use it; this one skips.
+	if provider.Provider == models.AIProviderHoop {
+		log.With("sid", pctx.SID, "connection", pctx.ConnectionName).
+			Warnf("ai session analyzer rule %q is skipped on this connection: the agent cannot use the Hoop-hosted model", rule.Name)
+		return nil, nil
 	}
 
 	params := &pb.AISessionAnalyzerParams{

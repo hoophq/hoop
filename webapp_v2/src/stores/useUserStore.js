@@ -1,7 +1,9 @@
 import { create } from 'zustand'
 import { identify as analyticsIdentify, track as analyticsTrack } from '@/services/analytics'
 import { authService } from '@/services/auth'
+import { initClarity } from '@/services/clarity'
 import licenseService from '@/services/license'
+import { initSentry } from '@/services/sentry'
 import { ROLE_ADMIN, ROLE_APPROVER, ROLE_STANDARD } from '@/utils/roles'
 
 const INTERCOM_APP_ID = 'ryuapdmp'
@@ -54,6 +56,9 @@ export const useUserStore = create((set, get) => ({
   // rename the admin one, so /serverinfo is the source, never a literal.
   adminRoleName: ROLE_ADMIN,
   approverRoleName: ROLE_APPROVER,
+  // /serverinfo auth_method and idp_provider_name, read by the logout.
+  authMethod: null,
+  idpProviderName: null,
   loading: false,
 
   setUser: (user) => {
@@ -93,6 +98,8 @@ export const useUserStore = create((set, get) => ({
       postgresProxyEnabled: !!serverInfo?.postgres_proxy_enabled,
       adminRoleName: serverInfo?.admin_role_name || ROLE_ADMIN,
       approverRoleName: serverInfo?.approver_role_name || ROLE_APPROVER,
+      authMethod: serverInfo?.auth_method || null,
+      idpProviderName: serverInfo?.idp_provider_name || null,
     })
   },
   /**
@@ -151,6 +158,8 @@ export const useUserStore = create((set, get) => ({
       featureFlagsLoaded: false,
       licenseFeatures: null,
       licenseInfo: null,
+      authMethod: null,
+      idpProviderName: null,
       serverInfoLoaded: false,
       redactProvider: null, 
       apiUrl: null,
@@ -215,4 +224,13 @@ export const useUserStore = create((set, get) => ({
       console.warn('[analytics] track failed:', err)
     })
   },
+
+  initMonitoring: (user) => {
+    const { analyticsTracking, gatewayVersion } = get()
+    initSentry({ analyticsTracking, release: gatewayVersion })
+    initClarity({ analyticsTracking, user })
+  },
+
+  clearPendingOrgInvitations: () =>
+    set((s) => ({ user: s.user && { ...s.user, pending_org_invitations: [] } })),
 }))

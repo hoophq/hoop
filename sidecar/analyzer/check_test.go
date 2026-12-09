@@ -16,15 +16,16 @@ import (
 )
 
 type fakeChecker struct {
-	mu      sync.Mutex
-	ready   bool
-	skip    bool
-	err     error
-	tables  map[string]inspect.TableFacts
-	plan    []inspect.PlanNode
-	planErr string
-	retry   bool
-	wants   []inspect.CheckWant
+	mu        sync.Mutex
+	ready     bool
+	skip      bool
+	err       error
+	tables    map[string]inspect.TableFacts
+	plan      []inspect.PlanNode
+	planErr   string
+	tablesErr string
+	retry     bool
+	wants     []inspect.CheckWant
 
 	// scope defaults to one database and role; unknown empties it.
 	scope   string
@@ -63,8 +64,14 @@ func (f *fakeChecker) Check(_ context.Context, _ inspect.Statement, want inspect
 			res.Tables = append(res.Tables, inspect.TableFacts{Name: t})
 		}
 	}
+	if len(want.Tables) > 0 {
+		res.TablesErr = f.tablesErr
+	}
 	if want.Plan {
-		res.Plan, res.PlanErr = f.plan, f.planErr
+		res.PlanErr = f.planErr
+		if f.planErr == "" {
+			res.Plan = f.plan
+		}
 	}
 	return res, f.err
 }
@@ -612,10 +619,34 @@ func TestManyTablesLeaveRoomForThePlan(t *testing.T) {
 func TestAViewHasNoSizeInThePrompt(t *testing.T) {
 	p := &stubProvider{level: analyzer.RiskLow}
 	ev := checkEvaluator(t, p, nil)
-	chk := &fakeChecker{ready: true, tables: map[string]inspect.TableFacts{"big_v": {Name: "big_v", Found: true, Kind: "view"}}}
+	chk := &fakeChecker{ready: true, tables: map[string]inspect.TableFacts{"big_v": {Name: "big_v", Found: true, Kind: "view"}},
+		plan: []inspect.PlanNode{{Node: "Seq Scan", Relation: "big", Rows: 1000}}}
 	ev.EvaluateWith(sqlStmt("SELECT * FROM big_v", inspect.OpSelect, "big_v"), &policy.EvalContext{ResourceCheck: chk})
 	got := lastContent(p)
 	if !strings.Contains(got, "View big_v: no size of its own; see the plan") || strings.Contains(got, "0 rows") {
+		t.Fatalf("model input:\n%s", got)
+	}
+
+	// A busy connection gets the cached facts and no plan.
+	ev = checkEvaluator(t, p, nil)
+	chk = &fakeChecker{ready: true, tables: map[string]inspect.TableFacts{"big_v": {Name: "big_v", Found: true, Resolved: true, Kind: "view"}},
+		plan: []inspect.PlanNode{{Node: "Seq Scan", Relation: "big", Rows: 1000}}}
+	ev.EvaluateWith(sqlStmt("SELECT * FROM big_v", inspect.OpSelect, "big_v"), &policy.EvalContext{ResourceCheck: chk})
+	chk.ready = false
+	ev.EvaluateWith(sqlStmt("SELECT a FROM big_v", inspect.OpSelect, "big_v"), &policy.EvalContext{ResourceCheck: chk})
+	if got = lastContent(p); !strings.Contains(got, "View big_v: no size of its own") || strings.Contains(got, "see the plan") {
+		t.Fatalf("model input:\n%s", got)
+	}
+
+	// MSSQL reads no plan.
+	ev = checkEvaluator(t, p, nil)
+	chk = &fakeChecker{ready: true, tables: map[string]inspect.TableFacts{
+		"v": {Name: "v", Found: true, Kind: "view"}, "#t": {Name: "#t", Found: true, Kind: "temporary table"},
+	}}
+	ev.EvaluateWith(sqlStmt("SELECT * FROM v JOIN #t ON 1 = 1", inspect.OpSelect, "v", "#t"), &policy.EvalContext{ResourceCheck: chk})
+	got = lastContent(p)
+	if !strings.Contains(got, "View v: no size of its own\n") || strings.Contains(got, "see the plan") ||
+		!strings.Contains(got, "Temporary table #t: no size in the catalog") {
 		t.Fatalf("model input:\n%s", got)
 	}
 }
