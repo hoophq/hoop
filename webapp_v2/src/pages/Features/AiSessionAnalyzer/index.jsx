@@ -46,8 +46,11 @@ export default function AiSessionAnalyzer({ ConfigureTab }) {
   // A failed load leaves the list empty, which would otherwise fall through to
   // the empty state and tell an admin they have no rules configured.
   // First load only: a revisit renders the cached list while it refreshes.
+  // A provider retry keeps Rules, but Configure waits for the read: its form
+  // would start from the default and overwrite the saved provider.
   const pending = (status) => status === 'idle' || status === 'loading'
-  if ((pending(listStatus) && list.length === 0) || (pending(providerStatus) && !provider && !providerChecked)) {
+  const providerPending = pending(providerStatus) && !provider && (!providerChecked || tab === 'configure')
+  if ((pending(listStatus) && list.length === 0) || providerPending) {
     return <PageLoader h={300} />
   }
 
