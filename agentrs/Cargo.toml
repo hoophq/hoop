@@ -76,8 +76,11 @@ path = "examples/rdp_caps_probe.rs"
 # forks carry the unreleased upstream fix:
 # - sspi: Devolutions/sspi-rs#819 (picky 7.0.0-rc.31, rsa 0.10.0), as is.
 # - IronRDP 0.12.0: picky pinned to =7.0.0-rc.31, picky-asn1-x509 0.16,
-#   and three compile fixes for that sspi. Every ironrdp crate comes from
-#   the same commit, so the crates share one set of types.
+#   and constructor and field fixes for that sspi in the connector, the
+#   acceptor and mstsgu. Every ironrdp crate comes from the same commit, so
+#   the crates share one set of types.
+# Both pinned commits are also tagged hoop-eng-1416 in the forks, so they
+# stay fetchable if a fork branch moves.
 # Remove when sspi and IronRDP release this; ENG-1415.
 [patch.crates-io]
 sspi = { git = "https://github.com/hoophq/sspi-rs", rev = "50393423d1f53008e3c852fb900bae2a5de35c3a" }
