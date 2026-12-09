@@ -22,7 +22,6 @@
      "/provisioning" :provisioning
      "/resource-catalog" :resource-catalog
      "/resources" [["" :resources]
-                   ["/new" :resource-setup-new]
                    [["/configure/" :resource-id] :configure-resource]
                    [["/" :resource-id "/add-role"] :add-role-to-resource]]
      ["/roles/" :connection-name "/configure"] :configure-role
@@ -53,19 +52,11 @@
      "/guardrails" [["" :guardrails]
                     ["/new" :create-guardrail]]
      "/integrations" [["/aws-connect" :integrations-aws-connect]
-                      ["/aws-connect/setup" :integrations-aws-connect-setup]
                       ["/authentication" :integrations-authentication]]
      "/login" :login-hoop
      "/logout" :logout-hoop
      "/onboarding" [["" :onboarding]
-                    ["/aws-connect" :onboarding-aws-connect]
-                    ;; Rendered by the React shell (webapp_v2) — the bidi entry
-                    ;; exists only so CLJS events can navigate to it.
-                    ["/protection-rules" :onboarding-protection-rules]
-                    ["/setup" :onboarding-setup]
-                    ["/setup/resource" :onboarding-setup-resource]
-                    ["/setup/agent" :onboarding-setup-agent]
-                    ["/resource-providers" :onboarding-resource-providers]]
+                    ["/setup" :onboarding-setup]]
      "/sessions" [["" :sessions]
                   ["/filtered" :sessions-list-filtered-by-ids]
                   [["/" :session-id] :session-details]]

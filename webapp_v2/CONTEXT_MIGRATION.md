@@ -59,13 +59,13 @@ Gateway backend (port 8009)
 ### Routes and gates
 
 One product: the gateway. `src/modes/gateway.jsx` holds the shell a page renders in and the
-three CLJS leaves `/`, `/onboarding/*`, `/*`. The per-org `experimental.agents` flag gates
+CLJS leaf `/*`. The per-org `experimental.agents` flag gates
 the agent pages. Rule forms come in an agent and a sidecar variant, chosen in `Router.jsx`
 with `<ByRuleTraffic>`. See `CLAUDE.md`, "Routing, gates and roles".
 
 ### Routing Split (Router.jsx)
 
-The three product leaves `/`, `/onboarding/*` and `/*` are CLJS. Every `/onboarding` page is React; the splat only catches an unknown path until ENG-922.
+`/*` is the CLJS leaf. `/` goes to `/client`; an unknown `/onboarding/*` path goes to `/onboarding`.
 
 | Route | Handler | Status |
 |-------|---------|--------|
@@ -93,20 +93,20 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS. Every `/onboard
 | `/compliance-packs` | React | Done (`/settings/protection-rules` redirects here) |
 | `/onboarding` | React | Done (ENG-919). Sends an admin of an org with no connection to the protection rules or the setup, everyone else to `/client` |
 | `/onboarding/protection-rules` | React | Done (chrome-less) |
-| `/onboarding/setup`, `/onboarding/setup/agent`, `/onboarding/setup/resource`, `/onboarding/resource-providers` | React | Done (ENG-919). The Agent check, the catalog with the demo, the wizard with its steps on the left. The CLJS panels stay until ENG-922 |
+| `/onboarding/setup`, `/onboarding/setup/agent`, `/onboarding/setup/resource`, `/onboarding/resource-providers` | React | Done (ENG-919). The Agent check, the catalog with the demo, the wizard with its steps on the left |
 | `/onboarding/aws-connect` | React | Done (ENG-920). The AWS discovery wizard, chrome-less |
-| `/integrations/aws-connect`, `/integrations/aws-connect/setup` | React | Done (ENG-920). Jobs page and the wizard. The CLJS panels stay until ENG-922 |
+| `/integrations/aws-connect`, `/integrations/aws-connect/setup` | React | Done (ENG-920). Jobs page and the wizard |
 | `/settings/audit-logs` | React | Done |
 | `/settings/experimental` | React | Done |
 | `/features/data-masking` | React | Done |
 | `/features/data-masking/new` | React | Done |
 | `/features/data-masking/edit/:id` | React | Done |
 | `/roles/:connectionName/configure` | React | Done |
-| `/resources` | React | Done (ENG-911). The CLJS `:resources` panel stays until ENG-922, so a rollback reverts the route |
-| `/resources/new?type=<catalog id>` | React per family | ENG-913: metadata-driven types and dev envs; ENG-914: SSH, TCP, Linux VM, HTTP proxy; ENG-915: Claude Code, MCP, MCP Gateway (`REACT_SETUP_SUBTYPES` in `pages/Resources/Setup/catalog.js`). `modes/ByResourceSetup` renders the CLJS wizard for every other type, and a stable page for the MCP OAuth popup return (`?mcp_oauth=`) |
-| `/resources/:resourceName/add-role` | React per family | ENG-917. `modes/ByAddRoleSetup` renders the CLJS page for a subtype outside `REACT_SETUP_SUBTYPES` |
-| `/resources/configure/:resourceName` | React | Done (ENG-912). The CLJS `:configure-resource` panel stays until ENG-922 |
-| `/resource-catalog` | React | Done (ENG-918). The CLJS panel stays until ENG-922 |
+| `/resources` | React | Done (ENG-911) |
+| `/resources/new?type=<catalog id>` | React per family | ENG-913: metadata-driven types and dev envs; ENG-914: SSH, TCP, Linux VM, HTTP proxy; ENG-915: Claude Code, MCP, MCP Gateway (`REACT_SETUP_SUBTYPES` in `pages/Resources/Setup/catalog.js`). `modes/ByResourceSetup` renders a message for every other type, and a stable page for the MCP OAuth popup return (`?mcp_oauth=`) |
+| `/resources/:resourceName/add-role` | React per family | ENG-917. `modes/ByAddRoleSetup` renders the CLJS page for a subtype outside `REACT_SETUP_SUBTYPES` until ENG-1427 |
+| `/resources/configure/:resourceName` | React | Done (ENG-912) |
+| `/resource-catalog` | React | Done (ENG-918) |
 | `/rulepacks` | React | Done (gated by `experimental.rulepacks`) |
 | `/rulepacks/:id` | React | Done (gated by `experimental.rulepacks`) |
 | `/features/event-routing` | React | Done |
@@ -141,7 +141,7 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS. Every `/onboard
 | `/plugins/manage/jira` | React (redirect) | Done — legacy URL → `/jira-templates?tab=configuration` |
 | `/plugins/manage/slack` | React (redirect) | Done — legacy URL → `/integrations/slack` |
 | `/plugins/manage/webhooks` | React (redirect) | Done — legacy URL → `/integrations/webhooks` |
-| `/`, `/onboarding/*`, `/*` (catch-all) | Product leaves (`modes/`) | ClojureApp (CLJS), ongoing — see the Linear project "Retire the ClojureScript webapp" |
+| `/*` (catch-all) | Product leaf (`modes/`) | ClojureApp (CLJS), ongoing — see the Linear project "Retire the ClojureScript webapp" |
 
 ---
 
@@ -159,7 +159,7 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS. Every `/onboard
 ```
 /sessions (with experimental.sessions_react off), /sessions/filtered, /sessions/:id
 /workflows/:correlation-id
-/resources/new, /resources/:id/add-role (subtypes outside REACT_SETUP_SUBTYPES)
+/resources/:id/add-role (subtypes outside REACT_SETUP_SUBTYPES, until ENG-1427)
 /provisioning
 /features/machine-identities/*   (decision gate vs React /ai-agents-identities)
 /features/runbooks/setup, /features/runbooks/rules/*
@@ -173,10 +173,11 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS. Every `/onboard
 navigation fails silently. CI does not run it: run it after you delete a bidi
 entry or a CLJS namespace.
 
-Shadowed bidi entries (route + panel both alive but React matching first):
-`:resources` and `:configure-resource`, kept until ENG-922. ENG-910 deleted
-the `:configure-role` panel with `resources/configure_role/`; its bidi entry
-stays because those two shadowed panels still name it.
+The Resources, Onboarding and AWS Connect panels are deleted, except
+`:add-role-to-resource` (ENG-1427). Their bidi entries `:resources`,
+`:configure-resource`, `:configure-role`, `:resource-catalog`,
+`:integrations-aws-connect`, `:onboarding` and `:onboarding-setup` stay because
+CLJS still names them.
 
 `/guardrails/*` lost its CLJS pages in EVL-147; `/features/access-control/*`
 and `/features/access-request/*` lost theirs in EVL-184;

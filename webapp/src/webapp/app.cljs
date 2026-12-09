@@ -1,6 +1,6 @@
 (ns webapp.app
   (:require
-   ["@radix-ui/themes" :refer [Box Flex Heading Text]]
+   ["@radix-ui/themes" :refer [Flex Heading Text]]
    ["ag-grid-community" :refer [AllCommunityModule ModuleRegistry]]
    ["gsap/all" :refer [Draggable gsap]]
    ["sonner" :refer [Toaster]]
@@ -15,23 +15,17 @@
    [webapp.components.dialog :as dialog]
    [webapp.components.loaders :as loaders]
    [webapp.components.draggable-card :as draggable-card]
-   [webapp.components.headings :as h]
    [webapp.components.modal :as modals]
    [webapp.components.snackbar :as snackbar]
    [webapp.components.theme-provider :refer [theme-provider]]
    [webapp.shared-ui.cmdk.command-palette :as command-palette]
    [webapp.connections.views.setup.events.db-events]
-   [webapp.connections.views.setup.events.effects]
    [webapp.connections.views.setup.events.subs]
-   [webapp.connections.views.resource-catalog.main :as resource-catalog]
    [webapp.provisioning.main :as provisioning]
-   [webapp.resources.setup.main :as resource-setup]
    [webapp.resources.setup.events.effects]
    [webapp.resources.setup.events.subs]
    [webapp.resources.setup.events.mcp-oauth]
    [webapp.resources.setup.events.mcp-catalog]
-   [webapp.resources.main :as resources-main]
-   [webapp.resources.configure.main :as resource-configure]
    [webapp.resources.add-role.main :as add-role]
    [webapp.resources.add-role.events]
    [webapp.resources.subs]
@@ -39,7 +33,6 @@
    [webapp.events]
    [webapp.events.resources]
    [webapp.events.agents]
-   [webapp.events.ask-ai]
    [webapp.events.audit]
    [webapp.events.auth]
    [webapp.events.clarity]
@@ -90,19 +83,9 @@
    [webapp.features.users.events]
    [webapp.features.users.subs]
    [webapp.features.users.views.org-migration-dialog :as org-migration-dialog]
-   [webapp.integrations.aws-connect :as aws-connect-page]
    [webapp.integrations.authentication.events]
    [webapp.integrations.authentication.main :as integrations-authentication]
    [webapp.integrations.authentication.subs]
-   [webapp.integrations.events]
-   [webapp.onboarding.aws-connect :as aws-connect]
-   [webapp.onboarding.events.aws-connect-events]
-   [webapp.onboarding.events.effects]
-   [webapp.onboarding.main :as onboarding]
-   [webapp.onboarding.resource-providers :as onboarding-resource-providers]
-   [webapp.onboarding.setup :as onboarding-setup]
-   [webapp.onboarding.setup-resource :as onboarding-setup-resource]
-   [webapp.onboarding.setup-agent :as onboarding-setup-agent]
    [webapp.routes :as routes]
    [webapp.features.workflows.events]
    [webapp.features.workflows.subs]
@@ -225,61 +208,11 @@
 ;; HOOP PANELS ;;
 ;;;;;;;;;;;;;;;;;
 
-(defmethod routes/panels :resource-catalog-panel []
-  [layout :application-hoop [:> Box {:class "flex flex-col bg-gray-1 h-full space-y-radix-7"}
-                             [resource-catalog/main]]])
-
 (defmethod routes/panels :provisioning-panel []
   [layout :application-hoop
    [routes/wrap-license-feature "provisioning-hub"
     [routes/wrap-admin-only
      [provisioning/panel]]]])
-
-(defmethod routes/panels :resource-setup-new-panel []
-  ;; Initialize if not coming from catalog
-  (when-not @(rf/subscribe [:resource-setup/from-catalog?])
-    (rf/dispatch [:resource-setup->initialize-state nil]))
-  [layout :application-hoop
-   [:div {:class "bg-gray-1 min-h-full h-full"}
-    [routes/wrap-admin-only
-     [resource-setup/main]]]])
-
-(defmethod routes/panels :onboarding-panel []
-  [layout :auth [onboarding/main]])
-
-(defmethod routes/panels :onboarding-aws-connect-panel []
-  [layout :auth [aws-connect/main :onboarding]])
-
-(defmethod routes/panels :onboarding-setup-panel []
-  [layout :auth [onboarding-setup/main]])
-
-(defmethod routes/panels :onboarding-setup-resource-panel []
-  [layout :auth [onboarding-setup-resource/main]])
-
-(defmethod routes/panels :onboarding-setup-agent-panel []
-  [layout :auth [onboarding-setup-agent/main]])
-
-(defmethod routes/panels :onboarding-resource-providers-panel []
-  [layout :auth [onboarding-resource-providers/main]])
-
-(defmethod routes/panels :integrations-aws-connect-panel []
-  [layout :application-hoop
-   [:div {:class "flex flex-col bg-gray-100 px-4 py-10 sm:px-6 lg:px-20 lg:pt-16 lg:pb-10 overflow-auto h-full"}
-    [routes/wrap-license-feature "resource-discovery"
-     [routes/wrap-admin-only
-      [:<>
-       [h/h2 "AWS Connect" {:class "mb-6"}]
-       [aws-connect-page/panel]]]]]])
-
-(defmethod routes/panels :integrations-aws-connect-setup-panel []
-  (rf/dispatch [:aws-connect/initialize-state])
-  (rf/dispatch [:connection-setup/set-type :aws-connect])
-
-  [layout :application-hoop
-   [:div {:class "bg-gray-1 min-h-full h-full"}
-    [routes/wrap-license-feature "resource-discovery"
-     [routes/wrap-admin-only
-      [aws-connect/main :create]]]]])
 
 (defmethod routes/panels :integrations-authentication-panel []
   (rf/dispatch [:destroy-page-loader])
@@ -288,19 +221,6 @@
     [routes/wrap-admin-only
      [routes/wrap-selfhosted-only
       [integrations-authentication/main]]]]])
-
-(defmethod routes/panels :resources-panel []
-  [layout :application-hoop
-   [:> Box {:class "bg-gray-1 min-h-full h-screen"}
-    [resources-main/panel]]])
-
-(defmethod routes/panels :configure-resource-panel []
-  (let [pathname (.. js/window -location -pathname)
-        current-route (bidi/match-route @routes/routes pathname)
-        resource-id (:resource-id (:route-params current-route))]
-    [layout :application-hoop
-     [routes/wrap-admin-only
-      [resource-configure/main resource-id]]]))
 
 (defmethod routes/panels :add-role-to-resource-panel []
   (let [pathname (.. js/window -location -pathname)
