@@ -383,7 +383,7 @@ needs a restart.`,
 		err = setup(cmd.Context())
 		byToken := login == nil && setupByToken(interactive, err)
 		if byToken {
-			login = &savedSidecarLogin{URL: os.Getenv(daemon.ControlPlaneURLEnv), Token: sidecarToken()}
+			login = tokenSidecarLogin()
 		}
 		if login != nil && sidecarConfigFlag == "" && errors.Is(err, daemon.ErrPlaneHasNoConfig) {
 			// Logged in, and nothing to run yet: at a terminal the setup

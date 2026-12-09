@@ -468,6 +468,18 @@ func setupByToken(interactive bool, setupErr error) bool {
 		sidecarConfigFlag == "" && errors.Is(setupErr, daemon.ErrPlaneHasNoConfig)
 }
 
+// tokenSidecarLogin is the login of a token run. The handshake does not
+// name the sidecar, so its page is the plane's sidecar list.
+func tokenSidecarLogin() *savedSidecarLogin {
+	url := os.Getenv(daemon.ControlPlaneURLEnv)
+	return &savedSidecarLogin{URL: url, Token: sidecarToken(), Page: sidecarListPage(url)}
+}
+
+// sidecarListPage is where the web app lists sidecars on every hosted plane.
+func sidecarListPage(planeURL string) string {
+	return normalizePlaneURL(planeURL) + "/sidecars"
+}
+
 func sidecarTokenGiven() bool {
 	return sidecarToken() != ""
 }
@@ -494,7 +506,7 @@ func waitForPlaneConfig(ctx context.Context, out io.Writer, login *savedSidecarL
 	// list is where the web app is served on every hosted plane.
 	page, who := login.Page, "This sidecar"
 	if page == "" {
-		page = normalizePlaneURL(login.URL) + "/sidecars"
+		page = sidecarListPage(login.URL)
 	}
 	// A token run does not know its name: the handshake does not say it.
 	if login.Name != "" {

@@ -338,3 +338,15 @@ func TestSetupByToken(t *testing.T) {
 		})
 	}
 }
+
+// A token run's wizard opens the plane's sidecar list for "configure in Hoop".
+func TestTokenSidecarLoginHasThePage(t *testing.T) {
+	t.Setenv(daemon.ControlPlaneURLEnv, "https://plane.example.com/")
+	t.Setenv(daemon.SidecarTokenEnv, "")
+	sidecarTokenFlag = "hsc_x"
+	t.Cleanup(func() { sidecarTokenFlag = "" })
+	l := tokenSidecarLogin()
+	if l.Token != "hsc_x" || l.Page != "https://plane.example.com/sidecars" {
+		t.Fatalf("login = %+v", l)
+	}
+}
