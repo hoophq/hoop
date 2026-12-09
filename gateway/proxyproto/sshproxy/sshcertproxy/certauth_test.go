@@ -3,17 +3,27 @@ package sshcertproxy
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"errors"
+	"fmt"
 	"net"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/hoophq/hoop/common/log"
 	"golang.org/x/crypto/ssh"
 )
 
 func TestAuthenticateCertPrincipals(t *testing.T) {
 	ca := newSigner(t)
-	checker, err := buildCertChecker([]string{string(ssh.MarshalAuthorizedKey(ca.PublicKey()))})
+	rsaCA := newRSASigner(t)
+	checker, err := buildCertChecker([]string{
+		string(ssh.MarshalAuthorizedKey(ca.PublicKey())),
+		string(ssh.MarshalAuthorizedKey(rsaCA.PublicKey())),
+	})
 	if err != nil {
 		t.Fatalf("build cert checker: %v", err)
 	}
@@ -29,8 +39,8 @@ func TestAuthenticateCertPrincipals(t *testing.T) {
 			}
 		})
 
-		// The principals hint is for a certificate a trusted CA signed. One
-		// from another CA, or with a forged signature, gets the CA error.
+		// The principals hint is for a certificate from a trusted CA. One
+		// from another CA gets the CA error.
 		t.Run(mode+"/no principals from an untrusted CA gets the CA error", func(t *testing.T) {
 			cert := issueCert(t, newSigner(t), nil)
 			_, err := s.authenticateCert("sid", connMeta{user: "alice"}, cert)
@@ -39,26 +49,88 @@ func TestAuthenticateCertPrincipals(t *testing.T) {
 			}
 		})
 
-		t.Run(mode+"/no principals with a forged signature gets the CA error", func(t *testing.T) {
+		// A forged signature that names a trusted CA reaches the principals
+		// check unverified. It gets the hint, which does no harm, but none of
+		// its fields may be logged.
+		t.Run(mode+"/no principals with a forged signature logs no certificate field", func(t *testing.T) {
 			cert := issueCert(t, ca, nil)
-			cert.KeyId = "mallory@example.com"
-			_, err := s.authenticateCert("sid", connMeta{user: "alice"}, cert)
-			if !errors.Is(err, errUntrustedCA) {
-				t.Fatalf("got error %v, want errUntrustedCA", err)
+			cert.KeyId = "forged-" + uuid.NewString()
+			cert.Serial = 424242
+			sid := uuid.NewString()
+			_, err := s.authenticateCert(sid, connMeta{user: "alice"}, cert)
+			if !errors.Is(err, errNoPrincipals) {
+				t.Fatalf("got error %v, want errNoPrincipals", err)
+			}
+			lines := captured(sid)
+			if len(lines) == 0 {
+				t.Fatal("the refusal was not logged")
+			}
+			for _, line := range lines {
+				if strings.Contains(line, cert.KeyId) || strings.Contains(line, "424242") {
+					t.Fatalf("an unverified certificate field was logged: %s", line)
+				}
 			}
 		})
 
-		t.Run(mode+"/login name as principal is accepted", func(t *testing.T) {
+		t.Run(mode+"/forged signature with principals is refused", func(t *testing.T) {
 			cert := issueCert(t, ca, []string{"alice"})
-			got, err := s.authenticateCert("sid", connMeta{user: "alice"}, cert)
-			if err != nil {
-				t.Fatalf("certificate refused: %v", err)
-			}
-			if got != cert {
-				t.Fatal("authenticateCert did not return the presented certificate")
+			cert.KeyId = "forged"
+			_, err := s.authenticateCert("sid", connMeta{user: "alice"}, cert)
+			if err == nil || errors.Is(err, errNoPrincipals) || errors.Is(err, errUntrustedCA) {
+				t.Fatalf("got error %v, want CertChecker.Authenticate's refusal", err)
 			}
 		})
+
+		for name, signer := range map[string]ssh.Signer{"ed25519": ca, "rsa": rsaCA} {
+			t.Run(mode+"/login name as principal is accepted, "+name+" CA", func(t *testing.T) {
+				cert := issueCert(t, signer, []string{"alice"})
+				got, err := s.authenticateCert("sid", connMeta{user: "alice"}, cert)
+				if err != nil {
+					t.Fatalf("certificate refused: %v", err)
+				}
+				if got != cert {
+					t.Fatal("authenticateCert did not return the presented certificate")
+				}
+			})
+		}
 	}
+}
+
+// captured returns the log lines written for sid, message and fields.
+func captured(sid string) []string {
+	logMu.Lock()
+	defer logMu.Unlock()
+	return append([]string(nil), logLines[sid]...)
+}
+
+var (
+	logMu    sync.Mutex
+	logLines = map[string][]string{}
+)
+
+func init() {
+	log.TailObserve(func(e log.TailEntry) {
+		sid, _ := e.Fields["sid"].(string)
+		if sid == "" {
+			return
+		}
+		logMu.Lock()
+		logLines[sid] = append(logLines[sid], fmt.Sprintf("%s %v", e.Message, e.Fields))
+		logMu.Unlock()
+	})
+}
+
+func newRSASigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate rsa key: %v", err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatalf("rsa signer: %v", err)
+	}
+	return signer
 }
 
 func newSigner(t *testing.T) ssh.Signer {
