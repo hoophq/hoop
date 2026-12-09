@@ -36,6 +36,15 @@ export const useSlackConnectStore = create((set, get) => ({
   openModal: () => set({ modalOpened: true }),
   closeModal: () => set({ modalOpened: false }),
 
+  // /slack/user/new saved `slackId` for `userId`. No /userinfo read: another tab can
+  // hold another account's token. Ignored when this tab's user changed meanwhile.
+  markLinked: (userId, slackId) => {
+    const { user, setUser } = useUserStore.getState()
+    if (!userId || user?.id !== userId) return
+    setUser({ ...user, slack_id: slackId })
+    set((state) => ({ status: { ...state.status, linked: true } }))
+  },
+
   // The live event and the poll both land here.
   confirmLinked: async () => {
     if (confirming) return

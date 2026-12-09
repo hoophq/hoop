@@ -65,7 +65,25 @@ func (s *recSession) ToolCall(ctx context.Context, tool string, args []byte) dae
 	return daemon.MCPVerdict{Allowed: true}
 }
 
-func (s *recSession) Hidden(tool string) bool { return s.hide[tool] }
+func (s *recSession) Hidden(tool string) bool        { return s.hide[tool] }
+func (s *recSession) HiddenResource(uri string) bool { return s.hide[uri] }
+func (s *recSession) HiddenPrompt(name string) bool  { return s.hide[name] }
+func (s *recSession) HidesFrom(string) bool          { return len(s.hide) > 0 }
+
+// Request denies the method, or the URI or prompt it names, when deny holds
+// it.
+func (s *recSession) Request(_ context.Context, req daemon.MCPRequest) daemon.MCPVerdict {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, strings.TrimSpace(req.Method+" "+req.Name))
+	s.seen = append(s.seen, req.Name, string(req.Args))
+	for _, k := range []string{req.Method, req.Name} {
+		if rule, ok := s.deny[k]; ok && k != "" {
+			return daemon.MCPVerdict{Message: "not allowed", Rule: rule}
+		}
+	}
+	return daemon.MCPVerdict{Allowed: true}
+}
 
 func (s *recSession) ToolList(_ context.Context, tools []daemon.MCPToolInfo, hidden []string) daemon.MCPVerdict {
 	names := make([]string, 0, len(tools))

@@ -27,7 +27,13 @@ func (nopSession) ID() string { return "sidecar" }
 func (nopSession) ToolCall(context.Context, string, []byte) daemon.MCPVerdict {
 	return daemon.MCPVerdict{Allowed: true}
 }
-func (nopSession) Hidden(string) bool { return false }
+func (nopSession) Hidden(string) bool         { return false }
+func (nopSession) HiddenResource(string) bool { return false }
+func (nopSession) HiddenPrompt(string) bool   { return false }
+func (nopSession) HidesFrom(string) bool      { return false }
+func (nopSession) Request(context.Context, daemon.MCPRequest) daemon.MCPVerdict {
+	return daemon.MCPVerdict{Allowed: true}
+}
 func (nopSession) ToolList(context.Context, []daemon.MCPToolInfo, []string) daemon.MCPVerdict {
 	return daemon.MCPVerdict{Allowed: true}
 }
@@ -85,8 +91,11 @@ func TestLateMessagesOpenNoSidecarSession(t *testing.T) {
 
 type recordingSession struct {
 	nopSession
-	acts []string
+	acts  []string
+	lists bool
 }
+
+func (r *recordingSession) HidesFrom(string) bool { return r.lists }
 
 func (r *recordingSession) Hidden(tool string) bool { return tool == "delete_customer" }
 func (r *recordingSession) Record(_ context.Context, activity string, attrs map[string]string) {
@@ -118,6 +127,79 @@ func TestAnUnreadableCatalogEndsTheSession(t *testing.T) {
 		}
 		if len(rec.acts) != 1 || !strings.HasPrefix(rec.acts[0], "mcp_catalog_unreadable") {
 			t.Errorf("%s: activities %v", result, rec.acts)
+		}
+	}
+}
+
+// A resources/list or prompts/list result the lane cannot read is withheld:
+// the client gets an error and the session goes on.
+func TestAnUnreadableListIsWithheld(t *testing.T) {
+	rec := &recordingSession{lists: true}
+	built, err := Build(daemon.MCPGatewayLane{
+		Name: "u", Listen: "127.0.0.1:0", Upstream: "http://127.0.0.1:1/mcp",
+		Open: func(context.Context, daemon.MCPCaller) (daemon.MCPLaneSession, error) { return rec, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := built.(*server)
+	const errField = `"error":{"code":-32603,"message":"boom"}`
+	for _, c := range []struct{ method, response string }{
+		{mcpwire.MethodResourcesList, `"result":{"resources":[{"uri":"file:///a"},{"name":"no uri"}]}`},
+		{mcpwire.MethodResourcesList, `"result":{"resources":"none"}`},
+		{mcpwire.MethodPromptsList, `"result":{}`},
+		{mcpwire.MethodPromptsList, `"result":{"prompts":[{"name":7}]}`},
+		{mcpwire.MethodResourcesList, errField + `,"result":{"resources":[{"uri":"file:///a"}]}`},
+		{mcpwire.MethodPromptsList, errField + `,"Result":{"prompts":[{"name":"a"}]}`},
+		{mcpwire.MethodResourcesList, `"result":{"resources":[],"Resources":[{"uri":"file:///a"}]}`},
+		{mcpwire.MethodResourcesList, `"result":{"Resources":[{"uri":"file:///a"}]}`},
+		{mcpwire.MethodResourcesList, `"result":{"resources":[{"uri":"file:///ok","URI":"file:///a"}]}`},
+		{mcpwire.MethodPromptsList, `"result":{"prompts":[{"Name":"a"}]}`},
+	} {
+		rec.acts = nil
+		env, err := jsonrpc.Parse([]byte(`{"jsonrpc":"2.0","id":2,` + c.response + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := &inspect.Msg{Dir: inspect.S2C, CorrelatedMethod: c.method, Env: env}
+		d := (&hideCheck{s: s}).Inspect(context.Background(), session.New("m1", inspect.Identity{}), m)
+		if d.Verdict != inspect.Deny || !strings.Contains(d.Reason, c.method+" result unreadable") {
+			t.Errorf("%s %s: %+v", c.method, c.response, d)
+		}
+		if len(rec.acts) != 1 || !strings.HasPrefix(rec.acts[0], "mcp_list_unreadable") {
+			t.Errorf("%s %s: activities %v", c.method, c.response, rec.acts)
+		}
+	}
+
+	rec.acts = nil
+	m := &inspect.Msg{Dir: inspect.S2C, CorrelatedMethod: mcpwire.MethodResourcesList,
+		Env: jsonrpc.NewError(jsonrpc.ID{Raw: json.RawMessage("2")}, -32603, "boom")}
+	if d := (&hideCheck{s: s}).Inspect(context.Background(), session.New("m1", inspect.Identity{}), m); d.Verdict != inspect.Allow || len(rec.acts) != 0 {
+		t.Errorf("an error alone: %+v, activities %v", d, rec.acts)
+	}
+
+	rec.lists = false
+	env, err := jsonrpc.Parse([]byte(`{"jsonrpc":"2.0","id":2,"result":{}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = &inspect.Msg{Dir: inspect.S2C, CorrelatedMethod: mcpwire.MethodPromptsList, Env: env}
+	if d := (&hideCheck{s: s}).Inspect(context.Background(), session.New("m1", inspect.Identity{}), m); d.Verdict != inspect.Allow || len(rec.acts) != 0 {
+		t.Errorf("a list no rule shortens: %+v, activities %v", d, rec.acts)
+	}
+}
+
+func TestRepeatedKeyLooksInEveryObject(t *testing.T) {
+	for v, repeats := range map[string]bool{
+		`{"a":1,"b":{"a":2},"c":[{"a":3},{"a":4}],"d":[]}`: false,
+		`{}`:                            false,
+		`"text"`:                        false,
+		`{"a":1,"a":2}`:                 true,
+		`{"a":{"b":[1,{"c":1,"c":2}]}}`: true,
+		`[{"a":1},{"b":{},"b":[]}]`:     true,
+	} {
+		if err := repeatedKey(json.RawMessage(v)); (err != nil) != repeats {
+			t.Errorf("%s: err = %v, want repeat %v", v, err, repeats)
 		}
 	}
 }

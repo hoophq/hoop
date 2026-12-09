@@ -1,6 +1,6 @@
-# Hoop
+# hoop-chart: the gateway
 
-- TODO
+Deploys the gateway, the fallback for what the sidecar does not cover: human access with per-user RBAC, session recording, runbooks, RDP or AWS SSM. For agent and service traffic to a database or API, install [the sidecar chart](../sidecar/README.md) instead. Install steps: [deploy/helm-chart/README.md](../../README.md).
 
 ## Credentials from an existing Secret
 

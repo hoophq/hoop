@@ -20,8 +20,8 @@ duplicate.
 
 Do this before cutting anything. Use subagents in parallel for breadth. Answer:
 
-- Which modules: `gateway/`, `agent/`, `client/`, `common/`, `tunnel/`,
-  `sidecar/`, `agentrs/`, `webapp_v2/`. The legacy `webapp/` is frozen.
+- Which modules: `sidecar/`, `gateway/`, `agent/`, `client/`, `common/`,
+  `tunnel/`, `agentrs/`, `webapp_v2/`. The legacy `webapp/` is frozen.
 - Does it touch the gateway↔agent contract (`common/proto/transport.proto`,
   packet types, spec keys, payload formats)? That decides `major`.
 - Does it touch the sidecar config the control plane serves?

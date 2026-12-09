@@ -37,7 +37,7 @@ require (
 	github.com/hoophq/hoop/sidecar/openshell v0.0.0
 	github.com/hoophq/hoop/sidecar/pii/alcatraz v0.0.0
 	github.com/hoophq/hoop/sidecar/telemetry/otlp v0.0.0-00010101000000-000000000000
-	github.com/hoophq/libhoop v0.0.0-20261204180610-bb837bbef72c
+	github.com/hoophq/libhoop v0.0.0-20261209183455-0bae28298f78
 	github.com/jackc/pgx/v5 v5.9.2
 	github.com/muesli/cancelreader v0.2.2
 	github.com/stretchr/testify v1.12.1
@@ -162,7 +162,7 @@ require (
 	github.com/hoophq/alcatraz v0.23.0 // indirect
 	github.com/hoophq/alcatraz/ner v0.23.0 // indirect
 	github.com/hoophq/libhoop-ica v0.13.0 // indirect
-	github.com/hoophq/mcpproxy v0.2.1 // indirect
+	github.com/hoophq/mcpproxy v0.3.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
 	github.com/jackc/puddle/v2 v2.2.2 // indirect

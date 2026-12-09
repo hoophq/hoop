@@ -262,6 +262,15 @@ const MCPRequestTimeout = 5 * time.Minute
 // mcpHoldWait leaves an approved call a minute of MCPRequestTimeout to run.
 const mcpHoldWait = MCPRequestTimeout - time.Minute
 
+// MCPRequest is a client request other than a tool call.
+type MCPRequest struct {
+	Method string
+	// Name is the URI of a resources/read or the prompt of a prompts/get.
+	Name string
+	// Args are the arguments of a prompts/get.
+	Args []byte
+}
+
 // MCPToolInfo is one tool of a tools/list answer.
 type MCPToolInfo struct {
 	Name        string
@@ -274,8 +283,18 @@ type MCPLaneSession interface {
 	ID() string
 	ToolCall(ctx context.Context, tool string, args []byte) MCPVerdict
 	// Hidden reports whether an mcp_tool rule denies tool, so tools/list
-	// leaves it out. It records nothing.
+	// leaves it out. It records nothing; so do HiddenResource and
+	// HiddenPrompt, for mcp_resource and mcp_prompt rules and their lists.
 	Hidden(tool string) bool
+	HiddenResource(uri string) bool
+	HiddenPrompt(name string) bool
+	// HidesFrom reports whether a rule can leave an entry out of list, a
+	// resources/list or a prompts/list. A list no rule shortens passes as
+	// the server sent it.
+	HidesFrom(list string) bool
+	// Request judges a client request other than a tool call: a list, a
+	// resources/read or a prompts/get.
+	Request(ctx context.Context, req MCPRequest) MCPVerdict
 	// ToolList judges the catalog the client sees; hidden names the tools
 	// left out of it.
 	ToolList(ctx context.Context, tools []MCPToolInfo, hidden []string) MCPVerdict
@@ -453,7 +472,7 @@ type mcpLaneSession struct {
 	g        *gate.Gate
 	release  func()
 	mcpSID   string
-	hide     *policy.Rules
+	hide     *mcpHide
 	sql      map[string]MCPSQLTool
 	log      *slog.Logger
 	closed   bool
@@ -522,15 +541,66 @@ func (s *mcpLaneSession) ToolCall(ctx context.Context, tool string, args []byte)
 	return s.evaluate(ctx, stmt)
 }
 
+func (s *mcpLaneSession) Request(ctx context.Context, req MCPRequest) MCPVerdict {
+	return s.evaluate(ctx, mcpRequestStatement(req, s.mcpSID))
+}
+
+func mcpRequestStatement(req MCPRequest, mcpSID string) inspect.Statement {
+	stmt := inspect.Statement{
+		Protocol:  inspect.MCP,
+		Direction: inspect.FromClient,
+		Text:      req.Method,
+		Operation: inspect.OpShow,
+		Metadata:  map[string]string{inspect.MetadataMCPMethod: req.Method, inspect.MetadataMCPSession: mcpSID},
+	}
+	switch req.Method {
+	case "resources/read":
+		stmt.Operation, stmt.Text = inspect.OpGet, req.Name
+		stmt.Metadata[inspect.MetadataMCPResource] = req.Name
+	case "prompts/get":
+		stmt.Operation, stmt.Text = inspect.OpGet, req.Name
+		if len(req.Args) > 0 {
+			stmt.Text += "\n" + string(req.Args)
+		}
+		stmt.Metadata[inspect.MetadataMCPPrompt] = req.Name
+	}
+	return stmt
+}
+
 func (s *mcpLaneSession) Hidden(tool string) bool {
+	return s.hides(inspect.OpCall, inspect.MetadataMCPTool, tool)
+}
+
+func (s *mcpLaneSession) HiddenResource(uri string) bool {
+	return s.hides(inspect.OpGet, inspect.MetadataMCPResource, uri)
+}
+
+func (s *mcpLaneSession) HiddenPrompt(name string) bool {
+	return s.hides(inspect.OpGet, inspect.MetadataMCPPrompt, name)
+}
+
+func (s *mcpLaneSession) HidesFrom(list string) bool {
 	if s.hide == nil {
 		return false
 	}
-	return s.hide.Evaluate(inspect.Statement{
+	switch list {
+	case "resources/list":
+		return s.hide.resources
+	case "prompts/list":
+		return s.hide.prompts
+	}
+	return false
+}
+
+func (s *mcpLaneSession) hides(op inspect.Operation, key, name string) bool {
+	if s.hide == nil {
+		return false
+	}
+	return s.hide.rules.Evaluate(inspect.Statement{
 		Protocol:  inspect.MCP,
 		Direction: inspect.FromClient,
-		Operation: inspect.OpCall,
-		Metadata:  map[string]string{inspect.MetadataMCPTool: tool},
+		Operation: op,
+		Metadata:  map[string]string{key: name},
 	}).Denied
 }
 
@@ -552,20 +622,43 @@ func (s *mcpLaneSession) ToolList(ctx context.Context, tools []MCPToolInfo, hidd
 	return s.evaluate(ctx, stmt)
 }
 
-// mcpHideRules returns the rules that hide tools from an mcp lane's
-// tools/list: its mcp_tool rules that deny outright. A deferring rule leaves
-// the decision to OPA, so it hides nothing.
-func mcpHideRules(rules []policy.Rule) (*policy.Rules, error) {
+// mcpHide is an mcp lane's list filter: its mcp_tool, mcp_resource and
+// mcp_prompt rules that deny outright, and which lists they can shorten: a
+// rule whose operations leave out get hides no resource or prompt. A
+// deferring rule leaves the decision to OPA, so it hides nothing.
+type mcpHide struct {
+	rules              *policy.Rules
+	resources, prompts bool
+}
+
+// mcpHideRules returns the list filter of rules, or nil when no rule hides.
+func mcpHideRules(rules []policy.Rule) (*mcpHide, error) {
 	var hide []policy.Rule
+	h := &mcpHide{}
 	for _, r := range rules {
-		if r.Type == policy.MatchMCPTool && r.Action != policy.ActionDefer {
-			hide = append(hide, r)
+		if r.Action == policy.ActionDefer {
+			continue
 		}
+		gets := len(r.Operations) == 0 || slices.Contains(r.Operations, inspect.OpGet)
+		switch r.Type {
+		case policy.MatchMCPResource:
+			h.resources = h.resources || gets
+		case policy.MatchMCPPrompt:
+			h.prompts = h.prompts || gets
+		case policy.MatchMCPTool:
+		default:
+			continue
+		}
+		hide = append(hide, r)
 	}
 	if len(hide) == 0 {
 		return nil, nil
 	}
-	return policy.NewRules(hide)
+	var err error
+	if h.rules, err = policy.NewRules(hide); err != nil {
+		return nil, err
+	}
+	return h, nil
 }
 
 // begin admits one call; false means the session is closed. Close waits for
