@@ -9,6 +9,8 @@ import SelectionCard from '@/components/SelectionCard'
 import Tabs from '@/components/Tabs'
 import TextInput from '@/components/TextInput'
 import { docsUrl } from '@/utils/docsUrl'
+import { newListenerRow, starterConfig } from '../starterConfig'
+import ListenerBuilder from './ListenerBuilder'
 
 function NumberedBlock({ n, title, children }) {
   return (
@@ -156,11 +158,6 @@ const dockerConfig = `admin:
   listen: 0.0.0.0:19000      # health checks: /healthz, /readyz
 ${LISTENER_EXAMPLE('0.0.0.0')}`
 
-const cliConfig = (url) => `control_plane_url: ${url}
-admin:
-  listen: 127.0.0.1:19000    # health checks: /healthz, /readyz
-${LISTENER_EXAMPLE('127.0.0.1')}`
-
 const dockerRun = (image, url, token) => `docker run -d --name hoop-sidecar \\
   -e HOOP_CONTROL_PLANE_URL=${url} \\
   -e HOOP_SIDECAR_TOKEN=${token} \\
@@ -246,6 +243,7 @@ const RUN_NOTE = 'Run this on the host that reaches your resources.'
 export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, imageRef, creating, error, onCreate }) {
   const [name, setName] = useState('')
   const [target, setTarget] = useState('k8s')
+  const [serverRows, setServerRows] = useState(() => [newListenerRow()])
   const created = !!sidecar
   const isConnect = mode === 'connect'
 
@@ -377,52 +375,67 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
           </Note>
         ),
       },
+      // With no file, the CLI opens its setup wizard, connected to the Control
+      // Plane (client/cmd/startsidecar.go), and saves what it writes as
+      // hoop-sidecar.yaml (configyaml.StarterFile) in the current folder. A
+      // server usually runs it as a service, with no one to answer the wizard,
+      // so this page builds that file instead.
       {
-        key: 'config',
-        title: 'Write the config file',
+        key: 'start',
+        title: 'Start the sidecar',
         node: (
           <>
-            <ConfigReference
-              example={
-                <>
-                  <Note>Run this on the host that runs the sidecar. It writes a config.yaml that fronts one Postgres database:</Note>
-                  <CodeSnippet code={writeFile('config.yaml', cliConfig(controlPlaneUrl))} />
-                  <Note>
-                    Replace &lt;your-database-host&gt; with the host of your database. admin.listen serves the health
-                    checks (/healthz, /readyz) and nothing that reads data.
-                  </Note>
-                </>
-              }
-            >
-              <Note>
-                {`Write config.yaml on the host that runs the sidecar, with control_plane_url: ${controlPlaneUrl}. It needs a listener for each resource the sidecar fronts, at least one. The token is a flag, not a config file key. The Control Plane copies the file once, on the first start.`}
-              </Note>
-            </ConfigReference>
-          </>
-        ),
-      },
-      {
-        key: 'run',
-        title: 'Start the sidecar with the token',
-        node: (
-          <>
-            <CodeSnippet code={`hoop start sidecar --config config.yaml --token "${token}"`} />
-            <Note>{`${RUN_NOTE} Run it from the folder that holds config.yaml.`}</Note>
-            {/* Secondary: with no file, the CLI opens its setup wizard,
-                connected to the Control Plane. Needs a person at a terminal. */}
-            <Stack gap="xs" mt="md">
-              <Text size="sm" fw={600}>
-                Or start it without a config file
-              </Text>
-              <Note>
-                Skip step 2 and pass only the token. The sidecar opens a setup wizard in your terminal: set up what it
-                protects there, or choose to configure it in Hoop. Run it in an interactive terminal, not in a script.
-              </Note>
-              <CodeSnippet
-                variant="gray"
-                code={`HOOP_CONTROL_PLANE_URL=${controlPlaneUrl} hoop start sidecar --token "${token}"`}
-              />
-            </Stack>
+            <Note>
+              On your computer, a setup wizard asks what the sidecar protects, and you write no config file. On a
+              server, the sidecar usually runs as a service with no one to answer the wizard, so it starts from a
+              config file. Trying it out? Start on your computer.
+            </Note>
+            <SourceTabs
+              sources={[
+                {
+                  value: 'computer',
+                  label: 'On my computer',
+                  node: (
+                    <Stack gap="sm">
+                      <CodeSnippet
+                        code={`HOOP_CONTROL_PLANE_URL=${controlPlaneUrl} hoop start sidecar --token "${token}"`}
+                      />
+                      <Note>
+                        The wizard opens in your terminal: set up what the sidecar protects there, or choose to
+                        configure it in Hoop.
+                      </Note>
+                      <Note>
+                        The wizard saves your setup to hoop-sidecar.yaml in this folder. To run the sidecar on a server
+                        later, start it with --config hoop-sidecar.yaml. From then on, its configuration comes from that
+                        file.
+                      </Note>
+                    </Stack>
+                  ),
+                },
+                {
+                  value: 'server',
+                  label: 'On a server',
+                  node: (
+                    <Stack gap="md">
+                      <Note>Add a listener for each resource the sidecar fronts. The config file below follows.</Note>
+                      <ListenerBuilder rows={serverRows} onChange={setServerRows} />
+                      <Stack gap="sm">
+                        <Note>
+                          {'Run this on the server to write config.yaml. Each listener binds 0.0.0.0, so clients on other hosts reach it. '}
+                          <DocLink href={docsUrl.sidecar.configFile}>Config File Reference</DocLink>
+                          {' has every other field.'}
+                        </Note>
+                        <CodeSnippet code={writeFile('config.yaml', starterConfig(controlPlaneUrl, serverRows))} />
+                      </Stack>
+                      <Stack gap="sm">
+                        <Note>{`Then start the sidecar from the same folder. ${RUN_NOTE}`}</Note>
+                        <CodeSnippet code={`hoop start sidecar --config config.yaml --token "${token}"`} />
+                      </Stack>
+                    </Stack>
+                  ),
+                },
+              ]}
+            />
           </>
         ),
       },
