@@ -1,6 +1,6 @@
 module github.com/hoophq/hoop/gateway
 
-go 1.26.10
+go 1.26.12
 
 replace github.com/hoophq/hoop/common => ../common
 

@@ -19,7 +19,7 @@
 // The dependency runs one way. libhoop imports nothing from this repository.
 module github.com/hoophq/hoop/sidecar
 
-go 1.26.10
+go 1.26.12
 
 require github.com/hoophq/libhoop v0.0.0-20261204180610-bb837bbef72c
 

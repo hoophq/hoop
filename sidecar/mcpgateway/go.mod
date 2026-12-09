@@ -2,7 +2,7 @@
 // sidecar root module, which depends on libhoop alone.
 module github.com/hoophq/hoop/sidecar/mcpgateway
 
-go 1.26.10
+go 1.26.12
 
 require (
 	github.com/hoophq/hoop/sidecar v0.0.0

@@ -22,7 +22,7 @@ go build -o hoop ./client                        # then: ./hoop start sidecar --
 
 To start a gateway development server it requires the following local tools:
 
-- [Go 1.26.10](https://go.dev/doc/install)
+- [Go 1.26.12](https://go.dev/doc/install)
 - [Rust](https://www.rust-lang.org/tools/install)
 - [Rust-Cross](https://github.com/cross-rs/cross)
 - [Docker](https://docs.docker.com/engine/install/)

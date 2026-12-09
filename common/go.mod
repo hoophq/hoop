@@ -1,6 +1,6 @@
 module github.com/hoophq/hoop/common
 
-go 1.26.10
+go 1.26.12
 
 require (
 	github.com/anthropics/anthropic-sdk-go v1.35.1
