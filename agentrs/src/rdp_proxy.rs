@@ -290,6 +290,7 @@ where
         // In fact, we purposefully choose to not set `PROTOCOL_SSL` unless `enable_winlogon` is `true`.
         // This tells the server that we are not going to accept downgrading NLA to TLS security.
         protocol: nego::SecurityProtocol::HYBRID | nego::SecurityProtocol::HYBRID_EX,
+        correlation_info: None,
     };
     send_pdu(server_framed, &x224::X224(connection_request_to_send))
         .await
@@ -506,9 +507,11 @@ where
                 break;
             };
 
-            let result = sequence.process_ts_request(ts_request);
+            // NTLM only (no Kerberos config), so the generator never asks for
+            // the network; a suspension resolves to an error.
+            let result = sequence.process_ts_request(ts_request).resolve_to_result();
             buf.clear();
-            let written = sequence.handle_process_result(result, buf)?;
+            let (written, _) = sequence.handle_process_result(result, buf)?;
 
             if let Some(response_len) = written.size() {
                 let response = &buf[..response_len];
@@ -544,12 +547,14 @@ where
         ironrdp_core::decode(&received_connect_initial.0.data)
             .context("decode Connect Initial PDU")?;
 
-    received_connect_initial
+    let mut gcc_blocks = received_connect_initial
         .conference_create_request
-        .gcc_blocks
-        .core
-        .optional_data
-        .server_selected_protocol = Some(server_security_protocol);
+        .gcc_blocks()
+        .clone();
+    gcc_blocks.core.optional_data.server_selected_protocol = Some(server_security_protocol);
+    received_connect_initial.conference_create_request =
+        ironrdp_pdu::gcc::ConferenceCreateRequest::new(gcc_blocks)
+            .context("rebuild Conference Create Request")?;
     let x224_msg_buf = ironrdp_core::encode_vec(&received_connect_initial)?;
     let pdu = x224::X224Data {
         data: std::borrow::Cow::Owned(x224_msg_buf),
@@ -812,6 +817,7 @@ mod perf_flags_tests {
                     password: "pass".into(),
                     domain: None,
                 },
+                password_cookie: None,
                 code_page: 0,
                 flags: ClientInfoFlags::UNICODE | ClientInfoFlags::MOUSE,
                 compression_type: CompressionType::K8,
@@ -920,6 +926,7 @@ mod perf_flags_tests {
                     password: "pass".into(),
                     domain: None,
                 },
+                password_cookie: None,
                 code_page: 0,
                 flags: ClientInfoFlags::UNICODE | ClientInfoFlags::MOUSE,
                 compression_type: CompressionType::K8,

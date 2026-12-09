@@ -43,13 +43,13 @@ anyhow = "1.0.0"
 futures = "0.3.31"
 futures-util = "0.3.31"
 
-ironrdp-connector = { version = "0.5.0" }
-ironrdp-async = { version = "0.5.0" }
-ironrdp-acceptor = { version = "0.5.0" }
-ironrdp-pdu = { version = "0.5.0", features = ["std"] }
-ironrdp-core = { version = "0.1.0", features = ["std"] }
-ironrdp-tokio = "0.5.0"
-ironrdp-graphics = "0.4.1"
+ironrdp-connector = { version = "0.12.0" }
+ironrdp-async = { version = "0.12.0" }
+ironrdp-acceptor = { version = "0.12.0" }
+ironrdp-pdu = { version = "0.11.0", features = ["std"] }
+ironrdp-core = { version = "0.3.1", features = ["std"] }
+ironrdp-tokio = "0.12.0"
+ironrdp-graphics = "0.11.0"
 
 # PII gate: HTTP clients for the OCR sidecar and Presidio analyzer.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
@@ -69,3 +69,22 @@ toml = "0.8.0"
 [[example]]
 name = "rdp_caps_probe"
 path = "examples/rdp_caps_probe.rs"
+
+# Dependabot #635 / RUSTSEC-2023-0071 (rsa Marvin timing attack, fixed in
+# rsa 0.10.0). Released sspi 0.23.x pins rsa =0.10.0-rc.18, and ironrdp
+# 0.12's connector pins picky =7.0.0-rc.26, which pins the same rc. These
+# forks carry the unreleased upstream fix:
+# - sspi: Devolutions/sspi-rs#819 (picky 7.0.0-rc.31, rsa 0.10.0), as is.
+# - IronRDP 0.12.0: picky pinned to =7.0.0-rc.31, picky-asn1-x509 0.16,
+#   and three compile fixes for that sspi. Every ironrdp crate comes from
+#   the same commit, so the crates share one set of types.
+# Remove when sspi and IronRDP release this; ENG-1415.
+[patch.crates-io]
+sspi = { git = "https://github.com/hoophq/sspi-rs", rev = "50393423d1f53008e3c852fb900bae2a5de35c3a" }
+ironrdp-acceptor = { git = "https://github.com/hoophq/IronRDP", rev = "b9c41fa401b17adcc1a9e587b21692b142f67378" }
+ironrdp-async = { git = "https://github.com/hoophq/IronRDP", rev = "b9c41fa401b17adcc1a9e587b21692b142f67378" }
+ironrdp-connector = { git = "https://github.com/hoophq/IronRDP", rev = "b9c41fa401b17adcc1a9e587b21692b142f67378" }
+ironrdp-core = { git = "https://github.com/hoophq/IronRDP", rev = "b9c41fa401b17adcc1a9e587b21692b142f67378" }
+ironrdp-graphics = { git = "https://github.com/hoophq/IronRDP", rev = "b9c41fa401b17adcc1a9e587b21692b142f67378" }
+ironrdp-pdu = { git = "https://github.com/hoophq/IronRDP", rev = "b9c41fa401b17adcc1a9e587b21692b142f67378" }
+ironrdp-tokio = { git = "https://github.com/hoophq/IronRDP", rev = "b9c41fa401b17adcc1a9e587b21692b142f67378" }
