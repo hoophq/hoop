@@ -50,7 +50,9 @@ export default function AiSessionAnalyzer({ ConfigureTab }) {
     return <PageLoader h={300} />
   }
 
-  if (listStatus === 'error' || providerStatus === 'error') {
+  // A failed provider read keeps the page: sidecar rules do not need it.
+  const providerError = providerStatus === 'error'
+  if (listStatus === 'error' || (providerError && tab === 'configure')) {
     return <PageLoader error h={300} message="Failed to load AI Analyzer." />
   }
 
@@ -72,7 +74,9 @@ export default function AiSessionAnalyzer({ ConfigureTab }) {
             onCreate={(kind) => navigate(newRulePath('/features/ai-session-analyzer/rules/new', kind))}
             disabled={atFreeLimit}
             blocked={
-              provider ? undefined : { [TRAFFIC_AGENT]: 'Configure the provider first' }
+              provider
+                ? undefined
+                : { [TRAFFIC_AGENT]: providerError ? 'Could not load the provider' : 'Configure the provider first' }
             }
           >
             Create new rule
@@ -92,6 +96,8 @@ export default function AiSessionAnalyzer({ ConfigureTab }) {
       ) : (
         <RulesTab
           providerConfigured={Boolean(provider)}
+          providerError={providerError}
+          onRetryProvider={fetchProvider}
           onGoConfigure={() => setTab('configure')}
           newTraffics={newTraffics}
           fileRules={fileRules}

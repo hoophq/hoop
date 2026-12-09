@@ -1,6 +1,6 @@
 import { useNavigate } from 'react-router-dom'
 import { Box, Flex, Group, Stack, Text, Title } from '@mantine/core'
-import { FileCode, TriangleAlert } from 'lucide-react'
+import { FileCode, Info, TriangleAlert } from 'lucide-react'
 import Badge from '@/components/Badge'
 import Button from '@/components/Button'
 import List from '@/components/List'
@@ -23,6 +23,16 @@ export function FileAnalyzerRulesError({ onRetry }) {
   )
 }
 
+// Config-file sidecars that have not reported their file yet.
+export function FileAnalyzerRulesUnreported({ count }) {
+  const subject = count === 1 ? '1 sidecar uses a config file it has' : `${count} sidecars use a config file they have`
+  return (
+    <Callout icon={Info}>
+      <Text size="sm">{`${subject} not reported yet, so its AI Analyzer rules are not listed.`}</Text>
+    </Callout>
+  )
+}
+
 // DES-259: config-file rules, read-only, shaped like the Hoop rules list.
 // The action opens the sidecar, whose page reads the reported file.
 export default function FileAnalyzerRules({ rules }) {
@@ -36,7 +46,7 @@ export default function FileAnalyzerRules({ rules }) {
           From sidecar config files
         </Title>
         <Text size="sm" c="dimmed">
-          {"These rules are set in each sidecar's config file. Edit them in that file."}
+          {"These rules are set in each sidecar's config file, as the sidecar last reported it. Edit them in that file."}
         </Text>
       </Stack>
       <List>
@@ -58,6 +68,7 @@ export default function FileAnalyzerRules({ rules }) {
               </Stack>
               <Button
                 variant="default"
+                size="sm"
                 onClick={() =>
                   navigate(`/sidecars/${rule.sidecarId}`)
                 }

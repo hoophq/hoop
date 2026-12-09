@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { levelActionsHint, needsProviderFirst, ruleHint } from '@/pages/Features/AiSessionAnalyzer/helpers'
+import { contextHint, levelActionsHint, needsProviderFirst, ruleHint } from '@/pages/Features/AiSessionAnalyzer/helpers'
 import { TRAFFIC_AGENT, TRAFFIC_SIDECAR } from '@/utils/ruleTraffic'
 
 describe('ruleHint', () => {
@@ -20,6 +20,14 @@ describe('needsProviderFirst', () => {
     expect(needsProviderFirst([TRAFFIC_SIDECAR])).toBe(false)
     expect(needsProviderFirst([TRAFFIC_AGENT, TRAFFIC_SIDECAR])).toBe(false)
     expect(needsProviderFirst([])).toBe(false)
+  })
+})
+
+describe('contextHint', () => {
+  it('claims schema and index context only for agent rules', () => {
+    expect(contextHint([TRAFFIC_AGENT])).toMatch(/schema, indexes/)
+    expect(contextHint([TRAFFIC_SIDECAR])).not.toMatch(/schema|indexes/)
+    expect(contextHint([TRAFFIC_AGENT, TRAFFIC_SIDECAR])).not.toMatch(/schema|indexes/)
   })
 })
 

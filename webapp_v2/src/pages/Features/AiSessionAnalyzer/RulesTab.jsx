@@ -19,13 +19,24 @@ import { needsProviderFirst, ruleHint } from './helpers'
 import { useAiSessionAnalyzerStore } from './store'
 import RuleListItem from './components/RuleListItem'
 import AnalyzerEmptyState from './sections/AnalyzerEmptyState'
-import FileAnalyzerRules, { FileAnalyzerRulesError } from './sections/FileAnalyzerRules'
+import FileAnalyzerRules, {
+  FileAnalyzerRulesError,
+  FileAnalyzerRulesUnreported,
+} from './sections/FileAnalyzerRules'
+import ProviderLoadError from './sections/ProviderLoadError'
 import { fileRulesFor } from './useFileAnalyzerRules'
 import List from '@/components/List'
 
 // A sidecar rule reaches listeners, never a resource role, so each traffic has
 // its own filter.
-export default function RulesTab({ providerConfigured, onGoConfigure, newTraffics, fileRules: file }) {
+export default function RulesTab({
+  providerConfigured,
+  providerError,
+  onRetryProvider,
+  onGoConfigure,
+  newTraffics,
+  fileRules: file,
+}) {
   const navigate = useNavigate()
 
   const list = useAiSessionAnalyzerStore((s) => s.list)
@@ -78,7 +89,15 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
   const goCreate = () =>
     navigate(newRulePath('/features/ai-session-analyzer/rules/new', newTraffics[0]))
 
-  const fileError = file.error ? <FileAnalyzerRulesError onRetry={file.retry} /> : null
+  const fileError = (
+    <>
+      {providerError && <ProviderLoadError onRetry={onRetryProvider} />}
+      {file.error && <FileAnalyzerRulesError onRetry={file.retry} />}
+      {file.unreported > 0 && <FileAnalyzerRulesUnreported count={file.unreported} />}
+    </>
+  )
+  // An agent rule needs the provider: unknown while its read fails.
+  const agentBlocked = providerError ? 'Could not load the provider' : 'Configure the provider first'
   const withNotice = (emptyState) => (
     <Stack gap="xl">
       {fileError}
@@ -93,13 +112,14 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
   // Rules a sidecar sets in its config file are in effect, so they take the
   // empty state's place. The create button sits in the header then.
   if (list.length === 0 && file.rules.length > 0) {
-    return <FileAnalyzerRules rules={file.rules} />
+    return withNotice(<FileAnalyzerRules rules={file.rules} />)
   }
 
   // Agent rules need the gateway provider; sidecar rules do not. With only agent
   // rules to create and no provider, the empty state sends the admin to Configure.
   if (list.length === 0) {
-    const needsProvider = !providerConfigured && needsProviderFirst(newTraffics)
+    const agentOnly = needsProviderFirst(newTraffics)
+    const needsProvider = !providerConfigured && !providerError && agentOnly
     if (needsProvider) {
       return withNotice(
         <AnalyzerEmptyState
@@ -121,12 +141,14 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
             <NewRuleButton
               traffics={newTraffics}
               onCreate={(kind) => navigate(newRulePath('/features/ai-session-analyzer/rules/new', kind))}
-              blocked={providerConfigured ? undefined : { [TRAFFIC_AGENT]: 'Configure the provider first' }}
+              blocked={providerConfigured ? undefined : { [TRAFFIC_AGENT]: agentBlocked }}
             >
               Create new rule
             </NewRuleButton>
           ) : (
-            <Button onClick={goCreate}>Create new rule</Button>
+            <Button onClick={goCreate} disabled={providerError && agentOnly}>
+              Create new rule
+            </Button>
           )
         }
       />
@@ -139,6 +161,7 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
         {traffic.showTrafficFilter && <ValueFilter icon={Network} {...traffic.filterProps} />}
         {showSidecarFilter && (
           <SidecarListenerFilter
+            reportedListeners
             selected={selectedTarget}
             onSelect={setSelectedTarget}
             onClear={() => setSelectedTarget(null)}
@@ -163,9 +186,9 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
         )}
       </Group>
 
-      {/* Here the list has rules, so an empty result means the filters hid them,
-          even when config-file rules still show below. */}
-      {filteredRules.length === 0 ? (
+      {/* Here the list has rules, so an empty result means the filters hid them.
+          When a config-file rule still matches, it shows alone. */}
+      {filteredRules.length === 0 && visibleFileRules.length > 0 ? null : filteredRules.length === 0 ? (
         <EmptyState
           compact
           title="No AI Analyzer rules match your filters"

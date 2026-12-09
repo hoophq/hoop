@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from 'react'
-import { fileAnalyzerListeners } from '@/pages/Sidecars/config'
+import { fileAnalyzerListeners, reportedConfiguration, usesConfigFile } from '@/pages/Sidecars/config'
 import { HANDOFF_CHOICES, analyzerActionsFor } from '@/pages/sidecarRuleVocabulary'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 
@@ -59,8 +59,15 @@ export function useFileAnalyzerRules() {
     [sidecars],
   )
 
+  // A config-file sidecar with no report: its rules are unknown, not absent.
+  const unreported = useMemo(
+    () => sidecars.filter((sc) => usesConfigFile(sc) && !reportedConfiguration(sc)).length,
+    [sidecars],
+  )
+
   return {
     rules: error ? [] : rules,
+    unreported: error ? 0 : unreported,
     pending: loading && sidecars.length === 0 && !error,
     error,
     retry: fetchSidecars,
