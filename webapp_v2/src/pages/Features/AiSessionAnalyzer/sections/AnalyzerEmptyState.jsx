@@ -1,10 +1,13 @@
-import { Anchor, Divider, Group, Paper, SimpleGrid, Stack, Text, Title } from '@mantine/core'
+import { Divider, Group, Paper, SimpleGrid, Stack, Text, Title } from '@mantine/core'
 import { SearchCode, ShieldCheck, Sparkles } from 'lucide-react'
 import Badge from '@/components/Badge'
+import DocsBtnCallOut from '@/components/DocsBtnCallOut'
 import { docsUrl } from '@/utils/docsUrl'
+import { TRAFFIC_SIDECAR } from '@/utils/ruleTraffic'
 
 // DES-259: the first-visit banner is gone. Its three points live under the
 // empty state, as a row with no card, so none of them reads as a control.
+// "Configurable rules" names no action: Warn exists on sidecar rules only.
 const VALUE_POINTS = [
   {
     icon: SearchCode,
@@ -14,7 +17,7 @@ const VALUE_POINTS = [
   {
     icon: ShieldCheck,
     title: 'Configurable rules',
-    description: 'Set the action for each risk level: allow, warn, hold for approval or block.',
+    description: 'Set the action for each risk level, from allowing a command to blocking it.',
   },
   {
     icon: Sparkles,
@@ -23,9 +26,23 @@ const VALUE_POINTS = [
   },
 ]
 
+// The example and the docs follow the rule the admin can create: a sidecar
+// rule targets a listener, an agent rule a Resource Role with its own actions.
+const BY_TRAFFIC = {
+  sidecar: {
+    summary: 'pg-prod listener · High: Hold for approval · Medium: Warn · Low: Allow',
+    docs: docsUrl.sidecar.aiAnalyzer,
+  },
+  agent: {
+    summary:
+      'pg-prod Resource Role · High: Block execution · Medium: Require access request · Low: Allow execution',
+    docs: docsUrl.features.aiSessionAnalyzer,
+  },
+}
+
 // One example row, so the admin sees what a rule is before creating one. It
 // has no action: it is not a rule.
-function ExampleRule() {
+function ExampleRule({ summary }) {
   return (
     <Paper withBorder p="xl" aria-label="Example rule">
       <Stack gap="sm">
@@ -38,14 +55,16 @@ function ExampleRule() {
           </Badge>
         </Group>
         <Text size="sm" c="dimmed">
-          pg-prod listener · High: Hold for approval · Medium: Warn · Low: Allow
+          {summary}
         </Text>
       </Stack>
     </Paper>
   )
 }
 
-export default function AnalyzerEmptyState({ title, description, action }) {
+export default function AnalyzerEmptyState({ title, description, action, traffics = [] }) {
+  const example = traffics.includes(TRAFFIC_SIDECAR) ? BY_TRAFFIC.sidecar : BY_TRAFFIC.agent
+
   return (
     <Stack gap="xl">
       <Group justify="space-between" align="center" gap="lg">
@@ -55,19 +74,19 @@ export default function AnalyzerEmptyState({ title, description, action }) {
           </Title>
           {description && <Text c="dimmed">{description}</Text>}
         </Stack>
-        <Group gap="lg">
-          <Anchor href={docsUrl.features.aiSessionAnalyzer} target="_blank" size="sm">
-            Read the AI Analyzer documentation
-          </Anchor>
+        <Group gap="sm">
+          <DocsBtnCallOut href={example.docs} text="AI Analyzer documentation" />
           {action}
         </Group>
       </Group>
 
-      <ExampleRule />
+      <ExampleRule summary={example.summary} />
 
       <Divider />
 
-      <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="xl">
+      {/* Three columns only from lg: at md the sidebar leaves each column too
+          narrow for its heading beside the icon. */}
+      <SimpleGrid cols={{ base: 1, lg: 3 }} spacing="xl">
         {VALUE_POINTS.map(({ icon: Icon, title: pointTitle, description: pointText }) => (
           <Group key={pointTitle} gap="md" align="flex-start" wrap="nowrap">
             <Text c="indigo" lh={0} pt={2}>

@@ -99,6 +99,7 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
   if (list.length === 0 && mixed) {
     return withNotice(
       <AnalyzerEmptyState
+        traffics={newTraffics}
         title="Your rules will show here"
         description={newRuleHint(newTraffics)}
         action={
@@ -118,6 +119,7 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
   if (list.length === 0) {
     return withNotice(
       <AnalyzerEmptyState
+        traffics={newTraffics}
         title={
           providerConfigured
             ? 'Your rules will show here'
