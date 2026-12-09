@@ -34,7 +34,7 @@ jobs:
             image: hoophq/sandbox-omp
             version: '19.4.4'
             context: deploy/sandbox/omp
-            smoke: 'test "$(id -u)" = 1000 && /usr/local/bin/omp --version | grep -F 19.4.4 && psql --version'
+            smoke: 'test "$(id -u)" = 1000 && test "$PI_REQUEST_COMPRESSION" = 0 && test "$OMP_SKIP_SETUP" = 1 && /usr/local/bin/omp --version | grep -F 19.4.4 && psql --version'
 
     steps:
       - name: Checkout
@@ -51,8 +51,12 @@ jobs:
           docker build -t "sandbox-${{ matrix.agent }}:smoke" "${{ matrix.context }}"
           docker run --rm --network none --entrypoint /bin/sh "sandbox-${{ matrix.agent }}:smoke" -ec '${{ matrix.smoke }}'
 
-      - name: Build multi-arch (PR check)
-        if: github.event_name == 'pull_request'
+      - name: Set PR preview tag
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        run: echo "PR_TAG=${{ github.event.pull_request.number }}.0.0-g$(printf '%.7s' '${{ github.event.pull_request.head.sha }}')" >> "$GITHUB_ENV"
+
+      - name: Build multi-arch (fork PR check)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
         uses: docker/build-push-action@v7
         with:
           context: ${{ matrix.context }}
@@ -63,13 +67,29 @@ jobs:
           push: false
 
       - name: Login to Docker Hub
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: (github.ref == 'refs/heads/main' && github.event_name != 'pull_request') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKER_LOGIN }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Build and push multi-arch
+      # Preview build on same-repo PRs so reviewers can test without `docker build`.
+      # Never updates versioned or :latest tags from a PR.
+      - name: Build and push multi-arch (PR preview)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.context }}/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          provenance: false
+          sbom: false
+          push: true
+          tags: |
+            ${{ matrix.image }}:${{ env.PR_TAG }}
+            ${{ matrix.image }}:pr-${{ github.event.pull_request.number }}
+
+      - name: Build and push multi-arch (release)
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: docker/build-push-action@v7
         with:
