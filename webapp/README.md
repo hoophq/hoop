@@ -36,7 +36,7 @@ Use your preferred editor or IDE that supports Clojure/ClojureScript development
 
 ### Environment Setup
 
-1. Install [JDK 8 or later](https://openjdk.java.net/install/) (Java Development Kit)
+1. Install [JDK 21](https://openjdk.org/install/) (Java Development Kit)
 2. Install [Node.js](https://nodejs.org/) (JavaScript runtime environment) which should include
    [NPM](https://docs.npmjs.com/cli/npm) or if your Node.js installation does not include NPM also install it.
 3. Install [Chrome](https://www.google.com/chrome/) or
