@@ -16,13 +16,6 @@ export function needsProviderFirst(traffics) {
   return traffics.length > 0 && traffics.every((t) => t === TRAFFIC_AGENT)
 }
 
-// Only agent rules look up schema and indexes; a sidecar rates the statement it reads.
-export function contextHint(traffics) {
-  return needsProviderFirst(traffics)
-    ? 'Use schema, indexes and resource context to deliver accurate risk assessments.'
-    : 'Rate each command in context, with a prompt you can edit per rule.'
-}
-
 const LEVEL_ACTIONS = {
   [TRAFFIC_SIDECAR]: 'allow, warn, hold for approval or block',
   [TRAFFIC_AGENT]: 'allow, block or require an access request',

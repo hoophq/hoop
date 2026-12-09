@@ -3,7 +3,7 @@ import { SearchCode, ShieldCheck, Sparkles } from 'lucide-react'
 import DocsBtnCallOut from '@/components/DocsBtnCallOut'
 import { docsUrl } from '@/utils/docsUrl'
 import { TRAFFIC_SIDECAR } from '@/utils/ruleTraffic'
-import { contextHint, levelActionsHint } from '../helpers'
+import { levelActionsHint } from '../helpers'
 
 // DES-259: the banner's three points, as a plain list with no card.
 function valuePoints(traffics) {
@@ -21,7 +21,7 @@ function valuePoints(traffics) {
     {
       icon: Sparkles,
       title: 'Context-aware AI decisions',
-      description: contextHint(traffics),
+      description: 'Rate each command in its context to deliver accurate risk assessments.',
     },
   ]
 }

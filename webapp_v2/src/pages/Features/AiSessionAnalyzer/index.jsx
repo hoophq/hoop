@@ -29,6 +29,7 @@ export default function AiSessionAnalyzer({ ConfigureTab }) {
   const listStatus = useAiSessionAnalyzerStore((s) => s.listStatus)
   const provider = useAiSessionAnalyzerStore((s) => s.provider)
   const providerStatus = useAiSessionAnalyzerStore((s) => s.providerStatus)
+  const providerChecked = useAiSessionAnalyzerStore((s) => s.providerChecked)
   const fetchList = useAiSessionAnalyzerStore((s) => s.fetchList)
   const fetchProvider = useAiSessionAnalyzerStore((s) => s.fetchProvider)
   const fileRules = useFileAnalyzerRules()
@@ -46,12 +47,15 @@ export default function AiSessionAnalyzer({ ConfigureTab }) {
   // the empty state and tell an admin they have no rules configured.
   // First load only: a revisit renders the cached list while it refreshes.
   const pending = (status) => status === 'idle' || status === 'loading'
-  if ((pending(listStatus) && list.length === 0) || (pending(providerStatus) && !provider)) {
+  if ((pending(listStatus) && list.length === 0) || (pending(providerStatus) && !provider && !providerChecked)) {
     return <PageLoader h={300} />
   }
 
-  // A failed provider read keeps the page: sidecar rules do not need it.
+  // A failed provider read keeps the page: sidecar rules do not need it. A
+  // cached provider counts only while its last read succeeded.
   const providerError = providerStatus === 'error'
+  const providerUnknown = providerStatus !== 'success'
+  const providerOk = Boolean(provider) && !providerUnknown
   if (listStatus === 'error' || (providerError && tab === 'configure')) {
     return <PageLoader error h={300} message="Failed to load AI Analyzer." />
   }
@@ -68,15 +72,15 @@ export default function AiSessionAnalyzer({ ConfigureTab }) {
             Score session risk with AI and block or route risky commands.
           </Text>
         </Stack>
-        {tab === 'rules' && (list.length > 0 || fileRules.rules.length > 0) && (
+        {tab === 'rules' && (list.length > 0 || fileRules.rules.length > 0 || fileRules.unknown) && (
           <NewRuleButton
             traffics={newTraffics}
             onCreate={(kind) => navigate(newRulePath('/features/ai-session-analyzer/rules/new', kind))}
             disabled={atFreeLimit}
             blocked={
-              provider
+              providerOk
                 ? undefined
-                : { [TRAFFIC_AGENT]: providerError ? 'Could not load the provider' : 'Configure the provider first' }
+                : { [TRAFFIC_AGENT]: providerUnknown ? 'Could not load the provider' : 'Configure the provider first' }
             }
           >
             Create new rule
@@ -95,8 +99,8 @@ export default function AiSessionAnalyzer({ ConfigureTab }) {
         </Box>
       ) : (
         <RulesTab
-          providerConfigured={Boolean(provider)}
-          providerError={providerError}
+          providerConfigured={providerOk}
+          providerError={providerUnknown}
           onRetryProvider={fetchProvider}
           onGoConfigure={() => setTab('configure')}
           newTraffics={newTraffics}

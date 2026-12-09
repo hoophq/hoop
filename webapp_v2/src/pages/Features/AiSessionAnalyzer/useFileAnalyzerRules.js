@@ -68,6 +68,8 @@ export function useFileAnalyzerRules() {
   return {
     rules: error ? [] : rules,
     unreported: error ? 0 : unreported,
+    // Some config-file rules may be in effect but cannot be listed.
+    unknown: Boolean(error) || unreported > 0,
     pending: loading && sidecars.length === 0 && !error,
     error,
     retry: fetchSidecars,

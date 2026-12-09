@@ -111,6 +111,10 @@ export default function RulesTab({
 
   // Rules a sidecar sets in its config file are in effect, so they take the
   // empty state's place. The create button sits in the header then.
+  // Config-file rules that cannot be listed may be in effect: no explainer
+  // or Configure prompt, only the notices.
+  if (list.length === 0 && file.rules.length === 0 && file.unknown) return withNotice(null)
+
   if (list.length === 0 && file.rules.length > 0) {
     return withNotice(<FileAnalyzerRules rules={file.rules} />)
   }

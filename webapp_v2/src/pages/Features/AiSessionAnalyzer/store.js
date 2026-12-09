@@ -47,6 +47,8 @@ export const useAiSessionAnalyzerStore = create((set, get) => ({
 
   provider: null,
   providerStatus: 'idle',
+  // True once a provider read has answered, so a retry keeps the page.
+  providerChecked: false,
 
   systemPrompt: '',
   // The sidecar's default prompts: risk guidance, hand-off and approval.
@@ -112,13 +114,13 @@ export const useAiSessionAnalyzerStore = create((set, get) => ({
     set({ providerStatus: 'loading' })
     try {
       const { data } = await aiSessionAnalyzerService.getProvider()
-      set({ provider: data ?? null, providerStatus: 'success' })
+      set({ provider: data ?? null, providerStatus: 'success', providerChecked: true })
     } catch (error) {
       if (error?.response?.status === 404) {
-        set({ provider: null, providerStatus: 'success' })
+        set({ provider: null, providerStatus: 'success', providerChecked: true })
         return
       }
-      set({ providerStatus: 'error' })
+      set({ providerStatus: 'error', providerChecked: true })
     }
   },
 
