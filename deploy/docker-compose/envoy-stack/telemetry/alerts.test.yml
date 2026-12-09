@@ -1,0 +1,334 @@
+# Unit tests for alerts.yml. From the envoy-stack directory:
+#
+#   docker run --rm -v "$PWD/telemetry:/t:ro" --entrypoint promtool \
+#     prom/prometheus:v3.6.0 test rules /t/alerts.test.yml
+#
+# Samples every 15s, as the stack's evaluation_interval. A series written
+# "_x40 1x3" is absent for the first 10m and reads 1 from 10m: an
+# OpenTelemetry counter appears at its first increment.
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  # The control plane stops at 9m. Sidecar a fails its heartbeats at 10m and
+  # 11m; sidecar b has not had its heartbeat yet. Each failure fires, the
+  # first one too.
+  - interval: 15s
+    input_series:
+      - series: 'hoop_sidecar_control_plane_handshakes_total{deployment_environment="envoy-stack", service_instance_id="a", hoop_handshake_kind="heartbeat", hoop_outcome="ok"}'
+        values: '1+0.25x36 10x48'
+      - series: 'hoop_sidecar_control_plane_handshakes_total{deployment_environment="envoy-stack", service_instance_id="a", hoop_handshake_kind="heartbeat", hoop_outcome="unreachable"}'
+        values: '_x40 1x3 2x40'
+      - series: 'hoop_sidecar_control_plane_handshakes_total{deployment_environment="envoy-stack", service_instance_id="b", hoop_handshake_kind="heartbeat", hoop_outcome="ok"}'
+        values: '1+0.25x36 10x48'
+    alert_rule_test:
+      - eval_time: 9m45s
+        alertname: HoopSidecarsCannotReachControlPlane
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HoopSidecarsCannotReachControlPlane
+        exp_alerts:
+          - exp_labels: &fleet_labels
+              severity: critical
+              deployment_environment: envoy-stack
+              hoop_outcome: unreachable
+            exp_annotations: &fleet_annotations
+              summary: "1 sidecars: control plane handshake unreachable in 2m"
+              description: &fleet_description >-
+                unreachable: no answer (connection refused, timeout, DNS).
+                error: an error status, a rejected token or an untrusted
+                certificate. no_config: the control plane holds no configuration
+                for the sidecar. The lanes keep serving the last configuration.
+      # 12m30s: the 11m failure is inside the 2m window.
+      - eval_time: 12m30s
+        alertname: HoopSidecarsCannotReachControlPlane
+        exp_alerts:
+          - exp_labels: *fleet_labels
+            exp_annotations: *fleet_annotations
+      # 13m30s: no failure in the last 2m.
+      - eval_time: 13m30s
+        alertname: HoopSidecarsCannotReachControlPlane
+        exp_alerts: []
+
+  # One failed heartbeat on a new series, and nothing after it: it fires
+  # for the window, then resolves.
+  - interval: 15s
+    input_series:
+      - series: 'hoop_sidecar_control_plane_handshakes_total{deployment_environment="envoy-stack", service_instance_id="a", hoop_handshake_kind="heartbeat", hoop_outcome="unreachable"}'
+        values: '_x40 1x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HoopSidecarsCannotReachControlPlane
+        exp_alerts:
+          - exp_labels: *fleet_labels
+            exp_annotations: *fleet_annotations
+      - eval_time: 11m45s
+        alertname: HoopSidecarsCannotReachControlPlane
+        exp_alerts:
+          - exp_labels: *fleet_labels
+            exp_annotations: *fleet_annotations
+      - eval_time: 12m15s
+        alertname: HoopSidecarsCannotReachControlPlane
+        exp_alerts: []
+
+  # A sidecar keeps its service.instance.id across restarts. Its counter
+  # read 100 for 10m, the sidecar restarts, and it fails heartbeats at 10m
+  # (1) and 11m (2) on the same labels. increase() counts across the reset.
+  - interval: 15s
+    input_series:
+      - series: 'hoop_sidecar_control_plane_handshakes_total{deployment_environment="envoy-stack", service_instance_id="a", hoop_handshake_kind="heartbeat", hoop_outcome="unreachable"}'
+        values: '100x39 1x3 2x40'
+    alert_rule_test:
+      - eval_time: 9m45s
+        alertname: HoopSidecarsCannotReachControlPlane
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HoopSidecarsCannotReachControlPlane
+        exp_alerts:
+          - exp_labels: *fleet_labels
+            exp_annotations: *fleet_annotations
+      - eval_time: 12m30s
+        alertname: HoopSidecarsCannotReachControlPlane
+        exp_alerts:
+          - exp_labels: *fleet_labels
+            exp_annotations: *fleet_annotations
+      - eval_time: 13m30s
+        alertname: HoopSidecarsCannotReachControlPlane
+        exp_alerts: []
+
+  # What the rules cannot see. The old process last exported 1 at 5m45s and
+  # the sidecar restarts; the new process exports nothing for this series
+  # until it fails at 10m, again at 1. 1 after 1 reads as an unchanged
+  # counter: no alert at the first failure. The second failure, 2 at 11m,
+  # fires.
+  - interval: 15s
+    input_series:
+      - series: 'hoop_sidecar_control_plane_handshakes_total{deployment_environment="envoy-stack", service_instance_id="a", hoop_handshake_kind="heartbeat", hoop_outcome="unreachable"}'
+        values: '1x23 _x16 1x3 2x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HoopSidecarsCannotReachControlPlane
+        exp_alerts: []
+      - eval_time: 10m45s
+        alertname: HoopSidecarsCannotReachControlPlane
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: HoopSidecarsCannotReachControlPlane
+        exp_alerts:
+          - exp_labels: *fleet_labels
+            exp_annotations: *fleet_annotations
+
+  # Two sidecars fail at once: one alert per outcome, counting both.
+  - interval: 15s
+    input_series:
+      - series: 'hoop_sidecar_control_plane_handshakes_total{deployment_environment="envoy-stack", service_instance_id="a", hoop_handshake_kind="heartbeat", hoop_outcome="unreachable"}'
+        values: '_x40 1x40'
+      - series: 'hoop_sidecar_control_plane_handshakes_total{deployment_environment="envoy-stack", service_instance_id="b", hoop_handshake_kind="heartbeat", hoop_outcome="unreachable"}'
+        values: '3x39 4x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HoopSidecarsCannotReachControlPlane
+        exp_alerts:
+          - exp_labels: *fleet_labels
+            exp_annotations:
+              summary: "2 sidecars: control plane handshake unreachable in 2m"
+              description: *fleet_description
+
+  # A sidecar token is revoked at 10m: the control plane counts each
+  # heartbeat after it as rejected. no_config and invalid do not fire.
+  - interval: 15s
+    input_series:
+      - series: 'hoop_gateway_sidecar_handshakes_total{deployment_environment="envoy-stack", service_instance_id="cp", hoop_outcome="ok"}'
+        values: '1+0.25x84'
+      - series: 'hoop_gateway_sidecar_handshakes_total{deployment_environment="envoy-stack", service_instance_id="cp", hoop_outcome="rejected"}'
+        values: '_x40 1x3 2x40'
+      - series: 'hoop_gateway_sidecar_handshakes_total{deployment_environment="envoy-stack", service_instance_id="cp", hoop_outcome="no_config"}'
+        values: '_x20 1+1x64'
+      - series: 'hoop_gateway_sidecar_handshakes_total{deployment_environment="envoy-stack", service_instance_id="cp", hoop_outcome="invalid"}'
+        values: '_x20 1+1x64'
+    alert_rule_test:
+      - eval_time: 9m45s
+        alertname: HoopControlPlaneHandshakesFailing
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HoopControlPlaneHandshakesFailing
+        exp_alerts:
+          - exp_labels: &cp_rejected
+              severity: warning
+              deployment_environment: envoy-stack
+              hoop_outcome: rejected
+            exp_annotations:
+              summary: "Control plane: sidecar handshakes rejected (the counter rose in the last 5m, or is above zero with no sample from 5m ago)"
+              description: &cp_description >-
+                rejected: a sidecar sends an unknown or revoked token, or has no
+                seat. error: the control plane failed (5xx); read its log.
+      # 14m: the 11m rejection is inside the window.
+      - eval_time: 14m
+        alertname: HoopControlPlaneHandshakesFailing
+        exp_alerts:
+          - exp_labels: *cp_rejected
+            exp_annotations:
+              summary: "Control plane: sidecar handshakes rejected (the counter rose in the last 5m, or is above zero with no sample from 5m ago)"
+              description: *cp_description
+      - eval_time: 16m30s
+        alertname: HoopControlPlaneHandshakesFailing
+        exp_alerts: []
+
+  # At 10m the control plane fails a handshake with a 5xx on a series that
+  # already counted 2, and rejects a token on a new series: two alerts.
+  - interval: 15s
+    input_series:
+      - series: 'hoop_gateway_sidecar_handshakes_total{deployment_environment="envoy-stack", service_instance_id="cp", hoop_outcome="error"}'
+        values: '2x39 3x40'
+      - series: 'hoop_gateway_sidecar_handshakes_total{deployment_environment="envoy-stack", service_instance_id="cp", hoop_outcome="rejected"}'
+        values: '_x40 1x40'
+    alert_rule_test:
+      - eval_time: 9m45s
+        alertname: HoopControlPlaneHandshakesFailing
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HoopControlPlaneHandshakesFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              deployment_environment: envoy-stack
+              hoop_outcome: error
+            exp_annotations:
+              summary: "Control plane: sidecar handshakes error (the counter rose in the last 5m, or is above zero with no sample from 5m ago)"
+              description: *cp_description
+          - exp_labels: *cp_rejected
+            exp_annotations:
+              summary: "Control plane: sidecar handshakes rejected (the counter rose in the last 5m, or is above zero with no sample from 5m ago)"
+              description: *cp_description
+      - eval_time: 15m15s
+        alertname: HoopControlPlaneHandshakesFailing
+        exp_alerts: []
+
+  # The control plane answers 503 to three batches at 10m.
+  - interval: 15s
+    input_series:
+      - series: 'hoop_gateway_session_events_batches_total{deployment_environment="envoy-stack", service_instance_id="cp", hoop_outcome="accepted"}'
+        values: '1+1x84'
+      - series: 'hoop_gateway_session_events_batches_total{deployment_environment="envoy-stack", service_instance_id="cp", hoop_outcome="shed"}'
+        values: '_x40 3x44'
+    alert_rule_test:
+      - eval_time: 9m45s
+        alertname: HoopSessionEventsShed
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HoopSessionEventsShed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              deployment_environment: envoy-stack
+            exp_annotations:
+              summary: "Control plane: session event batches shed (the counter rose in the last 5m, or is above zero with no sample from 5m ago)"
+              description: >-
+                The control plane answered 503 to session event batches. Sidecars
+                send them again. Check the database pool
+                (hoop_gateway_db_connections_waits_total).
+      - eval_time: 15m15s
+        alertname: HoopSessionEventsShed
+        exp_alerts: []
+
+  # The side effect alerts.yml names: Prometheus starts with no history and
+  # receives a counter that failed before it started. It reads as new and
+  # fires once, for the window, then stops while the counter is flat.
+  - interval: 15s
+    input_series:
+      - series: 'hoop_sidecar_control_plane_handshakes_total{deployment_environment="envoy-stack", service_instance_id="a", hoop_handshake_kind="heartbeat", hoop_outcome="unreachable"}'
+        values: '5x40'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HoopSidecarsCannotReachControlPlane
+        exp_alerts:
+          - exp_labels: *fleet_labels
+            exp_annotations: *fleet_annotations
+      - eval_time: 2m15s
+        alertname: HoopSidecarsCannotReachControlPlane
+        exp_alerts: []
+
+  # Prometheus starts with no history and receives control plane counters
+  # that are already large: 500 batches shed and 900 handshakes rejected
+  # before it started. Both read as new and fire, and the summaries print
+  # no count, not the lifetime totals. Two more rejections at 1m45s keep
+  # the alert with the same summary.
+  - interval: 15s
+    input_series:
+      - series: 'hoop_gateway_session_events_batches_total{deployment_environment="envoy-stack", service_instance_id="cp", hoop_outcome="shed"}'
+        values: '500x40'
+      - series: 'hoop_gateway_sidecar_handshakes_total{deployment_environment="envoy-stack", service_instance_id="cp", hoop_outcome="rejected"}'
+        values: '900x6 902x40'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HoopSessionEventsShed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              deployment_environment: envoy-stack
+            exp_annotations:
+              summary: "Control plane: session event batches shed (the counter rose in the last 5m, or is above zero with no sample from 5m ago)"
+              description: >-
+                The control plane answered 503 to session event batches. Sidecars
+                send them again. Check the database pool
+                (hoop_gateway_db_connections_waits_total).
+      - eval_time: 1m
+        alertname: HoopControlPlaneHandshakesFailing
+        exp_alerts:
+          - exp_labels: *cp_rejected
+            exp_annotations:
+              summary: "Control plane: sidecar handshakes rejected (the counter rose in the last 5m, or is above zero with no sample from 5m ago)"
+              description: *cp_description
+      - eval_time: 2m
+        alertname: HoopControlPlaneHandshakesFailing
+        exp_alerts:
+          - exp_labels: *cp_rejected
+            exp_annotations:
+              summary: "Control plane: sidecar handshakes rejected (the counter rose in the last 5m, or is above zero with no sample from 5m ago)"
+              description: *cp_description
+      - eval_time: 5m15s
+        alertname: HoopSessionEventsShed
+        exp_alerts: []
+
+  # A gap in collection: the shed counter reads 500 until 2m, is not
+  # exported from 2m15s, and comes back unchanged at 12m15s. Nothing failed
+  # in the gap, but no sample is left from 5m ago, so the rule fires once
+  # more, for at most 5m. The README names this false positive.
+  - interval: 15s
+    input_series:
+      - series: 'hoop_gateway_session_events_batches_total{deployment_environment="envoy-stack", service_instance_id="cp", hoop_outcome="shed"}'
+        values: '500x8 _x40 500x40'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HoopSessionEventsShed
+        exp_alerts:
+          - exp_labels: &shed_labels
+              severity: warning
+              deployment_environment: envoy-stack
+            exp_annotations: &shed_annotations
+              summary: "Control plane: session event batches shed (the counter rose in the last 5m, or is above zero with no sample from 5m ago)"
+              description: >-
+                The control plane answered 503 to session event batches. Sidecars
+                send them again. Check the database pool
+                (hoop_gateway_db_connections_waits_total).
+      - eval_time: 6m
+        alertname: HoopSessionEventsShed
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: HoopSessionEventsShed
+        exp_alerts: []
+      - eval_time: 12m15s
+        alertname: HoopSessionEventsShed
+        exp_alerts:
+          - exp_labels: *shed_labels
+            exp_annotations: *shed_annotations
+      - eval_time: 17m
+        alertname: HoopSessionEventsShed
+        exp_alerts:
+          - exp_labels: *shed_labels
+            exp_annotations: *shed_annotations
+      - eval_time: 17m30s
+        alertname: HoopSessionEventsShed
+        exp_alerts: []

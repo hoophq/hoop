@@ -1,11 +1,11 @@
-import { Divider, Group, Stack, Text, Title } from '@mantine/core'
+import { Box, Divider, Group, Stack, Text, Title } from '@mantine/core'
 import NumberInput from '@/components/NumberInput'
 import SectionRow from '@/components/SectionRow'
 import Select from '@/components/Select'
 import SidecarTargetPicker from '@/components/SidecarTargetPicker'
-import Textarea from '@/components/Textarea'
 import TextInput from '@/components/TextInput'
 import { analyzerBlocked, laneFeatureBlocked } from '@/pages/Sidecars/config'
+import { useSidecarStore } from '@/stores/useSidecarStore'
 import {
   REVIEW_MODE_HOLD,
   REVIEW_MODES,
@@ -16,6 +16,7 @@ import {
 import AIPolicyCard from '../components/AIPolicyCard'
 import CardStack from '../components/CardStack'
 import OptionalLabel from '../components/OptionalLabel'
+import AnalysisPrompt from './sections/AnalysisPrompt'
 import LevelApprover from './sections/LevelApprover'
 import LevelHandoff from './sections/LevelHandoff'
 import { aiPolicyConfigured } from './useSidecarAiAnalyzerEditor'
@@ -88,6 +89,9 @@ export default function SidecarAiAnalyzerFields({ editor }) {
     humanHold,
     actions,
   } = editor
+  const sidecars = useSidecarStore((s) => s.sidecars)
+  // A new rule opens the card that carries the recommended choice.
+  const initialKey = isEdit ? undefined : { medium: 'handoff', high: 'approver' }
 
   // The AI policy settings card of a level whose action applies AI rules:
   // Allow, Warn, Hold for approval and Hand off (not Block, not Defer, and
@@ -158,6 +162,19 @@ export default function SidecarAiAnalyzerFields({ editor }) {
 
       <Divider />
 
+      <SectionRow
+        title="Analysis prompt"
+        titleFw={TITLE_FW}
+        description="The AI reads this prompt to rate each statement low, medium or high risk. Edits apply to this rule only, not to the hand-off or approver prompts."
+      >
+        <AnalysisPrompt
+          prompt={form.prompt}
+          onChange={(prompt) => set({ prompt })}
+          targets={targets}
+          sidecars={sidecars}
+        />
+      </SectionRow>
+
       <Stack gap="xl">
         <Stack gap="xs">
           <Title order={4} fw={TITLE_FW}>
@@ -181,32 +198,39 @@ export default function SidecarAiAnalyzerFields({ editor }) {
                 onChange={(v) => setLevelAction(level, v ?? '')}
                 maxDropdownHeight={280}
               />
-              {isHoldAction(form[level]) && (
-                <LevelApprover
-                  policy={policyCard(level)}
-                  approval={form.approval[level]}
-                  approvalRule={form.approval_rule}
-                  groupOptions={groupOptionsFor(level)}
-                  groupsLoaded={groupsStatus === 'success'}
-                  onApprover={(approver) => setApprover(level, approver)}
-                  onChange={(patch) => setApproval(level, patch)}
-                />
+              {/* Indented under the select: the cards configure its action. */}
+              {(isHoldAction(form[level]) || isHandoffAction(form[level]) || policyCard(level)) && (
+                <Box pl="smAlt">
+                  {isHoldAction(form[level]) && (
+                    <LevelApprover
+                      initialKey={initialKey?.[level]}
+                      policy={policyCard(level)}
+                      approval={form.approval[level]}
+                      approvalRule={form.approval_rule}
+                      groupOptions={groupOptionsFor(level)}
+                      groupsLoaded={groupsStatus === 'success'}
+                      onApprover={(approver) => setApprover(level, approver)}
+                      onChange={(patch) => setApproval(level, patch)}
+                    />
+                  )}
+                  {isHandoffAction(form[level]) && (
+                    <LevelHandoff
+                      initialKey={initialKey?.[level]}
+                      handoff={form.handoff[level]}
+                      approval={form.approval[level]}
+                      approvalRule={form.approval_rule}
+                      groupOptions={groupOptionsFor(level)}
+                      groupsLoaded={groupsStatus === 'success'}
+                      policy={policyCard(level)}
+                      onPrompt={(prompt) => setHandoffPrompt(level, prompt)}
+                      onAllowed={(value, checked) => setAllowed(level, value, checked)}
+                      onApprover={(approver) => setApprover(level, approver)}
+                      onApproval={(patch) => setApproval(level, patch)}
+                    />
+                  )}
+                  {!isHoldAction(form[level]) && !isHandoffAction(form[level]) && policyOnly(level)}
+                </Box>
               )}
-              {isHandoffAction(form[level]) && (
-                <LevelHandoff
-                  handoff={form.handoff[level]}
-                  approval={form.approval[level]}
-                  approvalRule={form.approval_rule}
-                  groupOptions={groupOptionsFor(level)}
-                  groupsLoaded={groupsStatus === 'success'}
-                  policy={policyCard(level)}
-                  onPrompt={(prompt) => setHandoffPrompt(level, prompt)}
-                  onAllowed={(value, checked) => setAllowed(level, value, checked)}
-                  onApprover={(approver) => setApprover(level, approver)}
-                  onApproval={(patch) => setApproval(level, patch)}
-                />
-              )}
-              {!isHoldAction(form[level]) && !isHandoffAction(form[level]) && policyOnly(level)}
             </Stack>
           </SectionRow>
         ))}
@@ -261,28 +285,13 @@ export default function SidecarAiAnalyzerFields({ editor }) {
         <SectionRow
           title="Denial message"
           titleFw={TITLE_FW}
-          description="Shown to the user when a statement is blocked or rejected. Applies to all risk levels."
+          description="Shown to the user when a statement is blocked or rejected. Applies to all risk levels. Leave it empty to show the AI's reason for each statement."
         >
           <TextInput
             label={<OptionalLabel>Message</OptionalLabel>}
             placeholder="e.g. Refused by risk analysis."
             value={form.message}
             onChange={(e) => set({ message: e.currentTarget.value })}
-          />
-        </SectionRow>
-
-        <SectionRow
-          title="Custom analysis prompt"
-          titleFw={TITLE_FW}
-          description="Replaces the default risk guidance for this listener. It sets the risk level, not the approval."
-        >
-          <Textarea
-            label={<OptionalLabel>Analysis prompt</OptionalLabel>}
-            placeholder="e.g. Treat any statement on the payments schema as high risk."
-            minRows={3}
-            maxRows={12}
-            value={form.prompt}
-            onChange={(e) => set({ prompt: e.currentTarget.value })}
           />
         </SectionRow>
       </Stack>

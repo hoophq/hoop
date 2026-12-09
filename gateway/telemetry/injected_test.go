@@ -22,6 +22,7 @@ import (
 	"github.com/hoophq/hoop/gateway/appconfig"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	colmetricpb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
@@ -94,6 +95,12 @@ var sdkEnv = map[string]string{
 	"OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT":                          "0",
 	"OTEL_BSP_MAX_QUEUE_SIZE":                                  "0",
 	"OTEL_BSP_SCHEDULE_DELAY":                                  "1",
+	"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT":                         "http://cloudwatch-agent.amazon-cloudwatch:4316/v1/logs",
+	"OTEL_EXPORTER_OTLP_LOGS_HEADERS":                          "x-injected=1",
+	"OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT":                     "0",
+	"OTEL_LOGRECORD_ATTRIBUTE_VALUE_LENGTH_LIMIT":              "1",
+	"OTEL_BLRP_MAX_QUEUE_SIZE":                                 "1",
+	"OTEL_BLRP_SCHEDULE_DELAY":                                 "1",
 }
 
 const (
@@ -120,8 +127,9 @@ func countOTELEnv() int {
 
 // TestInjectedOTELChild is the gateway the test below starts, in the order
 // gateway.Run boots: DropOTELEnv, appconfig.Load, then, with export on,
-// telemetry.Start, one sidecar handshake, one API request and a flush. With
-// startOnlyChildEnv it skips DropOTELEnv. It does nothing in a normal run.
+// telemetry.Start, one sidecar handshake, one API request, one audit log
+// record and a flush. With startOnlyChildEnv it skips DropOTELEnv. It does
+// nothing in a normal run.
 func TestInjectedOTELChild(t *testing.T) {
 	if os.Getenv(injectedChildEnv) == "" {
 		t.Skip("run as a child of TestAnInjectedOTELVariableChangesNothing only")
@@ -151,6 +159,9 @@ func TestInjectedOTELChild(t *testing.T) {
 	// per-series start timestamps would tell them apart.
 	time.Sleep(10 * time.Millisecond)
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/x", nil))
+	AuditRecord(AuditEntry{ID: "id-1", Time: time.Now(), OrgID: "org-1", ActorSubject: "subject-1",
+		ResourceType: "connections", Action: "update", Method: http.MethodPut,
+		Route: "/api/connections/:nameOrID", Status: http.StatusOK, Success: true})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	require.NoError(t, Shutdown(ctx))
@@ -179,6 +190,7 @@ func TestAnInjectedOTELVariableChangesNothing(t *testing.T) {
 			"OTEL_EXPORTER_OTLP_ENDPOINT": "http://" + rcv.addr,
 			"OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
 			"OTEL_TRACES_SAMPLER":         "always_on",
+			"OTEL_LOGS_EXPORTER":          "otlp",
 		})
 		assert.True(t, strings.Contains(out, childExportOff), "the child did not report export off")
 		assert.Empty(t, rcv.exports())
@@ -197,6 +209,12 @@ func TestAnInjectedOTELVariableChangesNothing(t *testing.T) {
 			// What the HOOP_OTEL_* set below asks for.
 			assert.Equal(t, 1, clean.MetricsRequests, "one metrics export, the flush: the interval is an hour")
 			assert.Equal(t, 1, clean.TracesRequests, "one traces export, the flush")
+			// The add-on's OTEL_LOGS_EXPORTER=none does not turn the
+			// logs off, and HOOP_OTEL_LOGS_EXPORTER=otlp turns them on.
+			assert.Equal(t, 1, clean.LogsRequests, "one logs export, the flush")
+			assert.Equal(t, []string{"hoop.gateway.audit security_audit INFO: " +
+				"hoop.actor.subject,hoop.audit.action,hoop.audit.id,hoop.audit.resource_type,hoop.org.id," +
+				"hoop.outcome,http.request.method,http.response.status_code,http.route"}, clean.Logs)
 			assert.Equal(t, "hoop-gateway-test", clean.Resource["service.name"])
 			assert.Equal(t, "hoop-test", clean.Resource["deployment.environment"])
 			assert.Equal(t, []string{"1"}, clean.HoopHeader)
@@ -212,9 +230,9 @@ func TestAnInjectedOTELVariableChangesNothing(t *testing.T) {
 // exportShape is what a run sent, without what differs between two runs
 // of the same process: times, ids, ports and values.
 type exportShape struct {
-	MetricsRequests, TracesRequests int
-	Targets, Encodings              []string
-	HoopHeader, InjectedHeader      []string
+	MetricsRequests, TracesRequests, LogsRequests int
+	Targets, Encodings                            []string
+	HoopHeader, InjectedHeader                    []string
 	// Resource is without service.instance.id, random per process.
 	Resource map[string]string
 	// Metrics maps a metric name to its type, temporality, series,
@@ -222,6 +240,9 @@ type exportShape struct {
 	Metrics map[string]string
 	// Spans are each span's name and attribute keys.
 	Spans []string
+	// Logs are each record's event name, body, severity and attribute
+	// keys.
+	Logs []string
 }
 
 // exportWith runs the child with a HOOP_OTEL_* set pointing at a local
@@ -245,6 +266,7 @@ func exportWith(t *testing.T, protocol string, injected map[string]string, start
 		"HOOP_OTEL_EXPORTER_OTLP_TIMEOUT":  "5000",
 		"HOOP_OTEL_METRIC_EXPORT_INTERVAL": "3600000",
 		"HOOP_OTEL_TRACES_SAMPLER":         "always_on",
+		"HOOP_OTEL_LOGS_EXPORTER":          "otlp",
 		"HOOP_OTEL_SERVICE_NAME":           "hoop-gateway-test",
 		"HOOP_OTEL_RESOURCE_ATTRIBUTES":    "deployment.environment=hoop-test",
 	}
@@ -340,6 +362,25 @@ func shapeOf(got []received) exportShape {
 				}
 			}
 		}
+		if r.logs != nil {
+			s.LogsRequests++
+			for _, rl := range r.logs.ResourceLogs {
+				for k, v := range attrMap(rl.Resource.GetAttributes()) {
+					s.Resource[k] = v
+				}
+				for _, sl := range rl.ScopeLogs {
+					for _, lr := range sl.LogRecords {
+						var keys []string
+						for k := range attrMap(lr.Attributes) {
+							keys = append(keys, k)
+						}
+						sort.Strings(keys)
+						s.Logs = append(s.Logs, fmt.Sprintf("%s %s %s: %s",
+							lr.EventName, lr.Body.GetStringValue(), lr.SeverityText, strings.Join(keys, ",")))
+					}
+				}
+			}
+		}
 	}
 	delete(s.Resource, "service.instance.id")
 	for name, x := range metrics {
@@ -347,6 +388,7 @@ func shapeOf(got []received) exportShape {
 			x.kind, x.temporality, x.points, len(x.starts), x.exemplars)
 	}
 	sort.Strings(s.Spans)
+	sort.Strings(s.Logs)
 	s.Targets, s.Encodings, s.HoopHeader, s.InjectedHeader = keys(targets), keys(encodings), keys(hoop), keys(injected)
 	return s
 }
@@ -393,6 +435,7 @@ type received struct {
 	headers                            map[string][]string
 	metrics                            *colmetricpb.ExportMetricsServiceRequest
 	traces                             *coltracepb.ExportTraceServiceRequest
+	logs                               *collogspb.ExportLogsServiceRequest
 }
 
 func (r received) header(name string) string {
@@ -453,6 +496,9 @@ func newHTTPReceiver(t *testing.T) *receiver {
 		case strings.HasSuffix(r.URL.Path, "/v1/traces"):
 			x.signal, x.traces = "traces", &coltracepb.ExportTraceServiceRequest{}
 			err = proto.Unmarshal(body, x.traces)
+		case strings.HasSuffix(r.URL.Path, "/v1/logs"):
+			x.signal, x.logs = "logs", &collogspb.ExportLogsServiceRequest{}
+			err = proto.Unmarshal(body, x.logs)
 		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -525,6 +571,18 @@ func (s grpcTraces) Export(ctx context.Context, req *coltracepb.ExportTraceServi
 	return &coltracepb.ExportTraceServiceResponse{}, nil
 }
 
+type grpcLogs struct {
+	collogspb.UnimplementedLogsServiceServer
+	rcv *receiver
+}
+
+func (s grpcLogs) Export(ctx context.Context, req *collogspb.ExportLogsServiceRequest) (*collogspb.ExportLogsServiceResponse, error) {
+	x := grpcReceived(ctx, "logs")
+	x.logs = req
+	s.rcv.add(x)
+	return &collogspb.ExportLogsServiceResponse{}, nil
+}
+
 func newGRPCReceiver(t *testing.T) *receiver {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -532,6 +590,7 @@ func newGRPCReceiver(t *testing.T) *receiver {
 	srv := grpc.NewServer(grpc.StatsHandler(grpcEncodingTap{}))
 	colmetricpb.RegisterMetricsServiceServer(srv, grpcMetrics{rcv: rcv})
 	coltracepb.RegisterTraceServiceServer(srv, grpcTraces{rcv: rcv})
+	collogspb.RegisterLogsServiceServer(srv, grpcLogs{rcv: rcv})
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	t.Cleanup(func() {

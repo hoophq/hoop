@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/hoophq/hoop/sidecar/descriptors"
 	"github.com/hoophq/hoop/sidecar/gate"
 	"github.com/hoophq/hoop/sidecar/inspect"
+	"github.com/hoophq/hoop/sidecar/policy"
 	"github.com/hoophq/hoop/sidecar/proxy"
 	"github.com/hoophq/hoop/sidecar/session"
 	telem "github.com/hoophq/hoop/sidecar/telemetry"
@@ -608,7 +610,7 @@ func buildGRPCServer(
 			d := g.EvaluateStatement(ctx, state.stmts.request(info.Request))
 			state.logDecisionError("request headers", d)
 			if !d.Allowed {
-				return handler, grpcDeniedStatus(d), nil
+				return handler, state.denied(d), nil
 			}
 			return handler, nil, nil
 		}
@@ -765,6 +767,34 @@ type grpcRPCState struct {
 	// overLimit is the capture limit when the lane refuses a request
 	// message over it, zero when it does not.
 	overLimit int
+
+	// denials maps each denial text with a detail to its title. A
+	// bidirectional call can deny on both sides before either status is
+	// audited.
+	denialMu sync.Mutex
+	denials  map[string]string
+}
+
+// denied is the status for d. libhoop gives that status to responseStatus,
+// which then audits the title without the detail.
+func (r *grpcRPCState) denied(d gate.Decision) *codecgrpc.Status {
+	st := grpcDeniedStatus(d)
+	if d.Detail != "" {
+		r.denialMu.Lock()
+		if r.denials == nil {
+			r.denials = map[string]string{}
+		}
+		r.denials[st.Message] = d.Message
+		r.denialMu.Unlock()
+	}
+	return st
+}
+
+func (r *grpcRPCState) deniedTitle(text string) (string, bool) {
+	r.denialMu.Lock()
+	defer r.denialMu.Unlock()
+	title, ok := r.denials[text]
+	return title, ok
 }
 
 // evalCtx is the context a statement is judged under: the callback's own,
@@ -874,7 +904,7 @@ func (r *grpcRPCState) judgeRequestMessage(ctx context.Context, rendered string,
 					r.stmts.spannerSQL(sql, rendered, truncated, index, i+1, req.database, dialect, d))
 				r.logDecisionError("request message", dec)
 				if !dec.Allowed {
-					return grpcDeniedStatus(dec)
+					return r.denied(dec)
 				}
 			}
 			return nil
@@ -887,7 +917,7 @@ func (r *grpcRPCState) judgeRequestMessage(ctx context.Context, rendered string,
 		r.stmts.message(inspect.FromClient, rendered, truncated, index))
 	r.logDecisionError("request message", d)
 	if !d.Allowed {
-		return grpcDeniedStatus(d)
+		return r.denied(d)
 	}
 	return nil
 }
@@ -916,7 +946,7 @@ func (r *grpcRPCState) evaluateSpannerUnreadable(ctx context.Context, rendered s
 	d := r.gate.EvaluateStatement(ctx, r.stmts.spannerUnreadable(rendered, truncated, index, reason))
 	r.logDecisionError("request message", d)
 	if !d.Allowed {
-		return grpcDeniedStatus(d)
+		return r.denied(d)
 	}
 	return nil
 }
@@ -933,7 +963,7 @@ func (r *grpcRPCState) responseMessage(
 		r.stmts.message(inspect.FromServer, rendered, truncated, index))
 	r.logDecisionError("response message", d)
 	if !d.Allowed {
-		return grpcDeniedStatus(d)
+		return r.denied(d)
 	}
 	return nil
 }
@@ -948,10 +978,15 @@ func (r *grpcRPCState) responseStatus(
 	// A unary error answers with trailers alone, so the status is the
 	// first answer when no message preceded it.
 	r.firstAnswer(ctx)
+	if title, ok := r.deniedTitle(message); ok {
+		message = title
+		trailers = trailers.Clone()
+		trailers.Del("Grpc-Message")
+	}
 	d := r.gate.EvaluateStatement(ctx, r.stmts.trailer(trailers, code, message))
 	r.logDecisionError("response trailers", d)
 	if !d.Allowed {
-		return grpcDeniedStatus(d)
+		return r.denied(d)
 	}
 	return nil
 }
@@ -994,7 +1029,8 @@ func grpcDeniedStatus(d gate.Decision) *codecgrpc.Status {
 	if d.Review != nil {
 		trailers = proxy.ReviewHeaders(*d.Review)
 	}
-	return &codecgrpc.Status{Code: grpcPermissionDenied, Message: d.Message, Trailers: trailers}
+	return &codecgrpc.Status{Code: grpcPermissionDenied, Message: policy.DenialText(d.Message, d.Detail),
+		Trailers: trailers}
 }
 
 // grpcPeerSubject names the caller from a verified client certificate, the

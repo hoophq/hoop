@@ -865,7 +865,7 @@ import { FolderLock } from 'lucide-react'
   // docsHref={docsUrl.features.aiDatamasking} docsText="Go to docs" extraInformation="…"
 />
 ```
-Props: `featureName`, `mode` ('empty-state' | 'upgrade-plan'), `image` (file under `/images/illustrations/`), `description`, `featureItems` (`[{icon, title, description}]`), `onPrimaryClick`, `primaryText`, `extraInformation`, `docsHref`, `docsText`.
+Props: `featureName`, `title` (replaces "Get more with <featureName>"), `mode` ('empty-state' | 'upgrade-plan'), `image` (file under `/images/illustrations/`), `imageSrc` (a full path instead of `image`), `imagePosition` ('center' | 'left': the edge a cropped image keeps), `tinted` (default true; false drops the illustration background), `description`, `featureItems` (`[{icon, title, description}]`), `onPrimaryClick`, `primaryText`, `extraInformation`, `docsHref`, `docsText`.
 
 ---
 
@@ -967,6 +967,9 @@ Calls `handler({ type, id })` for each live event of `type` from the gateway (`G
 useLiveEvent(LIVE_EVENTS.SIDECAR_CHECKED_IN, (e) => e.id === id && refresh(id))
 ```
 
+### `useClipboardBlock()`
+Mounted once in `App.jsx`. While `/serverinfo` reports `disable_clipboard_copy_cut`, it blocks `copy`, `cut`, `beforecopy` and `beforecut` on the whole document and shows one error toast per 2 s, as CLJS `events/clipboard.cljs`. Do not mount it again.
+
 ### `useCountdown(expireAt)`
 Display-only countdown against a shared 1 Hz clock (`utils/tick.js`), which is reference-counted
 so N countdowns cost one interval. Returns `{ remainingMs, label, expired }`; `label` is
@@ -1061,6 +1064,9 @@ Non-obvious notes only:
   itself, without which a slow response renders an empty body. `clearSelected` belongs in the effect cleanup of every
   page that reads the slot — the details page and the listener form — so a
   revisit cannot open on a record minutes old, or on one already deleted.
+  `owners` (`[{ email, matched }]`, null until loaded), `ownersLoading`, `ownersError`,
+  `fetchOwners(nameOrId)` and `saveOwners(nameOrId, emails)` (`{ ok, owners, error }`) hold
+  the owners of that record; `clearSelected` drops them.
 - `useConnectionsMetadataStore` — loaded once at app start (`App.jsx`); feeds
   credential field schemas + connection icons; `load()` is idempotent.
 - `useJiraPromptStore` — the Jira prompt gate (`features/JiraPromptGate`), the
@@ -1089,6 +1095,8 @@ Non-obvious notes only:
 - `analytics.js` — Segment, not a gateway API: `identify()` and `track(event, props)`. Send events through `useUserStore.trackEvent`, which checks `analytics_tracking`; names live in `EVENTS`
   wrapper; the write key is a build-time define (see the env table in
   `README.md`).
+- `sentry.js`, `clarity.js` — not gateway APIs. Started once by `useUserStore.initMonitoring` after `/serverinfo`, with the CLJS gates: Sentry only while `analytics_tracking` is off, Clarity only while it is on and never on localhost, the demo hosts or the `hoopdev` org.
+- `orgs.js` — `POST /orgs/invitations` (`accept` or `decline`), for `features/OrgInvitationDialog` (mounted in `GatewayLayout`).
 - `accessRequests.js` — `/access-requests/rules`. `list()` deliberately sends no
   `page_size`: the handler defaults it to 0 and reads 0 as "no pagination", so
   every rule comes back (still inside the `{ pages, data }` envelope). Rule names
@@ -1161,6 +1169,8 @@ Non-obvious notes only:
   details card's Configuration row, with `last_error` under refused and restart. A
   stale timestamp still reads Connected with its relative last-seen time: there is no
   Offline, and that time beside the badge is what says a sidecar stopped calling.
+  `getOwners(nameOrId)` / `putOwners(nameOrId, emails)` are `/sidecars/:nameOrId/owners`;
+  `pages/Sidecars/owners.js` holds the form checks and `sections/OwnersRow.jsx` the row.
 - `sessions.js` — `list(params)`. **`limit` does not make the call cheap**: the
   gateway always runs an unbounded `COUNT(*)` (joined against reviews) to fill
   `total` before applying the limit, so `{ limit: 1 }` costs the same as a full
@@ -1181,6 +1191,8 @@ Non-obvious notes only:
   `page`/`page_size`, which switches `GET /users` to the `{ pages, data }`
   envelope; `email` matches a part, ignoring case. For admins and auditors
   each user carries `last_login_at`, `null` when no sign-in was recorded.
+  `getSlackLink()` and `createSlackLinkCode()` are the user's own Slack link
+  (`/users/self/slack/link`); `features/SlackConnect` owns them.
 - `aiSessionAnalyzer.js` — `getProvider()` answers **404 when the org never
   configured a provider**; that is "not set up", not an error. Rule names are
   user-supplied path segments, so every interpolation is `encodeURIComponent`d.

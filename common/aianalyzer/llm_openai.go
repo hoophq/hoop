@@ -24,6 +24,9 @@ func newOpenAIClient(p ProviderConfig) (*openaiClient, error) {
 	if p.APIURL != nil && *p.APIURL != "" {
 		opts = append(opts, option.WithBaseURL(*p.APIURL))
 	}
+	if p.HTTPClient != nil {
+		opts = append(opts, option.WithHTTPClient(p.HTTPClient))
+	}
 	return &openaiClient{
 		client: openai.NewClient(opts...),
 		model:  p.Model,

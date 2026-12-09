@@ -11,6 +11,10 @@ import { RULE_KIND_ANALYZER } from '@/utils/ruleTraffic'
 import Login from '@/pages/Auth/Login'
 import Setup from '@/pages/Auth/Setup'
 import AuthCallback from '@/pages/Auth/Callback'
+import Logout from '@/pages/Auth/Logout'
+import UpgradePlan from '@/pages/UpgradePlan'
+import SlackNewUser from '@/pages/Slack/NewUser'
+import SlackNewOrganization from '@/pages/Slack/NewOrganization'
 
 // React pages (migrated from ClojureScript, or born here)
 import Agents from '@/pages/Agents'
@@ -110,6 +114,9 @@ function Router() {
       <Route path="/signup" element={<Navigate to="/setup" replace />} />
       <Route path="/register" element={<Navigate to="/setup" replace />} />
       <Route path="/signup/callback" element={<AuthCallback />} />
+      {/* CLJS still navigates to :logout-hoop and :idplogin-hoop: their bidi entries stay. */}
+      <Route path="/logout" element={<Logout />} />
+      <Route path="/idplogin" element={<Login promptLogin />} />
 
       <Route path="/" element={Home} />
 
@@ -805,6 +812,32 @@ function Router() {
         }
       />
       <Route path="/onboarding/*" element={Onboarding} />
+
+      <Route
+        path="/upgrade-plan"
+        element={
+          <Page>
+            <UpgradePlan />
+          </Page>
+        }
+      />
+      {/* The Slack app opens these after it links a user or a workspace. */}
+      <Route
+        path="/slack/user/new/:slackId"
+        element={
+          <Page>
+            <SlackNewUser />
+          </Page>
+        }
+      />
+      <Route
+        path="/slack/organization/new"
+        element={
+          <Page>
+            <SlackNewOrganization />
+          </Page>
+        }
+      />
 
       {/* Everything else: ClojureScript */}
       <Route path="/*" element={CatchAll} />

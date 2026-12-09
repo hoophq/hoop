@@ -18,6 +18,7 @@ import (
 	"github.com/hoophq/hoop/gateway/appconfig"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -65,7 +66,7 @@ func TestExportFailuresLogOnlyTheirClass(t *testing.T) {
 			require.NoError(t, Start(&appconfig.OTLPExport{
 				Protocol: appconfig.OTLPProtocolHTTP, Host: tc.host, Path: tc.path, Insecure: true,
 				Timeout: 300 * time.Millisecond, Interval: 100 * time.Millisecond,
-				Sampler: "always_on", SamplerArg: 1,
+				Sampler: "always_on", SamplerArg: 1, Logs: true,
 			}, "test", nil))
 			t.Cleanup(func() { _ = Shutdown(context.Background()) })
 
@@ -75,6 +76,7 @@ func TestExportFailuresLogOnlyTheirClass(t *testing.T) {
 			none := func(*gin.Context) (string, string) { return "", "" }
 			r.POST("/api/sidecars/handshake", SidecarHandshake(none), func(c *gin.Context) { c.Status(http.StatusOK) })
 			r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/sidecars/handshake", nil))
+			AuditRecord(AuditEntry{ID: "id-1", OrgID: "org-1", Method: http.MethodPut, Status: http.StatusOK, Success: true})
 
 			want := "metrics export failed: " + tc.class
 			require.Eventually(t, func() bool { return strings.Contains(logged(), want) }, 5*time.Second, 50*time.Millisecond,
@@ -82,8 +84,10 @@ func TestExportFailuresLogOnlyTheirClass(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			err := Shutdown(ctx)
-			// The span batch fails at the flush and reaches the handler.
+			// The span batch and the log record fail at the flush and
+			// reach the handler.
 			assert.Contains(t, logged(), "traces export failed: "+tc.class)
+			assert.Contains(t, logged(), "logs export failed: "+tc.class)
 
 			all := logged()
 			if err != nil {
@@ -94,6 +98,7 @@ func TestExportFailuresLogOnlyTheirClass(t *testing.T) {
 			// may not.
 			assert.NotContains(t, all, "/v1/metrics", "no request URL is logged")
 			assert.NotContains(t, all, "/v1/traces", "no request URL is logged")
+			assert.NotContains(t, all, "/v1/logs", "no request URL is logged")
 		})
 	}
 }
@@ -106,9 +111,10 @@ func TestDescribeWithholdsOtherErrors(t *testing.T) {
 }
 
 // A collector that never answers: each request is cut at
-// HOOP_OTEL_EXPORTER_OTLP_TIMEOUT (200ms here), for metrics and traces, and the
-// failure is a timeout. The collector reads the body and holds the answer;
-// it measures how long until the client gives up on the request. The export
+// HOOP_OTEL_EXPORTER_OTLP_TIMEOUT (200ms here), for metrics, traces and
+// logs, and the failure is a timeout. The collector reads the body and
+// holds the answer; it measures how long until the client gives up on the
+// request. The export
 // runs under a 3s deadline, as the periodic reader and the batch processor
 // run it, so a client without the timeout holds the request for 3s.
 func TestAStalledRequestIsCutAtTheTimeout(t *testing.T) {
@@ -140,6 +146,11 @@ func TestAStalledRequestIsCutAtTheTimeout(t *testing.T) {
 			exp, err := newTraceExporter(context.Background(), cfg)
 			require.NoError(t, err)
 			return exp.ExportSpans(ctx, spansForTest())
+		},
+		"logs": func(ctx context.Context) error {
+			exp, err := newLogExporter(context.Background(), cfg)
+			require.NoError(t, err)
+			return exp.Export(ctx, []sdklog.Record{{}})
 		},
 	}
 	for signal, export := range exports {

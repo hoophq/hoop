@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -27,6 +28,7 @@ type SlackService struct {
 	slackBotToken string
 	instanceID    string
 	apiURL        string
+	lookupByEmail atomic.Bool
 	ctx           context.Context
 	cancelFn      context.CancelFunc
 
@@ -51,6 +53,19 @@ type Option func(*SlackService)
 func WithMessageStoreIn(db *gorm.DB) Option {
 	return func(s *SlackService) { s.store = &dbMessageStore{db: db, orgID: s.instanceID} }
 }
+
+// WithLookupByEmail enables automatic Slack user lookup by email (on login and
+// before first login for sidecar owner DMs). Default is false.
+func WithLookupByEmail(enabled bool) Option {
+	return func(s *SlackService) { s.lookupByEmail.Store(enabled) }
+}
+
+// LookupByEmailEnabled reports whether automatic email lookup is enabled for
+// this Slack integration.
+func (s *SlackService) LookupByEmailEnabled() bool { return s != nil && s.lookupByEmail.Load() }
+
+// SetLookupByEmail toggles automatic email lookup on an existing service instance.
+func (s *SlackService) SetLookupByEmail(enabled bool) { s.lookupByEmail.Store(enabled) }
 
 // messages is the store in use: the configured one, else process memory.
 func (s *SlackService) messages() messageStore {
@@ -198,6 +213,12 @@ func IsMissingScope(err error) bool {
 	return errors.As(err, &slackErr) && slackErr.Err == "missing_scope"
 }
 
+// IsUserNotFound reports whether Slack has no user for a lookup.
+func IsUserNotFound(err error) bool {
+	var slackErr slack.SlackErrorResponse
+	return errors.As(err, &slackErr) && slackErr.Err == "users_not_found"
+}
+
 // SlackUser is what an approval needs to know about the Slack user who
 // clicked: who they are by email, and whether Slack still vouches for them.
 type SlackUser struct {
@@ -213,14 +234,7 @@ type SlackUser struct {
 	IsEmailConfirmed  bool
 }
 
-// GetUserInfo reads one Slack user (users.info). The Slack app needs the
-// users:read scope, and users:read.email for the email: without the second
-// one Slack answers the user with an empty email rather than an error.
-func (s *SlackService) GetUserInfo(ctx context.Context, slackID string) (*SlackUser, error) {
-	u, err := s.apiClient.GetUserInfoContext(ctx, slackID)
-	if err != nil {
-		return nil, fmt.Errorf("failed obtaining slack user %s, err=%w", slackID, err)
-	}
+func newSlackUser(u *slack.User) *SlackUser {
 	return &SlackUser{
 		ID:                u.ID,
 		TeamID:            u.TeamID,
@@ -232,7 +246,29 @@ func (s *SlackService) GetUserInfo(ctx context.Context, slackID string) (*SlackU
 		IsUltraRestricted: u.IsUltraRestricted,
 		IsStranger:        u.IsStranger,
 		IsEmailConfirmed:  u.IsEmailConfirmed,
-	}, nil
+	}
+}
+
+// GetUserInfo reads one Slack user (users.info). The Slack app needs the
+// users:read scope, and users:read.email for the email: without the second
+// one Slack answers the user with an empty email rather than an error.
+func (s *SlackService) GetUserInfo(ctx context.Context, slackID string) (*SlackUser, error) {
+	u, err := s.apiClient.GetUserInfoContext(ctx, slackID)
+	if err != nil {
+		return nil, fmt.Errorf("failed obtaining slack user %s, err=%w", slackID, err)
+	}
+	return newSlackUser(u), nil
+}
+
+// LookupUserByEmail reads the Slack user that has this email
+// (users.lookupByEmail). The Slack app needs the users:read.email scope.
+// IsUserNotFound tells no user from a failure.
+func (s *SlackService) LookupUserByEmail(ctx context.Context, email string) (*SlackUser, error) {
+	u, err := s.apiClient.GetUserByEmailContext(ctx, email)
+	if err != nil {
+		return nil, fmt.Errorf("failed looking up the slack user by email, err=%w", err)
+	}
+	return newSlackUser(u), nil
 }
 
 type MessageReviewRequest struct {

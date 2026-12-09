@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -9,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/hoophq/hoop/sidecar/inspect"
 	"github.com/hoophq/hoop/sidecar/policy"
@@ -257,9 +260,9 @@ type Config struct {
 	// expensive.
 	Trigger Trigger
 
-	// Message overrides the model's Title in the denial the user reads.
-	// Empty uses the Title, which is the more useful default: it tells the
-	// developer what the classifier objected to.
+	// Message overrides the model's Title and Explanation in the denial the
+	// user reads. Empty uses them, which is the more useful default: it
+	// tells the developer what the classifier objected to.
 	Message string
 
 	// Guidance replaces the default risk guidance in the system prompt.
@@ -717,10 +720,16 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	// verdict, and a session whose risk only ever showed up on denials
 	// would report clean right up until something got blocked.
 	//
-	// Title and explanation stay OUT of the trail: they are model prose,
-	// audit redaction does not reach Metadata, and a model that quotes the
-	// statement back would write the value into the record verbatim.
+	// Title and explanation are model prose that can quote the statement: a
+	// sink that redacts statements drops the explanation (audit.SinkOptions).
 	notes := e.notes(trail, string(level), string(action))
+	if keepsLevel(ec, level) {
+		var prior map[string]string
+		if ec != nil {
+			prior = ec.Annotations
+		}
+		e.record(notes, c, prior)
+	}
 
 	if action == ActionHandoff {
 		// risk_action stays ai-handoff; the decision and its reason ride
@@ -765,17 +774,56 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	}
 
 	e.denied.Add(1)
-	msg := e.cfg.Message
-	if msg == "" {
-		msg = res.Title
-	}
-	if msg == "" {
-		msg = "refused by risk analysis"
-	}
-	v := policy.Deny(e.cfg.Rule, msg)
+	v := policy.Deny(e.cfg.Rule, e.denyMessage(c))
 	v.Source = policy.SourceAnalyzer
 	v.Annotations = notes
+	v.Detail = e.blockDetail(c)
 	return v
+}
+
+// denyMessage is the lane's message, else the model's title for the content
+// it read, else fixed text: a verdict cached from other values can quote them.
+func (e *Evaluator) denyMessage(c classified) string {
+	switch {
+	case e.cfg.Message != "":
+		return e.cfg.Message
+	case c.judgedTitle() != "":
+		return c.judgedTitle()
+	}
+	return "refused by risk analysis"
+}
+
+// judgedTitle is the model's title for the content it read. A verdict cached
+// from other values has none, so no agent or client reads their values.
+func (c classified) judgedTitle() string {
+	if c.res.Title == "" || !c.judgedHere() {
+		return ""
+	}
+	return c.res.Title
+}
+
+const maxDetailBytes = 1024
+
+// blockDetail is the explanation a block sends to the client: one line, no
+// control or format characters (bidi, zero width). Empty when the lane sets
+// its own message, or when the verdict is cached from content with other
+// values.
+func (e *Evaluator) blockDetail(c classified) string {
+	if e.cfg.Message != "" || !c.judgedHere() {
+		return ""
+	}
+	s := strings.Join(strings.FieldsFunc(c.res.Explanation, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	}), " ")
+	if len(s) <= maxDetailBytes {
+		return s
+	}
+	const cutMark = "..."
+	cut := maxDetailBytes - len(cutMark)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + cutMark
 }
 
 // requestApproval holds a statement under its approver: the approval agent
@@ -795,7 +843,9 @@ func (e *Evaluator) requestApproval(stmt inspect.Statement, ec *policy.EvalConte
 	}
 	switch approver {
 	case ApproverAIAgent:
-		return e.requestAgentApproval(ctx, stmt, ec, notes, level, c.res, c.text, agentPrompt)
+		res := c.res
+		res.Title = c.judgedTitle()
+		return e.requestAgentApproval(ctx, stmt, ec, notes, level, res, c.text, agentPrompt)
 	case ApproverHuman:
 		ctx = withFiledPrincipal(withFiledLevel(ctx, level), principal(ec))
 	}
@@ -900,6 +950,61 @@ func (e *Evaluator) notes(status, level, action string) map[string]string {
 	return notes
 }
 
+const maxTitleBytes = 256
+
+var recordKeys = []string{
+	MetadataAITitle, MetadataAIExplanation,
+	MetadataResourceCheck, MetadataResourceCheckStatus, MetadataResourceCheckMS, MetadataResourceCheckReason,
+}
+
+// recordProse redacts the model's title and reasoning for the trail with
+// Config.RecordRedact, as the agents' prose. Without it the trail keeps neither.
+func (e *Evaluator) recordProse(res *Result) {
+	redact := e.cfg.RecordRedact
+	if redact == nil {
+		return
+	}
+	if res.Title != "" {
+		res.recordTitle = Truncate(redact(res.Title), maxTitleBytes)
+	}
+	if res.Explanation != "" {
+		res.recordExplanation = Truncate(redact(res.Explanation), maxAgentReasonBytes)
+	}
+}
+
+// record adds the model's title and reasoning and the resource check. A key
+// that an earlier analyzer wrote and this one does not is blanked, so the
+// trail holds one decision.
+func (e *Evaluator) record(notes map[string]string, c classified, prior map[string]string) {
+	vals := make(map[string]string, len(recordKeys))
+	if (c.res.recordTitle != "" || c.res.recordExplanation != "") && c.judgedHere() {
+		if c.res.recordTitle != "" {
+			vals[MetadataAITitle] = c.res.recordTitle
+		}
+		if c.res.recordExplanation != "" {
+			vals[MetadataAIExplanation] = c.res.recordExplanation
+		}
+	}
+	c.check.write(vals)
+	for _, k := range recordKeys {
+		if v, ok := vals[k]; ok {
+			notes[k] = v
+		} else if _, ok := prior[k]; ok {
+			notes[k] = ""
+		}
+	}
+}
+
+// keepsLevel reports whether level replaces the risk level already on the
+// statement, by the rule of policy.mergeAnnotations, so the title and check
+// in the trail belong to the level beside them.
+func keepsLevel(ec *policy.EvalContext, level RiskLevel) bool {
+	if ec == nil {
+		return true
+	}
+	return level.rank() > RiskLevel(ec.Annotations[MetadataRiskLevel]).rank()
+}
+
 // wanted reports whether this statement should be classified.
 //
 // A gate-phase policy that named this source overrides the configured trigger
@@ -927,6 +1032,19 @@ type classified struct {
 	// key is the cache key of an ok or cached classification. The
 	// hand-off decisions live on its entry.
 	key string
+
+	check checkRecord
+
+	// memo is the connection's prepared-statement memo, nil for other
+	// statements. It keys on the database and the exact text, not the shape.
+	memo    *cache
+	textKey string
+}
+
+// judgedHere reports that the model read this content, not other values
+// that share its cache entry.
+func (c classified) judgedHere() bool {
+	return c.res.judged == sha256.Sum256([]byte(c.text))
 }
 
 // classify runs the trigger, cache, budget and provider for one statement.
@@ -949,6 +1067,13 @@ func (e *Evaluator) classify(
 	}
 	builder, ok := BuilderFor(stmt.Protocol)
 	if !ok {
+		return classified{}
+	}
+	switch stmt.Metadata[inspect.MetadataPrepared] {
+	case inspect.PreparedRelease:
+		preparedMemo(e, stmt, ec).unpin(preparedKey(e.promptKey, stmt))
+		return classified{}
+	case inspect.PreparedReset:
 		return classified{}
 	}
 
@@ -980,12 +1105,22 @@ func (e *Evaluator) classify(
 	}
 
 	cacheKey := e.promptKey + ":" + content.CacheKey
-	if block := e.resourceBlock(ctx, stmt, ec); block != "" {
+	memo, textKey := preparedMemo(e, stmt, ec), preparedKey(e.promptKey, stmt)
+	block, check := e.resourceBlock(ctx, stmt, ec)
+	if block != "" {
 		text += "\n\n" + block
 		cacheKey += ":" + fingerprint(block)
+		memo = nil
+	}
+	if stmt.Metadata[inspect.MetadataPrepared] == inspect.PreparedPrepare {
+		memo.pin(textKey)
+	}
+	if res, hit := memo.get(textKey); hit {
+		return classified{res: res, text: text, status: StatusCached, key: cacheKey, memo: memo, textKey: textKey, check: check}
 	}
 	if cached, hit := e.cache.get(cacheKey); hit {
-		return classified{res: cached, text: text, status: StatusCached, key: cacheKey}
+		memo.put(textKey, cached)
+		return classified{res: cached, text: text, status: StatusCached, key: cacheKey, memo: memo, textKey: textKey, check: check}
 	}
 	// Reserve a slot atomically, against max_calls and the rate together.
 	//
@@ -1023,8 +1158,12 @@ func (e *Evaluator) classify(
 		return classified{status: StatusError, err: err}
 	}
 
-	e.cache.put(cacheKey, *res)
-	return classified{res: *res, text: text, status: StatusOK, key: cacheKey}
+	r := *res
+	r.judged = sha256.Sum256([]byte(text))
+	e.recordProse(&r)
+	e.cache.put(cacheKey, r)
+	memo.put(textKey, r)
+	return classified{res: r, text: text, status: StatusOK, key: cacheKey, memo: memo, textKey: textKey, check: check}
 }
 
 // failure renders a classification error according to the fail mode.

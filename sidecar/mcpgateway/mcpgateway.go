@@ -66,7 +66,7 @@ const (
 var mcpMethods = map[string]bool{
 	mcp.MethodInitialize: true, mcp.MethodPing: true,
 	mcp.MethodToolsList: true, mcp.MethodToolsCall: true,
-	mcp.MethodResourcesList: true, "resources/templates/list": true, mcp.MethodResourcesRead: true,
+	mcp.MethodResourcesList: true, methodResourceTemplatesList: true, mcp.MethodResourcesRead: true,
 	"resources/subscribe": true, "resources/unsubscribe": true,
 	mcp.MethodPromptsList: true, mcp.MethodPromptsGet: true,
 	"completion/complete": true, "logging/setLevel": true, "roots/list": true,
@@ -466,7 +466,7 @@ func (s *server) toolLabel(tool string) string {
 }
 
 func (s *server) Notes() []string {
-	return []string{fmt.Sprintf("mcp: proxies %s over %s; tool calls are judged by this lane's rules", s.lane.Upstream, s.lane.Transport)}
+	return []string{fmt.Sprintf("mcp: proxies %s over %s; tool calls, resource reads, prompts and lists are judged by this lane's rules", s.lane.Upstream, s.lane.Transport)}
 }
 
 // EndSessions implements daemon.MCPGatewayServer: every open sidecar session
@@ -657,8 +657,73 @@ func (c *hoopCheck) request(ctx context.Context, ls daemon.MCPLaneSession, m *in
 		if !v.Allowed {
 			return deniedToolResult(m.Env, v)
 		}
+	case mcp.MethodResourcesList, methodResourceTemplatesList, mcp.MethodResourcesRead,
+		mcp.MethodPromptsList, mcp.MethodPromptsGet:
+		req, err := mcpRequest(m.Env.Method, m.Env.Params)
+		if err != nil {
+			ls.Record(ctx, "mcp_invalid_params", map[string]string{"method": m.Env.Method, "reason": err.Error()})
+			return inspect.Denyf(m.Env, codeInvalidParams, checkName, "invalid "+m.Env.Method+" params: "+err.Error())
+		}
+		if v := ls.Request(ctx, req); !v.Allowed {
+			return deniedRequest(m.Env, v)
+		}
 	}
 	return inspect.AllowAll
+}
+
+const methodResourceTemplatesList = "resources/templates/list"
+
+// mcpRequest reads the URI of a resources/read, and the name and arguments of
+// a prompts/get, by their exact keys, as toolCallParams reads a tool call.
+func mcpRequest(method string, params json.RawMessage) (daemon.MCPRequest, error) {
+	req := daemon.MCPRequest{Method: method}
+	key := ""
+	switch method {
+	case mcp.MethodResourcesRead:
+		key = "uri"
+	case mcp.MethodPromptsGet:
+		key = "name"
+	default:
+		return req, nil
+	}
+	fields, err := exactParams(params, key, "arguments")
+	if err != nil {
+		return req, err
+	}
+	if err := json.Unmarshal(fields[key], &req.Name); err != nil || req.Name == "" {
+		return req, fmt.Errorf("a string %s is required", key)
+	}
+	if args, ok := fields["arguments"]; ok && method == mcp.MethodPromptsGet {
+		if req.Args, err = canonicalJSON(args); err != nil {
+			return req, fmt.Errorf("arguments: %w", err)
+		}
+	}
+	return req, nil
+}
+
+// canonicalJSON re-encodes v with its string escapes decoded, so a guardrail
+// reads a word written with JSON escapes as the server does. A null is no
+// value.
+func canonicalJSON(v json.RawMessage) (json.RawMessage, error) {
+	if err := repeatedKey(v); err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(v))
+	dec.UseNumber()
+	var x any
+	if err := dec.Decode(&x); err != nil {
+		return nil, err
+	}
+	if x == nil {
+		return nil, nil
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(x); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }
 
 const metaHidden = "hoop.hidden_tools"
@@ -703,8 +768,17 @@ func (c *hideCheck) Inspect(ctx context.Context, ms inspect.Session, m *inspect.
 	if m.Dir == inspect.C2S && m.Env.Method == mcp.MethodToolsCall {
 		return c.call(ctx, ms, m)
 	}
-	if m.Dir != inspect.S2C || m.CorrelatedMethod != mcp.MethodToolsList ||
-		!m.Env.IsResponse() || m.Env.Error != nil || len(m.Env.Result) == 0 {
+	if m.Dir != inspect.S2C || !m.Env.IsResponse() {
+		return inspect.AllowAll
+	}
+	switch m.CorrelatedMethod {
+	case mcp.MethodResourcesList, mcp.MethodPromptsList:
+		return c.list(ctx, ms, m)
+	case mcp.MethodToolsList:
+	default:
+		return inspect.AllowAll
+	}
+	if m.Env.Error != nil || len(m.Env.Result) == 0 {
 		return inspect.AllowAll
 	}
 	ls, err := c.s.laneSession(ctx, ms)
@@ -720,6 +794,24 @@ func (c *hideCheck) Inspect(ctx context.Context, ms inspect.Session, m *inspect.
 		sessionHidden(ms).put(m.Env.ID.Key(), hidden)
 	}
 	return inspect.AllowAll
+}
+
+func (c *hideCheck) list(ctx context.Context, ms inspect.Session, m *inspect.Msg) inspect.Decision {
+	_, folded := m.Env.FoldedField()
+	if !folded && (len(m.Env.Result) == 0 || bytes.Equal(m.Env.Result, []byte("null"))) {
+		return inspect.AllowAll // an error alone
+	}
+	ls, err := c.s.laneSession(ctx, ms)
+	if err != nil {
+		return inspect.AllowAll // hoopCheck refuses the message
+	}
+	if !ls.HidesFrom(m.CorrelatedMethod) {
+		return inspect.AllowAll
+	}
+	if m.CorrelatedMethod == mcp.MethodPromptsList {
+		return hideEntries(ctx, ls, m, "prompts", "name", ls.HiddenPrompt)
+	}
+	return hideEntries(ctx, ls, m, "resources", "uri", ls.HiddenResource)
 }
 
 func (c *hideCheck) call(ctx context.Context, ms inspect.Session, m *inspect.Msg) inspect.Decision {
@@ -761,10 +853,94 @@ func invalidParams(m *inspect.Msg, err error) inspect.Decision {
 // case, are refused: a later check and the server could each read a
 // different value, and judge one tool while the server runs another.
 func toolCallParams(params json.RawMessage) (string, json.RawMessage, error) {
-	notObject := errors.New("params are not an object")
-	dec := json.NewDecoder(bytes.NewReader(params))
+	fields, err := exactParams(params, "name", "arguments")
+	if err != nil {
+		return "", nil, err
+	}
+	var name string
+	if err := json.Unmarshal(fields["name"], &name); err != nil || name == "" {
+		return "", nil, errors.New("a tool name is required")
+	}
+	return name, fields["arguments"], nil
+}
+
+// repeatedKey refuses a key that repeats in one object of v, at any depth:
+// decoding keeps its last value, and a server may read the first.
+func repeatedKey(v json.RawMessage) error {
+	type object struct {
+		keys    map[string]bool
+		wantKey bool
+	}
+	var stack []*object // nil for an array
+	valueEnded := func() {
+		if n := len(stack); n > 0 && stack[n-1] != nil {
+			stack[n-1].wantKey = true
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(v))
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if n := len(stack); n > 0 && stack[n-1] != nil && stack[n-1].wantKey {
+			if tok == json.Delim('}') {
+				stack = stack[:n-1]
+				valueEnded()
+				continue
+			}
+			k, _ := tok.(string)
+			if stack[n-1].keys[k] {
+				return errors.New("an argument key repeats")
+			}
+			stack[n-1].keys[k], stack[n-1].wantKey = true, false
+			continue
+		}
+		switch tok {
+		case json.Delim('{'):
+			stack = append(stack, &object{keys: map[string]bool{}, wantKey: true})
+		case json.Delim('['):
+			stack = append(stack, nil)
+		case json.Delim(']'):
+			stack = stack[:len(stack)-1]
+			valueEnded()
+		default:
+			valueEnded()
+		}
+	}
+}
+
+// exactParams reads params as an object, as exactFields does.
+func exactParams(params json.RawMessage, known ...string) (map[string]json.RawMessage, error) {
+	return exactFields(params, errors.New("params are not an object"), known...)
+}
+
+// exactFields reads raw as an object, refusing a key that repeats exactly or
+// in another case, and a key that spells one of known in another case: a
+// server or client that matches keys without case would read it, and the lane
+// would not.
+func exactFields(raw json.RawMessage, notObject error, known ...string) (map[string]json.RawMessage, error) {
+	fields, err := exactObject(raw, notObject)
+	if err != nil {
+		return nil, err
+	}
+	for k := range fields {
+		for _, want := range known {
+			if k != want && foldKey(k) == foldKey(want) {
+				return nil, fmt.Errorf("key %q is %q in another case", k, want)
+			}
+		}
+	}
+	return fields, nil
+}
+
+func exactObject(raw json.RawMessage, notObject error) (map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return "", nil, notObject
+		return nil, notObject
 	}
 	fields := map[string]json.RawMessage{}
 	seen := map[string]string{}
@@ -772,33 +948,29 @@ func toolCallParams(params json.RawMessage) (string, json.RawMessage, error) {
 		tok, err := dec.Token()
 		k, isKey := tok.(string)
 		if err != nil || !isKey {
-			return "", nil, notObject
+			return nil, notObject
 		}
 		var v json.RawMessage
 		if err := dec.Decode(&v); err != nil {
-			return "", nil, notObject
+			return nil, notObject
 		}
 		f := foldKey(k)
 		if prev, dup := seen[f]; dup {
 			if prev == k {
-				return "", nil, fmt.Errorf("key %q appears twice", k)
+				return nil, fmt.Errorf("key %q appears twice", k)
 			}
-			return "", nil, fmt.Errorf("keys %q and %q differ only in case", prev, k)
+			return nil, fmt.Errorf("keys %q and %q differ only in case", prev, k)
 		}
 		seen[f] = k
 		fields[k] = v
 	}
 	if _, err := dec.Token(); err != nil {
-		return "", nil, notObject
+		return nil, notObject
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return "", nil, notObject
+		return nil, notObject
 	}
-	var name string
-	if err := json.Unmarshal(fields["name"], &name); err != nil || name == "" {
-		return "", nil, errors.New("a tool name is required")
-	}
-	return name, fields["arguments"], nil
+	return fields, nil
 }
 
 // foldKey maps s to one member of its case-fold class: two strings are equal
@@ -855,6 +1027,58 @@ func hideTools(ls daemon.MCPLaneSession, m *inspect.Msg) (names, hidden []string
 	return names, hidden, nil
 }
 
+// hideEntries drops from a resources/list or prompts/list result every entry
+// hidden reports, by its key, keeping the rest of the result as it came. A
+// list it cannot read is withheld: it could not hide what a rule denies. So
+// is one a client could read another way: a response with an error beside
+// its result, or a key that repeats or differs only in case.
+func hideEntries(ctx context.Context, ls daemon.MCPLaneSession, m *inspect.Msg, field, key string, hidden func(string) bool) inspect.Decision {
+	unreadable := func(err error) inspect.Decision {
+		ls.Record(ctx, "mcp_list_unreadable", map[string]string{"method": m.CorrelatedMethod, "reason": err.Error()})
+		return inspect.Decision{Verdict: inspect.Deny, Reason: m.CorrelatedMethod + " result unreadable: " + err.Error(), Rule: checkName}
+	}
+	if k, folded := m.Env.FoldedField(); folded {
+		return unreadable(fmt.Errorf("response key %q differs from a standard key only in case", k))
+	}
+	if m.Env.Error != nil {
+		return unreadable(errors.New("the response carries both a result and an error"))
+	}
+	result, err := exactFields(m.Env.Result, errors.New("the result is not an object"), field)
+	if err != nil {
+		return unreadable(err)
+	}
+	var raw []json.RawMessage
+	if err := json.Unmarshal(result[field], &raw); err != nil {
+		return unreadable(fmt.Errorf("%s: %w", field, err))
+	}
+	kept := make([]json.RawMessage, 0, len(raw))
+	for _, entry := range raw {
+		var name string
+		fields, err := exactFields(entry, errors.New("an entry is not an object"), key)
+		if err != nil {
+			return unreadable(err)
+		}
+		if err := json.Unmarshal(fields[key], &name); err != nil || name == "" {
+			return unreadable(fmt.Errorf("an entry without a string %s", key))
+		}
+		if !hidden(name) {
+			kept = append(kept, entry)
+		}
+	}
+	if len(kept) == len(raw) {
+		return inspect.AllowAll
+	}
+	if result[field], err = json.Marshal(kept); err != nil {
+		return unreadable(err)
+	}
+	out, err := json.Marshal(result)
+	if err != nil {
+		return unreadable(err)
+	}
+	m.Env.Result = out
+	return inspect.AllowAll
+}
+
 // catalogTools reads the tools of a tools/list result for the catalog
 // statement.
 func catalogTools(result json.RawMessage) ([]daemon.MCPToolInfo, error) {
@@ -902,7 +1126,28 @@ func unreadableCatalog(ctx context.Context, ls daemon.MCPLaneSession, err error)
 // deniedToolResult answers a refused tools/call with a tool result that has
 // isError set: MCP reports a failed call as a result, so the model sees it.
 func deniedToolResult(req *jsonrpc.Message, v daemon.MCPVerdict) inspect.Decision {
-	msg := "denied by the hoop sidecar"
+	msg, text := denial(v)
+	reply, err := jsonrpc.NewResult(req.ID, map[string]any{
+		"content": []map[string]any{{"type": "text", "text": text}},
+		"isError": true,
+	})
+	if err != nil {
+		return inspect.Denyf(req, jsonrpc.CodePolicyDenied, checkName, msg)
+	}
+	return inspect.Decision{Verdict: inspect.Deny, Reply: reply, Reason: msg, Rule: checkName}
+}
+
+// deniedRequest answers a refused list, resources/read or prompts/get with a
+// JSON-RPC error: only a tool call has a result that reports a failure.
+func deniedRequest(req *jsonrpc.Message, v daemon.MCPVerdict) inspect.Decision {
+	msg, text := denial(v)
+	return inspect.Decision{Verdict: inspect.Deny, Reply: jsonrpc.NewError(req.ID, jsonrpc.CodePolicyDenied, text), Reason: msg, Rule: checkName}
+}
+
+// denial words a verdict: msg for the trail, text, with the detail, for the
+// client.
+func denial(v daemon.MCPVerdict) (msg, text string) {
+	msg = "denied by the hoop sidecar"
 	if v.Held {
 		msg = "held for approval by the hoop sidecar"
 	}
@@ -912,14 +1157,11 @@ func deniedToolResult(req *jsonrpc.Message, v daemon.MCPVerdict) inspect.Decisio
 	if v.Message != "" {
 		msg += ": " + v.Message
 	}
-	reply, err := jsonrpc.NewResult(req.ID, map[string]any{
-		"content": []map[string]any{{"type": "text", "text": msg}},
-		"isError": true,
-	})
-	if err != nil {
-		return inspect.Denyf(req, jsonrpc.CodePolicyDenied, checkName, msg)
+	text = msg
+	if v.Detail != "" {
+		text += ": " + v.Detail
 	}
-	return inspect.Decision{Verdict: inspect.Deny, Reply: reply, Reason: msg, Rule: checkName}
+	return msg, text
 }
 
 func (c *hoopCheck) response(ctx context.Context, ls daemon.MCPLaneSession, ms inspect.Session, m *inspect.Msg) inspect.Decision {
