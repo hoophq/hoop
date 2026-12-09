@@ -21,7 +21,7 @@ module github.com/hoophq/hoop/sidecar
 
 go 1.26.10
 
-require github.com/hoophq/libhoop v0.0.0-20261209183455-0bae28298f78
+require github.com/hoophq/libhoop v0.0.0-20261209212728-32eab8cf42e4
 
 require (
 	cloud.google.com/go/auth v0.20.0 // indirect

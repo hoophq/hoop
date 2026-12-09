@@ -19,7 +19,7 @@ require (
 )
 
 require (
-	github.com/hoophq/libhoop v0.0.0-20261209183455-0bae28298f78 // indirect
+	github.com/hoophq/libhoop v0.0.0-20261209212728-32eab8cf42e4 // indirect
 	golang.org/x/sys v0.47.0 // indirect
 )
 
