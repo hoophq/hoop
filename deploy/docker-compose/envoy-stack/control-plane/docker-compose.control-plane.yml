@@ -1,0 +1,94 @@
+# Overlay: a control plane and one sidecar it manages, both pushing OTLP to
+# the base stack's collector. Bring it up with ./control-plane/run.sh, which
+# builds the `hoop` binary, starts the base stack with this file, seeds the
+# control plane and then starts the profile `managed`.
+#
+# The control plane and the managed sidecar are the `hoop` binary built from
+# this tree for linux (control-plane/bin/hoop), mounted into alpine. The
+# control plane pushes its metrics with HOOP_OTEL_EXPORTER_OTLP_ENDPOINT
+# (control-plane.env); the sidecar with the `telemetry` block of the
+# configuration the control plane serves it (sidecar-config.json).
+
+services:
+  # The control plane's own database. tmpfs: ./control-plane/run.sh down
+  # leaves nothing behind.
+  cp-db:
+    image: postgres:16-alpine
+    networks: [inspect]
+    environment:
+      POSTGRES_USER: hoop
+      POSTGRES_PASSWORD: hoop
+      POSTGRES_DB: hoop
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hoop -d hoop"]
+      interval: "2s"
+      timeout: "5s"
+      retries: 30
+
+  control-plane:
+    image: alpine:3.20
+    networks: [inspect]
+    command: ["hoop", "start", "control-plane"]
+    env_file: [control-plane/control-plane.env]
+    environment:
+      API_URL: http://127.0.0.1:${CONTROL_PLANE_PORT:-18009}
+    volumes:
+      - ./control-plane/bin/hoop:/usr/local/bin/hoop:ro
+    ports:
+      - "127.0.0.1:${CONTROL_PLANE_PORT:-18009}:8009"   # API and UI
+    depends_on:
+      cp-db: { condition: service_healthy }
+      otel-collector: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8009/api/healthz"]
+      interval: "2s"
+      timeout: "5s"
+      retries: 60
+      start_period: "10s"
+
+  # Its token comes from the seed (control-plane/.state/sidecar.env), so it
+  # starts only after it: the profile keeps `compose up` from starting it
+  # first.
+  managed-sidecar:
+    profiles: [managed]
+    image: alpine:3.20
+    networks: [inspect]
+    command: ["hoop", "start", "sidecar"]
+    env_file:
+      # Absent until the seed: compose reads it at every command.
+      - path: control-plane/.state/sidecar.env
+        required: false
+    environment:
+      HOOP_CONTROL_PLANE_URL: http://control-plane:8009
+    volumes:
+      - ./control-plane/bin/hoop:/usr/local/bin/hoop:ro
+    depends_on:
+      control-plane: { condition: service_healthy }
+      httpbin: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:19000/healthz"]
+      interval: "2s"
+      timeout: "5s"
+      retries: 30
+
+  # Five requests a second through the managed lane, one in twenty refused
+  # by its guardrail, so "statements / s" has a level to hold while the
+  # control plane is down.
+  traffic:
+    profiles: [managed]
+    image: alpine:3.20
+    networks: [inspect]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        i=0
+        while :; do
+          i=$$((i + 1))
+          path=/get
+          [ $$((i % 20)) -eq 0 ] && path=/admin/users
+          wget -q -O /dev/null "http://managed-sidecar:18080$$path" 2>/dev/null || true
+          sleep 0.2
+        done
+    depends_on:
+      managed-sidecar: { condition: service_healthy }

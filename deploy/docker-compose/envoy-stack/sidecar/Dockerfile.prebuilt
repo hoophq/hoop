@@ -1,0 +1,21 @@
+# hoop-inspect image for the envoy stack: a binary built on the host.
+#
+# ../run.sh builds sidecar/cmd for linux into bin/hoop-inspect with the
+# developer's Go credentials, because the codecs live in the private
+# libhoop and libhoop-ica modules. This image only copies it: the Docker
+# build fetches no module and holds no credential.
+#
+# Build via ../run.sh, which builds the binary first.
+
+FROM alpine:3.20
+# curl only so the compose healthcheck can hit /healthz.
+RUN apk add --no-cache curl ca-certificates
+
+# Non-root: the process needs no privileges. It binds high ports and reads a
+# config file, nothing else.
+RUN adduser -D -u 10001 inspect
+COPY bin/hoop-inspect /usr/local/bin/hoop-inspect
+USER inspect
+
+ENTRYPOINT ["/usr/local/bin/hoop-inspect"]
+CMD ["-config", "/etc/hoop-inspect/config.yaml"]

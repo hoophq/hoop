@@ -170,7 +170,8 @@ config:
   # session event ingest, database pool, API latency) to an OTLP collector.
   # Off while the endpoint is empty. Nothing scrapes the gateway. The names
   # are the standard OTEL_* ones with a HOOP_ prefix: a platform can inject
-  # the standard ones into every pod. A malformed value stops startup.
+  # the standard ones into every pod. A malformed value is ignored with a warning;
+  # an invalid endpoint or an unusable CA file turns the export off.
   # HOOP_OTEL_EXPORTER_OTLP_ENDPOINT: 'otel-collector:4317'   # a URL, or host:port for grpc
   # HOOP_OTEL_EXPORTER_OTLP_PROTOCOL: 'grpc'                  # grpc | http/protobuf
   # HOOP_OTEL_EXPORTER_OTLP_HEADERS: ''                       # k=v,k2=v2, values URL-encoded
@@ -180,6 +181,7 @@ config:
   # HOOP_OTEL_METRIC_EXPORT_INTERVAL: '60000'                 # milliseconds between exports
   # HOOP_OTEL_TRACES_SAMPLER: ''                              # empty sends no spans; e.g. parentbased_traceidratio
   # HOOP_OTEL_TRACES_SAMPLER_ARG: ''                          # the ratio, 0 to 1
+  # HOOP_OTEL_LOGS_EXPORTER: ''                               # none (default) | otlp: one log record per audit log row; needs the endpoint
   # HOOP_OTEL_SERVICE_NAME: 'hoop-gateway'
   # HOOP_OTEL_RESOURCE_ATTRIBUTES: ''                         # e.g. deployment.environment=prod
   # Data masking provider: 'mspresidio' (or dataMasking.enabled above),

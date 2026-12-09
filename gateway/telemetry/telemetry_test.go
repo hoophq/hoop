@@ -33,7 +33,7 @@ func startTest(t *testing.T, db *sql.DB, traces bool) (*sdkmetric.ManualReader, 
 		rec = tracetest.NewSpanRecorder()
 		spans = rec
 	}
-	e, err := newExporter(buildResource(&appconfig.OTLPExport{}, "test"), reader, spans, sdktrace.AlwaysSample(), db)
+	e, err := newExporter(buildResource(&appconfig.OTLPExport{}, "test"), reader, spans, nil, sdktrace.AlwaysSample(), db)
 	require.NoError(t, err)
 	current.Store(e)
 	t.Cleanup(func() { require.NoError(t, Shutdown(context.Background())) })

@@ -373,15 +373,18 @@ func validateSpecForLane(kind SidecarRuleKind, ruleName string, spec json.RawMes
 
 	switch kind {
 	case SidecarRuleGuardrail:
-		if !isSSH {
-			return nil
-		}
 		var block daemon.GuardrailsConfig
 		if err := decodeSpec(spec, &block); err != nil {
 			return fmt.Errorf("guardrail rule %q: %w", ruleName, err)
 		}
-		// The daemon's own list of what an ssh lane cannot read.
-		if problems := policy.ValidateForSSH(block.Rules); len(problems) > 0 {
+		// The daemon's own lists: what an ssh lane cannot read, and the
+		// resource patterns a grpc or spanner lane cannot reach.
+		var problems []string
+		if isSSH {
+			problems = policy.ValidateForSSH(block.Rules)
+		}
+		problems = append(problems, daemon.ValidateRuleResourcesOnLane(block.Rules, lane)...)
+		if len(problems) > 0 {
 			return fmt.Errorf("guardrail rule %q cannot run on %s: %s",
 				ruleName, where, strings.Join(problems, "; "))
 		}

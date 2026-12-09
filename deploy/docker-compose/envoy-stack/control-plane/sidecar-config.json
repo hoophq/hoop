@@ -1,0 +1,24 @@
+{
+  "log_level": "info",
+  "admin": {"listen": "0.0.0.0:19000", "api_listen": "127.0.0.1:19002"},
+  "telemetry": {
+    "otlp": {"endpoint": "otel-collector:4317", "insecure": true},
+    "resource": {"deployment.environment": "envoy-stack"},
+    "metrics": {"interval_sec": 5},
+    "events": {"enabled": true}
+  },
+  "listeners": [
+    {
+      "name": "cp-httpbin",
+      "protocol": "http",
+      "listen": "0.0.0.0:18080",
+      "upstream": "httpbin:8080",
+      "guardrails": {
+        "rules": [
+          {"name": "no-admin-api", "type": "http_resource", "resources": ["/admin/**"],
+           "message": "the admin API is not reachable through this proxy"}
+        ]
+      }
+    }
+  ]
+}

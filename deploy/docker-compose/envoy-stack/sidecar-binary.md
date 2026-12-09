@@ -572,7 +572,7 @@ statement text is there either way.
 
 - [`sidecar/README.md`](../../../sidecar/README.md) — full config reference,
   every rule type, masking strategies, unix sockets, upstream TLS, OPA.
-- [`deploy/docker-compose/envoy-stack`](../deploy/docker-compose/envoy-stack) —
+- [`deploy/docker-compose/envoy-stack`](./README.md):
   a runnable stack: Envoy terminating TLS, OPA answering reachability, the
   relay behind it, Postgres and an HTTP service behind that. `./run.sh` then
   `./demo.sh`.

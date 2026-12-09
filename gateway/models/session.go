@@ -135,9 +135,14 @@ type SessionOption struct {
 	// the tags it selects. Same syntax as the connection tag_selector; blank
 	// is unset.
 	TagSelector string
-	Offset      int
-	Limit       int
-	CountMode   SessionCountMode
+	// SidecarID and Listener read metadata.sidecar, and keep sidecar sessions
+	// only. Denied keeps sessions with at least one guardrails_info entry.
+	SidecarID string
+	Listener  string
+	Denied    bool
+	Offset    int
+	Limit     int
+	CountMode SessionCountMode
 }
 
 func NewSessionOption() SessionOption {
@@ -455,6 +460,15 @@ const (
 	sessionListDateRangeCondition      = `s.created_at BETWEEN @start_date AND @end_date`
 )
 
+// Literal predicates: index_sessions_sidecar and index_sessions_denied are
+// partial, and a bind parameter hides the value the planner must prove.
+const (
+	sessionListSidecarOriginCondition = `s.origin = '` + proto.SessionOriginSidecar + `'`
+	sessionListSidecarIDCondition     = `s.metadata->'sidecar'->>'id' = @sidecar_id`
+	sessionListListenerCondition      = `s.metadata->'sidecar'->>'listener' = @listener`
+	sessionListDeniedCondition        = `s.guardrails_info @> '[{}]'::jsonb`
+)
+
 // Status and verb are emitted as one literal per enum label, never compared to
 // a bind parameter: under a generic plan a parameter hides the value, and the
 // planner then cannot prove the predicate of the partial index_sessions_open.
@@ -689,8 +703,8 @@ func newSessionListShape(isAuditorOrAdmin bool, opt SessionOption) sessionListSh
 	if len(opt.JiraIssueKey) > 0 {
 		sh.sessionConditions = append(sh.sessionConditions, sessionListJiraCondition)
 	}
-	// The guard keyed off start_date alone; end_date is defaulted to now by the
-	// caller whenever start_date is set.
+	// The guard keyed off start_date alone; the caller fills the open end of the
+	// range (sessionapi.DefaultDateRange).
 	if opt.StartDate.Valid {
 		sh.sessionConditions = append(sh.sessionConditions, sessionListDateRangeCondition)
 	}
@@ -707,6 +721,18 @@ func newSessionListShape(isAuditorOrAdmin bool, opt SessionOption) sessionListSh
 	}
 	if hasTagSelectorConditions(opt.TagSelector) {
 		sh.sessionConditions = append(sh.sessionConditions, sessionListTagSelectorCondition)
+	}
+	if opt.SidecarID != "" || opt.Listener != "" {
+		sh.sessionConditions = append(sh.sessionConditions, sessionListSidecarOriginCondition)
+	}
+	if opt.SidecarID != "" {
+		sh.sessionConditions = append(sh.sessionConditions, sessionListSidecarIDCondition)
+	}
+	if opt.Listener != "" {
+		sh.sessionConditions = append(sh.sessionConditions, sessionListListenerCondition)
+	}
+	if opt.Denied {
+		sh.sessionConditions = append(sh.sessionConditions, sessionListDeniedCondition)
 	}
 	sh.needsReviews = !sh.isAdmin || sh.reviewStatusActive || sh.approverActive
 
@@ -834,6 +860,8 @@ func ListSessions(orgID string, userId string, isAuditorOrAdmin bool, opt Sessio
 		"end_date":              opt.EndDate,
 		"input_pattern":         sessionInputPattern(opt.Input),
 		"tag_selector":          tagSelectorJSON,
+		"sidecar_id":            opt.SidecarID,
+		"listener":              opt.Listener,
 		"user_id":               userId,
 		// One more row than the caller asked for: its presence is what proves
 		// there is a next page, without a second query and without relying on
@@ -903,12 +931,14 @@ func ListSessions(orgID string, userId string, isAuditorOrAdmin bool, opt Sessio
 			OFFSET @offset
 		)
 		-- metadata.sidecar.ai_decisions holds up to 256 KiB per session and only
-		-- the details page shows it, so the list leaves it out.
+		-- the details page shows it, so the list leaves it out. The same for the
+		-- ai_analysis steps: the list reads only its action (the verdict).
 		SELECT
 			s.id, s.org_id, s.connection, s.connection_type, s.connection_subtype, s.connection_tags, s.verb, s.recording_format, s.labels, s.exit_code,
 			s.user_id, s.user_name, s.user_email, s.status, s.metadata #- '{sidecar,ai_decisions}' AS metadata, s.integrations_metadata, s.metrics, s.session_batch_id,
 			s.machine_identity_id, s.identity_type, s.correlation_id, s.origin,
 			metrics->>'event_size' AS blob_stream_size, s.blob_input_id, s.blob_stream_id, s.guardrails_info,
+			s.ai_analysis #- '{steps}' AS ai_analysis,
 			octet_length(b.blob_stream::text) - 4 AS blob_input_size,
 			c.resource_name,
 			CASE

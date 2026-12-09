@@ -2,6 +2,7 @@ package openshell
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -145,11 +146,47 @@ type ProfileStore struct {
 	lastMod  time.Time
 	lastSize int64
 	cancel   context.CancelFunc
+	// served is whether the document that names the file is one a control
+	// plane served: the file then compiles as the release before ENG-1239
+	// did. Guarded by mu, which a load holds from reading it through the
+	// file read, the compile and the publish; SetServed takes mu too, so a
+	// handover lands between loads, never inside one. warned is the
+	// SHA-256 of the last file content whose patterns were warned about, so
+	// a reload of the same content says nothing new.
+	served bool
+	warned [sha256.Size]byte
+	// lastServed is the mode the last load of the file ran in, recorded
+	// with lastMod and lastSize before it compiles. A tick compiles again
+	// when the mode now differs, even if the file did not change, so the
+	// content loaded before a handover is checked again under the new
+	// mode. Recorded per attempt, so a strict load that refuses the file
+	// is not retried, and logged, on every tick.
+	lastServed bool
+	// Test hooks, nil in production. afterModeRead runs right after a load
+	// reads the mode, and afterPublish right after it publishes, both with
+	// mu held. beforeServedLock runs in SetServed right before it takes mu.
+	afterModeRead    func()
+	afterPublish     func()
+	beforeServedLock func()
 }
 
 // NewYAMLProfileStore loads profiles from path, or uses DefaultFileConfig when
-// path is empty.
+// path is empty. A rule resource pattern no request can reach as written
+// (ENG-1239) is refused, as in a sidecar config file.
 func NewYAMLProfileStore(path string, logger *slog.Logger) (*ProfileStore, error) {
+	return NewDocumentYAMLProfileStore(path, nil, logger)
+}
+
+// NewDocumentYAMLProfileStore is NewYAMLProfileStore for a profiles file a
+// sidecar document names. watch, when not nil, subscribes the store to
+// whether that document is one the control plane served: it calls its
+// argument with the current answer before it returns, and again on every
+// change (SetServed). The plane does not check profiles, and a file a
+// released sidecar ran keeps its content after the upgrade: while served,
+// such a pattern compiles as it did then, and each one is warned about once
+// per file content, at start and on the watcher's reloads. Otherwise the
+// file is held to the check.
+func NewDocumentYAMLProfileStore(path string, watch func(set func(served bool)), logger *slog.Logger) (*ProfileStore, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -157,20 +194,56 @@ func NewYAMLProfileStore(path string, logger *slog.Logger) (*ProfileStore, error
 		return NewStaticProfileStore(DefaultFileConfig(), logger)
 	}
 	s := &ProfileStore{path: path, logger: logger}
+	if watch != nil {
+		watch(s.SetServed)
+	}
 	if err := s.Reload(); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
-// NewStaticProfileStore builds an in-memory ProfileStore from fc.
+// SetServed sets whether the document that names the profiles file is one a
+// control plane served. It waits for a load that is running, so that load
+// completes in full under the mode it started with, and the next load uses
+// the new one. The running profiles stay until then.
+func (s *ProfileStore) SetServed(served bool) {
+	if s.beforeServedLock != nil {
+		s.beforeServedLock()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.served = served
+}
+
+// NewStaticProfileStore builds an in-memory ProfileStore from fc. A rule
+// resource pattern no request can reach as written (ENG-1239) is refused, as
+// in a sidecar config file.
 func NewStaticProfileStore(fc FileConfig, logger *slog.Logger) (*ProfileStore, error) {
+	return newStaticProfileStore(fc, logger, false)
+}
+
+// NewServedProfileStore is NewStaticProfileStore for profiles in a document
+// a control plane served. The plane does not check profiles at the save, so
+// it can serve one a released sidecar ran: such a pattern compiles as it did
+// then, and each one is warned about once, when the store is built. The
+// engine builds it once: a reload that changes the openshell block does not
+// rebuild it, it reports that a restart is required and keeps the running
+// block.
+func NewServedProfileStore(fc FileConfig, logger *slog.Logger) (*ProfileStore, error) {
+	return newStaticProfileStore(fc, logger, true)
+}
+
+func newStaticProfileStore(fc FileConfig, logger *slog.Logger, served bool) (*ProfileStore, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	snap, err := compileSnapshot(fc, 1)
+	snap, notes, err := compileSnapshot(fc, 1, served)
 	if err != nil {
 		return nil, err
+	}
+	for _, n := range notes {
+		logger.Warn(n)
 	}
 	s := &ProfileStore{logger: logger}
 	s.snap.Store(snap)
@@ -210,7 +283,7 @@ func (s *ProfileStore) reloadIfChanged() error {
 	if err != nil {
 		return nil
 	}
-	if st.ModTime().Equal(s.lastMod) && st.Size() == s.lastSize {
+	if st.ModTime().Equal(s.lastMod) && st.Size() == s.lastSize && s.served == s.lastServed {
 		return nil
 	}
 	return s.reloadLocked(st)
@@ -231,10 +304,16 @@ func (s *ProfileStore) Reload() error {
 }
 
 func (s *ProfileStore) reloadLocked(st os.FileInfo) error {
-	// Record attempted metadata before parsing so a broken edit warns once per
-	// file change instead of rebuilding detectors every poll tick.
+	// Record attempted metadata and mode before parsing so a broken or
+	// refused edit warns once per file change or mode change instead of
+	// rebuilding detectors every poll tick.
 	s.lastMod = st.ModTime()
 	s.lastSize = st.Size()
+	served := s.served
+	s.lastServed = served
+	if s.afterModeRead != nil {
+		s.afterModeRead()
+	}
 	data, err := os.ReadFile(s.path)
 	if err != nil {
 		return fmt.Errorf("openshell: read %s: %w", s.path, err)
@@ -247,11 +326,20 @@ func (s *ProfileStore) reloadLocked(st os.FileInfo) error {
 	if cur := s.snap.Load(); cur != nil {
 		gen = cur.generation + 1
 	}
-	next, err := compileSnapshot(fc, gen)
+	next, notes, err := compileSnapshot(fc, gen, served)
 	if err != nil {
 		return fmt.Errorf("openshell: compile %s: %w", s.path, err)
 	}
 	s.snap.Store(next)
+	if s.afterPublish != nil {
+		s.afterPublish()
+	}
+	if sum := sha256.Sum256(data); sum != s.warned {
+		s.warned = sum
+		for _, n := range notes {
+			s.logger.Warn(n, "path", s.path)
+		}
+	}
 	s.logger.Info("profile configuration applied", "path", s.path, "generation", gen, "profiles", len(next.profiles))
 	return nil
 }
@@ -289,19 +377,26 @@ func (s *ProfileStore) resolve(name string) (*compiledProfile, error) {
 	return prof, nil
 }
 
-func compileSnapshot(fc FileConfig, gen uint64) (*profileSnapshot, error) {
+// compileSnapshot compiles every profile of fc. served compiles a rule's
+// resource patterns as the release before ENG-1239 did and returns a note
+// for each one the check refuses; otherwise such a pattern is an error.
+func compileSnapshot(fc FileConfig, gen uint64, served bool) (*profileSnapshot, []string, error) {
 	if len(fc.Profiles) == 0 {
-		return nil, errors.New("at least one profile must be declared under profiles:")
+		return nil, nil, errors.New("at least one profile must be declared under profiles:")
 	}
 	compiled := make(map[string]*compiledProfile, len(fc.Profiles))
 	names := make([]string, 0, len(fc.Profiles))
+	var notes []string
 	for name, pc := range fc.Profiles {
 		if strings.TrimSpace(name) == "" {
-			return nil, errors.New("profile name cannot be empty")
+			return nil, nil, errors.New("profile name cannot be empty")
 		}
-		prof, err := compileProfile(name, pc)
+		prof, err := compileProfile(name, pc, served)
 		if err != nil {
-			return nil, fmt.Errorf("profile %q: %w", name, err)
+			return nil, nil, fmt.Errorf("profile %q: %w", name, err)
+		}
+		if served {
+			notes = append(notes, servedRuleNotes(name, pc)...)
 		}
 		compiled[name] = prof
 		names = append(names, name)
@@ -318,12 +413,40 @@ func compileSnapshot(fc FileConfig, gen uint64) (*profileSnapshot, error) {
 			def = names[0]
 		}
 	} else if _, ok := compiled[def]; !ok {
-		return nil, fmt.Errorf("default_profile %q is not defined in profiles", def)
+		return nil, nil, fmt.Errorf("default_profile %q is not defined in profiles", def)
 	}
-	return &profileSnapshot{defaultName: def, profiles: compiled, generation: gen}, nil
+	slices.Sort(notes)
+	return &profileSnapshot{defaultName: def, profiles: compiled, generation: gen}, notes, nil
 }
 
-func compileProfile(name string, pc ProfileConfig) (*compiledProfile, error) {
+// servedRuleNotes names each rule resource pattern of a served profile that
+// the resource-pattern check (ENG-1239) refuses in a file. An OpenShell
+// request is an HTTP request, so the check takes an http lane's reach.
+func servedRuleNotes(name string, pc ProfileConfig) []string {
+	raw, err := json.Marshal(pc.Rules)
+	if err != nil {
+		return nil
+	}
+	var rules []policy.Rule
+	if err := json.Unmarshal(raw, &rules); err != nil {
+		return nil
+	}
+	var notes []string
+	for _, r := range rules {
+		if r.Type != policy.MatchHTTPResource && r.Type != policy.MatchHTTPHeader {
+			continue
+		}
+		for _, p := range r.Resources {
+			if err := policy.ValidRulePattern(p, policy.RuleReach); err != nil {
+				notes = append(notes, fmt.Sprintf("openshell profile %q: rule %q: resource %q is refused in a "+
+					"config file (%v); it runs as before because the control plane served it", name, r.Name, p, err))
+			}
+		}
+	}
+	return notes
+}
+
+func compileProfile(name string, pc ProfileConfig, served bool) (*compiledProfile, error) {
 	reqAction, err := middleware.ParsePIIAction(pc.RequestPIIAction, middleware.PIIActionRedact)
 	if err != nil {
 		return nil, fmt.Errorf("request_pii_action: %w", err)
@@ -365,7 +488,15 @@ func compileProfile(name string, pc ProfileConfig) (*compiledProfile, error) {
 		if err := json.Unmarshal(rulesBytes, &rules); err != nil {
 			return nil, fmt.Errorf("decode rules: %w", err)
 		}
-		rs, err := policy.NewRulesWithScanner(rules, det)
+		// A profile in a file is held to the resource-pattern check
+		// (ENG-1239), as a sidecar config file is. A served one compiles as
+		// the release before that check did: the plane does not check
+		// profiles at the save, so it can serve one a released sidecar ran.
+		compile := policy.NewRulesWithScanner
+		if served {
+			compile = policy.CompileRules
+		}
+		rs, err := compile(rules, det)
 		if err != nil {
 			return nil, fmt.Errorf("compile rules: %w", err)
 		}

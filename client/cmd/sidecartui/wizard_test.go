@@ -144,8 +144,11 @@ func TestEveryRuleTypeFormBuildsAValidRule(t *testing.T) {
 		policy.MatchHTTPHeader:   {"headers": "x-env=prod|staging"},
 		policy.MatchGRPCStatus:   {"statuses": "UNAVAILABLE"},
 		policy.MatchMetadata:     {"metadata": "grpc.method=DeleteUser|DropTable"},
+		policy.MatchMCPTool:      {"tools": "*delete*"},
+		policy.MatchMCPResource:  {"uris": "file:///etc/*"},
+		policy.MatchMCPPrompt:    {"prompts": "dump_*"},
 	}
-	for _, protocol := range []string{"postgres", "http", "grpc"} {
+	for _, protocol := range []string{"postgres", "http", "grpc", "mcp"} {
 		for _, typ := range ruleTypesFor(protocol, false) {
 			d, _ := newDraft(protocol, noMachine())
 			f := ruleForm(policy.Rule{Type: policy.MatchType(typ)}, protocol, false, true)
@@ -207,6 +210,34 @@ func TestTheMCPToolFormBuildsAValidRule(t *testing.T) {
 	}
 }
 
+// An mcp lane judges resources/read and prompts/get as get, so its rules can
+// name the operation.
+func TestAnMCPLaneOffersGet(t *testing.T) {
+	ops := opsFor("mcp")
+	for _, op := range []string{"call", "get", "show"} {
+		if !slices.Contains(ops, op) {
+			t.Errorf("opsFor(mcp) = %v, want %s", ops, op)
+		}
+	}
+	if slices.Contains(ops, "post") {
+		t.Errorf("opsFor(mcp) = %v offers an HTTP method", ops)
+	}
+}
+
+// A resource URI with a comma survives an edit and a save as one entry.
+func TestAResourceURIWithACommaRoundTrips(t *testing.T) {
+	in := policy.Rule{Name: "r", Type: policy.MatchMCPResource}
+	in.Resources = []string{"secret://db/a,b", "file:///etc/*"}
+	f := ruleForm(in, "mcp", false, false)
+	r, err := ruleFromForm(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(r.Resources, in.Resources) {
+		t.Errorf("resources = %q, want %q", r.Resources, in.Resources)
+	}
+}
+
 func TestMaskFormRoundTrips(t *testing.T) {
 	in := alcatraz.Rule{Name: "cards", Entities: []string{"CREDIT_CARD"}, Strategy: alcatraz.StrategyPartial, KeepLast: 4, MaskChar: '#'}
 	out, err := maskFromForm(maskForm(in, false))
@@ -239,6 +270,59 @@ func TestListenerFormReadsBackAndRefusesABadNumber(t *testing.T) {
 	d.listener.form.byID("max_conns").text = "lots"
 	if _, err := d.listener.value(); err == nil || !strings.Contains(err.Error(), "not a whole number") {
 		t.Errorf("err = %v, want one about the number", err)
+	}
+}
+
+// focusField moves the form's cursor onto the field id, as tab would.
+func focusField(t *testing.T, f *form, id string) {
+	t.Helper()
+	for i, x := range f.fields {
+		if x.id == id {
+			f.store()
+			f.cur = i
+			f.load()
+			return
+		}
+	}
+	t.Fatalf("no field %q", id)
+}
+
+// max_conns takes -1, unlimited, typed or pasted, and refuses a value below
+// it. Another integer field still takes no minus.
+func TestListenerFormTakesMaxConnsMinusOne(t *testing.T) {
+	d, err := newDraft("postgres", noMachine())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.listener.advanced.on = true
+	f := d.listener.form
+
+	focusField(t, f, "max_conns")
+	f.update(wkey("-"))
+	f.update(wkey("1"))
+	l, err := d.listener.value()
+	if err != nil || l.MaxConns != -1 {
+		t.Fatalf("typed -1: MaxConns = %d, err = %v; want -1", l.MaxConns, err)
+	}
+
+	f.input.SetValue("")
+	f.paste(tea.PasteMsg{Content: "-1"})
+	if l, err = d.listener.value(); err != nil || l.MaxConns != -1 {
+		t.Fatalf("pasted -1: MaxConns = %d, err = %v; want -1", l.MaxConns, err)
+	}
+
+	f.input.SetValue("")
+	f.update(wkey("-"))
+	f.update(wkey("2"))
+	if _, err := d.listener.value(); err == nil || !strings.Contains(err.Error(), "Max connections: -2 is below -1") {
+		t.Errorf("-2: err = %v, want a refusal naming the field", err)
+	}
+
+	focusField(t, f, "idle_timeout_sec")
+	f.update(wkey("-"))
+	f.update(wkey("5"))
+	if got := f.byID("idle_timeout_sec").text; got != "5" {
+		t.Errorf("idle_timeout_sec = %q, want the minus dropped", got)
 	}
 }
 

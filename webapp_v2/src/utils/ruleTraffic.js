@@ -30,11 +30,15 @@ const AGENT_BINDINGS = {
 }
 
 // Where a rule runs is where it is bound: agent resources, sidecar listeners, or both.
+// An analyzer rule bound to nothing yet, such as a sidecar rule saved before a
+// sidecar connects, runs where its form wrote it.
 export function ruleTraffic(kind, rule) {
   const agent = AGENT_BINDINGS[kind](rule ?? {})
   const sidecar = nonEmpty(rule?.sidecar_targets)
   if (agent && sidecar) return TRAFFIC_BOTH
-  return sidecar ? TRAFFIC_SIDECAR : TRAFFIC_AGENT
+  if (sidecar) return TRAFFIC_SIDECAR
+  if (!agent && kind === RULE_KIND_ANALYZER && ruleForm(kind, rule) === TRAFFIC_SIDECAR) return TRAFFIC_SIDECAR
+  return TRAFFIC_AGENT
 }
 
 // Which form edits a stored analyzer rule. A rule the agent runs opens the

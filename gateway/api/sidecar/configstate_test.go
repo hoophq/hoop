@@ -1,6 +1,7 @@
 package apisidecar
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -49,6 +50,36 @@ func TestConfigState(t *testing.T) {
 	for _, tc := range cases {
 		if got := configState(tc.row, now); got != tc.want {
 			t.Errorf("%s: config_state = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestStatusFollowsThePageOrder(t *testing.T) {
+	now := time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC)
+	seen := now.Add(-time.Minute)
+	str := func(s string) *string { return &s }
+	on := true
+
+	cases := []struct {
+		name string
+		row  models.Sidecar
+		want string
+	}{
+		{"refused before any check-in", models.Sidecar{LastOutcome: str("refused")}, configStateRefused},
+		{"not served before any check-in", models.Sidecar{LastOutcome: str(models.SidecarOutcomeNotServed)}, configStateNotServed},
+		{"never checked in", models.Sidecar{ServedRevision: str("r1")}, StatusWaiting},
+		{"checked in, nothing served", models.Sidecar{LastSeenAt: &seen}, StatusConnected},
+		{"runs its own file", models.Sidecar{LastSeenAt: &seen,
+			Configuration: models.SidecarConfiguration(daemon.Config{LoadFromDisk: &on})}, StatusConnected},
+		{"applied", models.Sidecar{LastSeenAt: &seen, ServedRevision: str("r1"), AppliedRevision: str("r1"),
+			LastOutcome: str("applied")}, configStateApplied},
+	}
+	for _, tc := range cases {
+		if got := Status(tc.row, now); got != tc.want {
+			t.Errorf("%s: status = %q, want %q", tc.name, got, tc.want)
+		}
+		if !slices.Contains(Statuses, tc.want) {
+			t.Errorf("%s: Statuses misses %q", tc.name, tc.want)
 		}
 	}
 }

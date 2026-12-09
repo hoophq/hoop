@@ -46,8 +46,8 @@ require (
 	github.com/hashicorp/go-uuid v1.0.3 // indirect
 	github.com/hoophq/alcatraz/ner v0.23.0 // indirect
 	github.com/hoophq/hoop-openshell v0.1.1 // indirect
-	github.com/hoophq/libhoop v0.0.0-20261201171747-1fb9e70c1f91 // indirect
-	github.com/hoophq/mcpproxy v0.2.1 // indirect
+	github.com/hoophq/libhoop v0.0.0-20261204180610-bb837bbef72c // indirect
+	github.com/hoophq/mcpproxy v0.3.0 // indirect
 	github.com/jcmturner/aescts/v2 v2.0.0 // indirect
 	github.com/jcmturner/dnsutils/v2 v2.0.0 // indirect
 	github.com/jcmturner/gofork v1.7.6 // indirect

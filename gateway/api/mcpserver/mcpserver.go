@@ -57,6 +57,7 @@ func New(releaseConnFn reviewapi.TransportReleaseConnectionFunc) *MCPServer {
 	registerSchemaTools(server)
 	registerAttributeTools(server)
 	registerAccessControlTools(server)
+	registerSidecarTools(server)
 
 	mcpHandler := mcp.NewStreamableHTTPHandler(
 		func(r *http.Request) *mcp.Server { return server },

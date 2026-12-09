@@ -176,14 +176,14 @@ func TestEachAIRuleSettingIsRefusedOrWarned(t *testing.T) {
 			Guardrails: []policy.Rule{{Type: policy.MatchDenyWords, Words: []string{"x"}}, {Name: "a"}, {Name: "a"}},
 			Mask:       json.RawMessage(`[{"entities":["EMAIL_ADDRESS"]},{"name":"m"},{"name":"m"}]`),
 		}
-		p := lib.validate()
+		p := lib.validate(false)
 		for _, want := range []string{"rule_library.guardrails[0] has no name", `guardrails names "a" twice`,
 			"rule_library.mask[0] has no name", `mask names "m" twice`} {
 			if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, want) }) {
 				t.Errorf("problems %v lack %q", p, want)
 			}
 		}
-		if p := (&RuleLibrary{Mask: json.RawMessage(`{"name":"m"}`)}).validate(); len(p) != 1 {
+		if p := (&RuleLibrary{Mask: json.RawMessage(`{"name":"m"}`)}).validate(false); len(p) != 1 {
 			t.Errorf("a mask that is not a list: %v", p)
 		}
 	})

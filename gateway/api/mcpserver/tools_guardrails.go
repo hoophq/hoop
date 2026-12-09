@@ -6,7 +6,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hoophq/hoop/gateway/api/openapi"
+	"github.com/hoophq/hoop/gateway/api/sidecarbind"
 	"github.com/hoophq/hoop/gateway/models"
+	"github.com/hoophq/hoop/gateway/services"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -84,10 +87,14 @@ func guardrailsListHandler(ctx context.Context, _ *mcp.CallToolRequest, _ guardr
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed listing guardrail rules: %w", err)
 	}
+	targets, err := sidecarbind.LoadAll(models.DB, sc.GetOrgID(), services.SidecarRuleGuardrail)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	result := make([]map[string]any, 0, len(rules))
 	for _, rule := range rules {
-		result = append(result, guardrailToMap(rule))
+		result = append(result, guardrailToMap(rule, targets[rule.Name]))
 	}
 	return jsonResult(result)
 }
@@ -108,8 +115,12 @@ func guardrailsGetHandler(ctx context.Context, _ *mcp.CallToolRequest, args guar
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed fetching guardrail rule: %w", err)
 	}
+	targets, err := sidecarbind.Load(models.DB, sc.GetOrgID(), services.SidecarRuleGuardrail, rule.Name)
+	if err != nil {
+		return nil, nil, err
+	}
 
-	return jsonResult(guardrailToMap(rule))
+	return jsonResult(guardrailToMap(rule, targets))
 }
 
 func guardrailsCreateHandler(ctx context.Context, _ *mcp.CallToolRequest, args guardrailsCreateInput) (*mcp.CallToolResult, any, error) {
@@ -143,7 +154,7 @@ func guardrailsCreateHandler(ctx context.Context, _ *mcp.CallToolRequest, args g
 	}
 
 	rule.ConnectionIDs = validConnectionIDs
-	return jsonResult(guardrailToMap(rule))
+	return jsonResult(guardrailToMap(rule, nil))
 }
 
 func guardrailsUpdateHandler(ctx context.Context, _ *mcp.CallToolRequest, args guardrailsUpdateInput) (*mcp.CallToolResult, any, error) {
@@ -155,6 +166,17 @@ func guardrailsUpdateHandler(ctx context.Context, _ *mcp.CallToolRequest, args g
 		return errResult("admin access required"), nil, nil
 	}
 
+	existing, err := models.GetGuardRailRules(sc.GetOrgID(), args.ID)
+	if err == models.ErrNotFound {
+		return errResult("guardrail rule not found"), nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed fetching guardrail rule: %w", err)
+	}
+	if msg := ruleOwnerRefusal(sc.GetOrgID(), existing.ManagedBy, existing.RulepackID, "modified"); msg != "" {
+		return errResult(msg), nil, nil
+	}
+
 	validConnectionIDs := filterEmptyStrings(args.ConnectionIDs)
 
 	rule := &models.GuardRailRules{
@@ -164,19 +186,25 @@ func guardrailsUpdateHandler(ctx context.Context, _ *mcp.CallToolRequest, args g
 		Description: args.Description,
 		Input:       args.Input,
 		Output:      args.Output,
+		SidecarSpec: existing.SidecarSpec,
+		RulepackID:  existing.RulepackID,
 		UpdatedAt:   time.Now().UTC(),
 	}
 
-	err := models.UpsertGuardRailRuleWithConnections(rule, validConnectionIDs, false)
+	err = models.UpsertGuardRailRuleWithConnections(rule, validConnectionIDs, false)
 	if err == models.ErrNotFound {
 		return errResult("guardrail rule not found"), nil, nil
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed updating guardrail rule: %w", err)
 	}
+	targets, err := sidecarbind.Load(models.DB, sc.GetOrgID(), services.SidecarRuleGuardrail, rule.Name)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	rule.ConnectionIDs = validConnectionIDs
-	return jsonResult(guardrailToMap(rule))
+	return jsonResult(guardrailToMap(rule, targets))
 }
 
 func guardrailsDeleteHandler(ctx context.Context, _ *mcp.CallToolRequest, args guardrailsDeleteInput) (*mcp.CallToolResult, any, error) {
@@ -188,7 +216,18 @@ func guardrailsDeleteHandler(ctx context.Context, _ *mcp.CallToolRequest, args g
 		return errResult("admin access required"), nil, nil
 	}
 
-	err := models.DeleteGuardRailRules(sc.GetOrgID(), args.ID)
+	existing, err := models.GetGuardRailRules(sc.GetOrgID(), args.ID)
+	if err == models.ErrNotFound {
+		return errResult("guardrail rule not found"), nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed fetching guardrail rule: %w", err)
+	}
+	if msg := ruleOwnerRefusal(sc.GetOrgID(), existing.ManagedBy, existing.RulepackID, "deleted"); msg != "" {
+		return errResult(msg), nil, nil
+	}
+
+	err = models.DeleteGuardRailRules(sc.GetOrgID(), args.ID)
 	switch err {
 	case models.ErrNotFound:
 		return errResult("guardrail rule not found"), nil, nil
@@ -199,7 +238,7 @@ func guardrailsDeleteHandler(ctx context.Context, _ *mcp.CallToolRequest, args g
 	}
 }
 
-func guardrailToMap(rule *models.GuardRailRules) map[string]any {
+func guardrailToMap(rule *models.GuardRailRules, targets []openapi.SidecarRuleTarget) map[string]any {
 	m := map[string]any{
 		"id":          rule.ID,
 		"name":        rule.Name,
@@ -219,6 +258,7 @@ func guardrailToMap(rule *models.GuardRailRules) map[string]any {
 	if len(rule.Attributes) > 0 {
 		m["attributes"] = rule.Attributes
 	}
+	addSidecarFields(m, rule.SidecarSpec, targets)
 	return m
 }
 

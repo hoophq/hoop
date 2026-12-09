@@ -117,13 +117,13 @@
         "Additional OAuth scopes to request during login."]]
 
       [:> Box {:grid-column "span 5 / span 5"}
-       [multi-select/creatable-select
-        {:label "Groups"
-         :options (array->select-options ["email" "profile"])
-         :default-value (array->select-options (:custom-scopes @config))
-         :on-change (fn [value]
-                      (rf/dispatch [:authentication->update-config-field
-                                    :custom-scopes (mapv #(get % "value") (js->clj value))]))}]]]
+      [multi-select/creatable-select
+       {:label "Scopes"
+        :options (array->select-options ["email" "profile" "groups"])
+        :default-value (array->select-options (:custom-scopes @config))
+        :on-change (fn [value]
+                     (rf/dispatch [:authentication->update-config-field
+                                   :custom-scopes (mapv #(get % "value") (js->clj value))]))}]]]
 
      [:> Grid {:columns "7" :gap "7"}
       [:> Box {:grid-column "span 2 / span 2"}

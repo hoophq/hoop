@@ -17,21 +17,26 @@ import (
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/services"
 	"github.com/hoophq/hoop/gateway/storagev2"
+	sidecaranalyzer "github.com/hoophq/hoop/sidecar/analyzer"
 	"gorm.io/gorm"
 )
 
 func validateProviderRequest(p openapi.AIProviderRequest) error {
 	switch p.Provider {
-	case "openai", "anthropic":
+	case models.AIProviderHoop:
 		return nil
+	case "openai", "anthropic":
 	case "azure-openai", "custom":
 		if p.ApiUrl == nil || *p.ApiUrl == "" {
 			return fmt.Errorf("api_url is required for provider %s", p.Provider)
 		}
-		return nil
 	default:
 		return fmt.Errorf("unsupported provider: %s", p.Provider)
 	}
+	if p.Model == "" {
+		return fmt.Errorf("model is required for provider %s", p.Provider)
+	}
+	return nil
 }
 
 func validateRiskTier(orgID uuid.UUID, level string, tier openapi.AISessionAnalyzerRiskTier) error {
@@ -112,11 +117,11 @@ func toOpenapiRiskTier(tier *models.AISessionAnalyzerRiskTier) *openapi.AISessio
 // GetSessionAnalyzerProvider
 //
 //	@Summary		Get AI Session Analyzer Provider
-//	@Description	Get the AI provider configured for the session analyzer feature in the organization
+//	@Description	Get the AI provider of the session analyzer feature in the organization. With none saved, it is the model Hoop hosts.
 //	@Tags			AI
 //	@Produce		json
 //	@Success		200		{object}	openapi.AIProviderResponse
-//	@Failure		404,500	{object}	openapi.HTTPError
+//	@Failure		500		{object}	openapi.HTTPError
 //	@Router			/ai/session-analyzer/providers [get]
 func GetSessionAnalyzerProvider(c *gin.Context) {
 	ctx := storagev2.ParseContext(c)
@@ -126,15 +131,12 @@ func GetSessionAnalyzerProvider(c *gin.Context) {
 		return
 	}
 
-	p, err := models.GetAIProvider(orgID, models.AISessionAnalyzerFeature)
-	switch err {
-	case gorm.ErrRecordNotFound:
-		c.JSON(http.StatusNotFound, gin.H{"message": "resource not found"})
-	case nil:
-		c.JSON(http.StatusOK, toProviderResponse(*p))
-	default:
+	p, err := aianalyzer.OrgProvider(models.DB, orgID)
+	if err != nil {
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed fetching AI provider: %v", err)
+		return
 	}
+	c.JSON(http.StatusOK, toProviderResponse(*p))
 }
 
 // UpsertSessionAnalyzerProvider
@@ -167,6 +169,10 @@ func UpsertSessionAnalyzerProvider(c *gin.Context) {
 		return
 	}
 
+	// The hosted model stores no URL and no key; its model is fixed.
+	if req.Provider == models.AIProviderHoop {
+		req.ApiUrl, req.ApiKey, req.Model = nil, nil, sidecaranalyzer.HostedModel
+	}
 	p, err := models.UpsertAIProvider(orgID, models.AISessionAnalyzerFeature, req.Provider, req.ApiUrl, req.ApiKey, req.Model)
 	if err != nil {
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed upserting AI provider: %v", err)
@@ -185,7 +191,7 @@ func UpsertSessionAnalyzerProvider(c *gin.Context) {
 // DeleteSessionAnalyzerProvider
 //
 //	@Summary		Delete AI Session Analyzer Provider
-//	@Description	Delete the AI provider configured for the session analyzer feature in the organization
+//	@Description	Delete the AI provider saved for the session analyzer feature in the organization. The org then uses the model Hoop hosts.
 //	@Tags			AI
 //	@Produce		json
 //	@Success		204
@@ -713,14 +719,17 @@ func toSessionAnalyzerRuleResponse(r *models.AISessionAnalyzerRules) openapi.AIS
 // GetSessionAnalyzerSystemPrompt
 //
 //	@Summary		Get AI Session Analyzer System Prompt
-//	@Description	Returns the read-only system prompt that the gateway prepends before any custom_prompt configured on a rule
+//	@Description	Returns the read-only system prompt that the gateway prepends before any custom_prompt configured on a rule, and the default prompts of a sidecar rule
 //	@Tags			AI
 //	@Produce		json
 //	@Success		200	{object}	openapi.AISessionAnalyzerSystemPrompt
 //	@Router			/ai/session-analyzer/system-prompt [get]
 func GetSessionAnalyzerSystemPrompt(c *gin.Context) {
 	c.JSON(http.StatusOK, openapi.AISessionAnalyzerSystemPrompt{
-		Prompt: aianalyzer.SessionAnalyzerSystemPrompt,
+		Prompt:                aianalyzer.SessionAnalyzerSystemPrompt,
+		SidecarGuidance:       sidecaranalyzer.PromptGuidance,
+		SidecarHandoffPrompt:  sidecaranalyzer.DefaultHandoffPrompt,
+		SidecarApprovalPrompt: sidecaranalyzer.DefaultApprovalPrompt,
 	})
 }
 

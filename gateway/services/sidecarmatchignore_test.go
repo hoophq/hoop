@@ -55,6 +55,24 @@ func TestAComposedMatchIgnoreOnANonHTTPLaneIsReported(t *testing.T) {
 	}
 }
 
+// The plane refuses a match_ignore pattern a grpc lane cannot reach with the
+// reason a config file gets, beside the lane refusal above.
+func TestAComposedMatchIgnorePatternIsCheckedForTheLane(t *testing.T) {
+	cfg := daemon.Config{
+		Analyzer: &daemon.AnalyzerConfig{Provider: "anthropic", Model: "m"},
+		Listeners: []daemon.ListenerConfig{{
+			Name: "ledger", Protocol: "grpc",
+			Analyzer: &daemon.LaneAnalyzerConfig{HighRisk: "require_review", ApprovalRule: "dba",
+				MatchIgnore: restartIgnore("/*.Alpha/Upload")},
+		}},
+	}
+	want := `ledger: analyzer block: match_ignore[0] resources[0] "/*.Alpha/Upload" matches no request as written: ` +
+		`segment "*.Alpha": "*" stands for one whole segment`
+	if err := validateComposedAnalyzers(cfg); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("validateComposedAnalyzers = %v, want it to contain %q", err, want)
+	}
+}
+
 // match_ignore travels with the decision on import: left in the base, the
 // base would name it on a lane that holds nothing.
 func TestSplitSidecarConfigurationMovesMatchIgnoreToTheRule(t *testing.T) {

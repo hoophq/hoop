@@ -85,6 +85,22 @@ export const GUARDRAIL_RULE_TYPES = [
     protocols: ['mcp'],
     scope: ['call'],
   },
+  {
+    // A resources/read, by URI.
+    value: 'mcp_resource',
+    label: 'MCP resource',
+    fields: ['resources', 'allow'],
+    protocols: ['mcp'],
+    scope: ['get'],
+  },
+  {
+    // A prompts/get, by prompt name.
+    value: 'mcp_prompt',
+    label: 'MCP prompt',
+    fields: ['prompts', 'allow'],
+    protocols: ['mcp'],
+    scope: ['get'],
+  },
 ]
 
 // Every operations value, by the protocol that produces it. The field is the
@@ -103,8 +119,8 @@ export const OPERATIONS = {
     'sftp_rename', 'sftp_mkdir', 'sftp_rmdir', 'sftp_list', 'sftp_stat',
     'sftp_setstat', 'sftp_symlink',
   ],
-  // call is a tools/call, show the tools/list catalog.
-  mcp: ['call', 'show'],
+  // call is a tools/call, get a resources/read or prompts/get, show a list.
+  mcp: ['call', 'get', 'show'],
 }
 
 // Which operations family a listener protocol produces.
@@ -127,10 +143,52 @@ export const GUARDRAIL_ACTIONS = [
   { value: 'defer', label: 'Report a finding, let Rego decide' },
 ]
 
-export const MCP_TOOL_LISTS = [
-  { value: 'tools', label: 'Deny these tools' },
-  { value: 'allow', label: 'Allow only these tools' },
-]
+// The two lists of each MCP rule type: `deny` names the key that denies,
+// `allow` lets only its globs through.
+export const MCP_RULE_LISTS = {
+  mcp_tool: {
+    deny: 'tools',
+    label: 'Tools',
+    names: 'Tool names',
+    lists: [
+      { value: 'deny', label: 'Deny these tools' },
+      { value: 'allow', label: 'Allow only these tools' },
+    ],
+    placeholder: { deny: '*delete*', allow: 'get_*' },
+    description:
+      '* matches any run of characters; case counts. A tool the rule refuses is also left out of tools/list; when Rego decides, it stays.',
+  },
+  mcp_resource: {
+    deny: 'resources',
+    label: 'Resources',
+    names: 'Resource URIs',
+    lists: [
+      { value: 'deny', label: 'Deny these resources' },
+      { value: 'allow', label: 'Allow only these resources' },
+    ],
+    placeholder: { deny: 'file:///etc/*', allow: 'file:///srv/public/*' },
+    description:
+      '* matches any run of characters; case counts. A URI is also judged with its escapes decoded and its dot segments resolved. A resource the rule refuses is also left out of resources/list; when Rego decides, it stays.',
+  },
+  mcp_prompt: {
+    deny: 'prompts',
+    label: 'Prompts',
+    names: 'Prompt names',
+    lists: [
+      { value: 'deny', label: 'Deny these prompts' },
+      { value: 'allow', label: 'Allow only these prompts' },
+    ],
+    placeholder: { deny: '*secret*', allow: 'review_*' },
+    description:
+      '* matches any run of characters; case counts. A prompt the rule refuses is also left out of prompts/list; when Rego decides, it stays.',
+  },
+}
+
+// The rule key a picked MCP list edits.
+export const mcpListKey = (type, list) => (list === 'allow' ? 'allow' : MCP_RULE_LISTS[type]?.deny)
+
+// The sidecar refuses an MCP rule whose picked list is empty.
+export const mcpListFilled = (rule) => (rule[mcpListKey(rule.type, rule.mcpList)] ?? []).some((v) => v.trim() !== '')
 
 // ---------------------------------------------------------------------------
 // Data masking
@@ -276,19 +334,46 @@ export function writeLevelHandoff(handoff) {
 export const APPROVER_AI = 'ai_agent'
 export const APPROVER_HUMAN = 'human'
 export const APPROVERS = [
-  { value: APPROVER_AI, label: 'AI agent', description: 'AI approves or rejects the request. No person is necessary.' },
+  { value: APPROVER_AI, label: 'AI agent', description: 'A second AI agent checks the request and rejects it when in doubt. No person is necessary.' },
   { value: APPROVER_HUMAN, label: 'Human', description: 'A person approves or rejects the request. AI can select groups.' },
 ]
 
 // readLevelApprover reads `approvers.<level>` of a stored analyzer spec. It is
 // null when the level has no entry: the spec's approval_rule decides that hold.
 // `routing` is the human level's AI routing (ENG-663) as stored, else null.
+// `notify` is how a human level with groups tells its approvers, else null.
 export function readLevelApprover(spec, level) {
   const entry = spec?.approvers?.[level]
   if (entry?.type === APPROVER_HUMAN) {
-    return { approver: APPROVER_HUMAN, groups: entry.groups ?? [], prompt: '', routing: entry.routing ?? null }
+    return {
+      approver: APPROVER_HUMAN,
+      groups: entry.groups ?? [],
+      owners: Boolean(entry.owners),
+      allGroupsMustApprove: Boolean(entry.all_groups_must_approve),
+      minApprovals: Number(entry.min_approvals) > 0 ? Number(entry.min_approvals) : '',
+      distinctApprovers: Boolean(entry.distinct_approvers),
+      forceGroups: Array.isArray(entry.force_groups) ? entry.force_groups : [],
+      prompt: '',
+      routing: entry.routing ?? null,
+      notify: entry.notify ?? null,
+      escalate: entry.escalate ?? null,
+    }
   }
-  if (entry?.type === APPROVER_AI) return { approver: APPROVER_AI, groups: [], prompt: entry.prompt ?? '', routing: null }
+  if (entry?.type === APPROVER_AI) {
+    return {
+      approver: APPROVER_AI,
+      groups: [],
+      owners: false,
+      allGroupsMustApprove: false,
+      minApprovals: '',
+      distinctApprovers: false,
+      forceGroups: [],
+      prompt: entry.prompt ?? '',
+      routing: null,
+      notify: null,
+      escalate: null,
+    }
+  }
   return null
 }
 
