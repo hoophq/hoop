@@ -40,19 +40,18 @@ const docsFor = (traffics) =>
 
 export default function AnalyzerEmptyState({ title, description, action, traffics = [] }) {
   return (
-    <Stack gap="lg" pt="xl">
-      <Stack gap="xs">
-        <Title order={2} size="h3">
-          {title}
-        </Title>
-        {description && <Text c="dimmed">{description}</Text>}
-      </Stack>
+    // Spacing follows the design ref (DES-259, option B): 16 between blocks,
+    // 20 between points, 24 between the buttons.
+    <Stack gap="mdAlt" pt="lgAlt">
+      <Title order={2}>{title}</Title>
+      {description && <Text c="dimmed">{description}</Text>}
 
-      {/* Pink is the AI Analyzer hue; indigo stays for the actions below. */}
-      <Stack gap="lg" py="xs">
+      {/* Indigo icons, as in the design ref: a design call that breaks the
+          hoop-ui "indigo is the action" rule (DES-259). */}
+      <Stack gap="lg" py="smAlt">
         {valuePoints(traffics).map(({ icon: Icon, title: pointTitle, description: pointText }) => (
-          <Group key={pointTitle} gap="md" align="flex-start" wrap="nowrap">
-            <Text c="pink" lh={0} pt={2}>
+          <Group key={pointTitle} gap="mdAlt" align="flex-start" wrap="nowrap">
+            <Text c="indigo" lh={0} pt={2}>
               <Icon size={20} aria-hidden="true" />
             </Text>
             <Stack gap={2}>
@@ -67,7 +66,7 @@ export default function AnalyzerEmptyState({ title, description, action, traffic
         ))}
       </Stack>
 
-      <Group gap="md" pt="xs">
+      <Group gap="lgAlt" pt="smAlt">
         {action}
         <DocsBtnCallOut href={docsFor(traffics)} text="AI Analyzer documentation" />
       </Group>
