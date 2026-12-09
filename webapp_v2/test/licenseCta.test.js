@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { hasEnterpriseLicense, isLicenseCtaDismissed } from '@/utils/license'
+import { hasEnterpriseLicense, isLicenseCtaDismissed, licenseCtaDismissedKey } from '@/utils/license'
 
 // The sidebar upsell shows only when this is false.
 describe('hasEnterpriseLicense', () => {
@@ -31,5 +31,11 @@ describe('isLicenseCtaDismissed', () => {
   it('is false once a week has passed', () => {
     expect(isLicenseCtaDismissed(now - 7 * day, now)).toBe(false)
     expect(isLicenseCtaDismissed(now - 30 * day, now)).toBe(false)
+  })
+})
+
+describe('licenseCtaDismissedKey', () => {
+  it('is one key per person', () => {
+    expect(licenseCtaDismissedKey('u1')).not.toBe(licenseCtaDismissedKey('u2'))
   })
 })

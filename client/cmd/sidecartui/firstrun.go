@@ -68,16 +68,37 @@ func (p ManagedPlane) as() string {
 }
 
 // nextRun is the command that starts this sidecar again. A saved login
-// needs nothing; a token run names the plane, the file and the token.
+// needs nothing; a token run names the plane, the file and the token. The
+// token is never printed: a quoted placeholder stands for it.
 func (p ManagedPlane) nextRun(configPath string) string {
 	if !p.ByToken {
 		return "hoop start sidecar"
 	}
-	cmd := daemon.ControlPlaneURLEnv + "=" + p.URL + " hoop start sidecar"
+	cmd := daemon.ControlPlaneURLEnv + "=" + shellWord(p.URL) + " hoop start sidecar"
 	if configPath != "" {
-		cmd += " --config " + configPath
+		cmd += " --config " + shellWord(configPath)
 	}
-	return cmd + " --token <your token>"
+	return cmd + " --token " + tokenPlaceholder
+}
+
+// tokenPlaceholder stands for the token in a printed command. It is quoted,
+// so a shell never reads its angle brackets as a redirect.
+const tokenPlaceholder = "'<your token>'"
+
+// shellWord is s as one POSIX shell word: as it is when no character in it
+// means anything to the shell, else in single quotes, where nothing expands.
+func shellWord(s string) string {
+	plain := s != ""
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_.:/@%+=,-", r)) {
+			plain = false
+			break
+		}
+	}
+	if plain {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // LoginTicket is what the person approves in the browser: the link, which
@@ -917,8 +938,8 @@ func RunFirstRun(opts FirstRunOptions, serve func(context.Context, daemon.FirstR
 				fm.boot.ConfigPath, fm.managed.as(), fm.managed.URL, fm.managed.nextRun(fm.boot.ConfigPath))
 		case fm.boot.ControlPlaneURL != "":
 			fmt.Fprintf(os.Stdout, "hoop sidecar: connecting to %s\n", fm.boot.ControlPlaneURL)
-			fmt.Fprintf(os.Stdout, "  to reconnect later: %s=%s hoop start sidecar --token <your token>\n",
-				daemon.ControlPlaneURLEnv, fm.boot.ControlPlaneURL)
+			fmt.Fprintf(os.Stdout, "  to reconnect later: %s=%s hoop start sidecar --token %s\n",
+				daemon.ControlPlaneURLEnv, shellWord(fm.boot.ControlPlaneURL), tokenPlaceholder)
 		default:
 			fmt.Fprintf(os.Stdout, "hoop sidecar: booting %s\n", fm.boot.ConfigPath)
 		}

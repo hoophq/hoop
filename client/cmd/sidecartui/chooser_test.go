@@ -328,7 +328,7 @@ func TestATokenPlaneNamesTheHostAndTheNextRun(t *testing.T) {
 		}
 	}
 	if got, want := m.managed.nextRun("/srv/config.yaml"),
-		"HOOP_CONTROL_PLANE_URL=https://cp.example.com hoop start sidecar --config /srv/config.yaml --token <your token>"; got != want {
+		"HOOP_CONTROL_PLANE_URL=https://cp.example.com hoop start sidecar --config /srv/config.yaml --token '<your token>'"; got != want {
 		t.Errorf("next run = %q, want %q", got, want)
 	}
 	if got := testPlane.nextRun("/srv/config.yaml"); got != "hoop start sidecar" {
@@ -336,5 +336,16 @@ func TestATokenPlaneNamesTheHostAndTheNextRun(t *testing.T) {
 	}
 	if m.managed.as() != "" || testPlane.as() != ` as "edge-1"` {
 		t.Errorf("as() = %q / %q", m.managed.as(), testPlane.as())
+	}
+}
+
+// A printed next-run command pastes as one word per value, even with a
+// space or a quote in the path.
+func TestNextRunQuotesForTheShell(t *testing.T) {
+	p := ManagedPlane{URL: "https://cp.example.com", ByToken: true}
+	got := p.nextRun("/srv/my sidecar/it's.yaml")
+	want := `HOOP_CONTROL_PLANE_URL=https://cp.example.com hoop start sidecar --config '/srv/my sidecar/it'\''s.yaml' --token '<your token>'`
+	if got != want {
+		t.Fatalf("next run = %q, want %q", got, want)
 	}
 }

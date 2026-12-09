@@ -31,8 +31,10 @@ export function hasEnterpriseLicense(licenseInfo) {
 
 const WEEK_MS = 7 * DAY_MS
 
-// Closing the sidebar license upsell hides it for one week, in this browser.
-export const LICENSE_CTA_DISMISSED_KEY = 'license-cta-dismissed-at'
+// Closing the sidebar license upsell hides it for one week, for the person
+// who closed it, in this browser: another admin on the same browser still
+// sees it.
+export const licenseCtaDismissedKey = (userId) => `license-cta-dismissed-at:${userId ?? ''}`
 
 export function isLicenseCtaDismissed(dismissedAt, now = Date.now()) {
   return Boolean(dismissedAt) && now - dismissedAt < WEEK_MS

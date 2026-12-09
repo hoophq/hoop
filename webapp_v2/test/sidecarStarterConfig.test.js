@@ -12,7 +12,8 @@ describe('starterListeners', () => {
         listen: '0.0.0.0:15432',
         upstream: 'db.internal:5432',
         auto: '0.0.0.0:15432',
-        portTaken: false,
+        error: null,
+        incomplete: false,
       },
     ])
     expect(starterListeners([row('mysql', 'db:3307')])[0].listen).toBe('0.0.0.0:13307')
@@ -26,6 +27,18 @@ describe('starterListeners', () => {
     const [l] = starterListeners([row('mongodb')])
     expect(l.upstream).toBe('<your-mongodb-host>:27017')
     expect(l.listen).toBe('0.0.0.0:37017')
+    expect(l.incomplete).toBe(true)
+  })
+
+  it('suggests the ClickHouse native port, and keeps its relay off the health port', () => {
+    const [l] = starterListeners([row('clickhouse')])
+    expect(l.upstream).toBe('<your-clickhouse-host>:9000')
+    expect(l.listen).toBe('0.0.0.0:19001')
+  })
+
+  it('keeps an auto port within 65535 when two listeners want the last one', () => {
+    const ls = starterListeners([row('postgres', 'a:55535'), row('postgres', 'b:55535')])
+    expect(ls.map((l) => l.listen)).toEqual(['0.0.0.0:65535', '0.0.0.0:1024'])
   })
 
   it('names and binds each listener once', () => {
@@ -49,10 +62,35 @@ describe('a typed listen address', () => {
     expect(auto.listen).toBe('0.0.0.0:15433')
   })
 
-  it('is marked when two listeners or the admin address share its port', () => {
+  it('names the listener it clashes with, or the health checks', () => {
     const ls = starterListeners([row('postgres', '', '6432'), row('mysql', '', '10.0.0.1:6432'), row('http', '', '19000')])
-    expect(ls.map((l) => l.portTaken)).toEqual([true, true, true])
-    expect(starterListeners([row('postgres', '', '6432')])[0].portTaken).toBe(false)
+    expect(ls.map((l) => l.error)).toEqual([
+      'Listener 2 uses this port',
+      'Listener 1 uses this port',
+      'Port 19000 on 127.0.0.1 is for health checks',
+    ])
+    expect(starterListeners([row('postgres', '', '6432')])[0].error).toBe(null)
+  })
+
+  it('lets two hosts share a port, and 19000 serve off loopback', () => {
+    const ls = starterListeners([
+      row('postgres', '', '10.0.0.1:6432'),
+      row('mysql', '', '10.0.0.2:6432'),
+      row('http', '', '10.0.0.1:19000'),
+    ])
+    expect(ls.map((l) => l.error)).toEqual([null, null, null])
+    expect(starterListeners([row('http', '', 'localhost:19000')])[0].error).toBe(
+      'Port 19000 on 127.0.0.1 is for health checks',
+    )
+  })
+
+  it('refuses an address the sidecar cannot bind', () => {
+    for (const listen of ['65536', '0', 'db.internal', 'a b:6432']) {
+      expect(starterListeners([row('postgres', 'db:5432', listen)])[0].error).toBe(
+        'Use host:port, or a port from 1 to 65535',
+      )
+    }
+    expect(starterListeners([row('postgres', 'db:5432', '[::1]:6432')])[0].error).toBe(null)
   })
 })
 
@@ -75,6 +113,12 @@ listeners:
 
   it('quotes an upstream YAML would misread', () => {
     expect(starterConfig('u', [row('postgres', 'db:5432 # prod')])).toContain('upstream: "db:5432 # prod"')
+  })
+
+  it('quotes an IPv6 address, which YAML would read as a list', () => {
+    const yaml = starterConfig('u', [row('postgres', '[::1]:5432', '[::]:6432')])
+    expect(yaml).toContain('upstream: "[::1]:5432"')
+    expect(yaml).toContain('listen: "[::]:6432"')
   })
 })
 

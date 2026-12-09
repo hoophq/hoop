@@ -5,11 +5,8 @@ import { Link } from 'react-router-dom'
 import ActionIcon from '@/components/ActionIcon'
 import Button from '@/components/Button'
 import { useUserStore } from '@/stores/useUserStore'
-import {
-  LICENSE_CTA_DISMISSED_KEY,
-  hasEnterpriseLicense,
-  isLicenseCtaDismissed,
-} from '@/utils/license'
+import Tooltip from '@/components/Tooltip'
+import { hasEnterpriseLicense, isLicenseCtaDismissed, licenseCtaDismissedKey } from '@/utils/license'
 import classes from './Sidebar.module.css'
 
 const LICENSE_PAGE = '/settings/license'
@@ -22,29 +19,33 @@ export function LicenseCta() {
   const show = useUserStore(
     (s) => s.isAdmin && s.serverInfoLoaded && !hasEnterpriseLicense(s.licenseInfo),
   )
-  const [dismissedAt, setDismissedAt] = useState(
-    () => Number(localStorage.getItem(LICENSE_CTA_DISMISSED_KEY)) || null,
-  )
-  if (!show || isLicenseCtaDismissed(dismissedAt)) return null
+  const userId = useUserStore((s) => s.user?.id)
+  const key = licenseCtaDismissedKey(userId)
+  // Kept per key, so a different person in this tab reads their own time.
+  const [dismissed, setDismissed] = useState({})
+  const dismissedAt = dismissed[key] ?? (Number(localStorage.getItem(key)) || null)
+  if (!show || !userId || isLicenseCtaDismissed(dismissedAt)) return null
 
   const dismiss = () => {
     const now = Date.now()
-    localStorage.setItem(LICENSE_CTA_DISMISSED_KEY, String(now))
-    setDismissedAt(now)
+    localStorage.setItem(key, String(now))
+    setDismissed((d) => ({ ...d, [key]: now }))
   }
 
   return (
     <Box className={classes.licenseCta}>
-      <ActionIcon
-        variant="subtle"
-        color="gray"
-        size="sm"
-        aria-label="Hide for one week"
-        onClick={dismiss}
-        className={classes.licenseCtaClose}
-      >
-        <X size={16} aria-hidden="true" />
-      </ActionIcon>
+      <Tooltip label="Hide for one week">
+        <ActionIcon
+          variant="subtle"
+          color="gray"
+          size="sm"
+          aria-label="Hide for one week"
+          onClick={dismiss}
+          className={classes.licenseCtaClose}
+        >
+          <X size={16} aria-hidden="true" />
+        </ActionIcon>
+      </Tooltip>
       <Text size="sm" fw={700} pr="lg">
         You are on the free plan
       </Text>

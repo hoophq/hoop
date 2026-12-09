@@ -9,8 +9,8 @@ import { PROTOCOLS } from '../schema'
  * in daemon/schema.json), spanner needs TLS and Google credentials, and mcp
  * is linked into some builds only. The listener form covers those later.
  *
- * The upstream ports are the CLI wizard's defaults
- * (client/cmd/sidecartui/wizard_editors.go defaultUpstream).
+ * The upstream ports are each protocol's usual server port. ClickHouse is
+ * 9000: its codec reads the native protocol, not HTTP on 8123.
  */
 const DEFAULT_PORTS = {
   postgres: 5432,
@@ -18,7 +18,7 @@ const DEFAULT_PORTS = {
   mssql: 1433,
   oracle: 1521,
   mongodb: 27017,
-  clickhouse: 8123,
+  clickhouse: 9000,
   http: 8080,
   grpc: 50051,
 }
@@ -31,7 +31,12 @@ export const STARTER_PROTOCOLS = PROTOCOLS.filter((p) => p.value in DEFAULT_PORT
 let nextId = 1
 // A row of the listener form. The id keys the row, so removing one keeps the
 // focus and the typing of the others. An empty listen takes the auto address.
-export const newListenerRow = (protocol = 'postgres') => ({ id: nextId++, protocol, upstream: '', listen: '' })
+export const newListenerRow = (protocol = 'postgres') => ({
+  id: nextId++,
+  protocol,
+  upstream: '',
+  listen: '',
+})
 
 export const upstreamPlaceholder = (protocol) => `db.internal:${DEFAULT_PORTS[protocol] ?? 5432}`
 
@@ -48,18 +53,35 @@ function relayPort(port) {
   return relay > 65535 ? 15000 + (port % 1000) : relay
 }
 
-// The admin block below binds this port.
-const ADMIN_PORT = 19000
+// The next port to try for an auto address: past 65535 it starts again at
+// 1024, the first port a service needs no privilege for.
+const nextPort = (port) => (port >= 65535 ? 1024 : port + 1)
 
-// A port alone binds every interface: "6432" is 0.0.0.0:6432.
-const typedListen = (listen) => {
-  const s = String(listen ?? '').trim()
-  return /^\d+$/.test(s) ? `0.0.0.0:${s}` : s
+// The admin block below binds this address.
+const ADMIN = { host: '127.0.0.1', port: 19000 }
+
+const WILDCARD_HOSTS = new Set(['0.0.0.0', '[::]'])
+
+// A typed listen value as { host, port }: "6432" (every interface),
+// "host:6432" or "[::1]:6432". null when it is none of those.
+function parseListen(value) {
+  const s = String(value ?? '').trim()
+  const m = /^\d+$/.test(s) ? ['', '0.0.0.0', s] : /^(\[[^\]]+\]|[^\s:[\]]+):(\d+)$/.exec(s)
+  const port = m ? Number(m[2]) : NaN
+  if (!(port > 0 && port <= 65535)) return null
+  const host = m[1] === 'localhost' ? '127.0.0.1' : m[1]
+  return { host, port, address: `${m[1]}:${port}` }
 }
 
+// Two binds clash on one port when they name the same host or one of them
+// takes every interface.
+const overlaps = (a, b) =>
+  a.port === b.port && (a.host === b.host || WILDCARD_HOSTS.has(a.host) || WILDCARD_HOSTS.has(b.host))
+
 // A value the reader typed goes in double quotes, which YAML reads as a JSON
-// string, unless it is plainly a host:port or a URL.
-const yamlValue = (s) => (/^[A-Za-z0-9._\-:/[\]<>]+$/.test(s) ? s : JSON.stringify(s))
+// string, unless it is plainly a host:port or a URL. A leading "[" (an IPv6
+// address) starts a YAML list, so brackets are always quoted.
+const yamlValue = (s) => (/^[A-Za-z0-9._\-:/<>]+$/.test(s) ? s : JSON.stringify(s))
 
 /**
  * The listeners for `rows` ([{ protocol, upstream, listen }]). Names follow
@@ -67,30 +89,36 @@ const yamlValue = (s) => (/^[A-Za-z0-9._\-:/[\]<>]+$/.test(s) ? s : JSON.stringi
  * is. An empty one binds 0.0.0.0, because on a server the clients are on
  * other hosts, on a port no other listener takes.
  *
- * Each listener also carries `auto`, the address an empty field gets, and
- * `portTaken` when its typed port is used twice (the daemon refuses that).
+ * Each listener also carries `auto`, the address an empty field gets,
+ * `error`, the text for a typed address the daemon would refuse, and
+ * `incomplete` while its upstream is empty.
  */
 export function starterListeners(rows) {
-  const typedPorts = rows.map((r) => portOf(typedListen(r.listen)))
-  const used = new Set([ADMIN_PORT, ...typedPorts.filter(Boolean)])
+  const typed = rows.map((r) => (String(r.listen ?? '').trim() ? parseListen(r.listen) : undefined))
+  const used = new Set([ADMIN.port, ...typed.filter(Boolean).map((t) => t.port)])
   const names = new Map()
   return rows.map(({ protocol, upstream, listen }, i) => {
     const n = (names.get(protocol) ?? 0) + 1
     names.set(protocol, n)
     const up = String(upstream ?? '').trim()
     let port = relayPort(portOf(up) ?? DEFAULT_PORTS[protocol] ?? 5432)
-    while (used.has(port)) port += 1
+    for (let tries = 0; used.has(port) && tries < 65535; tries += 1) port = nextPort(port)
     const auto = `0.0.0.0:${port}`
-    const typed = typedListen(listen)
-    if (!typed) used.add(port)
-    const p = typedPorts[i]
+    const t = typed[i]
+    if (t === undefined) used.add(port)
+    const clash = t ? typed.findIndex((o, k) => k !== i && o && overlaps(o, t)) : -1
+    let error = null
+    if (t === null) error = 'Use host:port, or a port from 1 to 65535'
+    else if (t && overlaps(t, ADMIN)) error = `Port ${ADMIN.port} on 127.0.0.1 is for health checks`
+    else if (clash >= 0) error = `Listener ${clash + 1} uses this port`
     return {
       name: n === 1 ? protocol : `${protocol}-${n}`,
       protocol,
-      listen: typed || auto,
+      listen: t ? t.address : String(listen ?? '').trim() || auto,
       upstream: up || `<your-${protocol}-host>:${DEFAULT_PORTS[protocol] ?? 5432}`,
       auto,
-      portTaken: !!p && (p === ADMIN_PORT || typedPorts.some((q, k) => k !== i && q === p)),
+      error,
+      incomplete: !up,
     }
   })
 }
@@ -100,13 +128,13 @@ export function starterConfig(controlPlaneUrl, rows) {
     .map(
       (l) => `  - name: ${l.name}
     protocol: ${l.protocol}
-    listen: ${l.listen}
+    listen: ${yamlValue(l.listen)}
     upstream: ${yamlValue(l.upstream)}`,
     )
     .join('\n')
-  return `control_plane_url: ${controlPlaneUrl}
+  return `control_plane_url: ${yamlValue(controlPlaneUrl)}
 admin:
-  listen: 127.0.0.1:19000    # health checks: /healthz, /readyz
+  listen: ${ADMIN.host}:${ADMIN.port}    # health checks: /healthz, /readyz
 listeners:
 ${listeners}`
 }

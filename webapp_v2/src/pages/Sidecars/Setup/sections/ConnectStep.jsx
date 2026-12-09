@@ -9,7 +9,7 @@ import SelectionCard from '@/components/SelectionCard'
 import Tabs from '@/components/Tabs'
 import TextInput from '@/components/TextInput'
 import { docsUrl } from '@/utils/docsUrl'
-import { newListenerRow, starterConfig } from '../starterConfig'
+import { newListenerRow, starterConfig, starterListeners } from '../starterConfig'
 import ListenerBuilder from './ListenerBuilder'
 
 function NumberedBlock({ n, title, children }) {
@@ -225,10 +225,15 @@ ${K8S_ENV(url)}`
 
 // A shell command that writes the file, so the reader runs it instead of
 // guessing where the text goes. The quoted 'EOF' keeps the shell from expanding
-// anything inside it.
-const writeFile = (path, content) => `cat > ${path} <<'EOF'
+// anything inside it, and set -C stops it from replacing a file that exists.
+const writeFile = (path, content) => `(set -C; cat > ${path} <<'EOF'
 ${content}
-EOF`
+EOF
+)`
+
+// A value as one POSIX shell word: as it is when it holds nothing the shell
+// reads, else in single quotes, where nothing expands.
+const shellWord = (s) => (/^[A-Za-z0-9_.:/@%+=,-]+$/.test(s) ? s : `'${String(s).replaceAll("'", `'\\''`)}'`)
 
 const HOLDS_TOKEN = 'This file holds the token. Keep it out of a repository.'
 const RUN_NOTE = 'Run this on the host that reaches your resources.'
@@ -244,6 +249,14 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
   const [name, setName] = useState('')
   const [target, setTarget] = useState('k8s')
   const [serverRows, setServerRows] = useState(() => [newListenerRow()])
+  // What the server file still needs before it runs: the preview stays live,
+  // and this line says what to change first.
+  const serverListeners = starterListeners(serverRows)
+  const todo = [
+    serverListeners.some((l) => l.incomplete) && 'fill in each Upstream',
+    serverListeners.some((l) => l.error) && 'fix each Listen on error',
+  ].filter(Boolean)
+  const serverTodo = todo.length ? `Before you run this: ${todo.join(', and ')}.` : ''
   const created = !!sidecar
   const isConnect = mode === 'connect'
 
@@ -402,16 +415,15 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
                         version to check, and install it again to update.
                       </Note>
                       <CodeSnippet
-                        code={`HOOP_CONTROL_PLANE_URL=${controlPlaneUrl} hoop start sidecar --token "${token}"`}
+                        code={`HOOP_CONTROL_PLANE_URL=${shellWord(controlPlaneUrl)} hoop start sidecar --token "${token}"`}
                       />
                       <Note>
                         The wizard opens in your terminal: set up what the sidecar protects there, or choose to
                         configure it in Hoop.
                       </Note>
                       <Note>
-                        The wizard saves your setup to hoop-sidecar.yaml in this folder. To run the sidecar on a server
-                        later, start it with --config hoop-sidecar.yaml. From then on, its configuration comes from that
-                        file.
+                        When it starts the sidecar, the wizard prints the command that starts it again. Set up in the
+                        wizard, it also saves hoop-sidecar.yaml in this folder. For a server, use On a server.
                       </Note>
                     </Stack>
                   ),
@@ -425,10 +437,15 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
                       <ListenerBuilder rows={serverRows} onChange={setServerRows} />
                       <Stack gap="sm">
                         <Note>
-                          {'Run this on the server to write config.yaml. '}
+                          {'Run this on the server to write config.yaml. It stops if the file exists. '}
                           <DocLink href={docsUrl.sidecar.configFile}>Config File Reference</DocLink>
                           {' has every other field.'}
                         </Note>
+                        {serverTodo && (
+                          <Text size="xs" fw={600}>
+                            {serverTodo}
+                          </Text>
+                        )}
                         <CodeSnippet code={writeFile('config.yaml', starterConfig(controlPlaneUrl, serverRows))} />
                       </Stack>
                       <Stack gap="sm">
