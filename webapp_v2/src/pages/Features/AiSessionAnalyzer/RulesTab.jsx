@@ -14,27 +14,14 @@ import NewRuleButton from '@/components/NewRuleButton'
 import { boundRuleNames } from '@/pages/Sidecars/config'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import { useConnectionIconGetter } from '@/utils/connectionIcons'
-import {
-  RULE_KIND_ANALYZER,
-  TRAFFIC_AGENT,
-  TRAFFIC_SIDECAR,
-  newRulePath,
-} from '@/utils/ruleTraffic'
+import { RULE_KIND_ANALYZER, TRAFFIC_AGENT, newRulePath } from '@/utils/ruleTraffic'
+import { ruleHint } from './helpers'
 import { useAiSessionAnalyzerStore } from './store'
 import RuleListItem from './components/RuleListItem'
 import AnalyzerEmptyState from './sections/AnalyzerEmptyState'
 import FileAnalyzerRules, { FileAnalyzerRulesError } from './sections/FileAnalyzerRules'
 import { fileRulesFor } from './useFileAnalyzerRules'
 import List from '@/components/List'
-
-// The empty state names what a rule reaches, for the rules the admin can create.
-function ruleHint(traffics) {
-  const targets = [
-    traffics.includes(TRAFFIC_SIDECAR) && 'sidecar listeners',
-    traffics.includes(TRAFFIC_AGENT) && 'Resource Roles',
-  ].filter(Boolean)
-  return `A rule tells AI Analyzer what to do with risky commands on your ${targets.join(' and ')}.`
-}
 
 // A sidecar rule reaches listeners, never a resource role, so each traffic has
 // its own filter.
@@ -109,7 +96,8 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
     return <FileAnalyzerRules rules={file.rules} />
   }
 
-  // While the list is empty the create menu sits here, not in the header.
+  // While the list is empty the create menu sits here, not in the header. Agent
+  // rules need the gateway provider; sidecar rules do not.
   if (list.length === 0 && mixed) {
     return withNotice(
       <AnalyzerEmptyState
@@ -120,6 +108,9 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
           <NewRuleButton
             traffics={newTraffics}
             onCreate={(kind) => navigate(newRulePath('/features/ai-session-analyzer/rules/new', kind))}
+            blocked={
+              providerConfigured ? undefined : { [TRAFFIC_AGENT]: 'Configure the provider first' }
+            }
           >
             Create new rule
           </NewRuleButton>
@@ -128,27 +119,21 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
     )
   }
 
-  // Without a provider there is no model to grade sessions with, so the empty
-  // state sends the admin to the Configure tab instead of the create form.
+  // Only agent rules need the gateway provider: without it, send the admin to Configure.
   if (list.length === 0) {
+    const needsProvider = !providerConfigured && newTraffics.includes(TRAFFIC_AGENT)
     return withNotice(
       <AnalyzerEmptyState
         traffics={newTraffics}
-        title={
-          providerConfigured
-            ? 'No AI Analyzer rules yet'
-            : 'AI Analyzer is not configured yet'
-        }
+        title={needsProvider ? 'AI Analyzer is not configured yet' : 'No AI Analyzer rules yet'}
         description={
-          providerConfigured
-            ? ruleHint(newTraffics)
-            : 'Connect an AI provider, then create your first rule.'
+          needsProvider ? 'Connect an AI provider, then create your first rule.' : ruleHint(newTraffics)
         }
         action={
-          providerConfigured ? (
-            <Button onClick={goCreate}>Create new rule</Button>
-          ) : (
+          needsProvider ? (
             <Button onClick={onGoConfigure}>Configure AI Analyzer</Button>
+          ) : (
+            <Button onClick={goCreate}>Create new rule</Button>
           )
         }
       />
@@ -185,29 +170,29 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
         )}
       </Group>
 
-      {filteredRules.length === 0 && visibleFileRules.length === 0 ? (
+      {/* Here the list has rules, so an empty result means the filters hid them,
+          even when config-file rules still show below. */}
+      {filteredRules.length === 0 ? (
         <EmptyState
           compact
           title="No AI Analyzer rules match your filters"
           description={`Try clearing the ${activeFilterCount > 1 ? 'filters' : 'filter'} above.`}
         />
       ) : (
-        filteredRules.length > 0 && (
-          <List>
-            {filteredRules.map((rule) => (
-              <RuleListItem
-                key={rule.id ?? rule.name}
-                rule={rule}
-                traffic={traffic.trafficOf(rule)}
-                onConfigure={(name) =>
-                  navigate(
-                    `/features/ai-session-analyzer/rules/edit/${encodeURIComponent(name)}`,
-                  )
-                }
-              />
-            ))}
-          </List>
-        )
+        <List>
+          {filteredRules.map((rule) => (
+            <RuleListItem
+              key={rule.id ?? rule.name}
+              rule={rule}
+              traffic={traffic.trafficOf(rule)}
+              onConfigure={(name) =>
+                navigate(
+                  `/features/ai-session-analyzer/rules/edit/${encodeURIComponent(name)}`,
+                )
+              }
+            />
+          ))}
+        </List>
       )}
 
       {fileError}

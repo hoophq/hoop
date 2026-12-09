@@ -72,9 +72,8 @@ export const useSidecarStore = create((set, get) => ({
     })),
 
   fetchSidecars: () => {
-    // Two components on one page ask for the list at mount. A read still in
-    // flight and still current answers both, so no second read can supersede
-    // it and clear `loading` early.
+    // A current read in flight answers every caller, so a second read cannot
+    // supersede it and clear `loading` early.
     if (listInFlight && listInFlight.id === get().listRequestId) return listInFlight.promise
     const promise = get().readSidecars()
     listInFlight = { id: get().listRequestId, promise }

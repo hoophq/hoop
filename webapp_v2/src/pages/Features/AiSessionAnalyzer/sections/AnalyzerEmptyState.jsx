@@ -2,17 +2,11 @@ import { Group, Stack, Text, Title } from '@mantine/core'
 import { SearchCode, ShieldCheck, Sparkles } from 'lucide-react'
 import DocsBtnCallOut from '@/components/DocsBtnCallOut'
 import { docsUrl } from '@/utils/docsUrl'
-import { TRAFFIC_AGENT, TRAFFIC_SIDECAR } from '@/utils/ruleTraffic'
+import { TRAFFIC_SIDECAR } from '@/utils/ruleTraffic'
+import { levelActionsHint } from '../helpers'
 
-// DES-259: the first-visit banner is gone. Its three points are a plain list
-// under the title, with no card, so none of them reads as a control.
-const ACTIONS = {
-  [TRAFFIC_SIDECAR]: 'allow, warn, hold for approval or block',
-  [TRAFFIC_AGENT]: 'allow, block or require an access request',
-}
-
+// DES-259: the banner's three points, as a plain list with no card.
 function valuePoints(traffics) {
-  const only = traffics.length === 1 ? ACTIONS[traffics[0]] : null
   return [
     {
       icon: SearchCode,
@@ -22,9 +16,7 @@ function valuePoints(traffics) {
     {
       icon: ShieldCheck,
       title: 'Configurable rules',
-      description: only
-        ? `Set the action for each risk level: ${only}.`
-        : 'Set the action for each risk level, from allowing a command to blocking it.',
+      description: levelActionsHint(traffics),
     },
     {
       icon: Sparkles,
@@ -40,8 +32,7 @@ const docsFor = (traffics) =>
 
 export default function AnalyzerEmptyState({ title, description, action, traffics = [] }) {
   return (
-    // Spacing follows the design ref (DES-259, option B): 16 between blocks,
-    // 20 between points, 24 between the buttons.
+    // Spacing of design ref B (DES-259): 16 between blocks, 20 between points.
     <Stack gap="mdAlt" pt="lgAlt">
       <Title order={2}>{title}</Title>
       {description && <Text c="dimmed">{description}</Text>}

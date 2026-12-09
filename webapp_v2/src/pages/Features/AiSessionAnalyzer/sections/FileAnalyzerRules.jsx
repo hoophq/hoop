@@ -4,7 +4,7 @@ import { FileCode, TriangleAlert } from 'lucide-react'
 import Badge from '@/components/Badge'
 import Button from '@/components/Button'
 import List from '@/components/List'
-import Callout from '@/pages/Sidecars/components/Callout'
+import Callout from '@/components/Callout'
 
 // The sidecar read failed: the config-file rules are unknown, not absent.
 export function FileAnalyzerRulesError({ onRetry }) {
@@ -23,9 +23,8 @@ export function FileAnalyzerRulesError({ onRetry }) {
   )
 }
 
-// DES-259: the rules sidecars set in their own config file, read-only. They
-// look like the Hoop rules list; the action opens the sidecar, whose page
-// reads the reported file.
+// DES-259: config-file rules, read-only, shaped like the Hoop rules list.
+// The action opens the sidecar, whose page reads the reported file.
 export default function FileAnalyzerRules({ rules }) {
   const navigate = useNavigate()
   if (rules.length === 0) return null

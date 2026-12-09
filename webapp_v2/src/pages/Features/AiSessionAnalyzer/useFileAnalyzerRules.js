@@ -13,9 +13,8 @@ const ACTION_LABEL = Object.fromEntries(
   [...analyzerActionsFor(), ...HANDOFF_CHOICES].map((a) => [a.value, a.label]),
 )
 
-// One line on what a listener's analysis does: its level actions and the
-// names of its deprecated ai_analysis guardrail rules. A lane can carry both
-// while it migrates, and both run (LaneAnalyzerConfig, sidecar/daemon/config.go).
+// A listener's level actions and deprecated ai_analysis guardrail rules; a lane
+// can run both while it migrates (LaneAnalyzerConfig, sidecar/daemon/config.go).
 export function fileRuleSummary({ block, deprecated }) {
   const parts = LEVELS.filter(([key]) => block?.[key]).map(
     ([key, label]) => `${label}: ${ACTION_LABEL[block[key]] ?? block[key]}`,
@@ -36,11 +35,8 @@ export function fileRulesFor(rules, selection) {
   )
 }
 
-// DES-259: the AI Analyzer rules that sidecars set in their own config file.
-// Hoop reads each file but does not manage them, so Rules lists them read-only.
-// A free organization holds one sidecar too, so there is no license gate.
-// `pending` is the first read; `error` a failed read, which lists no row so a
-// cached answer does not pass for a current one.
+// DES-259: AI Analyzer rules from sidecar config files, read-only, no license gate.
+// `error` lists no row, so a cached answer does not pass for a current one.
 export function useFileAnalyzerRules() {
   const sidecars = useSidecarStore((s) => s.sidecars)
   const loading = useSidecarStore((s) => s.loading)
