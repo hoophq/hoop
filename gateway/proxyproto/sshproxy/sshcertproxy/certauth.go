@@ -2,9 +2,11 @@ package sshcertproxy
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/hoophq/hoop/common/log"
 	"github.com/hoophq/hoop/gateway/models"
 	"golang.org/x/crypto/ssh"
 )
@@ -94,6 +96,34 @@ func lookupUserByAttr(userAttr, value string) (*models.User, error) {
 	default:
 		return nil, fmt.Errorf("unknown user_attr %q", userAttr)
 	}
+}
+
+// errNoPrincipals refuses a certificate that lists no principals, in every
+// user mapping. golang.org/x/crypto/ssh v0.59.0 CertChecker refuses one too,
+// but with an error that does not say how to fix the certificate.
+var errNoPrincipals = errors.New("certificate has no principals; " +
+	"sign it with the login name as a principal: ssh-keygen -s <ca-key> -n <login name>")
+
+// authenticateCert checks the key a client presents and returns its
+// certificate. It accepts only a certificate that lists principals, is signed
+// by a trusted CA, and passes CertChecker.Authenticate for the login name.
+func (s *Server) authenticateCert(sid string, c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Certificate, error) {
+	cert, ok := key.(*ssh.Certificate)
+	if !ok {
+		return nil, fmt.Errorf("only certificate-based public key authentication is accepted")
+	}
+	if len(cert.ValidPrincipals) == 0 {
+		log.With("sid", sid).Infof("cert auth failed for user=%v key-id=%q serial=%d: %v",
+			c.User(), cert.KeyId, cert.Serial, errNoPrincipals)
+		return nil, errNoPrincipals
+	}
+	if _, err := s.certChecker.Authenticate(c, cert); err != nil {
+		log.With("sid", sid).Infof("cert auth failed for user=%v: %v", c.User(), err)
+		return nil, fmt.Errorf("certificate verification failed: %w", err)
+	}
+	log.With("sid", sid).Infof("cert auth accepted: user=%v key-id=%q serial=%d principals=%v",
+		c.User(), cert.KeyId, cert.Serial, cert.ValidPrincipals)
+	return cert, nil
 }
 
 // buildCertChecker constructs an ssh.CertChecker that trusts any of the

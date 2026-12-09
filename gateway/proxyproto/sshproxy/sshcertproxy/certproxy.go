@@ -170,23 +170,10 @@ func sendErrorToClient(sshConn *ssh.ServerConn, clientNewCh <-chan ssh.NewChanne
 func newCertConnection(sid, connID string, conn net.Conn, server *Server) (*certConnection, error) {
 	sshCfg := &ssh.ServerConfig{
 		PublicKeyCallback: func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			cert, ok := key.(*ssh.Certificate)
-			if !ok {
-				return nil, fmt.Errorf("only certificate-based public key authentication is accepted")
+			cert, err := server.authenticateCert(sid, c, key)
+			if err != nil {
+				return nil, err
 			}
-
-			if _, err := server.certChecker.Authenticate(c, cert); err != nil {
-				log.With("sid", sid).Infof("cert auth failed for user=%v: %v", c.User(), err)
-				return nil, fmt.Errorf("certificate verification failed: %w", err)
-			}
-
-			if len(cert.ValidPrincipals) == 0 && server.userMapping.CertAttr != "key_id" {
-				return nil, fmt.Errorf("certificate has no principals")
-			}
-
-			log.With("sid", sid).Infof("cert auth accepted: user=%v key-id=%q serial=%d principals=%v",
-				c.User(), cert.KeyId, cert.Serial, cert.ValidPrincipals)
-
 			server.pendingCertSessions.Store(string(c.SessionID()), &certSession{cert: cert})
 			return nil, nil
 		},
