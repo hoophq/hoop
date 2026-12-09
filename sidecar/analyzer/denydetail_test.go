@@ -60,11 +60,11 @@ func TestABlockSendsTheExplanationAsDetail(t *testing.T) {
 	}
 }
 
-func TestACachedVerdictSendsTheExplanationOnlyForTheSameValues(t *testing.T) {
+func TestACachedVerdictSendsTheModelTextOnlyForTheSameValues(t *testing.T) {
 	ev := mustNew(t, analyzer.Config{
 		Rule: "risky",
 		Provider: explainingProvider{
-			level: analyzer.RiskHigh, title: "deletes one customer", explanation: "It deletes the customer with id 41.",
+			level: analyzer.RiskHigh, title: "deletes customer 41", explanation: "It deletes the customer with id 41.",
 		},
 		Trigger:   deleteTrigger(),
 		Actions:   analyzer.ActionMap{analyzer.RiskHigh: analyzer.ActionBlock},
@@ -74,18 +74,18 @@ func TestACachedVerdictSendsTheExplanationOnlyForTheSameValues(t *testing.T) {
 	judged := sqlStmt("DELETE FROM customers WHERE id = 41", inspect.OpDelete, "customers")
 	other := sqlStmt("DELETE FROM customers WHERE id = 42", inspect.OpDelete, "customers")
 
-	if v := ev.Evaluate(judged); v.Detail == "" {
-		t.Fatal("the judged statement got no detail")
+	if v := ev.Evaluate(judged); v.Message != "deletes customer 41" || v.Detail == "" {
+		t.Fatalf("the judged statement: Message %q, Detail %q", v.Message, v.Detail)
 	}
 	v := ev.Evaluate(other)
-	if !v.Denied || v.Message != "deletes one customer" {
-		t.Fatalf("other values: Denied, Message = %v, %q; want the cached block", v.Denied, v.Message)
+	if !v.Denied || v.Message != "refused by risk analysis" {
+		t.Fatalf("other values: Denied, Message = %v, %q; want the cached block without the title of id 41", v.Denied, v.Message)
 	}
 	if v.Detail != "" {
 		t.Errorf("other values got the explanation of id 41: %q", v.Detail)
 	}
-	if v := ev.Evaluate(judged); v.Detail == "" {
-		t.Error("a cache hit for the same values lost the detail")
+	if v := ev.Evaluate(judged); v.Message != "deletes customer 41" || v.Detail == "" {
+		t.Error("a cache hit for the same values lost the title or the detail")
 	}
 }
 

@@ -184,6 +184,7 @@ type auditEvent struct {
 	Statement string            `json:"statement"`
 	Allowed   bool              `json:"allowed"`
 	Rule      string            `json:"rule"`
+	Message   string            `json:"message"`
 	Direction string            `json:"direction"`
 	Masked    []string          `json:"masked_entities"`
 	Count     int               `json:"masked_count"`

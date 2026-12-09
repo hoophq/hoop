@@ -950,7 +950,7 @@ func (e *Evaluator) ruleTurn(ctx context.Context, stmt inspect.Statement, ec *po
 	if reason := e.incompleteFor(stmt, "rule agent"); reason != "" {
 		return failedRules(reason, errors.New(reason))
 	}
-	content := approvalContent(c.text, level, c.res.Title, e.cfg.Listener, stmt.Protocol, principal(ec))
+	content := approvalContent(c.text, level, c.judgedTitle(), e.cfg.Listener, stmt.Protocol, principal(ec))
 	memoKey := ruleMemoKey(rl, content)
 	if m, ok := e.decision(c, memoKey); ok && m.rules != nil {
 		return ruleOutcome{decision: m.rules}

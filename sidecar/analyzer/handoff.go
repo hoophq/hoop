@@ -285,7 +285,7 @@ func (e *Evaluator) handoff(ctx context.Context, stmt inspect.Statement, ec *pol
 		}
 		return d
 	}
-	content := approvalContent(c.text, level, c.res.Title, e.cfg.Listener, stmt.Protocol, principal(ec)) +
+	content := approvalContent(c.text, level, c.judgedTitle(), e.cfg.Listener, stmt.Protocol, principal(ec)) +
 		"\nAllowed actions: " + strings.Join(h.toolNames(), ", ")
 	memoKey := handoffKey(h, rl, content)
 	pinKey := e.pinKey(memoKey, stmt)
@@ -444,13 +444,7 @@ func (e *Evaluator) resolveHandoff(stmt inspect.Statement, ec *policy.EvalContex
 	case ActionRequireReview:
 		return hold(d.pin)
 	}
-	msg := e.cfg.Message
-	if msg == "" {
-		msg = c.res.Title
-	}
-	if msg == "" {
-		msg = "refused by risk analysis"
-	}
+	msg := e.denyMessage(c)
 	if d.cause != nil {
 		v := e.deny(notes, msg+": "+d.reason+", so the statement is blocked")
 		v.Err = d.cause
