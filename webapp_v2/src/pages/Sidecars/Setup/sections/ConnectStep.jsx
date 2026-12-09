@@ -421,7 +421,7 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
                       <ListenerBuilder rows={serverRows} onChange={setServerRows} />
                       <Stack gap="sm">
                         <Note>
-                          {'Run this on the server to write config.yaml. Each listener binds 0.0.0.0, so clients on other hosts reach it. '}
+                          {'Run this on the server to write config.yaml. '}
                           <DocLink href={docsUrl.sidecar.configFile}>Config File Reference</DocLink>
                           {' has every other field.'}
                         </Note>
