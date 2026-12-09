@@ -461,6 +461,13 @@ func sidecarCredentialGiven() bool {
 	return sidecarTokenGiven() || os.Getenv(daemon.SidecarIdentityTypeEnv) != ""
 }
 
+// setupByToken is whether a token run with no file sets up here: at a
+// terminal, on a plane with no config, and not a --validate check.
+func setupByToken(interactive bool, setupErr error) bool {
+	return interactive && !sidecarValidateFlag && sidecarTokenGiven() &&
+		sidecarConfigFlag == "" && errors.Is(setupErr, daemon.ErrPlaneHasNoConfig)
+}
+
 func sidecarTokenGiven() bool {
 	return sidecarToken() != ""
 }

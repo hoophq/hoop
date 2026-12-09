@@ -307,3 +307,34 @@ func TestWaitForPlaneConfigStopsDuringTheBootRetry(t *testing.T) {
 		t.Error("the plane was never asked; the case does not reach the retry")
 	}
 }
+
+// A token run with no file sets up at a terminal; --validate is a check
+// and reports the empty plane instead.
+func TestSetupByToken(t *testing.T) {
+	t.Setenv(daemon.SidecarTokenEnv, "")
+	empty := fmt.Errorf("handshake: %w", daemon.ErrPlaneHasNoConfig)
+	for _, tt := range []struct {
+		name        string
+		token       string
+		config      string
+		validate    bool
+		interactive bool
+		err         error
+		want        bool
+	}{
+		{"token at a terminal, empty plane", "hsc_x", "", false, true, empty, true},
+		{"--validate on an empty plane", "hsc_x", "", true, true, empty, false},
+		{"no terminal", "hsc_x", "", false, false, empty, false},
+		{"no token", "", "", false, true, empty, false},
+		{"a config file", "hsc_x", "config.yaml", false, true, empty, false},
+		{"another error", "hsc_x", "", false, true, io.EOF, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sidecarTokenFlag, sidecarConfigFlag, sidecarValidateFlag = tt.token, tt.config, tt.validate
+			t.Cleanup(func() { sidecarTokenFlag, sidecarConfigFlag, sidecarValidateFlag = "", "", false })
+			if got := setupByToken(tt.interactive, tt.err); got != tt.want {
+				t.Fatalf("setupByToken = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

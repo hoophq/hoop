@@ -381,11 +381,8 @@ needs a restart.`,
 			return err
 		}
 		err = setup(cmd.Context())
-		// A token and no file, at a terminal: the plane has nothing to serve
-		// yet, so the setup happens here, as it does after a login. The
-		// token is not saved: the next run passes it again.
-		byToken := login == nil && interactive && sidecarTokenGiven()
-		if byToken && sidecarConfigFlag == "" && errors.Is(err, daemon.ErrPlaneHasNoConfig) {
+		byToken := login == nil && setupByToken(interactive, err)
+		if byToken {
 			login = &savedSidecarLogin{URL: os.Getenv(daemon.ControlPlaneURLEnv), Token: sidecarToken()}
 		}
 		if login != nil && sidecarConfigFlag == "" && errors.Is(err, daemon.ErrPlaneHasNoConfig) {

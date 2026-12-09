@@ -397,6 +397,10 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
                   label: 'On my computer',
                   node: (
                     <Stack gap="sm">
+                      <Note>
+                        Needs the latest hoop CLI: an older one stops with "no configuration for this sidecar". Run hoop
+                        version to check, and install it again to update.
+                      </Note>
                       <CodeSnippet
                         code={`HOOP_CONTROL_PLANE_URL=${controlPlaneUrl} hoop start sidecar --token "${token}"`}
                       />
