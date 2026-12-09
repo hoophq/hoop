@@ -99,7 +99,7 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
   if (list.length === 0 && mixed) {
     return withNotice(
       <AnalyzerEmptyState
-        title="No AI Analyzer rules yet"
+        title="Your rules will show here"
         description={newRuleHint(newTraffics)}
         action={
           <NewRuleButton
@@ -120,8 +120,13 @@ export default function RulesTab({ providerConfigured, onGoConfigure, newTraffic
       <AnalyzerEmptyState
         title={
           providerConfigured
-            ? 'No AI Analyzer rules yet'
+            ? 'Your rules will show here'
             : 'AI Analyzer is not configured yet'
+        }
+        description={
+          providerConfigured
+            ? 'Create a rule to choose what happens to risky commands.'
+            : 'Connect an AI provider, then create your first rule.'
         }
         action={
           providerConfigured ? (
