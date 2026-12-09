@@ -119,18 +119,18 @@ func (s *Server) authenticateCert(sid string, c ssh.ConnMetadata, key ssh.Public
 		return nil, fmt.Errorf("only certificate-based public key authentication is accepted")
 	}
 	if !s.certChecker.IsUserAuthority(cert.SignatureKey) {
-		log.With("sid", sid).Infof("cert auth failed for user=%v: %v", c.User(), errUntrustedCA)
+		log.With("sid", sid).Infof("cert auth failed for user=%q: %v", c.User(), errUntrustedCA)
 		return nil, fmt.Errorf("certificate verification failed: %w", errUntrustedCA)
 	}
 	if len(cert.ValidPrincipals) == 0 {
-		log.With("sid", sid).Infof("cert auth failed for user=%v: %v", c.User(), errNoPrincipals)
+		log.With("sid", sid).Infof("cert auth failed for user=%q: %v", c.User(), errNoPrincipals)
 		return nil, errNoPrincipals
 	}
 	if _, err := s.certChecker.Authenticate(c, cert); err != nil {
-		log.With("sid", sid).Infof("cert auth failed for user=%v: %v", c.User(), err)
+		log.With("sid", sid).Infof("cert auth failed for user=%q: %v", c.User(), err)
 		return nil, fmt.Errorf("certificate verification failed: %w", err)
 	}
-	log.With("sid", sid).Infof("cert auth accepted: user=%v key-id=%q serial=%d principals=%v",
+	log.With("sid", sid).Infof("cert auth accepted: user=%q key-id=%q serial=%d principals=%v",
 		c.User(), cert.KeyId, cert.Serial, cert.ValidPrincipals)
 	return cert, nil
 }
