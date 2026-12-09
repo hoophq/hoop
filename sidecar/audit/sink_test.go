@@ -829,6 +829,34 @@ func TestRedactStatementsCoversContentMetadata(t *testing.T) {
 	}
 }
 
+func TestRedactStatementsDropsTheModelProse(t *testing.T) {
+	meta := map[string]string{
+		MetadataAITitle:       "Deletes every order of acme",
+		MetadataAIExplanation: "It deletes rows where customer = 'acme'.",
+		"resource_check":      "Table orders: about 1.2M rows, 180 MB, no indexes",
+		"risk_level":          "high",
+	}
+	ev := Event{Kind: KindStatement, Statement: "DELETE FROM orders WHERE customer = 'acme'", Metadata: meta}
+
+	got := SinkOptions{RedactStatements: true}.Apply(ev).Metadata
+	for _, k := range []string{MetadataAITitle, MetadataAIExplanation} {
+		if _, ok := got[k]; ok {
+			t.Errorf("%s was kept", k)
+		}
+	}
+	if got["resource_check"] != meta["resource_check"] || got["risk_level"] != "high" {
+		t.Errorf("other keys changed: %+v", got)
+	}
+	if len(meta) != 4 {
+		t.Error("the sink rewrote the caller's own map")
+	}
+
+	kept := SinkOptions{}.Apply(ev).Metadata
+	if kept[MetadataAITitle] != meta[MetadataAITitle] || kept[MetadataAIExplanation] != meta[MetadataAIExplanation] {
+		t.Errorf("a sink that records statements dropped the prose: %+v", kept)
+	}
+}
+
 // An MCP resource URI is the identifier and stays readable, except where a
 // credential rides: its user info, query and fragment.
 func TestRedactStatementsCoversResourceURICredentials(t *testing.T) {

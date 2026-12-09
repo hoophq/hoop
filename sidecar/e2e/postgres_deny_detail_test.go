@@ -40,7 +40,7 @@ const denyDetailConfig = `{
 }`
 
 // A blocked statement reaches psql with the model's explanation as DETAIL.
-// Neither the audit trail nor the process log carries it.
+// The trail keeps it only in ai_explanation; the process log does not carry it.
 func TestPostgresAnalyzerBlockSendsTheExplanationAsDetail(t *testing.T) {
 	pgAddr := startPostgres(t)
 	if err := pgExec(t, pgConnect(t, pgAddr), "CREATE TABLE orders (id int PRIMARY KEY)"); err != nil {
@@ -73,13 +73,11 @@ func TestPostgresAnalyzerBlockSendsTheExplanationAsDetail(t *testing.T) {
 		t.Errorf("message %q, detail %q", pgErr.Message, pgErr.Detail)
 	}
 
-	s.waitForAudit(t, "the blocked DELETE", func(ev auditEvent) bool {
+	ev := s.waitForAudit(t, "the blocked DELETE", func(ev auditEvent) bool {
 		return ev.Kind == "violation" && ev.Statement == "DELETE FROM orders"
 	})
-	for _, line := range s.auditLines() {
-		if strings.Contains(line, "WHERE clause") {
-			t.Errorf("the audit trail carries the explanation: %s", line)
-		}
+	if ev.Message != detailTitle || ev.Metadata["ai_explanation"] != detailExplanation {
+		t.Errorf("deny message %q, ai_explanation %q", ev.Message, ev.Metadata["ai_explanation"])
 	}
 	if strings.Contains(logs.String(), "WHERE clause") {
 		t.Errorf("the process log carries the explanation:\n%s", logs.String())
