@@ -7,6 +7,7 @@ import (
 
 	"github.com/hoophq/hoop/gateway/appconfig"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
 	otellog "go.opentelemetry.io/otel/log"
@@ -72,8 +73,8 @@ type AuditEntry struct {
 // Call it after the row is written: the database is the record of truth,
 // and the collector gets a subset of it. It never waits on the collector:
 // a collector that is down costs dropped records, counted, and nothing
-// else. After Shutdown took the exporter out, a record goes to its stopped
-// queue, which counts it as dropped. That count reaches the collector only
+// else. After Shutdown took the exporter out, a record is counted as
+// dropped by its stopped queue. That count reaches the collector only
 // when the record comes before the final metrics collection; Shutdown does
 // not wait for the audit writers, so a row written after that collection
 // is not counted by this process.
@@ -81,15 +82,21 @@ func AuditRecord(a AuditEntry) {
 	// Held to the emit: see auditMu.
 	auditMu.RLock()
 	defer auditMu.RUnlock()
-	e := current.Load()
+	e, late := current.Load(), false
 	if e == nil {
-		e = stopped
+		e, late = stopped, true
 	}
 	if e == nil || e.logger == nil {
 		return
 	}
 	if afterAuditPick != nil {
 		afterAuditPick()
+	}
+	if late {
+		// sdk/log (v1.47.0) drops a record emitted after its provider's
+		// Shutdown started, before a processor sees it. Count it here.
+		e.logs.counts.refuse()
+		return
 	}
 	e.logger.Emit(context.Background(), auditRecord(a))
 }
@@ -98,7 +105,7 @@ func auditRecord(a AuditEntry) otellog.Record {
 	var r otellog.Record
 	r.SetTimestamp(a.Time)
 	r.SetEventName(AuditEventName)
-	r.SetBody(otellog.StringValue(auditBody))
+	r.SetBody(attribute.StringValue(auditBody))
 	outcome := AuditSuccess
 	r.SetSeverity(otellog.SeverityInfo)
 	r.SetSeverityText("INFO")
@@ -107,10 +114,10 @@ func auditRecord(a AuditEntry) otellog.Record {
 		r.SetSeverity(otellog.SeverityWarn)
 		r.SetSeverityText("WARN")
 	}
-	attrs := make([]otellog.KeyValue, 0, 9)
+	attrs := make([]attribute.KeyValue, 0, 9)
 	str := func(k, v string) {
 		if v != "" {
-			attrs = append(attrs, otellog.String(k, v))
+			attrs = append(attrs, attribute.String(k, v))
 		}
 	}
 	str(attrAuditID, a.ID)
@@ -119,9 +126,9 @@ func auditRecord(a AuditEntry) otellog.Record {
 	str(attrMethod, a.Method)
 	str(attrRoute, a.Route)
 	if a.Status != 0 {
-		attrs = append(attrs, otellog.Int(attrStatusCode, a.Status))
+		attrs = append(attrs, attribute.Int(attrStatusCode, a.Status))
 	}
-	attrs = append(attrs, otellog.String(attrOutcome, outcome))
+	attrs = append(attrs, attribute.String(attrOutcome, outcome))
 	str(attrOrgID, a.OrgID)
 	str(attrActorSubject, a.ActorSubject)
 	r.AddAttributes(attrs...)
@@ -404,7 +411,7 @@ func (q *recordQueue) finish(batch []sdklog.Record) {
 //
 // A partial success, where the collector rejects some records of the
 // batch, counts the whole batch as dropped. The OTLP log exporters
-// (otlploggrpc and otlploghttp v0.20.0) return it as an error, and the
+// (otlploggrpc and otlploghttp v0.23.0) return it as an error, and the
 // rejected count is only in a type of their internal package. The count of
 // accepted records is then low and the drop count high, never the reverse.
 // TestAPartialSuccessCountsTheWholeBatchAsDropped fails when that changes.

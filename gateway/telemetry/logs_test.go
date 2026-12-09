@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	otellog "go.opentelemetry.io/otel/log"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -90,8 +91,8 @@ func (m *memLogs) ids() []string {
 
 func recordAttrs(r sdklog.Record) map[string]string {
 	m := map[string]string{}
-	r.WalkAttributes(func(kv otellog.KeyValue) bool {
-		m[kv.Key] = kv.Value.String()
+	r.WalkAttributes(func(kv attribute.KeyValue) bool {
+		m[string(kv.Key)] = kv.Value.String()
 		return true
 	})
 	return m
@@ -270,8 +271,8 @@ func TestAFailingExporterDropsTheBatchAndCountsIt(t *testing.T) {
 }
 
 // Records emitted while Shutdown runs are each settled once: sent, or
-// dropped (the queue was full, or intake had stopped). None is lost from
-// the count.
+// dropped (the queue was full, intake had stopped, or Shutdown had taken
+// the exporter out). None is lost from the count.
 func TestEmitDuringShutdownSettlesEveryRecord(t *testing.T) {
 	logs := &memLogs{}
 	_, e := startLogTest(t, logs)
@@ -282,9 +283,7 @@ func TestEmitDuringShutdownSettlesEveryRecord(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range each {
-				// The logger, not AuditRecord: a hook that loaded the
-				// exporter before Shutdown swapped it out.
-				e.logger.Emit(context.Background(), auditRecord(AuditEntry{ID: "x", Success: true}))
+				AuditRecord(AuditEntry{ID: "x", Success: true})
 			}
 		}()
 	}
@@ -769,7 +768,7 @@ func (partialLogs) Export(context.Context, *collogspb.ExportLogsServiceRequest) 
 }
 
 // A collector that rejects one record of three counts the whole batch as
-// dropped: the OTLP log exporters (v0.20.0) return a partial success as an
+// dropped: the OTLP log exporters (v0.23.0) return a partial success as an
 // error, and keep the rejected count in a type of their internal package.
 // When this test fails, count the accepted records as sent, and change the
 // counters' descriptions and the docs.
