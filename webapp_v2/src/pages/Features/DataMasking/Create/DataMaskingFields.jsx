@@ -327,7 +327,7 @@ export default function DataMaskingFields({ editor }) {
         }
       >
         <Stack gap="md">
-          {agentsEnabled && agentHalfDiffers && (
+          {agentHalfDiffers && (
             <Alert color="amber" variant="light" icon={<Info size={16} />}>
               {AGENT_HALF_DIFFERS.datamasking}
             </Alert>
