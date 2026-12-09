@@ -289,6 +289,7 @@ require (
 require (
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/fatih/color v1.19.0 // indirect
+	github.com/hoophq/hoop/sidecar/auth v0.0.0
 	github.com/hoophq/hoop/sidecar/mcp v0.0.0
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/mattn/go-colorable v0.1.14 // indirect
@@ -333,3 +334,5 @@ replace github.com/hoophq/hoop/sidecar/ica => ../sidecar/ica
 replace github.com/hoophq/hoop/sidecar/codec/wasm => ../sidecar/codec/wasm
 
 replace github.com/hoophq/hoop/sidecar/telemetry/otlp => ../sidecar/telemetry/otlp
+
+replace github.com/hoophq/hoop/sidecar/auth => ../sidecar/auth

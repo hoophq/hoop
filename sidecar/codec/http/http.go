@@ -21,16 +21,20 @@
 //   - Credential lifting (credential.go): the relay resolves an identity
 //     from one request header, and that header's value must reach the
 //     resolver without ever reaching policy input or the audit trail.
+//   - Credential swap (credential.go): on a lane with a credential pool
+//     the lane's upstream credential replaces the request's Authorization.
 //   - The Via loop marker (via.go): RFC 9110 requires a proxy to announce
 //     itself, and the same field lets the sidecar refuse its own traffic
 //     when a transparent MITM routes it back in. The same head rewrite
-//     removes a credential meant for the sidecar alone (a caller token).
+//     removes a credential meant for the sidecar alone (a caller token)
+//     and swaps the upstream one in.
 //   - Credential placement (placement.go): the same filter refuses a
 //     request that carries a credential the lane knows outside its header,
 //     because a vault fills a token into a URL or a body too.
 package http
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -43,9 +47,9 @@ import (
 
 // Options configures one lane's HTTP codec.
 //
-// Every field but CredentialHeader, AuthenticatesCaller, Origin and Seen is
-// forwarded to libhoop's codechttp.Options unchanged; see there for their
-// defaults.
+// Every field but CredentialHeader, AuthenticatesCaller, Origin, Swap and
+// Seen is forwarded to libhoop's codechttp.Options unchanged; see there
+// for their defaults.
 type Options struct {
 	CaptureBody bool
 
@@ -79,6 +83,17 @@ type Options struct {
 	// origin server: every request names it in Host. Nil forwards each
 	// request's Host as the client wrote it. See origin.go.
 	Origin *Origin
+
+	// Swap, when set, replaces every request's Authorization with the
+	// upstream credential it resolves. It runs on the head, once per
+	// request; nothing is cached here. An error wrapping
+	// codectypes.ErrLoginRefused refuses that request under rule
+	// "credential"; any other error ends the connection. No
+	// Authorization, Proxy-Authorization or Impersonate-* field the client
+	// wrote reaches the upstream. Nil forwards each request's
+	// Authorization as the client wrote it. Like AuthenticatesCaller, it
+	// makes the lane strict.
+	Swap func(ctx context.Context) (SwapResult, error)
 
 	// Seen is the lane's memory of the Authorization credentials its
 	// upstream accepted, which the request filter keeps out of every
@@ -170,6 +185,9 @@ func New(o Options) *Codec {
 	}
 	if o.AuthenticatesCaller {
 		c.via.auth = &c.creds
+	}
+	if o.Swap != nil {
+		c.via.swap = &swapper{resolve: o.Swap}
 	}
 	return c
 }

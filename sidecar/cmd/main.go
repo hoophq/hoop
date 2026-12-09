@@ -85,6 +85,10 @@ import (
 	_ "github.com/hoophq/hoop/sidecar/analyzer/hoop"
 	_ "github.com/hoophq/hoop/sidecar/analyzer/openai"
 	_ "github.com/hoophq/hoop/sidecar/analyzer/vertex"
+	// The credential-swap runtime a credentials block turns on, same rule:
+	// the built-in sources and login drivers stay in sidecar/auth's own
+	// module, and the daemon sees only the engine contract.
+	_ "github.com/hoophq/hoop/sidecar/auth"
 	// The codec plug-in host, same rule: a `plugins` block must not need a
 	// different binary. wazero stays in codec/wasm's own module.
 	"github.com/hoophq/hoop/sidecar/codec/wasm"
@@ -97,6 +101,12 @@ import (
 	// The ICA engine an ica lane needs, same rule: libhoop-ica stays in
 	// sidecar/ica's own module, and this is the only binary that links it.
 	_ "github.com/hoophq/hoop/sidecar/ica"
+	// The SPIFFE and Kerberos credential sources, same rule: a lane that
+	// swaps credentials must not need a different binary. go-spiffe and
+	// gokrb5 stay in their own modules, and this is the only binary that
+	// links them.
+	_ "github.com/hoophq/hoop/sidecar/identity/krb5"
+	_ "github.com/hoophq/hoop/sidecar/identity/spiffe"
 	// The MCP server an "mcp" block turns on (ADR-0021), same rule again.
 	_ "github.com/hoophq/hoop/sidecar/mcp"
 	// The mcp lane engine: mcpproxy stays in its own module.

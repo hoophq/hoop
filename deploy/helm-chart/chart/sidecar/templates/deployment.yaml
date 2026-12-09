@@ -138,7 +138,9 @@ spec:
           periodSeconds: {{ .Values.probe.periodSeconds | default 10 }}
           timeoutSeconds: {{ .Values.probe.timeoutSeconds | default 2 }}
         {{- $k8sIdentity := eq .Values.controlPlane.identity "kubernetes" }}
-        {{- if or (include "hoopsidecar.hasConfigFile" .) .Values.extraVolumeMounts $k8sIdentity }}
+        {{- $spiffe := include "hoopsidecar.mountsSpiffe" . }}
+        {{- $krb5 := include "hoopsidecar.mountsKrb5" . }}
+        {{- if include "hoopsidecar.hasVolumes" . }}
         volumeMounts:
         {{- if include "hoopsidecar.hasConfigFile" . }}
         - name: sidecar-config-volume
@@ -150,11 +152,26 @@ spec:
           mountPath: {{ include "hoopsidecar.identityTokenDir" . }}
           readOnly: true
         {{- end }}
+        {{- if $spiffe }}
+        - name: sidecar-spiffe
+          mountPath: {{ include "hoopsidecar.spiffeSocketDir" . }}
+          readOnly: true
+        {{- end }}
+        {{- if $krb5 }}
+        - name: sidecar-krb5-ccache
+          mountPath: {{ .Values.kerberos.ccache.mountPath }}
+          readOnly: true
+        {{- end }}
+        {{- range .Values.credentials.secretMounts }}
+        - name: {{ .name }}
+          mountPath: {{ .mountPath }}
+          readOnly: true
+        {{- end }}
         {{- with .Values.extraVolumeMounts }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
         {{- end }}
-      {{- if or (include "hoopsidecar.hasConfigFile" .) .Values.extraVolumes $k8sIdentity }}
+      {{- if include "hoopsidecar.hasVolumes" . }}
       volumes:
       {{- if include "hoopsidecar.hasConfigFile" . }}
       - name: sidecar-config-volume
@@ -172,6 +189,38 @@ spec:
               audience: {{ include "hoopsidecar.identityAudience" . | quote }}
               expirationSeconds: {{ include "hoopsidecar.identityTokenExpiration" . }}
               path: token
+      {{- end }}
+      {{- if $spiffe }}
+      # The Workload API socket. The CSI driver projects the agent's socket
+      # directory per pod; a hostPath reaches the DaemonSet agent's directory
+      # on the node when no driver is installed.
+      - name: sidecar-spiffe
+        {{- with .Values.spiffe.socketHostPath }}
+        hostPath:
+          path: {{ . }}
+          type: Directory
+        {{- else }}
+        csi:
+          driver: csi.spiffe.io
+          readOnly: true
+        {{- end }}
+      {{- end }}
+      {{- if $krb5 }}
+      - name: sidecar-krb5-ccache
+        {{- with .Values.kerberos.ccache.hostPath }}
+        hostPath:
+          path: {{ . }}
+        {{- else }}
+        secret:
+          secretName: {{ .Values.kerberos.ccache.secretName }}
+          defaultMode: 0400
+        {{- end }}
+      {{- end }}
+      {{- range .Values.credentials.secretMounts }}
+      - name: {{ .name }}
+        secret:
+          secretName: {{ .secretName }}
+          defaultMode: {{ .defaultMode | default 0400 }}
       {{- end }}
       {{- with .Values.extraVolumes }}
       {{- toYaml . | nindent 6 }}

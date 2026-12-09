@@ -1043,6 +1043,23 @@ func TestPlanSidecarSessionLearnsThePrincipal(t *testing.T) {
 	})
 }
 
+// The credential a swap used lands in metadata.sidecar; other event
+// metadata does not.
+func TestPlanSidecarSessionCredentialMetadata(t *testing.T) {
+	swapped := func(e *audit.Event) {
+		e.Metadata = map[string]string{"credential": "app-rw", "upstream_user": "appuser", "other": "x"}
+	}
+
+	plan, err := planSidecarSession(testSidecarIdent, testSidecarSessionID, nil, []daemon.SessionEvent{
+		sidecarEvent(1, audit.KindSessionStart, 0, swapped),
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, "app-rw", plan.Sidecar["credential"])
+	assert.NotContains(t, plan.Sidecar, "upstream_user")
+	assert.NotContains(t, plan.Sidecar, "other")
+}
+
 // guardrails_info stops at maxSidecarGuardRails per session; the stream keeps
 // every denial and metadata.sidecar counts what the column left out.
 func TestPlanSidecarSessionCapsGuardRails(t *testing.T) {

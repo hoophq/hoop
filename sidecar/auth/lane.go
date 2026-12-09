@@ -1,0 +1,271 @@
+package auth
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+
+	codechttp "github.com/hoophq/hoop/sidecar/codec/http"
+	"github.com/hoophq/hoop/sidecar/daemon"
+	"github.com/hoophq/hoop/sidecar/inspect"
+	"github.com/hoophq/hoop/sidecar/policy"
+	codectypes "github.com/hoophq/libhoop/v2/codec/types"
+)
+
+// laneAuth is one lane's upstream login: the pool, the rule that picks an
+// entry, and the sources that materialize it. buildLanes builds it for every
+// lane with a pool; buildServer and the endpoint lanes compose the relay's
+// hooks from it.
+type laneAuth struct {
+	lane    string
+	proto   inspect.Protocol
+	pool    []daemon.CredentialEntry
+	sources map[string]daemon.CredentialSource
+	rules   []daemon.CredentialRule
+	// opa is the lane's decision endpoint when select.opa names the
+	// credential; nil under rules.
+	opa     *policy.OPAClient
+	context map[string]string
+	log     *slog.Logger
+}
+
+// buildLaneAuth builds a lane's upstream login. Every error is a config
+// fact: a source the pool names and the block does not configure, a selector
+// with no endpoint. It logs through deps.Log, the lane's logger under the
+// process logger Run installed.
+func buildLaneAuth(lc daemon.ListenerConfig, name string, deps daemon.AuthDeps,
+	sources map[string]daemon.CredentialSource) (daemon.LaneAuth, error) {
+	if !lc.HasPool() {
+		return nil, errors.New("the lane has no credentials pool")
+	}
+	laneLog := deps.Log
+	if laneLog == nil {
+		laneLog = slog.Default().With("listener", name)
+	}
+	a := &laneAuth{
+		lane:    name,
+		proto:   inspect.Protocol(lc.Protocol),
+		pool:    lc.Credentials.Pool,
+		sources: map[string]daemon.CredentialSource{},
+		rules:   lc.Credentials.Select.Rules,
+		context: lc.Context,
+		log:     laneLog,
+	}
+	for _, e := range lc.Credentials.Pool {
+		src, ok := sources[e.Source]
+		if !ok {
+			return nil, fmt.Errorf("credential %q names source %q, which has no credentials.%s block", e.Name, e.Source, e.Source)
+		}
+		a.sources[e.Source] = src
+	}
+	if lc.Credentials.Select.OPA {
+		if deps.OPA == nil {
+			return nil, errors.New("credentials.select.opa needs an opa.url on this lane")
+		}
+		a.opa = deps.OPA
+	}
+	return a, nil
+}
+
+// Credential is the relay's SelectCredential: select, then read from the
+// source. A refusal wraps codectypes.ErrLoginRefused; a source failure is
+// wrapped too, since the client is refused either way, and logged with its
+// cause, which never reaches the client.
+func (a *laneAuth) Credential(ctx context.Context) (daemon.Credential, error) {
+	entry, err := a.selectEntry(ctx)
+	if err != nil {
+		return a.refuse("select", err)
+	}
+
+	cred, err := a.sources[entry.Source].Credential(ctx, entry)
+	if err != nil {
+		return a.refuse("credential", err)
+	}
+	cred.Name = entry.Name
+
+	return cred, nil
+}
+
+func (a *laneAuth) refuse(stage string, err error) (daemon.Credential, error) {
+	if !errors.Is(err, codectypes.ErrLoginRefused) {
+		// Not a refusal by rule: something this process owns failed. Say
+		// why here, and give the client only that the login was refused.
+		a.log.Warn("login refused by a failure, not a rule", "stage", stage, "error", err)
+		return daemon.Credential{}, fmt.Errorf("%w: %s failed", codectypes.ErrLoginRefused, stage)
+	}
+	return daemon.Credential{}, err
+}
+
+// Authenticator is the libhoop form of Credential, for a codec that
+// terminates the login itself (ClickHouse). The client's password is not
+// read.
+func (a *laneAuth) Authenticator() codectypes.Authenticator {
+	return func(ctx context.Context, user, _ string) (codectypes.ClientIdentity, codectypes.UpstreamCredential, error) {
+		client := codectypes.ClientIdentity{Subject: user}
+		cred, err := a.Credential(ctx)
+		if err != nil {
+			return client, codectypes.UpstreamCredential{}, err
+		}
+		return client, codectypes.UpstreamCredential{User: cred.User, Password: cred.Password, Cert: cred.Cert, GSS: cred.GSS}, nil
+	}
+}
+
+func (a *laneAuth) PoolSize() int { return len(a.pool) }
+
+// selectEntry picks the lane's pool entry: the first rule whose every
+// condition holds, or the credential the lane's OPA names. No match is a
+// refusal, not a default: a lane that fell back to its first entry would
+// hand out a credential nobody mapped.
+func (a *laneAuth) selectEntry(ctx context.Context) (daemon.CredentialEntry, error) {
+	var name string
+	switch {
+	case a.opa != nil:
+		picked, err := a.selectWithOPA(ctx)
+		if err != nil {
+			return daemon.CredentialEntry{}, err
+		}
+		name = picked
+	default:
+		for _, r := range a.rules {
+			if ruleMatches(r, a.context) {
+				name = r.Credential
+				break
+			}
+		}
+		if name == "" {
+			return daemon.CredentialEntry{}, daemon.Refused("no credential rule matches this listener")
+		}
+	}
+	for _, e := range a.pool {
+		if e.Name == name {
+			return e, nil
+		}
+	}
+	return daemon.CredentialEntry{}, daemon.Refused("credential %q is not in the pool", name)
+}
+
+// ruleMatches reports whether every condition of a rule holds for the lane
+// context. An empty When always matches.
+func ruleMatches(r daemon.CredentialRule, laneCtx map[string]string) bool {
+	for key, want := range r.When {
+		k, ok := strings.CutPrefix(key, "context.")
+		if !ok || laneCtx[k] != want {
+			return false
+		}
+	}
+	return true
+}
+
+// selectWithOPA asks the lane's endpoint for the credential: a login
+// statement with the lane context in input.context, answered with
+// `credential` beside `allow`. A denial refuses the login; an allow naming
+// no credential refuses it too, since the policy was asked exactly that.
+func (a *laneAuth) selectWithOPA(ctx context.Context) (string, error) {
+	names := make([]string, 0, len(a.pool))
+	for _, e := range a.pool {
+		names = append(names, e.Name)
+	}
+	pctx := map[string]string{"connection": a.lane}
+	for k, v := range a.context {
+		pctx[k] = v
+	}
+	stmt := inspect.Statement{
+		Protocol:  a.proto,
+		Direction: inspect.FromClient,
+		Operation: inspect.OpOther,
+		Text:      "login",
+		Metadata:  map[string]string{"phase": "login", "pool": strings.Join(names, ",")},
+	}
+	v := a.opa.EvaluateWith(stmt, &policy.EvalContext{Context: pctx, ConnCtx: ctx})
+	switch {
+	case v.Err != nil && v.Denied:
+		return "", fmt.Errorf("credential selection: %w", v.Err)
+	case v.Denied:
+		return "", daemon.Refused("%s", messageOr(v.Message, "denied by policy"))
+	case v.Credential == "":
+		return "", daemon.Refused("the policy allowed the login and named no credential")
+	}
+	return v.Credential, nil
+}
+
+func messageOr(msg, fallback string) string {
+	if msg == "" {
+		return fallback
+	}
+	return msg
+}
+
+// credentialBoundaryRule is the guardrail every pooled SQL lane runs ahead
+// of its own: under a swapped credential the database role is the sidecar's
+// choice, and a statement that switches it would hand the client a role
+// nobody mapped. Anchored at the statement start, through leading comments,
+// so a column named revert is not a match.
+var credentialBoundaryRule = policy.Rule{
+	Name:    "credential_boundary",
+	Type:    policy.MatchPattern,
+	Pattern: `(?is)^\s*(?:(?:--[^\n]*\n|/\*.*?\*/)\s*)*(?:set\s+(?:local\s+|session\s+)?role\b|reset\s+role\b|set\s+session\s+authorization\b|execute\s+as\b|revert\b)`,
+	Message: "this listener logs in with a credential of its own; changing the session's role or authorization is not permitted",
+}
+
+// credentialBoundary prepends the boundary rule to a pooled lane's policy,
+// outside any observe wrapper: the boundary enforces whatever the lane's
+// mode. Only an SQL lane has a statement to match; the rest return pol.
+func credentialBoundary(pol policy.Evaluator, proto inspect.Protocol) policy.Evaluator {
+	switch proto {
+	case inspect.Postgres, inspect.MySQL, inspect.MSSQL, inspect.ClickHouse:
+	default:
+		return pol
+	}
+	rules, err := policy.NewRules([]policy.Rule{credentialBoundaryRule})
+	if err != nil {
+		// The pattern is a constant; a compile failure is a programmer
+		// error, not a config one.
+		panic("sidecar/auth: credential boundary rule: " + err.Error())
+	}
+	if pol == nil {
+		return rules
+	}
+	return policy.Chain{rules, pol}
+}
+
+// Swap is the http codec's Swap: the Authorization the upstream sees. A
+// minted token travels as a bearer, a user and password as basic.
+func (a *laneAuth) Swap(ctx context.Context) (codechttp.SwapResult, error) {
+	cred, err := a.Credential(ctx)
+	if err != nil {
+		return codechttp.SwapResult{}, err
+	}
+	return codechttp.SwapResult{
+		User:     cred.User,
+		Password: cred.Password,
+		Bearer:   a.bearer(cred),
+	}, nil
+}
+
+// bearer reports whether a credential travels as a bearer token: one with
+// no user, or a token minted for a service account.
+func (a *laneAuth) bearer(cred daemon.Credential) bool {
+	return cred.User == "" || a.entrySource(cred.Name) == daemon.SourceGCPImpersonation
+}
+
+// UpstreamAuthorization is the gRPC server's per-RPC hook: the header value
+// the upstream sees for a credential swap already resolved.
+func (a *laneAuth) UpstreamAuthorization(cred daemon.Credential) string {
+	if a.bearer(cred) {
+		return "Bearer " + cred.Password
+	}
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(cred.User+":"+cred.Password))
+}
+
+// entrySource names the source of a pool entry.
+func (a *laneAuth) entrySource(name string) string {
+	for _, e := range a.pool {
+		if e.Name == name {
+			return e.Source
+		}
+	}
+	return ""
+}

@@ -150,6 +150,12 @@ lane, which stops, while a `psql` session on `appdb` stays open through all
 of it. The sidecar re-reads the file on a ten-second stat or on `SIGHUP`,
 with no restart.
 
+[`credentials/`](credentials/README.md) swaps the login on the `appdb`
+lane: the client sends any login user and no password, OPA picks a
+credential from the lane's pool by the lane's `context`, and the sidecar
+logs in upstream as a database role it reads from files. The audit trail
+names the credential and the upstream user.
+
 [`control-plane/`](control-plane/README.md) adds a control plane, its
 Postgres and one sidecar it manages, seeded by `./control-plane/run.sh`.
 Both push OTLP to the same collector. Stop the control plane and its
