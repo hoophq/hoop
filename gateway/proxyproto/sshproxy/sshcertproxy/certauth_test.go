@@ -163,3 +163,29 @@ func (connMeta) ClientVersion() []byte { return nil }
 func (connMeta) ServerVersion() []byte { return nil }
 func (connMeta) RemoteAddr() net.Addr  { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }
 func (connMeta) LocalAddr() net.Addr   { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }
+
+func TestCheckSourceAddressList(t *testing.T) {
+	for _, tc := range []struct {
+		list    string
+		wantErr bool
+	}{
+		{"10.0.0.0/24", false},
+		{"10.0.0.1", false},
+		{"2001:db8::/64", false},
+		{"2001:db8::1", false},
+		{"10.0.0.0/24,2001:db8::/64", false},
+		{"10.0.0.1/24", true},
+		{"2001:db8::1/64", true},
+		{"10.0.0.0/24,10.0.0.1/24", true},
+		{"10.0.0.0/24,garbage", true},
+		{"", true},
+	} {
+		cert := &ssh.Certificate{Permissions: ssh.Permissions{
+			CriticalOptions: map[string]string{"source-address": tc.list},
+		}}
+		err := checkSourceAddressList(cert)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("source-address=%q: got error %v, want error %v", tc.list, err, tc.wantErr)
+		}
+	}
+}
