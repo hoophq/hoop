@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/hoophq/hoop/common/log"
+	"go.uber.org/zap"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -212,15 +214,25 @@ var (
 	logged []string
 )
 
-func init() {
-	// The tests count info and warn lines, so they must not depend on
-	// LOG_LEVEL. The observer receives what the default logger level enables.
-	log.SetDefaultLoggerLevel(log.LevelInfo)
+// TestMain captures every log line. The tests count info and warn lines and
+// the observer receives only what the default logger level enables, so a
+// stricter LOG_LEVEL (warn, error) is lowered to info for the run and then
+// restored. Debug and trace stay as they are.
+func TestMain(m *testing.M) {
 	log.TailObserve(func(e log.TailEntry) {
 		logMu.Lock()
 		logged = append(logged, fmt.Sprintf("%s %v", e.Message, e.Fields))
 		logMu.Unlock()
 	})
+	level := log.GetLogger().Level()
+	if level > zap.InfoLevel {
+		log.SetDefaultLoggerLevel(log.LevelInfo)
+	}
+	code := m.Run()
+	if level > zap.InfoLevel {
+		log.SetDefaultLoggerLevel(level.String())
+	}
+	os.Exit(code)
 }
 
 // numLogged returns the number of logged lines.
