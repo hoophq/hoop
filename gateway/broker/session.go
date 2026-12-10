@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -16,9 +17,13 @@ import (
 )
 
 type Broker struct {
-	agents   sync.Map // map[string]*Connection
-	sessions sync.Map // map[uuid.UUID]*Session
+	agents    sync.Map // map[string]*agentEntry: the live connection per agent name
+	instances sync.Map // map[uuid.UUID]*agentEntry: every open agent connection
+	sessions  sync.Map // map[uuid.UUID]*Session
 }
+
+// errSessionClosed is returned for a frame sent after the session closed.
+var errSessionClosed = errors.New("session closed")
 
 var BrokerInstance = &Broker{}
 
@@ -60,6 +65,9 @@ type Session struct {
 	clientGoneOnce      sync.Once
 	cancel              context.CancelFunc
 	mu                  sync.Mutex
+	// sending counts frames admitted by SendToAgent before Close, so the
+	// session_closed frame goes out after them (guarded by mu for Add).
+	sending sync.WaitGroup
 
 	// agent->client relay queue byte accounting (guarded by mu). spaceFreed
 	// is a capacity-1 wakeup signal: receivers nudge it after crediting
@@ -76,7 +84,19 @@ func (s *Session) AcknowledgeCredentials() {
 	}
 }
 
+// SendToAgent sends one frame of this session to the agent. It refuses a
+// closed session, under the same lock as Close, so no frame of a session
+// (session_started included) reaches the agent after its session_closed.
 func (s *Session) SendToAgent(data []byte) error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errSessionClosed
+	}
+	s.sending.Add(1)
+	s.mu.Unlock()
+	defer s.sending.Done()
+
 	err := s.AgentCommunicator.Send(data)
 	if err != nil {
 		log.Errorf("Error sending to agent: %v", err)
@@ -117,7 +137,14 @@ func (s *Session) Close() {
 
 	// Do not close the agent communicator: it is the agent's shared
 	// websocket, and closing it ends every session on that agent (ENG-1434).
-	s.notifyAgentClosed()
+	// Do not wait for it either: a close must not block on the agent socket.
+	if s.agent != nil {
+		s.agent.sessionEnded()
+		go func() {
+			s.sending.Wait()
+			s.notifyAgentClosed()
+		}()
+	}
 }
 
 func (s *Session) isClosed() bool {
@@ -129,13 +156,16 @@ func (s *Session) isClosed() bool {
 // notifyAgentClosed tells the agent to end its side of this session. Agents
 // that do not advertise CapabilitySupportsSessionClose get no frame: they
 // read an unknown message type as session data. Their side of the session
-// ends when the target closes it, and the gateway drops its frames. An agent
-// connection that is no longer the live one (it disconnected) gets no frame.
+// ends when the target closes it, or when the gateway closes their idle
+// websocket (closeIfIdle). A closed agent connection gets no frame.
 func (s *Session) notifyAgentClosed() {
-	if s.agent == nil || s.AgentCommunicator == nil || !s.agent.hasCapability(CapabilitySupportsSessionClose) {
+	if s.agent.closed.Load() {
 		return
 	}
-	if live, ok := getAgentEntry(s.Connection.AgentName); !ok || live != s.agent {
+	if !s.agent.hasCapability(CapabilitySupportsSessionClose) {
+		log.With("sid", s.ID, "agent", s.Connection.AgentName).Infof(
+			"agent does not support %s: its side of the session stays open until the target ends it or the agent is idle for %v; upgrade the agent",
+			MessageTypeSessionClosed, oldAgentIdleClose)
 		return
 	}
 	frame, err := EncodeWebSocketMessage(s.ID, &WebSocketMessage{
@@ -342,15 +372,38 @@ const AgentCapabilityWait = 3 * time.Second
 //     disconnect only removes the entry if it has not already been replaced by
 //     a newer connection for the same agent name.
 type agentEntry struct {
-	id           uuid.UUID
-	comm         ConnectionCommunicator
-	mu           sync.Mutex
+	id   uuid.UUID
+	name string
+	comm ConnectionCommunicator
+	// closed is set once this connection ended or is being closed. A
+	// replaced entry stays open until its own connection ends.
+	closed atomic.Bool
+
+	mu           sync.Mutex // guards capabilities, sessions and idleTimer
 	capabilities map[string]string
+	sessions     int
+	idleTimer    *time.Timer
 
 	readyMu sync.Mutex // guards readyClosed; ready chan itself is immutable
 	ready   chan struct{}
 	// readyClosed mirrors "ready is closed" so close happens at most once.
 	readyClosed bool
+}
+
+// oldAgentIdleClose is how long the websocket of an agent without
+// CapabilitySupportsSessionClose may stay open with no session after one of
+// its sessions closed. Closing it makes the agent end the sessions it still
+// holds for the gateway; the agent then reconnects.
+var oldAgentIdleClose = 30 * time.Second
+
+func newAgentEntry(name string, comm ConnectionCommunicator) *agentEntry {
+	return &agentEntry{
+		id:           uuid.New(),
+		name:         name,
+		comm:         comm,
+		capabilities: map[string]string{},
+		ready:        make(chan struct{}),
+	}
 }
 
 func (e *agentEntry) markReady() {
@@ -362,27 +415,75 @@ func (e *agentEntry) markReady() {
 	}
 }
 
+// sessionStarted counts a new session on this connection and cancels a
+// pending idle close. It fails when the connection is closed or closing.
+func (e *agentEntry) sessionStarted() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed.Load() {
+		return false
+	}
+	e.sessions++
+	if e.idleTimer != nil {
+		e.idleTimer.Stop()
+		e.idleTimer = nil
+	}
+	return true
+}
+
+// sessionEnded uncounts a session. When an agent that cannot end one
+// session has no session left, its websocket is closed after
+// oldAgentIdleClose, unless a new session starts first.
+func (e *agentEntry) sessionEnded() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.sessions--
+	if e.sessions > 0 || e.closed.Load() || e.capabilities[CapabilitySupportsSessionClose] == "true" {
+		return
+	}
+	if e.idleTimer != nil {
+		e.idleTimer.Stop()
+	}
+	e.idleTimer = time.AfterFunc(oldAgentIdleClose, e.closeIfIdle)
+}
+
+func (e *agentEntry) closeIfIdle() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.sessions > 0 || e.closed.Load() {
+		return
+	}
+	e.closed.Store(true)
+	log.Infof("closing idle websocket of agent=%s: it does not support %s, so this ends the sessions it still holds",
+		e.name, MessageTypeSessionClosed)
+	_ = e.comm.Close()
+}
+
 // CreateAgent registers a freshly connected agent and returns an opaque handle
 // (its connection-instance id) that the caller must pass to RemoveAgent on
 // disconnect. Tying removal to this id prevents a late-closing old connection
 // from deleting the entry of a newer connection that reused the same agent
 // name.
 func CreateAgent(agentID string, ws *websocket.Conn) (uuid.UUID, error) {
-	instanceID := uuid.New()
-	BrokerInstance.agents.Store(agentID, &agentEntry{
-		id:           instanceID,
-		comm:         NewAgentCommunicator(ws),
-		capabilities: map[string]string{},
-		ready:        make(chan struct{}),
-	})
-	return instanceID, nil
+	e := newAgentEntry(agentID, NewAgentCommunicator(ws))
+	BrokerInstance.instances.Store(e.id, e)
+	BrokerInstance.agents.Store(agentID, e)
+	return e.id, nil
 }
 
-// RemoveAgent deletes the agent's broker state on disconnect, but only if the
-// currently stored entry is still the one created with instanceID. If a newer
-// connection for the same name has already replaced it, this is a no-op — the
-// stale connection must not evict the live one.
+// RemoveAgent marks the connection instanceID closed on disconnect. It
+// deletes the agent's live entry only if that entry is still this
+// connection: a stale connection must not evict a newer one.
 func RemoveAgent(agentID string, instanceID uuid.UUID) {
+	if v, ok := BrokerInstance.instances.LoadAndDelete(instanceID); ok {
+		e := v.(*agentEntry)
+		e.mu.Lock()
+		e.closed.Store(true)
+		if e.idleTimer != nil {
+			e.idleTimer.Stop()
+		}
+		e.mu.Unlock()
+	}
 	if e, ok := getAgentEntry(agentID); ok && e.id == instanceID {
 		BrokerInstance.agents.Delete(agentID)
 	}

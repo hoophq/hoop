@@ -46,13 +46,14 @@ func startFakeRDPAgent(t *testing.T, agentName string, caps map[string]string) *
 		t.Fatalf("dial: %v", err)
 	}
 	a := &fakeRDPAgent{conn: conn, done: make(chan struct{})}
+	// Start the reader before the cleanup that waits for it can run.
+	go a.readLoop()
 	t.Cleanup(func() { _ = conn.Close(); <-a.done })
 
 	a.sendControl(broker.ControlSentinelSID, broker.MessageTypeCapabilities, caps)
 	if _, known := broker.AgentCapability(agentName, broker.CapabilitySupportsPIIGuard); !known {
 		t.Fatalf("agent %q did not register", agentName)
 	}
-	go a.readLoop()
 	return a
 }
 
@@ -229,6 +230,11 @@ func TestRDPClientDisconnectKeepsAgentConnection(t *testing.T) {
 			var want []uuid.UUID
 			if tc.wantClosedTx {
 				want = []uuid.UUID{b.s.ID}
+			}
+			// session_closed is sent asynchronously.
+			deadline = time.Now().Add(2 * time.Second)
+			for len(agent.closedSessions()) < len(want) && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
 			}
 			if got := agent.closedSessions(); fmt.Sprint(got) != fmt.Sprint(want) {
 				t.Errorf("session_closed frames: got %v, want %v", got, want)

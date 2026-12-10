@@ -285,12 +285,27 @@ impl MessageProcessor {
         // depends on a single proxy/gate per session).
         self.start_rdp_proxy_once(sid, session_info, rx).await;
 
-        // Forward RDP data to proxy
-        tx.send(rdp_data.to_vec())
-            .await
-            .map_err(|_| anyhow::anyhow!("Session channel closed"))?;
-
-        Ok(())
+        // Forward RDP data to the proxy. This loop serves every session and
+        // the control frames, so it waits at most SESSION_STALL_TIMEOUT for
+        // one session that stopped reading; that session is then ended.
+        match tokio::time::timeout(SESSION_STALL_TIMEOUT, tx.send(rdp_data.to_vec())).await {
+            Ok(sent) => sent.map_err(|_| anyhow::anyhow!("Session channel closed")),
+            Err(_) => {
+                warn!(
+                    "> Session {} did not read its data for {:?}, ending it",
+                    sid, SESSION_STALL_TIMEOUT
+                );
+                end_session(
+                    sid,
+                    &self.sessions,
+                    &self.session_channels,
+                    &self.active_proxies,
+                    SESSION_CLOSE_GRACE,
+                )
+                .await;
+                Ok(())
+            }
+        }
     }
 
     async fn get_or_create_session_channel(
@@ -358,6 +373,10 @@ impl MessageProcessor {
 /// How long a proxy may take to finish its normal close path after the
 /// gateway closed its session, before it is aborted.
 const SESSION_CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long the websocket read loop waits for one session's full data
+/// channel. Keep it below the gateway's agent write timeout (15 s).
+const SESSION_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Ends one session; other sessions keep running. Dropping the session's data
 /// channel gives the proxy EOF on the client side, so the proxy runs its
@@ -523,5 +542,104 @@ mod tests {
             .unwrap();
         // The test's server end is still open: only the session close ended it.
         drop(server);
+    }
+
+    /// A websocket writer to a peer that reads and discards every frame.
+    async fn ws_writer() -> WsWriter {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            while let Some(Ok(_)) = ws.next().await {}
+        });
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+        let (sink, _stream) = ws.split();
+        Arc::new(Mutex::new(sink))
+    }
+
+    /// When a closed session's proxy task is aborted, its response forwarder
+    /// stops too: it drops the queued responses and releases the writer.
+    #[tokio::test]
+    async fn aborted_session_forwarder_releases_writer_and_queue() {
+        let ws = ws_writer().await;
+        let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(4);
+        let forwarder = super::super::proxy::spawn_response_forwarder(Uuid::new_v4(), ws.clone(), rx);
+
+        let held = ws.lock().await; // the writer is stuck
+        tx.send(vec![1]).await.unwrap();
+        tx.send(vec![2]).await.unwrap();
+        drop(forwarder); // what aborting the proxy task does
+
+        let limit = Duration::from_secs(5);
+        tokio::time::timeout(limit, tx.closed())
+            .await
+            .expect("forwarder must stop and drop its queued responses");
+        drop(held);
+        tokio::time::timeout(limit, async {
+            while Arc::strong_count(&ws) > 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("forwarder must release the writer");
+    }
+
+    /// A session whose proxy stops reading cannot block the read loop that
+    /// serves every session: after SESSION_STALL_TIMEOUT it is ended, and
+    /// other sessions keep getting their data.
+    #[tokio::test(start_paused = true)]
+    async fn stalled_session_is_ended_and_others_keep_flowing() {
+        let ws = ws_writer().await;
+        let (sessions, channels, proxies) = maps();
+        let processor = MessageProcessor {
+            ws_sender: ws.clone(),
+            sessions: sessions.clone(),
+            active_proxies: proxies.clone(),
+            session_channels: channels.clone(),
+            config_manager: conf::ConfigHandleManager {
+                conf: Arc::new(conf::Conf {
+                    hostname: "gateway.hoop".to_string(),
+                    token: None,
+                    tls: None,
+                }),
+            },
+        };
+        let (stalled, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut receivers = HashMap::new();
+        for sid in [stalled, other] {
+            sessions.write().await.insert(
+                sid,
+                SessionInfo {
+                    sid,
+                    target_address: "127.0.0.1:1".to_string(),
+                    username: String::new(),
+                    password: String::new(),
+                    proxy_user: String::new(),
+                    client_address: "127.0.0.1:2".to_string(),
+                    guard: None,
+                    sender: ws.clone(),
+                },
+            );
+            let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
+            let rx = Arc::new(Mutex::new(rx));
+            channels.write().await.insert(sid, (tx, rx.clone()));
+            // A proxy that never reads its channel.
+            proxies.write().await.insert(sid, tokio::spawn(std::future::pending::<()>()));
+            receivers.insert(sid, rx);
+        }
+
+        processor.handle_rdp_data(stalled, b"1").await.unwrap(); // fills the channel
+        tokio::time::timeout(Duration::from_secs(60), processor.handle_rdp_data(stalled, b"2"))
+            .await
+            .expect("the read loop is blocked by a stalled session")
+            .unwrap();
+        assert!(!sessions.read().await.contains_key(&stalled));
+        assert!(!channels.read().await.contains_key(&stalled));
+        assert!(!proxies.read().await.contains_key(&stalled));
+
+        processor.handle_rdp_data(other, b"3").await.unwrap();
+        let got = receivers[&other].lock().await.recv().await;
+        assert_eq!(got, Some(b"3".to_vec()));
     }
 }

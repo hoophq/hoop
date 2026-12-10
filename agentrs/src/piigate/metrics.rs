@@ -529,6 +529,9 @@ mod tests {
         let subscriber = tracing_subscriber::registry().with(CapLayer(cap.clone()));
 
         tracing::subscriber::with_default(subscriber, || {
+            // Other tests hit this call site with no subscriber; recompute
+            // its cached interest so this subscriber sees the event.
+            tracing::callsite::rebuild_interest_cache();
             let agg = LatencyAggregator::new("sid");
             agg.record_batch(Duration::from_millis(5), 1024, false);
             agg.record_patch_geometry(200, 20, 1920); // tight 4000 / full 38400
@@ -613,6 +616,9 @@ mod tests {
             .finish();
 
         tracing::subscriber::with_default(subscriber, || {
+            // Other tests hit this call site with no subscriber; recompute
+            // its cached interest so this subscriber sees the event.
+            tracing::callsite::rebuild_interest_cache();
             let agg = LatencyAggregator::new("sid-log-test");
             agg.record_composite(Duration::from_micros(400));
             agg.record_ocr(Duration::from_millis(58));
