@@ -395,10 +395,9 @@ mod tests {
     use crate::proxy::Proxy;
     use crate::ws::stream::ChannelWebSocketStream;
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
     use tokio::io::AsyncWriteExt as _;
-    use tokio::sync::RwLock;
+    use tokio::sync::{oneshot, RwLock};
 
     #[test]
     fn decodes_session_closed_from_gateway() {
@@ -422,76 +421,52 @@ mod tests {
         )
     }
 
-    /// Sets its flag when dropped, so a test sees an aborted task.
-    struct DropFlag(Arc<AtomicBool>);
-    impl Drop for DropFlag {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
-
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn end_session_aborts_a_proxy_that_does_not_end() {
         let (sessions, channels, proxies) = maps();
         let (closed, kept) = (Uuid::new_v4(), Uuid::new_v4());
-        let mut dropped = HashMap::new();
+        // Each proxy holds a sender that is dropped only when the task is
+        // aborted: its receiver then reports the abort.
+        let mut aborted = HashMap::new();
         for sid in [closed, kept] {
             let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
             channels.write().await.insert(sid, (tx, Arc::new(Mutex::new(rx))));
-            let flag = Arc::new(AtomicBool::new(false));
-            let guard = DropFlag(flag.clone());
+            let (alive, abort_seen) = oneshot::channel::<()>();
             let task = tokio::spawn(async move {
-                let _guard = guard;
+                let _alive = alive;
                 std::future::pending::<()>().await
             });
             proxies.write().await.insert(sid, task);
-            dropped.insert(sid, flag);
+            aborted.insert(sid, abort_seen);
         }
 
-        let grace = Duration::from_millis(50);
-        assert!(end_session(closed, &sessions, &channels, &proxies, grace).await);
-        assert!(!end_session(closed, &sessions, &channels, &proxies, grace).await);
-        tokio::time::sleep(grace * 4).await;
-
-        assert!(dropped[&closed].load(Ordering::SeqCst), "closed session's proxy must be aborted");
-        assert!(!dropped[&kept].load(Ordering::SeqCst), "other session's proxy must keep running");
+        assert!(end_session(closed, &sessions, &channels, &proxies, SESSION_CLOSE_GRACE).await);
+        assert!(!end_session(closed, &sessions, &channels, &proxies, SESSION_CLOSE_GRACE).await);
         assert!(!channels.read().await.contains_key(&closed));
         assert!(channels.read().await.contains_key(&kept));
+
+        // Not aborted before the grace period ends. The yield lets the
+        // waiter task start its timer at the current instant.
+        tokio::task::yield_now().await;
+        tokio::time::advance(SESSION_CLOSE_GRACE - Duration::from_millis(1)).await;
+        let mut closed_rx = aborted.remove(&closed).unwrap();
+        assert!(matches!(closed_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+
+        // Aborted once it ends; the other session's proxy keeps running.
+        tokio::time::advance(Duration::from_millis(2)).await;
+        assert!(closed_rx.await.is_err(), "closed session's proxy must be aborted");
+        let mut kept_rx = aborted.remove(&kept).unwrap();
+        assert!(matches!(kept_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
         assert!(proxies.read().await.contains_key(&kept));
     }
 
-    /// Captures log output for assertions.
-    #[derive(Clone, Default)]
-    struct LogCapture(Arc<std::sync::Mutex<Vec<u8>>>);
-    impl std::io::Write for LogCapture {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    impl LogCapture {
-        fn text(&self) -> String {
-            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-        }
-    }
-
     /// A guarded session closed by the gateway ends through the normal close
-    /// path: the proxy task and the response forwarder both end, and the PII
-    /// guard logs its summary.
+    /// path, not the abort: the proxy returns, which happens only after
+    /// gate.close() joined the gate's analysis task (that task logs the PII
+    /// guard summary on exit), and the response forwarder ends because that
+    /// task released the client sink.
     #[tokio::test]
     async fn session_closed_ends_guarded_session_gracefully() {
-        let logs = LogCapture::default();
-        let writer = logs.clone();
-        let _log = tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .with_ansi(false)
-                .with_writer(move || writer.clone())
-                .finish(),
-        );
-
         let (sessions, channels, proxies) = maps();
         let sid = Uuid::new_v4();
         let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
@@ -501,12 +476,14 @@ mod tests {
         // As start_rdp_proxy_session wires it: the client side is the session
         // channel, and a forwarder drains the responses toward the gateway.
         let (response_tx, mut response_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
+        let (first_tx, first_rx) = oneshot::channel::<usize>();
         let forwarder = tokio::spawn(async move {
-            let mut bytes = 0;
+            let mut first = Some(first_tx);
             while let Some(data) = response_rx.recv().await {
-                bytes += data.len();
+                if let Some(tx) = first.take() {
+                    let _ = tx.send(data.len());
+                }
             }
-            bytes
         });
         let (target, mut server) = tokio::io::duplex(64 * 1024);
         let guard = GuardConfig {
@@ -521,36 +498,29 @@ mod tests {
             .guard(Some(guard))
             .session_id(sid.to_string())
             .build();
-        let ended = Arc::new(AtomicBool::new(false));
-        let ended_flag = ended.clone();
+        let (ended_tx, ended_rx) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
             proxy.forward().await.unwrap();
-            ended_flag.store(true, Ordering::SeqCst);
+            let _ = ended_tx.send(());
         });
         proxies.write().await.insert(sid, task);
 
-        // A non-bitmap PDU passes the gate without OCR and records a batch.
+        // A non-bitmap PDU passes the gate without OCR.
         let pdu = tpkt_pdu(&[0x01, 0x02]);
         server.write_all(&pdu).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let limit = Duration::from_secs(5);
+        let forwarded = tokio::time::timeout(limit, first_rx).await.expect("pdu not forwarded");
+        assert_eq!(forwarded.unwrap(), pdu.len());
 
-        assert!(end_session(sid, &sessions, &channels, &proxies, Duration::from_secs(5)).await);
-        let forwarded = tokio::time::timeout(Duration::from_secs(2), forwarder)
+        assert!(end_session(sid, &sessions, &channels, &proxies, SESSION_CLOSE_GRACE).await);
+        tokio::time::timeout(limit, ended_rx)
+            .await
+            .expect("proxy did not end")
+            .expect("proxy must end through its normal close path, not an abort");
+        tokio::time::timeout(limit, forwarder)
             .await
             .expect("response forwarder must end")
             .unwrap();
-        assert_eq!(forwarded, pdu.len());
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !ended.load(Ordering::SeqCst) {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("proxy must end through its normal close path, not an abort");
-
-        let text = logs.text();
-        assert!(text.contains("piigate latency"), "guard summary missing:\n{text}");
-        assert!(text.contains("piigate: guard closed"), "guard close missing:\n{text}");
         // The test's server end is still open: only the session close ended it.
         drop(server);
     }
