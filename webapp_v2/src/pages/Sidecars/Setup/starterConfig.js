@@ -108,9 +108,9 @@ export function starterListeners(rows) {
     if (t === undefined) used.add(port)
     const clash = t ? typed.findIndex((o, k) => k !== i && o && overlaps(o, t)) : -1
     let error = null
-    if (t === null) error = 'Use host:port, or a port from 1 to 65535'
-    else if (t && overlaps(t, ADMIN)) error = `Port ${ADMIN.port} on 127.0.0.1 is for health checks`
-    else if (clash >= 0) error = `Listener ${clash + 1} uses this port`
+    if (t === null) error = 'type host:port, or a port from 1 to 65535'
+    else if (t && overlaps(t, ADMIN)) error = `port ${ADMIN.port} on 127.0.0.1 is for health checks`
+    else if (clash >= 0) error = `listener ${clash + 1} also uses port ${t.port}`
     return {
       name: n === 1 ? protocol : `${protocol}-${n}`,
       protocol,

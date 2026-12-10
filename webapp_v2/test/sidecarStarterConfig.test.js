@@ -65,9 +65,9 @@ describe('a typed listen address', () => {
   it('names the listener it clashes with, or the health checks', () => {
     const ls = starterListeners([row('postgres', '', '6432'), row('mysql', '', '10.0.0.1:6432'), row('http', '', '19000')])
     expect(ls.map((l) => l.error)).toEqual([
-      'Listener 2 uses this port',
-      'Listener 1 uses this port',
-      'Port 19000 on 127.0.0.1 is for health checks',
+      'listener 2 also uses port 6432',
+      'listener 1 also uses port 6432',
+      'port 19000 on 127.0.0.1 is for health checks',
     ])
     expect(starterListeners([row('postgres', '', '6432')])[0].error).toBe(null)
   })
@@ -80,14 +80,14 @@ describe('a typed listen address', () => {
     ])
     expect(ls.map((l) => l.error)).toEqual([null, null, null])
     expect(starterListeners([row('http', '', 'localhost:19000')])[0].error).toBe(
-      'Port 19000 on 127.0.0.1 is for health checks',
+      'port 19000 on 127.0.0.1 is for health checks',
     )
   })
 
   it('refuses an address the sidecar cannot bind', () => {
     for (const listen of ['65536', '0', 'db.internal', 'a b:6432']) {
       expect(starterListeners([row('postgres', 'db:5432', listen)])[0].error).toBe(
-        'Use host:port, or a port from 1 to 65535',
+        'type host:port, or a port from 1 to 65535',
       )
     }
     expect(starterListeners([row('postgres', 'db:5432', '[::1]:6432')])[0].error).toBe(null)

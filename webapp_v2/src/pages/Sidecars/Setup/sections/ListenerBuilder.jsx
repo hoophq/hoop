@@ -65,7 +65,7 @@ export default function ListenerBuilder({ rows, onChange }) {
               value={row.listen}
               onChange={(e) => update(row.id, { listen: e.currentTarget.value })}
               error={!!listeners[i].error}
-              aria-describedby={listeners[i].error ? `listen-error-${row.id}` : undefined}
+              aria-errormessage={listeners[i].error ? `listen-error-${row.id}` : undefined}
               w={190}
             />
             {rows.length > 1 && (
@@ -78,7 +78,7 @@ export default function ListenerBuilder({ rows, onChange }) {
           </Group>
           {listeners[i].error && (
             <Text id={`listen-error-${row.id}`} size="xs" c="red">
-              {`Listen on, listener ${i + 1}: ${listeners[i].error}.`}
+              {`Listener ${i + 1}: ${listeners[i].error}.`}
             </Text>
           )}
         </Stack>
