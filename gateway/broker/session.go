@@ -100,6 +100,12 @@ func (s *Session) SendToAgent(data []byte) error {
 	err := s.AgentCommunicator.Send(data)
 	if err != nil {
 		log.Errorf("Error sending to agent: %v", err)
+		// A failed write ends the connection (agentCommunicator.Send closes
+		// it). Refuse new sessions on it now: its read loop, which removes
+		// it, can be busy for up to clientStallTimeout.
+		if s.agent != nil {
+			s.agent.closed.Store(true)
+		}
 		return err
 	}
 	return nil
@@ -420,6 +426,7 @@ type agentEntry struct {
 	capabilities map[string]string
 	sessions     int
 	idleTimer    interface{ Stop() bool }
+	idleGen      uint64 // changes when a session starts or a timer is armed
 
 	readyMu sync.Mutex // guards readyClosed; ready chan itself is immutable
 	ready   chan struct{}
@@ -467,11 +474,18 @@ func (e *agentEntry) sessionStarted() bool {
 		return false
 	}
 	e.sessions++
+	e.stopIdleTimer()
+	return true
+}
+
+// stopIdleTimer cancels a pending idle close (e.mu held). The generation
+// change also cancels a timer that already fired and waits for e.mu.
+func (e *agentEntry) stopIdleTimer() {
+	e.idleGen++
 	if e.idleTimer != nil {
 		e.idleTimer.Stop()
 		e.idleTimer = nil
 	}
-	return true
 }
 
 // sessionEnded uncounts a session. When an agent that cannot end one
@@ -484,16 +498,18 @@ func (e *agentEntry) sessionEnded() {
 	if e.sessions > 0 || e.closed.Load() || e.capabilities[CapabilitySupportsSessionClose] == "true" {
 		return
 	}
-	if e.idleTimer != nil {
-		e.idleTimer.Stop()
-	}
-	e.idleTimer = startIdleTimer(oldAgentIdleClose, e.closeIfIdle)
+	e.stopIdleTimer()
+	gen := e.idleGen
+	e.idleTimer = startIdleTimer(oldAgentIdleClose, func() { e.closeIfIdle(gen) })
 }
 
-func (e *agentEntry) closeIfIdle() {
+// closeIfIdle runs when the idle timer of generation gen fires.
+func (e *agentEntry) closeIfIdle(gen uint64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.sessions > 0 || e.closed.Load() {
+	// The capability frame can arrive after the timer was armed.
+	if gen != e.idleGen || e.sessions > 0 || e.closed.Load() ||
+		e.capabilities[CapabilitySupportsSessionClose] == "true" {
 		return
 	}
 	e.closed.Store(true)

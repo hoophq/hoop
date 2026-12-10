@@ -222,6 +222,11 @@ func handleWebSocketMessage(agentName string, agentInstanceID uuid.UUID, data []
 			// metadata for audit. Enforcement (session teardown) already
 			// happened at the agent — this is best-effort evidence.
 			persistAgentGuardrailsViolation(s, msg.Payload)
+		case broker.MessageTypeSessionClosed:
+			// The agent ended its side of the session (for example, its
+			// proxy stopped reading): end the client side too.
+			log.With("sid", sid, "agent", agentName).Infof("agent ended the session, closing it")
+			s.Close()
 		default:
 			log.Infof("Unhandled control message type=%q for SID=%s", msg.Type, sid)
 		}
