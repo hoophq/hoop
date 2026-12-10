@@ -129,7 +129,14 @@ func TestDecodeOpenSSHPrivateKeyAlgorithms(t *testing.T) {
 				t.Fatal("Decoded public key does not match original")
 			}
 			message := []byte("SSH host key regression")
-			signature, err := signer.Sign(rand.Reader, message)
+			var signature *ssh.Signature
+			if algSigner, ok := signer.(ssh.AlgorithmSigner); ok && signer.PublicKey().Type() == ssh.KeyAlgoRSA {
+				// A handshake negotiates rsa-sha2-*. Plain Sign uses SHA-1
+				// ssh-rsa, which Go's FIPS 140-only mode refuses.
+				signature, err = algSigner.SignWithAlgorithm(rand.Reader, message, ssh.KeyAlgoRSASHA256)
+			} else {
+				signature, err = signer.Sign(rand.Reader, message)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -151,7 +158,9 @@ func TestDecodeOpenSSHPrivateKeyRefusesShortRSA(t *testing.T) {
 	// be stored and then fail every handshake. Refuse it when it is decoded.
 	key, err := rsa.GenerateKey(rand.Reader, 1024)
 	if err != nil {
-		t.Fatal(err)
+		// Go's FIPS 140-only mode refuses to generate a key this short, and
+		// refuses to use one, so the floor is enforced there already.
+		t.Skipf("cannot generate a 1024-bit RSA key: %v", err)
 	}
 	block, err := ssh.MarshalPrivateKey(key, "")
 	if err != nil {
