@@ -3,8 +3,11 @@ package broker
 import (
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -181,22 +184,38 @@ func TestSessionClosedReachesReplacedConnection(t *testing.T) {
 	}
 }
 
+// fakeIdleTimer lets a test fire the idle close itself.
+type fakeIdleTimer struct {
+	fire    func()
+	stopped atomic.Bool
+}
+
+func (f *fakeIdleTimer) Stop() bool { return !f.stopped.Swap(true) }
+
 // The websocket of an agent that cannot end one session is closed once it
 // has had no session for oldAgentIdleClose; a new session cancels that.
 func TestOldAgentIdleWebsocketIsClosed(t *testing.T) {
-	prev := oldAgentIdleClose
-	oldAgentIdleClose = 300 * time.Millisecond
-	t.Cleanup(func() { oldAgentIdleClose = prev })
-
-	idleTimerSet := func(e *agentEntry) bool {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		return e.idleTimer != nil
+	var mu sync.Mutex
+	var timers []*fakeIdleTimer
+	prev := startIdleTimer
+	startIdleTimer = func(_ time.Duration, f func()) interface{ Stop() bool } {
+		mu.Lock()
+		defer mu.Unlock()
+		tm := &fakeIdleTimer{fire: f}
+		timers = append(timers, tm)
+		return tm
+	}
+	t.Cleanup(func() { startIdleTimer = prev })
+	armed := func() []*fakeIdleTimer {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]*fakeIdleTimer(nil), timers...)
 	}
 
 	t.Run("agent without session_closed", func(t *testing.T) {
+		timers = nil
 		name := "agent-" + uuid.NewString()
-		f, e := registerFakeAgent(t, name, map[string]string{})
+		f, _ := registerFakeAgent(t, name, map[string]string{})
 		a, err := startTestSession(name, "cred-"+uuid.NewString())
 		if err != nil {
 			t.Fatalf("start A: %v", err)
@@ -206,25 +225,32 @@ func TestOldAgentIdleWebsocketIsClosed(t *testing.T) {
 			t.Fatalf("start B: %v", err)
 		}
 		a.Close()
-		if idleTimerSet(e) {
+		if len(armed()) != 0 {
 			t.Fatal("idle close armed while session B is open")
 		}
 		b.Close()
-		if !idleTimerSet(e) {
+		if len(armed()) != 1 {
 			t.Fatal("idle close not armed after the last session closed")
 		}
 		c, err := startTestSession(name, "cred-"+uuid.NewString())
 		if err != nil {
 			t.Fatalf("start C: %v", err)
 		}
-		if idleTimerSet(e) || f.closed.Load() {
-			t.Fatal("a new session must cancel the idle close")
+		first := armed()[0]
+		if !first.stopped.Load() {
+			t.Fatal("a new session must stop the idle close")
 		}
+		// A timer that fired while C was starting must not close C's agent.
+		first.fire()
+		if f.closed.Load() {
+			t.Fatal("idle close shut an agent connection that has a session")
+		}
+
 		c.Close()
-		deadline := time.Now().Add(2 * time.Second)
-		for !f.closed.Load() && time.Now().Before(deadline) {
-			time.Sleep(5 * time.Millisecond)
+		if len(armed()) != 2 {
+			t.Fatal("idle close not armed after the last session closed")
 		}
+		armed()[1].fire()
 		if !f.closed.Load() {
 			t.Fatal("idle websocket was not closed")
 		}
@@ -234,17 +260,87 @@ func TestOldAgentIdleWebsocketIsClosed(t *testing.T) {
 	})
 
 	t.Run("agent with session_closed", func(t *testing.T) {
+		timers = nil
 		name := "agent-" + uuid.NewString()
-		_, e := registerFakeAgent(t, name, withSessionClose)
+		registerFakeAgent(t, name, withSessionClose)
 		s, err := startTestSession(name, "cred-"+uuid.NewString())
 		if err != nil {
 			t.Fatalf("start: %v", err)
 		}
 		s.Close()
-		if idleTimerSet(e) {
+		if len(armed()) != 0 {
 			t.Fatal("idle close armed for an agent that ends sessions itself")
 		}
 	})
+}
+
+// A client that stops reading must not block the agent read loop: its
+// session is closed after clientStallTimeout, and the other sessions of the
+// agent keep getting their data on the same connection.
+func TestStalledClientDoesNotBlockOtherSessions(t *testing.T) {
+	prev := clientStallTimeout
+	clientStallTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { clientStallTimeout = prev })
+
+	name := "agent-" + uuid.NewString()
+	f, _ := registerFakeAgent(t, name, withSessionClose)
+	start := func() (*Session, net.Conn) {
+		gwSide, clientSide := net.Pipe()
+		s, err := CreateRDPSession(NewClientCommunicator(gwSide), models.Connection{AgentName: name},
+			"127.0.0.1:1", ProtocolRDP, "creds", "cred-"+uuid.NewString(),
+			time.Now().Add(time.Minute), time.Minute, RDPGuardConfig{})
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		go s.ForwardToClient()
+		t.Cleanup(func() { _ = clientSide.Close(); s.Close() })
+		return s, clientSide
+	}
+	stalled, _ := start() // its client never reads
+	other, otherClient := start()
+
+	// The agent websocket read loop hands frames over one at a time.
+	type agentFrame struct {
+		sid  uuid.UUID
+		data []byte
+	}
+	frames := make(chan agentFrame, 64)
+	go func() {
+		for fr := range frames {
+			if s := GetSession(fr.sid); s != nil {
+				s.ForwardToTCP(fr.data)
+			}
+		}
+	}()
+	chunk := make([]byte, 1<<20)
+	for range 40 { // more than the 32 MiB budget
+		frames <- agentFrame{stalled.ID, chunk}
+	}
+	frames <- agentFrame{other.ID, []byte("hello")}
+	close(frames)
+
+	_ = otherClient.SetReadDeadline(time.Now().Add(5 * time.Second))
+	got := make([]byte, 5)
+	if _, err := io.ReadFull(otherClient, got); err != nil || string(got) != "hello" {
+		t.Fatalf("other session: got %q, %v; want its data", got, err)
+	}
+	if GetSession(stalled.ID) != nil {
+		t.Fatal("the stalled session is still open")
+	}
+	if GetSession(other.ID) == nil {
+		t.Fatal("the other session was closed")
+	}
+	if f.closed.Load() {
+		t.Fatal("the agent connection was closed")
+	}
+	want := frame(MessageTypeSessionClosed, stalled.ID)
+	deadline := time.Now().Add(2 * time.Second)
+	for !slices.Contains(f.got(), want) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !slices.Contains(f.got(), want) {
+		t.Fatalf("agent frames %v: want %s", f.got(), want)
+	}
 }
 
 // One write to an agent that stops reading must not hold the writer for

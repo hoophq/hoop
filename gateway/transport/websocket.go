@@ -101,23 +101,10 @@ func serveAgentConnection(agentName string, wsConn *websocket.Conn) {
 		handleWebSocketMessage(agentName, agentInstanceID, data)
 	}
 
-	// Cleanup: remove this connection's broker state (only if it is still the
-	// live entry for this agent name) so a late close of a stale connection
-	// cannot evict a newer one that reused the same name.
+	// Cleanup: close the sessions this connection served and remove its
+	// broker state. A newer connection that reused the agent name keeps its
+	// registration and its sessions.
 	broker.RemoveAgent(agentName, agentInstanceID)
-
-	// Then close sessions belonging to this agent. NOTE: this still matches by
-	// agent NAME, not connection instance, so if the same name reconnects with
-	// overlapping sessions, a stale connection's cleanup can close the newer
-	// connection's sessions. Pre-existing behavior; tracked in RD-247 to scope
-	// teardown by connection instance. The broker-entry fix above already
-	// prevents the worst case (stale eviction of the live registration).
-	for id, s := range broker.GetSessions() {
-		if s.Connection.AgentName == agentName {
-			log.Debugf("Closing session %s due to agent=%s disconnect", id, agentName)
-			s.Close()
-		}
-	}
 }
 
 // agentGuardrailsViolation mirrors the Rust agent's ViolationReport

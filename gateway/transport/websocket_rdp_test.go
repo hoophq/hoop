@@ -50,12 +50,18 @@ func startFakeRDPAgent(t *testing.T, agentName string, caps map[string]string) *
 	go a.readLoop()
 	t.Cleanup(func() { _ = conn.Close(); <-a.done })
 
-	a.sendControl(broker.ControlSentinelSID, broker.MessageTypeCapabilities, caps)
-	// The dial can return before the gateway registered the connection, and
-	// AgentCapability does not wait for an unregistered agent.
+	// A marker capability tells when this connection is the live one: the
+	// dial can return before the gateway registered it, and an older
+	// connection for the same name can still be registered.
+	marker := "test_marker_" + uuid.NewString()
+	advertised := map[string]string{marker: "true"}
+	for k, v := range caps {
+		advertised[k] = v
+	}
+	a.sendControl(broker.ControlSentinelSID, broker.MessageTypeCapabilities, advertised)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if _, known := broker.AgentCapability(agentName, broker.CapabilitySupportsPIIGuard); known {
+		if live, _ := broker.AgentCapability(agentName, marker); live {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -249,5 +255,40 @@ func TestRDPClientDisconnectKeepsAgentConnection(t *testing.T) {
 				t.Errorf("session_closed frames: got %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// When an agent connection that a newer one replaced ends (for example by
+// the idle close), only its own sessions end; the newer connection's
+// sessions keep working.
+func TestReplacedAgentConnectionEndKeepsNewSessions(t *testing.T) {
+	agentName := "rdp-agent-" + uuid.NewString()
+	caps := map[string]string{broker.CapabilitySupportsPIIGuard: "false"}
+	old := startFakeRDPAgent(t, agentName, caps)
+	onOld, err := openRDPSession(t, agentName)
+	if err != nil {
+		t.Fatalf("open session on the old connection: %v", err)
+	}
+	startFakeRDPAgent(t, agentName, caps) // replaces old as the live connection
+	onNew, err := openRDPSession(t, agentName)
+	if err != nil {
+		t.Fatalf("open session on the new connection: %v", err)
+	}
+
+	_ = old.conn.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for broker.GetSession(onOld.s.ID) != nil && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if broker.GetSession(onOld.s.ID) != nil {
+		t.Fatal("the old connection's session is still open after it ended")
+	}
+	// The teardown closes its sessions in one pass; let it finish.
+	time.Sleep(100 * time.Millisecond)
+	if broker.GetSession(onNew.s.ID) == nil {
+		t.Fatal("the new connection's session was closed by the old connection's teardown")
+	}
+	if err := onNew.echo([]byte("still here")); err != nil {
+		t.Fatalf("new connection's session: %v", err)
 	}
 }
