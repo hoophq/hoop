@@ -120,8 +120,9 @@ var errUntrustedCA = errors.New("certificate signed by an unrecognized authority
 // The caller must give the Permissions to the SSH server:
 // golang.org/x/crypto/ssh enforces source-address only on them.
 //
-// It does not log a refusal: x/crypto puts the returned error into the
-// NewServerConn error, which the accept loop logs.
+// It does not log a refusal. On a failed handshake x/crypto puts the error
+// into the NewServerConn error, which the accept loop logs. On a successful
+// one, handshake adds it to the accepted line.
 func (s *Server) authenticateCert(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Certificate, *ssh.Permissions, error) {
 	cert, ok := key.(*ssh.Certificate)
 	if !ok {
