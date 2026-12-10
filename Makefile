@@ -485,7 +485,7 @@ embed-webapp:
 
 # Helm >= 3.19 tags a pushed chart by reading its manifest back, and GHCR can
 # answer that read with 404 (helm/helm#31348). A retry finds it and tags it.
-helm_push = for i in 1 2 3; do helm push $(1) oci://ghcr.io/hoophq/helm-charts/ && exit 0; sleep 10; done; exit 1
+helm_push = for i in 1 2 3; do helm push $(1) oci://ghcr.io/hoophq/helm-charts && exit 0; sleep 10; done; exit 1
 
 build-helm-chart:
 	mkdir -p ${DIST_FOLDER}
