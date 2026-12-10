@@ -150,6 +150,15 @@ func TestRefusalLoggedOnce(t *testing.T) {
 			},
 			reason: "ssh-keygen -s <ca-key> -n <login name>",
 		},
+		{
+			// The error holds the entry; its line break must not split the
+			// log line.
+			name: "invalid source-address entry with a line break",
+			cert: func(key ssh.Signer) *ssh.Certificate {
+				return issueSourceAddressCert(t, ca, key, "127.0.0.1/32,bad\nentry")
+			},
+			reason: "invalid source-address entry",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			userKey := newSigner(t)
@@ -163,6 +172,7 @@ func TestRefusalLoggedOnce(t *testing.T) {
 			for _, m := range marks {
 				before[m] = countLogged(m)
 			}
+			start := numLogged()
 			if err := dialCert(t, s.listener.Addr().String(), certSigner, hostKey.PublicKey()); err == nil {
 				t.Fatal("login accepted")
 			}
@@ -186,6 +196,11 @@ func TestRefusalLoggedOnce(t *testing.T) {
 			if n := since(cert.KeyId) + since("424242"); n != 0 {
 				t.Fatalf("logged a certificate field %d times", n)
 			}
+			for _, line := range loggedSince(start) {
+				if strings.ContainsAny(line, "\r\n") {
+					t.Fatalf("a log line has a line break: %q", line)
+				}
+			}
 		})
 	}
 }
@@ -206,6 +221,20 @@ func init() {
 		logged = append(logged, fmt.Sprintf("%s %v", e.Message, e.Fields))
 		logMu.Unlock()
 	})
+}
+
+// numLogged returns the number of logged lines.
+func numLogged() int {
+	logMu.Lock()
+	defer logMu.Unlock()
+	return len(logged)
+}
+
+// loggedSince returns the lines logged after the first n.
+func loggedSince(n int) []string {
+	logMu.Lock()
+	defer logMu.Unlock()
+	return append([]string(nil), logged[n:]...)
 }
 
 // handshakeTimeout bounds every test connection, so a stalled handshake
