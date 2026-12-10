@@ -17,6 +17,10 @@ pub enum MessageType {
     /// can fail closed with a clear error instead of breaking sessions
     /// cryptically. Carries no session id.
     Capabilities,
+    /// Gateway -> agent: the gateway ended this session (its client went
+    /// away). The agent ends its side of that session only. The gateway
+    /// sends it only when the agent advertises `supports_session_close`.
+    SessionClosed,
     Unknown,
 }
 
@@ -25,6 +29,7 @@ pub const MESSAGE_TYPE_SESSION_STARTED: &str = "session_started";
 pub const MESSAGE_TYPE_DATA: &str = "data";
 pub const MESSAGE_TYPE_GUARDRAILS_VIOLATION: &str = "guardrails_violation";
 pub const MESSAGE_TYPE_CAPABILITIES: &str = "capabilities";
+pub const MESSAGE_TYPE_SESSION_CLOSED: &str = "session_closed";
 impl ToString for MessageType {
     fn to_string(&self) -> String {
         match self {
@@ -32,6 +37,7 @@ impl ToString for MessageType {
             MessageType::Data => MESSAGE_TYPE_DATA.to_string(),
             MessageType::GuardrailsViolation => MESSAGE_TYPE_GUARDRAILS_VIOLATION.to_string(),
             MessageType::Capabilities => MESSAGE_TYPE_CAPABILITIES.to_string(),
+            MessageType::SessionClosed => MESSAGE_TYPE_SESSION_CLOSED.to_string(),
             MessageType::Unknown => "unknown".to_string(),
         }
     }
@@ -46,6 +52,7 @@ impl FromStr for MessageType {
             "data" => Ok(MessageType::Data),
             "guardrails_violation" => Ok(MessageType::GuardrailsViolation),
             "capabilities" => Ok(MessageType::Capabilities),
+            "session_closed" => Ok(MessageType::SessionClosed),
             _ => Err(format!("Unknown message type: {}", s)),
         }
     }

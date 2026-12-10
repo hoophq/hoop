@@ -100,6 +100,16 @@ impl MessageProcessor {
                     info!("> Ignoring unexpected inbound capabilities frame");
                     Ok(())
                 }
+                MessageType::SessionClosed => {
+                    if end_session(sid, &self.sessions, &self.session_channels, &self.active_proxies)
+                        .await
+                    {
+                        info!("> Session {} closed by gateway, stopped its RDP proxy", sid);
+                    } else {
+                        debug!("> Session {} closed by gateway, no RDP proxy running", sid);
+                    }
+                    Ok(())
+                }
                 MessageType::Unknown => {
                     info!(
                         "> Unknown message type: {:#?} for session: {}",
@@ -336,5 +346,71 @@ impl MessageProcessor {
             .send(Message::Pong(data.into()))
             .await
             .context("Failed to send pong response")
+    }
+}
+
+/// Ends one session: forgets its info and data channel and stops its RDP
+/// proxy, which closes the target connection. Other sessions keep running.
+/// Returns whether a proxy was running.
+async fn end_session(
+    sid: Uuid,
+    sessions: &SessionMap,
+    session_channels: &ChannelMap,
+    active_proxies: &ProxyMap,
+) -> bool {
+    sessions.write().await.remove(&sid);
+    session_channels.write().await.remove(&sid);
+    match active_proxies.write().await.remove(&sid) {
+        Some(task) => {
+            task.abort();
+            true
+        }
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use tokio::sync::RwLock;
+
+    #[test]
+    fn decodes_session_closed_from_gateway() {
+        // Byte layout the gateway's broker.EncodeWebSocketMessage produces.
+        let sid = Uuid::new_v4();
+        let json = br#"{"type":"session_closed","metadata":{},"payload":""}"#;
+        let mut frame = sid.as_bytes().to_vec();
+        frame.extend_from_slice(&(json.len() as u32).to_be_bytes());
+        frame.extend_from_slice(json);
+
+        let (got_sid, msg) = WebSocketMessage::decode_with_header(&frame).unwrap();
+        assert_eq!(got_sid, sid);
+        assert_eq!(msg.message_type, MessageType::SessionClosed);
+    }
+
+    #[tokio::test]
+    async fn end_session_stops_only_that_session() {
+        let sessions: SessionMap = Arc::new(RwLock::new(HashMap::new()));
+        let channels: ChannelMap = Arc::new(RwLock::new(HashMap::new()));
+        let proxies: ProxyMap = Arc::new(RwLock::new(HashMap::new()));
+        let (closed, kept) = (Uuid::new_v4(), Uuid::new_v4());
+        for sid in [closed, kept] {
+            let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
+            channels.write().await.insert(sid, (tx, Arc::new(Mutex::new(rx))));
+            let task = tokio::spawn(std::future::pending::<()>());
+            proxies.write().await.insert(sid, task);
+        }
+
+        assert!(end_session(closed, &sessions, &channels, &proxies).await);
+        assert!(!end_session(closed, &sessions, &channels, &proxies).await);
+
+        assert!(!channels.read().await.contains_key(&closed));
+        assert!(channels.read().await.contains_key(&kept));
+        let proxies = proxies.read().await;
+        assert!(!proxies.contains_key(&closed));
+        let kept_task = proxies.get(&kept).unwrap();
+        tokio::task::yield_now().await;
+        assert!(!kept_task.is_finished());
     }
 }

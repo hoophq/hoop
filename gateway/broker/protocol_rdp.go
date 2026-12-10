@@ -64,8 +64,8 @@ func CreateRDPSession(
 		fmt.Errorf("connection access expired (%v)",
 			expireAt.Format(time.RFC3339)))
 
-	client, _ := GetAgent(connectionInfo.AgentName)
-	if client == nil {
+	agent, _ := getAgentEntry(connectionInfo.AgentName)
+	if agent == nil {
 		timeoutCancelFn()
 		return nil, fmt.Errorf("agent not found: %s", connectionInfo.AgentName)
 	}
@@ -79,7 +79,8 @@ func CreateRDPSession(
 	session := &Session{
 		ID:                  sessionID,
 		ClientCommunicator:  connTcp,
-		AgentCommunicator:   client,
+		AgentCommunicator:   agent.comm,
+		agent:               agent,
 		Connection:          connectionInfo,
 		CredentialID:        credentialID,
 		clientAddr:          clientAddr,
@@ -135,11 +136,9 @@ func CreateRDPSession(
 	}
 
 	// abort releases the session's context (unblocking any relay producer
-	// already racing data in) and deregisters it. It deliberately does NOT
-	// call session.Close(): that would close the AgentCommunicator, which is
-	// the agent's shared websocket — killing every other session on that
-	// agent over a single failed session setup. The client TCP connection is
-	// owned and closed by the caller on error.
+	// already racing data in) and deregisters it. It does not call
+	// session.Close(): the caller owns the client TCP connection and closes
+	// it on error.
 	abort := func() {
 		timeoutCancelFn()
 		BrokerInstance.sessions.Delete(sessionID)

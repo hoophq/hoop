@@ -206,6 +206,8 @@ impl WebSocket {
             "supports_pii_data_masking_rules".to_string(),
             "true".to_string(),
         );
+        // This agent ends one session on a `session_closed` frame.
+        metadata.insert("supports_session_close".to_string(), "true".to_string());
         let msg = WebSocketMessage::new(MessageType::Capabilities, metadata, Vec::new());
         let framed = msg
             .encode_with_header(CONTROL_SENTINEL_SID)
@@ -217,7 +219,8 @@ impl WebSocket {
             .context("sending capabilities frame")?;
         info!(
             "> Advertised capabilities to gateway \
-             (supports_pii_guard={supports_guard}, supports_pii_data_masking_rules=true)"
+             (supports_pii_guard={supports_guard}, supports_pii_data_masking_rules=true, \
+             supports_session_close=true)"
         );
         Ok(())
     }
