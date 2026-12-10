@@ -230,7 +230,7 @@ func handleWebSocketMessage(agentName string, agentInstanceID uuid.UUID, data []
 			// The agent ended its side of the session (for example, its
 			// proxy stopped reading): end the client side too.
 			log.With("sid", sid, "agent", agentName).Infof("agent ended the session, closing it")
-			s.Close()
+			s.CloseByAgent()
 		default:
 			log.Infof("Unhandled control message type=%q for SID=%s", msg.Type, sid)
 		}
