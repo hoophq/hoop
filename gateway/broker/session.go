@@ -124,7 +124,13 @@ func (s *Session) ServedBy(instanceID uuid.UUID) bool {
 	return s.agent != nil && s.agent.id == instanceID
 }
 
-func (s *Session) Close() {
+func (s *Session) Close() { s.close(true) }
+
+// CloseByAgent closes a session that the agent already ended: the agent
+// gets no session_closed back.
+func (s *Session) CloseByAgent() { s.close(false) }
+
+func (s *Session) close(notifyAgent bool) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -152,10 +158,12 @@ func (s *Session) Close() {
 	// Do not wait for it either: a close must not block on the agent socket.
 	if s.agent != nil {
 		s.agent.sessionEnded()
-		go func() {
-			s.sending.Wait()
-			s.notifyAgentClosed()
-		}()
+		if notifyAgent {
+			go func() {
+				s.sending.Wait()
+				s.notifyAgentClosed()
+			}()
+		}
 	}
 }
 

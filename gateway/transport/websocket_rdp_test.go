@@ -319,6 +319,17 @@ func TestAgentSessionClosedEndsClientSide(t *testing.T) {
 	if err := kept.echo([]byte("still here")); err != nil {
 		t.Fatalf("other session: %v", err)
 	}
+	// The gateway closes kept itself, so the agent gets session_closed for
+	// kept, but never one echoed back for the session it ended.
+	kept.s.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(agent.closedSessions()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond) // let a wrong echo arrive too
+	if got := agent.closedSessions(); fmt.Sprint(got) != fmt.Sprint([]uuid.UUID{kept.s.ID}) {
+		t.Fatalf("session_closed frames: got %v, want only %v", got, kept.s.ID)
+	}
 }
 
 // Only the agent connection that serves a session may end it or send its
