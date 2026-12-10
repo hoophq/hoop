@@ -202,17 +202,36 @@ func isDisconnect(err error) bool {
 		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
 }
 
+// clientStallTimeout bounds how long ForwardToTCP waits for a client that
+// does not read. The caller is the agent websocket read loop, which serves
+// every session of that agent.
+var clientStallTimeout = 5 * time.Second
+
 // ForwardToTCP relays data from the agent toward the client. The queue is
 // byte-budgeted: when the client is slower than the agent, this call blocks
-// once maxQueueBytes are in flight, propagating backpressure to the agent
-// websocket instead of growing the heap. A message larger than the whole
-// budget is still admitted once the queue is empty, so oversized frames
-// cannot deadlock the relay. Data is never silently dropped mid-stream — for
-// a byte-oriented protocol like RDP-in-TLS that would corrupt the stream;
-// the only discard case is session termination.
+// once maxQueueBytes are in flight, instead of growing the heap. A message
+// larger than the whole budget is still admitted once the queue is empty, so
+// oversized frames cannot deadlock the relay. Data is never silently dropped
+// mid-stream — for a byte-oriented protocol like RDP-in-TLS that would
+// corrupt the stream; the only discard case is session termination. A client
+// that leaves no room for clientStallTimeout gets its session closed, so the
+// agent's other sessions keep their data flowing.
 func (s *Session) ForwardToTCP(data []byte) {
 	if len(data) == 0 {
 		return
+	}
+
+	var stall *time.Timer
+	defer func() {
+		if stall != nil {
+			stall.Stop()
+		}
+	}()
+	stalled := func() <-chan time.Time {
+		if stall == nil {
+			stall = time.NewTimer(clientStallTimeout)
+		}
+		return stall.C
 	}
 
 	// Acquire byte budget.
@@ -234,9 +253,17 @@ func (s *Session) ForwardToTCP(data []byte) {
 			// budget may have been credited back; re-check
 		case <-s.ctx.Done():
 			return // Session is being closed
+		case <-stalled():
+			s.clientStalled()
+			return
 		}
 	}
 
+	select {
+	case s.dataChannel <- data:
+		return
+	default:
+	}
 	select {
 	case s.dataChannel <- data:
 		// Successfully queued
@@ -244,7 +271,17 @@ func (s *Session) ForwardToTCP(data []byte) {
 		// Session closed while waiting for a channel slot; return the
 		// budget so a concurrent producer blocked above can observe it.
 		s.creditQueueBytes(int64(len(data)))
+	case <-stalled():
+		s.creditQueueBytes(int64(len(data)))
+		s.clientStalled()
 	}
+}
+
+// clientStalled closes a session whose client stopped reading.
+func (s *Session) clientStalled() {
+	log.With("sid", s.ID, "agent", s.Connection.AgentName).Warnf(
+		"client did not read its data for %v, closing session", clientStallTimeout)
+	s.Close()
 }
 
 // creditQueueBytes returns budget to the queue and wakes one producer that
@@ -382,7 +419,7 @@ type agentEntry struct {
 	mu           sync.Mutex // guards capabilities, sessions and idleTimer
 	capabilities map[string]string
 	sessions     int
-	idleTimer    *time.Timer
+	idleTimer    interface{ Stop() bool }
 
 	readyMu sync.Mutex // guards readyClosed; ready chan itself is immutable
 	ready   chan struct{}
@@ -395,6 +432,12 @@ type agentEntry struct {
 // its sessions closed. Closing it makes the agent end the sessions it still
 // holds for the gateway; the agent then reconnects.
 var oldAgentIdleClose = 30 * time.Second
+
+// startIdleTimer runs f after d unless the returned timer is stopped.
+// Tests replace it to fire the idle close themselves.
+var startIdleTimer = func(d time.Duration, f func()) interface{ Stop() bool } {
+	return time.AfterFunc(d, f)
+}
 
 func newAgentEntry(name string, comm ConnectionCommunicator) *agentEntry {
 	return &agentEntry{
@@ -444,7 +487,7 @@ func (e *agentEntry) sessionEnded() {
 	if e.idleTimer != nil {
 		e.idleTimer.Stop()
 	}
-	e.idleTimer = time.AfterFunc(oldAgentIdleClose, e.closeIfIdle)
+	e.idleTimer = startIdleTimer(oldAgentIdleClose, e.closeIfIdle)
 }
 
 func (e *agentEntry) closeIfIdle() {
@@ -471,21 +514,30 @@ func CreateAgent(agentID string, ws *websocket.Conn) (uuid.UUID, error) {
 	return e.id, nil
 }
 
-// RemoveAgent marks the connection instanceID closed on disconnect. It
-// deletes the agent's live entry only if that entry is still this
-// connection: a stale connection must not evict a newer one.
+// RemoveAgent handles the end of the connection instanceID: it marks the
+// connection closed and closes the sessions it served. It deletes the
+// agent's live entry only if that entry is still this connection: a stale
+// connection must not evict a newer one or end its sessions.
 func RemoveAgent(agentID string, instanceID uuid.UUID) {
-	if v, ok := BrokerInstance.instances.LoadAndDelete(instanceID); ok {
-		e := v.(*agentEntry)
-		e.mu.Lock()
-		e.closed.Store(true)
-		if e.idleTimer != nil {
-			e.idleTimer.Stop()
-		}
-		e.mu.Unlock()
-	}
 	if e, ok := getAgentEntry(agentID); ok && e.id == instanceID {
 		BrokerInstance.agents.Delete(agentID)
+	}
+	v, ok := BrokerInstance.instances.LoadAndDelete(instanceID)
+	if !ok {
+		return
+	}
+	e := v.(*agentEntry)
+	e.mu.Lock()
+	e.closed.Store(true)
+	if e.idleTimer != nil {
+		e.idleTimer.Stop()
+	}
+	e.mu.Unlock()
+	for id, s := range GetSessions() {
+		if s.agent == e {
+			log.Debugf("Closing session %s due to agent=%s disconnect", id, agentID)
+			s.Close()
+		}
 	}
 }
 
