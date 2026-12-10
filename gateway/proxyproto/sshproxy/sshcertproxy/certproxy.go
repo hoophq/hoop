@@ -104,8 +104,9 @@ func runCertServer(listenAddr string, hostKey ssh.Signer, certChecker *ssh.CertC
 					_ = netConn.Close()
 					continue
 				}
+				// err can hold certificate and client text, line breaks too.
 				log.With("sid", sessionID, "conn", connectionID).
-					Warnf("failed creating new cert SSH connection, reason=%v", err)
+					Warnf("failed creating new cert SSH connection, reason=%q", err)
 				_ = netConn.Close()
 				continue
 			}
