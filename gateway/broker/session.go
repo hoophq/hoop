@@ -2,9 +2,11 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -39,8 +41,14 @@ const maxQueuedBytes = 32 << 20 // 32 MiB
 type Session struct {
 	ID                 uuid.UUID
 	ClientCommunicator ConnectionCommunicator
-	AgentCommunicator  ConnectionCommunicator
-	Protocol           string
+	// AgentCommunicator is the agent's websocket. It is shared by every
+	// session on that agent: a session must never close it.
+	AgentCommunicator ConnectionCommunicator
+	Protocol          string
+
+	// agent is the agent connection that serves this session. It is nil
+	// for sessions not created through CreateRDPSession.
+	agent *agentEntry
 
 	Connection          models.Connection
 	CredentialID        string
@@ -49,6 +57,7 @@ type Session struct {
 	credentialsReceived chan bool
 	closed              bool
 	ctx                 context.Context
+	clientGoneOnce      sync.Once
 	cancel              context.CancelFunc
 	mu                  sync.Mutex
 
@@ -85,10 +94,9 @@ func (s *Session) Context() context.Context { return s.ctx }
 
 func (s *Session) Close() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if s.closed {
-		return // Already closed
+		s.mu.Unlock()
+		return
 	}
 	s.closed = true
 	if s.cancel != nil {
@@ -101,18 +109,63 @@ func (s *Session) Close() {
 	// ctx.Done() instead; the channel itself is garbage collected with the
 	// session.
 
-	// Close consumer connection
 	if s.ClientCommunicator != nil {
 		_ = s.ClientCommunicator.Close()
 	}
-
-	// Close agent connection
-	if s.AgentCommunicator != nil {
-		_ = s.AgentCommunicator.Close()
-	}
-
-	// Remove from the sessions map
 	BrokerInstance.sessions.Delete(s.ID)
+	s.mu.Unlock()
+
+	// Do not close the agent communicator: it is the agent's shared
+	// websocket, and closing it ends every session on that agent (ENG-1434).
+	s.notifyAgentClosed()
+}
+
+func (s *Session) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+// notifyAgentClosed tells the agent to end its side of this session. Agents
+// that do not advertise CapabilitySupportsSessionClose get no frame: they
+// read an unknown message type as session data. Their side of the session
+// ends when the target closes it, and the gateway drops its frames.
+func (s *Session) notifyAgentClosed() {
+	if s.agent == nil || s.AgentCommunicator == nil || !s.agent.hasCapability(CapabilitySupportsSessionClose) {
+		return
+	}
+	frame, err := EncodeWebSocketMessage(s.ID, &WebSocketMessage{
+		Type:     MessageTypeSessionClosed,
+		Metadata: map[string]string{},
+		Payload:  []byte{},
+	})
+	if err == nil {
+		err = s.AgentCommunicator.Send(frame)
+	}
+	if err != nil {
+		log.With("sid", s.ID).Debugf("failed to tell agent the session ended: %v", err)
+	}
+}
+
+// clientGone logs once that the client side of the session ended. An error
+// caused by the session's own Close is not a client disconnect.
+func (s *Session) clientGone(err error) {
+	if s.isClosed() {
+		return
+	}
+	s.clientGoneOnce.Do(func() {
+		l := log.With("sid", s.ID, "agent", s.Connection.AgentName)
+		if isDisconnect(err) {
+			l.Infof("client disconnected, closing session: %v", err)
+			return
+		}
+		l.Warnf("client connection failed, closing session: %v", err)
+	})
+}
+
+func isDisconnect(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
 }
 
 // ForwardToTCP relays data from the agent toward the client. The queue is
@@ -213,48 +266,44 @@ func (s *Session) SendRawDataToAgent(data []byte) error {
 	return s.SendToAgent(framedData)
 }
 
-// ForwardToAgent this will spam data from tcp to agent wsconn
+// ForwardToAgent relays client bytes to the agent until either side fails,
+// then closes the session. SendToAgent logs agent write errors.
 func (s *Session) ForwardToAgent(data []byte) error {
+	defer s.Close()
 	if data != nil {
 		// Send first RDP packet using simple header format (not WebSocketMessage)
 		if err := s.SendRawDataToAgent(data); err != nil {
-			log.Infof("Failed to send first RDP packet: %v", err)
 			return err
 		}
 	}
 
-	// sending first packet done
-	// Continue reading from TCP connection (not from agent!)
 	for {
 		n, buffer, err := s.ClientCommunicator.Read()
 		if err != nil {
-			if err != io.EOF {
-				log.Infof("TCP read error: %v", err)
-			}
-			break
+			s.clientGone(err)
+			return nil
 		}
 
 		if n > 0 {
 			if err = s.SendRawDataToAgent(buffer[:n]); err != nil {
-				log.Infof("Failed to send RDP data to agent: %v", err)
-				break
+				return err
 			}
 		}
 	}
-	return nil
 }
 
-// ForwardToClient this will forward data from agent to tcp
+// ForwardToClient relays agent bytes to the client until the session ends or
+// the client goes away, then closes the session.
 func (s *Session) ForwardToClient() {
+	defer s.Close()
 	for {
 		data, err := s.receiveData(context.Background())
 		if err != nil {
 			return // session closed
 		}
 
-		// Write directly to TCP connection
 		if err := s.ClientCommunicator.Send(data); err != nil {
-			log.Infof("TCP write error: %v", err)
+			s.clientGone(err)
 			return
 		}
 	}
@@ -344,11 +393,12 @@ func getAgentEntry(agentID string) (*agentEntry, bool) {
 	return nil, false
 }
 
-func GetAgent(agentID string) (ConnectionCommunicator, bool) {
-	if e, ok := getAgentEntry(agentID); ok {
-		return e.comm, true
-	}
-	return nil, false
+// hasCapability reports an advertised capability without waiting for the
+// advertisement.
+func (e *agentEntry) hasCapability(key string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.capabilities[key] == "true"
 }
 
 // SetAgentCapabilities records capabilities advertised by a specific agent

@@ -3,6 +3,7 @@ package broker
 import (
 	"io"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -15,13 +16,21 @@ type ConnectionCommunicator interface {
 	WrapToConnection() net.Conn
 }
 
-type agentCommunicator struct{ conn *websocket.Conn }
+// agentCommunicator is the agent's websocket, shared by every session the
+// agent serves. gorilla/websocket allows one writer at a time, so Send is
+// serialized.
+type agentCommunicator struct {
+	conn *websocket.Conn
+	wmu  sync.Mutex
+}
 
 func NewAgentCommunicator(conn *websocket.Conn) ConnectionCommunicator {
 	return &agentCommunicator{conn: conn}
 }
 
 func (a *agentCommunicator) Send(data []byte) error {
+	a.wmu.Lock()
+	defer a.wmu.Unlock()
 	return a.conn.WriteMessage(websocket.BinaryMessage, data)
 }
 
