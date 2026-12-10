@@ -1,0 +1,14 @@
+.card {
+  display: block;
+  height: 100%;
+  border-radius: var(--hoop-card-radius);
+}
+
+.card:hover .surface {
+  background-color: var(--hoop-surface-strong);
+}
+
+.toggle {
+  cursor: pointer;
+  user-select: none;
+}

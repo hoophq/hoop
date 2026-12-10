@@ -4,16 +4,18 @@ import { Search } from 'lucide-react'
 import Button from '@/components/Button'
 import Checkbox from '@/components/Checkbox'
 import Modal from '@/components/Modal'
+import Tabs from '@/components/Tabs'
 import PageLoader from '@/components/PageLoader'
 import TextInput from '@/components/TextInput'
 import { showSnackbar } from '@/utils/snackbar'
 import { RULE_APIS, applyBindings, boundCount, ruleErrorMessage, targetLanes } from '../rules'
+import TemplatePicker from './TemplatePicker'
 
 const matches = (rule, needle) =>
   [rule.name, rule.description].some((v) => String(v ?? '').toLowerCase().includes(needle))
 
 // Mounted for one opening of the dialog, so every state here starts fresh.
-function Picker({ feature, sidecar, listener, onClose, onCreate, onSaved }) {
+function Picker({ feature, sidecar, listener, onClose, onCreate, onSaved, embedded = false }) {
   const api = RULE_APIS[feature.key]
   // A listener runs one analyzer block, so that picker takes one rule.
   const single = feature.key === 'ai-analyzer'
@@ -109,14 +111,16 @@ function Picker({ feature, sidecar, listener, onClose, onCreate, onSaved }) {
   }
 
   return (
-    <Stack gap="lgAlt" py="lgAlt">
+    <Stack gap="lgAlt" py={embedded ? 0 : 'lgAlt'}>
       <Stack gap="md" px="lgAlt">
-        <Stack gap="xs">
-          <Title order={2}>{feature.label}</Title>
-          <Text size="sm" c="dimmed">
-            {`Choose which rules apply to ${scope}`}
-          </Text>
-        </Stack>
+        {!embedded && (
+          <Stack gap="xs">
+            <Title order={2}>{feature.label}</Title>
+            <Text size="sm" c="dimmed">
+              {`Choose which rules apply to ${scope}`}
+            </Text>
+          </Stack>
+        )}
         <Group gap="md" wrap="nowrap">
           <TextInput
             flex={1}
@@ -126,7 +130,7 @@ function Picker({ feature, sidecar, listener, onClose, onCreate, onSaved }) {
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}
           />
-          <Button variant="light" onClick={onCreate} flex="0 0 auto">
+          <Button variant="field" onClick={onCreate} flex="0 0 auto">
             Create rule
           </Button>
         </Group>
@@ -204,16 +208,64 @@ function Picker({ feature, sidecar, listener, onClose, onCreate, onSaved }) {
   )
 }
 
-export default function RulePickerModal({ opened, feature, sidecar, listener, onClose, onCreate, onSaved }) {
+// Guardrails open on the catalog's templates for the lanes in scope, with the
+// org's own rules one tab over.
+function GuardrailPicker({ feature, sidecar, listener, onClose, onCreate, onCustomize, onSaved }) {
+  const [tab, setTab] = useState('templates')
+  const lanes = useMemo(() => targetLanes(sidecar, listener, feature.key), [sidecar, listener, feature.key])
+  const scope = listener ? listener.name : sidecar.name
+  return (
+    <Stack gap="lg" py="lgAlt">
+      <Stack gap="xs" px="lgAlt">
+        <Title order={2}>{feature.label}</Title>
+        <Text size="sm" c="dimmed">
+          {`Add a template or choose your own rules for ${scope}`}
+        </Text>
+      </Stack>
+      <Tabs value={tab} onChange={(v) => setTab(v ?? 'templates')}>
+        <Tabs.List px="lgAlt" aria-label="Guardrail sources">
+          <Tabs.Tab value="templates">Templates</Tabs.Tab>
+          <Tabs.Tab value="rules">Your rules</Tabs.Tab>
+        </Tabs.List>
+        <Tabs.Panel value="templates" pt="lg">
+          <TemplatePicker
+            sidecar={sidecar}
+            lanes={lanes}
+            listener={listener}
+            scope={scope}
+            onClose={onClose}
+            onCustomize={onCustomize}
+            onSaved={onSaved}
+          />
+        </Tabs.Panel>
+        <Tabs.Panel value="rules" pt="lg">
+          <Picker
+            embedded
+            feature={feature}
+            sidecar={sidecar}
+            listener={listener}
+            onClose={onClose}
+            onCreate={onCreate}
+            onSaved={onSaved}
+          />
+        </Tabs.Panel>
+      </Tabs>
+    </Stack>
+  )
+}
+
+export default function RulePickerModal({ opened, feature, sidecar, listener, onClose, onCreate, onCustomize, onSaved }) {
   if (!feature) return null
+  const Body = feature.key === 'guardrails' ? GuardrailPicker : Picker
   return (
     <Modal opened={opened} onClose={onClose} size={892} withCloseButton={false} padding={0}>
-      <Picker
+      <Body
         feature={feature}
         sidecar={sidecar}
         listener={listener}
         onClose={onClose}
         onCreate={onCreate}
+        onCustomize={onCustomize}
         onSaved={onSaved}
       />
     </Modal>

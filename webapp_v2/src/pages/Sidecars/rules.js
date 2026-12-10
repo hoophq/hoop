@@ -49,6 +49,13 @@ export function addBlocked(sidecar, listener, featureKey) {
 export const lanesAsTargets = (sidecar, lanes) =>
   lanes.map((listener_name) => ({ sidecar_id: sidecar.id, listener_name }))
 
+// The lanes in scope that run one of the template's protocols. A sidecar-wide
+// add on a mixed sidecar binds the Postgres template to its Postgres lanes only.
+export function lanesFor(template, sidecar, lanes) {
+  const byName = new Map((sidecar.configuration?.listeners ?? []).map((l) => [l.name, l]))
+  return lanes.filter((name) => template.protocols.includes(byName.get(name)?.protocol))
+}
+
 export function boundCount(boundRules, kind, ruleName, lanes) {
   const on = new Set(
     (boundRules ?? []).filter((b) => b.kind === kind && b.rule_name === ruleName).map((b) => b.listener_name),

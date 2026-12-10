@@ -110,7 +110,8 @@ export function useGuardrailEditor({ guardrail, id, isEdit, targets: seed = [], 
   const [attributes, setAttributes] = useState(guardrail?.attributes ?? [])
   const [targets, setTargets] = useState(guardrail?.sidecar_targets ?? seed)
   const [rules, setRules] = useState(() => loadRules(guardrail))
-  const [agentHalfDiffers] = useState(() => agentHalfDiffersFrom(guardrail, rules))
+  // A new rule seeded from a template has no stored agent half to rewrite.
+  const [agentHalfDiffers] = useState(() => Boolean(isEdit) && agentHalfDiffersFrom(guardrail, rules))
 
   // A sidecar refuses at startup a rule type its lane cannot read, so the
   // type list narrows to what every bound lane accepts.

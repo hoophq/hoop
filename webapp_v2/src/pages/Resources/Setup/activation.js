@@ -1,4 +1,4 @@
-import { GUARDRAIL_TEMPLATES_BY_SUBTYPE } from '@/pages/Guardrails/templates'
+import { agentTemplatesForSubtype } from '@/features/GuardrailCatalog/catalog'
 import { MASKING_TEMPLATES } from '@/pages/Features/DataMasking/templates'
 import { AI_ANALYZER_TEMPLATES_BY_SUBTYPE } from '@/pages/Features/AiSessionAnalyzer/templates'
 
@@ -37,7 +37,7 @@ export const FEATURES = [
 
 // Templates carry the ?template= id in `name`; masking keeps it in `id`.
 function templatesFor(feature, subtype) {
-  if (feature === 'guardrails') return GUARDRAIL_TEMPLATES_BY_SUBTYPE[subtype] ?? []
+  if (feature === 'guardrails') return agentTemplatesForSubtype(subtype)
   if (feature === 'ai-analyzer') return AI_ANALYZER_TEMPLATES_BY_SUBTYPE[subtype] ?? []
   return MASKING_TEMPLATES.map((t) => ({ ...t, name: t.id }))
 }
