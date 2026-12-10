@@ -31,6 +31,8 @@ func TestHandshakeSourceAddress(t *testing.T) {
 	}{
 		{"matching source-address logs in", "127.0.0.1/32", true},
 		{"other source-address is refused", "10.0.0.1/32", false},
+		{"two valid entries log in", "10.0.0.1/32,127.0.0.1", true},
+		{"invalid entry after a match is refused", "127.0.0.1/32,garbage", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			userKey := newSigner(t)
