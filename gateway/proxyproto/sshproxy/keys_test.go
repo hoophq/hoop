@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/pem"
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
@@ -99,7 +100,8 @@ func TestDecodeOpenSSHPrivateKeyAlgorithms(t *testing.T) {
 		{"Ed25519", func() (any, error) { _, key, err := ed25519.GenerateKey(rand.Reader); return key, err }},
 		{"ECDSA-P256", func() (any, error) { return ecdsa.GenerateKey(elliptic.P256(), rand.Reader) }},
 		{"ECDSA-P384", func() (any, error) { return ecdsa.GenerateKey(elliptic.P384(), rand.Reader) }},
-		{"RSA", func() (any, error) { return rsa.GenerateKey(rand.Reader, 3072) }},
+		{"RSA-2048", func() (any, error) { return rsa.GenerateKey(rand.Reader, 2048) }},
+		{"RSA-3072", func() (any, error) { return rsa.GenerateKey(rand.Reader, 3072) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -141,5 +143,22 @@ func TestDecodeOpenSSHPrivateKeyAlgorithms(t *testing.T) {
 func TestDecodeOpenSSHPrivateKeyInvalid(t *testing.T) {
 	if _, err := decodeOpenSSHPrivateKey([]byte("invalid private key")); err == nil {
 		t.Fatal("Expected invalid private key to be rejected")
+	}
+}
+
+func TestDecodeOpenSSHPrivateKeyRefusesShortRSA(t *testing.T) {
+	// Go refuses to sign with RSA keys under 1024 bits, so a short key would
+	// be stored and then fail every handshake. Refuse it when it is decoded.
+	key, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = decodeOpenSSHPrivateKey(pem.EncodeToMemory(block))
+	if err == nil || !strings.Contains(err.Error(), "the minimum is 2048") {
+		t.Fatalf("Expected a 1024-bit RSA key to be refused, got err=%v", err)
 	}
 }
