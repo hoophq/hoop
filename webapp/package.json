@@ -69,7 +69,12 @@
     "unique-names-generator": "^4.7.1"
   },
   "overrides": {
-    "js-cookie": "^3.0.7"
+    "js-cookie": "^3.0.7",
+    "svgo": {
+      "css-select": {
+        "css-what": "^8.1.0"
+      }
+    }
   },
   "devDependencies": {
     "@tailwindcss/forms": "^0.5.7",
