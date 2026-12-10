@@ -234,21 +234,6 @@ impl MessageProcessor {
         self.send_rdp_started_response(sid).await
     }
 
-    async fn send_session_closed(&self, sid: Uuid) -> anyhow::Result<()> {
-        let frame = WebSocketMessage::new(
-            MessageType::SessionClosed,
-            std::collections::HashMap::new(),
-            Vec::new(),
-        )
-        .encode_with_header(sid)
-        .context("Failed to encode session_closed")?;
-        let mut sender = self.ws_sender.lock().await;
-        sender
-            .send(Message::Binary(frame.into()))
-            .await
-            .context("Failed to send session_closed")
-    }
-
     async fn send_rdp_started_response(&self, sid: Uuid) -> anyhow::Result<()> {
         let mut metadata = std::collections::HashMap::new();
         metadata.insert("protocol".to_string(), PROTOCOL_RDP.to_string());
@@ -303,7 +288,9 @@ impl MessageProcessor {
         // Forward RDP data to the proxy. This loop serves every session and
         // the control frames, so it waits at most SESSION_STALL_TIMEOUT for
         // one session that stopped reading; that session is then ended.
-        match tokio::time::timeout(SESSION_STALL_TIMEOUT, tx.send(rdp_data.to_vec())).await {
+        let sent = tokio::time::timeout(SESSION_STALL_TIMEOUT, tx.send(rdp_data.to_vec())).await;
+        drop(tx);
+        match sent {
             Ok(sent) => sent.map_err(|_| anyhow::anyhow!("Session channel closed")),
             Err(_) => {
                 warn!(
@@ -319,8 +306,10 @@ impl MessageProcessor {
                 )
                 .await;
                 // Tell the gateway, so it closes the client side too. An
-                // older gateway logs the unknown frame and ignores it.
-                self.send_session_closed(sid).await
+                // older gateway logs the unknown frame and ignores it. The
+                // send waits for the shared writer, so it runs off this loop.
+                tokio::spawn(notify_session_closed(self.ws_sender.clone(), sid));
+                Ok(())
             }
         }
     }
@@ -384,6 +373,37 @@ impl MessageProcessor {
             .send(Message::Pong(data.into()))
             .await
             .context("Failed to send pong response")
+    }
+}
+
+/// Tells the gateway that the agent ended a session. Bounded, so a stuck
+/// writer cannot keep this task forever; a lost notice leaves the gateway
+/// session open until its client leaves.
+async fn notify_session_closed(ws_sender: WsWriter, sid: Uuid) {
+    let frame = match WebSocketMessage::new(
+        MessageType::SessionClosed,
+        std::collections::HashMap::new(),
+        Vec::new(),
+    )
+    .encode_with_header(sid)
+    {
+        Ok(frame) => frame,
+        Err(e) => {
+            error!("> Failed to encode session_closed for {}: {}", sid, e);
+            return;
+        }
+    };
+    let send = async {
+        let mut sender = ws_sender.lock().await;
+        sender.send(Message::Binary(frame.into())).await
+    };
+    match tokio::time::timeout(SESSION_CLOSE_GRACE, send).await {
+        Ok(Ok(())) => debug!("> Told the gateway that session {} ended", sid),
+        Ok(Err(e)) => warn!("> Failed to tell the gateway that session {} ended: {}", sid, e),
+        Err(_) => warn!(
+            "> Could not tell the gateway within {:?} that session {} ended",
+            SESSION_CLOSE_GRACE, sid
+        ),
     }
 }
 
@@ -612,9 +632,9 @@ mod tests {
     }
 
     /// A session whose proxy stops reading cannot block the read loop that
-    /// serves every session: after SESSION_STALL_TIMEOUT it is ended, the
-    /// gateway gets session_closed for it, and other sessions keep getting
-    /// their data.
+    /// serves every session: after SESSION_STALL_TIMEOUT it is ended, other
+    /// sessions keep getting their data even while the shared writer is
+    /// busy, and the gateway gets session_closed once the writer is free.
     #[tokio::test(start_paused = true)]
     async fn stalled_session_is_ended_and_others_keep_flowing() {
         let (ws, mut gateway_frames) = ws_writer_with_peer().await;
@@ -657,6 +677,8 @@ mod tests {
         }
 
         processor.handle_rdp_data(stalled, b"1").await.unwrap(); // fills the channel
+        // A response write holds the shared writer meanwhile.
+        let held = ws.lock().await;
         tokio::time::timeout(Duration::from_secs(60), processor.handle_rdp_data(stalled, b"2"))
             .await
             .expect("the read loop is blocked by a stalled session")
@@ -664,15 +686,17 @@ mod tests {
         assert!(!sessions.read().await.contains_key(&stalled));
         assert!(!channels.read().await.contains_key(&stalled));
         assert!(!proxies.read().await.contains_key(&stalled));
+
+        processor.handle_rdp_data(other, b"3").await.unwrap();
+        let got = receivers[&other].lock().await.recv().await;
+        assert_eq!(got, Some(b"3".to_vec()));
+
+        drop(held);
         let frame = tokio::time::timeout(Duration::from_secs(60), gateway_frames.recv())
             .await
             .expect("the gateway got no session_closed")
             .expect("no frame reached the gateway");
         let (sid, msg) = WebSocketMessage::decode_with_header(&frame).unwrap();
         assert_eq!((sid, msg.message_type), (stalled, MessageType::SessionClosed));
-
-        processor.handle_rdp_data(other, b"3").await.unwrap();
-        let got = receivers[&other].lock().await.recv().await;
-        assert_eq!(got, Some(b"3".to_vec()));
     }
 }

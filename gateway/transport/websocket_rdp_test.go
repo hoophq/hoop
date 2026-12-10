@@ -320,3 +320,51 @@ func TestAgentSessionClosedEndsClientSide(t *testing.T) {
 		t.Fatalf("other session: %v", err)
 	}
 }
+
+// Only the agent connection that serves a session may end it or send its
+// data: another connection, even for the same agent name, is ignored.
+func TestOnlyTheServingConnectionControlsASession(t *testing.T) {
+	agentName := "rdp-agent-" + uuid.NewString()
+	caps := map[string]string{
+		broker.CapabilitySupportsPIIGuard:     "false",
+		broker.CapabilitySupportsSessionClose: "true",
+	}
+	old := startFakeRDPAgent(t, agentName, caps)
+	onOld, err := openRDPSession(t, agentName)
+	if err != nil {
+		t.Fatalf("open session on the old connection: %v", err)
+	}
+	cur := startFakeRDPAgent(t, agentName, caps) // replaces old
+	s, err := openRDPSession(t, agentName)
+	if err != nil {
+		t.Fatalf("open session: %v", err)
+	}
+
+	old.sendData(s.s.ID, []byte("injected"))
+	old.sendControl(s.s.ID, broker.MessageTypeSessionClosed, map[string]string{})
+	// The gateway reads the frames of one connection in order, so when this
+	// marker reaches the old connection's own session, it has handled the
+	// two frames above.
+	old.sendData(onOld.s.ID, []byte("marker"))
+	_ = onOld.client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	marker := make([]byte, len("marker"))
+	if _, err := io.ReadFull(onOld.client, marker); err != nil || string(marker) != "marker" {
+		t.Fatalf("old connection's session: got %q, %v", marker, err)
+	}
+	// Injected bytes would arrive before the echo and fail it.
+	if err := s.echo([]byte("still here")); err != nil {
+		t.Fatalf("session after frames from another connection: %v", err)
+	}
+	if broker.GetSession(s.s.ID) == nil {
+		t.Fatal("another agent connection closed the session")
+	}
+
+	cur.sendControl(s.s.ID, broker.MessageTypeSessionClosed, map[string]string{})
+	deadline := time.Now().Add(5 * time.Second)
+	for broker.GetSession(s.s.ID) != nil && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if broker.GetSession(s.s.ID) != nil {
+		t.Fatal("the serving connection could not close its session")
+	}
+}
