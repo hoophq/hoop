@@ -62,18 +62,24 @@ func HandleConnection(c *gin.Context) {
 		log.Errorf("WebSocket upgrade error: %v", err)
 		return
 	}
+	serveAgentConnection(agent.Name, wsConn)
+}
+
+// serveAgentConnection registers an authenticated agent websocket in the
+// broker and dispatches its frames until the connection ends.
+func serveAgentConnection(agentName string, wsConn *websocket.Conn) {
 	defer wsConn.Close()
 
 	// Register this agent's communicator inside the broker. The returned
 	// instance id ties cleanup to THIS connection so a late close of a stale
 	// connection cannot evict a newer one that reused the same agent name.
-	agentInstanceID, err := broker.CreateAgent(agent.Name, wsConn)
+	agentInstanceID, err := broker.CreateAgent(agentName, wsConn)
 	if err != nil {
 		log.Errorf("failed to register agent communicator: %v", err)
 		return
 	}
 
-	log.Debugf("WebSocket connection established for agent=%s", agent.Name)
+	log.Debugf("WebSocket connection established for agent=%s", agentName)
 
 	for {
 		messageType, data, err := wsConn.ReadMessage()
@@ -83,23 +89,22 @@ func HandleConnection(c *gin.Context) {
 				websocket.CloseGoingAway,
 				websocket.CloseNoStatusReceived,
 			) {
-				log.Debugf("WebSocket closed for agent=%s: %v", agent.Name, err)
+				log.Debugf("WebSocket closed for agent=%s: %v", agentName, err)
 			} else {
-				log.Infof("WebSocket read error for agent=%s: %v", agent.Name, err)
-				break
+				log.Infof("WebSocket read error for agent=%s: %v", agentName, err)
 			}
 			break
 		}
 		if messageType != websocket.BinaryMessage {
 			continue
 		}
-		handleWebSocketMessage(agent.Name, agentInstanceID, data)
+		handleWebSocketMessage(agentName, agentInstanceID, data)
 	}
 
 	// Cleanup: remove this connection's broker state (only if it is still the
 	// live entry for this agent name) so a late close of a stale connection
 	// cannot evict a newer one that reused the same name.
-	broker.RemoveAgent(agent.Name, agentInstanceID)
+	broker.RemoveAgent(agentName, agentInstanceID)
 
 	// Then close sessions belonging to this agent. NOTE: this still matches by
 	// agent NAME, not connection instance, so if the same name reconnects with
@@ -108,8 +113,8 @@ func HandleConnection(c *gin.Context) {
 	// teardown by connection instance. The broker-entry fix above already
 	// prevents the worst case (stale eviction of the live registration).
 	for id, s := range broker.GetSessions() {
-		if s.Connection.AgentName == agent.Name {
-			log.Debugf("Closing session %s due to agent=%s disconnect", id, agent.Name)
+		if s.Connection.AgentName == agentName {
+			log.Debugf("Closing session %s due to agent=%s disconnect", id, agentName)
 			s.Close()
 		}
 	}
@@ -209,7 +214,7 @@ func handleWebSocketMessage(agentName string, agentInstanceID uuid.UUID, data []
 
 		s := broker.GetSession(sid)
 		if s == nil {
-			log.Infof("Control message for unknown SID=%s", sid)
+			log.Debugf("Control message for unknown SID=%s", sid)
 			return
 		}
 		handler, ok := broker.ProtocolManagerInstance.GetHandler(s.Protocol)
@@ -246,7 +251,9 @@ func handleWebSocketMessage(agentName string, agentInstanceID uuid.UUID, data []
 
 		s := broker.GetSession(header.SID)
 		if s == nil {
-			log.Infof("Binary payload for unknown SID=%s", header.SID)
+			// An agent without CapabilitySupportsSessionClose keeps sending
+			// frames of a session the gateway already ended.
+			log.Debugf("Binary payload for unknown SID=%s", header.SID)
 			return
 		}
 

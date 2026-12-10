@@ -1,0 +1,238 @@
+package transport
+
+import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+	"github.com/hoophq/hoop/gateway/broker"
+	"github.com/hoophq/hoop/gateway/models"
+)
+
+// fakeRDPAgent plays agentrs on the agent websocket: it acknowledges
+// session_started, echoes session data back and records session_closed.
+type fakeRDPAgent struct {
+	conn   *websocket.Conn
+	wmu    sync.Mutex
+	mu     sync.Mutex
+	closed []uuid.UUID
+	done   chan struct{}
+}
+
+func startFakeRDPAgent(t *testing.T, agentName string, caps map[string]string) *fakeRDPAgent {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("upgrade: %v", err)
+			return
+		}
+		serveAgentConnection(agentName, ws)
+	}))
+	t.Cleanup(srv.Close)
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	a := &fakeRDPAgent{conn: conn, done: make(chan struct{})}
+	t.Cleanup(func() { _ = conn.Close(); <-a.done })
+
+	a.sendControl(broker.ControlSentinelSID, broker.MessageTypeCapabilities, caps)
+	if _, known := broker.AgentCapability(agentName, broker.CapabilitySupportsPIIGuard); !known {
+		t.Fatalf("agent %q did not register", agentName)
+	}
+	go a.readLoop()
+	return a
+}
+
+func (a *fakeRDPAgent) send(frame []byte) {
+	a.wmu.Lock()
+	defer a.wmu.Unlock()
+	_ = a.conn.WriteMessage(websocket.BinaryMessage, frame)
+}
+
+func (a *fakeRDPAgent) sendControl(sid uuid.UUID, msgType string, metadata map[string]string) {
+	frame, _ := broker.EncodeWebSocketMessage(sid, &broker.WebSocketMessage{
+		Type: msgType, Metadata: metadata, Payload: []byte{},
+	})
+	a.send(frame)
+}
+
+func (a *fakeRDPAgent) sendData(sid uuid.UUID, payload []byte) {
+	h := &broker.Header{SID: sid, Len: uint32(len(payload))}
+	a.send(append(h.Encode(), payload...))
+}
+
+func (a *fakeRDPAgent) readLoop() {
+	defer close(a.done)
+	for {
+		_, data, err := a.conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		if sid, msg, err := broker.DecodeWebSocketMessage(data); err == nil {
+			switch msg.Type {
+			case broker.MessageTypeSessionStarted:
+				a.sendControl(sid, broker.MessageTypeSessionStarted, map[string]string{"protocol": "rdp"})
+			case broker.MessageTypeSessionClosed:
+				a.mu.Lock()
+				a.closed = append(a.closed, sid)
+				a.mu.Unlock()
+			}
+			continue
+		}
+		h, n, err := broker.DecodeHeader(data)
+		if err != nil {
+			continue
+		}
+		a.sendData(h.SID, data[n:])
+	}
+}
+
+func (a *fakeRDPAgent) closedSessions() []uuid.UUID {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]uuid.UUID(nil), a.closed...)
+}
+
+type rdpTestSession struct {
+	s      *broker.Session
+	client net.Conn
+}
+
+// openRDPSession opens a session as gateway/rdp/rdp.go does and relays it.
+func openRDPSession(t *testing.T, agentName string) (*rdpTestSession, error) {
+	t.Helper()
+	gwSide, clientSide := net.Pipe()
+	conn := models.Connection{
+		AgentName: agentName,
+		Envs: map[string]string{
+			"envvar:HOST": base64.StdEncoding.EncodeToString([]byte("127.0.0.1")),
+			"envvar:PORT": base64.StdEncoding.EncodeToString([]byte("3389")),
+		},
+	}
+	s, err := broker.CreateRDPSession(broker.NewClientCommunicator(gwSide), conn, "127.0.0.1:1",
+		broker.ProtocolRDP, "creds", "cred-id", time.Now().Add(time.Minute), time.Minute, broker.RDPGuardConfig{})
+	if err != nil {
+		_ = gwSide.Close()
+		_ = clientSide.Close()
+		return nil, err
+	}
+	go func() {
+		defer s.Close()
+		go s.ForwardToAgent(nil)
+		s.ForwardToClient()
+	}()
+	t.Cleanup(func() { _ = clientSide.Close(); s.Close() })
+	return &rdpTestSession{s: s, client: clientSide}, nil
+}
+
+// echo sends payload through the agent and reads it back.
+func (r *rdpTestSession) echo(payload []byte) error {
+	_ = r.client.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := r.client.Write(payload); err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
+	got := make([]byte, len(payload))
+	if _, err := io.ReadFull(r.client, got); err != nil {
+		return fmt.Errorf("read: %w", err)
+	}
+	if !bytes.Equal(got, payload) {
+		return fmt.Errorf("got %q, want %q", got, payload)
+	}
+	return nil
+}
+
+// TestRDPClientDisconnectKeepsAgentConnection covers ENG-1434: one RDP client
+// that goes away must end its own session only. The agent websocket, the
+// other open session and new sessions keep working.
+func TestRDPClientDisconnectKeepsAgentConnection(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		caps         map[string]string
+		wantClosedTx bool
+	}{
+		{"agent with session close", map[string]string{
+			broker.CapabilitySupportsPIIGuard:     "false",
+			broker.CapabilitySupportsSessionClose: "true",
+		}, true},
+		{"older agent", map[string]string{broker.CapabilitySupportsPIIGuard: "false"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agentName := "rdp-agent-" + uuid.NewString()
+			agent := startFakeRDPAgent(t, agentName, tc.caps)
+
+			a, err := openRDPSession(t, agentName)
+			if err != nil {
+				t.Fatalf("open session A: %v", err)
+			}
+			b, err := openRDPSession(t, agentName)
+			if err != nil {
+				t.Fatalf("open session B: %v", err)
+			}
+			for name, s := range map[string]*rdpTestSession{"A": a, "B": b} {
+				if err := s.echo([]byte("hello " + name)); err != nil {
+					t.Fatalf("session %s before disconnect: %v", name, err)
+				}
+			}
+
+			// Client B goes away while the agent still sends it screen updates.
+			_ = b.client.Close()
+			agent.sendData(b.s.ID, []byte("screen update"))
+			deadline := time.Now().Add(2 * time.Second)
+			for broker.GetSession(b.s.ID) != nil && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if broker.GetSession(b.s.ID) != nil {
+				t.Fatalf("session B is still open after its client disconnected")
+			}
+			// Give a wrongly closed agent websocket time to reach the cleanup.
+			time.Sleep(100 * time.Millisecond)
+
+			c, err := openRDPSession(t, agentName)
+			if err != nil {
+				t.Fatalf("open session C right after B left: %v", err)
+			}
+
+			// A and C share the agent websocket; drive both at once.
+			var wg sync.WaitGroup
+			errs := make(chan error, 2)
+			for name, s := range map[string]*rdpTestSession{"A": a, "C": c} {
+				wg.Add(1)
+				go func(name string, s *rdpTestSession) {
+					defer wg.Done()
+					for i := range 50 {
+						if err := s.echo([]byte(fmt.Sprintf("%s-%d", name, i))); err != nil {
+							errs <- fmt.Errorf("session %s after B left: %w", name, err)
+							return
+						}
+					}
+				}(name, s)
+			}
+			wg.Wait()
+			close(errs)
+			for err := range errs {
+				t.Error(err)
+			}
+
+			var want []uuid.UUID
+			if tc.wantClosedTx {
+				want = []uuid.UUID{b.s.ID}
+			}
+			if got := agent.closedSessions(); fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("session_closed frames: got %v, want %v", got, want)
+			}
+		})
+	}
+}

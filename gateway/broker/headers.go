@@ -36,6 +36,11 @@ const (
 	// session-creation time, whether to delegate work like the PII guard. It
 	// is addressed with ControlSentinelSID, not a session id.
 	MessageTypeCapabilities = "capabilities"
+	// MessageTypeSessionClosed is sent by the gateway when a session ends,
+	// so the agent ends its side of that session only. Send it only to an
+	// agent that advertises CapabilitySupportsSessionClose: an older agent
+	// reads an unknown message type as session data.
+	MessageTypeSessionClosed = "session_closed"
 )
 
 // CapabilitySupportsPIIGuard is the capability key an agent sets to "true"
@@ -47,6 +52,10 @@ const CapabilitySupportsPIIGuard = "supports_pii_guard"
 // complete connection-scoped Data Masking rule payload, including custom
 // regex and deny-list entity types.
 const CapabilitySupportsPIIDataMaskingRules = "supports_pii_data_masking_rules"
+
+// CapabilitySupportsSessionClose is the capability key an agent sets to
+// "true" when it handles MessageTypeSessionClosed.
+const CapabilitySupportsSessionClose = "supports_session_close"
 
 // ControlSentinelSID is the well-known sid used for connection-scoped control
 // frames (those that describe the agent connection, not a session). The wire
