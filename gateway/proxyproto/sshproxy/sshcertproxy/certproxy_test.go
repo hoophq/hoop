@@ -1,0 +1,267 @@
+package sshcertproxy
+
+import (
+	"crypto/rand"
+	"fmt"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/hoophq/hoop/common/log"
+	"golang.org/x/crypto/ssh"
+)
+
+// TestHandshakeSourceAddress runs a real SSH handshake over TCP loopback,
+// because net.Pipe has no IP address for the source-address check.
+func TestHandshakeSourceAddress(t *testing.T) {
+	ca := newSigner(t)
+	checker, err := buildCertChecker([]string{string(ssh.MarshalAuthorizedKey(ca.PublicKey()))})
+	if err != nil {
+		t.Fatalf("build cert checker: %v", err)
+	}
+	s := &Server{hostKey: newSigner(t), certChecker: checker}
+
+	for _, tc := range []struct {
+		name          string
+		sourceAddress string
+		wantLogin     bool
+	}{
+		{"matching source-address logs in", "127.0.0.1/32", true},
+		{"other source-address is refused", "10.0.0.1/32", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			userKey := newSigner(t)
+			cert := issueSourceAddressCert(t, ca, userKey, tc.sourceAddress)
+			certSigner, err := ssh.NewCertSigner(cert, userKey)
+			if err != nil {
+				t.Fatalf("cert signer: %v", err)
+			}
+
+			lis, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			defer lis.Close()
+
+			type result struct {
+				cert *ssh.Certificate
+				err  error
+			}
+			acceptedBefore := countLogged("cert auth accepted")
+			done := make(chan result, 1)
+			go func() {
+				conn, err := lis.Accept()
+				if err != nil {
+					done <- result{err: err}
+					return
+				}
+				defer conn.Close()
+				sshConn, _, got, err := s.handshake("sid", conn)
+				if err == nil {
+					_ = sshConn.Close()
+				}
+				done <- result{cert: got, err: err}
+			}()
+
+			client, clientErr := ssh.Dial("tcp4", lis.Addr().String(), &ssh.ClientConfig{
+				User:            "alice",
+				Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
+				HostKeyCallback: ssh.FixedHostKey(s.hostKey.PublicKey()),
+				Timeout:         5 * time.Second,
+			})
+			if clientErr == nil {
+				_ = client.Close()
+			}
+
+			var res result
+			select {
+			case res = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("server handshake did not return")
+			}
+
+			// x/crypto checks source-address after the callback, so only a
+			// login that passes it logs the certificate as accepted.
+			accepted := countLogged("cert auth accepted") - acceptedBefore
+			if tc.wantLogin {
+				if clientErr != nil || res.err != nil {
+					t.Fatalf("login refused: client=%v server=%v", clientErr, res.err)
+				}
+				if res.cert == nil || res.cert.Serial != cert.Serial {
+					t.Fatalf("handshake returned certificate %v, want serial %d", res.cert, cert.Serial)
+				}
+				if accepted != 1 {
+					t.Fatalf("logged %d accepted lines, want 1", accepted)
+				}
+				return
+			}
+			if clientErr == nil || res.err == nil {
+				t.Fatalf("login from 127.0.0.1 accepted with source-address=%s", tc.sourceAddress)
+			}
+			if !strings.Contains(res.err.Error(), "source-address") {
+				t.Fatalf("got server error %v, want a source-address refusal", res.err)
+			}
+			if accepted != 0 {
+				t.Fatalf("refused certificate logged as accepted %d times", accepted)
+			}
+		})
+	}
+}
+
+// acceptLoopRefusal starts the line the accept loop logs when it refuses a
+// connection. It is the last line logged for that connection.
+const acceptLoopRefusal = "failed creating new cert SSH connection"
+
+// TestRefusalLoggedOnce drives the server's accept loop: the reason for a
+// refused certificate is logged once, and the certificate never as accepted.
+func TestRefusalLoggedOnce(t *testing.T) {
+	ca := newSigner(t)
+	checker, err := buildCertChecker([]string{string(ssh.MarshalAuthorizedKey(ca.PublicKey()))})
+	if err != nil {
+		t.Fatalf("build cert checker: %v", err)
+	}
+	hostKey := newSigner(t)
+	s, err := runCertServer("127.0.0.1:0", hostKey, checker, UserMapping{CertAttr: "principal", UserAttr: "email"})
+	if err != nil {
+		t.Fatalf("run cert server: %v", err)
+	}
+	defer s.Stop()
+
+	for _, tc := range []struct {
+		name   string
+		cert   func(key ssh.Signer) *ssh.Certificate
+		reason string
+	}{
+		{
+			name: "source-address",
+			cert: func(key ssh.Signer) *ssh.Certificate {
+				return issueSourceAddressCert(t, ca, key, "10.0.0.1/32")
+			},
+			reason: "is not allowed because of source-address restriction",
+		},
+		{
+			// The signature is not valid for the new key; the principals
+			// check runs before x/crypto verifies it.
+			name: "no principals",
+			cert: func(key ssh.Signer) *ssh.Certificate {
+				cert := issueCert(t, ca, nil)
+				cert.Key = key.PublicKey()
+				cert.KeyId = "forged-" + uuid.NewString()
+				cert.Serial = 424242
+				return cert
+			},
+			reason: "ssh-keygen -s <ca-key> -n <login name>",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			userKey := newSigner(t)
+			cert := tc.cert(userKey)
+			certSigner, err := ssh.NewCertSigner(cert, userKey)
+			if err != nil {
+				t.Fatalf("cert signer: %v", err)
+			}
+			marks := []string{acceptLoopRefusal, tc.reason, "cert auth accepted", cert.KeyId, "424242"}
+			before := map[string]int{}
+			for _, m := range marks {
+				before[m] = countLogged(m)
+			}
+			conn, err := net.Dial("tcp4", s.listener.Addr().String())
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			_, _, _, err = ssh.NewClientConn(conn, s.listener.Addr().String(), &ssh.ClientConfig{
+				User:            "alice",
+				Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
+				HostKeyCallback: ssh.FixedHostKey(hostKey.PublicKey()),
+			})
+			_ = conn.Close()
+			if err == nil {
+				t.Fatal("login accepted")
+			}
+
+			// Wait until newCertConnection has returned and the accept loop
+			// has logged the refusal, then count every line logged since.
+			deadline := time.Now().Add(5 * time.Second)
+			for countLogged(acceptLoopRefusal) == before[acceptLoopRefusal] && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			since := func(m string) int { return countLogged(m) - before[m] }
+			if n := since(acceptLoopRefusal); n != 1 {
+				t.Fatalf("the accept loop logged %d refusals, want 1", n)
+			}
+			if n := since(tc.reason); n != 1 {
+				t.Fatalf("logged the reason %d times, want 1", n)
+			}
+			if n := since("cert auth accepted"); n != 0 {
+				t.Fatalf("refused certificate logged as accepted %d times", n)
+			}
+			if n := since(cert.KeyId) + since("424242"); n != 0 {
+				t.Fatalf("logged a certificate field %d times", n)
+			}
+		})
+	}
+}
+
+// logged holds every line the process logs, message and fields, also
+// those with no sid.
+var (
+	logMu  sync.Mutex
+	logged []string
+)
+
+func init() {
+	log.TailObserve(func(e log.TailEntry) {
+		logMu.Lock()
+		logged = append(logged, fmt.Sprintf("%s %v", e.Message, e.Fields))
+		logMu.Unlock()
+	})
+}
+
+// countLogged returns the number of logged lines that contain substr.
+func countLogged(substr string) int {
+	logMu.Lock()
+	defer logMu.Unlock()
+	n := 0
+	for _, line := range logged {
+		if strings.Contains(line, substr) {
+			n++
+		}
+	}
+	return n
+}
+
+func countContaining(lines []string, substr string) int {
+	n := 0
+	for _, line := range lines {
+		if strings.Contains(line, substr) {
+			n++
+		}
+	}
+	return n
+}
+
+// issueSourceAddressCert signs a certificate for key with the principal
+// "alice" and the source-address critical option.
+func issueSourceAddressCert(t *testing.T, ca, key ssh.Signer, sourceAddress string) *ssh.Certificate {
+	t.Helper()
+	cert := &ssh.Certificate{
+		Key:             key.PublicKey(),
+		Serial:          42,
+		CertType:        ssh.UserCert,
+		KeyId:           "alice@example.com",
+		ValidPrincipals: []string{"alice"},
+		ValidAfter:      uint64(time.Now().Add(-time.Minute).Unix()),
+		ValidBefore:     uint64(time.Now().Add(time.Hour).Unix()),
+		Permissions: ssh.Permissions{
+			CriticalOptions: map[string]string{"source-address": sourceAddress},
+			Extensions:      map[string]string{"permit-pty": ""},
+		},
+	}
+	if err := cert.SignCert(rand.Reader, ca); err != nil {
+		t.Fatalf("sign cert: %v", err)
+	}
+	return cert
+}

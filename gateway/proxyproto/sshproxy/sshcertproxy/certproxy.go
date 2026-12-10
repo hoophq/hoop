@@ -27,13 +27,12 @@ import (
 
 // Server is the certificate-based SSH proxy server.
 type Server struct {
-	listenAddress       string
-	connectionStore     sync.Map
-	pendingCertSessions sync.Map
-	listener            net.Listener
-	hostKey             ssh.Signer
-	certChecker         *ssh.CertChecker
-	userMapping         UserMapping
+	listenAddress   string
+	connectionStore sync.Map
+	listener        net.Listener
+	hostKey         ssh.Signer
+	certChecker     *ssh.CertChecker
+	userMapping     UserMapping
 }
 
 // Run starts the certificate-based SSH proxy server. trustedCAs is the list of
@@ -167,34 +166,54 @@ func sendErrorToClient(sshConn *ssh.ServerConn, clientNewCh <-chan ssh.NewChanne
 	}
 }
 
-func newCertConnection(sid, connID string, conn net.Conn, server *Server) (*certConnection, error) {
-	sshCfg := &ssh.ServerConfig{
+// handshake runs the SSH server handshake on conn and returns the
+// certificate the client authenticated with. PublicKeyCallback returns the
+// certificate Permissions, so golang.org/x/crypto/ssh enforces the
+// source-address critical option. That check runs after the callback, so the
+// accepted certificate is logged only here, after NewServerConn. The caller
+// logs a refusal.
+func (s *Server) handshake(sid string, conn net.Conn) (*ssh.ServerConn, <-chan ssh.NewChannel, *ssh.Certificate, error) {
+	// The last certificate the callback accepted. The callback runs in this
+	// goroutine, in NewServerConn.
+	var accepted *ssh.Certificate
+	var acceptedPerms *ssh.Permissions
+	cfg := &ssh.ServerConfig{
 		PublicKeyCallback: func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			cert, err := server.authenticateCert(sid, c, key)
+			cert, perms, err := s.authenticateCert(c, key)
 			if err != nil {
 				return nil, err
 			}
-			server.pendingCertSessions.Store(string(c.SessionID()), &certSession{cert: cert})
-			return nil, nil
+			accepted, acceptedPerms = cert, perms
+			return perms, nil
 		},
 	}
-	sshCfg.AddHostKey(server.hostKey)
+	cfg.AddHostKey(s.hostKey)
 
-	sshConn, clientNewCh, sshReq, err := ssh.NewServerConn(conn, sshCfg)
+	sshConn, newChannels, reqs, err := ssh.NewServerConn(conn, cfg)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	go ssh.DiscardRequests(reqs)
+	// ServerConn.Permissions are those the callback returned for the key that
+	// signed. Refuse the connection if that is not the last accepted key.
+	if acceptedPerms == nil || sshConn.Permissions != acceptedPerms {
+		_ = sshConn.Close()
+		return nil, nil, nil, fmt.Errorf("signing key is not the last accepted certificate")
+	}
+	log.With("sid", sid).Infof("cert auth accepted: user=%q key-id=%q serial=%d principals=%q",
+		sshConn.User(), accepted.KeyId, accepted.Serial, accepted.ValidPrincipals)
+	return sshConn, newChannels, accepted, nil
+}
+
+func newCertConnection(sid, connID string, conn net.Conn, server *Server) (*certConnection, error) {
+	sshConn, clientNewCh, cert, err := server.handshake(sid, conn)
 	if err != nil {
 		if err == io.EOF {
 			return nil, io.EOF
 		}
 		return nil, fmt.Errorf("failed establishing SSH connection: %v", err)
 	}
-	go ssh.DiscardRequests(sshReq)
-
-	sessAny, ok := server.pendingCertSessions.LoadAndDelete(string(sshConn.SessionID()))
-	if !ok {
-		sendErrorToClient(sshConn, clientNewCh, "internal error, missing cert state after handshake")
-		return nil, fmt.Errorf("missing cert session state after handshake (sid=%s)", sid)
-	}
-	sess := sessAny.(*certSession)
+	sess := &certSession{cert: cert}
 
 	user, matchedValue, err := lookupUserByCert(sess.cert, server.userMapping)
 	if err != nil {
@@ -215,12 +234,12 @@ func newCertConnection(sid, connID string, conn net.Conn, server *Server) (*cert
 		ctxDuration = time.Until(expiry)
 		if ctxDuration <= 0 {
 			sendErrorToClient(sshConn, clientNewCh, "certificate has already expired")
-			return nil, fmt.Errorf("certificate has already expired (matched=%s)", matchedValue)
+			return nil, fmt.Errorf("certificate has already expired (matched=%q)", matchedValue)
 		}
 	}
 
 	log.With("sid", sid, "remote-addr", conn.RemoteAddr()).
-		Infof("cert auth: matched=%v user=%v expires-in=%v",
+		Infof("cert auth: matched=%q user=%v expires-in=%v",
 			matchedValue, user.Subject, ctxDuration.Truncate(time.Second))
 
 	ctx, cancelFn := context.WithCancelCause(context.Background())
@@ -291,7 +310,7 @@ func (c *certConnection) acceptChannels() {
 	for newCh := range c.newChannelCh {
 		channelID++
 		log.With("conn", c.id, "sid", c.sid, "ch", channelID).
-			Infof("received new cert channel, type=%v", newCh.ChannelType())
+			Infof("received new cert channel, type=%q", newCh.ChannelType())
 		go func() {
 			reason, err := c.validateChannel(newCh, channelID)
 			if err != nil {
@@ -321,21 +340,21 @@ func (c *certConnection) validateChannel(newCh ssh.NewChannel, channelID uint16)
 	case "session":
 		if !c.certSession.allowPTY() {
 			log.With("conn", c.id, "sid", c.sid, "ch", channelID).
-				Infof("rejected session channel: cert lacks permit-pty (matched=%s)", c.certSession.matchedValue)
+				Infof("rejected session channel: cert lacks permit-pty (matched=%q)", c.certSession.matchedValue)
 			return ssh.Prohibited, fmt.Errorf("hoop: cert does not permit pty/exec sessions")
 		}
 		return 0, nil
 	case "direct-tcpip":
 	default:
 		log.With("conn", c.id, "sid", c.sid, "ch", channelID).
-			Infof("rejected %q channel: not supported by cert auth (matched=%s)",
+			Infof("rejected %q channel: not supported by cert auth (matched=%q)",
 				newCh.ChannelType(), c.certSession.matchedValue)
 		return ssh.Prohibited, fmt.Errorf("hoop: channel type %q is not supported", newCh.ChannelType())
 	}
 
 	if !c.certSession.allowPortForwarding() {
 		log.With("conn", c.id, "sid", c.sid, "ch", channelID).
-			Infof("denied direct-tcpip: cert lacks permit-port-forwarding (matched=%s)", c.certSession.matchedValue)
+			Infof("denied direct-tcpip: cert lacks permit-port-forwarding (matched=%q)", c.certSession.matchedValue)
 		return ssh.Prohibited, fmt.Errorf("hoop: cert does not permit port forwarding")
 	}
 
@@ -354,7 +373,7 @@ func (c *certConnection) validateChannel(newCh ssh.NewChannel, channelID uint16)
 	if err != nil {
 		if err == models.ErrNotFound {
 			log.With("conn", c.id, "sid", c.sid, "ch", channelID).
-				Infof("cert port-forward: connection %q not found (org=%s matched=%s)",
+				Infof("cert port-forward: connection %q not found (org=%s matched=%q)",
 					connectionName, c.certSession.orgID, c.certSession.matchedValue)
 			return ssh.ConnectionFailed, fmt.Errorf("hoop: connection %q not found", connectionName)
 		}
@@ -364,7 +383,7 @@ func (c *certConnection) validateChannel(newCh ssh.NewChannel, channelID uint16)
 	}
 
 	connType := pb.ToConnectionType(dbConn.Type, dbConn.SubType.String)
-	log.Infof("cert auth: received direct-tcpip for connection %q type=%s (matched=%s)",
+	log.Infof("cert auth: received direct-tcpip for connection %q type=%s (matched=%q)",
 		connectionName, connType, c.certSession.matchedValue)
 
 	// Establish the session-level gRPC connection on the first direct-tcpip
@@ -419,7 +438,7 @@ func (c *certConnection) validateChannel(newCh ssh.NewChannel, channelID uint16)
 	}
 
 	log.With("conn", c.id, "sid", c.sid, "ch", channelID).
-		Infof("cert port-forward: connection=%q matched=%s conntype=%s",
+		Infof("cert port-forward: connection=%q matched=%q conntype=%s",
 			connectionName, c.certSession.matchedValue, connType)
 	return 0, nil
 }
@@ -533,7 +552,7 @@ loop:
 	if err != nil {
 		if err == models.ErrNotFound {
 			log.With("sid", c.sid, "conn", c.id, "ch", channelID).
-				Infof("cert session: connection %q not found (org=%s matched=%s)",
+				Infof("cert session: connection %q not found (org=%s matched=%q)",
 					connectionName, c.certSession.orgID, c.certSession.matchedValue)
 			rejectExec(fmt.Sprintf("connection %q not found", connectionName))
 			return fmt.Errorf("connection %q not found", connectionName)
@@ -550,7 +569,7 @@ loop:
 		// supported
 	default:
 		log.With("sid", c.sid, "conn", c.id, "ch", channelID).
-			Infof("cert session: connection %q type %s does not support pty/exec (matched=%s)",
+			Infof("cert session: connection %q type %s does not support pty/exec (matched=%q)",
 				connectionName, connType, c.certSession.matchedValue)
 		rejectExec(fmt.Sprintf("connection %q (type=%s) does not support pty/exec sessions; must be type ssh, custom, or database (postgres/mysql)",
 			connectionName, connType))
@@ -631,7 +650,7 @@ loop:
 	}
 
 	log.With("sid", c.sid, "conn", c.id, "ch", channelID).
-		Infof("cert session: serving pty/exec for connection=%q matched=%s conntype=%s",
+		Infof("cert session: serving pty/exec for connection=%q matched=%q conntype=%s",
 			connectionName, c.certSession.matchedValue, connType)
 
 	return sessHandler.ServeSession(clientCh, clientRequests, channelID, preExecRequests, execReq, upstreamCommand)

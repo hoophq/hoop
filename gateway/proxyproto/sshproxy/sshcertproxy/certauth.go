@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
-	"github.com/hoophq/hoop/common/log"
 	"github.com/hoophq/hoop/gateway/models"
 	"golang.org/x/crypto/ssh"
 )
@@ -23,12 +22,14 @@ type UserMapping struct {
 // time and consulted on every channel-open and channel request.
 //
 // Extensions enforced at the gateway proxy layer:
-//   - permit-pty               → pty-req channel request
+//   - permit-pty               → every session channel open (pty and exec)
 //   - permit-port-forwarding   → direct-tcpip channel open
 //
-// Critical options enforced at the gateway proxy layer:
-//   - force-command            → exec/shell/subsystem channel requests
-//   - source-address           → enforced by ssh.CertChecker.Authenticate at handshake time
+// Critical options:
+//   - source-address           → enforced by golang.org/x/crypto/ssh at handshake
+//     time, on the Permissions that PublicKeyCallback returns
+//   - any other option, force-command included, refuses the certificate:
+//     CertChecker has no SupportedCriticalOptions
 type certSession struct {
 	cert         *ssh.Certificate
 	matchedValue string // the cert attribute value (principal or key_id) that resolved the user
@@ -77,7 +78,7 @@ func lookupUserByCert(cert *ssh.Certificate, m UserMapping) (*models.User, strin
 			}
 			return user, p, nil
 		}
-		return nil, "", fmt.Errorf("no valid principal match, user-attr%q, valid-principals=%v",
+		return nil, "", fmt.Errorf("no valid principal match, user-attr%q, valid-principals=%q",
 			m.UserAttr, cert.ValidPrincipals)
 	}
 }
@@ -108,31 +109,34 @@ var errNoPrincipals = errors.New("certificate has no principals; " +
 var errUntrustedCA = errors.New("certificate signed by an unrecognized authority")
 
 // authenticateCert checks the key a client presents and returns its
-// certificate. It accepts only a certificate from a trusted CA that lists
-// principals and passes CertChecker.Authenticate for the login name. The CA
-// key is checked first, so a certificate from another CA gets no hint. The
-// signature is verified only by Authenticate, so the no-principals refusal
-// logs no certificate field.
-func (s *Server) authenticateCert(sid string, c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Certificate, error) {
+// certificate and the Permissions from CertChecker.Authenticate. It accepts
+// only a certificate from a trusted CA that lists principals and passes
+// CertChecker.Authenticate for the login name. The CA key is checked first,
+// so a certificate from another CA gets no hint. The signature is verified
+// only by Authenticate, so the no-principals error has no certificate field.
+// The caller must give the Permissions to the SSH server:
+// golang.org/x/crypto/ssh enforces source-address only on them.
+//
+// It does not log a refusal: x/crypto puts the returned error into the
+// NewServerConn error, which the accept loop logs.
+func (s *Server) authenticateCert(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Certificate, *ssh.Permissions, error) {
 	cert, ok := key.(*ssh.Certificate)
 	if !ok {
-		return nil, fmt.Errorf("only certificate-based public key authentication is accepted")
+		return nil, nil, fmt.Errorf("only certificate-based public key authentication is accepted")
 	}
 	if !s.certChecker.IsUserAuthority(cert.SignatureKey) {
-		log.With("sid", sid).Infof("cert auth failed for user=%q: %v", c.User(), errUntrustedCA)
-		return nil, fmt.Errorf("certificate verification failed: %w", errUntrustedCA)
+		return nil, nil, fmt.Errorf("certificate verification failed: %w", errUntrustedCA)
 	}
 	if len(cert.ValidPrincipals) == 0 {
-		log.With("sid", sid).Infof("cert auth failed for user=%q: %v", c.User(), errNoPrincipals)
-		return nil, errNoPrincipals
+		return nil, nil, errNoPrincipals
 	}
-	if _, err := s.certChecker.Authenticate(c, cert); err != nil {
-		log.With("sid", sid).Infof("cert auth failed for user=%q: %v", c.User(), err)
-		return nil, fmt.Errorf("certificate verification failed: %w", err)
+	perms, err := s.certChecker.Authenticate(c, cert)
+	if err != nil {
+		// CheckCert quotes the principals and critical options in err before
+		// it verifies the signature, so they can be unverified.
+		return nil, nil, fmt.Errorf("certificate verification failed: %w", err)
 	}
-	log.With("sid", sid).Infof("cert auth accepted: user=%q key-id=%q serial=%d principals=%v",
-		c.User(), cert.KeyId, cert.Serial, cert.ValidPrincipals)
-	return cert, nil
+	return cert, perms, nil
 }
 
 // buildCertChecker constructs an ssh.CertChecker that trusts any of the
