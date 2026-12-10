@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/hoophq/hoop/gateway/models"
@@ -27,7 +29,8 @@ type UserMapping struct {
 //
 // Critical options:
 //   - source-address           → enforced by golang.org/x/crypto/ssh at handshake
-//     time, on the Permissions that PublicKeyCallback returns
+//     time, on the Permissions that PublicKeyCallback returns. An invalid
+//     entry refuses the certificate (checkSourceAddressList)
 //   - any other option, force-command included, refuses the certificate:
 //     CertChecker has no SupportedCriticalOptions
 type certSession struct {
@@ -136,7 +139,31 @@ func (s *Server) authenticateCert(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.C
 		// it verifies the signature, so they can be unverified.
 		return nil, nil, fmt.Errorf("certificate verification failed: %w", err)
 	}
+	if err := checkSourceAddressList(cert); err != nil {
+		return nil, nil, err
+	}
 	return cert, perms, nil
+}
+
+// checkSourceAddressList refuses a certificate whose source-address option
+// has an entry that is not an IP address or CIDR block.
+// golang.org/x/crypto/ssh v0.59.0 stops at the first entry that matches the
+// client and does not parse the others. OpenSSH parses the full list and
+// refuses the certificate (addr_match_cidr_list in auth-options.c).
+func checkSourceAddressList(cert *ssh.Certificate) error {
+	list, ok := cert.CriticalOptions["source-address"]
+	if !ok {
+		return nil
+	}
+	for _, entry := range strings.Split(list, ",") {
+		if net.ParseIP(entry) != nil {
+			continue
+		}
+		if _, _, err := net.ParseCIDR(entry); err != nil {
+			return fmt.Errorf("certificate has an invalid source-address entry: %w", err)
+		}
+	}
+	return nil
 }
 
 // buildCertChecker constructs an ssh.CertChecker that trusts any of the
