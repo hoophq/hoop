@@ -234,6 +234,21 @@ impl MessageProcessor {
         self.send_rdp_started_response(sid).await
     }
 
+    async fn send_session_closed(&self, sid: Uuid) -> anyhow::Result<()> {
+        let frame = WebSocketMessage::new(
+            MessageType::SessionClosed,
+            std::collections::HashMap::new(),
+            Vec::new(),
+        )
+        .encode_with_header(sid)
+        .context("Failed to encode session_closed")?;
+        let mut sender = self.ws_sender.lock().await;
+        sender
+            .send(Message::Binary(frame.into()))
+            .await
+            .context("Failed to send session_closed")
+    }
+
     async fn send_rdp_started_response(&self, sid: Uuid) -> anyhow::Result<()> {
         let mut metadata = std::collections::HashMap::new();
         metadata.insert("protocol".to_string(), PROTOCOL_RDP.to_string());
@@ -303,7 +318,9 @@ impl MessageProcessor {
                     SESSION_CLOSE_GRACE,
                 )
                 .await;
-                Ok(())
+                // Tell the gateway, so it closes the client side too. An
+                // older gateway logs the unknown frame and ignores it.
+                self.send_session_closed(sid).await
             }
         }
     }
@@ -544,18 +561,27 @@ mod tests {
         drop(server);
     }
 
-    /// A websocket writer to a peer that reads and discards every frame.
-    async fn ws_writer() -> WsWriter {
+    /// A websocket writer to a peer that collects the binary frames it gets.
+    async fn ws_writer_with_peer() -> (WsWriter, tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let (frames_tx, frames_rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
             let (tcp, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-            while let Some(Ok(_)) = ws.next().await {}
+            while let Some(Ok(msg)) = ws.next().await {
+                if let Message::Binary(data) = msg {
+                    let _ = frames_tx.send(data.to_vec());
+                }
+            }
         });
         let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
         let (sink, _stream) = ws.split();
-        Arc::new(Mutex::new(sink))
+        (Arc::new(Mutex::new(sink)), frames_rx)
+    }
+
+    async fn ws_writer() -> WsWriter {
+        ws_writer_with_peer().await.0
     }
 
     /// When a closed session's proxy task is aborted, its response forwarder
@@ -586,11 +612,12 @@ mod tests {
     }
 
     /// A session whose proxy stops reading cannot block the read loop that
-    /// serves every session: after SESSION_STALL_TIMEOUT it is ended, and
-    /// other sessions keep getting their data.
+    /// serves every session: after SESSION_STALL_TIMEOUT it is ended, the
+    /// gateway gets session_closed for it, and other sessions keep getting
+    /// their data.
     #[tokio::test(start_paused = true)]
     async fn stalled_session_is_ended_and_others_keep_flowing() {
-        let ws = ws_writer().await;
+        let (ws, mut gateway_frames) = ws_writer_with_peer().await;
         let (sessions, channels, proxies) = maps();
         let processor = MessageProcessor {
             ws_sender: ws.clone(),
@@ -637,6 +664,12 @@ mod tests {
         assert!(!sessions.read().await.contains_key(&stalled));
         assert!(!channels.read().await.contains_key(&stalled));
         assert!(!proxies.read().await.contains_key(&stalled));
+        let frame = tokio::time::timeout(Duration::from_secs(60), gateway_frames.recv())
+            .await
+            .expect("the gateway got no session_closed")
+            .expect("no frame reached the gateway");
+        let (sid, msg) = WebSocketMessage::decode_with_header(&frame).unwrap();
+        assert_eq!((sid, msg.message_type), (stalled, MessageType::SessionClosed));
 
         processor.handle_rdp_data(other, b"3").await.unwrap();
         let got = receivers[&other].lock().await.recv().await;
