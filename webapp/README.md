@@ -24,7 +24,7 @@ Application powered by [re-frame](https://github.com/day8/re-frame).
   - CLJS compilation, dependency management, REPL, & hot reload: [`shadow-cljs`](https://github.com/thheller/shadow-cljs)
   - CSS build: [Tailwind JIT](https://tailwindcss.com/docs/just-in-time-mode)
   - Test framework: [cljs.test](https://clojurescript.org/tools/testing)
-  - Test runner: [Karma](https://github.com/karma-runner/karma)
+  - Test runner: shadow-cljs `:browser-test`, run in headless Chrome by [Playwright](https://playwright.dev) (`npm test`)
 - Development tools
   - Debugging: [CLJS DevTools](https://github.com/binaryage/cljs-devtools),
     [`re-frame-10x`](https://github.com/day8/re-frame-10x)
@@ -36,14 +36,14 @@ Use your preferred editor or IDE that supports Clojure/ClojureScript development
 
 ### Environment Setup
 
-1. Install [JDK 8 or later](https://openjdk.java.net/install/) (Java Development Kit)
+1. Install [JDK 21](https://openjdk.org/install/) (Java Development Kit)
 2. Install [Node.js](https://nodejs.org/) (JavaScript runtime environment) which should include
    [NPM](https://docs.npmjs.com/cli/npm) or if your Node.js installation does not include NPM also install it.
 3. Install [Chrome](https://www.google.com/chrome/) or
    [Chromium](https://www.chromium.org/getting-involved/download-chromium) version 59 or later
-   (headless test environment) \* For Chromium, set the `CHROME_BIN` environment variable in your shell to the command that
-   launches Chromium. For example, in Ubuntu, add the following line to your `.bashrc`:
-   `bash export CHROME_BIN=chromium-browser `
+   (headless test environment) \* For Chromium, set the `CHROME_BIN` environment variable in your shell to the full
+   path of the Chromium binary. For example, in Ubuntu, add the following line to your `.bashrc`:
+   `bash export CHROME_BIN=$(command -v chromium-browser) `
 4. Clone this repo and open a terminal in the `webapp` project root directory
 
 ### Browser Setup
@@ -81,8 +81,8 @@ the enhancement request in their bug tracker:
 
 ### Running the App
 
-Start a temporary local web server, build the app with the `dev` profile, and serve the app, tailwind css server,
-browser test runner and karma test runner with hot reload:
+Start a temporary local web server, build the app with the `dev` profile, and serve the app, tailwind css server and
+browser test runner with hot reload:
 
 ```sh
 npm install
@@ -118,12 +118,22 @@ Opening the app in your browser starts a
 [ClojureScript browser REPL](https://clojurescript.org/reference/repl#using-the-browser-as-an-evaluation-environment),
 to which you may now connect.
 
+#### Running the tests
+
+```sh
+npm test
+```
+
+This compiles the `headless-test` build and runs every `*-test` namespace in headless Chrome. It exits
+non-zero when a test fails. While `npm run dev` runs, the same tests run in the browser at
+[http://localhost:8290/](http://localhost:8290/).
+
 #### Connecting to the browser REPL from your editor
 
 See
 [Shadow CLJS User's Guide: Editor Integration](https://shadow-cljs.github.io/docs/UsersGuide.html#_editor_integration).
 Note that `npm run watch` runs `npx shadow-cljs watch` for you, and that this project's running build ids is
-`app`, `browser-test`, `karma-test`, or the keywords `:app`, `:browser-test`, `:karma-test` in a Clojure context.
+`app`, `browser-test`, or the keywords `:app`, `:browser-test` in a Clojure context.
 
 Alternatively, search the web for info on connecting to a `shadow-cljs` ClojureScript browser REPL
 from your editor and configuration.

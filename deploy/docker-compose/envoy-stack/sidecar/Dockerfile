@@ -13,7 +13,7 @@
 # Build via compose, which supplies both contexts:
 #   docker compose build hoop-inspect
 
-FROM golang:1.26-alpine AS build
+FROM golang:1.26.12-alpine AS build
 WORKDIR /src
 COPY . .
 COPY --from=libhoop . /libhoop

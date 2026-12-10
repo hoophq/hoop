@@ -78,7 +78,7 @@ Sidecars and agents run on customer infrastructure and lag what we deploy. A cha
 | OpenAPI | `make generate-openapi-docs` | After any API route or schema change |
 | Presidio for dev | `make run-dev-presidio` | Only for the gateway's `mspresidio` provider or RDP PII analysis |
 
-Toolchain: Go 1.26.10 (`go.work` and the product modules pin it), Rust + `cross`, Docker, Node/npm, Clojure/Java, `golang-migrate`, `swag` v1.16.3. Setup walkthrough: `DEV.md`.
+Toolchain: Go 1.26.12 (`go.work` and the product modules pin it), Rust + `cross`, Docker, Node/npm, Clojure/Java, `golang-migrate`, `swag` v1.16.3. Setup walkthrough: `DEV.md`.
 
 ## Coding Conventions
 

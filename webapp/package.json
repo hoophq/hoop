@@ -5,7 +5,7 @@
     "ancient": "clojure -Sdeps '{:deps {com.github.liquidz/antq {:mvn/version \"RELEASE\"}}}' -m antq.core",
     "genversion": "npx genversion src/webapp/version.js",
     "download-connection-metadata": "bash scripts/download-connection-metadata.sh",
-    "shadow:watch:hoop-ui": "npx shadow-cljs watch hoop-ui browser-test karma-test",
+    "shadow:watch:hoop-ui": "npx shadow-cljs watch hoop-ui browser-test",
     "postcss:watch": "cross-env postcss src/css/tailwind.css -o ./resources/public/css/site.css --verbose -w",
     "_comment:dev": "postcss:build runs ONCE, serially, and postcss:watch is deliberately not in the parallel group. run-p spawns children with stdio[0]='ignore' (npm-run-all lib/run-task.js detectStreamKind returns 'ignore' for a null stream, and its CLI has no way to pass stdin), and postcss-cli exits on stdin end (postcss-cli/index.js: process.stdin.on('end', () => process.exit(0))). So the watcher died on startup with code 0 and no message, run-p reported success, and resources/public/css/ — which is gitignored in full — was never created: every ClojureScript route rendered unstyled until some other command happened to build the file. Run postcss:watch directly in a second terminal if you are editing Tailwind classes in .cljs; it works there, because a terminal gives it a real stdin.",
     "dev:hoop-ui": "{ [ -f .env ] && set -a && . ./.env && set +a; true; } && npm run postcss:build && run-p -l genversion shadow:watch:hoop-ui",
@@ -16,7 +16,8 @@
     "release:hoop-ui": "npm run download-connection-metadata && run-s genversion shadow:release:hoop-ui postcss:release",
     "build-report:hoop-ui": "npx shadow-cljs run shadow.cljs.build-report hoop-ui target/hoop-ui-build-report.html",
     "fixtures:sessions": "npm run genversion && npx shadow-cljs compile session-fixtures && node target/session-fixtures.js ../webapp_v2/test/fixtures/sessions",
-    "fixtures:jira": "npx shadow-cljs compile jira-fixtures && cross-env TZ=America/Sao_Paulo node target/jira-fixtures.js ../webapp_v2/test/fixtures/jira"
+    "fixtures:jira": "npx shadow-cljs compile jira-fixtures && cross-env TZ=America/Sao_Paulo node target/jira-fixtures.js ../webapp_v2/test/fixtures/jira",
+    "test": "npm run genversion && npx shadow-cljs compile headless-test && node scripts/run-headless-tests.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.3.2",
@@ -54,7 +55,6 @@
     "genversion": "^3.1.1",
     "gsap": "^3.11.5",
     "is-url-http": "^2.3.9",
-    "launchdarkly-js-client-sdk": "^2.20.0",
     "lucide-react": "^0.429.0",
     "markdown-it": "^14.1.0",
     "next-themes": "^0.3.0",
@@ -76,15 +76,12 @@
     "asciinema-player": "^3.17.0",
     "autoprefixer": "^10.4.19",
     "cssnano": "^5.0.15",
-    "karma": "6.3.16",
-    "karma-chrome-launcher": "3.1.0",
-    "karma-cljs-test": "0.1.0",
-    "karma-junit-reporter": "2.0.1",
     "npm-run-all": "^4.1.5",
+    "playwright-core": "^1.65.2",
     "postcss": "^8.4.39",
     "postcss-cli": "^9.1.0",
     "postcss-import": "^15.1.0",
-    "shadow-cljs": "2.28.14",
+    "shadow-cljs": "3.0.6",
     "tailwindcss": "^3.4.4"
   }
 }
