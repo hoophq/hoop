@@ -29,10 +29,11 @@ The root shipped zero dependencies until the decoders moved to libhoop. They
 produce the `Statement` a policy evaluates, so this module cannot describe its
 own inputs without naming their types.
 
-**Go 1.26.10.** Every module here declares `go 1.26.10`, so an older toolchain
+**Go 1.26.12.** Every module here declares `go 1.26.12`, so an older toolchain
 refuses the build instead of miscompiling it. The repo's `go.work` pins the
 same version. 1.26.10 is the first release whose `crypto/x509` refuses the
-compromised eMudhra intermediates (ENG-847).
+compromised eMudhra intermediates (ENG-847); 1.26.12 adds the later standard
+library security fixes (ENG-1400).
 
 ```go
 import (
@@ -183,8 +184,8 @@ go build -o hoop-inspect .
 ./hoop-inspect -version
 ```
 
-Go 1.26.10 or newer builds it. Below that the module's own `go` directive stops
-the build with `requires go >= 1.26.10`, and `GOTOOLCHAIN=auto` (the default)
+Go 1.26.12 or newer builds it. Below that the module's own `go` directive stops
+the build with `requires go >= 1.26.12`, and `GOTOOLCHAIN=auto` (the default)
 fetches the right one rather than failing.
 
 As a container, with the `sidecar` tree as the build context. From the repo
@@ -4564,7 +4565,8 @@ session as activities: `mcp.tool_denied`, `mcp.budget_exceeded`,
 
 Each `tools/call` is one statement: `operation: call`, `tables: [<tool>]`,
 the text `<tool>` and its arguments JSON on the next line, and the metadata
-`mcp.method`, `mcp.tool` and `mcp.session`. A call to a SQL tool adds one
+`mcp.method`, `mcp.tool`, `mcp.session` and `text.json_offset` (the byte
+where the arguments start). A call to a SQL tool adds one
 statement per SQL statement; see "SQL tools". These rule types read it:
 
 ```yaml
@@ -4577,6 +4579,12 @@ guardrails:
 ```
 
 The metadata names the tool in the audit trail and in OPA's input.
+
+`deny_words_list`, `pattern_match` and `pii` rules read the arguments as the
+client sent them, and again as the server reads them: each JSON string with
+only the escapes JSON requires, key order and whitespace kept. So
+`{"path":"\/etc\/passwd"}` matches the word `/etc/passwd`. A string that holds
+JSON is decoded one level only. The audit keeps the arguments as sent.
 
 Each `tools/list` is one catalog statement: `direction: server`,
 `operation: show`, no tables, one `<name>: <description>` line per tool.
@@ -4591,7 +4599,18 @@ input for a call, beside the `context` every lane sends:
 ```json
 {"protocol": "mcp", "direction": "client", "operation": "call",
  "tables": ["get_file_contents"], "statement": "get_file_contents\n{\"path\":\"README.md\"}",
- "metadata": {"mcp.method": "tools/call", "mcp.tool": "get_file_contents", "mcp.session": "<id>"}}
+ "metadata": {"mcp.method": "tools/call", "mcp.tool": "get_file_contents", "mcp.session": "<id>", "text.json_offset": "18"}}
+```
+
+`statement` keeps the arguments as sent. Decode them in Rego; `substring`
+counts characters, not bytes, so strip the tool name instead of using the
+offset. A call without arguments has no `text.json_offset`, so `args` is
+undefined:
+
+```rego
+args := json.unmarshal(trim_prefix(input.statement, concat("", [input.metadata["mcp.tool"], "\n"]))) if {
+	input.metadata["text.json_offset"]
+}
 ```
 
 Each `resources/read`, `prompts/get`, `resources/list`,

@@ -4,7 +4,7 @@ RUN apk --no-cache add \
     nodejs \
     npm \
     curl \
-    openjdk11 \
+    openjdk21 \
     clojure
 
 WORKDIR /app

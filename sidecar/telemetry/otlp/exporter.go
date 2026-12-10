@@ -404,12 +404,12 @@ func (e *Exporter) ControlPlaneHandshake(h telemetry.Handshake) {
 	}
 	var r log.Record
 	r.SetTimestamp(time.Now())
-	r.SetBody(log.StringValue("control_plane_handshake"))
+	r.SetBody(attribute.StringValue("control_plane_handshake"))
 	r.SetSeverity(log.SeverityWarn)
 	r.SetSeverityText("WARN")
 	r.AddAttributes(
-		log.String(attrHandshake, h.Kind),
-		log.String(attrOutcome, h.Outcome),
+		attribute.String(attrHandshake, h.Kind),
+		attribute.String(attrOutcome, h.Outcome),
 	)
 	e.logger.Emit(ctx, r)
 }

@@ -11,7 +11,7 @@
 // config that names one.
 module github.com/hoophq/hoop/sidecar/codec/wasm
 
-go 1.26.10
+go 1.26.12
 
 require (
 	github.com/hoophq/hoop/sidecar v0.0.0
@@ -19,8 +19,8 @@ require (
 )
 
 require (
-	github.com/hoophq/libhoop v0.0.0-20261204180610-bb837bbef72c // indirect
-	golang.org/x/sys v0.47.0 // indirect
+	github.com/hoophq/libhoop v0.0.0-20261209183455-0bae28298f78 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 )
 
 replace github.com/hoophq/hoop/sidecar => ../..
