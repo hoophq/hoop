@@ -146,10 +146,11 @@ func (s *Server) authenticateCert(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.C
 }
 
 // checkSourceAddressList refuses a certificate whose source-address option
-// has an entry that is not an IP address or CIDR block.
-// golang.org/x/crypto/ssh v0.59.0 stops at the first entry that matches the
-// client and does not parse the others. OpenSSH parses the full list and
-// refuses the certificate (addr_match_cidr_list in auth-options.c).
+// has an entry that is not an IP address or CIDR block, or a CIDR block with
+// host bits set (10.0.0.1/24). golang.org/x/crypto/ssh v0.59.0 stops at the
+// first entry that matches the client, does not parse the others and accepts
+// host bits. OpenSSH parses the full list and refuses both
+// (addr_match_cidr_list and addr_pton_cidr).
 func checkSourceAddressList(cert *ssh.Certificate) error {
 	list, ok := cert.CriticalOptions["source-address"]
 	if !ok {
@@ -159,8 +160,12 @@ func checkSourceAddressList(cert *ssh.Certificate) error {
 		if net.ParseIP(entry) != nil {
 			continue
 		}
-		if _, _, err := net.ParseCIDR(entry); err != nil {
+		ip, block, err := net.ParseCIDR(entry)
+		if err != nil {
 			return fmt.Errorf("certificate has an invalid source-address entry: %w", err)
+		}
+		if !ip.Equal(block.IP) {
+			return fmt.Errorf("certificate has an invalid source-address entry %q: host bits are set", entry)
 		}
 	}
 	return nil
