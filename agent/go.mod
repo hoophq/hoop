@@ -26,7 +26,7 @@ require (
 	github.com/hoophq/alcatraz/ner v0.23.0
 	github.com/hoophq/hoop/client v0.0.0-00010101000000-000000000000
 	github.com/hoophq/hoop/common v0.0.0-00010101000000-000000000000
-	github.com/hoophq/libhoop v0.0.0-20261209183455-0bae28298f78
+	github.com/hoophq/libhoop v0.0.0-20261210202035-ccfab2f2b7aa
 	github.com/hoophq/mcpproxy v0.3.0
 	github.com/lib/pq v1.12.3
 	github.com/microsoft/go-mssqldb v1.10.0

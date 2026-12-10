@@ -196,8 +196,8 @@ github.com/hoophq/alcatraz v0.23.0 h1:KsFXDo8jDd4Ah328rrT0jgoqeSrtgjc10/bEM+6F4A
 github.com/hoophq/alcatraz v0.23.0/go.mod h1:B5ZNcwna5qCRZpVN6MMjmUbzEDpk5Q04jnKxqfZucdM=
 github.com/hoophq/alcatraz/ner v0.23.0 h1:6JVKEQALt0Ww5f7bkgOZF/mChRqsveOoAMeB6EK8m+U=
 github.com/hoophq/alcatraz/ner v0.23.0/go.mod h1:5Tg+Umlanahu9LIHSRTP4g7Jx4ESCv6oq2Z8o8I78ZA=
-github.com/hoophq/libhoop v0.0.0-20261209183455-0bae28298f78 h1:bUdOxj0lGA+rRUTufF+UWDPP/akkjKkxCC643RDRv48=
-github.com/hoophq/libhoop v0.0.0-20261209183455-0bae28298f78/go.mod h1:crUK0RLZNnTbTSLFolVTRJSEcIc7GjeUkTFFzSBhZLU=
+github.com/hoophq/libhoop v0.0.0-20261210202035-ccfab2f2b7aa h1:h2bixIohsrsmTHMrSATaswRG3N5kwkbrd12KccmbqWg=
+github.com/hoophq/libhoop v0.0.0-20261210202035-ccfab2f2b7aa/go.mod h1:nbH3BtmBrnxgSukNOFCauyjeBCDQ9ZwceTU7wfxrxjQ=
 github.com/hoophq/mcpproxy v0.3.0 h1:ozi3epfWNYTCEMyKyJTSxCOKphulV6Pg+AFgOy//3h8=
 github.com/hoophq/mcpproxy v0.3.0/go.mod h1:Wi7Z5bo0hJRwKa/gFaC9vRAWFCy3dxcYS2n28/TTphc=
 github.com/jackc/pgpassfile v1.0.0 h1:/6Hmqy13Ss2zCq62VdNG8tM1wchn8zjSGOBJ6icpsIM=
