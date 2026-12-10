@@ -47,6 +47,16 @@ CASES = [
     ("a param is not a route", '(url-for :agent-id)', "agent-id"),
     ("after a deref", '{:a @(rf/subscribe [:x]) :navigate :gone}', "gone"),
     ("in an anonymous fn", '#(rf/dispatch [:navigate :gone])', "gone"),
+    ("after a delimiter character", '(let [c \\)] (url-for :gone))', "gone"),
+    ("after a quote character", '(str \\" (url-for :gone))', "gone"),
+    ("after a tagged value", '{:id #uuid "00000000-0000-0000-0000-000000000000" :navigate :gone}', "gone"),
+    ("after a namespaced map", '{:a #:x{:b 1} :navigate :gone}', "gone"),
+]
+
+# Sources the reader cannot parse: the check must stop, not pass or hang.
+UNREADABLE = [
+    ("a stray closer", '(url-for :home))'),
+    ("an unclosed form", '(url-for :home'),
 ]
 
 
@@ -57,7 +67,10 @@ def run(source):
             f.write(ROUTES)
         with open(os.path.join(src, "webapp", "page.cljs"), "w") as f:
             f.write("(ns webapp.page)\n" + source + "\n")
-        return subprocess.run([sys.executable, CHECK, src], capture_output=True, text=True)
+        try:
+            return subprocess.run([sys.executable, CHECK, src], capture_output=True, text=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess([], -1, "", "timed out\n")
 
 
 def main():
@@ -71,7 +84,13 @@ def main():
         if not ok:
             failed += 1
             print(f"FAIL: {name}\n    exit {got.returncode}\n    {got.stdout}{got.stderr}")
-    print(f"{len(CASES) - failed} passed, {failed} failed")
+    for name, source in UNREADABLE:
+        got = run(source)
+        if not (got.returncode == 2 and "page.cljs:2: cannot read" in got.stderr):
+            failed += 1
+            print(f"FAIL: {name}\n    exit {got.returncode}\n    {got.stdout}{got.stderr}")
+    total = len(CASES) + len(UNREADABLE)
+    print(f"{total - failed} passed, {failed} failed")
     sys.exit(1 if failed else 0)
 
 

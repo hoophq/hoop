@@ -5,7 +5,8 @@ name gives a link with no href or a navigation to "": nothing else fails.
 
 Checked: `(url-for :x ...)`, `[:navigate :x ...]`, and the map keys
 `:navigate`, `:route-list` and `:route-create` with a keyword value. A name
-computed at run time is not checked.
+computed at run time is not checked. A file the reader cannot parse stops
+the check (exit 2).
 
 Usage: scripts/dev/check-cljs-routes.py [webapp/src]   (from the repo root)
 """
@@ -14,10 +15,13 @@ import os
 import re
 import sys
 
-TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|;[^\n]*|#_|[\[\]{}()]|[^\s\[\]{}()",;]+')
+TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|;[^\n]*|#_|\\.[^\s\[\]{}()",;]*|[\[\]{}()]|[^\s\[\]{}()",;]+')
 OPEN = {"[": "]", "(": ")", "{": "}"}
-PREFIXES = {"@", "#", "'", "`", "~", "~@", "#js", "#?", "#?@"}
+PREFIXES = {"@", "#", "'", "`", "~", "~@", "#?", "#?@"}
+# A tagged literal (#uuid, #js, #my/tag) or a namespaced map (#:ns, #::).
+TAG = re.compile(r"#[:A-Za-z]")
 MAP_KEYS = {":navigate", ":route-list", ":route-create"}
+DROPPED = object()
 
 
 class Atom(str):
@@ -26,6 +30,12 @@ class Atom(str):
 
 class Map(list):
     pass
+
+
+class ReadError(Exception):
+    def __init__(self, pos, message):
+        super().__init__(message)
+        self.pos = pos
 
 
 def tokens(text):
@@ -39,38 +49,48 @@ def tokens(text):
 
 
 def read_form(toks, i):
-    """One form from toks[i]: (value, next index), or (None, i) at a closer.
-    Vectors and lists are lists, a map is a Map of [k, v, ...], #_ forms are
-    dropped and reader prefixes attach to the form after them."""
+    """One form from toks[i]: (value, next index). Vectors and lists are
+    lists, a map is a Map of [k, v, ...], a #_ form is DROPPED, and reader
+    prefixes and tags attach to the form after them."""
+    if i >= len(toks):
+        raise ReadError(toks[-1].pos if toks else 0, "unexpected end of file")
     tok = toks[i]
     if tok == "#_":
         _, i = read_form(toks, i + 1)
-        return read_form(toks, i)
+        return DROPPED, i
     if tok == "^":
         _, i = read_form(toks, i + 1)
         return read_form(toks, i)
-    if tok.startswith("^"):
-        return read_form(toks, i + 1)
-    if tok in PREFIXES:
+    if tok.startswith("^") or tok in PREFIXES or TAG.match(tok):
         return read_form(toks, i + 1)
     if tok in OPEN:
         items, i = (Map() if tok == "{" else []), i + 1
-        while toks[i] != OPEN[tok]:
+        while i >= len(toks) or toks[i] != OPEN[tok]:
+            if i >= len(toks):
+                raise ReadError(tok.pos, f"unclosed {tok}")
             item, i = read_form(toks, i)
-            if item is not None:
+            if item is not DROPPED:
                 items.append(item)
         return items, i + 1
     if tok in (")", "]", "}"):
-        return None, i
+        raise ReadError(tok.pos, f"unexpected {tok}")
     return tok, i + 1
 
 
-def read_all(text):
+def line_of(text, pos):
+    return text.count("\n", 0, pos) + 1
+
+
+def read_all(path, text):
     toks, forms, i = tokens(text), [], 0
-    while i < len(toks):
-        form, i = read_form(toks, i)
-        if form is not None:
-            forms.append(form)
+    try:
+        while i < len(toks):
+            form, i = read_form(toks, i)
+            if form is not DROPPED:
+                forms.append(form)
+    except ReadError as e:
+        print(f"{path}:{line_of(text, e.pos)}: cannot read: {e}", file=sys.stderr)
+        sys.exit(2)
     return forms
 
 
@@ -108,7 +128,7 @@ def handlers(matched, found):
 
 def defined_routes(routes_file):
     with open(routes_file, encoding="utf-8") as f:
-        forms = read_all(f.read())
+        forms = read_all(routes_file, f.read())
     for form in forms:
         if isinstance(form, list) and form[:2] == ["def", "routes"]:
             tree = form[2]
@@ -128,10 +148,10 @@ def references(src):
                 with open(path, encoding="utf-8") as f:
                     text = f.read()
                 refs = []
-                for form in read_all(text):
+                for form in read_all(path, text):
                     walk(form, refs)
                 for ref in refs:
-                    yield path, text.count("\n", 0, ref.pos) + 1, str(ref[1:])
+                    yield path, line_of(text, ref.pos), str(ref[1:])
 
 
 def main():
