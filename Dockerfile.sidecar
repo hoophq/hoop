@@ -331,7 +331,7 @@ COPY --from=ort /opt/ort/LICENSE /opt/ort/ThirdPartyNotices.txt /opt/alcatraz/or
 # compiles natively for each target platform (emulated for the non-native one
 # in a multiarch build). Bookworm's glibc is older than noble's, so the binary
 # runs on the ica flavour below.
-FROM golang:1.26-bookworm AS ica-build
+FROM golang:1.26.12-bookworm AS ica-build
 ARG TARGETARCH
 ARG VERSION=unknown
 WORKDIR /src
