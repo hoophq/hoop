@@ -51,8 +51,17 @@ func startFakeRDPAgent(t *testing.T, agentName string, caps map[string]string) *
 	t.Cleanup(func() { _ = conn.Close(); <-a.done })
 
 	a.sendControl(broker.ControlSentinelSID, broker.MessageTypeCapabilities, caps)
-	if _, known := broker.AgentCapability(agentName, broker.CapabilitySupportsPIIGuard); !known {
-		t.Fatalf("agent %q did not register", agentName)
+	// The dial can return before the gateway registered the connection, and
+	// AgentCapability does not wait for an unregistered agent.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, known := broker.AgentCapability(agentName, broker.CapabilitySupportsPIIGuard); known {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("agent %q did not register", agentName)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	return a
 }
