@@ -59,6 +59,7 @@ func TestHandshakeSourceAddress(t *testing.T) {
 					return
 				}
 				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(handshakeTimeout))
 				sshConn, _, got, err := s.handshake("sid", conn)
 				if err == nil {
 					_ = sshConn.Close()
@@ -66,20 +67,12 @@ func TestHandshakeSourceAddress(t *testing.T) {
 				done <- result{cert: got, err: err}
 			}()
 
-			client, clientErr := ssh.Dial("tcp4", lis.Addr().String(), &ssh.ClientConfig{
-				User:            "alice",
-				Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
-				HostKeyCallback: ssh.FixedHostKey(s.hostKey.PublicKey()),
-				Timeout:         5 * time.Second,
-			})
-			if clientErr == nil {
-				_ = client.Close()
-			}
+			clientErr := dialCert(t, lis.Addr().String(), certSigner, s.hostKey.PublicKey())
 
 			var res result
 			select {
 			case res = <-done:
-			case <-time.After(10 * time.Second):
+			case <-time.After(2 * handshakeTimeout):
 				t.Fatal("server handshake did not return")
 			}
 
@@ -168,23 +161,13 @@ func TestRefusalLoggedOnce(t *testing.T) {
 			for _, m := range marks {
 				before[m] = countLogged(m)
 			}
-			conn, err := net.Dial("tcp4", s.listener.Addr().String())
-			if err != nil {
-				t.Fatalf("dial: %v", err)
-			}
-			_, _, _, err = ssh.NewClientConn(conn, s.listener.Addr().String(), &ssh.ClientConfig{
-				User:            "alice",
-				Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
-				HostKeyCallback: ssh.FixedHostKey(hostKey.PublicKey()),
-			})
-			_ = conn.Close()
-			if err == nil {
+			if err := dialCert(t, s.listener.Addr().String(), certSigner, hostKey.PublicKey()); err == nil {
 				t.Fatal("login accepted")
 			}
 
 			// Wait until newCertConnection has returned and the accept loop
 			// has logged the refusal, then count every line logged since.
-			deadline := time.Now().Add(5 * time.Second)
+			deadline := time.Now().Add(handshakeTimeout)
 			for countLogged(acceptLoopRefusal) == before[acceptLoopRefusal] && time.Now().Before(deadline) {
 				time.Sleep(10 * time.Millisecond)
 			}
@@ -213,11 +196,39 @@ var (
 )
 
 func init() {
+	// The tests count info and warn lines, so they must not depend on
+	// LOG_LEVEL. The observer receives what the default logger level enables.
+	log.SetDefaultLoggerLevel(log.LevelInfo)
 	log.TailObserve(func(e log.TailEntry) {
 		logMu.Lock()
 		logged = append(logged, fmt.Sprintf("%s %v", e.Message, e.Fields))
 		logMu.Unlock()
 	})
+}
+
+// handshakeTimeout bounds every test connection, so a stalled handshake
+// fails the test instead of hanging it.
+const handshakeTimeout = 5 * time.Second
+
+// dialCert logs in to addr as "alice" with signer and closes the connection.
+// It returns the handshake error.
+func dialCert(t *testing.T, addr string, signer ssh.Signer, hostKey ssh.PublicKey) error {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp4", addr, handshakeTimeout)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(handshakeTimeout))
+	sshConn, _, _, err := ssh.NewClientConn(conn, addr, &ssh.ClientConfig{
+		User:            "alice",
+		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: ssh.FixedHostKey(hostKey),
+	})
+	if err == nil {
+		_ = sshConn.Close()
+	}
+	return err
 }
 
 // countLogged returns the number of logged lines that contain substr.
@@ -226,16 +237,6 @@ func countLogged(substr string) int {
 	defer logMu.Unlock()
 	n := 0
 	for _, line := range logged {
-		if strings.Contains(line, substr) {
-			n++
-		}
-	}
-	return n
-}
-
-func countContaining(lines []string, substr string) int {
-	n := 0
-	for _, line := range lines {
 		if strings.Contains(line, substr) {
 			n++
 		}
