@@ -3,6 +3,7 @@ package broker
 import (
 	"net"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -12,6 +13,10 @@ type ConnectionCommunicator interface {
 	Read() (int, []byte, error)
 	Close() error
 }
+
+// agentWriteTimeout bounds one write to an agent websocket, so an agent that
+// stops reading cannot hold the writer of all its sessions for ever.
+var agentWriteTimeout = 15 * time.Second
 
 // agentCommunicator is the agent's websocket, shared by every session the
 // agent serves. gorilla/websocket allows one writer at a time, so Send is
@@ -25,10 +30,20 @@ func NewAgentCommunicator(conn *websocket.Conn) ConnectionCommunicator {
 	return &agentCommunicator{conn: conn}
 }
 
+// Send writes one frame. After a failed write gorilla/websocket fails every
+// later write, so the connection is closed: its read loop then ends its
+// sessions, and the agent reconnects.
 func (a *agentCommunicator) Send(data []byte) error {
 	a.wmu.Lock()
 	defer a.wmu.Unlock()
-	return a.conn.WriteMessage(websocket.BinaryMessage, data)
+	err := a.conn.SetWriteDeadline(time.Now().Add(agentWriteTimeout))
+	if err == nil {
+		err = a.conn.WriteMessage(websocket.BinaryMessage, data)
+	}
+	if err != nil {
+		_ = a.conn.Close()
+	}
+	return err
 }
 
 func (a *agentCommunicator) Close() error {

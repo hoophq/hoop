@@ -57,6 +57,66 @@ fn build_violation_reporter(sid: Uuid, ws_sender: WsWriter) -> ViolationReporter
     })
 }
 
+/// Owns a session's response forwarder. Dropping it aborts the forwarder,
+/// which drops the responses still queued: this happens when the session's
+/// proxy task is aborted, so a closed session cannot hold the websocket
+/// writer that other sessions and the heartbeat share. `disarm` lets the
+/// forwarder drain after a normal end.
+pub(crate) struct ForwarderGuard(Option<tokio::task::JoinHandle<()>>);
+
+impl ForwarderGuard {
+    fn disarm(mut self) {
+        self.0.take();
+    }
+}
+
+impl Drop for ForwarderGuard {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
+    }
+}
+
+/// Sends the session's responses to the gateway, framed with its sid.
+pub(crate) fn spawn_response_forwarder(
+    sid: Uuid,
+    ws_sender: WsWriter,
+    mut response_rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
+) -> ForwarderGuard {
+    ForwarderGuard(Some(tokio::spawn(async move {
+        while let Some(data) = response_rx.recv().await {
+            debug!(
+                "> Forwarding {} bytes from RDP proxy to WebSocket",
+                data.len()
+            );
+
+            // Frame the RDP response data with a Header
+            let header_size = 20;
+            let header = Header {
+                sid,
+                len: data.len() as u32,
+                data_size: header_size,
+            };
+            let mut framed_data = Vec::with_capacity(header_size + data.len());
+            framed_data.extend_from_slice(&header.encode());
+            framed_data.extend_from_slice(&data);
+
+            debug!(
+                "> Framed RDP response (first 30 bytes): {:02x?}",
+                &framed_data[..std::cmp::min(30, framed_data.len())]
+            );
+
+            let mut sender = ws_sender.lock().await;
+            if let Err(e) = sender.send(Message::Binary(framed_data.into())).await {
+                error!("> Failed to send response to WebSocket: {}", e);
+                break;
+            }
+            debug!("> Successfully sent framed RDP response to gateway");
+        }
+    })))
+}
+
 // Start a persistent RDP proxy session
 pub async fn start_rdp_proxy_session(
     session_info: SessionInfo,
@@ -100,43 +160,9 @@ pub async fn start_rdp_proxy_session(
 
     // Create a custom stream that reads from the channel and writes to WebSocket
     // We need to create a separate channel for sending data back to the gateway
-    let (response_tx, mut response_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1024);
+    let (response_tx, response_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1024);
     let client_side = ChannelWebSocketStream::new(rdp_data_rx, response_tx);
-
-    // Create a task to forward responses back to the WebSocket
-    let ws_sender_clone = ws_sender.clone();
-    let sid = session_info.sid;
-    tokio::spawn(async move {
-        while let Some(data) = response_rx.recv().await {
-            debug!(
-                "> Forwarding {} bytes from RDP proxy to WebSocket",
-                data.len()
-            );
-
-            // Frame the RDP response data with a Header
-            let header_size = 20;
-            let header = Header {
-                sid: sid,
-                len: data.len() as u32,
-                data_size: header_size,
-            };
-            let mut framed_data = Vec::with_capacity(header_size + data.len());
-            framed_data.extend_from_slice(&header.encode());
-            framed_data.extend_from_slice(&data);
-
-            debug!(
-                "> Framed RDP response (first 30 bytes): {:02x?}",
-                &framed_data[..std::cmp::min(30, framed_data.len())]
-            );
-
-            let mut sender = ws_sender_clone.lock().await;
-            if let Err(e) = sender.send(Message::Binary(framed_data.into())).await {
-                error!("> Failed to send response to WebSocket: {}", e);
-                break;
-            }
-            debug!("> Successfully sent framed RDP response to gateway");
-        }
-    });
+    let forwarder = spawn_response_forwarder(session_info.sid, ws_sender.clone(), response_rx);
 
     // When the session is guarded, build a reporter that ships violation
     // metadata to the gateway over the same websocket. Only built when a
@@ -169,7 +195,9 @@ pub async fn start_rdp_proxy_session(
     // Run the proxy
     info!("> Starting RDP proxy run...");
     info!("> WebSocket stream adapter created, starting RDP proxy...");
-    match proxy.run().await {
+    let result = proxy.run().await;
+    forwarder.disarm();
+    match result {
         Ok(_) => {
             info!("> RDP proxy session completed successfully");
             Ok(())

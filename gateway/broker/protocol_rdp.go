@@ -65,7 +65,7 @@ func CreateRDPSession(
 			expireAt.Format(time.RFC3339)))
 
 	agent, _ := getAgentEntry(connectionInfo.AgentName)
-	if agent == nil {
+	if agent == nil || !agent.sessionStarted() {
 		timeoutCancelFn()
 		return nil, fmt.Errorf("agent not found: %s", connectionInfo.AgentName)
 	}
@@ -135,23 +135,16 @@ func CreateRDPSession(
 		Payload:  []byte{}, // Empty payload since session ID is in header
 	}
 
-	// abort releases the session's context (unblocking any relay producer
-	// already racing data in) and deregisters it. It does not call
-	// session.Close(): the caller owns the client TCP connection and closes
-	// it on error.
-	abort := func() {
-		timeoutCancelFn()
-		BrokerInstance.sessions.Delete(sessionID)
-	}
-
+	// On error the session is closed: this refuses its later frames, and
+	// tells the agent to drop it if session_started was already sent.
 	framedData, err := EncodeWebSocketMessage(sessionID, msg)
 	if err != nil {
-		abort()
+		session.Close()
 		return nil, err
 	}
 
 	if err := session.SendToAgent(framedData); err != nil {
-		abort()
+		session.Close()
 		return nil, err
 	}
 
@@ -164,9 +157,12 @@ func CreateRDPSession(
 	select {
 	case <-credentialsReceived:
 		return session, nil
+	case <-ctx.Done():
+		// Closed (for example, credential revoked) or expired during setup.
+		session.Close()
+		return nil, fmt.Errorf("%s session ended before it started: %w", protocol, context.Cause(ctx))
 	case <-timeoutCtx.Done():
-		// Clean up session on timeout
-		abort()
+		session.Close()
 		return nil, fmt.Errorf("timeout waiting for %s started response", protocol)
 	}
 }
