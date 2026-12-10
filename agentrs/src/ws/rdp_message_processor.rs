@@ -376,9 +376,9 @@ impl MessageProcessor {
     }
 }
 
-/// Tells the gateway that the agent ended a session. Bounded, so a stuck
-/// writer cannot keep this task forever; a lost notice leaves the gateway
-/// session open until its client leaves.
+/// Tells the gateway that the agent ended a session. It waits for the shared
+/// writer as long as it takes: a busy writer that recovers still delivers
+/// the notice, and a dead connection fails the send, which ends this task.
 async fn notify_session_closed(ws_sender: WsWriter, sid: Uuid) {
     let frame = match WebSocketMessage::new(
         MessageType::SessionClosed,
@@ -393,17 +393,10 @@ async fn notify_session_closed(ws_sender: WsWriter, sid: Uuid) {
             return;
         }
     };
-    let send = async {
-        let mut sender = ws_sender.lock().await;
-        sender.send(Message::Binary(frame.into())).await
-    };
-    match tokio::time::timeout(SESSION_CLOSE_GRACE, send).await {
-        Ok(Ok(())) => debug!("> Told the gateway that session {} ended", sid),
-        Ok(Err(e)) => warn!("> Failed to tell the gateway that session {} ended: {}", sid, e),
-        Err(_) => warn!(
-            "> Could not tell the gateway within {:?} that session {} ended",
-            SESSION_CLOSE_GRACE, sid
-        ),
+    let mut sender = ws_sender.lock().await;
+    match sender.send(Message::Binary(frame.into())).await {
+        Ok(()) => debug!("> Told the gateway that session {} ended", sid),
+        Err(e) => warn!("> Failed to tell the gateway that session {} ended: {}", sid, e),
     }
 }
 
@@ -691,8 +684,13 @@ mod tests {
         let got = receivers[&other].lock().await.recv().await;
         assert_eq!(got, Some(b"3".to_vec()));
 
+        // The writer stays busy well past any grace period, then recovers.
+        tokio::time::sleep(SESSION_CLOSE_GRACE * 4).await;
         drop(held);
-        let frame = tokio::time::timeout(Duration::from_secs(60), gateway_frames.recv())
+        // The frame travels over a real socket: wait in real time, or the
+        // paused clock skips ahead to the timeout while the socket is idle.
+        tokio::time::resume();
+        let frame = tokio::time::timeout(Duration::from_secs(5), gateway_frames.recv())
             .await
             .expect("the gateway got no session_closed")
             .expect("no frame reached the gateway");
