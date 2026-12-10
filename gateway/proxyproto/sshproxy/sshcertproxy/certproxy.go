@@ -171,13 +171,15 @@ func sendErrorToClient(sshConn *ssh.ServerConn, clientNewCh <-chan ssh.NewChanne
 // certificate the client authenticated with. PublicKeyCallback returns the
 // certificate Permissions, so golang.org/x/crypto/ssh enforces the
 // source-address critical option. That check runs after the callback, so the
-// accepted certificate is logged only here, after NewServerConn. The caller
-// logs a refusal.
+// accepted certificate is logged only here, after NewServerConn, with the
+// keys refused before it in the same handshake. The caller logs a failed
+// handshake: its error holds every refusal.
 func (s *Server) handshake(sid string, conn net.Conn) (*ssh.ServerConn, <-chan ssh.NewChannel, *ssh.Certificate, error) {
-	// The last certificate the callback accepted. The callback runs in this
-	// goroutine, in NewServerConn.
+	// The last certificate the callback accepted, and the reason for each key
+	// refused before. The callbacks run in this goroutine, in NewServerConn.
 	var accepted *ssh.Certificate
 	var acceptedPerms *ssh.Permissions
+	var refusals []string
 	cfg := &ssh.ServerConfig{
 		PublicKeyCallback: func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 			cert, perms, err := s.authenticateCert(c, key)
@@ -186,6 +188,14 @@ func (s *Server) handshake(sid string, conn net.Conn) (*ssh.ServerConn, <-chan s
 			}
 			accepted, acceptedPerms = cert, perms
 			return perms, nil
+		},
+		// AuthLogCallback also sees the source-address refusal, which x/crypto
+		// makes after PublicKeyCallback. It keeps only the reason: the fields
+		// of a refused certificate can be unverified.
+		AuthLogCallback: func(_ ssh.ConnMetadata, method string, err error) {
+			if err != nil && method == "publickey" {
+				refusals = append(refusals, err.Error())
+			}
 		},
 	}
 	cfg.AddHostKey(s.hostKey)
@@ -201,8 +211,8 @@ func (s *Server) handshake(sid string, conn net.Conn) (*ssh.ServerConn, <-chan s
 		_ = sshConn.Close()
 		return nil, nil, nil, fmt.Errorf("signing key is not the last accepted certificate")
 	}
-	log.With("sid", sid).Infof("cert auth accepted: user=%q key-id=%q serial=%d principals=%q",
-		sshConn.User(), accepted.KeyId, accepted.Serial, accepted.ValidPrincipals)
+	log.With("sid", sid).Infof("cert auth accepted: user=%q key-id=%q serial=%d principals=%q earlier_refusals=%q",
+		sshConn.User(), accepted.KeyId, accepted.Serial, accepted.ValidPrincipals, refusals)
 	return sshConn, newChannels, accepted, nil
 }
 
