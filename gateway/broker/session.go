@@ -118,6 +118,12 @@ func (s *Session) ReadFromAgent() (int, []byte, error) {
 
 func (s *Session) Context() context.Context { return s.ctx }
 
+// ServedBy reports whether the agent connection instanceID serves this
+// session. Only that connection may send frames for it.
+func (s *Session) ServedBy(instanceID uuid.UUID) bool {
+	return s.agent != nil && s.agent.id == instanceID
+}
+
 func (s *Session) Close() {
 	s.mu.Lock()
 	if s.closed {

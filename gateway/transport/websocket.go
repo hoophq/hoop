@@ -204,6 +204,10 @@ func handleWebSocketMessage(agentName string, agentInstanceID uuid.UUID, data []
 			log.Debugf("Control message for unknown SID=%s", sid)
 			return
 		}
+		if !s.ServedBy(agentInstanceID) {
+			log.Warnf("agent=%s sent a control message for SID=%s, which another agent connection serves; ignored", agentName, sid)
+			return
+		}
 		handler, ok := broker.ProtocolManagerInstance.GetHandler(s.Protocol)
 		if !ok {
 			log.Infof("No protocol handler for %q (SID=%s)", s.Protocol, sid)
@@ -246,6 +250,10 @@ func handleWebSocketMessage(agentName string, agentInstanceID uuid.UUID, data []
 			// An agent without CapabilitySupportsSessionClose keeps sending
 			// frames of a session the gateway already ended.
 			log.Debugf("Binary payload for unknown SID=%s", header.SID)
+			return
+		}
+		if !s.ServedBy(agentInstanceID) {
+			log.Warnf("agent=%s sent data for SID=%s, which another agent connection serves; ignored", agentName, header.SID)
 			return
 		}
 
