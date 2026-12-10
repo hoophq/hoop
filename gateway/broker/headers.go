@@ -36,10 +36,11 @@ const (
 	// session-creation time, whether to delegate work like the PII guard. It
 	// is addressed with ControlSentinelSID, not a session id.
 	MessageTypeCapabilities = "capabilities"
-	// MessageTypeSessionClosed is sent by the gateway when a session ends,
-	// so the agent ends its side of that session only. Send it only to an
+	// MessageTypeSessionClosed ends one session. The gateway sends it when a
+	// session ends, so the agent ends its side only; send it only to an
 	// agent that advertises CapabilitySupportsSessionClose: an older agent
-	// reads an unknown message type as session data.
+	// reads an unknown message type as session data. The agent sends it
+	// when it ends a session itself, so the gateway closes the client side.
 	MessageTypeSessionClosed = "session_closed"
 )
 

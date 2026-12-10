@@ -3,6 +3,7 @@ package transport
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -290,5 +291,32 @@ func TestReplacedAgentConnectionEndKeepsNewSessions(t *testing.T) {
 	}
 	if err := onNew.echo([]byte("still here")); err != nil {
 		t.Fatalf("new connection's session: %v", err)
+	}
+}
+
+// When the agent ends a session itself it sends session_closed, and the
+// gateway closes the client side of that session only.
+func TestAgentSessionClosedEndsClientSide(t *testing.T) {
+	agentName := "rdp-agent-" + uuid.NewString()
+	agent := startFakeRDPAgent(t, agentName, map[string]string{
+		broker.CapabilitySupportsPIIGuard:     "false",
+		broker.CapabilitySupportsSessionClose: "true",
+	})
+	ended, err := openRDPSession(t, agentName)
+	if err != nil {
+		t.Fatalf("open session: %v", err)
+	}
+	kept, err := openRDPSession(t, agentName)
+	if err != nil {
+		t.Fatalf("open session: %v", err)
+	}
+
+	agent.sendControl(ended.s.ID, broker.MessageTypeSessionClosed, map[string]string{})
+	_ = ended.client.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := ended.client.Read(make([]byte, 1)); !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("client of the ended session: got %v, want the connection closed", err)
+	}
+	if err := kept.echo([]byte("still here")); err != nil {
+		t.Fatalf("other session: %v", err)
 	}
 }

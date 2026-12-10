@@ -34,11 +34,15 @@ type fakeAgentComm struct {
 	entered chan struct{}
 
 	closed atomic.Bool
+	fail   atomic.Bool // every write fails, like a dead socket
 }
 
 func (f *fakeAgentComm) Send(data []byte) error {
 	f.wmu.Lock()
 	defer f.wmu.Unlock()
+	if f.fail.Load() {
+		return errors.New("write: broken pipe")
+	}
 	kind := "data"
 	h, _, _ := DecodeHeader(data)
 	if _, msg, err := DecodeWebSocketMessage(data); err == nil {
@@ -119,7 +123,14 @@ func TestRevokeDuringStartDoesNotBlockAndKeepsFrameOrder(t *testing.T) {
 		s, err := startTestSession(name, credID)
 		started <- result{s, err}
 	}()
-	<-f.entered // session_started is being written and holds the writer
+	// Wait until session_started is being written and holds the writer.
+	select {
+	case <-f.entered:
+	case res := <-started:
+		t.Fatalf("setup ended before writing session_started: %v", res.err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("setup did not write session_started")
+	}
 
 	revoked := make(chan struct{})
 	go func() {
@@ -250,7 +261,21 @@ func TestOldAgentIdleWebsocketIsClosed(t *testing.T) {
 		if len(armed()) != 2 {
 			t.Fatal("idle close not armed after the last session closed")
 		}
+		d, err := startTestSession(name, "cred-"+uuid.NewString())
+		if err != nil {
+			t.Fatalf("start D: %v", err)
+		}
+		d.Close()
+		if len(armed()) != 3 {
+			t.Fatal("idle close not armed after the last session closed")
+		}
+		// The timer armed before D started fires late: the idle period
+		// restarted when D ended, so it must not close the connection.
 		armed()[1].fire()
+		if f.closed.Load() {
+			t.Fatal("a stale idle timer closed the connection")
+		}
+		armed()[2].fire()
 		if !f.closed.Load() {
 			t.Fatal("idle websocket was not closed")
 		}
@@ -272,6 +297,44 @@ func TestOldAgentIdleWebsocketIsClosed(t *testing.T) {
 			t.Fatal("idle close armed for an agent that ends sessions itself")
 		}
 	})
+
+	t.Run("session_closed advertised after the timer was armed", func(t *testing.T) {
+		timers = nil
+		name := "agent-" + uuid.NewString()
+		f, e := registerFakeAgent(t, name, map[string]string{})
+		s, err := startTestSession(name, "cred-"+uuid.NewString())
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		s.Close()
+		if len(armed()) != 1 {
+			t.Fatal("idle close not armed for an agent with no known support")
+		}
+		SetAgentCapabilities(name, e.id, withSessionClose)
+		armed()[0].fire()
+		if f.closed.Load() {
+			t.Fatal("idle close shut an agent that supports session_closed")
+		}
+	})
+}
+
+// After a failed write the connection is dead: no new session may start on
+// it, even before its read loop removes it.
+func TestFailedAgentWriteRefusesNewSessions(t *testing.T) {
+	name := "agent-" + uuid.NewString()
+	f, _ := registerFakeAgent(t, name, withSessionClose)
+	s, err := startTestSession(name, "cred-"+uuid.NewString())
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	f.fail.Store(true)
+	if err := s.SendRawDataToAgent([]byte("data")); err == nil {
+		t.Fatal("write to a dead agent socket must fail")
+	}
+	f.fail.Store(false)
+	if _, err := startTestSession(name, "cred-"+uuid.NewString()); err == nil {
+		t.Fatal("a session started on a connection whose write failed")
+	}
 }
 
 // A client that stops reading must not block the agent read loop: its
