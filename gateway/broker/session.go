@@ -129,9 +129,13 @@ func (s *Session) isClosed() bool {
 // notifyAgentClosed tells the agent to end its side of this session. Agents
 // that do not advertise CapabilitySupportsSessionClose get no frame: they
 // read an unknown message type as session data. Their side of the session
-// ends when the target closes it, and the gateway drops its frames.
+// ends when the target closes it, and the gateway drops its frames. An agent
+// connection that is no longer the live one (it disconnected) gets no frame.
 func (s *Session) notifyAgentClosed() {
 	if s.agent == nil || s.AgentCommunicator == nil || !s.agent.hasCapability(CapabilitySupportsSessionClose) {
+		return
+	}
+	if live, ok := getAgentEntry(s.Connection.AgentName); !ok || live != s.agent {
 		return
 	}
 	frame, err := EncodeWebSocketMessage(s.ID, &WebSocketMessage{

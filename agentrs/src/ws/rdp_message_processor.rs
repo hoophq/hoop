@@ -9,7 +9,7 @@ use anyhow::Context;
 use std::sync::Arc;
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio_tungstenite::WebSocketStream;
-use tracing::{debug, error, info, instrument};
+use tracing::{debug, error, info, instrument, warn};
 use uuid::Uuid;
 
 use futures::{SinkExt, StreamExt};
@@ -101,10 +101,16 @@ impl MessageProcessor {
                     Ok(())
                 }
                 MessageType::SessionClosed => {
-                    if end_session(sid, &self.sessions, &self.session_channels, &self.active_proxies)
-                        .await
+                    if end_session(
+                        sid,
+                        &self.sessions,
+                        &self.session_channels,
+                        &self.active_proxies,
+                        SESSION_CLOSE_GRACE,
+                    )
+                    .await
                     {
-                        info!("> Session {} closed by gateway, stopped its RDP proxy", sid);
+                        info!("> Session {} closed by gateway, ending its RDP proxy", sid);
                     } else {
                         debug!("> Session {} closed by gateway, no RDP proxy running", sid);
                     }
@@ -349,30 +355,49 @@ impl MessageProcessor {
     }
 }
 
-/// Ends one session: forgets its info and data channel and stops its RDP
-/// proxy, which closes the target connection. Other sessions keep running.
+/// How long a proxy may take to finish its normal close path after the
+/// gateway closed its session, before it is aborted.
+const SESSION_CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Ends one session; other sessions keep running. Dropping the session's data
+/// channel gives the proxy EOF on the client side, so the proxy runs its
+/// normal close path (the PII gate closes and logs its summary) and closes
+/// the target connection. A proxy still running after `grace` is aborted.
 /// Returns whether a proxy was running.
 async fn end_session(
     sid: Uuid,
     sessions: &SessionMap,
     session_channels: &ChannelMap,
     active_proxies: &ProxyMap,
+    grace: std::time::Duration,
 ) -> bool {
     sessions.write().await.remove(&sid);
     session_channels.write().await.remove(&sid);
-    match active_proxies.write().await.remove(&sid) {
-        Some(task) => {
+    let Some(mut task) = active_proxies.write().await.remove(&sid) else {
+        return false;
+    };
+    tokio::spawn(async move {
+        if tokio::time::timeout(grace, &mut task).await.is_err() {
             task.abort();
-            true
+            warn!("> RDP proxy for session {} did not end within {:?}, aborted", sid, grace);
         }
-        None => false,
-    }
+    });
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::piigate::config::GuardConfig;
+    use crate::piigate::presidio::AnalysisParams;
+    use crate::piigate::testpdu::tpkt_pdu;
+    use crate::piigate::GatePolicy;
+    use crate::proxy::Proxy;
+    use crate::ws::stream::ChannelWebSocketStream;
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    use tokio::io::AsyncWriteExt as _;
     use tokio::sync::RwLock;
 
     #[test]
@@ -389,28 +414,144 @@ mod tests {
         assert_eq!(msg.message_type, MessageType::SessionClosed);
     }
 
+    fn maps() -> (SessionMap, ChannelMap, ProxyMap) {
+        (
+            Arc::new(RwLock::new(HashMap::new())),
+            Arc::new(RwLock::new(HashMap::new())),
+            Arc::new(RwLock::new(HashMap::new())),
+        )
+    }
+
+    /// Sets its flag when dropped, so a test sees an aborted task.
+    struct DropFlag(Arc<AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
     #[tokio::test]
-    async fn end_session_stops_only_that_session() {
-        let sessions: SessionMap = Arc::new(RwLock::new(HashMap::new()));
-        let channels: ChannelMap = Arc::new(RwLock::new(HashMap::new()));
-        let proxies: ProxyMap = Arc::new(RwLock::new(HashMap::new()));
+    async fn end_session_aborts_a_proxy_that_does_not_end() {
+        let (sessions, channels, proxies) = maps();
         let (closed, kept) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut dropped = HashMap::new();
         for sid in [closed, kept] {
             let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
             channels.write().await.insert(sid, (tx, Arc::new(Mutex::new(rx))));
-            let task = tokio::spawn(std::future::pending::<()>());
+            let flag = Arc::new(AtomicBool::new(false));
+            let guard = DropFlag(flag.clone());
+            let task = tokio::spawn(async move {
+                let _guard = guard;
+                std::future::pending::<()>().await
+            });
             proxies.write().await.insert(sid, task);
+            dropped.insert(sid, flag);
         }
 
-        assert!(end_session(closed, &sessions, &channels, &proxies).await);
-        assert!(!end_session(closed, &sessions, &channels, &proxies).await);
+        let grace = Duration::from_millis(50);
+        assert!(end_session(closed, &sessions, &channels, &proxies, grace).await);
+        assert!(!end_session(closed, &sessions, &channels, &proxies, grace).await);
+        tokio::time::sleep(grace * 4).await;
 
+        assert!(dropped[&closed].load(Ordering::SeqCst), "closed session's proxy must be aborted");
+        assert!(!dropped[&kept].load(Ordering::SeqCst), "other session's proxy must keep running");
         assert!(!channels.read().await.contains_key(&closed));
         assert!(channels.read().await.contains_key(&kept));
-        let proxies = proxies.read().await;
-        assert!(!proxies.contains_key(&closed));
-        let kept_task = proxies.get(&kept).unwrap();
-        tokio::task::yield_now().await;
-        assert!(!kept_task.is_finished());
+        assert!(proxies.read().await.contains_key(&kept));
+    }
+
+    /// Captures log output for assertions.
+    #[derive(Clone, Default)]
+    struct LogCapture(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for LogCapture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl LogCapture {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
+
+    /// A guarded session closed by the gateway ends through the normal close
+    /// path: the proxy task and the response forwarder both end, and the PII
+    /// guard logs its summary.
+    #[tokio::test]
+    async fn session_closed_ends_guarded_session_gracefully() {
+        let logs = LogCapture::default();
+        let writer = logs.clone();
+        let _log = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+
+        let (sessions, channels, proxies) = maps();
+        let sid = Uuid::new_v4();
+        let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
+        let rx = Arc::new(Mutex::new(rx));
+        channels.write().await.insert(sid, (tx, rx.clone()));
+
+        // As start_rdp_proxy_session wires it: the client side is the session
+        // channel, and a forwarder drains the responses toward the gateway.
+        let (response_tx, mut response_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
+        let forwarder = tokio::spawn(async move {
+            let mut bytes = 0;
+            while let Some(data) = response_rx.recv().await {
+                bytes += data.len();
+            }
+            bytes
+        });
+        let (target, mut server) = tokio::io::duplex(64 * 1024);
+        let guard = GuardConfig {
+            presidio_url: "http://127.0.0.1:1".to_string(),
+            ocr_url: "http://127.0.0.1:1".to_string(),
+            params: AnalysisParams::default(),
+            policy: GatePolicy::Redact,
+        };
+        let proxy = Proxy::builder()
+            .transport_a(ChannelWebSocketStream::new(rx, response_tx))
+            .transport_b(target)
+            .guard(Some(guard))
+            .session_id(sid.to_string())
+            .build();
+        let ended = Arc::new(AtomicBool::new(false));
+        let ended_flag = ended.clone();
+        let task = tokio::spawn(async move {
+            proxy.forward().await.unwrap();
+            ended_flag.store(true, Ordering::SeqCst);
+        });
+        proxies.write().await.insert(sid, task);
+
+        // A non-bitmap PDU passes the gate without OCR and records a batch.
+        let pdu = tpkt_pdu(&[0x01, 0x02]);
+        server.write_all(&pdu).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert!(end_session(sid, &sessions, &channels, &proxies, Duration::from_secs(5)).await);
+        let forwarded = tokio::time::timeout(Duration::from_secs(2), forwarder)
+            .await
+            .expect("response forwarder must end")
+            .unwrap();
+        assert_eq!(forwarded, pdu.len());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !ended.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("proxy must end through its normal close path, not an abort");
+
+        let text = logs.text();
+        assert!(text.contains("piigate latency"), "guard summary missing:\n{text}");
+        assert!(text.contains("piigate: guard closed"), "guard close missing:\n{text}");
+        // The test's server end is still open: only the session close ended it.
+        drop(server);
     }
 }

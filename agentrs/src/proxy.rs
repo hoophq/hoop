@@ -227,6 +227,7 @@ where
             _ = watch => {}
         }
         gate.close().await;
+        info!(sid = %self.session_id, "piigate: guard closed");
         let _ = server_wr.shutdown().await;
         Ok(())
     }

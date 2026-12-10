@@ -1,10 +1,8 @@
 package broker
 
 import (
-	"io"
 	"net"
 	"sync"
-	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -13,7 +11,6 @@ type ConnectionCommunicator interface {
 	Send(data []byte) error
 	Read() (int, []byte, error)
 	Close() error
-	WrapToConnection() net.Conn
 }
 
 // agentCommunicator is the agent's websocket, shared by every session the
@@ -46,10 +43,6 @@ func (a *agentCommunicator) Read() (int, []byte, error) {
 	return len(message), message, nil
 }
 
-func (a *agentCommunicator) WrapToConnection() net.Conn {
-	return &WSConnWrap{a.conn}
-}
-
 type clientCommunicator struct{ conn net.Conn }
 
 func NewClientCommunicator(conn net.Conn) ConnectionCommunicator {
@@ -72,36 +65,4 @@ func (c *clientCommunicator) Send(data []byte) error {
 
 func (c *clientCommunicator) Close() error {
 	return c.conn.Close()
-}
-
-func (c *clientCommunicator) WrapToConnection() net.Conn {
-	return c.conn
-}
-
-// WSConnWrap wraps a websocket.Conn to implement the net.Conn interface.
-type WSConnWrap struct {
-	*websocket.Conn
-}
-
-func (w *WSConnWrap) Read(b []byte) (n int, err error) {
-	_, message, err := w.ReadMessage()
-	if err != nil {
-		return 0, err
-	}
-	if len(message) > len(b) {
-		return 0, io.ErrShortBuffer
-	}
-	return copy(b, message), nil
-}
-
-func (w *WSConnWrap) Write(b []byte) (n int, err error) {
-	err = w.WriteMessage(websocket.BinaryMessage, b)
-	return len(b), err
-}
-
-func (w *WSConnWrap) SetDeadline(t time.Time) error {
-	if err := w.Conn.SetWriteDeadline(t); err != nil {
-		return err
-	}
-	return w.Conn.SetReadDeadline(t)
 }

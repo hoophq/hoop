@@ -664,6 +664,20 @@ async fn close_is_idempotent_and_unblocks() {
     .expect("close deadlocked");
 }
 
+#[tokio::test]
+async fn drop_without_close_stops_analysis_task() {
+    let (analyzer, _) = CountingNopAnalyzer::new();
+    let h = new_test_gate(analyzer);
+    h.gate.ingest(&tpkt_pdu(&[0x01]));
+    wait_for("pdu forwarded", || !h.sink.bytes().is_empty()).await;
+
+    // An aborted proxy drops the gate without close(): the analysis task
+    // must still end and release the sink it holds.
+    let sink = h.sink.clone();
+    drop(h);
+    wait_for("analysis task released the sink", || Arc::strong_count(&sink.buf) == 1).await;
+}
+
 // --- Adversarial leak tests --------------------------------------------------
 
 /// PII painted and overwritten within the SAME ingest burst (faster than one
