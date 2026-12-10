@@ -135,6 +135,16 @@ func (v *vaultSource) Credential(ctx context.Context, e daemon.CredentialEntry) 
 	if err != nil {
 		return daemon.Credential{}, fmt.Errorf("credential %q: %s: %w", e.Name, e.Path, err)
 	}
+
+	if e.ValueKey != "" {
+		value := data[e.ValueKey]
+		if value == "" {
+			return daemon.Credential{}, fmt.Errorf("credential %q: %s has no %q key", e.Name, e.Path, e.ValueKey)
+		}
+
+		return daemon.Credential{Password: value}, nil
+	}
+
 	userKey, passwordKey := e.UserKey, e.PasswordKey
 	if userKey == "" {
 		userKey = "user"

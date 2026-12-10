@@ -1,14 +1,17 @@
 package proxy_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -523,6 +526,137 @@ func TestHTTPSessionStartNamesTheCredential(t *testing.T) {
 			}
 			if starts != 1 {
 				t.Errorf("session_start rows = %d, want 1", starts)
+			}
+		})
+	}
+}
+
+// certUpstream is a TLS origin that requires a client certificate. It
+// reports the common name each connection offered and answers 204.
+// dropFirst closes the first connection before it reads a byte, as an
+// idle timeout does, and closes dropped.
+func certUpstream(t *testing.T, dropFirst bool) (addr string, names <-chan string, dropped <-chan struct{}) {
+	t.Helper()
+	const ok = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n"
+
+	cfg, _ := relayCert(t)
+	cfg.ClientAuth = tls.RequireAnyClientCert
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", cfg)
+	if err != nil {
+		t.Fatalf("upstream listen: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+
+	offered := make(chan string, 4)
+	closed := make(chan struct{})
+
+	serve := func(c *tls.Conn, drop bool) {
+		defer c.Close()
+
+		err := c.Handshake()
+		if drop {
+			close(closed)
+			return
+		}
+		if err != nil {
+			return
+		}
+
+		offered <- c.ConnectionState().PeerCertificates[0].Subject.CommonName
+
+		if _, err := http.ReadRequest(bufio.NewReader(c)); err != nil {
+			return
+		}
+		_, _ = io.WriteString(c, ok)
+	}
+
+	go func() {
+		for n := 0; ; n++ {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serve(c.(*tls.Conn), dropFirst && n == 0)
+		}
+	}()
+
+	return ln.Addr().String(), offered, closed
+}
+
+// holdPolicy allows every statement once release is closed and the relay
+// has had time to read what the upstream did meanwhile.
+type holdPolicy struct{ release <-chan struct{} }
+
+func (p holdPolicy) Evaluate(inspect.Statement) policy.Verdict {
+	<-p.release
+	time.Sleep(200 * time.Millisecond)
+
+	return policy.Verdict{}
+}
+
+// An http lane offers the certificate its credential carries on every
+// upstream connection it dials: the one at accept and the one that
+// replaces it. Without a certificate the origin serves nothing.
+func TestHTTPLaneOffersTheCredentialCertificate(t *testing.T) {
+	client, _ := relayCert(t)
+	cert := &client.Certificates[0]
+
+	for _, tc := range []struct {
+		name      string
+		cred      proxy.Credential
+		dropFirst bool
+		served    bool
+	}{
+		{"at accept", proxy.Credential{Name: "tls", Cert: cert}, false, true},
+		{"on the redial", proxy.Credential{Name: "tls", Cert: cert}, true, true},
+		{"no certificate", proxy.Credential{Name: "tls"}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addr, names, dropped := certUpstream(t, tc.dropFirst)
+			cfg := proxy.Config{
+				Upstream:    addr,
+				Protocol:    inspect.HTTP,
+				Connection:  "api",
+				UpstreamTLS: &tls.Config{InsecureSkipVerify: true},
+				SelectCredential: func(context.Context) (proxy.Credential, error) {
+					return tc.cred, nil
+				},
+			}
+			if tc.dropFirst {
+				// The request is held until the upstream closed the
+				// connection dialed for it, so it leaves on a second one.
+				cfg.Policy = holdPolicy{release: dropped}
+			}
+			srv := startServer(t, cfg)
+
+			c, err := net.Dial("tcp", srv.Addr().String())
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			defer c.Close()
+			c.SetDeadline(time.Now().Add(5 * time.Second))
+
+			if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: api\r\n\r\n"); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+
+			resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+			served := err == nil && resp.StatusCode == http.StatusNoContent
+			if served != tc.served {
+				t.Fatalf("served = %v (%v), want %v", served, err, tc.served)
+			}
+			if !tc.served {
+				return
+			}
+
+			select {
+			case name := <-names:
+				if name != "relay.test" {
+					t.Errorf("the upstream saw certificate %q, want relay.test", name)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("the upstream saw no certificate")
 			}
 		})
 	}

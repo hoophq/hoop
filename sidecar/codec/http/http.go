@@ -84,15 +84,15 @@ type Options struct {
 	// request's Host as the client wrote it. See origin.go.
 	Origin *Origin
 
-	// Swap, when set, replaces every request's Authorization with the
-	// upstream credential it resolves. It runs on the head, once per
-	// request; nothing is cached here. An error wrapping
-	// codectypes.ErrLoginRefused refuses that request under rule
-	// "credential"; any other error ends the connection. No
-	// Authorization, Proxy-Authorization or Impersonate-* field the client
-	// wrote reaches the upstream. Nil forwards each request's
-	// Authorization as the client wrote it. Like AuthenticatesCaller, it
-	// makes the lane strict.
+	// Swap, when set, writes the upstream credential into its header,
+	// Authorization unless the result names one; an empty value writes
+	// none. It runs on the head, once per request; nothing is cached
+	// here. An error wrapping codectypes.ErrLoginRefused refuses that
+	// request under rule "credential"; any other error ends the
+	// connection. No Authorization, Proxy-Authorization or Impersonate-*
+	// field the client wrote reaches the upstream. Nil forwards each
+	// request's Authorization as the client wrote it. Like
+	// AuthenticatesCaller, it makes the lane strict.
 	Swap func(ctx context.Context) (SwapResult, error)
 
 	// Seen is the lane's memory of the Authorization credentials its

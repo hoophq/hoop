@@ -33,7 +33,8 @@ type LaneAuth interface {
 	// Authenticator is the libhoop form of Credential, for a codec that
 	// terminates the login itself (ClickHouse).
 	Authenticator() codectypes.Authenticator
-	// Swap is the http codec's Swap: the Authorization the upstream sees.
+	// Swap is the http codec's Swap: the header the upstream sees in place
+	// of the client's credential.
 	Swap(ctx context.Context) (codechttp.SwapResult, error)
 	// UpstreamAuthorization is the gRPC server's per-RPC hook: the header
 	// value the upstream sees for a credential already resolved.

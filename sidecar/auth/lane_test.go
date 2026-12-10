@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -179,7 +180,7 @@ func TestCredentialComposesSelectAndSource(t *testing.T) {
 	}
 	// The http and grpc forms: basic for a user and password.
 	res, err := a.Swap(ctx)
-	if err != nil || res.User != "app" || res.Password != "s3cret" || res.Bearer {
+	if err != nil || res.Header != "" || res.Value != "Basic YXBwOnMzY3JldA==" {
 		t.Fatalf("swap: %+v %v", res, err)
 	}
 	if got := a.UpstreamAuthorization(cred); got != "Basic YXBwOnMzY3JldA==" {
@@ -202,6 +203,58 @@ func TestCredentialComposesSelectAndSource(t *testing.T) {
 	a.rules = nil
 	if _, err := a.Credential(ctx); !errors.Is(err, codectypes.ErrLoginRefused) || !strings.Contains(err.Error(), "no credential rule matches this listener") {
 		t.Fatalf("no rule: %v", err)
+	}
+}
+
+// certSource is a source whose credential is a client certificate.
+type certSource struct{}
+
+func (certSource) Credential(context.Context, daemon.CredentialEntry) (daemon.Credential, error) {
+	return daemon.Credential{Cert: &tls.Certificate{}}, nil
+}
+
+// On an http lane a value_file entry goes into the header it names, as it
+// is read, and into Authorization when it names none; a certificate writes
+// no header.
+func TestSwapWritesTheEntryHeader(t *testing.T) {
+	dir := t.TempDir()
+	writeMode(t, filepath.Join(dir, "api", "key"), "k-123\n", 0o400)
+
+	files, err := buildSecretFilesSource(&daemon.CredentialSourcesConfig{SecretFiles: &daemon.SecretFilesSourceConfig{Dir: dir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sources := map[string]daemon.CredentialSource{
+		daemon.SourceSecretFiles: files,
+		daemon.SourceX509:        certSource{},
+	}
+
+	for _, tc := range []struct {
+		name          string
+		entry         daemon.CredentialEntry
+		header, value string
+	}{
+		{"a named header", daemon.CredentialEntry{Name: "key", Source: daemon.SourceSecretFiles, ValueFile: "api/key", Header: "X-API-Key"}, "X-API-Key", "k-123"},
+		{"no header name", daemon.CredentialEntry{Name: "key", Source: daemon.SourceSecretFiles, ValueFile: "api/key"}, "", "k-123"},
+		{"a certificate", daemon.CredentialEntry{Name: "tls", Source: daemon.SourceX509, CertFile: "c", KeyFile: "k"}, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lc := daemon.ListenerConfig{Protocol: "http", Credentials: &daemon.CredentialsConfig{
+				Pool:   []daemon.CredentialEntry{tc.entry},
+				Select: daemon.SelectConfig{Rules: []daemon.CredentialRule{{Credential: tc.entry.Name}}},
+			}}
+
+			a, err := buildLaneAuth(lc, "api", daemon.AuthDeps{}, sources)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			res, err := a.Swap(context.Background())
+			if err != nil || res.Header != tc.header || res.Value != tc.value {
+				t.Fatalf("swap = %+v, %v; want header %q, value %q", res, err, tc.header, tc.value)
+			}
+		})
 	}
 }
 

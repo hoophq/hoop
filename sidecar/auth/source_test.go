@@ -139,6 +139,37 @@ func TestSecretFilesSource(t *testing.T) {
 	}
 }
 
+// value_file is a header value: read as a secret, trimmed, with no user.
+func TestSecretFilesSourceReadsAValueFile(t *testing.T) {
+	dir := t.TempDir()
+	writeMode(t, filepath.Join(dir, "api", "key"), " k-123 \n", 0o400)
+	writeMode(t, filepath.Join(dir, "open", "key"), "k-open", 0o644)
+	writeMode(t, filepath.Join(dir, "empty", "key"), "\n", 0o400)
+
+	src, err := buildSecretFilesSource(&daemon.CredentialSourcesConfig{SecretFiles: &daemon.SecretFilesSourceConfig{Dir: dir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	cred, err := src.Credential(ctx, daemon.CredentialEntry{Name: "key", Source: daemon.SourceSecretFiles, ValueFile: "api/key"})
+	if err != nil || cred.User != "" || cred.Password != "k-123" {
+		t.Fatalf("credential = %+v, %v", cred, err)
+	}
+
+	for name, tc := range map[string]struct{ file, want string }{
+		"world readable": {"open/key", "readable by group or other (mode 0644)"},
+		"empty":          {"empty/key", "value_file empty/key is empty"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := src.Credential(ctx, daemon.CredentialEntry{Name: "key", Source: daemon.SourceSecretFiles, ValueFile: tc.file})
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), `credential "key"`) {
+				t.Fatalf("err = %v, want %q naming the entry", err, tc.want)
+			}
+		})
+	}
+}
+
 // A symlink inside the directory may point at a file inside it, the way a
 // Kubernetes mount links through ..data; one that leaves it is refused.
 func TestSecretFilesSourceFollowsSymlinksInsideTheDirOnly(t *testing.T) {

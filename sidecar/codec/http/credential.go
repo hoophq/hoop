@@ -2,7 +2,6 @@ package http
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -185,15 +184,50 @@ func (c *credentials) take(stmt *inspect.Statement) (string, bool) {
 	return value, ok
 }
 
-// SwapResult is the upstream credential Options.Swap resolved for one
-// request.
+// SwapResult is what the upstream receives in place of the request's own
+// credential.
 type SwapResult struct {
-	User     string
-	Password string
+	// Header names the field the credential is written into; "" is
+	// Authorization.
+	Header string
 
-	// Bearer sends `Authorization: Bearer <Password>`; off sends Basic
-	// with User and Password.
-	Bearer bool
+	// Value is the field's whole value, written as it is. "" writes no
+	// field: the credential is the certificate of the upstream connection.
+	Value string
+}
+
+const defaultSwapHeader = "Authorization"
+
+func (r SwapResult) header() string {
+	if r.Header == "" {
+		return defaultSwapHeader
+	}
+
+	return r.Header
+}
+
+// drops reports a field the forwarded head must not carry: the field the
+// swap writes, the Authorization it replaces, the Proxy-Authorization a
+// client aimed at a proxy that is now the sidecar, and every Impersonate-*
+// the client wrote (User, Group, Uid, Extra-*): riding a credential that
+// holds the impersonate verb, it would let the client act as anyone.
+func (r SwapResult) drops(name string) bool {
+	const impersonate = "Impersonate-"
+
+	return strings.EqualFold(name, r.header()) ||
+		strings.EqualFold(name, defaultSwapHeader) ||
+		strings.EqualFold(name, "Proxy-Authorization") ||
+		(len(name) > len(impersonate) && strings.EqualFold(name[:len(impersonate)], impersonate))
+}
+
+// field is the line the forwarded head gets instead of the fields drops
+// removes, ended by eol; nil when the result writes none.
+func (r SwapResult) field(eol []byte) ([]byte, error) {
+	if r.Value == "" {
+		return nil, nil
+	}
+
+	return addField(nil, r.header(), r.Value, eol)
 }
 
 // swapper replaces each request's credential with the upstream's.
@@ -206,47 +240,37 @@ type swapper struct {
 	resolve func(ctx context.Context) (SwapResult, error)
 }
 
-// dropsField reports a field the forwarded head must not carry: the
-// Authorization the swap replaces, the Proxy-Authorization a client aimed
-// at a proxy that is now the sidecar, and every Impersonate-* the client
-// wrote (User, Group, Uid, Extra-*): riding a credential that holds the
-// impersonate verb, it would let the client act as anyone.
-func (s *swapper) dropsField(name string) bool {
-	const impersonate = "Impersonate-"
-	return strings.EqualFold(name, "Authorization") ||
-		strings.EqualFold(name, "Proxy-Authorization") ||
-		(len(name) > len(impersonate) && strings.EqualFold(name[:len(impersonate)], impersonate))
-}
-
-// fields resolves the lane's credential and returns the Authorization
-// line the forwarded head gets instead of the fields dropsField removes,
-// ended by eol.
+// result resolves the lane's credential for one request.
 //
 // A refusal is a SwapRefusal, which the gate records under rule
 // "credential"; any other failure is the lane's, and ends the connection
 // through the filter's deny path.
-func (s *swapper) fields(req *http.Request, eol []byte) ([]byte, error) {
+func (s *swapper) result(req *http.Request) (SwapResult, error) {
 	res, err := s.resolve(context.Background())
 	if err != nil {
 		if errors.Is(err, codectypes.ErrLoginRefused) {
-			return nil, &inspect.SwapRefusal{Request: strings.TrimSpace(req.Method + " " + req.URL.Path), Reason: err}
+			return SwapResult{}, &inspect.SwapRefusal{Request: strings.TrimSpace(req.Method + " " + req.URL.Path), Reason: err}
 		}
-		return nil, fmt.Errorf("the upstream credential could not be resolved: %w", err)
+
+		return SwapResult{}, fmt.Errorf("the upstream credential could not be resolved: %w", err)
 	}
 
-	if res.Bearer {
-		return addField(nil, "Authorization", "Bearer "+res.Password, eol)
-	}
-	return addField(nil, "Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(res.User+":"+res.Password)), eol)
+	return res, nil
 }
 
-// addField appends one header line. A value holding a line break would
-// write a field of its own into the head, so it is refused: the value
-// comes from the credential source, never from the client.
+// addField appends one header line. A name holding a separator or a value
+// holding a line break would write a field of its own into the head, so
+// both are refused: they come from the lane's config and the credential
+// source, never from the client.
 func addField(out []byte, name, value string, eol []byte) ([]byte, error) {
+	if strings.ContainsAny(name, ": \t\r\n") {
+		return nil, errors.New("the header name for the upstream credential holds a separator or a line break")
+	}
+
 	if strings.ContainsAny(value, "\r\n") {
 		return nil, fmt.Errorf("the %s value for the upstream holds a line break", name)
 	}
+
 	out = append(out, name...)
 	out = append(out, ": "...)
 	out = append(out, value...)

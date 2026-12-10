@@ -98,8 +98,8 @@ const (
 // origin; see origin.go. With auth set, it checks each request's caller
 // token before forwarding any of the request, then removes the header, so
 // the token never reaches the upstream (credentials.admit). With swap set,
-// it replaces the request's Authorization with the upstream credential
-// resolved for its caller (swapper.fields). On every lane it refuses a
+// it replaces the request's credential with the upstream credential
+// resolved for its caller (swapper.result). On every lane it refuses a
 // request that carries a credential it knows outside that credential's
 // header (placementGuard). All of them share this framing because they
 // read the same heads and bodies and must agree on where each one starts.
@@ -341,11 +341,16 @@ func (f *viaFilter) finishHead(out *splice) error {
 	if f.swap != nil {
 		// After admit: the caller is checked before anything is resolved
 		// for them.
-		var err error
-		if swapped, err = f.swap.fields(req, eol); err != nil {
+		res, err := f.swap.result(req)
+		if err != nil {
 			return err
 		}
-		fields = dropFields(fields, f.swap.dropsField)
+
+		if swapped, err = res.field(eol); err != nil {
+			return err
+		}
+
+		fields = dropFields(fields, res.drops)
 	}
 	if f.origin != nil {
 		f.origin.writeHead(out, fields, req, eol)

@@ -155,6 +155,16 @@ func TestVaultSourceReadsKVv1WithCustomKeys(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `no "password" key`) {
 		t.Errorf("default password key missing, got %v", err)
 	}
+
+	// value_key reads one key as a header value, with no user.
+	c, err = v.Credential(context.Background(), daemon.CredentialEntry{Name: "kv", Source: daemon.SourceVault, Path: "kv1/appdb", ValueKey: "pw"})
+	if err != nil || c.User != "" || c.Password != "pw-v1" {
+		t.Errorf("value_key: %+v, %v", c, err)
+	}
+	_, err = v.Credential(context.Background(), daemon.CredentialEntry{Name: "kv", Source: daemon.SourceVault, Path: "kv1/appdb", ValueKey: "absent"})
+	if err == nil || !strings.Contains(err.Error(), `no "absent" key`) {
+		t.Errorf("value_key missing, got %v", err)
+	}
 }
 
 // A database engine path yields a leased user, and Release revokes the lease.
@@ -274,6 +284,17 @@ func TestGCPSecretManagerSource(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "set user on the entry") {
 		t.Errorf("plain payload without a user: %v", err)
 	}
+
+	// value_key reads one key of a JSON payload as a header value.
+	c, err = g.Credential(context.Background(), daemon.CredentialEntry{Name: "key", Source: daemon.SourceGCPSecretManager, Secret: "projects/acme/secrets/appdb-rw/versions/7", ValueKey: "password"})
+	if err != nil || c.User != "" || c.Password != "rw-pw" {
+		t.Errorf("value_key: %+v, %v", c, err)
+	}
+	_, err = g.Credential(context.Background(), daemon.CredentialEntry{Name: "key", Source: daemon.SourceGCPSecretManager, Secret: "projects/acme/secrets/appdb-ro/versions/latest", ValueKey: "password"})
+	if err == nil || !strings.Contains(err.Error(), `is not a JSON document with a string "password" key`) {
+		t.Errorf("value_key on a plain payload: %v", err)
+	}
+
 	for _, bad := range []string{"", "appdb-ro", "projects/acme/secrets/appdb-ro", "projects//secrets/x/versions/1"} {
 		if _, err := g.Credential(context.Background(), daemon.CredentialEntry{Name: "x", Secret: bad}); err == nil || !strings.Contains(err.Error(), `credential "x"`) {
 			t.Errorf("secret %q was accepted", bad)

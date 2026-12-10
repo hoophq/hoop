@@ -491,6 +491,12 @@ type CredentialEntry struct {
 	// projects/<p>/secrets/<s>/versions/<v>. The payload is the password
 	// when `user` is set, else a JSON document holding user and password.
 	Secret string `json:"secret,omitempty"`
+	// http: the header this credential is written into, as it is read.
+	// value_file (secret_files) or value_key (vault, gcp_secret_manager)
+	// names the value; header names the field, empty is Authorization.
+	Header    string `json:"header,omitempty"`
+	ValueFile string `json:"value_file,omitempty"`
+	ValueKey  string `json:"value_key,omitempty"`
 }
 
 // SelectConfig picks a pool entry for a login: an ordered rule list, first
@@ -2274,20 +2280,23 @@ func validatePoolEntry(sources *CredentialSourcesConfig, l ListenerConfig, e Cre
 	}
 	p := inspect.Protocol(l.Protocol)
 	perRequest := p == inspect.HTTP || isGRPCTransport(l)
+
+	problems = append(problems, validateEntryHeader(l, e, where)...)
+
 	switch e.Source {
 	case SourceSecretFiles:
-		if e.PasswordFile == "" {
-			pf("password_file is required")
+		if err := secretFilesShape(e); err != nil {
+			pf("%v", err)
 		}
 		switch {
 		case e.User != "" && e.UserFile != "":
 			pf("user and user_file both name the user; keep one")
-		case e.User == "" && e.UserFile == "" && !perRequest:
+		case e.User == "" && e.UserFile == "" && e.ValueFile == "" && !perRequest:
 			pf("user or user_file is required on a %s listener", l.Protocol)
 		}
 		if sources != nil && sources.SecretFiles != nil && sources.SecretFiles.Dir != "" {
 			dir := filepath.Clean(sources.SecretFiles.Dir)
-			for _, f := range []string{e.PasswordFile, e.UserFile} {
+			for _, f := range []string{e.PasswordFile, e.UserFile, e.ValueFile} {
 				if f == "" {
 					continue
 				}
@@ -2304,16 +2313,20 @@ func validatePoolEntry(sources *CredentialSourcesConfig, l ListenerConfig, e Cre
 		if err := ValidateX509Entry(e); err != nil {
 			pf("%v", err)
 		}
-		if perRequest {
+		if isGRPCTransport(l) {
 			pf("a certificate is offered per connection, and a %s listener swaps the credential per request; use secret_files or gcp_impersonation", l.Protocol)
 		}
+
+		problems = append(problems, validateHTTPCertificate(l, where)...)
 	case SourceSPIFFE:
 		if e.SPIFFEID == "" {
 			pf("spiffe_id is required")
 		}
-		if perRequest {
+		if isGRPCTransport(l) {
 			pf("an X509-SVID is offered per connection, and a %s listener swaps the credential per request", l.Protocol)
 		}
+
+		problems = append(problems, validateHTTPCertificate(l, where)...)
 	case SourceKerberos:
 		if perRequest {
 			pf("kerberos initiates GSSAPI on a database login, not valid on %s", l.Protocol)

@@ -757,13 +757,19 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 	sess.Upstream = s.cfg.Upstream
 
 	// An http lane swaps per request in its codec; the session names the
-	// credential. A failure here is refused per request by the codec.
+	// credential, and the certificate the credential carries is offered
+	// when the lane dials. A failure here is refused per request by the
+	// codec.
+	upstreamTLS := s.cfg.UpstreamTLS
+
 	if s.cfg.Protocol == inspect.HTTP && s.cfg.SelectCredential != nil {
 		cred, err := s.cfg.SelectCredential(ctx)
 		if err != nil {
 			s.log.Warn("the lane's credential was not resolved for the session record", "error", err)
 		} else {
 			sess.Metadata = cred.Metadata()
+			upstreamTLS = tlsClientConfig(upstreamTLS, cred.Cert)
+
 			if cred.Release != nil {
 				if err := cred.Release(ctx); err != nil {
 					s.log.Warn("credential not released", "credential", cred.Name, "error", err)
@@ -850,7 +856,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 
 	var upstream net.Conn
 	if !terminates {
-		upstream, err = s.dialUpstream(ctx)
+		upstream, err = s.dialUpstreamTLS(ctx, upstreamTLS)
 		if err != nil {
 			s.dialFailed(ctx, g, sess, span, log, err)
 			return
@@ -1036,7 +1042,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 	if s.cfg.Protocol == inspect.HTTP {
 		upstream = newRedialConn(upstream, func() (net.Conn, error) {
 			log.Debug("the upstream closed the connection before the first request; dialing again")
-			c, err := s.dialUpstream(connCtx)
+			c, err := s.dialUpstreamTLS(connCtx, upstreamTLS)
 			if err != nil {
 				s.dialFailed(connCtx, g, sess, span, log, err)
 			}

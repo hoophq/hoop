@@ -38,6 +38,20 @@ func (s *secretFilesSource) Credential(_ context.Context, e daemon.CredentialEnt
 	if err := daemon.ValidateSecretFilesEntry(s.dir, e); err != nil {
 		return daemon.Credential{}, fmt.Errorf("credential %q: %w", e.Name, err)
 	}
+
+	if e.ValueFile != "" {
+		value, err := s.read(e.ValueFile, true)
+		if err != nil {
+			return daemon.Credential{}, fmt.Errorf("credential %q: value_file: %w", e.Name, err)
+		}
+
+		if value == "" {
+			return daemon.Credential{}, fmt.Errorf("credential %q: value_file %s is empty", e.Name, e.ValueFile)
+		}
+
+		return daemon.Credential{Password: value}, nil
+	}
+
 	user := e.User
 	if e.UserFile != "" {
 		raw, err := s.read(e.UserFile, false)

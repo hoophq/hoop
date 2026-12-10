@@ -20,7 +20,8 @@ import (
 // Secret Manager at login, with the pod's Workload Identity from the
 // metadata server as the caller. The pod needs roles/secretmanager.secretAccessor
 // on the secret and nothing else. The payload is the password when the
-// entry names the user, else a JSON document {"user": ..., "password": ...}.
+// entry names the user, else a JSON document {"user": ..., "password": ...};
+// with value_key, a JSON document whose key holds a header value.
 //
 // One HTTPS call with the metadata token, the pod's own.
 const (
@@ -100,6 +101,16 @@ func (g *gcpSecretManagerSource) Credential(ctx context.Context, e daemon.Creden
 	if err != nil {
 		return daemon.Credential{}, fmt.Errorf("credential %q: the payload of %s is not base64", e.Name, e.Secret)
 	}
+
+	if e.ValueKey != "" {
+		value := payloadKey(payload, e.ValueKey)
+		if value == "" {
+			return daemon.Credential{}, fmt.Errorf("credential %q: the payload of %s is not a JSON document with a string %q key", e.Name, e.Secret, e.ValueKey)
+		}
+
+		return daemon.Credential{Password: value}, nil
+	}
+
 	if e.User != "" {
 		return daemon.Credential{User: e.User, Password: strings.TrimSpace(string(payload))}, nil
 	}
@@ -111,4 +122,20 @@ func (g *gcpSecretManagerSource) Credential(ctx context.Context, e daemon.Creden
 		return daemon.Credential{}, fmt.Errorf("credential %q: the payload of %s is not a JSON document with user and password; set user on the entry to read the payload as the password", e.Name, e.Secret)
 	}
 	return daemon.Credential{User: doc.User, Password: doc.Password}, nil
+}
+
+// payloadKey reads a string key of a JSON payload; "" when the payload is
+// not a JSON document or holds no such string.
+func payloadKey(payload []byte, key string) string {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &doc); err != nil {
+		return ""
+	}
+
+	var value string
+	if err := json.Unmarshal(doc[key], &value); err != nil {
+		return ""
+	}
+
+	return value
 }

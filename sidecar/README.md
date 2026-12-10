@@ -6116,8 +6116,14 @@ which asks the lane's OPA endpoint instead: a `login` statement whose
 `input.context` carries `connection` and the lane's `context`, answered with
 `credential` beside `allow`. Rules or OPA, never both.
 
-On an http lane the request's `Authorization` is swapped per request. A grpc
-lane does the same per RPC. Every pooled SQL lane refuses `SET ROLE`, `RESET
+On an http lane the request's `Authorization` is swapped per request:
+`Bearer` for a credential with no user or a minted token, else `Basic`. An
+entry with `value_file` (`secret_files`) or `value_key` (`vault`; on
+`gcp_secret_manager`, a key of a JSON payload) is written as it is read into
+`header`, `Authorization` when it names none. An `x509` or `spiffe` entry is
+offered in the upstream TLS handshake instead, so the lane needs
+`upstream_tls` or an `https` upstream; no header is written. A grpc lane
+swaps `Authorization` per RPC. Every pooled SQL lane refuses `SET ROLE`, `RESET
 ROLE`, `SET SESSION AUTHORIZATION`, `EXECUTE AS` and `REVERT` ahead of its
 own rules, observing or not: the role the credential gave the session is the
 sidecar's choice.

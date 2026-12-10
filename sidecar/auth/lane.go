@@ -231,24 +231,31 @@ func credentialBoundary(pol policy.Evaluator, proto inspect.Protocol) policy.Eva
 	return policy.Chain{rules, pol}
 }
 
-// Swap is the http codec's Swap: the Authorization the upstream sees. A
-// minted token travels as a bearer, a user and password as basic.
+// Swap is the http codec's Swap: the header the upstream sees in place of
+// the client's credential.
 func (a *laneAuth) Swap(ctx context.Context) (codechttp.SwapResult, error) {
 	cred, err := a.Credential(ctx)
 	if err != nil {
 		return codechttp.SwapResult{}, err
 	}
-	return codechttp.SwapResult{
-		User:     cred.User,
-		Password: cred.Password,
-		Bearer:   a.bearer(cred),
-	}, nil
+
+	entry := a.entry(cred.Name)
+
+	switch {
+	case cred.Cert != nil:
+		// Offered when the lane dialed; no header carries it.
+		return codechttp.SwapResult{}, nil
+	case entry.WritesHeaderValue():
+		return codechttp.SwapResult{Header: entry.Header, Value: cred.Password}, nil
+	}
+
+	return codechttp.SwapResult{Value: a.UpstreamAuthorization(cred)}, nil
 }
 
 // bearer reports whether a credential travels as a bearer token: one with
 // no user, or a token minted for a service account.
 func (a *laneAuth) bearer(cred daemon.Credential) bool {
-	return cred.User == "" || a.entrySource(cred.Name) == daemon.SourceGCPImpersonation
+	return cred.User == "" || a.entry(cred.Name).Source == daemon.SourceGCPImpersonation
 }
 
 // UpstreamAuthorization is the gRPC server's per-RPC hook: the header value
@@ -260,12 +267,14 @@ func (a *laneAuth) UpstreamAuthorization(cred daemon.Credential) string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte(cred.User+":"+cred.Password))
 }
 
-// entrySource names the source of a pool entry.
-func (a *laneAuth) entrySource(name string) string {
+// entry is the pool entry of a credential, the zero value when the pool
+// holds none by that name.
+func (a *laneAuth) entry(name string) daemon.CredentialEntry {
 	for _, e := range a.pool {
 		if e.Name == name {
-			return e.Source
+			return e
 		}
 	}
-	return ""
+
+	return daemon.CredentialEntry{}
 }

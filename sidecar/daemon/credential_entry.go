@@ -16,13 +16,13 @@ import (
 // here: an http lane may hold a bearer alone, and the lane validator
 // requires one on a database lane. dir is the block's directory, cleaned.
 func ValidateSecretFilesEntry(dir string, e CredentialEntry) error {
-	if e.PasswordFile == "" {
-		return errors.New("password_file is required")
+	if err := secretFilesShape(e); err != nil {
+		return err
 	}
 	if e.User != "" && e.UserFile != "" {
 		return errors.New("user and user_file both name the user; keep one")
 	}
-	for _, f := range []string{e.PasswordFile, e.UserFile} {
+	for _, f := range []string{e.PasswordFile, e.UserFile, e.ValueFile} {
 		if f == "" {
 			continue
 		}
@@ -30,6 +30,21 @@ func ValidateSecretFilesEntry(dir string, e CredentialEntry) error {
 			return err
 		}
 	}
+	return nil
+}
+
+// secretFilesShape checks which file of a secret_files entry holds the
+// secret: password_file for a login, value_file for a header value.
+func secretFilesShape(e CredentialEntry) error {
+	switch {
+	case e.PasswordFile == "" && e.ValueFile == "":
+		return errors.New("password_file is required, or value_file for a header value")
+	case e.PasswordFile != "" && e.ValueFile != "":
+		return errors.New("password_file and value_file both name the secret; keep one")
+	case e.ValueFile != "" && (e.User != "" || e.UserFile != ""):
+		return errors.New("value_file is written into a header as it is; user and user_file do not apply")
+	}
+
 	return nil
 }
 
@@ -83,8 +98,11 @@ func ValidateVaultEntry(e CredentialEntry) error {
 	if strings.HasPrefix(e.Path, "/") || strings.HasPrefix(e.Path, "v1/") {
 		return fmt.Errorf("path %q is relative to the API root; write secret/data/<name>, not /v1/...", e.Path)
 	}
-	if VaultIsDynamic(e.Path) && (e.User != "" || e.UserKey != "" || e.PasswordKey != "") {
-		return errors.New("a database engine path names its own user and password; user, user_key and password_key are KV settings")
+	if VaultIsDynamic(e.Path) && (e.User != "" || e.UserKey != "" || e.PasswordKey != "" || e.ValueKey != "") {
+		return errors.New("a database engine path names its own user and password; user, user_key, password_key and value_key are KV settings")
+	}
+	if e.ValueKey != "" && (e.User != "" || e.UserKey != "" || e.PasswordKey != "") {
+		return errors.New("value_key is written into a header as it is; user, user_key and password_key do not apply")
 	}
 	return nil
 }
@@ -103,6 +121,9 @@ func ValidateGCPSecretManagerEntry(e CredentialEntry) error {
 	parts := strings.Split(e.Secret, "/")
 	if len(parts) != 6 || parts[0] != "projects" || parts[2] != "secrets" || parts[4] != "versions" || parts[1] == "" || parts[3] == "" || parts[5] == "" {
 		return fmt.Errorf("secret %q is not projects/<project>/secrets/<name>/versions/<version>", e.Secret)
+	}
+	if e.ValueKey != "" && e.User != "" {
+		return errors.New("value_key is written into a header as it is; user does not apply")
 	}
 	return nil
 }

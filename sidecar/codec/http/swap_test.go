@@ -21,7 +21,7 @@ const callerBearer = "Bearer " + secret
 // swapSecret is the resolver a daemon would compose: the lane's upstream
 // bearer token.
 func swapSecret(context.Context) (codechttp.SwapResult, error) {
-	return codechttp.SwapResult{Password: upstreamToken, Bearer: true}, nil
+	return codechttp.SwapResult{Value: "Bearer " + upstreamToken}, nil
 }
 
 // authSwap is a lane that authenticates its caller by Authorization and
@@ -87,15 +87,28 @@ func TestASwappedRequestCarriesTheUpstreamBearer(t *testing.T) {
 	}
 }
 
-// A credential without Bearer goes out as Basic, user and password
-// base64-encoded as RFC 7617 has it.
-func TestASwappedRequestCarriesBasicWhenTheCredentialIsNotABearer(t *testing.T) {
-	basic := func(context.Context) (codechttp.SwapResult, error) {
-		return codechttp.SwapResult{User: "svc", Password: "p:ss"}, nil
+// A result that names a header is written into it: the client's own value
+// of that header and its Authorization never leave.
+func TestASwapWritesTheHeaderTheResultNames(t *testing.T) {
+	key := func(context.Context) (codechttp.SwapResult, error) {
+		return codechttp.SwapResult{Header: "X-API-Key", Value: "k-123"}, nil
 	}
-	in := "GET /x HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer " + secret + "\r\n\r\n"
-	want := "GET /x HTTP/1.1\r\nHost: h\r\nAuthorization: Basic c3ZjOnA6c3M=\r\n" + via() + "\r\n"
-	swapFilter(t, codechttp.Options{Swap: basic}, in, want)
+	in := "GET /x HTTP/1.1\r\nHost: h\r\nx-api-key: client-own\r\nAuthorization: Bearer own\r\nAccept: */*\r\n\r\n"
+	want := "GET /x HTTP/1.1\r\nHost: h\r\nAccept: */*\r\nX-API-Key: k-123\r\n" + via() + "\r\n"
+	swapFilter(t, codechttp.Options{Swap: key}, in, want)
+}
+
+// A result with no value writes no field: the credential is the
+// certificate of the upstream connection. The client's own credentials
+// still never leave.
+func TestASwapWithoutAValueWritesNoField(t *testing.T) {
+	none := func(context.Context) (codechttp.SwapResult, error) {
+		return codechttp.SwapResult{}, nil
+	}
+	in := "GET /x HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer own\r\nProxy-Authorization: Basic cHJveHk6cHc=\r\n" +
+		"Impersonate-User: admin\r\nAccept: */*\r\n\r\n"
+	want := "GET /x HTTP/1.1\r\nHost: h\r\nAccept: */*\r\n" + via() + "\r\n"
+	swapFilter(t, codechttp.Options{Swap: none}, in, want)
 }
 
 // A swap lane drops every Impersonate-* the client wrote: with a credential
@@ -210,7 +223,19 @@ func TestASwapLaneRefusesWhatItCannotFrame(t *testing.T) {
 // A value with a line break would write a field of its own: refused.
 func TestASwapValueWithALineBreakIsRefused(t *testing.T) {
 	swap := func(context.Context) (codechttp.SwapResult, error) {
-		return codechttp.SwapResult{Password: upstreamToken + "\r\nX-Injected: 1", Bearer: true}, nil
+		return codechttp.SwapResult{Value: upstreamToken + "\r\nX-Injected: 1"}, nil
+	}
+	c := swapCodec(t, codechttp.Options{Swap: swap})
+	out, err := c.Filter(inspect.FromClient, []byte("GET /x HTTP/1.1\r\nHost: h\r\n\r\n"))
+	if err == nil || len(out) != 0 {
+		t.Fatalf("Filter = %q, %v", out, err)
+	}
+}
+
+// A header name with a separator would write a field of its own: refused.
+func TestASwapHeaderNameWithASeparatorIsRefused(t *testing.T) {
+	swap := func(context.Context) (codechttp.SwapResult, error) {
+		return codechttp.SwapResult{Header: "X-Bad: 1\r\nX", Value: "v"}, nil
 	}
 	c := swapCodec(t, codechttp.Options{Swap: swap})
 	out, err := c.Filter(inspect.FromClient, []byte("GET /x HTTP/1.1\r\nHost: h\r\n\r\n"))
