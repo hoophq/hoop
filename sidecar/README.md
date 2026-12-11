@@ -1209,7 +1209,7 @@ measured.
 | `guardrails.mode` | replace when set | A lane rolling out behind an enforcing default has to be able to say observe. |
 | `opa` | replace when set | One lane has one decision endpoint. An explicitly empty `opa: {}` on a listener drops an inherited one. |
 | `mask.rules` | replace when set | A rule owns an entity or a column, and two concatenated lists leave two rewrites of one value. `mask.rules: []` is how a lane opts out of an inherited set. |
-| `analyzer` (listener block) | listener-only; fields inherit the top-level `analyzer` defaults | The trigger, risk actions and prompt are per lane; the provider, model and credential stay in the top-level section, whose `send`/`fail_open`/`timeout_sec`/`max_input_bytes`/`max_calls`/`cache` values the block overrides field by field. |
+| `analyzer` (listener block) | listener-only; fields inherit the top-level `analyzer` defaults | The trigger, risk actions and prompt are per lane; the provider, model and credential stay in the top-level section, whose `send`/`fail_open`/`on_refusal`/`timeout_sec`/`max_input_bytes`/`max_calls`/`cache` values the block overrides field by field. |
 | `pii`, `analyzer` (top level), `audit`, `admin`, `trust` | process-wide | One detector engine, one provider and one trust pool per process. |
 
 ### 3. Validate before you deploy
@@ -1479,6 +1479,7 @@ analyzer:                      # one provider serves every lane; the rest are
   # Under GKE Workload Identity there is then no credential on disk at all.
   timeout_sec: 10
   fail_open: true              # the default, and see below
+  on_refusal: high             # the default: a model refusal counts as high | error
   send: redacted               # raw | redacted | refuse
   max_input_bytes: 8192
   cache: {size: 4096, ttl_sec: 900}
@@ -1553,7 +1554,7 @@ cached from a statement with other values sends `refused by risk analysis`
 and no explanation: the model's text can quote the other statement.
 MySQL cuts the text to 511 bytes and Oracle to 242, what their clients keep.
 
-**What the block may override.** `send`, `fail_open`, `timeout_sec`,
+**What the block may override.** `send`, `fail_open`, `on_refusal`, `timeout_sec`,
 `max_input_bytes`, `max_calls`, `rate_limit` and `cache` all default to the
 top-level value and replace it when the block names them; `rate_limit` and
 `cache` merge field by field. `max_calls` and `rate_limit` on a block bound
@@ -1763,6 +1764,35 @@ has already happened, and read-side exposure is masking's job.
 A classifier that denies whenever its provider has an outage takes the
 database down with it. Set it false where the classification is a compliance
 requirement, and accept that a provider outage then stops traffic.
+
+**A model refusal counts as `high`** (`on_refusal: high`, the default). A
+model can decline to classify a statement it reads as an attack: Anthropic
+answers `stop_reason: refusal`, Gemini a block reason or a safety stop,
+OpenAI a refusal or `content_filter`. The high level's action then applies,
+and the trail records `ai_status: model_refused` with the title `Model
+refused to classify this statement (category: cyber)`. A `high: defer` lane
+hands the refusal to Rego with its category (see [Reporting instead of
+denying](#reporting-instead-of-denying)). `on_refusal: error` restores the
+earlier behavior: the refusal is a failed classification, and `fail_open`
+decides.
+
+- A refusal never loosens the lane. On a lane with `fail_open: false`, or
+  one that holds for approval, an `allow` or `warn` high level blocks a
+  refused statement. `defer` forwards only what Rego allows, and
+  `require_approval` only what a person approves.
+- `require_approval` files the refusal for a person, who sees the title. The
+  approval agent and the hand-off agent are not asked: the agent rejects,
+  and the hand-off applies its most restrictive allowed action. AI rules
+  apply nothing.
+- A refusal is never cached, so a resent statement asks the model again,
+  within `max_calls` and `rate_limit`.
+- Only a refusal the provider's API reports is detected. A model that
+  declines in prose, or a 400 from a content filter, stays an `error`.
+- The category is Anthropic's `stop_details.category`: an open set (today
+  `cyber`, `bio`, `frontier_llm`, `reasoning_extraction`, `general_harms`)
+  that can be empty. Gemini and OpenAI send none.
+- Anthropic's server-side fallbacks are not used: they answer a refusal
+  with another model's verdict, and the refusal is lost.
 
 **`send: redacted` rewrites every detected value as its entity class** before
 the statement leaves the process. A relay whose job is keeping taxpayer ids
@@ -2890,7 +2920,9 @@ curl -s localhost:19002/config | python3 -m json.tool   # what each lane sends
 Verdicts land in the audit trail as `metadata.risk_level`, which rolls up to a
 session's highest risk in `GET /api/sessions` and `GET /api/stats`. Beside it,
 `metadata.ai_status` records what the analyzer did: `ok`, `cached`, `skipped`,
-`budget_exhausted`, `rate_limited`, `refused` or `error`. It merges most-degraded-wins across
+`model_refused`, `budget_exhausted`, `rate_limited`, `refused` or `error`.
+`refused` is `send: refuse`; `model_refused` is the model declining to
+classify. It merges most-degraded-wins across
 evaluators, so a second analyzer that succeeded cannot hide the first one's
 outage. `metadata.ai_rule` names what produced the level — the LISTENER name
 for an analyzer block, the rule name for the deprecated rule form — and
@@ -2918,7 +2950,8 @@ operator tuning `max_calls`, one tuning `rate_limit` and one tuning
 `send: refuse` are chasing different things. The finding maps all three onto
 the generic `unavailable` and
 puts the word in `reason`, so a Rego author never has to learn this package's
-statuses to write a policy.
+statuses to write a policy. A refusal counted as high is `ok` with reason
+`model_refused`; under `on_refusal: error` it is `error` with the same reason.
 
 **Credentials never appear in the config.** `credentials_file` is a path; the
 file must not be readable by group or other; the material is held in a type
@@ -6381,9 +6414,12 @@ the analyzer keys as `ai_analysis`. Every entry has one shape:
 
 - `status` is always set, and is one of `ok`, `cached`, `skipped`,
   `unavailable`, `error`. Only `ok` and `cached` mean the source answered.
-- `reason` narrows a non-ok status where the producer has more to say. The
-  analyzer's `unavailable` carries `budget_exhausted`, `rate_limited` or `refused`.
-- `values` is the producer's own: `risk_level` under `ai_analysis`,
+- `reason` narrows a status where the producer has more to say. The
+  analyzer's `unavailable` carries `budget_exhausted`, `rate_limited` or
+  `refused`. Its `ok` carries `model_refused` when a model refusal stands in
+  for the level, and its `error` carries it under `on_refusal: error`.
+- `values` is the producer's own: `risk_level` under `ai_analysis`, plus
+  `refusal_category` (a string or `null`) when the model refused,
   `entities` under `pii`, `words` under `deny_words_list`, `procedure` under
   `procedure`. Read a key only under a source you know writes it.
 - `rule` names what produced the entry: the first configured rule of that
@@ -6453,6 +6489,10 @@ decide := {"denied": true, "rule": "ai-unavailable", "message": msg} if {
 	# the difference between "could not answer" and "never ran".
 	not answered
 	msg := sprintf("risk analysis is %v", [ai.status])
+} else := {"denied": true, "rule": "ai-model-refused", "message": msg} if {
+	# The model refused to classify: a security event, never broken glass.
+	ai.reason == "model_refused"
+	msg := sprintf("the risk model refused this statement (%v)", [object.get(ai.values, "refusal_category", null)])
 } else := {"denied": true, "rule": "ai-high-risk", "message": "blocked by risk analysis"} if {
 	# The determination that used to be `high: block` in sidecar's config.
 	ai.values.risk_level == "high"

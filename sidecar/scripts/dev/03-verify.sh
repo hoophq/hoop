@@ -22,11 +22,11 @@ command -v psql >/dev/null || die "psql is not installed"
 
 PASS=0; FAIL=0
 
-# A model can answer with stop_reason "refusal" and no content. Under
-# fail_open that is an ALLOW, so an enforcement assertion fails and the cause
-# looks like a broken guardrail. It is not: the relay did its job and the
-# model declined. Name it, because the fix is a different model rather than a
-# different config.
+# A model can answer with stop_reason "refusal" and no verdict. The relay
+# counts it as high risk (on_refusal: high), so an assertion on a low or
+# medium verdict fails and the cause looks like a broken guardrail. It is not:
+# the model declined. Name it, because the fix is a different model rather
+# than a different config.
 refusals() { python3 - "$RELAY_LOG" <<'PYEOF'
 import json, sys
 n = 0
@@ -216,9 +216,9 @@ hr
 r=$(refusals)
 if [[ "$r" -gt 0 ]]; then
     printf '\n\033[33m%s\033[0m\n' "the model refused to classify $r statement(s)"
-    note "stop_reason \"refusal\" carries no verdict, and fail_open allows the"
-    note "statement. Any enforcement check above that failed may have failed for"
-    note "this reason rather than for a fault in the relay. Confirm with:"
+    note "stop_reason \"refusal\" carries no verdict, so the statement counts as"
+    note "high risk. Any check above that failed may have failed for this"
+    note "reason rather than for a fault in the relay. Confirm with:"
     note "  python3 -c \"import json;[print(json.loads(l).get('error')) for l in open('$RELAY_LOG') if l.startswith('{') and 'refused' in l]\""
     note "A model that refuses is the wrong model for this job. See README.md."
 fi

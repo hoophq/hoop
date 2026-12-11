@@ -379,6 +379,9 @@ func agentMessage(operator, reason string) string {
 func (e *Evaluator) agentDecide(ctx context.Context, stmt inspect.Statement, level RiskLevel,
 	res Result, text, user, prompt string) (decision, error) {
 	undecided := decision{reason: undecidedReason}
+	if res.refusal != nil {
+		return decision{reason: approvalRefused}, res.refusal
+	}
 	// The agent must read the whole statement: an approval of a prefix
 	// would release bytes nobody read. No model call is made.
 	if reason := e.incompleteFor(stmt, "approval agent"); reason != "" {

@@ -377,6 +377,18 @@ func TestAnAnalyzerRuleSpendApprovalOnWinsWhenSet(t *testing.T) {
 	}
 }
 
+// on_refusal merges like fail_open: a rule spec that names it means it, and
+// a spec that names none keeps the listener's.
+func TestAnAnalyzerRuleOnRefusalWinsWhenSet(t *testing.T) {
+	base := &daemon.LaneAnalyzerConfig{OnRefusal: daemon.RefusalError}
+	if got := mergeAnalyzerBlock(base, daemon.LaneAnalyzerConfig{}); got.OnRefusal != daemon.RefusalError {
+		t.Errorf("a rule naming none dropped the listener's: %q", got.OnRefusal)
+	}
+	if got := mergeAnalyzerBlock(base, daemon.LaneAnalyzerConfig{OnRefusal: daemon.RefusalHigh}); got.OnRefusal != daemon.RefusalHigh {
+		t.Errorf("the rule's value did not win: %q", got.OnRefusal)
+	}
+}
+
 // A rule spec that names rate_limit sets the lane's rate field by field, as
 // the sidecar merges a block over its default; one that names none keeps the
 // listener's.

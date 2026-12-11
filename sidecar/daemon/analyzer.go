@@ -219,6 +219,10 @@ type AnalyzerConfig struct {
 	// compliance requirement.
 	FailOpen *bool `json:"fail_open,omitempty"`
 
+	// OnRefusal decides what a model refusal to classify a statement counts
+	// as. Empty is high.
+	OnRefusal OnRefusal `json:"on_refusal,omitempty" cap:"analyzer_on_refusal"`
+
 	// Send controls what leaves the process: raw, redacted or refuse.
 	Send SendMode `json:"send,omitempty"`
 
@@ -327,6 +331,30 @@ const (
 	// entity, rather than sending it anywhere.
 	SendRefuse SendMode = "refuse"
 )
+
+// OnRefusal decides what a model refusal to classify a statement counts as.
+type OnRefusal string
+
+const (
+	// RefusalHigh applies the high level's action, and never forwards what
+	// fail_open: false denies.
+	RefusalHigh OnRefusal = "high"
+
+	// RefusalError keeps a refusal a failed classification: fail_open decides.
+	RefusalError OnRefusal = "error"
+)
+
+func (o OnRefusal) valid() bool {
+	return o == "" || o == RefusalHigh || o == RefusalError
+}
+
+// level is the analyzer's RefusalLevel.
+func (o OnRefusal) level() analyzer.RiskLevel {
+	if o == RefusalError {
+		return ""
+	}
+	return analyzer.RiskHigh
+}
 
 // AnalyzerCacheConfig bounds the verdict cache.
 type AnalyzerCacheConfig struct {
@@ -610,6 +638,7 @@ type LaneAnalyzerConfig struct {
 	MaxCalls      int                      `json:"max_calls,omitempty"`
 	RateLimit     *AnalyzerRateLimitConfig `json:"rate_limit,omitempty" cap:"analyzer_rate_limit"`
 	Cache         *AnalyzerCacheConfig     `json:"cache,omitempty"`
+	OnRefusal     OnRefusal                `json:"on_refusal,omitempty" cap:"analyzer_on_refusal"`
 
 	// A lane whose codec has no check accepts it and does nothing.
 	ResourceCheck bool `json:"resource_check,omitempty" cap:"analyzer_resource_check"`
@@ -698,6 +727,10 @@ func (a *AnalyzerConfig) validate(hasScanner, onHost bool) []string {
 	default:
 		problems = append(problems, fmt.Sprintf(
 			"analyzer: unknown send mode %q (raw, redacted or refuse)", a.Send))
+	}
+	if !a.OnRefusal.valid() {
+		problems = append(problems, fmt.Sprintf(
+			"analyzer: unknown on_refusal %q (high or error)", a.OnRefusal))
 	}
 
 	if a.Endpoint != "" {
@@ -1208,6 +1241,10 @@ func buildAnalyzerEvaluator(
 	if la.FailOpen != nil {
 		failOpen = *la.FailOpen
 	}
+	onRefusal := cfg.OnRefusal
+	if la.OnRefusal != "" {
+		onRefusal = la.OnRefusal
+	}
 	maxInput := la.MaxInputBytes
 	if maxInput == 0 {
 		maxInput = cfg.MaxInputBytes
@@ -1264,6 +1301,7 @@ func buildAnalyzerEvaluator(
 		Timeout:       time.Duration(timeout) * time.Second,
 		MaxRetries:    cfg.MaxRetries,
 		FailOpen:      failOpen,
+		RefusalLevel:  onRefusal.level(),
 		MaxInputBytes: maxInput,
 		CacheSize:     cache.Size,
 		CacheTTL:      time.Duration(cache.TTLSec) * time.Second,
@@ -1731,6 +1769,10 @@ func validateLaneBlock(la *LaneAnalyzerConfig, lane string, holdNeedsRule bool) 
 	default:
 		problems = append(problems, fmt.Sprintf(
 			"%s: unknown send mode %q (raw, redacted or refuse)", where, la.Send))
+	}
+	if !la.OnRefusal.valid() {
+		problems = append(problems, fmt.Sprintf(
+			"%s: unknown on_refusal %q (high or error)", where, la.OnRefusal))
 	}
 	if la.TimeoutSec < 0 {
 		problems = append(problems, where+": timeout_sec is negative")

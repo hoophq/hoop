@@ -305,7 +305,12 @@ type response struct {
 	// in prose. A refusal returns no content blocks at all, so without this
 	// the two are indistinguishable and both report "called no risk tool".
 	StopReason string `json:"stop_reason"`
-	Error      *struct {
+
+	// Category is an open set and may be null: recorded, never branched on.
+	StopDetails *struct {
+		Category string `json:"category"`
+	} `json:"stop_details"`
+	Error *struct {
 		Type    string `json:"type"`
 		Message string `json:"message"`
 	} `json:"error"`
@@ -335,6 +340,16 @@ func ParseResponse(provider string, resp *http.Response) (*analyzer.Result, erro
 		return nil, err
 	}
 
+	// A refusal wins over a tool call beside it, as in ParseToolCalls. The
+	// evaluator counts it as Config.RefusalLevel.
+	if out.StopReason == "refusal" {
+		refusal := &analyzer.RefusalError{Provider: provider}
+		if out.StopDetails != nil {
+			refusal.Category = out.StopDetails.Category
+		}
+		return nil, refusal
+	}
+
 	for _, block := range out.Content {
 		if block.Type != "tool_use" {
 			continue
@@ -357,18 +372,6 @@ func ParseResponse(provider string, resp *http.Response) (*analyzer.Result, erro
 			Title:       args.Title,
 			Explanation: args.Explanation,
 		}, nil
-	}
-	// A safety-tuned model can decline to engage with the very payload most
-	// worth classifying: "delete every customer" reads as a request for help
-	// destroying data. The reply carries stop_reason "refusal" and no content.
-	//
-	// Reported separately because the operator response differs. "Called no
-	// risk tool" points at the prompt or the tool schema; a refusal points at
-	// nothing the operator can fix, and means this statement went unscored.
-	// Under fail_open that is an ALLOW, which is why it must be legible in
-	// the audit trail rather than folded into a generic parse failure.
-	if out.StopReason == "refusal" {
-		return nil, fmt.Errorf("%s: model refused to classify this statement", provider)
 	}
 	return nil, fmt.Errorf("%s: model called no risk tool (stop_reason %q)",
 		provider, out.StopReason)

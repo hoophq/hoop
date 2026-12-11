@@ -276,6 +276,13 @@ func (e *Evaluator) handoff(ctx context.Context, stmt inspect.Statement, ec *pol
 		}
 		return d
 	}
+	if r := c.res.refusal; r != nil {
+		d := handoffDecision{action: h.failSafe(), reason: handoffRefused, cause: r}
+		if rl != nil {
+			d.rules = failedRules(rulesRefused, r)
+		}
+		return d
+	}
 	// Before the cache: a decision on the shape must not reach a statement
 	// the agent could not have read in full.
 	if reason := e.incompleteFor(stmt, "hand-off agent"); reason != "" {
