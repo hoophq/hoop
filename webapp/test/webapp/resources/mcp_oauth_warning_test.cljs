@@ -19,7 +19,7 @@
   gateway's reason leaves the admin unable to tell an endpoint mismatch from
   an expired flow.
 
-  All four save paths are covered, because they are four separate call sites
+  Both CLJS save paths are covered, because they are separate call sites
   that each had to be taught to read the field."
   (:require
    [clojure.string :as str]
@@ -28,8 +28,6 @@
    [re-frame.db :as rf-db]
    [re-frame.registrar :as registrar]
    [webapp.events.connections]
-   [webapp.events.resources]
-   [webapp.resources.add-role.events]
    [webapp.resources.events]
    [webapp.resources.setup.events.mcp-oauth]))
 
@@ -51,11 +49,10 @@
 (def ^:private stubbed-events
   [:modal->close :close-modal :navigate
    :plugins->get-my-plugins
-   :connections/get-connections-paginated
-   :resource-setup->next-step])
+   :connections/get-connections-paginated])
 
 ;; re-frame's :dispatch effect is asynchronous, so it is drained by hand here
-;; (the convention in mcp_catalog_test) and every assertion below runs against
+;; and every assertion below runs against
 ;; a settled queue rather than a race.
 ;;
 ;; :show-snackbar and :fetch become recorders: the toast is collected rather
@@ -177,39 +174,3 @@
              (is (= [:success] (levels)))
              (done)))))
 
-;; ---------------------------------------------------------------------------
-;; POST /resources — the create wizard, which saves N roles at once
-;; ---------------------------------------------------------------------------
-
-;; The wizard reports per role, because only some of the roles it just created
-;; may be degraded and the admin has to know which. The healthy ones are still
-;; a success, so both toasts appear.
-(deftest the-wizard-names-the-roles-whose-login-was-refused
-  (dispatch! [:resources->create-success
-              {:name "linear"
-               :mcp_oauth_warnings [{:name "linear-mcp" :warning refusal}]}])
-  (is (= #{:success :warning} (set (levels))))
-  (is (str/includes? (:text (warning-toast)) "linear-mcp"))
-  (is (str/includes? (:description (warning-toast)) "https://b.example/mcp")))
-
-(deftest the-wizard-stays-quiet-when-every-login-attached
-  (dispatch! [:resources->create-success {:name "linear"}])
-  (is (= [:success] (levels))))
-
-;; Adding roles to an existing resource creates them one at a time and
-;; summarizes at the end, so the warning has to survive the aggregation rather
-;; than be reported per response and lost.
-(deftest adding-roles-names-the-ones-whose-login-was-refused
-  (swap! rf-db/app-db assoc :resource-setup
-         {:created-roles [{:name "healthy-mcp"}
-                          {:name "linear-mcp" :mcp_oauth_warning refusal}]})
-  (dispatch! [:add-role->all-roles-processed])
-  (is (= #{:success :warning} (set (levels))))
-  (is (str/includes? (:text (warning-toast)) "linear-mcp"))
-  (is (not (str/includes? (:text (warning-toast)) "healthy-mcp"))))
-
-(deftest adding-roles-stays-quiet-when-every-login-attached
-  (swap! rf-db/app-db assoc :resource-setup
-         {:created-roles [{:name "healthy-mcp"}]})
-  (dispatch! [:add-role->all-roles-processed])
-  (is (= [:success] (levels))))

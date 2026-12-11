@@ -186,6 +186,10 @@ describe('metadataForSubtype', () => {
   it('answers null for a subtype with no metadata', () => {
     expect(metadataForSubtype(connections, 'linux-vm')).toBeNull()
   })
+
+  it('does not take the kubernetes-token catalog entry for the kubernetes-token subtype', () => {
+    expect(metadataForSubtype(connections, 'kubernetes-token')).toBeNull()
+  })
 })
 
 describe('hiddenByFlags', () => {
@@ -888,13 +892,35 @@ describe('/resources/:name/add-role', () => {
     })
   })
 
-  it.each([
-    ['postgres', true],
-    ['bigquery', true],
-    ['ssh', true],
-    ['web-application', false],
-  ])('renders React for a %s resource: %s', (subtype, react) => {
-    expect(isReactSetup(setupConfigForResource(resource('r', 'custom', subtype)))).toBe(react)
+  it('custom with no subtype (created from the CLI): no credentials, no command', async () => {
+    startOn(resource('bash', 'custom', ''))
+    store().setRoleName(role(0).id, 'bash-shell')
+    await store().addRoles(connections)
+    expect(posted()).toEqual(fixture('add-role-custom-empty'))
+  })
+
+  it('a subtype the metadata does not list: no credentials, no command', async () => {
+    startOn(resource('ar-bash', 'custom', 'custom'))
+    store().setRoleName(role(0).id, 'ar-bash-shell')
+    await store().addRoles(connections)
+    expect(posted()).toEqual(fixture('add-role-custom-unknown'))
+  })
+
+  it('kubernetes-token: cluster URL, bearer token and INSECURE, no command', async () => {
+    startOn(resource('ar-k8s', 'custom', 'kubernetes-token'))
+    store().setRoleName(role(0).id, 'ar-k8s-ops')
+    typeKey(0, 'envvar:REMOTE_URL', 'https://k8s.internal:6443')
+    typeKey(0, 'envvar:HEADER_AUTHORIZATION', 'Bearer tok')
+    await store().addRoles(connections)
+    expect(posted()).toEqual(fixture('add-role-kubernetes-token'))
+  })
+
+  it('a subtype the metadata lists but React has no form for uses its metadata fields', async () => {
+    startOn(resource('ar-web', 'httpproxy', 'web-application'))
+    store().setRoleName(role(0).id, 'ar-web-app')
+    fill(0, { REMOTE_URL: 'http://app.internal' })
+    await store().addRoles(connections)
+    expect(posted()).toEqual(fixture('add-role-web-application'))
   })
 
   it('starts on the roles step with the resource name, its agent and one role', () => {

@@ -35,25 +35,6 @@
  (fn [state _]
    (boolean (:requested? state))))
 
-;; Roles available for the just-created resource. We try, in order:
-;; 1. roles fetched explicitly via GET /connections?name=<role-name> (works
-;;    for both setup and add-role flows)
-;; 2. last-created-roles (add-role flow: full connection responses with :id)
-;; 3. last-created.connections / last-created.roles (when POST /resources
-;;    returns roles inline)
-(rf/reg-sub
- :activation-journey/roles-with-ids
- :<- [:activation-journey/state]
- :<- [:resources->last-created]
- :<- [:resources->last-created-roles]
- (fn [[state last-created last-created-roles] _]
-   (let [fetched (:roles state)
-         from-roles (filter :id last-created-roles)
-         from-resource-connections (filter :id (:connections last-created))
-         from-resource-roles (filter :id (:roles last-created))
-         pick (first (filter seq [fetched from-roles from-resource-connections from-resource-roles]))]
-     (mapv #(select-keys % [:id :name]) (or pick [])))))
-
 ;; Per-feature configured state derived from the org-wide rule lists.
 (rf/reg-sub
  :activation-journey/feature-lists

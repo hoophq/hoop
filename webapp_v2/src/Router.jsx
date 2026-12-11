@@ -3,7 +3,6 @@ import NotImplemented from '@/components/NotImplemented'
 import gateway from '@/modes/gateway'
 import ByRuleTraffic from '@/modes/ByRuleTraffic'
 import ByResourceSetup from '@/modes/ByResourceSetup'
-import ByAddRoleSetup from '@/modes/ByAddRoleSetup'
 import { aiSessionAnalyzerService } from '@/services/aiSessionAnalyzer'
 import { RULE_KIND_ANALYZER } from '@/utils/ruleTraffic'
 
@@ -272,18 +271,12 @@ function Router() {
           />
         }
       />
-      {/* A subtype outside REACT_SETUP_SUBTYPES keeps the CLJS :add-role-to-resource panel (ENG-1427). */}
       <Route
         path="/resources/:resourceName/add-role"
         element={
-          <ByAddRoleSetup
-            react={
-              <Page adminOnly>
-                <ResourceAddRole />
-              </Page>
-            }
-            cljs={CatchAll}
-          />
+          <Page adminOnly>
+            <ResourceAddRole />
+          </Page>
         }
       />
 

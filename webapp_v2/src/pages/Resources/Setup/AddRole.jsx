@@ -41,8 +41,7 @@ function Footer() {
   )
 }
 
-// /resources/:resourceName/add-role for the families React creates. The route
-// switch (modes/ByAddRoleSetup) reads the resource into `target`.
+// /resources/:resourceName/add-role. The resource is read into `target`.
 export default function ResourceAddRole() {
   const navigate = useNavigate()
   const { resourceName } = useParams()
@@ -51,11 +50,17 @@ export default function ResourceAddRole() {
   const step = useResourceSetupStore((s) => s.step)
   const startAddRole = useResourceSetupStore((s) => s.startAddRole)
   const loadTarget = useResourceSetupStore((s) => s.loadTarget)
+  const clearTarget = useResourceSetupStore((s) => s.clearTarget)
   const addRoles = useResourceSetupStore((s) => s.addRoles)
   const metadata = useConnectionsMetadataStore((s) => s.metadata)
   const metadataError = useConnectionsMetadataStore((s) => s.error)
   const loadMetadata = useConnectionsMetadataStore((s) => s.load)
   const scrollRef = useRef(null)
+
+  useEffect(() => {
+    loadTarget(resourceName)
+    return clearTarget
+  }, [resourceName, loadTarget, clearTarget])
 
   useEffect(() => {
     loadMetadata()

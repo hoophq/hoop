@@ -139,19 +139,6 @@
                                      :details error}]]]}))
 
 (rf/reg-event-fx
- :federation/save-for-new-role
- (fn [{:keys [db]} [_ connection-name]]
-   (let [form (get-in db [:resources/federation :form])
-         body (assoc (build-config form) :admin_credentials_json (:admin_credentials_json form))]
-     {:fx [[:dispatch [:fetch {:method "PUT"
-                               :uri (str "/connections/" connection-name "/federation")
-                               :body body
-                               :on-success (fn [_]
-                                             (rf/dispatch [:resources->federation-roles-saved]))
-                               :on-failure (fn [error]
-                                             (rf/dispatch [:resources->federation-rollback nil error]))}]]]})))
-
-(rf/reg-event-fx
  :federation/delete
  (fn [{:keys [db]} [_ connection-name]]
    {:db (assoc-in db [:resources/federation :save-status] :loading)

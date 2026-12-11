@@ -22,16 +22,10 @@
    [webapp.connections.views.setup.events.db-events]
    [webapp.connections.views.setup.events.subs]
    [webapp.provisioning.main :as provisioning]
-   [webapp.resources.setup.events.effects]
-   [webapp.resources.setup.events.subs]
    [webapp.resources.setup.events.mcp-oauth]
-   [webapp.resources.setup.events.mcp-catalog]
-   [webapp.resources.add-role.main :as add-role]
-   [webapp.resources.add-role.events]
    [webapp.resources.subs]
    [webapp.resources.events]
    [webapp.events]
-   [webapp.events.resources]
    [webapp.events.agents]
    [webapp.events.audit]
    [webapp.events.auth]
@@ -71,8 +65,6 @@
    [webapp.features.ai-session-analyzer.subs]
    [webapp.features.attributes.events]
    [webapp.features.attributes.subs]
-   [webapp.features.protection-profiles.events]
-   [webapp.features.protection-profiles.subs]
    [webapp.features.runbooks.setup.events]
    [webapp.features.runbooks.setup.main :as runbooks-setup]
    [webapp.features.runbooks.setup.subs]
@@ -221,14 +213,6 @@
     [routes/wrap-admin-only
      [routes/wrap-selfhosted-only
       [integrations-authentication/main]]]]])
-
-(defmethod routes/panels :add-role-to-resource-panel []
-  (let [pathname (.. js/window -location -pathname)
-        current-route (bidi/match-route @routes/routes pathname)
-        resource-id (:resource-id (:route-params current-route))]
-    [layout :application-hoop
-     [routes/wrap-admin-only
-      [add-role/main resource-id]]]))
 
 (defmethod routes/panels :editor-plugin-panel []
   (rf/dispatch [:destroy-page-loader])
