@@ -205,6 +205,9 @@ func (e *Evaluator) resourceBlock(ctx context.Context, stmt inspect.Statement, e
 	if !checkable(stmt.Operation) {
 		return "", skipped("only select, insert, update and delete are checked")
 	}
+	if stmt.Protocol == inspect.MongoDB && stmt.Operation == inspect.OpInsert {
+		return "", skipped("a MongoDB insert is not checked")
+	}
 	rc := ec.ResourceCheck
 	tables := checkTables(stmt)
 	if len(tables) == 0 {
@@ -361,6 +364,9 @@ func planKey(scope string, stmt inspect.Statement, tables []string, facts map[st
 // At maxCheckTables a table can be cut, so its rules are unknown. Past
 // maxShapeBytes the shape costs more than the check it saves.
 func planShape(stmt inspect.Statement, tables []string, facts map[string]tableEntry) (shape string, replaced bool) {
+	if stmt.Protocol == inspect.MongoDB {
+		return mongodbPlanShape(stmt, tables, facts)
+	}
 	if stmt.Protocol != inspect.Postgres || len(stmt.Text) > maxShapeBytes {
 		return stmt.Text, false
 	}
@@ -442,7 +448,11 @@ var checkDialects = map[inspect.Protocol]lexer.Dialect{
 // rules: "Orders" and orders are two relations.
 func checkTables(stmt inspect.Statement) []string {
 	in := stmt.Tables
-	if d, ok := checkDialects[stmt.Protocol]; ok {
+	if stmt.Protocol == inspect.MongoDB {
+		if names, ok := mongodbCollections(stmt); ok {
+			in = names
+		}
+	} else if d, ok := checkDialects[stmt.Protocol]; ok {
 		if a := lexer.Analyze(stmt.Text, d); len(a.Relations) == len(in) {
 			in = make([]string, len(a.Relations))
 			for i, r := range a.Relations {
@@ -560,10 +570,13 @@ func sizeInPlan(t inspect.TableFacts) bool {
 }
 
 func tableLine(t inspect.TableFacts) string {
-	if !t.Found {
-		return "Table " + clean(t.Name) + ": not found"
+	label, unit := "Table", "rows"
+	if t.Kind == "collection" {
+		label, unit = "Collection", "documents"
 	}
-	label := "Table"
+	if !t.Found {
+		return label + " " + clean(t.Name) + ": not found"
+	}
 	switch t.Kind {
 	case "view", "foreign table":
 		return strings.ToUpper(t.Kind[:1]) + t.Kind[1:] + " " + clean(t.Name) + ": no size of its own"
@@ -572,9 +585,9 @@ func tableLine(t inspect.TableFacts) string {
 	case "partitioned table", "materialized view":
 		label = strings.ToUpper(t.Kind[:1]) + t.Kind[1:]
 	}
-	rows := "rows unknown (never analyzed)"
+	rows := unit + " unknown (never analyzed)"
 	if t.Rows >= 0 {
-		rows = "about " + approx(float64(t.Rows)) + " rows"
+		rows = "about " + approx(float64(t.Rows)) + " " + unit
 	}
 	line := fmt.Sprintf("%s %s: %s, %s", label, clean(t.Name), rows, approxBytes(t.Bytes))
 	if len(t.Indexes) == 0 {
@@ -613,6 +626,9 @@ func planLine(n inspect.PlanNode) string {
 	}
 	if n.Index != "" {
 		s += " using " + clean(n.Index)
+	}
+	if n.Rows < 0 {
+		return s
 	}
 	return s + " (rows " + approx(n.Rows) + ", cost " + approx(n.Cost) + ")"
 }

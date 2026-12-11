@@ -36,7 +36,7 @@ require (
 	github.com/hoophq/hoop/sidecar/openshell v0.0.0
 	github.com/hoophq/hoop/sidecar/pii/alcatraz v0.0.0
 	github.com/hoophq/hoop/sidecar/telemetry/otlp v0.0.0-00010101000000-000000000000
-	github.com/hoophq/libhoop v0.0.0-20261209183455-0bae28298f78
+	github.com/hoophq/libhoop v0.0.0-20261211202125-aed1be91920e
 	github.com/jackc/pgx/v5 v5.9.2
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/crypto v0.59.0
