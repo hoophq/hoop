@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	openshell "github.com/ai-openshell/sdk-go/openshell/v1"
@@ -120,6 +120,20 @@ func (p sandboxProviderPreset) authMethodKeys() string {
 	return strings.Join(keys, ", ")
 }
 
+// requestedAuthMethod returns the sign-in method an --auth value or a prompt
+// answer names. The error quotes the value only when it looks like a method
+// key, because a person can paste a secret at the method prompt.
+func (p sandboxProviderPreset) requestedAuthMethod(requested string) (*sandboxAuthMethod, error) {
+	key := strings.ToLower(strings.TrimSpace(requested))
+	if method := p.authMethod(key); method != nil {
+		return method, nil
+	}
+	if len(key) <= 20 && strings.Trim(key, "abcdefghijklmnopqrstuvwxyz0123456789-") == "" {
+		return nil, fmt.Errorf("unsupported sign-in method %q for provider %s. One of: %s", key, p.Key, p.authMethodKeys())
+	}
+	return nil, fmt.Errorf("unsupported sign-in method for provider %s. One of: %s", p.Key, p.authMethodKeys())
+}
+
 // sandboxPrompter reads answers from the person running `hoop sandbox init`.
 // A nil prompter means there is no terminal: never wait for an answer.
 type sandboxPrompter interface {
@@ -128,9 +142,8 @@ type sandboxPrompter interface {
 }
 
 type sandboxTerminalPrompter struct {
-	in    *os.File
-	out   io.Writer
-	lines *bufio.Reader
+	in  *os.File
+	out io.Writer
 }
 
 func newSandboxTerminalPrompter(cmd *cobra.Command) sandboxPrompter {
@@ -138,16 +151,36 @@ func newSandboxTerminalPrompter(cmd *cobra.Command) sandboxPrompter {
 	if !ok || !term.IsTerminal(int(file.Fd())) {
 		return nil
 	}
-	return &sandboxTerminalPrompter{in: file, out: cmd.ErrOrStderr(), lines: bufio.NewReader(file)}
+	return &sandboxTerminalPrompter{in: file, out: cmd.ErrOrStderr()}
 }
 
 func (p *sandboxTerminalPrompter) ReadLine(label string) (string, error) {
 	fmt.Fprint(p.out, label)
-	line, err := p.lines.ReadString('\n')
-	if err != nil && (!errors.Is(err, io.EOF) || line == "") {
-		return "", err
+	return readSandboxLine(p.in)
+}
+
+// readSandboxLine reads one line a byte at a time, as term.ReadPassword does.
+// A buffered reader would take typed-ahead input that a later ReadSecret on
+// the same file descriptor must get.
+func readSandboxLine(r io.Reader) (string, error) {
+	var line []byte
+	var b [1]byte
+	for {
+		n, err := r.Read(b[:])
+		if n == 1 {
+			if b[0] == '\n' {
+				break
+			}
+			line = append(line, b[0])
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) && len(line) > 0 {
+				break
+			}
+			return "", err
+		}
 	}
-	return strings.TrimSpace(line), nil
+	return strings.TrimSpace(string(line)), nil
 }
 
 func (p *sandboxTerminalPrompter) ReadSecret(label string) (string, error) {
@@ -213,11 +246,7 @@ func resolveSandboxProviderAuth(preset sandboxProviderPreset, requested string, 
 
 func chooseSandboxAuthMethod(preset sandboxProviderPreset, requested string, getenv func(string) string, prompt sandboxPrompter) (*sandboxAuthMethod, error) {
 	if requested != "" {
-		method := preset.authMethod(strings.ToLower(strings.TrimSpace(requested)))
-		if method == nil {
-			return nil, fmt.Errorf("unsupported sign-in method %q for provider %s. One of: %s", requested, preset.Key, preset.authMethodKeys())
-		}
-		return method, nil
+		return preset.requestedAuthMethod(requested)
 	}
 	for i := range preset.AuthMethods {
 		method := &preset.AuthMethods[i]
@@ -251,11 +280,7 @@ func chooseSandboxAuthMethod(preset sandboxProviderPreset, requested string, get
 	if answer == "" {
 		return nil, nil
 	}
-	method := preset.authMethod(strings.ToLower(answer))
-	if method == nil {
-		return nil, fmt.Errorf("unsupported sign-in method %q for provider %s. One of: %s", answer, preset.Key, preset.authMethodKeys())
-	}
-	return method, nil
+	return preset.requestedAuthMethod(answer)
 }
 
 // sandboxHostSecret returns the first non-empty host env var of a static
@@ -296,10 +321,10 @@ func readGoogleCredentialsFile(path string) (googleCredentialsFile, error) {
 // --from-gcloud-adc: GOOGLE_APPLICATION_CREDENTIALS, then CLOUDSDK_CONFIG,
 // then the gcloud config directory of the user.
 func gcloudADCPath(getenv func(string) string) (string, error) {
-	if path := getenv("GOOGLE_APPLICATION_CREDENTIALS"); path != "" {
+	if path := strings.TrimSpace(getenv("GOOGLE_APPLICATION_CREDENTIALS")); path != "" {
 		return path, nil
 	}
-	if dir := getenv("CLOUDSDK_CONFIG"); dir != "" {
+	if dir := strings.TrimSpace(getenv("CLOUDSDK_CONFIG")); dir != "" {
 		return filepath.Join(dir, gcloudADCFileName), nil
 	}
 	if runtime.GOOS == "windows" {
@@ -344,7 +369,7 @@ func loadGcloudADCMaterial(getenv func(string) string, _ sandboxPrompter) (map[s
 }
 
 func loadGoogleServiceAccountMaterial(getenv func(string) string, prompt sandboxPrompter) (map[string]string, error) {
-	path := getenv("GOOGLE_APPLICATION_CREDENTIALS")
+	path := strings.TrimSpace(getenv("GOOGLE_APPLICATION_CREDENTIALS"))
 	if path == "" && prompt != nil {
 		answer, err := prompt.ReadLine("Service account JSON key path: ")
 		if err != nil {
@@ -403,10 +428,30 @@ func sandboxAuthCredential(profile types.ProviderProfile, name string) (types.Pr
 	return types.ProfileCredential{}, "", fmt.Errorf("provider profile %q has no credential %q", profile.ID, name)
 }
 
+// staleSandboxCredentialKeys returns the env vars of every profile credential
+// except active, and the subset that a refresh configuration can own.
+func staleSandboxCredentialKeys(profile types.ProviderProfile, active types.ProfileCredential) (keys, refreshKeys []string) {
+	for _, cred := range profile.Credentials {
+		if cred.Name == active.Name {
+			continue
+		}
+		for _, k := range cred.EnvVars {
+			if slices.Contains(active.EnvVars, k) || slices.Contains(keys, k) {
+				continue
+			}
+			keys = append(keys, k)
+			if cred.Refresh != nil {
+				refreshKeys = append(refreshKeys, k)
+			}
+		}
+	}
+	return keys, refreshKeys
+}
+
 // saveSandboxProviderAuth stores auth on the OpenShell provider of preset. It
-// clears what the other sign-in methods of the preset left, so the sandbox
-// gets one credential. A refresh method mints the first token before it
-// returns; when that fails, a provider created by this call is deleted.
+// saves the new credential first, and a refresh method mints its first token.
+// Only then does it clear the other credentials of the profile, so a failed
+// sign-in keeps the previous one and the sandbox gets one credential.
 func saveSandboxProviderAuth(ctx context.Context, providers openshell.ProviderInterface, workspace string, profile types.ProviderProfile, preset sandboxProviderPreset, auth sandboxProviderAuth) error {
 	cred, key, err := sandboxAuthCredential(profile, auth.Method.Credential)
 	if err != nil {
@@ -416,49 +461,37 @@ func saveSandboxProviderAuth(ctx context.Context, providers openshell.ProviderIn
 		return fmt.Errorf("sign-in method %s does not match credential %q in provider profile %q", auth.Method.Key, cred.Name, profile.ID)
 	}
 
-	var staleStatic, staleRefresh []string
-	for _, m := range preset.AuthMethods {
-		if m.Key == auth.Method.Key {
-			continue
-		}
-		_, staleKey, err := sandboxAuthCredential(profile, m.Credential)
-		if err != nil {
-			return err
-		}
-		if m.refresh() {
-			staleRefresh = append(staleRefresh, staleKey)
-		} else {
-			staleStatic = append(staleStatic, staleKey)
-		}
-	}
-
 	name := preset.DefaultProviderName
-	created, err := upsertSandboxProviderCredentials(ctx, providers, workspace, name, profile.ID, func(exists bool) map[string]string {
-		creds := make(map[string]string, len(staleStatic)+len(staleRefresh)+1)
-		if exists {
-			// An empty value deletes the key in OpenShell.
-			for _, k := range staleStatic {
-				creds[k] = ""
-			}
-			for _, k := range staleRefresh {
-				creds[k] = ""
-			}
-		}
-		if !auth.Method.refresh() {
-			creds[key] = auth.Secret
-		}
-		return creds
-	}, staleRefresh)
+	creds := map[string]string{}
+	if !auth.Method.refresh() {
+		creds[key] = auth.Secret
+	}
+	created, err := upsertSandboxProviderCredentials(ctx, providers, workspace, name, profile.ID, creds)
 	if err != nil {
 		return err
 	}
-	if !auth.Method.refresh() {
+	if auth.Method.refresh() {
+		if err := configureSandboxProviderRefresh(ctx, providers, workspace, name, key, cred, auth.Material, created); err != nil {
+			return err
+		}
+	}
+	if created {
 		return nil
 	}
+	staleKeys, staleRefresh := staleSandboxCredentialKeys(profile, cred)
+	if err := clearSandboxProviderCredentials(ctx, providers, workspace, name, profile.ID, staleKeys, staleRefresh); err != nil {
+		return fmt.Errorf("%s is saved on provider %q, but clearing the previous sign-in failed: %w", auth.Method.DisplayName, name, err)
+	}
+	return nil
+}
 
+// configureSandboxProviderRefresh gives OpenShell the refresh material of key
+// and mints the first token. When that fails, it removes what it added: the
+// provider when this run created it, else the refresh configuration of key.
+func configureSandboxProviderRefresh(ctx context.Context, providers openshell.ProviderInterface, workspace, name, key string, cred types.ProfileCredential, material map[string]string, created bool) error {
 	var secretKeys []string
 	for _, m := range cred.Refresh.Material {
-		if _, ok := auth.Material[m.Name]; ok && m.Secret {
+		if _, ok := material[m.Name]; ok && m.Secret {
 			secretKeys = append(secretKeys, m.Name)
 		}
 	}
@@ -467,22 +500,49 @@ func saveSandboxProviderAuth(ctx context.Context, providers openshell.ProviderIn
 		Provider:           name,
 		CredentialKey:      key,
 		Strategy:           cred.Refresh.Strategy,
-		Material:           auth.Material,
+		Material:           material,
 		SecretMaterialKeys: secretKeys,
 	}); err != nil {
 		return rollbackSandboxProvider(ctx, providers, workspace, name, created, fmt.Errorf("configure %s refresh on provider %q: %w", key, name, err))
 	}
 	if _, err := refresh.Rotate(ctx, workspace, name, key); err != nil {
-		return rollbackSandboxProvider(ctx, providers, workspace, name, created, fmt.Errorf("mint the first %s on provider %q: %w", key, name, err))
+		cause := fmt.Errorf("mint the first %s on provider %q: %w", key, name, err)
+		if created {
+			return rollbackSandboxProvider(ctx, providers, workspace, name, created, cause)
+		}
+		if _, err := refresh.Delete(ctx, workspace, name, key, openshell.DeleteOptions{AllowMissing: true}); err != nil && !openshell.IsNotFound(err) {
+			return fmt.Errorf("%w. Removing the new %s refresh also failed: %v", cause, key, err)
+		}
+		return fmt.Errorf("%w. The new %s refresh was removed; the other credentials of provider %q are unchanged", cause, key, name)
 	}
 	return nil
 }
 
-// upsertSandboxProviderCredentials creates the provider or updates its
-// credentials, retrying on concurrent writes. Before an update it deletes the
-// refresh configuration of each key in clearRefresh, because OpenShell
-// refuses to change a refresh-owned credential with a provider update.
-func upsertSandboxProviderCredentials(ctx context.Context, providers openshell.ProviderInterface, workspace, name, profileID string, credentials func(exists bool) map[string]string, clearRefresh []string) (bool, error) {
+// upsertSandboxProviderCredentials creates the provider with creds or merges
+// creds into the existing one. It reports whether it created the provider.
+func upsertSandboxProviderCredentials(ctx context.Context, providers openshell.ProviderInterface, workspace, name, profileID string, creds map[string]string) (bool, error) {
+	return writeSandboxProviderCredentials(ctx, providers, workspace, name, profileID, creds, nil, true)
+}
+
+// clearSandboxProviderCredentials deletes keys from an existing provider.
+// First it deletes the refresh configuration of each key in refreshKeys,
+// because OpenShell refuses to change a refresh-owned credential with a
+// provider update.
+func clearSandboxProviderCredentials(ctx context.Context, providers openshell.ProviderInterface, workspace, name, profileID string, keys, refreshKeys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	creds := make(map[string]string, len(keys))
+	for _, k := range keys {
+		creds[k] = "" // An empty value deletes the key in OpenShell.
+	}
+	_, err := writeSandboxProviderCredentials(ctx, providers, workspace, name, profileID, creds, refreshKeys, false)
+	return err
+}
+
+// writeSandboxProviderCredentials merges creds into the provider, retrying on
+// concurrent writes. It creates a missing provider only when create is set.
+func writeSandboxProviderCredentials(ctx context.Context, providers openshell.ProviderInterface, workspace, name, profileID string, creds map[string]string, clearRefresh []string, create bool) (bool, error) {
 	const maxAttempts = 3
 	for attempt := range maxAttempts {
 		existing, err := providers.Get(ctx, workspace, name)
@@ -496,7 +556,6 @@ func upsertSandboxProviderCredentials(ctx context.Context, providers openshell.P
 					return false, fmt.Errorf("clear %s refresh on provider %q: %w", k, name, err)
 				}
 			}
-			creds := credentials(true)
 			if len(creds) == 0 {
 				return false, nil
 			}
@@ -510,11 +569,11 @@ func upsertSandboxProviderCredentials(ctx context.Context, providers openshell.P
 			if err == nil {
 				return false, nil
 			}
-		case openshell.IsNotFound(err):
+		case create && openshell.IsNotFound(err):
 			_, err = providers.Create(ctx, workspace, &openshell.Provider{
 				Name: name,
 				Type: profileID,
-				Spec: openshell.ProviderSpec{Credentials: credentials(false), ProfileWorkspace: workspace},
+				Spec: openshell.ProviderSpec{Credentials: creds, ProfileWorkspace: workspace},
 			})
 			if err == nil {
 				return true, nil

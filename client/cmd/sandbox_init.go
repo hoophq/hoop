@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -240,15 +241,29 @@ func resolveSandboxInitAuth(cmd *cobra.Command, presets []sandboxProviderPreset,
 		}
 		return nil, nil
 	}
-	methods := make(map[string]string, len(requested))
+	byKey := make(map[string]sandboxProviderPreset, len(presets))
 	selected := make([]string, len(presets))
 	for i, p := range presets {
 		selected[i] = p.Key
+		byKey[p.Key] = p
 	}
-	for key, method := range requested {
-		key = strings.ToLower(strings.TrimSpace(key))
-		if !slices.Contains(selected, key) {
+	methods := make(map[string]string, len(requested))
+	for _, raw := range slices.Sorted(maps.Keys(requested)) {
+		key := strings.ToLower(strings.TrimSpace(raw))
+		preset, ok := byKey[key]
+		if !ok {
 			return nil, fmt.Errorf("--auth names provider %q, which this run does not configure. Configured: %s", key, strings.Join(selected, ", "))
+		}
+		if _, dup := methods[key]; dup {
+			return nil, fmt.Errorf("--auth names provider %q more than once", key)
+		}
+		method := strings.TrimSpace(requested[raw])
+		if method == "" {
+			return nil, fmt.Errorf("--auth %s= needs a sign-in method. One of: %s", key, preset.authMethodKeys())
+		}
+		// Reject an unknown method before any prompt for an earlier provider.
+		if _, err := preset.requestedAuthMethod(method); err != nil {
+			return nil, err
 		}
 		methods[key] = method
 	}
@@ -282,11 +297,22 @@ func checkSandboxInitProvider(ctx context.Context, providers openshell.ProviderI
 	for _, m := range preset.AuthMethods {
 		envVars = append(envVars, m.HostEnvVars...)
 	}
-	hint := "set " + strings.Join(envVars, " or ")
-	if len(preset.AuthMethods) > 1 {
-		hint += fmt.Sprintf(", pass --auth %s=<method> (%s),", preset.Key, preset.authMethodKeys())
+	var hints []string
+	if len(envVars) > 0 {
+		hints = append(hints, "set "+strings.Join(envVars, " or "))
 	}
-	return fmt.Errorf("provider %q is not configured in OpenShell: %s or pass --skip-credentials", preset.DefaultProviderName, hint)
+	if len(preset.AuthMethods) > 1 {
+		hints = append(hints, fmt.Sprintf("pass --auth %s=<method> (%s)", preset.Key, preset.authMethodKeys()))
+	}
+	hints = append(hints, "pass --skip-credentials")
+	hint := hints[0]
+	switch n := len(hints); {
+	case n == 2:
+		hint += " or " + hints[1]
+	case n > 2:
+		hint = strings.Join(hints[:n-1], ", ") + ", or " + hints[n-1]
+	}
+	return fmt.Errorf("provider %q is not configured in OpenShell: %s", preset.DefaultProviderName, hint)
 }
 
 func writeSandboxLaunchProfile(path string, profile sandboxLaunchProfile) (bool, error) {
