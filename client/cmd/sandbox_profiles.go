@@ -31,9 +31,11 @@ type sandboxProviderPreset struct {
 	Key                 string // "anthropic" | "openai" | "vertex"
 	DisplayName         string
 	DefaultProviderName string
-	CredentialEnvVar    string
-	ProfileYAML         string
-	SourceName          string
+	// AuthMethods lists the sign-in methods in detection order: a static
+	// method whose host env var is set wins, first match first.
+	AuthMethods []sandboxAuthMethod
+	ProfileYAML string
+	SourceName  string
 }
 
 func decodeEmbeddedProviderProfile(raw string) (types.ProviderProfile, error) {
@@ -223,10 +225,12 @@ func parseEnforcementMode(raw string) (types.NetworkEnforcementMode, error) {
 	}
 }
 
-func upsertSandboxProviderProfile(ctx context.Context, profiles openshell.ProfileInterface, workspace string, preset sandboxProviderPreset) (string, bool, error) {
+// upsertSandboxProviderProfile imports or updates the embedded profile of
+// preset and returns the decoded profile.
+func upsertSandboxProviderProfile(ctx context.Context, profiles openshell.ProfileInterface, workspace string, preset sandboxProviderPreset) (types.ProviderProfile, bool, error) {
 	profile, err := decodeEmbeddedProviderProfile(preset.ProfileYAML)
 	if err != nil {
-		return "", false, err
+		return types.ProviderProfile{}, false, err
 	}
 	item := openshell.ProfileImportItem{
 		Profile: profile,
@@ -238,43 +242,43 @@ func upsertSandboxProviderProfile(ctx context.Context, profiles openshell.Profil
 		existing, err := profiles.Get(ctx, workspace, profile.ID)
 		if err != nil {
 			if !openshell.IsNotFound(err) {
-				return "", false, fmt.Errorf("check provider profile %q: %w", profile.ID, err)
+				return types.ProviderProfile{}, false, fmt.Errorf("check provider profile %q: %w", profile.ID, err)
 			}
 			res, err := profiles.Import(ctx, workspace, []openshell.ProfileImportItem{item})
 			if err != nil {
 				if openshell.IsAlreadyExists(err) && attempt+1 < maxAttempts {
 					continue
 				}
-				return "", false, fmt.Errorf("import provider profile %q: %w", profile.ID, err)
+				return types.ProviderProfile{}, false, fmt.Errorf("import provider profile %q: %w", profile.ID, err)
 			}
 			if res == nil {
-				return "", false, fmt.Errorf("import provider profile %q rejected: empty response", profile.ID)
+				return types.ProviderProfile{}, false, fmt.Errorf("import provider profile %q rejected: empty response", profile.ID)
 			}
 			if !res.Imported {
-				return "", false, fmt.Errorf("import provider profile %q rejected: %s", profile.ID, formatProfileDiagnostics(res.Diagnostics))
+				return types.ProviderProfile{}, false, fmt.Errorf("import provider profile %q rejected: %s", profile.ID, formatProfileDiagnostics(res.Diagnostics))
 			}
-			return profile.ID, true, nil
+			return profile, true, nil
 		}
 
 		if providerProfilesEqual(existing, &profile) {
-			return profile.ID, false, nil
+			return profile, false, nil
 		}
 		res, err := profiles.Update(ctx, workspace, profile.ID, existing.ResourceVersion, item)
 		if err != nil {
 			if openshell.IsConflict(err) && attempt+1 < maxAttempts {
 				continue
 			}
-			return "", false, fmt.Errorf("update provider profile %q: %w", profile.ID, err)
+			return types.ProviderProfile{}, false, fmt.Errorf("update provider profile %q: %w", profile.ID, err)
 		}
 		if res == nil {
-			return "", false, fmt.Errorf("update provider profile %q rejected: empty response", profile.ID)
+			return types.ProviderProfile{}, false, fmt.Errorf("update provider profile %q rejected: empty response", profile.ID)
 		}
 		if !res.Updated {
-			return "", false, fmt.Errorf("update provider profile %q rejected: %s", profile.ID, formatProfileDiagnostics(res.Diagnostics))
+			return types.ProviderProfile{}, false, fmt.Errorf("update provider profile %q rejected: %s", profile.ID, formatProfileDiagnostics(res.Diagnostics))
 		}
-		return profile.ID, true, nil
+		return profile, true, nil
 	}
-	return "", false, fmt.Errorf("converge provider profile %q: concurrent updates did not settle", profile.ID)
+	return types.ProviderProfile{}, false, fmt.Errorf("converge provider profile %q: concurrent updates did not settle", profile.ID)
 }
 
 // providerProfilesEqual compares desired profile fields while ignoring

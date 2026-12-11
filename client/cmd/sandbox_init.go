@@ -17,7 +17,6 @@ import (
 	openshell "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/hoophq/hoop/client/upgrade"
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 )
 
 var sandboxInitFlags = struct {
@@ -26,13 +25,14 @@ var sandboxInitFlags = struct {
 	Workspace       string
 	Image           string
 	Providers       []string
+	Auth            map[string]string
 	SidecarConfig   string
 	SidecarHost     string
 	SkipCredentials bool
 }{}
 
 func newSandboxInitCmd() *cobra.Command {
-	const example = "  hoop sandbox init claude --local\n  hoop sandbox init omp --local --providers anthropic,openai,vertex\n  hoop sandbox init claude --gateway dev"
+	const example = "  hoop sandbox init claude --local\n  hoop sandbox init omp --local --providers anthropic,openai,vertex\n  hoop sandbox init omp --providers vertex --auth vertex=gcloud-adc\n  hoop sandbox init claude --gateway dev"
 	cmd := &cobra.Command{
 		Use:   "init <agent>",
 		Short: "Initialize an OpenShell sandbox profile",
@@ -42,7 +42,19 @@ optionally configure provider credentials, and write ~/.hoop/sandbox/<agent>.jso
 Pass --local to automatically download OpenShell, generate local mTLS/JWT
 certificates, and start a local OpenShell gateway and Hoop middleware backed by
 Docker. Credentials are sent directly to the OpenShell gateway and are never
-written to <agent>.json.`,
+written to <agent>.json.
+
+Sign-in methods, chosen with --auth <provider>=<method>:
+  anthropic  api-key          ANTHROPIC_API_KEY
+  openai     api-key          OPENAI_API_KEY
+  vertex     api-key          GOOGLE_CLOUD_API_KEY
+             gcloud-adc       gcloud Application Default Credentials, from
+                              ` + "`gcloud auth application-default login`" + `
+             service-account  JSON key file at GOOGLE_APPLICATION_CREDENTIALS
+
+Without --auth, the first method whose env var is set is used. In a terminal,
+init asks for the method and the secret. For gcloud-adc and service-account,
+OpenShell keeps the refresh material and refreshes the access token.`,
 		Example:      example,
 		ValidArgs:    []string{"claude", "omp"},
 		Args:         cobra.MatchAll(cobra.ExactArgs(1), cobra.OnlyValidArgs),
@@ -54,6 +66,7 @@ written to <agent>.json.`,
 	cmd.Flags().StringVar(&sandboxInitFlags.Workspace, "workspace", "default", "OpenShell workspace name")
 	cmd.Flags().StringVar(&sandboxInitFlags.Image, "image", "", "Sandbox OCI image reference (defaults to Hoop's published image)")
 	cmd.Flags().StringSliceVar(&sandboxInitFlags.Providers, "providers", nil, "Model providers to configure (for omp: anthropic, openai, vertex)")
+	cmd.Flags().StringToStringVar(&sandboxInitFlags.Auth, "auth", nil, "Sign-in method per provider, as provider=method. One of: api-key, gcloud-adc, service-account (vertex)")
 	cmd.Flags().StringVar(&sandboxInitFlags.SidecarConfig, "sidecar-config", "", "Optional Hoop Sidecar config path to record in the profile")
 	cmd.Flags().StringVar(&sandboxInitFlags.SidecarHost, "sidecar-host", "", "Optional DNS hostname for Sidecar listeners")
 	cmd.Flags().BoolVar(&sandboxInitFlags.SkipCredentials, "skip-credentials", false, "Import profiles and write config without modifying provider keys")
@@ -89,6 +102,13 @@ func runSandboxInit(cmd *cobra.Command, args []string) error {
 		return errors.New("--workspace must be a non-empty workspace name, for example default")
 	}
 
+	// Read secrets and key files before any gateway work, so a missing file
+	// fails early and a prompt does not run on the gateway timeout.
+	auths, err := resolveSandboxInitAuth(cmd, presets, sandboxInitFlags.Auth, sandboxInitFlags.SkipCredentials)
+	if err != nil {
+		return err
+	}
+
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -119,26 +139,29 @@ func runSandboxInit(cmd *cobra.Command, args []string) error {
 	defer cancel()
 
 	providerNames := make([]string, 0, len(presets))
-	for _, preset := range presets {
-		profileID, profileChanged, err := upsertSandboxProviderProfile(initCtx, client.Providers().Profiles(), workspace, preset)
+	for i, preset := range presets {
+		profile, profileChanged, err := upsertSandboxProviderProfile(initCtx, client.Providers().Profiles(), workspace, preset)
 		if err != nil {
 			return err
 		}
 		if profileChanged {
-			fmt.Fprintf(cmd.OutOrStdout(), "Provider profile %s updated.\n", profileID)
+			fmt.Fprintf(cmd.OutOrStdout(), "Provider profile %s updated.\n", profile.ID)
 		} else {
-			fmt.Fprintf(cmd.OutOrStdout(), "Provider profile %s unchanged.\n", profileID)
+			fmt.Fprintf(cmd.OutOrStdout(), "Provider profile %s unchanged.\n", profile.ID)
 		}
 
 		if !sandboxInitFlags.SkipCredentials {
-			saved, err := ensureSandboxInitProvider(initCtx, cmd, client.Providers(), workspace, profileID, preset)
-			if err != nil {
-				return err
-			}
-			if saved {
-				fmt.Fprintf(cmd.OutOrStdout(), "Provider %s saved.\n", preset.DefaultProviderName)
-			} else {
+			auth := auths[i]
+			if auth.Method == nil {
+				if err := checkSandboxInitProvider(initCtx, client.Providers(), workspace, profile.ID, preset); err != nil {
+					return err
+				}
 				fmt.Fprintf(cmd.OutOrStdout(), "Provider %s unchanged.\n", preset.DefaultProviderName)
+			} else {
+				if err := saveSandboxProviderAuth(initCtx, client.Providers(), workspace, profile, preset, auth); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "Provider %s saved with %s.\n", preset.DefaultProviderName, auth.Method.DisplayName)
 			}
 		}
 		providerNames = append(providerNames, preset.DefaultProviderName)
@@ -206,54 +229,62 @@ func selectSandboxProviderPresets(agent sandboxAgentSpec, requested []string) ([
 	return out, nil
 }
 
-func ensureSandboxInitProvider(ctx context.Context, cmd *cobra.Command, providers openshell.ProviderInterface, workspace, profileID string, preset sandboxProviderPreset) (bool, error) {
-	secret := strings.TrimSpace(os.Getenv(preset.CredentialEnvVar))
-	if secret == "" {
-		if file, ok := cmd.InOrStdin().(*os.File); ok && term.IsTerminal(int(file.Fd())) {
-			fmt.Fprintf(cmd.ErrOrStderr(), "%s (%s, hidden, Enter to keep existing): ", preset.DisplayName, preset.CredentialEnvVar)
-			raw, err := term.ReadPassword(int(file.Fd()))
-			fmt.Fprintln(cmd.ErrOrStderr())
-			if err != nil {
-				return false, fmt.Errorf("read %s: %w", preset.CredentialEnvVar, err)
-			}
-			secret = strings.TrimSpace(string(raw))
+// resolveSandboxInitAuth resolves the sign-in of each preset, in order.
+// requested maps a provider key to an --auth method.
+func resolveSandboxInitAuth(cmd *cobra.Command, presets []sandboxProviderPreset, requested map[string]string, skipCredentials bool) ([]sandboxProviderAuth, error) {
+	if skipCredentials {
+		if len(requested) > 0 {
+			return nil, errors.New("pass either --auth or --skip-credentials, not both")
 		}
+		return nil, nil
 	}
-	if secret == "" {
-		existing, err := providers.Get(ctx, workspace, preset.DefaultProviderName)
-		if err == nil {
-			if existing.Type != profileID {
-				return false, fmt.Errorf("existing provider %q has type %q, expected %q; delete it in OpenShell and re-run", preset.DefaultProviderName, existing.Type, profileID)
-			}
-			return false, nil
+	methods := make(map[string]string, len(requested))
+	selected := make([]string, len(presets))
+	for i, p := range presets {
+		selected[i] = p.Key
+	}
+	for key, method := range requested {
+		key = strings.ToLower(strings.TrimSpace(key))
+		if !slices.Contains(selected, key) {
+			return nil, fmt.Errorf("--auth names provider %q, which this run does not configure. Configured: %s", key, strings.Join(selected, ", "))
 		}
-		if !openshell.IsNotFound(err) {
-			return false, fmt.Errorf("check provider %q: %w", preset.DefaultProviderName, err)
-		}
-		return false, fmt.Errorf("provider %q is not configured in OpenShell: set %s or pass --skip-credentials", preset.DefaultProviderName, preset.CredentialEnvVar)
+		methods[key] = method
 	}
 
-	if existing, err := providers.Get(ctx, workspace, preset.DefaultProviderName); err == nil && existing.Type != profileID {
-		return false, fmt.Errorf("existing provider %q has type %q, expected %q; delete it in OpenShell and re-run", preset.DefaultProviderName, existing.Type, profileID)
-	}
-	for attempt := range 3 {
-		_, err := providers.Ensure(ctx, workspace, &openshell.Provider{
-			Name: preset.DefaultProviderName,
-			Type: profileID,
-			Spec: openshell.ProviderSpec{
-				Credentials:      map[string]string{preset.CredentialEnvVar: secret},
-				ProfileWorkspace: workspace,
-			},
-		})
-		if err == nil {
-			return true, nil
+	prompt := newSandboxTerminalPrompter(cmd)
+	auths := make([]sandboxProviderAuth, len(presets))
+	for i, p := range presets {
+		auth, err := resolveSandboxProviderAuth(p, methods[p.Key], os.Getenv, prompt)
+		if err != nil {
+			return nil, err
 		}
-		if (openshell.IsAlreadyExists(err) || openshell.IsConflict(err)) && attempt < 2 {
-			continue
-		}
-		return false, fmt.Errorf("save provider %q in OpenShell: %w", preset.DefaultProviderName, err)
+		auths[i] = auth
 	}
-	return false, fmt.Errorf("save provider %q in OpenShell: concurrent updates did not settle", preset.DefaultProviderName)
+	return auths, nil
+}
+
+// checkSandboxInitProvider confirms that a provider init keeps unchanged
+// exists in OpenShell with the expected profile.
+func checkSandboxInitProvider(ctx context.Context, providers openshell.ProviderInterface, workspace, profileID string, preset sandboxProviderPreset) error {
+	existing, err := providers.Get(ctx, workspace, preset.DefaultProviderName)
+	if err == nil {
+		if existing.Type != profileID {
+			return fmt.Errorf("existing provider %q has type %q, expected %q; delete it in OpenShell and re-run", preset.DefaultProviderName, existing.Type, profileID)
+		}
+		return nil
+	}
+	if !openshell.IsNotFound(err) {
+		return fmt.Errorf("check provider %q: %w", preset.DefaultProviderName, err)
+	}
+	var envVars []string
+	for _, m := range preset.AuthMethods {
+		envVars = append(envVars, m.HostEnvVars...)
+	}
+	hint := "set " + strings.Join(envVars, " or ")
+	if len(preset.AuthMethods) > 1 {
+		hint += fmt.Sprintf(", pass --auth %s=<method> (%s),", preset.Key, preset.authMethodKeys())
+	}
+	return fmt.Errorf("provider %q is not configured in OpenShell: %s or pass --skip-credentials", preset.DefaultProviderName, hint)
 }
 
 func writeSandboxLaunchProfile(path string, profile sandboxLaunchProfile) (bool, error) {
