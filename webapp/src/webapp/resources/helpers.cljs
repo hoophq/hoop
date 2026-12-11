@@ -1,21 +1,8 @@
 (ns webapp.resources.helpers
   "Helper functions for working with resources in the webapp."
   (:require
-   ["unique-names-generator" :as ung]
    [clojure.string :as s]
    [webapp.resources.constants :refer [http-proxy-subtypes]]))
-
-(defn is-onboarding-context?
-  "Check if we're currently in onboarding context by URL"
-  []
-  (s/includes? (.. js/window -location -pathname) "/onboarding"))
-
-(defn random-role-name
-  "Generates a random role name based on the parameters passed in.
-   Example: \"postgres-readonly-1234\""
-  [name]
-  (let [numberDictionary (.generate ung/NumberDictionary #js{:length 4})]
-    (str name "-role-" numberDictionary)))
 
 (defn array->select-options
   "Converts an array of values into a format suitable for select options.
@@ -77,13 +64,6 @@
           type-subtype-key (str connection-type "/" connection-subtype)]
       (contains? testable-connection-types type-subtype-key))))
 
-(defn is-connection-testing?
-  "Check if a connection is currently being tested"
-  [test-connection-state connection-name]
-  (and test-connection-state
-       (:loading test-connection-state)
-       (= (:connection-name test-connection-state) connection-name)))
-
 (defn can-open-web-terminal?
   "Check if a role/connection can open web terminal based on subtype and access modes"
   [role]
@@ -126,17 +106,8 @@
     (= source-or-provider "aws-iam-role") "_aws_iam_rds:"
     :else ""))
 
-(defn sidecar-mirror?
-  "A connection that mirrors a sidecar listener. The API refuses to update or delete it."
-  [connection]
-  (= (:managed_by connection) "sidecar"))
-
 (defn can-connect? [connection]
   (not (and (= "disabled" (:access_mode_runbooks connection))
             (= "disabled" (:access_mode_exec connection))
             (= "disabled" (:access_mode_connect connection)))))
 
-(defn can-hoop-cli? [connection]
-  (and (= "enabled" (:access_mode_connect connection))
-       (not (and (= (:type connection) "custom")
-                 (= (:subtype connection) "rdp")))))
