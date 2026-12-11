@@ -85,7 +85,7 @@ export default function ListenerBuilder({ rows, onChange }) {
       ))}
       <Button
         variant="subtle"
-        size="xs"
+        size="sm"
         leftSection={<Plus size={14} aria-hidden="true" />}
         onClick={() => onChange([...rows, newListenerRow()])}
         w="fit-content"

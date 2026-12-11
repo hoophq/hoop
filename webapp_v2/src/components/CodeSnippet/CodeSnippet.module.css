@@ -12,7 +12,7 @@
 
 .scroll {
   overflow-x: auto;
-  padding-right: calc(var(--mantine-spacing-xxxlAlt) + var(--mantine-spacing-smAlt));
+  padding-right: calc(var(--mantine-spacing-xxxlAlt) + var(--mantine-spacing-xlAlt));
 }
 
 .pre {

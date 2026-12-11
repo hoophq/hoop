@@ -89,7 +89,7 @@ function ConfigReference({ children, example }) {
         target="_blank"
         rel="noopener noreferrer"
         variant="outline"
-        size="xs"
+        size="sm"
         rightSection={<ExternalLink size={14} aria-hidden="true" />}
         w="fit-content"
       >
