@@ -12,3 +12,9 @@ import '@mantine/core/styles.layer.css';
 import '@mantine/spotlight/styles.layer.css';
 import '@mantine/dates/styles.layer.css';
 import '@mantine/carousel/styles.layer.css';
+
+// Inter, bundled: theme.js names it first, and nothing else loads it, so
+// without this it shows only where Inter is installed. Self-hosted, not a
+// font CDN: the gateway runs on customer networks without internet access.
+// The browser fetches only the subsets (unicode-range) a page uses.
+import '@fontsource-variable/inter/wght.css';

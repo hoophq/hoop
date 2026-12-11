@@ -489,7 +489,7 @@ export const theme = createTheme({
     xl: '88em',
   },
 
-  fontFamily: "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', system-ui, sans-serif",
+  fontFamily: "'Inter Variable', Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', system-ui, sans-serif",
   fontFamilyMonospace: "Menlo, Consolas, 'Bitstream Vera Sans Mono', monospace",
   white: "#FCFCFD",
   black: "#212529",
