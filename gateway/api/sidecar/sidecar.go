@@ -1014,7 +1014,9 @@ func ImportConfiguration(c *gin.Context) {
 //
 // Each rule of the file becomes a rule item on its feature page, bound to the
 // listeners that ran it. The row keeps the rest; composition folds the items
-// back, so the served document enforces what the file did. The names are
+// back, so the served document enforces what the file did. Every listener of
+// the file is new to the plane, so a lane with no guardrail also gets its
+// protocol's default (services.BindDefaultGuardrailsTx). The names are
 // picked inside the transaction that writes them, so a writer racing the
 // adoption meets a unique key and not a stale check.
 func adoptConfigurationTx(tx *gorm.DB, orgID, sidecarID, sidecarName string, cfg daemon.Config, licenseData json.RawMessage) (*models.Sidecar, error) {
