@@ -1,8 +1,8 @@
 package broker
 
 import (
-	"io"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -12,17 +12,38 @@ type ConnectionCommunicator interface {
 	Send(data []byte) error
 	Read() (int, []byte, error)
 	Close() error
-	WrapToConnection() net.Conn
 }
 
-type agentCommunicator struct{ conn *websocket.Conn }
+// agentWriteTimeout bounds one write to an agent websocket, so an agent that
+// stops reading cannot hold the writer of all its sessions for ever.
+var agentWriteTimeout = 15 * time.Second
+
+// agentCommunicator is the agent's websocket, shared by every session the
+// agent serves. gorilla/websocket allows one writer at a time, so Send is
+// serialized.
+type agentCommunicator struct {
+	conn *websocket.Conn
+	wmu  sync.Mutex
+}
 
 func NewAgentCommunicator(conn *websocket.Conn) ConnectionCommunicator {
 	return &agentCommunicator{conn: conn}
 }
 
+// Send writes one frame. After a failed write gorilla/websocket fails every
+// later write, so the connection is closed: its read loop then ends its
+// sessions, and the agent reconnects.
 func (a *agentCommunicator) Send(data []byte) error {
-	return a.conn.WriteMessage(websocket.BinaryMessage, data)
+	a.wmu.Lock()
+	defer a.wmu.Unlock()
+	err := a.conn.SetWriteDeadline(time.Now().Add(agentWriteTimeout))
+	if err == nil {
+		err = a.conn.WriteMessage(websocket.BinaryMessage, data)
+	}
+	if err != nil {
+		_ = a.conn.Close()
+	}
+	return err
 }
 
 func (a *agentCommunicator) Close() error {
@@ -35,10 +56,6 @@ func (a *agentCommunicator) Read() (int, []byte, error) {
 		return 0, nil, err
 	}
 	return len(message), message, nil
-}
-
-func (a *agentCommunicator) WrapToConnection() net.Conn {
-	return &WSConnWrap{a.conn}
 }
 
 type clientCommunicator struct{ conn net.Conn }
@@ -63,36 +80,4 @@ func (c *clientCommunicator) Send(data []byte) error {
 
 func (c *clientCommunicator) Close() error {
 	return c.conn.Close()
-}
-
-func (c *clientCommunicator) WrapToConnection() net.Conn {
-	return c.conn
-}
-
-// WSConnWrap wraps a websocket.Conn to implement the net.Conn interface.
-type WSConnWrap struct {
-	*websocket.Conn
-}
-
-func (w *WSConnWrap) Read(b []byte) (n int, err error) {
-	_, message, err := w.ReadMessage()
-	if err != nil {
-		return 0, err
-	}
-	if len(message) > len(b) {
-		return 0, io.ErrShortBuffer
-	}
-	return copy(b, message), nil
-}
-
-func (w *WSConnWrap) Write(b []byte) (n int, err error) {
-	err = w.WriteMessage(websocket.BinaryMessage, b)
-	return len(b), err
-}
-
-func (w *WSConnWrap) SetDeadline(t time.Time) error {
-	if err := w.Conn.SetWriteDeadline(t); err != nil {
-		return err
-	}
-	return w.Conn.SetReadDeadline(t)
 }
