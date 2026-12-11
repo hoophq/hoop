@@ -34,13 +34,17 @@ func OrgHasEnterpriseSidecars(licenseData json.RawMessage) bool {
 // CreateSidecarWithinSeats creates a token sidecar and its listener mirrors
 // inside tx, and refuses it when a free organization would hold more than its
 // seats. The seats are counted LAST, after the mirrors validate the document,
-// so a bad document reads as the bad document and not as a full plan. The
-// organization's sidecar lock is taken first, so two concurrent creations
-// cannot both see a free seat.
+// so a bad document reads as the bad document and not as a full plan.
+//
+// The mirrors are written in tx with the sidecar: a mirror that fails rolls
+// the sidecar back, so no sidecar exists without its mirrors. That write needs
+// no organization lock: a mirror name another writer takes moves to the next
+// candidate (insertSidecarConnection).
+//
+// Only a free organization takes the organization's sidecar lock, and only
+// for its seat count: an Enterprise organization has no seat to count, so its
+// creations do not wait on each other (ENG-1398).
 func CreateSidecarWithinSeats(tx *gorm.DB, sidecar *models.Sidecar) error {
-	if err := models.LockOrgSidecars(tx, sidecar.OrgID); err != nil {
-		return err
-	}
 	if err := models.CreateSidecar(tx, sidecar); err != nil {
 		return err
 	}
@@ -54,7 +58,22 @@ func CreateSidecarWithinSeats(tx *gorm.DB, sidecar *models.Sidecar) error {
 	if OrgHasEnterpriseSidecars(licenseData) {
 		return nil
 	}
-	n, err := models.CountSidecars(tx, sidecar.OrgID)
+	return checkNewSidecarSeat(tx, sidecar.OrgID)
+}
+
+// checkNewSidecarSeat refuses the sidecar tx just inserted when the free
+// organization then holds more than its seats.
+//
+// The lock is taken after the insert and held to the end of tx, so the
+// creations that count serialize: each one counts after every earlier one
+// committed or rolled back, and its own row is in the count. Two concurrent
+// creations therefore cannot both fit. The count must read what committed
+// before it, so tx runs at READ COMMITTED, as every caller's does.
+func checkNewSidecarSeat(tx *gorm.DB, orgID string) error {
+	if err := models.LockOrgSidecars(tx, orgID); err != nil {
+		return err
+	}
+	n, err := models.CountSidecars(tx, orgID)
 	if err != nil {
 		return err
 	}

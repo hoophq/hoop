@@ -132,9 +132,9 @@ func CountPendingSidecarLogins(db *gorm.DB, now time.Time) (int64, error) {
 	return n, err
 }
 
-// LockOrgSidecars serializes sidecar creation inside one organization for the
-// rest of the transaction, so a seat check and the insert after it cannot
-// interleave with another creation.
+// LockOrgSidecars serializes the seat count of sidecar creations inside one
+// organization for the rest of the transaction, so two creations cannot both
+// count before the other committed.
 func LockOrgSidecars(tx *gorm.DB, orgID string) error {
 	return tx.Exec(`SELECT pg_advisory_xact_lock(hashtext('private.sidecars:' || ?))`, orgID).Error
 }
