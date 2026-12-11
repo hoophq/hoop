@@ -33,6 +33,8 @@ type sandboxAuthMethod struct {
 	Credential string
 	// HostEnvVars hold a static secret on the host, in priority order.
 	HostEnvVars []string
+	// Validate rejects a static secret of the wrong kind before it is saved.
+	Validate func(secret string) error
 	// LoadMaterial reads refresh material from the host. It returns every
 	// material item the profile marks as required.
 	LoadMaterial func(getenv func(string) string, prompt sandboxPrompter) (map[string]string, error)
@@ -40,14 +42,44 @@ type sandboxAuthMethod struct {
 
 func (m sandboxAuthMethod) refresh() bool { return m.LoadMaterial != nil }
 
-const gcloudADCFileName = "application_default_credentials.json"
+const (
+	anthropicAPIKeyPrefix     = "sk-ant-api"
+	anthropicOAuthTokenPrefix = "sk-ant-oat"
+	gcloudADCFileName         = "application_default_credentials.json"
+)
 
-func sandboxAPIKeyAuthMethod(displayName, envVar string) sandboxAuthMethod {
+func sandboxAPIKeyAuthMethod(displayName, envVar string, validate func(string) error) sandboxAuthMethod {
 	return sandboxAuthMethod{
 		Key:         "api-key",
 		DisplayName: displayName,
 		Credential:  "api_key",
 		HostEnvVars: []string{envVar},
+		Validate:    validate,
+	}
+}
+
+// sandboxAnthropicAuthMethods covers an Anthropic API key (x-api-key) and a
+// Claude account OAuth token from `claude setup-token` (Authorization: Bearer).
+func sandboxAnthropicAuthMethods() []sandboxAuthMethod {
+	return []sandboxAuthMethod{
+		sandboxAPIKeyAuthMethod("Anthropic API key", "ANTHROPIC_API_KEY", func(secret string) error {
+			if strings.HasPrefix(secret, anthropicOAuthTokenPrefix) {
+				return errors.New("it is a Claude account OAuth token. Set CLAUDE_CODE_OAUTH_TOKEN and pass --auth anthropic=oauth")
+			}
+			return nil
+		}),
+		{
+			Key:         "oauth",
+			DisplayName: "Claude account OAuth token",
+			Credential:  "oauth_token",
+			HostEnvVars: []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN"},
+			Validate: func(secret string) error {
+				if strings.HasPrefix(secret, anthropicAPIKeyPrefix) {
+					return errors.New("it is an Anthropic API key. Set ANTHROPIC_API_KEY and pass --auth anthropic=api-key")
+				}
+				return nil
+			},
+		},
 	}
 }
 
@@ -55,7 +87,7 @@ func sandboxAPIKeyAuthMethod(displayName, envVar string) sandboxAuthMethod {
 // Application Default Credentials, and a service account JSON key.
 func sandboxVertexAuthMethods() []sandboxAuthMethod {
 	return []sandboxAuthMethod{
-		sandboxAPIKeyAuthMethod("Google Cloud API key", "GOOGLE_CLOUD_API_KEY"),
+		sandboxAPIKeyAuthMethod("Google Cloud API key", "GOOGLE_CLOUD_API_KEY", nil),
 		{
 			Key:          "gcloud-adc",
 			DisplayName:  "gcloud Application Default Credentials",
@@ -153,7 +185,7 @@ func resolveSandboxProviderAuth(preset sandboxProviderPreset, requested string, 
 		return sandboxProviderAuth{Method: method, Material: material}, nil
 	}
 
-	secret, _ := sandboxHostSecret(*method, getenv)
+	secret, source := sandboxHostSecret(*method, getenv)
 	if secret == "" && prompt != nil {
 		label := fmt.Sprintf("%s (%s, hidden, Enter to keep existing): ", method.DisplayName, method.HostEnvVars[0])
 		if requested != "" {
@@ -163,12 +195,18 @@ func resolveSandboxProviderAuth(preset sandboxProviderPreset, requested string, 
 		if err != nil {
 			return sandboxProviderAuth{}, fmt.Errorf("read %s: %w", method.DisplayName, err)
 		}
+		source = "input"
 	}
 	if secret == "" {
 		if requested != "" {
 			return sandboxProviderAuth{}, fmt.Errorf("--auth %s=%s needs a %s: set %s", preset.Key, method.Key, method.DisplayName, strings.Join(method.HostEnvVars, " or "))
 		}
 		return sandboxProviderAuth{}, nil
+	}
+	if method.Validate != nil {
+		if err := method.Validate(secret); err != nil {
+			return sandboxProviderAuth{}, fmt.Errorf("%s from %s rejected: %w", method.DisplayName, source, err)
+		}
 	}
 	return sandboxProviderAuth{Method: method, Secret: secret}, nil
 }

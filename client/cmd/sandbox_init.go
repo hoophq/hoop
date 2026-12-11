@@ -32,7 +32,7 @@ var sandboxInitFlags = struct {
 }{}
 
 func newSandboxInitCmd() *cobra.Command {
-	const example = "  hoop sandbox init claude --local\n  hoop sandbox init omp --local --providers anthropic,openai,vertex\n  hoop sandbox init omp --providers vertex --auth vertex=gcloud-adc\n  hoop sandbox init claude --gateway dev"
+	const example = "  hoop sandbox init claude --local\n  hoop sandbox init claude --local --auth anthropic=oauth\n  hoop sandbox init omp --local --providers anthropic,openai,vertex\n  hoop sandbox init omp --providers vertex --auth vertex=gcloud-adc\n  hoop sandbox init claude --gateway dev"
 	cmd := &cobra.Command{
 		Use:   "init <agent>",
 		Short: "Initialize an OpenShell sandbox profile",
@@ -46,6 +46,8 @@ written to <agent>.json.
 
 Sign-in methods, chosen with --auth <provider>=<method>:
   anthropic  api-key          ANTHROPIC_API_KEY
+             oauth            CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_OAUTH_TOKEN,
+                              a Claude account token from ` + "`claude setup-token`" + `
   openai     api-key          OPENAI_API_KEY
   vertex     api-key          GOOGLE_CLOUD_API_KEY
              gcloud-adc       gcloud Application Default Credentials, from
@@ -66,7 +68,7 @@ OpenShell keeps the refresh material and refreshes the access token.`,
 	cmd.Flags().StringVar(&sandboxInitFlags.Workspace, "workspace", "default", "OpenShell workspace name")
 	cmd.Flags().StringVar(&sandboxInitFlags.Image, "image", "", "Sandbox OCI image reference (defaults to Hoop's published image)")
 	cmd.Flags().StringSliceVar(&sandboxInitFlags.Providers, "providers", nil, "Model providers to configure (for omp: anthropic, openai, vertex)")
-	cmd.Flags().StringToStringVar(&sandboxInitFlags.Auth, "auth", nil, "Sign-in method per provider, as provider=method. One of: api-key, gcloud-adc, service-account (vertex)")
+	cmd.Flags().StringToStringVar(&sandboxInitFlags.Auth, "auth", nil, "Sign-in method per provider, as provider=method. One of: api-key, oauth (anthropic), gcloud-adc, service-account (vertex)")
 	cmd.Flags().StringVar(&sandboxInitFlags.SidecarConfig, "sidecar-config", "", "Optional Hoop Sidecar config path to record in the profile")
 	cmd.Flags().StringVar(&sandboxInitFlags.SidecarHost, "sidecar-host", "", "Optional DNS hostname for Sidecar listeners")
 	cmd.Flags().BoolVar(&sandboxInitFlags.SkipCredentials, "skip-credentials", false, "Import profiles and write config without modifying provider keys")

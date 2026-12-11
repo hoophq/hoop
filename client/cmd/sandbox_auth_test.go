@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -46,6 +47,26 @@ func TestSandboxAuthMethodsMatchProfiles(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+func TestAnthropicProfilesUseBearerForOAuth(t *testing.T) {
+	for _, raw := range []string{embeddedClaudeProviderProfile, embeddedOMPAnthropicProviderProfile} {
+		profile, err := decodeEmbeddedProviderProfile(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		apiKey, _, _ := sandboxAuthCredential(profile, "api_key")
+		oauth, _, err := sandboxAuthCredential(profile, "oauth_token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if apiKey.AuthStyle != "header" || apiKey.HeaderName != "x-api-key" {
+			t.Errorf("%s api_key placement = %s %s, want header x-api-key", profile.ID, apiKey.AuthStyle, apiKey.HeaderName)
+		}
+		if oauth.AuthStyle != "bearer" || oauth.HeaderName != "authorization" {
+			t.Errorf("%s oauth_token placement = %s %s, want bearer authorization", profile.ID, oauth.AuthStyle, oauth.HeaderName)
 		}
 	}
 }
@@ -162,6 +183,62 @@ func TestResolveSandboxProviderAuthChoosesMethod(t *testing.T) {
 			}
 			if tt.prompt != nil && (len(tt.prompt.lines) > 0 || len(tt.prompt.secrets) > 0) {
 				t.Fatalf("unanswered prompts: %v %v", tt.prompt.lines, tt.prompt.secrets)
+			}
+		})
+	}
+}
+
+func TestResolveSandboxProviderAuthAnthropic(t *testing.T) {
+	const apiKey = "sk-ant-api03-test"
+	const oauthToken = "sk-ant-oat01-test"
+	tests := []struct {
+		name       string
+		agent      string
+		requested  string
+		env        map[string]string
+		prompt     *fakeSandboxPrompter
+		wantMethod string
+		wantSecret string
+		wantErr    string
+	}{
+		{name: "api key from env", agent: "claude", env: map[string]string{"ANTHROPIC_API_KEY": apiKey}, wantMethod: "api-key", wantSecret: apiKey},
+		{name: "oauth token from claude env", agent: "claude", env: map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": oauthToken}, wantMethod: "oauth", wantSecret: oauthToken},
+		{name: "oauth token from omp env", agent: "omp", env: map[string]string{"ANTHROPIC_OAUTH_TOKEN": oauthToken}, wantMethod: "oauth", wantSecret: oauthToken},
+		{name: "api key wins without --auth", agent: "omp", env: map[string]string{"ANTHROPIC_API_KEY": apiKey, "CLAUDE_CODE_OAUTH_TOKEN": oauthToken}, wantMethod: "api-key", wantSecret: apiKey},
+		{name: "--auth picks oauth", agent: "omp", requested: "oauth", env: map[string]string{"ANTHROPIC_API_KEY": apiKey, "CLAUDE_CODE_OAUTH_TOKEN": oauthToken}, wantMethod: "oauth", wantSecret: oauthToken},
+		{name: "oauth token in api key var", agent: "claude", env: map[string]string{"ANTHROPIC_API_KEY": oauthToken}, wantErr: "Set CLAUDE_CODE_OAUTH_TOKEN and pass --auth anthropic=oauth"},
+		{name: "api key in oauth var", agent: "claude", env: map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": apiKey}, wantErr: "Set ANTHROPIC_API_KEY and pass --auth anthropic=api-key"},
+		{name: "nothing set keeps existing", agent: "claude"},
+		{name: "--auth without secret", agent: "claude", requested: "oauth", wantErr: "set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_OAUTH_TOKEN"},
+		{name: "unknown method", agent: "claude", requested: "gcloud-adc", wantErr: `unsupported sign-in method "gcloud-adc" for provider anthropic. One of: api-key, oauth`},
+		{name: "prompt picks oauth", agent: "claude", prompt: &fakeSandboxPrompter{lines: []string{"oauth"}, secrets: []string{oauthToken}}, wantMethod: "oauth", wantSecret: oauthToken},
+		{name: "prompt for --auth secret", agent: "claude", requested: "oauth", prompt: &fakeSandboxPrompter{secrets: []string{oauthToken}}, wantMethod: "oauth", wantSecret: oauthToken},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var prompt sandboxPrompter
+			if tt.prompt != nil {
+				prompt = tt.prompt
+			}
+			auth, err := resolveSandboxProviderAuth(sandboxPreset(t, tt.agent, "anthropic"), tt.requested, envMap(tt.env), prompt)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				if strings.Contains(err.Error(), apiKey) || strings.Contains(err.Error(), oauthToken) {
+					t.Fatalf("error leaks the secret: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotMethod := ""
+			if auth.Method != nil {
+				gotMethod = auth.Method.Key
+			}
+			if gotMethod != tt.wantMethod || auth.Secret != tt.wantSecret {
+				t.Fatalf("got method %q secret %q, want %q %q", gotMethod, auth.Secret, tt.wantMethod, tt.wantSecret)
 			}
 		})
 	}
@@ -396,8 +473,32 @@ func TestSaveSandboxProviderAuthStatic(t *testing.T) {
 		if p.updated == nil || p.updated.ResourceVersion != 7 || p.updated.ID != "id" || p.created != nil {
 			t.Fatalf("updated = %+v, created = %+v", p.updated, p.created)
 		}
-		if want := map[string]string{"ANTHROPIC_API_KEY": "sk-ant-api03-y"}; !maps.Equal(p.updated.Spec.Credentials, want) {
+		if want := map[string]string{"ANTHROPIC_API_KEY": "sk-ant-api03-y", "CLAUDE_CODE_OAUTH_TOKEN": ""}; !maps.Equal(p.updated.Spec.Credentials, want) {
 			t.Fatalf("credentials = %v, want %v", p.updated.Spec.Credentials, want)
+		}
+	})
+
+	t.Run("existing claude provider switches to oauth", func(t *testing.T) {
+		p := &recordingProviders{existing: &openshell.Provider{ID: "id", Name: "hoop-claude", Type: "hoop-claude-code", ResourceVersion: 7}}
+		if err := saveTestAuth(t, p, "claude", "anthropic", "oauth", "sk-ant-oat01-x", nil); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-x", "ANTHROPIC_API_KEY": ""}
+		if p.updated == nil || !maps.Equal(p.updated.Spec.Credentials, want) {
+			t.Fatalf("updated = %+v, want credentials %v", p.updated, want)
+		}
+		if p.configured != nil || p.refreshDeleted != nil {
+			t.Fatal("static sign-in touched refresh")
+		}
+	})
+
+	t.Run("omp stores oauth under ANTHROPIC_OAUTH_TOKEN", func(t *testing.T) {
+		p := &recordingProviders{}
+		if err := saveTestAuth(t, p, "omp", "anthropic", "oauth", "sk-ant-oat01-x", nil); err != nil {
+			t.Fatal(err)
+		}
+		if want := map[string]string{"ANTHROPIC_OAUTH_TOKEN": "sk-ant-oat01-x"}; !maps.Equal(p.created.Spec.Credentials, want) {
+			t.Fatalf("credentials = %v, want %v", p.created.Spec.Credentials, want)
 		}
 	})
 
@@ -491,4 +592,42 @@ func TestSaveSandboxProviderAuthRefresh(t *testing.T) {
 			t.Fatalf("err = %v, deleted = %v", err, p.deleted)
 		}
 	})
+}
+
+func TestOMPLaunchScriptAliasesOAuthPlaceholder(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no POSIX shell")
+	}
+	omp := sandboxAgents["omp"]
+	if !slices.Equal(omp.Command, []string{"/bin/sh", "-c", ompLaunchScript, "/usr/local/bin/omp"}) {
+		t.Fatalf("omp command = %q", omp.Command)
+	}
+	tests := []struct {
+		name  string
+		value *string
+		want  string
+	}{
+		{name: "revisioned placeholder", value: new("openshell:resolve:env:v3_ANTHROPIC_OAUTH_TOKEN"), want: "sk-ant-oat01-OPENSHELL-RESOLVE-ENV-v3_ANTHROPIC_OAUTH_TOKEN"},
+		{name: "stable placeholder", value: new("openshell:resolve:env:sab12_ANTHROPIC_OAUTH_TOKEN"), want: "sk-ant-oat01-OPENSHELL-RESOLVE-ENV-sab12_ANTHROPIC_OAUTH_TOKEN"},
+		{name: "real token kept", value: new("sk-ant-oat01-real"), want: "sk-ant-oat01-real"},
+		{name: "unset stays unset", want: "<unset>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// $0 stands in for omp: a shell that prints the variable and its arguments.
+			c := exec.Command(sh, "-c", ompLaunchScript, sh, "-c", `printf '%s|%s' "${ANTHROPIC_OAUTH_TOKEN-<unset>}" "$*"`, "x", "--flag", "two words")
+			c.Env = []string{"PATH=" + os.Getenv("PATH")}
+			if tt.value != nil {
+				c.Env = append(c.Env, "ANTHROPIC_OAUTH_TOKEN="+*tt.value)
+			}
+			out, err := c.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := tt.want + "|--flag two words"; string(out) != want {
+				t.Fatalf("got %q, want %q", out, want)
+			}
+		})
+	}
 }
