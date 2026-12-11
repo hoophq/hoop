@@ -55,10 +55,10 @@ export function LicenseCta() {
       <Button
         component={Link}
         to={LICENSE_PAGE}
-        size="xs"
+        size="sm"
         fullWidth
         mt="sm"
-        variant="default"
+        variant="secondary"
         rightSection={<ArrowRight size={14} aria-hidden="true" />}
       >
         Add your license

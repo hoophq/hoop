@@ -103,7 +103,7 @@ export default function OrgInvitationDialog() {
             {'. Would you like to migrate to this organization? Your current organization will be removed.'}
           </Text>
           <Group justify="flex-end" mt="xs">
-            <Button variant="subtle" color="gray" size="sm" onClick={decline} loading={declining}>
+            <Button variant="subtle" size="sm" onClick={decline} loading={declining}>
               Stay in current org
             </Button>
             <Button size="sm" onClick={accept} disabled={declining}>

@@ -10,7 +10,7 @@ export default function DownloadMenu({ tabular, ...props }) {
     <ActionMenu
       width={200}
       target={
-        <Button size="sm" variant="light" color="gray" leftSection={<Download size={16} />}>
+        <Button variant="secondary" size="sm" leftSection={<Download size={16} />}>
           Download
         </Button>
       }

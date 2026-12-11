@@ -9,7 +9,7 @@ import { showSnackbar } from '@/utils/snackbar'
 import { isSidecarReview } from '../sessionState'
 import RerunAction from './RerunAction'
 
-const SOFT = { variant: 'light', color: 'gray', size: 'sm' }
+const SOFT = { variant: 'secondary', size: 'sm' }
 
 // Title and session actions (Figma "Fixed Header"). While the session loads,
 // the actions wait: a stub from the bridge would show Kill and Re-run to an
@@ -57,7 +57,7 @@ export default function Header({ session, ready, onClose }) {
           </Button>
         )}
         {canKill && (
-          <Button {...SOFT} color="red" leftSection={<Square size={16} />} loading={killing} onClick={kill}>
+          <Button {...SOFT} variant="danger-light" leftSection={<Square size={16} />} loading={killing} onClick={kill}>
             Kill Session
           </Button>
         )}

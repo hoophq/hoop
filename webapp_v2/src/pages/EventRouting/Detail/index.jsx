@@ -232,7 +232,6 @@ function DispatchHistory({ subId }) {
           <Group w={140} justify="flex-end" gap="xs" wrap="nowrap">
             <Button
               variant="subtle"
-              color="gray"
               size="sm"
               leftSection={<RotateCcw size={12} />}
               onClick={() => setReplayTarget(d)}
@@ -283,8 +282,7 @@ export default function EventRoutingDetail() {
     return (
       <Stack gap="md">
         <Button
-          variant="transparent"
-          color="gray"
+          variant="subtle"
           leftSection={<ArrowLeft size={16} />}
           onClick={() => navigate("/features/event-routing")}
           px={0}
@@ -341,8 +339,7 @@ export default function EventRoutingDetail() {
     <Stack gap={0}>
       <Box>
         <Button
-          variant="transparent"
-          color="gray"
+          variant="subtle"
           leftSection={<ArrowLeft size={16} />}
           onClick={() => navigate("/features/event-routing")}
           px={0}
@@ -373,8 +370,7 @@ export default function EventRoutingDetail() {
         </Stack>
         <Group gap="sm" wrap="nowrap">
           <Button
-            variant="light"
-            color={sub.status === "active" ? "gray" : "green"}
+            variant="secondary"
             leftSection={
               sub.status === "active" ? <Pause size={14} /> : <Play size={14} />
             }
@@ -473,13 +469,12 @@ export default function EventRoutingDetail() {
           <Group justify="flex-end" mt="xs">
             <Button
               variant="subtle"
-              color="gray"
               onClick={deleteControls.close}
             >
               Cancel
             </Button>
             <Button
-              color="red"
+              variant="danger"
               loading={deleting}
               onClick={handleConfirmDelete}
             >

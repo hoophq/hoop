@@ -15,7 +15,7 @@ import { RULE_APIS, lanesAsTargets, lanesFor, ruleErrorMessage, targetLanes } fr
 function Footer({ editor, onCancel }) {
   return (
     <Group justify="flex-end" gap="sm">
-      <Button variant="default" onClick={onCancel} disabled={editor.submitting}>
+      <Button variant="secondary" onClick={onCancel} disabled={editor.submitting}>
         Cancel
       </Button>
       <Button onClick={editor.save} loading={editor.submitting} disabled={!editor.canSubmit}>

@@ -161,8 +161,7 @@ function AgentsCreate({ onboarding = false }) {
   return (
     <Stack gap="xl">
       <Button
-        variant="transparent"
-        color="gray"
+        variant="subtle"
         leftSection={<ArrowLeft size={16} />}
         onClick={() => (onboarding ? navigate(-1) : navigate('/agents'))}
         px={0}

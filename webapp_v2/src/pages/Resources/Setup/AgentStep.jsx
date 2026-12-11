@@ -157,7 +157,7 @@ export default function AgentStep() {
           {!creating && (
             <Button
               variant="subtle"
-              size="compact-sm"
+              size="sm"
               leftSection={<Plus size={14} />}
               onClick={() => setAgentMode('create')}
             >

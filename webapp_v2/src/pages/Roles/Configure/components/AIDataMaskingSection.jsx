@@ -45,7 +45,7 @@ export default function AIDataMaskingSection() {
               {'Enable AI Data Masking by upgrading your plan.'}
             </Alert>}
           <Button
-            variant="default"
+            variant="secondary"
             size="sm"
             leftSection={<ArrowUpRight size={14} />}
             component="a"
@@ -57,7 +57,7 @@ export default function AIDataMaskingSection() {
           </Button>
           {redactProvider === 'mspresidio' &&
             <Button
-              variant="default"
+              variant="secondary"
               size="sm"
               leftSection={<ExternalLink size={14} />}
               component="a"

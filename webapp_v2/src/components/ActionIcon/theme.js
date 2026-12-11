@@ -8,10 +8,10 @@ import classes from './ActionIcon.module.css'
 // Mantine presets.
 //
 // An icon button is round, like the pill Button: its corners come from
-// --hoop-button-radius. Theme vars run after Mantine's own, so a `radius`
+// --hoop-pill-radius. Theme vars run after Mantine's own, so a `radius`
 // prop on a call site does nothing.
 const SIZES = new Set(['xs', 'sm', 'md', 'lg'])
-const ROUND = { '--ai-radius': 'var(--hoop-button-radius)' }
+const ROUND = { '--ai-radius': 'var(--hoop-pill-radius)' }
 // `variant="field"` sits next to an input: square, with the field's look.
 const FIELD = { '--ai-radius': 'var(--hoop-field-radius)' }
 

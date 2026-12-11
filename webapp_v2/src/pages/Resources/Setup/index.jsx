@@ -100,7 +100,7 @@ function Footer({ step }) {
   // the next step's submit button while the click runs, and submit the form.
   return (
     <Group justify="flex-end" gap="lg" className={classes.footer}>
-      <Button size="sm" variant="subtle" color="gray" onClick={back}>
+      <Button variant="subtle" size="sm" onClick={back}>
         Back
       </Button>
       <Fragment key={step}>{next}</Fragment>

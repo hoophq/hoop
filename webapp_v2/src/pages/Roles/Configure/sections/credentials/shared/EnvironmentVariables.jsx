@@ -258,11 +258,11 @@ export default function EnvironmentVariables({ connection, availableSources, hid
           )
         })}
         <Group gap="sm">
-          <Button variant="light" leftSection={<Plus size={14} />} onClick={addEmptyRow}>
+          <Button variant="secondary" leftSection={<Plus size={14} />} onClick={addEmptyRow}>
             Add key/value
           </Button>
           {canRemove && (
-            <Button variant="light" color="gray" onClick={removeLastRow}>
+            <Button variant="secondary" onClick={removeLastRow}>
               Remove
             </Button>
           )}

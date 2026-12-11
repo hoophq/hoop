@@ -114,7 +114,6 @@ function SettingsLicense() {
         <Group gap="md">
           <Button
             variant="subtle"
-            color="gray"
             component="a"
             href={HELP_URL}
             target="_blank"

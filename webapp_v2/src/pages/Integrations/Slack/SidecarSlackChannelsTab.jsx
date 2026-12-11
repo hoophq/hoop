@@ -183,8 +183,8 @@ function SidecarSlackChannelsTab() {
                   </Table.Td>
                   <Table.Td>
                     <Button
-                      variant="default"
-                      size="xs"
+                      variant="secondary"
+                      size="sm"
                       disabled={sameChannels(value, stored) || (savingKey !== null && savingKey !== key)}
                       loading={savingKey === key}
                       onClick={() => handleSave(sidecar, listener.name, key)}

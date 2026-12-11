@@ -86,10 +86,10 @@ export default function SidecarSourceModal({
           </>
         )}
         <Group justify="flex-end" mt="xs">
-          <Button variant="subtle" color="gray" onClick={onClose} disabled={loading}>
+          <Button variant="subtle" onClick={onClose} disabled={loading}>
             Cancel
           </Button>
-          <Button color={toConfigFile ? 'red' : undefined} onClick={onConfirm} loading={loading}>
+          <Button variant={toConfigFile ? 'danger' : 'primary'} onClick={onConfirm} loading={loading}>
             {toConfigFile ? 'Delete rules and use file' : 'Manage in Hoop'}
           </Button>
         </Group>

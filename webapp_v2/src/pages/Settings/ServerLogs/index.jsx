@@ -239,8 +239,7 @@ export default function ServerLogs() {
           </Indicator>
           <Button
             variant="outline"
-            color="gray"
-            size="xs"
+            size="sm"
             leftSection={paused ? <Play size={14} /> : <Pause size={14} />}
             onClick={() => setPaused((p) => !p)}
           >
@@ -248,8 +247,7 @@ export default function ServerLogs() {
           </Button>
           <Button
             variant="outline"
-            color="gray"
-            size="xs"
+            size="sm"
             leftSection={<Trash2 size={14} />}
             onClick={() => {
               pendingRef.current = []
@@ -281,8 +279,7 @@ export default function ServerLogs() {
         />
         <Button
           variant="outline"
-          color="gray"
-          size="xs"
+          size="sm"
           leftSection={<Download size={14} />}
           disabled={filtered.length === 0}
           onClick={() => exportJSON(filtered)}

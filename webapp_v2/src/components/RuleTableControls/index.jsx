@@ -17,8 +17,8 @@ export default function RuleTableControls({
   return (
     <Group gap="sm">
       <Button
+        variant="secondary"
         type="button"
-        variant="light"
         leftSection={<Plus size={14} />}
         onClick={onAdd}
         disabled={disableNew}
@@ -26,22 +26,20 @@ export default function RuleTableControls({
         New
       </Button>
       <Button
+        variant="secondary"
         type="button"
-        variant="light"
-        color="gray"
         onClick={onToggleSelectMode}
       >
         {selectMode ? 'Cancel' : 'Select'}
       </Button>
       {selectMode && (
         <>
-          <Button type="button" variant="light" color="gray" onClick={onToggleAll}>
+          <Button variant="secondary" type="button" onClick={onToggleAll}>
             {allSelected ? 'Deselect all' : 'Select all'}
           </Button>
           <Button
+            variant="danger-light"
             type="button"
-            variant="light"
-            color="red"
             leftSection={<Trash2 size={14} />}
             onClick={onDelete}
           >

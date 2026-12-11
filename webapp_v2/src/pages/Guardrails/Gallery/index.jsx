@@ -76,7 +76,7 @@ function TemplateModal({ template, onClose, existing, atFreeLimit }) {
   } else {
     actions = (
       <>
-        <Button variant="default" onClick={customize}>
+        <Button variant="secondary" onClick={customize}>
           Customize
         </Button>
         <Button onClick={add} loading={submitting} disabled={atFreeLimit || sidecarsLoading}>
@@ -140,8 +140,7 @@ function Gallery() {
     <Stack gap="xl">
       <Box>
         <Button
-          variant="transparent"
-          color="gray"
+          variant="subtle"
           leftSection={<ArrowLeft size={16} />}
           onClick={() => navigate('/guardrails')}
           px={0}
@@ -157,7 +156,7 @@ function Gallery() {
             Start from a template for your protocol and compliance needs, or from scratch.
           </Text>
         </Stack>
-        <Button variant="default" onClick={() => navigate('/guardrails/new?scratch=1')}>
+        <Button variant="secondary" onClick={() => navigate('/guardrails/new?scratch=1')}>
           Start from scratch
         </Button>
       </Group>

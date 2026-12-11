@@ -37,7 +37,7 @@ export default function OwnersRow({ sidecar }) {
         <Text size="sm" c="red">
           Failed to load owners.
         </Text>
-        <Button variant="subtle" size="compact-sm" onClick={() => fetchOwners(sidecar.id)}>
+        <Button variant="subtle" size="sm" onClick={() => fetchOwners(sidecar.id)}>
           Retry
         </Button>
       </>
@@ -62,7 +62,7 @@ export default function OwnersRow({ sidecar }) {
       )}
       <Button
         variant="subtle"
-        size="compact-sm"
+        size="sm"
         leftSection={<SquarePen size={14} />}
         onClick={() => setEditing(true)}
       >

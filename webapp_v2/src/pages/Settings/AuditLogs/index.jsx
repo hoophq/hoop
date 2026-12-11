@@ -118,7 +118,6 @@ function UserFilter({ value, onChange, users }) {
           {value && (
             <Button
               variant="subtle"
-              color="gray"
               size="sm"
               fullWidth
               onClick={() => { onChange(null); setOpened(false) }}
@@ -138,10 +137,9 @@ function UserFilter({ value, onChange, users }) {
               <Stack gap={0}>
                 {[...filtered].sort((a, b) => a.email?.localeCompare(b.email)).map((u) => (
                   <Button
-                    key={u.id}
-                    variant={u.email === value ? 'light' : 'subtle'}
-                    color="gray"
                     size="sm"
+                    key={u.id}
+                    variant={u.email === value ? 'secondary' : 'subtle'}
                     fullWidth
                     justify="flex-start"
                     onClick={() => { onChange(u.email === value ? null : u.email); setOpened(false) }}
@@ -319,7 +317,6 @@ export default function AuditLogs() {
             <Group justify="center">
               <Button
                 variant="outline"
-                color="gray"
                 onClick={() => fetchLogs({ page: pagination.page + 1, append: true })}
                 loading={loadingMore}
               >

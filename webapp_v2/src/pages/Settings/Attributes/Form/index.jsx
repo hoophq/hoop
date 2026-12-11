@@ -111,8 +111,7 @@ export default function AttributesForm() {
     <Stack gap={0}>
       <Box>
         <Button
-          variant="transparent"
-          color="gray"
+          variant="subtle"
           leftSection={<ArrowLeft size={16} />}
           onClick={() => navigate('/settings/attributes')}
           px={0}
@@ -132,7 +131,7 @@ export default function AttributesForm() {
         </Stack>
         <Group gap="sm">
           {isEdit && (
-            <Button variant="subtle" color="red" onClick={openDelete} disabled={saving}>
+            <Button variant="danger-light" onClick={openDelete} disabled={saving}>
               Delete
             </Button>
           )}
@@ -188,10 +187,10 @@ export default function AttributesForm() {
             {`Are you sure you want to delete the attribute '${attrName}'? This action cannot be undone.`}
           </Text>
           <Group justify="flex-end" gap="sm">
-            <Button variant="subtle" color="gray" onClick={closeDelete}>
+            <Button variant="subtle" onClick={closeDelete}>
               Cancel
             </Button>
-            <Button color="red" onClick={handleDelete} loading={saving}>
+            <Button variant="danger" onClick={handleDelete} loading={saving}>
               Delete
             </Button>
           </Group>

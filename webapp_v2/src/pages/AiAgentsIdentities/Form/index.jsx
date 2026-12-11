@@ -96,8 +96,7 @@ export default function AiAgentsIdentitiesForm() {
     <Stack gap={0}>
       <Box>
         <Button
-          variant="transparent"
-          color="gray"
+          variant="subtle"
           leftSection={<ArrowLeft size={16} />}
           onClick={() => navigate(LIST_PATH)}
           px={0}

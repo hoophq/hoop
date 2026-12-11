@@ -59,7 +59,7 @@ export default function TerminalAccessTab({ connection }) {
         }
         learnMore={
           <Button
-            variant="default"
+            variant="secondary"
             size="sm"
             leftSection={<ArrowUpRight size={14} />}
             w="fit-content"
@@ -90,7 +90,7 @@ export default function TerminalAccessTab({ connection }) {
           onChange={(value) => setDraft({ guardrail_rules: value })}
         />
         <Button
-          variant="default"
+          variant="secondary"
           size="sm"
           leftSection={<ArrowUpRight size={14} />}
           w="fit-content"
@@ -117,7 +117,7 @@ export default function TerminalAccessTab({ connection }) {
           onChange={(value) => setDraft({ jira_issue_template_id: value || '' })}
         />
         <Button
-          variant="default"
+          variant="secondary"
           size="sm"
           leftSection={<ArrowUpRight size={14} />}
           w="fit-content"

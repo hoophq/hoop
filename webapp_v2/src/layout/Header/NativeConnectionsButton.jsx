@@ -32,10 +32,10 @@ export function NativeConnectionsButton() {
   return (
     <>
       <Button
+        variant="secondary"
+        size="sm"
         {...shared}
         visibleFrom="sm"
-        variant="default"
-        size="sm"
         className={classes.nativeButton}
         leftSection={<PanelRightOpen size={16} aria-hidden="true" />}
       >

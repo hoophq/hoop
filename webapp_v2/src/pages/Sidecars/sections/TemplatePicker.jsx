@@ -127,8 +127,7 @@ export default function TemplatePicker({ sidecar, lanes, listener, scope, onClos
           <Stack gap="md" px="lgAlt">
             <Box>
               <Button
-                variant="transparent"
-                color="gray"
+                variant="subtle"
                 leftSection={<ArrowLeft size={16} />}
                 onClick={() => setSelected(null)}
                 px={0}
@@ -152,7 +151,7 @@ export default function TemplatePicker({ sidecar, lanes, listener, scope, onClos
           </Stack>
         </ScrollArea.Autosize>
         <Group justify="flex-end" gap="sm" px="lgAlt">
-          <Button variant="default" onClick={() => onCustomize(selected)} disabled={saving}>
+          <Button variant="secondary" onClick={() => onCustomize(selected)} disabled={saving}>
             Customize
           </Button>
           <Button onClick={add} loading={saving} disabled={added || !fits}>
@@ -178,7 +177,7 @@ export default function TemplatePicker({ sidecar, lanes, listener, scope, onClos
         </Box>
       </ScrollArea.Autosize>
       <Group justify="flex-end" px="lgAlt">
-        <Button variant="default" onClick={onClose}>
+        <Button variant="secondary" onClick={onClose}>
           Close
         </Button>
       </Group>

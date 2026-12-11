@@ -196,7 +196,7 @@ function Picker({ feature, sidecar, listener, onClose, onCreate, onSaved, embedd
       <Group justify="space-between" px="lgAlt">
         <Text size="sm">{`${count} of ${rules.length} selected`}</Text>
         <Group gap="sm">
-          <Button variant="default" onClick={onClose} disabled={saving}>
+          <Button variant="secondary" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
           <Button onClick={save} loading={saving} disabled={changes.length === 0}>

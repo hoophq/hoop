@@ -72,9 +72,9 @@ export default function Toast({ id, type, title, description, details, actions, 
               <div className={classes.actions}>
                 {actions.map((action, i) => (
                   <Button
+                    size="sm"
                     key={action.label}
-                    size="compact-sm"
-                    variant={i === 0 ? 'filled' : 'default'}
+                    variant={i === 0 ? 'primary' : 'secondary'}
                     onClick={() => {
                       toast.dismiss(id)
                       action.onClick()

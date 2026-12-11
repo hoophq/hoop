@@ -83,11 +83,11 @@ export default function HoopCliModal({ connectionName, onClose }) {
               </Tabs.Panel>
             </Tabs>
             <Group justify="space-between">
-              <Button variant="subtle" color="gray" onClick={onClose}>
+              <Button variant="subtle" onClick={onClose}>
                 Close
               </Button>
               {os !== 'windows' && (
-                <Button variant="subtle" color="gray" component="a" href={DOCS[os]} target="_blank">
+                <Button variant="subtle" component="a" href={DOCS[os]} target="_blank">
                   Read the Hoop CLI docs
                 </Button>
               )}

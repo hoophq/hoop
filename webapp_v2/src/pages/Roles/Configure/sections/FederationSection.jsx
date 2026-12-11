@@ -61,7 +61,7 @@ function AdminCredentialsField({ oauth }) {
       <Stack gap="xs">
         <Textarea label={label} value="••••••••••••••••••••••" readOnly disabled />
         <Group>
-          <Button variant="subtle" size="compact-sm" onClick={() => setEditing(true)}>
+          <Button variant="subtle" size="sm" onClick={() => setEditing(true)}>
             Replace credentials
           </Button>
         </Group>
@@ -193,7 +193,7 @@ function OAuthConsentControls() {
         <Alert color="red" variant="light" title="Could not load your Google account status.">
           <Stack gap="xs" align="flex-start">
             <Text size="sm">{statusError}</Text>
-            <Button variant="default" size="compact-sm" onClick={loadFederationOAuthStatus}>
+            <Button variant="secondary" size="sm" onClick={loadFederationOAuthStatus}>
               Retry
             </Button>
           </Stack>
@@ -208,13 +208,13 @@ function OAuthConsentControls() {
       <Group gap="sm">
         <Tooltip label="Save your changes first: connecting leaves this page." disabled={!dirty}>
           <Box component="span" display="inline-block">
-            <Button variant="default" onClick={connect} loading={connecting} disabled={dirty}>
+            <Button variant="secondary" onClick={connect} loading={connecting} disabled={dirty}>
               Connect Google account
             </Button>
           </Box>
         </Tooltip>
         <Button
-          variant="default"
+          variant="secondary"
           onClick={disconnect}
           loading={disconnecting}
           disabled={status?.connected === false}
@@ -289,7 +289,7 @@ export default function FederationSection({ agentId: wizardAgentId }) {
         {!oauth && (
           <Tooltip label={blocker || 'Run a dry-run test as a specific Hoop user'}>
             <Box component="span" display="inline-block">
-              <Button variant="light" onClick={openTest} disabled={Boolean(blocker)}>
+              <Button variant="secondary" onClick={openTest} disabled={Boolean(blocker)}>
                 Test as user
               </Button>
             </Box>

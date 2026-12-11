@@ -19,7 +19,7 @@ export default function NewRuleButton({ traffics, onCreate, disabled, blocked = 
     return (
       <Tooltip label={reason} disabled={!reason}>
         <Box component="span">
-          <Button onClick={() => onCreate(traffic)} disabled={disabled || !traffic || Boolean(reason)}>
+          <Button pill onClick={() => onCreate(traffic)} disabled={disabled || !traffic || Boolean(reason)}>
             {children}
           </Button>
         </Box>
@@ -30,7 +30,7 @@ export default function NewRuleButton({ traffics, onCreate, disabled, blocked = 
     <ActionMenu
       width={280}
       target={
-        <Button disabled={disabled} rightSection={<ChevronDown size={16} />}>
+        <Button pill disabled={disabled} rightSection={<ChevronDown size={16} />}>
           {children}
         </Button>
       }

@@ -8,7 +8,7 @@ export default function RetryAlert({ title, text, onRetry }) {
     <Alert icon={<AlertCircle size={16} />} color="red" title={title}>
       <Stack gap="sm" align="flex-start">
         <Text size="sm">{text}</Text>
-        <Button variant="light" size="xs" onClick={onRetry}>
+        <Button variant="secondary" size="sm" onClick={onRetry}>
           Try again
         </Button>
       </Stack>
