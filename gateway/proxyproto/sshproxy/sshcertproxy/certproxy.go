@@ -179,7 +179,7 @@ func (s *Server) handshake(sid string, conn net.Conn) (*ssh.ServerConn, <-chan s
 	// refused before. The callbacks run in this goroutine, in NewServerConn.
 	var accepted *ssh.Certificate
 	var acceptedPerms *ssh.Permissions
-	var refusals []string
+	var refusals authRefusals
 	cfg := &ssh.ServerConfig{
 		PublicKeyCallback: func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 			cert, perms, err := s.authenticateCert(c, key)
@@ -190,13 +190,8 @@ func (s *Server) handshake(sid string, conn net.Conn) (*ssh.ServerConn, <-chan s
 			return perms, nil
 		},
 		// AuthLogCallback also sees the source-address refusal, which x/crypto
-		// makes after PublicKeyCallback. It keeps only the reason: the fields
-		// of a refused certificate can be unverified.
-		AuthLogCallback: func(_ ssh.ConnMetadata, method string, err error) {
-			if err != nil && method == "publickey" {
-				refusals = append(refusals, err.Error())
-			}
-		},
+		// makes after PublicKeyCallback.
+		AuthLogCallback: refusals.record,
 	}
 	cfg.AddHostKey(s.hostKey)
 
@@ -214,6 +209,18 @@ func (s *Server) handshake(sid string, conn net.Conn) (*ssh.ServerConn, <-chan s
 	log.With("sid", sid).Infof("cert auth accepted: user=%q key-id=%q serial=%d principals=%q earlier_refusals=%q",
 		sshConn.User(), accepted.KeyId, accepted.Serial, accepted.ValidPrincipals, refusals)
 	return sshConn, newChannels, accepted, nil
+}
+
+// authRefusals holds one entry for each public key refused in a handshake:
+// the login name of that attempt and the reason. A client can change the
+// login name between attempts. It keeps no field of the refused certificate:
+// those can be unverified.
+type authRefusals []string
+
+func (r *authRefusals) record(c ssh.ConnMetadata, method string, err error) {
+	if err != nil && method == "publickey" {
+		*r = append(*r, fmt.Sprintf("user=%q reason=%q", c.User(), err.Error()))
+	}
 }
 
 func newCertConnection(sid, connID string, conn net.Conn, server *Server) (*certConnection, error) {
