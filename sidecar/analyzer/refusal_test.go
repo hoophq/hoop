@@ -214,6 +214,24 @@ func TestARefusalOnAHeldLevelReachesTheReviewer(t *testing.T) {
 	}
 }
 
+// A lane that holds for approval fails closed whatever fail_open says, so a
+// refusal on an allow level blocks there too.
+func TestARefusalOnAHoldingLaneStaysDenied(t *testing.T) {
+	rev := &detailReviewer{}
+	ev := refusalEvaluator(t, analyzer.ActionAllow, true, func(c *analyzer.Config) {
+		c.Actions[analyzer.RiskMedium] = analyzer.ActionRequireReview
+		c.Review = rev
+	})
+	v := ev.Evaluate(deleteStatement())
+
+	if !v.Denied || v.Message != refusalTitle || v.Annotations[analyzer.MetadataAction] != string(analyzer.ActionBlock) {
+		t.Fatalf("verdict = %+v, want blocked with the refusal title", v)
+	}
+	if len(rev.got) != 0 {
+		t.Errorf("filed %d review(s) for an allow level", len(rev.got))
+	}
+}
+
 // The approval agent is not asked about a refusal: the hold rejects.
 func TestARefusalIsNotSentToTheApprovalAgent(t *testing.T) {
 	p := &agentProvider{calls: []analyzer.ToolCall{call("approve", `{"reason_code":"in_scope","reason":"ok"}`)}}

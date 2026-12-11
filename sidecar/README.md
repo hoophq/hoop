@@ -1776,9 +1776,10 @@ denying](#reporting-instead-of-denying)). `on_refusal: error` restores the
 earlier behavior: the refusal is a failed classification, and `fail_open`
 decides.
 
-- A refusal never forwards what `fail_open` denies. On a lane with
-  `fail_open: false`, or one that holds for approval, an `allow` or `warn`
-  high level blocks a refused statement.
+- A refusal never loosens the lane. On a lane with `fail_open: false`, or
+  one that holds for approval, an `allow` or `warn` high level blocks a
+  refused statement. `defer` forwards only what Rego allows, and
+  `require_approval` only what a person approves.
 - `require_approval` files the refusal for a person, who sees the title. The
   approval agent and the hand-off agent are not asked: the agent rejects,
   and the hand-off applies its most restrictive allowed action. AI rules
