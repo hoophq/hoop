@@ -977,3 +977,61 @@ func TestOMPLaunchScriptAliasesOAuthPlaceholder(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeLaunchScriptSkipsOnboardingForOAuth(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no POSIX shell")
+	}
+	claude := sandboxAgents["claude"]
+	if !slices.Equal(claude.Command, []string{"/bin/sh", "-c", claudeLaunchScript, "/usr/local/bin/claude"}) {
+		t.Fatalf("claude command = %q", claude.Command)
+	}
+	const onboarded = "{\"hasCompletedOnboarding\":true}\n"
+	tests := []struct {
+		name     string
+		token    string
+		existing string
+		want     string
+	}{
+		{name: "oauth token writes config", token: "openshell:resolve:env:v3_CLAUDE_CODE_OAUTH_TOKEN", want: onboarded},
+		{name: "existing config kept", token: "openshell:resolve:env:v3_CLAUDE_CODE_OAUTH_TOKEN", existing: "{\"theme\":\"dark\"}", want: "{\"theme\":\"dark\"}"},
+		{name: "no oauth token writes nothing", want: "<none>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "claude")
+			config := filepath.Join(dir, ".claude.json")
+			if tt.existing != "" {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(config, []byte(tt.existing), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// $0 stands in for claude: a shell that prints its arguments.
+			c := exec.Command(sh, "-c", claudeLaunchScript, sh, "-c", `printf '%s' "$*"`, "x", "--flag", "two words")
+			c.Env = []string{"PATH=" + os.Getenv("PATH"), "CLAUDE_CONFIG_DIR=" + dir}
+			if tt.token != "" {
+				c.Env = append(c.Env, "CLAUDE_CODE_OAUTH_TOKEN="+tt.token)
+			}
+			out, err := c.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(out) != "--flag two words" {
+				t.Fatalf("args = %q", out)
+			}
+			got := "<none>"
+			if b, err := os.ReadFile(config); err == nil {
+				got = string(b)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Fatalf("config = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

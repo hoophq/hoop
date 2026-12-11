@@ -19,6 +19,16 @@ openshell:resolve:env:*) export ANTHROPIC_OAUTH_TOKEN="sk-ant-oat01-OPENSHELL-RE
 esac
 exec "$0" "$@"`
 
+// claudeLaunchScript starts Claude Code (path in $0). With an OAuth token it
+// first marks onboarding done in a new config: Claude Code 2.1 onboarding
+// ignores CLAUDE_CODE_OAUTH_TOKEN and asks for a browser login in every new
+// sandbox. Delete this when its onboarding accepts the token.
+const claudeLaunchScript = `if [ -n "${CLAUDE_CODE_OAUTH_TOKEN-}" ]; then
+	f="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+	[ -e "$f" ] || { mkdir -p "${f%/*}" && printf '{"hasCompletedOnboarding":true}\n' >"$f"; }
+fi
+exec "$0" "$@"`
+
 type sandboxAgentSpec struct {
 	ID              string
 	DisplayName     string
@@ -45,7 +55,7 @@ var sandboxAgents = map[string]sandboxAgentSpec{
 		DefaultPolicy: defaultClaudeSandboxPolicy,
 		SandboxPrefix: "hoop-c-",
 		ExampleImage:  "hoophq/sandbox-claude:2.1.114",
-		Command:       []string{"/usr/local/bin/claude"},
+		Command:       []string{"/bin/sh", "-c", claudeLaunchScript, "/usr/local/bin/claude"},
 		AgentBinaries: []string{
 			"/usr/local/bin/claude",
 			"/usr/local/bin/node",
