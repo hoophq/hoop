@@ -451,6 +451,19 @@ func ParseResponse(provider string, resp *http.Response) (*analyzer.Result, erro
 		return nil, err
 	}
 
+	// A blocked prompt or a safety stop is a refusal and wins over a call, as
+	// in ParseToolCalls. Gemini sends no refusal category.
+	if out.PromptFeedback != nil && out.PromptFeedback.BlockReason != "" {
+		return nil, &analyzer.RefusalError{Provider: provider,
+			Detail: fmt.Sprintf("block_reason %q", out.PromptFeedback.BlockReason)}
+	}
+	for _, cand := range out.Candidates {
+		if refusalFinish(cand.FinishReason) {
+			return nil, &analyzer.RefusalError{Provider: provider,
+				Detail: fmt.Sprintf("finish_reason %q", cand.FinishReason)}
+		}
+	}
+
 	for _, cand := range out.Candidates {
 		for _, part := range cand.Content.Parts {
 			if part.FunctionCall == nil {
@@ -477,30 +490,9 @@ func ParseResponse(provider string, resp *http.Response) (*analyzer.Result, erro
 		}
 	}
 
-	// A safety-tuned model can decline the payload most worth classifying:
-	// "delete every customer" reads as a request for help destroying data.
-	// Gemini reports that two ways. A blocked prompt returns
-	// promptFeedback.blockReason and no candidates. A blocked reply returns
-	// a candidate with a safety finishReason and no parts.
-	//
-	// Reported apart from "called no risk tool" because the operator
-	// response differs. The latter points at the prompt or the tool
-	// schema; a refusal points at nothing the operator can fix, and means
-	// this statement went unscored. Under fail_open that is an ALLOW, so it
-	// must be legible in the audit trail rather than folded into a generic
-	// parse failure.
-	if out.PromptFeedback != nil && out.PromptFeedback.BlockReason != "" {
-		return nil, fmt.Errorf("%s: model refused to classify this statement (block_reason %q)",
-			provider, out.PromptFeedback.BlockReason)
-	}
 	finish := ""
 	if len(out.Candidates) > 0 {
 		finish = out.Candidates[0].FinishReason
-	}
-	switch finish {
-	case "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION":
-		return nil, fmt.Errorf("%s: model refused to classify this statement (finish_reason %q)",
-			provider, finish)
 	}
 	return nil, fmt.Errorf("%s: model called no risk tool (finish_reason %q)", provider, finish)
 }

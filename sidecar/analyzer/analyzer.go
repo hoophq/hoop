@@ -145,7 +145,8 @@ const Source = string(policy.MatchAIAnalysis)
 // than replacing it: Budget, RateLimited and Refused are all
 // policy.FindingUnavailable with a reason, and the trail keeps the specific
 // word because an operator tuning max_calls, one tuning rate_limit and one
-// tuning send: refuse are chasing different things.
+// tuning send: refuse are chasing different things. ModelRefused is
+// policy.FindingOK with a reason.
 const (
 	StatusOK      = policy.FindingOK
 	StatusCached  = policy.FindingCached
@@ -162,6 +163,10 @@ const (
 	// StatusRefused means the content carried a detected entity and
 	// send=refuse forbade transmitting it.
 	StatusRefused = "refused"
+
+	// StatusModelRefused means the model declined to classify. The finding is
+	// ok at Config.RefusalLevel, or StatusError without one; both name it.
+	StatusModelRefused = "model_refused"
 )
 
 // findingStatus maps a reported status onto policy's generic vocabulary, so a
@@ -171,6 +176,8 @@ func findingStatus(status string) string {
 	switch status {
 	case StatusBudget, StatusRateLimited, StatusRefused:
 		return policy.FindingUnavailable
+	case StatusModelRefused:
+		return policy.FindingOK
 	}
 	return status
 }
@@ -179,7 +186,7 @@ func findingStatus(status string) string {
 // status already says everything.
 func statusReason(status string) string {
 	switch status {
-	case StatusBudget, StatusRateLimited, StatusRefused:
+	case StatusBudget, StatusRateLimited, StatusRefused, StatusModelRefused:
 		return status
 	}
 	return ""
@@ -297,6 +304,9 @@ type Result struct {
 	// judged is the content the model read. The cache shares a verdict
 	// across values, so only that content gets Explanation.
 	judged [sha256.Size]byte
+
+	// refusal is set when a model refusal stands in for the verdict.
+	refusal *RefusalError
 }
 
 // Provider performs one classification.

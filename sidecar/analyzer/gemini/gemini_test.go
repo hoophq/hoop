@@ -3,6 +3,7 @@ package gemini
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -111,21 +112,31 @@ func TestDefaultEndpointPerAPI(t *testing.T) {
 	}
 }
 
-// Both refusal shapes read as a refusal, and prose reads as "no risk tool".
-// The words differ because the operator's next step differs.
+// Both refusal shapes are a RefusalError with no category, also beside a
+// call, and prose reads as "no risk tool". The words differ because the
+// operator's next step differs.
 func TestParseResponseDistinguishesRefusalFromProse(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, want string
+		refusal          bool
 	}{
 		{
-			name: "prompt blocked",
-			body: `{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"},"candidates":[]}`,
-			want: `refused to classify this statement (block_reason "PROHIBITED_CONTENT")`,
+			name:    "prompt blocked",
+			body:    `{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"},"candidates":[]}`,
+			want:    `refused to classify this statement (block_reason "PROHIBITED_CONTENT")`,
+			refusal: true,
 		},
 		{
-			name: "reply blocked",
-			body: `{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"SAFETY"}]}`,
-			want: `refused to classify this statement (finish_reason "SAFETY")`,
+			name:    "reply blocked",
+			body:    `{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"SAFETY"}]}`,
+			want:    `refused to classify this statement (finish_reason "SAFETY")`,
+			refusal: true,
+		},
+		{
+			name:    "reply blocked beside a call",
+			body:    `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"report_low_risk","args":{}}}]},"finishReason":"SAFETY"}]}`,
+			want:    `refused to classify this statement (finish_reason "SAFETY")`,
+			refusal: true,
 		},
 		{
 			name: "prose",
@@ -146,6 +157,10 @@ func TestParseResponseDistinguishesRefusalFromProse(t *testing.T) {
 			_, err := newProvider(t, srv.URL).Classify(context.Background(), "s", "c")
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("err = %v, want containing %q", err, tc.want)
+			}
+			var r *analyzer.RefusalError
+			if got := errors.As(err, &r); got != tc.refusal || (got && r.Category != "") {
+				t.Errorf("refusal = %v (%+v), want %v with no category", got, r, tc.refusal)
 			}
 		})
 	}

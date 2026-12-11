@@ -553,7 +553,8 @@ session. `metadata.ai_status` rides beside it and says what the analyzer did,
 which is the key to read when a level is missing. That is the analyzer's own
 audit vocabulary and it keeps the specific word (`budget_exhausted`,
 `rate_limited`, `refused`); the finding it publishes to Rego reports the generic `unavailable`
-with the word in `reason`:
+with the word in `reason`. A model refusal is `model_refused`: it counts as
+high, and `authz.rego` denies it under the rule `ai-model-refused`:
 
 ```bash
 curl -s localhost:19002/api/stats | python3 -m json.tool   # by_risk
