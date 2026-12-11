@@ -22,3 +22,20 @@ export function daysUntilExpiration(expireAt) {
   if (!expireAt) return null
   return Math.ceil((expireAt * 1000 - Date.now()) / DAY_MS)
 }
+
+// The org holds an enterprise license, valid or not. An expired or unverified
+// one gets LicenseBanner, never the free-plan upsell.
+export function hasEnterpriseLicense(licenseInfo) {
+  return licenseInfo?.type === 'enterprise'
+}
+
+const WEEK_MS = 7 * DAY_MS
+
+// Closing the sidebar license upsell hides it for one week, for the person
+// who closed it, in this browser: another admin on the same browser still
+// sees it.
+export const licenseCtaDismissedKey = (userId) => `license-cta-dismissed-at:${userId ?? ''}`
+
+export function isLicenseCtaDismissed(dismissedAt, now = Date.now()) {
+  return Boolean(dismissedAt) && now - dismissedAt < WEEK_MS
+}

@@ -9,11 +9,8 @@ import { RULE_KIND_ANALYZER } from '@/utils/ruleTraffic'
 
 // Auth pages
 import Login from '@/pages/Auth/Login'
-import Signup from '@/pages/Auth/Signup'
 import Setup from '@/pages/Auth/Setup'
-import Register from '@/pages/Auth/Register'
 import AuthCallback from '@/pages/Auth/Callback'
-import SignupCallback from '@/pages/Auth/SignupCallback'
 import Logout from '@/pages/Auth/Logout'
 import UpgradePlan from '@/pages/UpgradePlan'
 import SlackNewUser from '@/pages/Slack/NewUser'
@@ -111,11 +108,13 @@ function Router() {
     <Routes>
       {/* Public Auth Routes — no Layout, no auth required */}
       <Route path="/login" element={<Login />} />
-      <Route path="/signup" element={<Signup />} />
       <Route path="/setup" element={<Setup />} />
-      <Route path="/register" element={<Register />} />
       <Route path="/auth/callback" element={<AuthCallback />} />
-      <Route path="/signup/callback" element={<SignupCallback />} />
+      {/* Old sign-up paths. Setup sends an instance that has users to /login,
+          and a multi-tenant login creates the org at the IdP callback. */}
+      <Route path="/signup" element={<Navigate to="/setup" replace />} />
+      <Route path="/register" element={<Navigate to="/setup" replace />} />
+      <Route path="/signup/callback" element={<AuthCallback />} />
       <Route path="/logout" element={<Logout />} />
       <Route path="/idplogin" element={<Login promptLogin />} />
 
