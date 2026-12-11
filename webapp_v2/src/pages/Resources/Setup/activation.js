@@ -72,7 +72,7 @@ function buildCard({ feature, label, genericDescription }, templates, ctx) {
   }
   const template = free
     ? templates[0]
-    : templates.find((t) => !configuredNames.has(t.name))
+    : templates.find((t) => !(t.names ?? [t.name]).some((n) => configuredNames.has(n)))
   const locked = gateOk && free && configured
   let cta
   if (!gateOk) cta = { kind: 'list', label: `Go to ${label}` }

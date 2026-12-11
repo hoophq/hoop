@@ -44,6 +44,12 @@ func TestCatalogEntriesAreComplete(t *testing.T) {
 			t.Errorf("template %q appears twice", tpl.ID)
 		}
 		seen[tpl.ID] = true
+		for _, a := range tpl.Aliases {
+			if seen[a] {
+				t.Errorf("template %q: alias %q is already a name", tpl.ID, a)
+			}
+			seen[a] = true
+		}
 		if tpl.Sidecar == nil && len(tpl.Agent) == 0 {
 			t.Errorf("template %q has neither a sidecar nor an agent half", tpl.ID)
 		}
@@ -97,11 +103,11 @@ func TestSidecarRulesRunOnEveryLane(t *testing.T) {
 // reason, each one rule so it fits the free tier's single guardrail rule.
 func TestOneDefaultPerProtocol(t *testing.T) {
 	want := map[string]string{
-		"postgres":   "pg-block-destructive-ddl",
-		"mysql":      "mysql-block-destructive-ddl",
-		"mssql":      "mssql-block-destructive-ddl",
-		"oracle":     "oracle-block-destructive-ddl",
-		"clickhouse": "ch-block-destructive-ddl",
+		"postgres":   "sql-block-destructive-ddl",
+		"mysql":      "sql-block-destructive-ddl",
+		"mssql":      "sql-block-destructive-ddl",
+		"oracle":     "sql-block-destructive-ddl",
+		"clickhouse": "sql-block-destructive-ddl",
 		"mongodb":    "mongo-block-drop",
 		"http":       "http-block-destructive-verbs",
 		"ssh":        "ssh-block-file-removal",
@@ -170,12 +176,12 @@ func TestDefaultsDenyWhatTheySay(t *testing.T) {
 func TestUnsafeWriteNeedsWhere(t *testing.T) {
 	var spec *guardrails.Spec
 	for _, tpl := range load(t).Templates {
-		if tpl.ID == "pg-block-unsafe-write" {
+		if tpl.ID == "sql-block-unsafe-write" {
 			spec = tpl.Sidecar
 		}
 	}
 	if spec == nil {
-		t.Fatal("pg-block-unsafe-write has no sidecar half")
+		t.Fatal("sql-block-unsafe-write has no sidecar half")
 	}
 	rules, err := policy.NewRules(spec.Rules)
 	if err != nil {
@@ -194,6 +200,78 @@ func TestUnsafeWriteNeedsWhere(t *testing.T) {
 		}
 		if got := rules.Evaluate(inspect.Statement{Text: text, Operation: op}).Denied; got != deny {
 			t.Errorf("%q: denied = %v, want %v", text, got, deny)
+		}
+	}
+}
+
+// sqlProtocols are the sidecar protocols whose statements the classifier
+// reads as SQL, each under its own dialect.
+var sqlProtocols = []string{"postgres", "mysql", "mssql", "oracle", "clickhouse"}
+
+// TestEveryProtocolDeniesASample holds the protocol list of each sidecar
+// template to what the rule does there. The lane check accepts a rule that
+// can never fire (an http_resource rule on postgres), so a protocol listed
+// by mistake would pass it; here each listed protocol must deny a real
+// statement. SQL text goes through inspect.AnalyzeSQL under the protocol's
+// dialect, as the codec does, so the operation is the classifier's.
+func TestEveryProtocolDeniesASample(t *testing.T) {
+	sql := func(text string) map[string]string {
+		m := map[string]string{}
+		for _, p := range sqlProtocols {
+			m[p] = text
+		}
+		return m
+	}
+	samples := map[string]map[string]string{
+		"sql-block-destructive-ddl": sql("DROP TABLE customers"),
+		// ClickHouse refuses DELETE and UPDATE without WHERE itself, so the
+		// rule has nothing to stop there.
+		"sql-block-unsafe-write": func() map[string]string {
+			m := sql("DELETE FROM customers")
+			delete(m, "clickhouse")
+			return m
+		}(),
+		"sql-block-grant-changes": sql("GRANT SELECT ON customers TO analyst"),
+		"sql-block-instance-control": {
+			"postgres": "ALTER SYSTEM SET work_mem = '1GB'",
+			"mysql":    "SHUTDOWN",
+			"mssql":    "SHUTDOWN WITH NOWAIT",
+			"oracle":   "ALTER SYSTEM KILL SESSION '12,345'",
+		},
+		"block-deletes": func() map[string]string {
+			m := sql("DELETE FROM customers WHERE id = 1")
+			m["mongodb"] = `{"delete":"customers"}`
+			return m
+		}(),
+	}
+	ops := map[string]inspect.Operation{`{"delete":"customers"}`: inspect.OpDelete}
+	for _, tpl := range load(t).Templates {
+		want, ok := samples[tpl.ID]
+		if !ok {
+			continue
+		}
+		rules, err := policy.NewRules(tpl.Sidecar.Rules)
+		if err != nil {
+			t.Fatalf("%s: %v", tpl.ID, err)
+		}
+		for _, p := range tpl.Protocols {
+			text, ok := want[p]
+			if !ok {
+				t.Errorf("template %q lists %q but has no sample for it", tpl.ID, p)
+				continue
+			}
+			op, ok := ops[text]
+			if !ok {
+				op = inspect.AnalyzeSQL(text, inspect.Protocol(p)).Operation
+			}
+			if !rules.Evaluate(inspect.Statement{Text: text, Operation: op}).Denied {
+				t.Errorf("template %q on %s: %q (%s) was allowed", tpl.ID, p, text, op)
+			}
+		}
+		for p := range want {
+			if !slices.Contains(tpl.Protocols, p) {
+				t.Errorf("template %q denies on %s but does not list it", tpl.ID, p)
+			}
 		}
 	}
 }

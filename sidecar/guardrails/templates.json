@@ -23,12 +23,21 @@
   ],
   "templates": [
     {
-      "id": "pg-block-unsafe-write",
+      "id": "sql-block-unsafe-write",
+      "aliases": [
+        "pg-block-unsafe-write",
+        "mysql-block-unsafe-write",
+        "oracle-block-unsafe-write",
+        "mssql-block-unsafe-write"
+      ],
       "title": "Reinforce WHERE clause",
       "summary": "Blocks UPDATE and DELETE without WHERE clause",
-      "description": "PostgreSQL: block UPDATE/DELETE without WHERE",
+      "description": "Block UPDATE and DELETE without WHERE",
       "protocols": [
-        "postgres"
+        "postgres",
+        "mysql",
+        "mssql",
+        "oracle"
       ],
       "compliance": [
         "soc2",
@@ -65,13 +74,20 @@
       }
     },
     {
-      "id": "pg-block-destructive-ddl",
+      "id": "sql-block-destructive-ddl",
+      "aliases": [
+        "pg-block-destructive-ddl"
+      ],
       "title": "Block DROP and TRUNCATE",
       "summary": "Blocks DROP and TRUNCATE statements",
-      "description": "PostgreSQL: block DROP/TRUNCATE on tables, schemas, databases",
+      "description": "Block DROP and TRUNCATE on tables, schemas and databases",
       "why": "One DROP or TRUNCATE erases a table and its data, and there is no undo. Applications rarely need either at run time.",
       "protocols": [
-        "postgres"
+        "postgres",
+        "mysql",
+        "mssql",
+        "oracle",
+        "clickhouse"
       ],
       "default": true,
       "compliance": [
@@ -151,54 +167,19 @@
       }
     },
     {
-      "id": "mysql-block-unsafe-write",
-      "title": "Reinforce WHERE clause",
-      "summary": "Blocks UPDATE and DELETE without WHERE clause",
-      "description": "MySQL: block UPDATE/DELETE without WHERE",
-      "protocols": [
-        "mysql"
+      "id": "sql-block-grant-changes",
+      "aliases": [
+        "mysql-block-grant-changes"
       ],
-      "compliance": [
-        "soc2",
-        "hipaa",
-        "best_practices"
-      ],
-      "sidecar": {
-        "rules": [
-          {
-            "name": "no-unfiltered-writes",
-            "type": "pattern_match",
-            "operations": [
-              "update",
-              "delete"
-            ],
-            "pattern_regex": "(?is)^\\s*(?:update|delete)\\b(?:\\s+(?:[^\\s;wW][^\\s;]*|[wW](?:[^\\s;hH][^\\s;]*)?|[wW][hH](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE](?:[^\\s;rR][^\\s;]*)?|[wW][hH][eE][rR](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE][rR][eE][^\\s;]+))*\\s*;?\\s*$",
-            "message": "UPDATE and DELETE need a WHERE clause"
-          }
-        ]
-      },
-      "agent": {
-        "input": {
-          "rules": [
-            {
-              "type": "pattern_match",
-              "words": [],
-              "pattern_regex": "(?i)^\\s*(UPDATE|DELETE)\\s+\\S+(?!.*\\bWHERE\\b).*"
-            }
-          ]
-        },
-        "output": {
-          "rules": []
-        }
-      }
-    },
-    {
-      "id": "mysql-block-grant-changes",
       "title": "Block GRANT/REVOKE changes",
       "summary": "Blocks privilege and authentication changes",
-      "description": "MySQL: block privilege and authentication changes",
+      "description": "Block privilege and user changes",
       "protocols": [
-        "mysql"
+        "postgres",
+        "mysql",
+        "mssql",
+        "oracle",
+        "clickhouse"
       ],
       "compliance": [
         "soc2",
@@ -466,53 +447,17 @@
       }
     },
     {
-      "id": "oracle-block-unsafe-write",
-      "title": "Reinforce WHERE clause",
-      "summary": "Blocks UPDATE and DELETE without WHERE clause",
-      "description": "Oracle: block UPDATE/DELETE without WHERE",
-      "protocols": [
-        "oracle"
+      "id": "sql-block-instance-control",
+      "aliases": [
+        "oracle-block-shutdown"
       ],
-      "compliance": [
-        "soc2",
-        "hipaa",
-        "best_practices"
-      ],
-      "sidecar": {
-        "rules": [
-          {
-            "name": "no-unfiltered-writes",
-            "type": "pattern_match",
-            "operations": [
-              "update",
-              "delete"
-            ],
-            "pattern_regex": "(?is)^\\s*(?:update|delete)\\b(?:\\s+(?:[^\\s;wW][^\\s;]*|[wW](?:[^\\s;hH][^\\s;]*)?|[wW][hH](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE](?:[^\\s;rR][^\\s;]*)?|[wW][hH][eE][rR](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE][rR][eE][^\\s;]+))*\\s*;?\\s*$",
-            "message": "UPDATE and DELETE need a WHERE clause"
-          }
-        ]
-      },
-      "agent": {
-        "input": {
-          "rules": [
-            {
-              "type": "pattern_match",
-              "words": [],
-              "pattern_regex": "(?i)^\\s*(UPDATE|DELETE)\\s+\\S+(?!.*\\bWHERE\\b).*"
-            }
-          ]
-        },
-        "output": {
-          "rules": []
-        }
-      }
-    },
-    {
-      "id": "oracle-block-shutdown",
       "title": "Block instance/system control",
       "summary": "Blocks SHUTDOWN, STARTUP, ALTER SYSTEM, ALTER DATABASE",
-      "description": "Oracle: block instance/system control statements",
+      "description": "Block instance and system control statements",
       "protocols": [
+        "postgres",
+        "mysql",
+        "mssql",
         "oracle"
       ],
       "compliance": [
@@ -578,48 +523,6 @@
               "type": "pattern_match",
               "words": [],
               "pattern_regex": "(?i)\\b(UTL_FILE|UTL_HTTP|UTL_SMTP|DBMS_LOB\\.LOADFROMFILE)\\b"
-            }
-          ]
-        },
-        "output": {
-          "rules": []
-        }
-      }
-    },
-    {
-      "id": "mssql-block-unsafe-write",
-      "title": "Reinforce WHERE clause",
-      "summary": "Blocks UPDATE and DELETE without WHERE clause",
-      "description": "MSSQL: block UPDATE/DELETE without WHERE",
-      "protocols": [
-        "mssql"
-      ],
-      "compliance": [
-        "soc2",
-        "hipaa",
-        "best_practices"
-      ],
-      "sidecar": {
-        "rules": [
-          {
-            "name": "no-unfiltered-writes",
-            "type": "pattern_match",
-            "operations": [
-              "update",
-              "delete"
-            ],
-            "pattern_regex": "(?is)^\\s*(?:update|delete)\\b(?:\\s+(?:[^\\s;wW][^\\s;]*|[wW](?:[^\\s;hH][^\\s;]*)?|[wW][hH](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE](?:[^\\s;rR][^\\s;]*)?|[wW][hH][eE][rR](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE][rR][eE][^\\s;]+))*\\s*;?\\s*$",
-            "message": "UPDATE and DELETE need a WHERE clause"
-          }
-        ]
-      },
-      "agent": {
-        "input": {
-          "rules": [
-            {
-              "type": "pattern_match",
-              "words": [],
-              "pattern_regex": "(?i)^\\s*(UPDATE|DELETE)\\s+\\S+(?!.*\\bWHERE\\b).*"
             }
           ]
         },
@@ -1135,7 +1038,8 @@
       "summary": "Blocks cluster-wide deletes",
       "description": "Kubernetes: block cluster-wide deletes",
       "protocols": [
-        "kubernetes"
+        "kubernetes",
+        "kubernetes-eks"
       ],
       "compliance": [
         "soc2",
@@ -1162,7 +1066,8 @@
       "summary": "Blocks interactive shells into pods",
       "description": "Kubernetes: block interactive shells into pods",
       "protocols": [
-        "kubernetes"
+        "kubernetes",
+        "kubernetes-eks"
       ],
       "compliance": [
         "soc2",
@@ -1189,7 +1094,8 @@
       "summary": "Redacts Secret data fields in output",
       "description": "Kubernetes: redact Secret data fields in output",
       "protocols": [
-        "kubernetes"
+        "kubernetes",
+        "kubernetes-eks"
       ],
       "compliance": [
         "soc2"
@@ -1215,7 +1121,8 @@
       "summary": "Blocks cluster lifecycle changes",
       "description": "EKS: block cluster lifecycle changes",
       "protocols": [
-        "kubernetes-eks"
+        "kubernetes-eks",
+        "aws-cli"
       ],
       "compliance": [
         "soc2",
@@ -1275,7 +1182,8 @@
       "summary": "Blocks ClusterRoleBinding creation (escalation)",
       "description": "EKS: block ClusterRoleBinding creation (escalation)",
       "protocols": [
-        "kubernetes-eks"
+        "kubernetes-eks",
+        "kubernetes"
       ],
       "compliance": [
         "soc2",
@@ -2233,183 +2141,6 @@
       }
     },
     {
-      "id": "mysql-block-destructive-ddl",
-      "title": "Block DROP and TRUNCATE",
-      "summary": "Blocks DROP and TRUNCATE statements",
-      "description": "MySQL: block DROP and TRUNCATE",
-      "why": "One DROP or TRUNCATE erases a table and its data, and there is no undo. Applications rarely need either at run time.",
-      "protocols": [
-        "mysql"
-      ],
-      "default": true,
-      "compliance": [
-        "soc2",
-        "hipaa",
-        "pci_dss",
-        "best_practices"
-      ],
-      "sidecar": {
-        "rules": [
-          {
-            "name": "no-destructive-statements",
-            "type": "operation",
-            "operations": [
-              "drop",
-              "truncate"
-            ],
-            "message": "DROP and TRUNCATE are not allowed through the sidecar"
-          }
-        ]
-      },
-      "agent": {
-        "input": {
-          "rules": [
-            {
-              "type": "deny_words_list",
-              "words": [
-                "DROP TABLE",
-                "TRUNCATE",
-                "DROP DATABASE",
-                "DROP SCHEMA"
-              ],
-              "pattern_regex": ""
-            }
-          ]
-        },
-        "output": {
-          "rules": []
-        }
-      }
-    },
-    {
-      "id": "mssql-block-destructive-ddl",
-      "title": "Block DROP and TRUNCATE",
-      "summary": "Blocks DROP and TRUNCATE statements",
-      "description": "SQL Server: block DROP and TRUNCATE",
-      "why": "One DROP or TRUNCATE erases a table and its data, and there is no undo. Applications rarely need either at run time.",
-      "protocols": [
-        "mssql"
-      ],
-      "default": true,
-      "compliance": [
-        "soc2",
-        "hipaa",
-        "pci_dss",
-        "best_practices"
-      ],
-      "sidecar": {
-        "rules": [
-          {
-            "name": "no-destructive-statements",
-            "type": "operation",
-            "operations": [
-              "drop",
-              "truncate"
-            ],
-            "message": "DROP and TRUNCATE are not allowed through the sidecar"
-          }
-        ]
-      },
-      "agent": {
-        "input": {
-          "rules": [
-            {
-              "type": "deny_words_list",
-              "words": [
-                "DROP TABLE",
-                "TRUNCATE",
-                "DROP DATABASE",
-                "DROP SCHEMA"
-              ],
-              "pattern_regex": ""
-            }
-          ]
-        },
-        "output": {
-          "rules": []
-        }
-      }
-    },
-    {
-      "id": "oracle-block-destructive-ddl",
-      "title": "Block DROP and TRUNCATE",
-      "summary": "Blocks DROP and TRUNCATE statements",
-      "description": "Oracle: block DROP and TRUNCATE",
-      "why": "One DROP or TRUNCATE erases a table and its data, and there is no undo. Applications rarely need either at run time.",
-      "protocols": [
-        "oracle"
-      ],
-      "default": true,
-      "compliance": [
-        "soc2",
-        "hipaa",
-        "pci_dss",
-        "best_practices"
-      ],
-      "sidecar": {
-        "rules": [
-          {
-            "name": "no-destructive-statements",
-            "type": "operation",
-            "operations": [
-              "drop",
-              "truncate"
-            ],
-            "message": "DROP and TRUNCATE are not allowed through the sidecar"
-          }
-        ]
-      },
-      "agent": {
-        "input": {
-          "rules": [
-            {
-              "type": "deny_words_list",
-              "words": [
-                "DROP TABLE",
-                "TRUNCATE",
-                "DROP DATABASE",
-                "DROP SCHEMA"
-              ],
-              "pattern_regex": ""
-            }
-          ]
-        },
-        "output": {
-          "rules": []
-        }
-      }
-    },
-    {
-      "id": "ch-block-destructive-ddl",
-      "title": "Block DROP and TRUNCATE",
-      "summary": "Blocks DROP and TRUNCATE statements",
-      "description": "ClickHouse: block DROP and TRUNCATE",
-      "why": "One DROP or TRUNCATE erases a table and its data, and there is no undo. Applications rarely need either at run time.",
-      "protocols": [
-        "clickhouse"
-      ],
-      "default": true,
-      "compliance": [
-        "soc2",
-        "hipaa",
-        "pci_dss",
-        "best_practices"
-      ],
-      "sidecar": {
-        "rules": [
-          {
-            "name": "no-destructive-statements",
-            "type": "operation",
-            "operations": [
-              "drop",
-              "truncate"
-            ],
-            "message": "DROP and TRUNCATE are not allowed through the sidecar"
-          }
-        ]
-      }
-    },
-    {
       "id": "ch-block-system-commands",
       "title": "Block SYSTEM commands",
       "summary": "Blocks SYSTEM statements that stop merges, drop caches or shut down",
@@ -2456,11 +2187,16 @@
       }
     },
     {
-      "id": "mongo-block-deletes",
+      "id": "block-deletes",
       "title": "Block deletes",
-      "summary": "Blocks every delete command",
-      "description": "MongoDB: block delete commands",
+      "summary": "Blocks every DELETE statement and delete command",
+      "description": "Block DELETE statements and delete commands",
       "protocols": [
+        "postgres",
+        "mysql",
+        "mssql",
+        "oracle",
+        "clickhouse",
         "mongodb"
       ],
       "compliance": [

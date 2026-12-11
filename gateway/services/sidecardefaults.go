@@ -30,8 +30,10 @@ import (
 //   - it already has guardrails (its own, bound, or inherited top-level
 //     rules), or opts out with `rules: []`;
 //   - the org has a rule of the template's name with no sidecar rule (one
-//     made from the old web template, or emptied), which is the admin's to
-//     change;
+//     made from the old web template, or emptied), a rule the sidecar would
+//     refuse on that lane, or a rule Hoop manages: each is the admin's or its
+//     manager's to change, and binding it would protect nothing or break the
+//     document;
 //   - binding it would put the sidecar over its license's rule cap. The
 //     free tier runs one guardrail rule per sidecar, so the second listener
 //     of a free sidecar gets none rather than a write the cap refuses.
@@ -46,7 +48,7 @@ func BindDefaultGuardrailsTx(tx *gorm.DB, sc *models.Sidecar, before map[string]
 	if err := lockDefaultsTx(tx, sc.OrgID); err != nil {
 		return err
 	}
-	if err := pruneRemovedDefaultsTx(tx, org, sc); err != nil {
+	if err := pruneRemovedDefaultsTx(tx, org, sc, before); err != nil {
 		return err
 	}
 	// Rules already on a lane: bound items (an imported file's own rules
@@ -79,6 +81,11 @@ func BindDefaultGuardrailsTx(tx *gorm.DB, sc *models.Sidecar, before map[string]
 			return err
 		}
 		if len(rules) == 0 {
+			continue
+		}
+		// A stored rule an admin edited may not run here. Bound, it would
+		// make the sidecar refuse the whole document at its next load.
+		if policy.ValidateRules(rules, true) != nil || len(daemon.ValidateRuleResourcesOnLane(rules, lane)) > 0 {
 			continue
 		}
 		fits, err := defaultFitsCap(tx, sc, lane.Name, rules, licenseData)
@@ -118,12 +125,13 @@ func lockDefaultsTx(tx *gorm.DB, orgID string) error {
 }
 
 // pruneRemovedDefaultsTx unbinds the default templates from the listeners of
-// sc that its configuration no longer has, or that now speak a protocol the
-// template does not run. The plane bound them without being asked, so a
-// removed listener takes them with it; the binding check would otherwise
-// refuse every listener removal. A renamed listener is a new one and gets
-// its default again. Other rules keep the binding check's refusal.
-func pruneRemovedDefaultsTx(tx *gorm.DB, org uuid.UUID, sc *models.Sidecar) error {
+// sc that this write removed, or moved to a protocol the template does not
+// run. The plane bound them without being asked, so a removed listener takes
+// them with it; the binding check would otherwise refuse every listener
+// removal. A listener this write did not change keeps every binding, also
+// one an admin made by hand. A renamed listener is a new one and gets its
+// default again. Other rules keep the binding check's refusal.
+func pruneRemovedDefaultsTx(tx *gorm.DB, org uuid.UUID, sc *models.Sidecar, before map[string]string) error {
 	lanes := ListenerProtocols(sc.Configuration)
 	for _, tpl := range guardrails.Defaults() {
 		targets, err := models.ListGuardrailRuleTargets(tx, org, tpl.ID)
@@ -134,7 +142,8 @@ func pruneRemovedDefaultsTx(tx *gorm.DB, org uuid.UUID, sc *models.Sidecar) erro
 			if t.SidecarID != sc.ID {
 				continue
 			}
-			if proto, ok := lanes[t.ListenerName]; ok && slices.Contains(tpl.Protocols, proto) {
+			proto, ok := lanes[t.ListenerName]
+			if ok && (before[t.ListenerName] == proto || slices.Contains(tpl.Protocols, proto)) {
 				continue
 			}
 			if err := models.RemoveGuardrailRuleListenerTx(tx, org, tpl.ID, t); err != nil {
@@ -182,16 +191,23 @@ func defaultFitsCap(tx *gorm.DB, sc *models.Sidecar, laneName string, rules []po
 // defaultRulesTx returns the sidecar rules the template's guardrail runs in
 // this org: the stored rule of its name when one exists, which an admin may
 // have edited, or else the catalog's. No rules means the stored rule has no
-// sidecar rule to enforce, and binding it would protect nothing.
+// sidecar rule to enforce, and binding it would protect nothing, or that Hoop
+// manages it (a protection profile), and its targets are not the plane's.
 func defaultRulesTx(tx *gorm.DB, orgID string, tpl guardrails.Template) ([]policy.Rule, bool, error) {
-	var stored []struct{ SidecarSpec []byte }
-	err := tx.Raw(`SELECT sidecar_spec FROM private.guardrail_rules WHERE org_id = ? AND name = ?`,
+	var stored []struct {
+		SidecarSpec []byte
+		ManagedBy   *string
+	}
+	err := tx.Raw(`SELECT sidecar_spec, managed_by FROM private.guardrail_rules WHERE org_id = ? AND name = ?`,
 		orgID, tpl.ID).Scan(&stored).Error
 	if err != nil {
 		return nil, false, err
 	}
 	if len(stored) == 0 {
 		return tpl.Sidecar.Rules, false, nil
+	}
+	if stored[0].ManagedBy != nil {
+		return nil, true, nil
 	}
 	spec := stored[0].SidecarSpec
 	if len(spec) == 0 || string(spec) == "null" {
@@ -204,24 +220,64 @@ func defaultRulesTx(tx *gorm.DB, orgID string, tpl guardrails.Template) ([]polic
 	return s.Rules, true, nil
 }
 
-// IsUnchangedDefaultGuardrail reports whether a stored guardrail rule is a
-// catalog default as the plane created it: the name of a default and its
-// sidecar rules unedited. The free plan does not count it, as it does not
-// count the managed rulepacks' rules: the plane added it, not the admin.
-func IsUnchangedDefaultGuardrail(name string, sidecarSpec []byte) bool {
+// IsUnchangedDefaultGuardrail reports whether a guardrail rule is a catalog
+// default as the plane creates it: the name of a default, and both halves,
+// the sidecar rules and the agent rules, as the catalog has them. The free
+// plan does not count it, as it does not count the managed rulepacks' rules:
+// the plane adds it, not the admin. An edit to either half makes it count.
+func IsUnchangedDefaultGuardrail(r *models.GuardRailRules) bool {
 	for _, tpl := range guardrails.Defaults() {
-		if tpl.ID != name {
+		if tpl.ID != r.Name {
 			continue
 		}
 		var s guardrails.Spec
-		if err := json.Unmarshal(sidecarSpec, &s); err != nil {
+		if err := json.Unmarshal(r.SidecarSpec, &s); err != nil {
 			return false
 		}
-		got, err1 := json.Marshal(s)
-		want, err2 := json.Marshal(tpl.Sidecar)
-		return err1 == nil && err2 == nil && string(got) == string(want)
+		input, output, err := catalogAgentHalf(tpl)
+		if err != nil {
+			return false
+		}
+		return sameJSON(s, tpl.Sidecar) && sameJSON(orEmpty(r.Input), input) && sameJSON(orEmpty(r.Output), output)
 	}
 	return false
+}
+
+func orEmpty(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	return m
+}
+
+// sameJSON compares two values by their JSON, which sorts map keys.
+func sameJSON(a, b any) bool {
+	x, err1 := json.Marshal(a)
+	y, err2 := json.Marshal(b)
+	return err1 == nil && err2 == nil && string(x) == string(y)
+}
+
+// catalogAgentHalf returns the agent input and output rules a default's
+// guardrail rule is created with: the catalog's, or empty ones.
+func catalogAgentHalf(tpl guardrails.Template) (input, output map[string]any, err error) {
+	input, output = map[string]any{}, map[string]any{}
+	if len(tpl.Agent) == 0 {
+		return input, output, nil
+	}
+	var agent struct {
+		Input  map[string]any `json:"input"`
+		Output map[string]any `json:"output"`
+	}
+	if err := json.Unmarshal(tpl.Agent, &agent); err != nil {
+		return nil, nil, fmt.Errorf("default guardrail %q: %w", tpl.ID, err)
+	}
+	if agent.Input != nil {
+		input = agent.Input
+	}
+	if agent.Output != nil {
+		output = agent.Output
+	}
+	return input, output, nil
 }
 
 // createDefaultRuleTx creates the template's guardrail rule, with both
@@ -232,21 +288,9 @@ func createDefaultRuleTx(tx *gorm.DB, orgID string, tpl guardrails.Template) err
 	if err != nil {
 		return err
 	}
-	input, output := map[string]any{}, map[string]any{}
-	if len(tpl.Agent) > 0 {
-		var agent struct {
-			Input  map[string]any `json:"input"`
-			Output map[string]any `json:"output"`
-		}
-		if err := json.Unmarshal(tpl.Agent, &agent); err != nil {
-			return fmt.Errorf("default guardrail %q: %w", tpl.ID, err)
-		}
-		if agent.Input != nil {
-			input = agent.Input
-		}
-		if agent.Output != nil {
-			output = agent.Output
-		}
+	input, output, err := catalogAgentHalf(tpl)
+	if err != nil {
+		return err
 	}
 	row := &models.GuardRailRules{
 		ID: uuid.NewString(), OrgID: orgID, Name: tpl.ID, Description: tpl.Description,

@@ -321,6 +321,7 @@ export default function GuardrailFields({ editor }) {
     agentBlocked,
     agentBound,
     agentHalfDiffers,
+    listenerBlocked,
   } = editor
   const isFreeLicense = useUserStore((s) => s.isFreeLicense)
   // Read once: clearing a binding while editing must not hide its section.
@@ -397,7 +398,7 @@ export default function GuardrailFields({ editor }) {
         title="Distribute to listeners"
         description="Pick these first: the rule types below narrow to what every listener you choose can run."
       >
-        <SidecarTargetPicker value={targets} onChange={setTargets} />
+        <SidecarTargetPicker value={targets} onChange={setTargets} listenerBlocked={listenerBlocked} />
       </SectionRow>
 
       <SectionRow

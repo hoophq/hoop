@@ -42,7 +42,11 @@ const AGENT_LABELS = {
 
 export const catalogProtocolLabel = (p) => AGENT_LABELS[p] ?? protocolLabel(p)
 
-export const findTemplate = (id) => (id ? (TEMPLATES.find((t) => t.id === id) ?? null) : null)
+// A template's old names (aliases) still resolve: ?template= links and rules
+// made before it covered more than one protocol carry them.
+const namesOf = (t) => [t.id, ...(t.aliases ?? [])]
+
+export const findTemplate = (id) => (id ? (TEMPLATES.find((t) => namesOf(t).includes(id)) ?? null) : null)
 
 // What the gallery offers. Agent-only templates show only when the org runs
 // agents: a sidecar-only org cannot bind them anywhere.
@@ -91,6 +95,13 @@ export function templateToGuardrail(t, extra = {}) {
   }
 }
 
+// A SidecarTargetPicker listenerBlocked for a template: a listener of a
+// protocol the template does not run on is offered disabled, with the reason.
+export const templateListenerBlocked = (t) => {
+  const runsOn = t.protocols.map(catalogProtocolLabel).join(', ')
+  return (_sc, l) => (t.protocols.includes(l.protocol) ? null : `This template runs on ${runsOn}`)
+}
+
 // The free plan's one Guardrail: a default the control plane bound to a new
 // listener, unedited, does not count (the API marks it catalog_default).
 export const countsTowardFreePlan = (guardrail) => !guardrail.catalog_default
@@ -115,6 +126,7 @@ export function agentTemplatesForSubtype(subtype) {
   const protocol = protocolOfSubtype(subtype)
   return TEMPLATES.filter((t) => t.agent && t.protocols.includes(protocol)).map((t) => ({
     name: t.id,
+    names: namesOf(t),
     title: t.title,
     cardDescription: t.summary,
   }))

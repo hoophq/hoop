@@ -44,9 +44,13 @@ type Template struct {
 	// ID is the template's name, unique across the catalog. It becomes the
 	// guardrail rule's name when the template is applied, and older web
 	// app links (?template=) carry it.
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Summary string `json:"summary"`
+	ID string `json:"id"`
+	// Aliases are names this template had before it covered more than one
+	// protocol. Rules and ?template= links made under an old name still
+	// find it.
+	Aliases []string `json:"aliases,omitempty"`
+	Title   string   `json:"title"`
+	Summary string   `json:"summary"`
 	// Description is stored on the guardrail rule it creates.
 	Description string `json:"description,omitempty"`
 	// Why says what the rule prevents. Required on a default.

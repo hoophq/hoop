@@ -9,6 +9,7 @@ import {
   filterTemplates,
   findTemplate,
   sortTemplates,
+  templateListenerBlocked,
   templatePayload,
 } from '@/features/GuardrailCatalog/catalog'
 import { lanesFor } from '@/pages/Sidecars/rules'
@@ -26,7 +27,18 @@ describe('guardrail catalog', () => {
       expect(t.why, t.id).toBeTruthy()
       expect(t.sidecar?.rules?.length, t.id).toBeGreaterThan(0)
     }
-    expect(findTemplate('pg-block-destructive-ddl')?.default).toBe(true)
+    expect(findTemplate('sql-block-destructive-ddl')?.default).toBe(true)
+  })
+
+  it('blocks a listener of a protocol the template does not run on', () => {
+    const blocked = templateListenerBlocked(findTemplate('sql-block-destructive-ddl'))
+    expect(blocked(null, { protocol: 'mysql' })).toBeNull()
+    expect(blocked(null, { protocol: 'http' })).toMatch(/^This template runs on PostgreSQL, MySQL/)
+  })
+
+  it('finds a template by an old name', () => {
+    expect(findTemplate('mysql-block-unsafe-write')?.id).toBe('sql-block-unsafe-write')
+    expect(findTemplate('pg-block-destructive-ddl')?.protocols).toContain('mysql')
   })
 
   it('hides agent-only templates without agents', () => {
@@ -60,11 +72,11 @@ describe('guardrail catalog', () => {
       'Blocks DELETE requests to /**',
     )
     expect(describeRule({ type: 'operation', operations: [] })).toBeNull()
-    expect(describeTemplate(findTemplate('pg-block-destructive-ddl'))).toEqual(['Blocks DROP and TRUNCATE'])
+    expect(describeTemplate(findTemplate('sql-block-destructive-ddl'))).toEqual(['Blocks DROP and TRUNCATE'])
   })
 
   it('builds the create payload from a template', () => {
-    const t = findTemplate('pg-block-destructive-ddl')
+    const t = findTemplate('sql-block-destructive-ddl')
     const targets = [{ sidecar_id: 's1', listener_name: 'appdb' }]
     const body = templatePayload(t, { targets })
     expect(body.name).toBe(t.id)
@@ -86,7 +98,7 @@ describe('guardrail catalog', () => {
         ],
       },
     }
-    expect(lanesFor(findTemplate('pg-block-destructive-ddl'), sidecar, ['appdb', 'api'])).toEqual(['appdb'])
+    expect(lanesFor(findTemplate('sql-block-destructive-ddl'), sidecar, ['appdb', 'api'])).toEqual(['appdb'])
   })
 
   it('says a deferred match flags instead of blocking', () => {
@@ -97,7 +109,7 @@ describe('guardrail catalog', () => {
   })
 
   it('does not count an unedited default toward the free plan', () => {
-    expect(countsTowardFreePlan({ name: 'pg-block-destructive-ddl', catalog_default: true })).toBe(false)
+    expect(countsTowardFreePlan({ name: 'sql-block-destructive-ddl', catalog_default: true })).toBe(false)
     expect(countsTowardFreePlan({ name: 'mine' })).toBe(true)
   })
 })

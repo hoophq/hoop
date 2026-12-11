@@ -11,8 +11,8 @@ import GuardrailGallery from '@/features/GuardrailCatalog/GuardrailGallery'
 import TemplateDetail from '@/features/GuardrailCatalog/TemplateDetail'
 import {
   availableTemplates,
-  catalogProtocolLabel,
   countsTowardFreePlan,
+  templateListenerBlocked,
   templatePayload,
 } from '@/features/GuardrailCatalog/catalog'
 import { useAgentsEnabled } from '@/modes/agents'
@@ -47,10 +47,8 @@ function TemplateModal({ template, onClose, existing, atFreeLimit }) {
   const submitting = useGuardrailsStore((s) => s.submitting)
   const [picked, setTargets] = useState(null)
   const targets = picked ?? matchingTargets(sidecars, template)
-  const runsOn = template.protocols.map(catalogProtocolLabel).join(', ')
   // A listener of another protocol would make the gateway refuse the save.
-  const listenerBlocked = (_sc, l) =>
-    template.protocols.includes(l.protocol) ? null : `This template runs on ${runsOn}`
+  const listenerBlocked = useMemo(() => templateListenerBlocked(template), [template])
   const customize = () => navigate(`/guardrails/new?template=${encodeURIComponent(template.id)}`)
 
   const add = async () => {
@@ -63,7 +61,10 @@ function TemplateModal({ template, onClose, existing, atFreeLimit }) {
       })
       return
     }
-    showSnackbar({ level: 'success', text: `Guardrail "${template.id}" added.` })
+    showSnackbar({
+      level: 'success',
+      text: `Guardrail "${template.id}" added.`,
+    })
     navigate('/guardrails')
   }
 

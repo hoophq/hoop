@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { templateListenerBlocked } from '@/features/GuardrailCatalog/catalog'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import { showSnackbar } from '@/utils/snackbar'
 import { AGENT_GUARDRAIL_TYPES, guardrailAgentBlockers } from '@/utils/ruleSupport'
@@ -101,7 +102,7 @@ const statementsOf = (rules) =>
   JSON.stringify(rules.filter((r) => r.direction === 'input').map(({ key: _key, ...r }) => r))
 
 // Shared by the rule page and the sidecar dialog. `targets` seeds a new rule's listeners.
-export function useGuardrailEditor({ guardrail, id, isEdit, targets: seed = [], onSaved, onDeleted }) {
+export function useGuardrailEditor({ guardrail, template, id, isEdit, targets: seed = [], onSaved, onDeleted }) {
   const submitting = useGuardrailsStore((s) => s.submitting)
   const createGuardrail = useGuardrailsStore((s) => s.createGuardrail)
   const updateGuardrail = useGuardrailsStore((s) => s.updateGuardrail)
@@ -124,6 +125,13 @@ export function useGuardrailEditor({ guardrail, id, isEdit, targets: seed = [], 
     input: !isEdit && guardrail?.sidecar_spec?.rules && guardrail?.input?.rules?.length ? guardrail.input : null,
     statements: statementsOf(rules),
   }))
+  // While the rules are still the template's, the template's protocols decide
+  // which listeners fit. Edited rules decide for themselves (the type list).
+  const asTemplate = Boolean(template) && statementsOf(rules) === seeded.statements
+  const listenerBlocked = useMemo(
+    () => (asTemplate ? templateListenerBlocked(template) : undefined),
+    [asTemplate, template],
+  )
 
   // A sidecar refuses at startup a rule type its lane cannot read, so the
   // type list narrows to what every bound lane accepts.
@@ -212,6 +220,7 @@ export function useGuardrailEditor({ guardrail, id, isEdit, targets: seed = [], 
 
   return {
     isEdit,
+    listenerBlocked,
     name,
     setName,
     description,

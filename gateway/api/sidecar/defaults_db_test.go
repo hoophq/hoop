@@ -19,7 +19,7 @@ import (
 // DES-267: a new listener gets its protocol's default guardrail from the
 // catalog, once, and removing it sticks.
 
-const pgDefault = "pg-block-destructive-ddl"
+const pgDefault = "sql-block-destructive-ddl"
 
 func guardrailTargets(t *testing.T, rule string) []string {
 	t.Helper()
@@ -182,4 +182,57 @@ func TestCreateAnswersWithTheDefaultAndAnUntouchedConfiguration(t *testing.T) {
 	cfg, err := json.Marshal(resp.Configuration)
 	require.NoError(t, err)
 	assert.NotContains(t, string(cfg), "guardrails", "the cap probe must not write into the stored listener")
+}
+
+// A save that leaves a listener as it was keeps every binding on it, also a
+// default an admin bound by hand to a lane of another protocol.
+func TestAnUnchangedListenerKeepsAHandBinding(t *testing.T) {
+	startSwitchDB(t)
+	sc := newSidecar(t, "handbound")
+	body := `{"listeners":[
+		{"name":"appdb","protocol":"postgres","listen":"127.0.0.1:15432","upstream":"db:5432"},
+		{"name":"api","protocol":"http","listen":"127.0.0.1:18080","upstream":"api:80"}]}`
+
+	w, _ := callAdmin(t, Put, http.MethodPut, sc.ID, body)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, []string{"appdb"}, guardrailTargets(t, pgDefault))
+	require.NoError(t, models.SetGuardrailRuleListeners(models.DB, uuid.MustParse(switchOrgID), pgDefault,
+		[]models.SidecarRuleTarget{{SidecarID: sc.ID, ListenerName: "appdb"}, {SidecarID: sc.ID, ListenerName: "api"}}))
+
+	w, _ = callAdmin(t, Put, http.MethodPut, sc.ID, body)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.ElementsMatch(t, []string{"appdb", "api"}, guardrailTargets(t, pgDefault))
+}
+
+// A stored rule of the default's name that the sidecar refuses is not bound:
+// the sidecar would refuse the whole document at its next load.
+func TestAStoredDefaultTheSidecarRefusesIsNotBound(t *testing.T) {
+	startSwitchDB(t)
+	require.NoError(t, models.UpsertGuardRailRuleWithConnections(&models.GuardRailRules{
+		OrgID: switchOrgID, ID: uuid.NewString(), Name: pgDefault,
+		Input: map[string]any{"rules": []any{}}, Output: map[string]any{"rules": []any{}},
+		SidecarSpec: []byte(`{"rules":[{"name":"x","type":"pattern_match","pattern_regex":"(?!DROP)"}]}`),
+	}, nil, true))
+	sc := newSidecar(t, "refused")
+
+	w, _ := callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[{"name":"appdb","protocol":"postgres","listen":"127.0.0.1:15432","upstream":"db:5432"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Empty(t, guardrailTargets(t, pgDefault))
+}
+
+// A rule Hoop manages (a protection profile) keeps the targets its manager
+// gave it, even when it has the default's name.
+func TestAManagedRuleOfTheDefaultsNameIsNotBound(t *testing.T) {
+	startSwitchDB(t)
+	managed := "protection-profile"
+	require.NoError(t, models.UpsertGuardRailRuleWithConnections(&models.GuardRailRules{
+		OrgID: switchOrgID, ID: uuid.NewString(), Name: pgDefault, ManagedBy: &managed,
+		Input: map[string]any{"rules": []any{}}, Output: map[string]any{"rules": []any{}},
+		SidecarSpec: []byte(`{"rules":[{"name":"no-drops","type":"operation","operations":["drop"]}]}`),
+	}, nil, true))
+	sc := newSidecar(t, "managed")
+
+	w, _ := callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[{"name":"appdb","protocol":"postgres","listen":"127.0.0.1:15432","upstream":"db:5432"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Empty(t, guardrailTargets(t, pgDefault))
 }

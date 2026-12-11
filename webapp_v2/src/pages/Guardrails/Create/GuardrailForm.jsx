@@ -17,14 +17,14 @@ import classes from './Create.module.css'
 
 // Page shell around GuardrailFields; the sidecar dialog shares the editor and fields.
 
-function FormFields({ guardrail, id, isEdit }) {
+function FormFields({ guardrail, template, id, isEdit }) {
   const navigate = useNavigate()
   const { ref: sentinelRef, inViewport: headerInView } = useInViewport()
   const [deleteOpened, deleteModal] = useDisclosure(false)
   const isFreeLicense = useUserStore((s) => s.isFreeLicense)
   const back = () => navigate(isEdit ? '/guardrails' : '/guardrails/new')
   const done = () => navigate('/guardrails')
-  const editor = useGuardrailEditor({ guardrail, id, isEdit, onSaved: done, onDeleted: done })
+  const editor = useGuardrailEditor({ guardrail, template, id, isEdit, onSaved: done, onDeleted: done })
 
   const handleDelete = async () => {
     await editor.remove()
@@ -148,6 +148,7 @@ export default function GuardrailForm() {
     <FormFields
       key={isEdit ? (active?.id ?? id) : template ? `template-${template.id}` : 'new'}
       guardrail={isEdit ? active : seededGuardrail}
+      template={template}
       id={id}
       isEdit={isEdit}
     />

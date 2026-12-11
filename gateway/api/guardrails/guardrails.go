@@ -47,6 +47,20 @@ func countRules(ruleMap map[string]any) int {
 	return len(list)
 }
 
+// countedOSSRules counts the org's guardrail rules the OSS limit counts: not
+// a rulepack's, not an unedited catalog default (the plane added it, not the
+// admin), and not the rule exceptID.
+func countedOSSRules(orgID, exceptID string) (int, error) {
+	rules, err := models.ListGuardRailRules(orgID, models.GuardRailListOption{IncludeAllRulepackOwned: false})
+	if err != nil {
+		return 0, err
+	}
+	rules = slices.DeleteFunc(rules, func(r *models.GuardRailRules) bool {
+		return r.ID == exceptID || services.IsUnchangedDefaultGuardrail(r)
+	})
+	return len(rules), nil
+}
+
 func validateOssRulesLimitations(req *openapi.GuardRailRuleRequest) error {
 	if countRules(req.Input) > 1 {
 		return fmt.Errorf("input rules are limited to 1 rule in OSS version")
@@ -76,18 +90,12 @@ func Post(c *gin.Context) {
 	}
 
 	if getLicenseType(ctx) == license.OSSType {
-		rules, err := models.ListGuardRailRules(ctx.GetOrgID(), models.GuardRailListOption{
-			IncludeAllRulepackOwned: false,
-		})
+		counted, err := countedOSSRules(ctx.GetOrgID(), "")
 		if err != nil {
 			httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed listing guardrail rules: %v", err)
 			return
 		}
-		// A default the plane added, unedited, is not the admin's rule.
-		rules = slices.DeleteFunc(rules, func(r *models.GuardRailRules) bool {
-			return services.IsUnchangedDefaultGuardrail(r.Name, r.SidecarSpec)
-		})
-		if len(rules) >= 1 {
+		if counted >= 1 {
 			c.JSON(http.StatusForbidden, gin.H{"message": "guardrail rules are limited to 1 rule in OSS version"})
 			return
 		}
@@ -160,7 +168,7 @@ func Post(c *gin.Context) {
 			ConnectionIDs:  rule.ConnectionIDs,
 			Attributes:     req.Attributes,
 			SidecarSpec:    req.SidecarSpec,
-			CatalogDefault: services.IsUnchangedDefaultGuardrail(rule.Name, req.SidecarSpec),
+			CatalogDefault: services.IsUnchangedDefaultGuardrail(rule),
 			SidecarTargets: targets,
 			CreatedAt:      rule.CreatedAt,
 			UpdatedAt:      rule.UpdatedAt,
@@ -230,6 +238,23 @@ func Put(c *gin.Context) {
 		return
 	}
 
+	// An edit that turns an uncounted default into the admin's own rule must
+	// fit the limit, as a new rule must.
+	if getLicenseType(ctx) == license.OSSType && services.IsUnchangedDefaultGuardrail(existing) &&
+		!services.IsUnchangedDefaultGuardrail(&models.GuardRailRules{
+			Name: req.Name, SidecarSpec: bind.EffectiveSpec(), Input: req.Input, Output: req.Output,
+		}) {
+		counted, err := countedOSSRules(ctx.GetOrgID(), existing.ID)
+		if err != nil {
+			httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed listing guardrail rules: %v", err)
+			return
+		}
+		if counted >= 1 {
+			c.JSON(http.StatusForbidden, gin.H{"message": "guardrail rules are limited to 1 rule in OSS version"})
+			return
+		}
+	}
+
 	rule := &models.GuardRailRules{
 		OrgID:       ctx.GetOrgID(),
 		ID:          ruleID,
@@ -282,7 +307,7 @@ func Put(c *gin.Context) {
 			ConnectionIDs:  rule.ConnectionIDs,
 			Attributes:     req.Attributes,
 			SidecarSpec:    rule.SidecarSpec,
-			CatalogDefault: services.IsUnchangedDefaultGuardrail(rule.Name, rule.SidecarSpec),
+			CatalogDefault: services.IsUnchangedDefaultGuardrail(rule),
 			SidecarTargets: targets,
 			CreatedAt:      rule.CreatedAt,
 			UpdatedAt:      rule.UpdatedAt,
@@ -329,7 +354,7 @@ func List(c *gin.Context) {
 			ConnectionIDs:  rule.ConnectionIDs,
 			Attributes:     rule.Attributes,
 			SidecarSpec:    rule.SidecarSpec,
-			CatalogDefault: services.IsUnchangedDefaultGuardrail(rule.Name, rule.SidecarSpec),
+			CatalogDefault: services.IsUnchangedDefaultGuardrail(rule),
 			SidecarTargets: targets[rule.Name],
 			CreatedAt:      rule.CreatedAt,
 			UpdatedAt:      rule.UpdatedAt,
@@ -375,7 +400,7 @@ func Get(c *gin.Context) {
 			ConnectionIDs:  rule.ConnectionIDs,
 			Attributes:     rule.Attributes,
 			SidecarSpec:    rule.SidecarSpec,
-			CatalogDefault: services.IsUnchangedDefaultGuardrail(rule.Name, rule.SidecarSpec),
+			CatalogDefault: services.IsUnchangedDefaultGuardrail(rule),
 			SidecarTargets: targets,
 			CreatedAt:      rule.CreatedAt,
 			UpdatedAt:      rule.UpdatedAt,
