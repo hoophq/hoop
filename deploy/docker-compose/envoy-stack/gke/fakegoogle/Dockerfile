@@ -4,7 +4,7 @@
 # Build via compose: docker compose -f docker-compose.yml \
 #   -f gke/docker-compose.gke.yml build fake-google
 
-FROM golang:1.26-alpine AS build
+FROM golang:1.26.12-alpine AS build
 WORKDIR /src
 COPY go.mod main.go ./
 RUN CGO_ENABLED=0 go build -ldflags "-s -w" -o /out/fakegoogle .

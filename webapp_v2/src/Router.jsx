@@ -9,11 +9,8 @@ import { RULE_KIND_ANALYZER } from '@/utils/ruleTraffic'
 
 // Auth pages
 import Login from '@/pages/Auth/Login'
-import Signup from '@/pages/Auth/Signup'
 import Setup from '@/pages/Auth/Setup'
-import Register from '@/pages/Auth/Register'
 import AuthCallback from '@/pages/Auth/Callback'
-import SignupCallback from '@/pages/Auth/SignupCallback'
 import Logout from '@/pages/Auth/Logout'
 import UpgradePlan from '@/pages/UpgradePlan'
 import SlackNewUser from '@/pages/Slack/NewUser'
@@ -27,6 +24,7 @@ import Resources from '@/pages/Resources'
 import ConfigureResource from '@/pages/Resources/Configure'
 import ResourceSetup from '@/pages/Resources/Setup'
 import ResourceAddRole from '@/pages/Resources/Setup/AddRole'
+import ResourceUnsupported from '@/pages/Resources/Setup/UnsupportedResource'
 import ResourceCatalog from '@/pages/Resources/Catalog'
 import SettingsInfrastructure from '@/pages/Settings/Infrastructure'
 import SettingsLicense from '@/pages/Settings/License'
@@ -94,7 +92,7 @@ function ReviewsRedirect() {
  * The route table (the wrappers come from src/modes/gateway.jsx):
  *   - `Page`: the shell a React page renders in (ProtectedRoute + Layout).
  *   - `Guard`: a React route without the shell (onboarding).
- *   - `Home`, `Onboarding`, `CatchAll`: the ClojureScript leaves.
+ *   - `Home`: '/' goes to the terminal. `CatchAll`: the ClojureScript leaf.
  *
  * The analyzer form is chosen per rule with <ByRuleTraffic>, since one org can
  * have both agent and sidecar traffic. Guardrails and masking have one form each.
@@ -105,17 +103,18 @@ function ReviewsRedirect() {
  *   3. Delete the corresponding panel from app.cljs
  */
 function Router() {
-  const { Page, Guard, Home, Onboarding, CatchAll } = gateway
+  const { Page, Guard, Home, CatchAll } = gateway
   return (
     <Routes>
       {/* Public Auth Routes — no Layout, no auth required */}
       <Route path="/login" element={<Login />} />
-      <Route path="/signup" element={<Signup />} />
       <Route path="/setup" element={<Setup />} />
-      <Route path="/register" element={<Register />} />
       <Route path="/auth/callback" element={<AuthCallback />} />
-      <Route path="/signup/callback" element={<SignupCallback />} />
-      {/* CLJS still navigates to :logout-hoop and :idplogin-hoop: their bidi entries stay. */}
+      {/* Old sign-up paths. Setup sends an instance that has users to /login,
+          and a multi-tenant login creates the org at the IdP callback. */}
+      <Route path="/signup" element={<Navigate to="/setup" replace />} />
+      <Route path="/register" element={<Navigate to="/setup" replace />} />
+      <Route path="/signup/callback" element={<AuthCallback />} />
       <Route path="/logout" element={<Logout />} />
       <Route path="/idplogin" element={<Login promptLogin />} />
 
@@ -239,8 +238,6 @@ function Router() {
         }
       />
 
-      {/* The CLJS :resources and :configure-resource panels stay until ENG-922,
-          so a rollback is reverting these routes. */}
       <Route
         path="/resources"
         element={
@@ -257,7 +254,6 @@ function Router() {
           </Page>
         }
       />
-      {/* Families not ported yet keep the CLJS :resource-setup-new panel. */}
       <Route
         path="/resources/new"
         element={
@@ -267,11 +263,15 @@ function Router() {
                 <ResourceSetup />
               </Page>
             }
-            cljs={CatchAll}
+            unsupported={
+              <Page adminOnly>
+                <ResourceUnsupported />
+              </Page>
+            }
           />
         }
       />
-      {/* Families not ported yet keep the CLJS :add-role-to-resource panel. */}
+      {/* A subtype outside REACT_SETUP_SUBTYPES keeps the CLJS :add-role-to-resource panel (ENG-1427). */}
       <Route
         path="/resources/:resourceName/add-role"
         element={
@@ -722,8 +722,6 @@ function Router() {
           </Page>
         }
       />
-      {/* The CLJS AWS Connect panels stay until ENG-922, so a rollback is
-          reverting these routes. */}
       <Route
         path="/integrations/aws-connect"
         element={
@@ -741,9 +739,7 @@ function Router() {
         }
       />
 
-      {/* Onboarding: no shell (the :auth layout in the legacy app). The CLJS
-          :onboarding panels and the splat below stay until ENG-922, so a
-          rollback is reverting these routes. */}
+      {/* Onboarding: no shell (the :auth layout in the legacy app). */}
       <Route
         path="/onboarding"
         element={
@@ -780,7 +776,7 @@ function Router() {
                 <ResourceSetup onboarding />
               </Guard>
             }
-            cljs={
+            unsupported={
               <Guard adminOnly>
                 <OnboardingUnsupportedResource />
               </Guard>
@@ -812,7 +808,7 @@ function Router() {
           </Guard>
         }
       />
-      <Route path="/onboarding/*" element={Onboarding} />
+      <Route path="/onboarding/*" element={<Navigate to="/onboarding" replace />} />
 
       <Route
         path="/upgrade-plan"

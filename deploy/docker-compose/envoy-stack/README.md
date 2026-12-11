@@ -43,7 +43,7 @@ Needs `docker`, `curl`, `openssl`, `python3` and Go. `run.sh` builds
 to both. When `go env GOPRIVATE` is empty, `run.sh` sets it to the two
 modules. The image,
 `sidecar/Dockerfile.prebuilt`, only copies the binary, so the Docker build
-fetches no module and holds no credential. Go must be 1.26.10 or newer, the
+fetches no module and holds no credential. Go must be 1.26.12 or newer, the
 version every module in `sidecar/` declares; `GOTOOLCHAIN=auto`, the default,
 fetches it.
 

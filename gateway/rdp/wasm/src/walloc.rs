@@ -2,11 +2,6 @@
 
 use std::mem::MaybeUninit;
 
-
-/// Set the global allocator to the WebAssembly optimized one.
-#[global_allocator]
-static ALLOC: wee_alloc::WeeAlloc = wee_alloc::WeeAlloc::INIT;
-
 /// WebAssembly export that allocates a pointer (linear memory offset) that can
 /// be used for a string.
 ///

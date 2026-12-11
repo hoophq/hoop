@@ -17,6 +17,7 @@ import { openSupport } from '@/utils/support'
 // Wider than the global banner's 30 days: renewal happens here.
 const EXPIRATION_WARNING_DAYS = 90
 const SUPPORT_MESSAGE = 'I want to renew my hoop license'
+const HELP_URL = 'https://help.hoop.dev/'
 
 function licenseTypeLabel(type) {
   if (type === 'enterprise') return 'Enterprise License'
@@ -114,7 +115,7 @@ function SettingsLicense() {
           <Button
             variant="subtle"
             component="a"
-            href="https://help.hoop.dev/"
+            href={HELP_URL}
             target="_blank"
             rel="noopener noreferrer"
           >
@@ -212,7 +213,7 @@ function SettingsLicense() {
             License Management documentation
           </Anchor>
           {' '}or{' '}
-          <Anchor href="https://help.hoop.dev/" target="_blank" size="xs">
+          <Anchor href={HELP_URL} target="_blank" rel="noopener noreferrer" size="xs">
             contact us
           </Anchor>
           .

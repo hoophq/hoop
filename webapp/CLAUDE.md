@@ -4,6 +4,7 @@
 
 ## Commands
 - Dev (shadow-cljs on :8280): `cd webapp && npm run dev`
+- Tests (headless Chrome, needs Chrome or `CHROME_BIN`): `cd webapp && npm test`
 - Build bundle into the gateway: `make build-dev-webapp` (from repo root)
 - After a CLJS change, hard-reload the browser tab (Vite proxies the bundle and can't HMR it)
 

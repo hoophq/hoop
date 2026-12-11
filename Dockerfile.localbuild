@@ -23,7 +23,7 @@ RUN cargo build --release && \
     install -D target/release/agentrs /out/hoop_rs
 
 # ---- Stage 2: build hoop (Go multi-call binary) ---------------------------
-FROM golang:1.26-bookworm AS go-build
+FROM golang:1.26.12-bookworm AS go-build
 WORKDIR /src
 # The whole workspace is needed (go.work references every module). The RDP
 # parser wasm is committed and embedded via go:embed, so no wasm toolchain is

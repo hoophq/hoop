@@ -359,7 +359,11 @@ func (m firstRunModel) render() string {
 		introText = "Welcome to hoop sidecar. First, connect it: log in to hoop and start free, " +
 			"or use the Enterprise version with your own Control Plane or a license."
 	case m.managed != nil:
-		introText = "Connected to hoop as " + m.managed.Name + ". Now set up what it protects: " +
+		who := "Connected to hoop as " + m.managed.Name
+		if m.managed.Name == "" {
+			who = "Connected to " + hostOf(m.managed.URL)
+		}
+		introText = who + ". Now set up what it protects: " +
 			"the config stays in a file on this machine, and hoop shows it. " +
 			"Configured it in the web app instead? It starts here as soon as hoop has it."
 	}
