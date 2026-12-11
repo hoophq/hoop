@@ -12,7 +12,7 @@ export default function FeatureRules({ sidecar, listener = null, editable = fals
   const refreshSidecar = useSidecarStore((s) => s.refreshSidecar)
   // The feature outlives `opened`, so a closing dialog keeps its copy.
   const [picker, setPicker] = useState({ feature: null, opened: false })
-  const [form, setForm] = useState({ feature: null, rule: null, opened: false })
+  const [form, setForm] = useState({ feature: null, rule: null, template: null, opened: false })
 
   const refresh = () =>
     refreshSidecar(sidecar.id).catch(() => {
@@ -24,7 +24,7 @@ export default function FeatureRules({ sidecar, listener = null, editable = fals
     editable && targetLanes(sidecar, listener).length > 0
       ? {
           onAdd: (key) => setPicker({ feature: FEATURES[key], opened: true }),
-          onEdit: (key, rule) => setForm({ feature: FEATURES[key], rule, opened: true }),
+          onEdit: (key, rule) => setForm({ feature: FEATURES[key], rule, template: null, opened: true }),
           addBlocked: (key) => addBlocked(sidecar, listener, key),
         }
       : undefined
@@ -47,7 +47,11 @@ export default function FeatureRules({ sidecar, listener = null, editable = fals
             onClose={() => setPicker((p) => ({ ...p, opened: false }))}
             onCreate={() => {
               setPicker((p) => ({ ...p, opened: false }))
-              setForm({ feature: picker.feature, rule: null, opened: true })
+              setForm({ feature: picker.feature, rule: null, template: null, opened: true })
+            }}
+            onCustomize={(template) => {
+              setPicker((p) => ({ ...p, opened: false }))
+              setForm({ feature: picker.feature, rule: null, template, opened: true })
             }}
             onSaved={refresh}
           />
@@ -55,6 +59,7 @@ export default function FeatureRules({ sidecar, listener = null, editable = fals
             opened={form.opened}
             feature={form.feature}
             rule={form.rule}
+            template={form.template}
             sidecar={sidecar}
             listener={listener}
             onClose={() => setForm((f) => ({ ...f, opened: false }))}

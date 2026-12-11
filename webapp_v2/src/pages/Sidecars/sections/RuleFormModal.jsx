@@ -9,7 +9,8 @@ import DataMaskingFields from '@/pages/Features/DataMasking/Create/DataMaskingFi
 import { useDataMaskingEditor } from '@/pages/Features/DataMasking/Create/useDataMaskingEditor'
 import GuardrailFields from '@/pages/Guardrails/Create/GuardrailFields'
 import { useGuardrailEditor } from '@/pages/Guardrails/Create/useGuardrailEditor'
-import { RULE_APIS, lanesAsTargets, ruleErrorMessage, targetLanes } from '../rules'
+import { templateToGuardrail } from '@/features/GuardrailCatalog/catalog'
+import { RULE_APIS, lanesAsTargets, lanesFor, ruleErrorMessage, targetLanes } from '../rules'
 
 function Footer({ editor, onCancel }) {
   return (
@@ -25,9 +26,9 @@ function Footer({ editor, onCancel }) {
 }
 
 // One body per feature, so the hook never changes under a mounted dialog.
-function GuardrailBody({ stored, targets, onSaved, onCancel }) {
+function GuardrailBody({ stored, seed, targets, onSaved, onCancel }) {
   const editor = useGuardrailEditor({
-    guardrail: stored,
+    guardrail: stored ?? seed,
     id: stored?.id,
     isEdit: Boolean(stored),
     targets,
@@ -76,7 +77,7 @@ function AnalyzerBody({ stored, targets, onSaved, onCancel }) {
 const BODIES = { guardrails: GuardrailBody, 'data-masking': DataMaskingBody, 'ai-analyzer': AnalyzerBody }
 
 // A binding only names the rule, so an edit finds the record in the list first.
-function Form({ feature, sidecar, listener, ruleName, onClose, onSaved }) {
+function Form({ feature, sidecar, listener, ruleName, template, onClose, onSaved }) {
   const api = RULE_APIS[feature.key]
   const [stored, setStored] = useState(null)
   const [status, setStatus] = useState(ruleName ? 'loading' : 'ready')
@@ -103,10 +104,12 @@ function Form({ feature, sidecar, listener, ruleName, onClose, onSaved }) {
     }
   }, [api, ruleName])
 
-  const targets = useMemo(
-    () => lanesAsTargets(sidecar, targetLanes(sidecar, listener, feature.key)),
-    [sidecar, listener, feature.key],
-  )
+  // A template lands on the lanes that run its protocols.
+  const targets = useMemo(() => {
+    const lanes = targetLanes(sidecar, listener, feature.key)
+    return lanesAsTargets(sidecar, template ? lanesFor(template, sidecar, lanes) : lanes)
+  }, [sidecar, listener, feature.key, template])
+  const seed = useMemo(() => (template ? templateToGuardrail(template) : null), [template])
   const Body = BODIES[feature.key]
 
   if (status === 'loading') return <PageLoader h={300} />
@@ -117,10 +120,10 @@ function Form({ feature, sidecar, listener, ruleName, onClose, onSaved }) {
       </Text>
     )
   }
-  return <Body stored={stored} targets={stored ? [] : targets} onSaved={onSaved} onCancel={onClose} />
+  return <Body stored={stored} seed={seed} targets={stored ? [] : targets} onSaved={onSaved} onCancel={onClose} />
 }
 
-export default function RuleFormModal({ opened, feature, sidecar, listener, rule, onClose, onSaved }) {
+export default function RuleFormModal({ opened, feature, sidecar, listener, rule, template, onClose, onSaved }) {
   if (!feature) return null
   const ruleName = rule?.name ?? null
   return (
@@ -128,7 +131,7 @@ export default function RuleFormModal({ opened, feature, sidecar, listener, rule
       opened={opened}
       onClose={onClose}
       size={892}
-      title={ruleName ? `Edit ${ruleName}` : `New ${feature.label} rule`}
+      title={ruleName ? `Edit ${ruleName}` : template ? `Customize ${template.title}` : `New ${feature.label} rule`}
       closeOnClickOutside={false}
       scrollAreaComponent={ScrollArea.Autosize}
     >
@@ -137,6 +140,7 @@ export default function RuleFormModal({ opened, feature, sidecar, listener, rule
         sidecar={sidecar}
         listener={listener}
         ruleName={ruleName}
+        template={template}
         onClose={onClose}
         onSaved={onSaved}
       />

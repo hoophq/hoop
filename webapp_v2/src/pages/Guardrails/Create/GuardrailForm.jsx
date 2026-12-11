@@ -10,20 +10,21 @@ import PageLoader from '@/components/PageLoader'
 import { PAGE_PADDING } from '@/layout/PageLayout'
 import { useUserStore } from '@/stores/useUserStore'
 import { useGuardrailsStore } from '../store'
-import { findGuardrailTemplate } from '../templates'
+import { findTemplate, templateToGuardrail } from '@/features/GuardrailCatalog/catalog'
 import GuardrailFields from './GuardrailFields'
 import { useGuardrailEditor } from './useGuardrailEditor'
 import classes from './Create.module.css'
 
 // Page shell around GuardrailFields; the sidecar dialog shares the editor and fields.
 
-function FormFields({ guardrail, id, isEdit }) {
+function FormFields({ guardrail, template, id, isEdit }) {
   const navigate = useNavigate()
   const { ref: sentinelRef, inViewport: headerInView } = useInViewport()
   const [deleteOpened, deleteModal] = useDisclosure(false)
   const isFreeLicense = useUserStore((s) => s.isFreeLicense)
-  const back = () => navigate('/guardrails')
-  const editor = useGuardrailEditor({ guardrail, id, isEdit, onSaved: back, onDeleted: back })
+  const back = () => navigate(isEdit ? '/guardrails' : '/guardrails/new')
+  const done = () => navigate('/guardrails')
+  const editor = useGuardrailEditor({ guardrail, template, id, isEdit, onSaved: done, onDeleted: done })
 
   const handleDelete = async () => {
     await editor.remove()
@@ -114,13 +115,14 @@ export default function GuardrailForm() {
   const { id } = useParams()
   const isEdit = Boolean(id)
 
-  // Activation-journey deep link: /guardrails/new?template=<name>&connections=<ids>
-  // seeds a recommended guardrail. An unknown name falls back to the blank form;
-  // the URL is the source of truth, so a refresh re-seeds the same template.
+  // /guardrails/new?template=<id>&connections=<ids> seeds a catalog template
+  // (the gallery's Customize, and the activation-journey cards). An unknown id
+  // falls back to the blank form; the URL is the source of truth, so a refresh
+  // re-seeds the same template.
   const [searchParams] = useSearchParams()
-  const template = isEdit ? null : findGuardrailTemplate(searchParams.get('template'))
+  const template = isEdit ? null : findTemplate(searchParams.get('template'))
   const templateConnectionIds = (searchParams.get('connections') ?? '').split(',').filter(Boolean)
-  const seededGuardrail = template ? { ...template, connection_ids: templateConnectionIds } : null
+  const seededGuardrail = template ? templateToGuardrail(template, { connection_ids: templateConnectionIds }) : null
 
   const active = useGuardrailsStore((s) => s.active)
   const activeStatus = useGuardrailsStore((s) => s.activeStatus)
@@ -143,8 +145,9 @@ export default function GuardrailForm() {
 
   return (
     <FormFields
-      key={isEdit ? (active?.id ?? id) : template ? `template-${template.name}` : 'new'}
+      key={isEdit ? (active?.id ?? id) : template ? `template-${template.id}` : 'new'}
       guardrail={isEdit ? active : seededGuardrail}
+      template={template}
       id={id}
       isEdit={isEdit}
     />
