@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	openshell "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
@@ -428,15 +429,13 @@ func sandboxAuthCredential(profile types.ProviderProfile, name string) (types.Pr
 	return types.ProfileCredential{}, "", fmt.Errorf("provider profile %q has no credential %q", profile.ID, name)
 }
 
-// staleSandboxCredentialKeys returns the env vars of every profile credential
-// except active, and the subset that a refresh configuration can own.
-func staleSandboxCredentialKeys(profile types.ProviderProfile, active types.ProfileCredential) (keys, refreshKeys []string) {
+// staleSandboxCredentialKeys returns every env var of the profile except key,
+// and the subset that a refresh configuration can own. Init writes only key,
+// so an alias of the active credential set out of band is stale too.
+func staleSandboxCredentialKeys(profile types.ProviderProfile, key string) (keys, refreshKeys []string) {
 	for _, cred := range profile.Credentials {
-		if cred.Name == active.Name {
-			continue
-		}
 		for _, k := range cred.EnvVars {
-			if slices.Contains(active.EnvVars, k) || slices.Contains(keys, k) {
+			if k == key || slices.Contains(keys, k) {
 				continue
 			}
 			keys = append(keys, k)
@@ -450,7 +449,7 @@ func staleSandboxCredentialKeys(profile types.ProviderProfile, active types.Prof
 
 // saveSandboxProviderAuth stores auth on the OpenShell provider of preset. It
 // saves the new credential first, and a refresh method mints its first token.
-// Only then does it clear the other credentials of the profile, so a failed
+// Only then does it clear every other key of the profile, so a failed
 // sign-in keeps the previous one and the sandbox gets one credential.
 func saveSandboxProviderAuth(ctx context.Context, providers openshell.ProviderInterface, workspace string, profile types.ProviderProfile, preset sandboxProviderPreset, auth sandboxProviderAuth) error {
 	cred, key, err := sandboxAuthCredential(profile, auth.Method.Credential)
@@ -478,7 +477,7 @@ func saveSandboxProviderAuth(ctx context.Context, providers openshell.ProviderIn
 	if created {
 		return nil
 	}
-	staleKeys, staleRefresh := staleSandboxCredentialKeys(profile, cred)
+	staleKeys, staleRefresh := staleSandboxCredentialKeys(profile, key)
 	if err := clearSandboxProviderCredentials(ctx, providers, workspace, name, profile.ID, staleKeys, staleRefresh); err != nil {
 		return fmt.Errorf("%s is saved on provider %q, but clearing the previous sign-in failed: %w", auth.Method.DisplayName, name, err)
 	}
@@ -488,6 +487,7 @@ func saveSandboxProviderAuth(ctx context.Context, providers openshell.ProviderIn
 // configureSandboxProviderRefresh gives OpenShell the refresh material of key
 // and mints the first token. When that fails, it removes what it added: the
 // provider when this run created it, else the refresh configuration of key.
+// The removal runs even when ctx is done (timeout or Ctrl-C).
 func configureSandboxProviderRefresh(ctx context.Context, providers openshell.ProviderInterface, workspace, name, key string, cred types.ProfileCredential, material map[string]string, created bool) error {
 	var secretKeys []string
 	for _, m := range cred.Refresh.Material {
@@ -510,7 +510,9 @@ func configureSandboxProviderRefresh(ctx context.Context, providers openshell.Pr
 		if created {
 			return rollbackSandboxProvider(ctx, providers, workspace, name, created, cause)
 		}
-		if _, err := refresh.Delete(ctx, workspace, name, key, openshell.DeleteOptions{AllowMissing: true}); err != nil && !openshell.IsNotFound(err) {
+		cctx, cancel := sandboxCleanupContext(ctx)
+		defer cancel()
+		if _, err := refresh.Delete(cctx, workspace, name, key, openshell.DeleteOptions{AllowMissing: true}); err != nil && !openshell.IsNotFound(err) {
 			return fmt.Errorf("%w. Removing the new %s refresh also failed: %v", cause, key, err)
 		}
 		return fmt.Errorf("%w. The new %s refresh was removed; the other credentials of provider %q are unchanged", cause, key, name)
@@ -589,11 +591,22 @@ func writeSandboxProviderCredentials(ctx context.Context, providers openshell.Pr
 	return false, fmt.Errorf("save provider %q in OpenShell: concurrent updates did not settle", name)
 }
 
+// sandboxCleanupTimeout bounds the calls that undo a failed init.
+const sandboxCleanupTimeout = 5 * time.Second
+
+// sandboxCleanupContext keeps the values of ctx but not its cancellation, so
+// a timed out or interrupted init can still remove what it added.
+func sandboxCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), sandboxCleanupTimeout)
+}
+
 func rollbackSandboxProvider(ctx context.Context, providers openshell.ProviderInterface, workspace, name string, created bool, cause error) error {
 	if !created {
 		return cause
 	}
-	if _, err := providers.Delete(ctx, workspace, name, openshell.DeleteOptions{AllowMissing: true}); err != nil {
+	cctx, cancel := sandboxCleanupContext(ctx)
+	defer cancel()
+	if _, err := providers.Delete(cctx, workspace, name, openshell.DeleteOptions{AllowMissing: true}); err != nil {
 		return fmt.Errorf("%w. Removing the new provider also failed (%v); run `openshell provider delete %s`", cause, err, name)
 	}
 	return fmt.Errorf("%w. The new provider %q was removed", cause, name)

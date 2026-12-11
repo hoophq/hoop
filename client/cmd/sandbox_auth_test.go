@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
@@ -178,7 +179,7 @@ func TestResolveSandboxProviderAuthChoosesMethod(t *testing.T) {
 				gotMethod = auth.Method.Key
 			}
 			if gotMethod != tt.wantMethod || auth.Secret != tt.wantSecret {
-				t.Fatalf("got method %q secret %q, want %q %q", gotMethod, auth.Secret, tt.wantMethod, tt.wantSecret)
+				t.Fatalf("got method %q (secret set %v, matches %v), want %q", gotMethod, auth.Secret != "", auth.Secret == tt.wantSecret, tt.wantMethod)
 			}
 			if gotMethod == "service-account" && auth.Material["client_email"] != "sa@p.iam.gserviceaccount.com" {
 				t.Fatalf("material = %v", auth.Material)
@@ -241,7 +242,7 @@ func TestResolveSandboxProviderAuthAnthropic(t *testing.T) {
 				gotMethod = auth.Method.Key
 			}
 			if gotMethod != tt.wantMethod || auth.Secret != tt.wantSecret {
-				t.Fatalf("got method %q secret %q, want %q %q", gotMethod, auth.Secret, tt.wantMethod, tt.wantSecret)
+				t.Fatalf("got method %q (secret set %v, matches %v), want %q", gotMethod, auth.Secret != "", auth.Secret == tt.wantSecret, tt.wantMethod)
 			}
 		})
 	}
@@ -393,6 +394,18 @@ type recordingProviders struct {
 	updates    []*openshell.Provider
 	deleted    bool
 	configured *openshell.RefreshConfig
+	// deleteCtxs holds the context state of each Delete and refresh Delete.
+	deleteCtxs []ctxState
+}
+
+type ctxState struct {
+	err         error
+	hasDeadline bool
+}
+
+func stateOf(ctx context.Context) ctxState {
+	_, ok := ctx.Deadline()
+	return ctxState{err: ctx.Err(), hasDeadline: ok}
 }
 
 func popErr(errs *[]error) error {
@@ -440,8 +453,9 @@ func (p *recordingProviders) Update(_ context.Context, _ string, provider *opens
 	return provider, nil
 }
 
-func (p *recordingProviders) Delete(_ context.Context, _, _ string, _ ...openshell.DeleteOptions) (*openshell.DeletionResult, error) {
+func (p *recordingProviders) Delete(ctx context.Context, _, _ string, _ ...openshell.DeleteOptions) (*openshell.DeletionResult, error) {
 	p.calls = append(p.calls, "delete")
+	p.deleteCtxs = append(p.deleteCtxs, stateOf(ctx))
 	if err := popErr(&p.deleteErrs); err != nil {
 		return nil, err
 	}
@@ -468,11 +482,12 @@ func (r *recordingRefresh) Rotate(_ context.Context, _, _, key string) (*openshe
 	return &openshell.RefreshStatus{}, r.rotateErr
 }
 
-func (r *recordingRefresh) Delete(_ context.Context, _, _, key string, opts ...openshell.DeleteOptions) (*openshell.DeletionResult, error) {
+func (r *recordingRefresh) Delete(ctx context.Context, _, _, key string, opts ...openshell.DeleteOptions) (*openshell.DeletionResult, error) {
 	if len(opts) != 1 || !opts[0].AllowMissing {
 		return nil, errors.New("refresh delete without AllowMissing")
 	}
 	r.calls = append(r.calls, "refresh.delete "+key)
+	r.deleteCtxs = append(r.deleteCtxs, stateOf(ctx))
 	if err := popErr(&r.refreshDeleteErrs); err != nil {
 		return nil, err
 	}
@@ -503,12 +518,17 @@ func statusErr(code types.ErrorCode, msg string) error {
 
 func saveTestAuth(t *testing.T, providers *recordingProviders, agentID, presetKey, method, secret string, material map[string]string) error {
 	t.Helper()
+	return saveTestAuthContext(t, context.Background(), providers, agentID, presetKey, method, secret, material)
+}
+
+func saveTestAuthContext(t *testing.T, ctx context.Context, providers *recordingProviders, agentID, presetKey, method, secret string, material map[string]string) error {
+	t.Helper()
 	preset := sandboxPreset(t, agentID, presetKey)
 	profile, err := decodeEmbeddedProviderProfile(preset.ProfileYAML)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return saveSandboxProviderAuth(context.Background(), providers, "default", profile, preset, sandboxProviderAuth{
+	return saveSandboxProviderAuth(ctx, providers, "default", profile, preset, sandboxProviderAuth{
 		Method:   preset.authMethod(method),
 		Secret:   secret,
 		Material: material,
@@ -608,7 +628,7 @@ func TestSaveSandboxProviderAuthRefresh(t *testing.T) {
 		}
 	})
 
-	t.Run("existing vertex provider mints the first token, then clears every alias", func(t *testing.T) {
+	t.Run("existing vertex provider mints the first token, then clears every other key", func(t *testing.T) {
 		p := &recordingProviders{existing: existingProvider("omp-vertex", "hoop-omp-vertex")}
 		if err := saveTestAuth(t, p, "omp", "vertex", "service-account", "", sa); err != nil {
 			t.Fatal(err)
@@ -616,19 +636,44 @@ func TestSaveSandboxProviderAuthRefresh(t *testing.T) {
 		assertCalls(t, p, "get",
 			"refresh.configure GOOGLE_CLOUD_ACCESS_TOKEN", "refresh.rotate GOOGLE_CLOUD_ACCESS_TOKEN",
 			"get",
+			"refresh.delete GOOGLE_VERTEX_AI_SERVICE_ACCOUNT_TOKEN", "refresh.delete VERTEX_AI_SERVICE_ACCOUNT_TOKEN",
 			"refresh.delete CLOUDSDK_AUTH_ACCESS_TOKEN", "refresh.delete GOOGLE_VERTEX_AI_TOKEN", "refresh.delete VERTEX_AI_TOKEN",
 			"update")
 		assertUpdates(t, p, map[string]string{
-			"GOOGLE_CLOUD_API_KEY":       "",
-			"GOOGLE_SERVICE_ACCOUNT_KEY": "",
-			"CLOUDSDK_AUTH_ACCESS_TOKEN": "",
-			"GOOGLE_VERTEX_AI_TOKEN":     "",
-			"VERTEX_AI_TOKEN":            "",
+			"GOOGLE_CLOUD_API_KEY":                   "",
+			"GOOGLE_SERVICE_ACCOUNT_KEY":             "",
+			"GOOGLE_VERTEX_AI_SERVICE_ACCOUNT_TOKEN": "",
+			"VERTEX_AI_SERVICE_ACCOUNT_TOKEN":        "",
+			"CLOUDSDK_AUTH_ACCESS_TOKEN":             "",
+			"GOOGLE_VERTEX_AI_TOKEN":                 "",
+			"VERTEX_AI_TOKEN":                        "",
 		})
 		cfg := p.configured
 		if cfg.Strategy != openshell.RefreshStrategyGoogleServiceAccountJWT || !slices.Equal(cfg.SecretMaterialKeys, []string{"private_key"}) {
 			t.Fatalf("refresh config = %+v", cfg)
 		}
+	})
+
+	t.Run("out-of-band aliases of the new credential are cleared, its key is kept", func(t *testing.T) {
+		p := &recordingProviders{existing: existingProvider("omp-vertex", "hoop-omp-vertex")}
+		if err := saveTestAuth(t, p, "omp", "vertex", "gcloud-adc", "", adc); err != nil {
+			t.Fatal(err)
+		}
+		assertCalls(t, p, "get",
+			"refresh.configure CLOUDSDK_AUTH_ACCESS_TOKEN", "refresh.rotate CLOUDSDK_AUTH_ACCESS_TOKEN",
+			"get",
+			"refresh.delete GOOGLE_CLOUD_ACCESS_TOKEN", "refresh.delete GOOGLE_VERTEX_AI_SERVICE_ACCOUNT_TOKEN", "refresh.delete VERTEX_AI_SERVICE_ACCOUNT_TOKEN",
+			"refresh.delete GOOGLE_VERTEX_AI_TOKEN", "refresh.delete VERTEX_AI_TOKEN",
+			"update")
+		assertUpdates(t, p, map[string]string{
+			"GOOGLE_CLOUD_API_KEY":                   "",
+			"GOOGLE_SERVICE_ACCOUNT_KEY":             "",
+			"GOOGLE_CLOUD_ACCESS_TOKEN":              "",
+			"GOOGLE_VERTEX_AI_SERVICE_ACCOUNT_TOKEN": "",
+			"VERTEX_AI_SERVICE_ACCOUNT_TOKEN":        "",
+			"GOOGLE_VERTEX_AI_TOKEN":                 "",
+			"VERTEX_AI_TOKEN":                        "",
+		})
 	})
 
 	t.Run("existing vertex provider switches to api key", func(t *testing.T) {
@@ -709,6 +754,26 @@ func TestSaveSandboxProviderAuthRefresh(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	})
+
+	t.Run("cleanup runs on a bounded live context when ctx is done", func(t *testing.T) {
+		for name, existing := range map[string]*openshell.Provider{
+			"new provider":      nil,
+			"existing provider": existingProvider("omp-vertex", "hoop-omp-vertex"),
+		} {
+			t.Run(name, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel() // Ctrl-C while the first token is minted
+				p := &recordingProviders{existing: existing, rotateErr: context.Canceled}
+				err := saveTestAuthContext(t, ctx, p, "omp", "vertex", "gcloud-adc", "", adc)
+				if err == nil || !strings.Contains(err.Error(), "removed") {
+					t.Fatalf("err = %v", err)
+				}
+				if len(p.deleteCtxs) != 1 || p.deleteCtxs[0].err != nil || !p.deleteCtxs[0].hasDeadline {
+					t.Fatalf("cleanup contexts = %+v, want one live context with a deadline", p.deleteCtxs)
+				}
+			})
+		}
+	})
 }
 
 func TestUpsertSandboxProviderCredentialsRetries(t *testing.T) {
@@ -775,10 +840,15 @@ func TestUpsertSandboxProviderCredentialsRetries(t *testing.T) {
 }
 
 func TestResolveSandboxInitAuth(t *testing.T) {
-	t.Setenv("ANTHROPIC_API_KEY", "")
-	t.Setenv("GOOGLE_CLOUD_API_KEY", "")
-	t.Setenv("ANTHROPIC_OAUTH_TOKEN", "sk-ant-oat01-x")
 	presets := []sandboxProviderPreset{sandboxPreset(t, "omp", "anthropic"), sandboxPreset(t, "omp", "vertex")}
+	for _, p := range presets {
+		for _, m := range p.AuthMethods {
+			for _, name := range m.HostEnvVars {
+				t.Setenv(name, "")
+			}
+		}
+	}
+	t.Setenv("ANTHROPIC_OAUTH_TOKEN", "sk-ant-oat01-x")
 	cmd := &cobra.Command{}
 	cmd.SetIn(strings.NewReader("")) // no terminal: never prompt
 
@@ -810,7 +880,15 @@ func TestResolveSandboxInitAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	if auths[0].Method == nil || auths[0].Method.Key != "oauth" || auths[0].Secret != "sk-ant-oat01-x" || auths[1].Method != nil {
-		t.Fatalf("auths = %+v", auths)
+		var methods []string
+		for _, a := range auths {
+			key := "<keep>"
+			if a.Method != nil {
+				key = a.Method.Key
+			}
+			methods = append(methods, fmt.Sprintf("%s (secret set %v)", key, a.Secret != ""))
+		}
+		t.Fatalf("auths = %v, want [oauth (secret set true) <keep> (secret set false)] with the ANTHROPIC_OAUTH_TOKEN value", methods)
 	}
 }
 
