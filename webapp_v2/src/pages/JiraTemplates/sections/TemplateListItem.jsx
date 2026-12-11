@@ -15,10 +15,10 @@ export default function TemplateListItem({ template, onConfigure, onDelete }) {
         )}
       </Stack>
       <Group gap="sm" wrap="nowrap">
-        <Button variant="subtle" color="red" onClick={() => onDelete(template)}>
+        <Button variant="danger-light" onClick={() => onDelete(template)}>
           Delete
         </Button>
-        <Button variant="default" onClick={() => onConfigure(template.id)}>
+        <Button variant="secondary" onClick={() => onConfigure(template.id)}>
           Configure
         </Button>
       </Group>

@@ -210,7 +210,7 @@ function UserFormModal({ opened, onClose, formType, user, groups, isLocalAuth, o
             </>
           )}
           <Group justify="flex-end" gap="sm">
-            <Button variant="outline" color="gray" type="button" onClick={onClose}>
+            <Button variant="outline" type="button" onClick={onClose}>
               Cancel
             </Button>
             <Button type="submit" loading={saving}>
@@ -386,11 +386,11 @@ export default function Users() {
             </Text>
           </Stack>
           <Group gap="sm">
-            <Button variant="outline" color="gray" loading={exporting} onClick={handleExport}>
+            <Button variant="outline" loading={exporting} onClick={handleExport}>
               Export CSV
             </Button>
             {orgTotal > 1 && (
-              <Button onClick={handleAdd}>Add user</Button>
+              <Button pill onClick={handleAdd}>Add user</Button>
             )}
           </Group>
         </Group>
@@ -494,7 +494,7 @@ export default function Users() {
                       ) : '—'}
                     </Table.Td>
                     <Table.Td>
-                      <Button variant="subtle" color="gray" size="sm" onClick={() => handleEdit(user)}>
+                      <Button variant="subtle" size="sm" onClick={() => handleEdit(user)}>
                         Edit
                       </Button>
                     </Table.Td>

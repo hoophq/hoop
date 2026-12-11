@@ -14,7 +14,8 @@ import TextInput from '@/components/TextInput'
 import PasswordInput from '@/components/PasswordInput'
 import Button from '@/components/Button'
 import { useAuthStore } from '@/stores/useAuthStore'
-import { authService } from '@/services/auth'
+import { authService, isSetupPending } from '@/services/auth'
+import AuthPageLoader from '@/components/AuthPageLoader'
 import { POST_SETUP_PATH, goAfterAuth } from '@/modes'
 import classes from './Setup.module.css'
 
@@ -95,7 +96,7 @@ function LeftPanel() {
 
       <Flex align="center" gap="xs">
         <Text size="xs" ff="monospace" className={classes.navyTextSubtle}>
-          localhost:8009
+          {window.location.host}
         </Text>
         <Box className={classes.statusDivider} />
         <Flex align="center" gap={6}>
@@ -119,10 +120,29 @@ function Setup() {
   const [pwScore, setPwScore] = useState(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
+  const [checking, setChecking] = useState(true)
 
+  // Only an instance with no user yet shows the form. Every other visitor
+  // (a set-up instance, multi-tenant, OIDC) signs in at /login.
   useEffect(() => {
     if (useAuthStore.getState().isAuthenticated) {
       navigate('/', { replace: true })
+      return
+    }
+    let cancelled = false
+    authService
+      .getPublicServerInfo()
+      .then((serverInfo) => {
+        if (cancelled) return
+        if (isSetupPending(serverInfo)) setChecking(false)
+        else navigate('/login', { replace: true })
+      })
+      .catch(() => {
+        // The register call answers for itself if the instance has a user.
+        if (!cancelled) setChecking(false)
+      })
+    return () => {
+      cancelled = true
     }
   }, [navigate])
 
@@ -143,6 +163,10 @@ function Setup() {
     } finally {
       setLoading(false)
     }
+  }
+
+  if (checking) {
+    return <AuthPageLoader />
   }
 
   return (

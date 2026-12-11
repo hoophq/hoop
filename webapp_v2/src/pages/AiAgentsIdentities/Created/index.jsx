@@ -97,7 +97,7 @@ export default function AiAgentsIdentitiesCreated() {
           </Stack>
 
           <Flex justify="center">
-            <Button variant="subtle" color="gray" onClick={() => navigate(LIST_PATH)}>
+            <Button variant="subtle" onClick={() => navigate(LIST_PATH)}>
               ← Back to AI Agents Identities
             </Button>
           </Flex>

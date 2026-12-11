@@ -136,7 +136,7 @@ export default function ConfigureResource() {
     return (
       <Stack h={400} align="center" justify="center" gap="md">
         <PageLoader h="auto" error message="Could not load the resource." description={error} />
-        <Button variant="default" onClick={loadResource}>
+        <Button variant="secondary" onClick={loadResource}>
           Try again
         </Button>
       </Stack>
@@ -155,7 +155,7 @@ export default function ConfigureResource() {
             </Group>
           </Stack>
           <Button
-            variant="default"
+            variant="secondary"
             leftSection={<Plus size={16} />}
             onClick={() => navigate('/resources/' + encodeURIComponent(resource.name) + '/add-role')}
           >
@@ -178,12 +178,12 @@ export default function ConfigureResource() {
 
         <FormFooter
           left={
-            <Button variant="default" leftSection={<ArrowLeft size={16} />} onClick={() => navigate(-1)}>
+            <Button variant="secondary" leftSection={<ArrowLeft size={16} />} onClick={() => navigate(-1)}>
               Back
             </Button>
           }
         >
-          <Button variant="transparent" color="red" disabled={!roleCountKnown(roles)} onClick={() => setDeleteOpen(true)}>
+          <Button variant="danger-light" disabled={!roleCountKnown(roles)} onClick={() => setDeleteOpen(true)}>
             Delete
           </Button>
           <Button loading={saving} disabled={!dirty} onClick={save}>

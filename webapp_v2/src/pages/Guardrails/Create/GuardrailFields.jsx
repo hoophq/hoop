@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Group, Paper, Stack, Text } from '@mantine/core'
-import { Info, Plus, Trash2 } from 'lucide-react'
+import { Box, Collapse, Group, Paper, Stack, Text } from '@mantine/core'
+import { ChevronDown, ChevronRight, Info, Plus, Trash2 } from 'lucide-react'
 import ActionIcon from '@/components/ActionIcon'
 import Alert from '@/components/Alert'
 import Button from '@/components/Button'
@@ -15,6 +15,7 @@ import Switch from '@/components/Switch'
 import TagsInput from '@/components/TagsInput'
 import TextInput from '@/components/TextInput'
 import Tooltip from '@/components/Tooltip'
+import { describeRule } from '@/features/GuardrailCatalog/catalog'
 import { useAgentsEnabled } from '@/modes/agents'
 import { useUserStore } from '@/stores/useUserStore'
 import { docsUrl } from '@/utils/docsUrl'
@@ -51,14 +52,23 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, types, operati
   const mcp = MCP_RULE_LISTS[type?.value]
   const list = rule.mcpList === 'allow' ? 'allow' : 'deny'
   const mcpKey = mcpListKey(type?.value, list)
+  const sentence = describeRule(rule)
+  const scoped = rule.type !== 'operation' && !output
+  // Open when a stored rule already sets one of the advanced fields.
+  const [advanced, setAdvanced] = useState(
+    () => Boolean(rule.action) || rule.require_table_match || (scoped && rule.operations?.length > 0),
+  )
 
   return (
     <Paper p="md" withBorder>
       <Stack gap="md">
-        <Group justify="space-between" align="center">
-          <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-            {`Rule ${index + 1}`}
-          </Text>
+        <Group justify="space-between" align="center" wrap="nowrap">
+          <Stack gap={2} miw={0}>
+            <Text size="xs" fw={600} c="dimmed" tt="uppercase">
+              {`Rule ${index + 1}`}
+            </Text>
+            {sentence && <Text size="sm">{sentence}</Text>}
+          </Stack>
           {removable && (
             <Tooltip label="Remove rule">
               <ActionIcon variant="subtle" color="gray" onClick={onRemove} aria-label="Remove rule">
@@ -90,7 +100,8 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, types, operati
               // every other, so it does not survive the switch between them.
               if ((rule.type === 'operation') !== (next === 'operation')) patch.operations = []
               const nextScope = types.find((t) => t.value === next)?.scope
-              if (nextScope) patch.operations = (patch.operations ?? rule.operations).filter((op) => nextScope.includes(op))
+              if (nextScope)
+                patch.operations = (patch.operations ?? rule.operations).filter((op) => nextScope.includes(op))
               set(patch)
             }}
             renderOption={agents ? TypeOption : undefined}
@@ -143,13 +154,6 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, types, operati
               w={180}
             />
           </Group>
-        )}
-        {has('require_table_match') && (
-          <Switch
-            checked={rule.require_table_match}
-            onChange={(e) => set({ require_table_match: e.currentTarget.checked })}
-            label="Also deny statements whose tables could not be determined"
-          />
         )}
         {has('words') && (
           <TagsInput
@@ -233,44 +237,65 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, types, operati
           </Group>
         )}
 
-        {rule.type !== 'operation' && !output && (
-          <MultiSelect
-            label={
-              agents ? (
-                <TaggedLabel text="Only for these operations (optional)" side="sidecar" />
-              ) : (
-                'Only for these operations (optional)'
-              )
-            }
-            placeholder="Every operation"
-            data={scope}
-            value={rule.operations}
-            onChange={(v) => set({ operations: v })}
-            searchable
-            clearable
-          />
-        )}
+        <TextInput
+          label="Denial message"
+          placeholder="destructive statements are not permitted on this lane"
+          value={rule.message}
+          onChange={(e) => set({ message: e.currentTarget.value })}
+        />
 
-        <Group align="flex-end" gap="sm" wrap="nowrap">
-          <TextInput
-            label="Denial message"
-            placeholder="destructive statements are not permitted on this lane"
-            value={rule.message}
-            onChange={(e) => set({ message: e.currentTarget.value })}
-            flex={1}
-          />
-          {!output && (
-            <Select
-              label="On a match"
-              data={GUARDRAIL_ACTIONS}
-              value={rule.action}
-              onChange={(v) => set({ action: v ?? '' })}
-              renderOption={agents ? ActionOption : undefined}
-              allowDeselect={false}
-              w={280}
-            />
-          )}
-        </Group>
+        <Box>
+          <Button
+            variant="subtle"
+            px={0}
+            size="sm"
+            leftSection={advanced ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+            onClick={() => setAdvanced((v) => !v)}
+            aria-expanded={advanced}
+          >
+            Advanced
+          </Button>
+        </Box>
+        <Collapse in={advanced}>
+          <Stack gap="md">
+            {has('require_table_match') && (
+              <Switch
+                checked={rule.require_table_match}
+                onChange={(e) => set({ require_table_match: e.currentTarget.checked })}
+                label="Also deny statements whose tables could not be determined"
+              />
+            )}
+            {scoped && (
+              <MultiSelect
+                label={
+                  agents ? (
+                    <TaggedLabel text="Only for these operations (optional)" side="sidecar" />
+                  ) : (
+                    'Only for these operations (optional)'
+                  )
+                }
+                placeholder="Every operation"
+                data={scope}
+                value={rule.operations}
+                onChange={(v) => set({ operations: v })}
+                searchable
+                clearable
+              />
+            )}
+
+            {!output && (
+              <Select
+                label="On a match"
+                data={GUARDRAIL_ACTIONS}
+                value={rule.action}
+                onChange={(v) => set({ action: v ?? '' })}
+                renderOption={agents ? ActionOption : undefined}
+                allowDeselect={false}
+                w={280}
+              />
+            )}
+          </Stack>
+        </Collapse>
       </Stack>
     </Paper>
   )
@@ -295,6 +320,7 @@ export default function GuardrailFields({ editor }) {
     agentBlocked,
     agentBound,
     agentHalfDiffers,
+    listenerBlocked,
   } = editor
   const isFreeLicense = useUserStore((s) => s.isFreeLicense)
   // Read once: clearing a binding while editing must not hide its section.
@@ -350,9 +376,7 @@ export default function GuardrailFields({ editor }) {
           <SectionRow
             title="Attribute configuration"
             description={
-              hasRedactCredentials
-                ? 'Agent traffic. Select which attributes apply this guardrail.'
-                : AGENT_DLP_REQUIRED
+              hasRedactCredentials ? 'Agent traffic. Select which attributes apply this guardrail.' : AGENT_DLP_REQUIRED
             }
           >
             <MultiSelect
@@ -373,14 +397,14 @@ export default function GuardrailFields({ editor }) {
         title="Distribute to listeners"
         description="Pick these first: the rule types below narrow to what every listener you choose can run."
       >
-        <SidecarTargetPicker value={targets} onChange={setTargets} />
+        <SidecarTargetPicker value={targets} onChange={setTargets} listenerBlocked={listenerBlocked} />
       </SectionRow>
 
       <SectionRow
         title="Configure rules"
         description="Evaluated in order. The first rule that denies wins."
         callout={
-          <DocsBtnCallOut text="See our docs for every rule type" href={docsUrl.sidecar.policyRules} variant="indigo" />
+          <DocsBtnCallOut text="See our docs for every rule type" href={docsUrl.sidecar.policyRules} />
         }
       >
         <Stack gap="md">
@@ -411,7 +435,7 @@ export default function GuardrailFields({ editor }) {
             />
           ))}
           <Button
-            variant="light"
+            variant="secondary"
             leftSection={<Plus size={16} />}
             onClick={() => setRules([...rules, emptyRule()])}
             disabled={isFreeLicense && rules.length >= 1}

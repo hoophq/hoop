@@ -176,11 +176,11 @@ export default function ConfigurationFiles({ connection, hideRoleInfo }) {
           )
         })}
         <Group gap="sm">
-          <Button variant="light" leftSection={<Plus size={14} />} onClick={addEmptyRow}>
+          <Button variant="secondary" leftSection={<Plus size={14} />} onClick={addEmptyRow}>
             Add
           </Button>
           {canRemove && (
-            <Button variant="light" color="gray" onClick={removeLastRow}>
+            <Button variant="secondary" onClick={removeLastRow}>
               Remove
             </Button>
           )}

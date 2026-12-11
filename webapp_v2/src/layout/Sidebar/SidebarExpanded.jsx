@@ -15,8 +15,9 @@ function SectionLabel({ label, id }) {
   )
 }
 
-// `top` renders above the first section (the gateway's ConfigStatus).
-export function SidebarExpanded({ nav, navKey, top, counts }) {
+// `top` renders above the first section (the gateway's ConfigStatus);
+// `bottom` stays pinned under the scroll area (the license upsell).
+export function SidebarExpanded({ nav, navKey, top, bottom, counts }) {
   const toggleSidebarCollapsed = useUIStore((s) => s.toggleSidebarCollapsed)
   const { sections, activePath } = useSidebarNav(nav)
 
@@ -74,6 +75,8 @@ export function SidebarExpanded({ nav, navKey, top, counts }) {
           })}
         </Box>
       </ScrollArea>
+
+      {bottom}
 
       <button aria-label="Collapse sidebar" className={classes.collapseBtn} onClick={toggleSidebarCollapsed}>
         <ChevronsLeft size={24} aria-hidden="true" />

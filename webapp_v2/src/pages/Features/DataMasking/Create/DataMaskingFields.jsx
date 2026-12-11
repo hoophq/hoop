@@ -322,7 +322,6 @@ export default function DataMaskingFields({ editor }) {
           <DocsBtnCallOut
             text="See our docs for every masking option"
             href={docsUrl.sidecar.dataMasking}
-            variant="indigo"
           />
         }
       >
@@ -356,7 +355,7 @@ export default function DataMaskingFields({ editor }) {
             />
           ))}
           <Button
-            variant="light"
+            variant="secondary"
             leftSection={<Plus size={16} />}
             onClick={() => setRules([...rules, emptyRule()])}
             disabled={isFreeLicense && rules.length >= 1}
@@ -383,7 +382,7 @@ export default function DataMaskingFields({ editor }) {
               />
             ))}
             <Button
-              variant="light"
+              variant="secondary"
               leftSection={<Plus size={16} />}
               onClick={() => setCustomEntities([...customEntities, emptyCustomEntity()])}
               w="fit-content"

@@ -8,9 +8,43 @@ App code **never imports UI primitives directly from Mantine**. Every primitive 
 
 Before creating a new component, check this list. Re-use what already exists.
 
-## Control size scale — Button, ActionIcon, and every input
+To see every component and token as it renders, run `npm run design`
+(`design-system/`, dev only). A new wrapper gets an example there.
 
-All interactive controls share one 4-step height scale, owned by the theme
+## Button
+
+Six variants, two sizes, two shapes (`src/components/Button`). A call site
+names a variant, never a Mantine variant, a `color` or a `radius`: the wrapper
+throws on anything else, and `test/buttonUsage.test.js` finds it first.
+
+| `variant` | When |
+|---|---|
+| *(none)* / `primary` | The main action of a view. One per view. |
+| `secondary` | A second action, a row action ("Configure"). |
+| `subtle` | A quiet action: Cancel, a back link. |
+| `outline` | An action that needs an edge but not a fill. |
+| `danger` | A destructive action that cannot be undone. |
+| `danger-light` | A softer destructive action: remove, revoke. |
+| `field` | Not a look: the filter trigger beside a field (`ValueFilter`, `FilterPopover`). |
+
+- **Square is the main button.** Pass no shape prop.
+- **`pill` catches the eye.** Only for the add action in a page header, alone
+  and away from a form, and the same action in its empty state (`EmptyState`
+  and `NewRuleButton` set it).
+- **Two sizes:** no size (40px) or `size="sm"` (32px) for dense places: a table
+  row, a card header, a dialog. No `xs`, `lg` or `compact-*`.
+
+```jsx
+<Button pill leftSection={<Plus size={16} />} onClick={goCreate}>Create Guardrail</Button>
+<Button variant="secondary" size="sm">Configure</Button>
+<Button variant="subtle" onClick={close}>Cancel</Button>
+<Button variant="danger" onClick={remove}>Delete</Button>
+```
+
+## Control size scale — ActionIcon and every input
+
+Buttons take only the default and `sm` (see Button). Icon buttons and inputs
+share one 4-step height scale, owned by the theme
 (`--hoop-control-height-*` in `src/theme.js` `cssVariablesResolver`, applied by
 the vars resolvers in `src/components/{Button,ActionIcon,Input}/theme.js`).
 Text size pairs with height: 24px↔12px text, 32px↔14, 40px↔16, 48px↔18.
@@ -24,11 +58,10 @@ Text size pairs with height: 24px↔12px text, 32px↔14, 40px↔16, 48px↔18.
 
 Rules:
 - **Never pass `size` for the regular 40px control** — the theme default handles it.
-- `xs`, `sm`, and `lg` are the only variants. Do not use `xl` or numeric sizes on
-  Button, ActionIcon, or input-family components (`compact-*` on Button is allowed —
-  it's a separate inline-button axis, not a height override).
+- `xs`, `sm`, and `lg` are the only variants on ActionIcon and input-family
+  components. Do not use `xl` or numeric sizes. Button takes `sm` only.
 - **Never pass `radius`** on these components — `defaultRadius` is 0: what has no shape rule is square.
-  Button is a pill (`components/Button/theme.js`), except `variant="field"`. ActionIcon is round. Both read `--hoop-button-radius`.
+  Button is square (`--hoop-button-radius`); a `pill` Button is round (`--hoop-pill-radius`). ActionIcon is round (`--hoop-pill-radius`).
   Paper and Card are square: their corners come from
   `--hoop-card-radius` and a `radius` prop is ignored.
   Their fill is white, from `--hoop-card-bg`; a `variant` sets its own.
@@ -37,7 +70,7 @@ Rules:
   `Alert`, and a `Paper` with `data-callout`, use `--hoop-callout-radius` (0).
   Checkbox is square (`--hoop-field-radius`, `components/Checkbox/theme.js`).
   SegmentedControl is square (`--hoop-tab-radius`); Pagination numbers are circles
-  (`--hoop-button-radius`).
+  (`--hoop-pill-radius`).
 - A button next to an input is square: `<Button variant="field">`, or
   `<ActionIcon variant="field">` for an icon alone. Both default to 40px and align.
 - A filter trigger next to a `Select` takes `<Button variant="field">`: input
@@ -326,7 +359,7 @@ would scroll out of reach. `left` is the secondary action, `children` the primar
 The caller pads its own content by the exported `FORM_FOOTER_CLEARANCE`.
 
 ```jsx
-<FormFooter left={<Button variant="default" onClick={back}>Back</Button>}>
+<FormFooter left={<Button variant="secondary" onClick={back}>Back</Button>}>
   <Button onClick={save} loading={saving}>Save</Button>
 </FormFooter>
 ```

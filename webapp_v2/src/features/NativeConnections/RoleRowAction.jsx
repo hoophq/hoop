@@ -33,8 +33,7 @@ export function RoleRowAction({ role, state }) {
       {/* size="sm" is the Figma spec straight out of the theme's control scale:
           32px tall, 12px of horizontal padding, 14px text (Button/theme.js). */}
       <Button
-        variant="light"
-        color="indigo"
+        variant="secondary"
         size="sm"
         loading={busy}
         onClick={() => beginConnect(role.name)}

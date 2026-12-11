@@ -94,7 +94,7 @@ export default function JiraTemplates() {
           </Text>
         </Stack>
         {showCreate && (
-          <Button
+          <Button pill
             onClick={() => navigate('/jira-templates/new')}
             disabled={atFreeLimit}
           >

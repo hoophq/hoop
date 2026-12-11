@@ -164,7 +164,7 @@ function SidecarSession({ sessionId, onOpen }) {
   if (!sidecarSession) return null
   return (
     <DetailRow icon={ScrollText} label="Session">
-      <Button variant="subtle" size="compact-sm" onClick={() => onOpen(sidecarSession)}>
+      <Button variant="subtle" size="sm" onClick={() => onOpen(sidecarSession)}>
         {sidecarSession}
       </Button>
     </DetailRow>
@@ -499,8 +499,7 @@ export default function ReviewModal({
           <Group justify="flex-end" gap="sm">
             {revocable ? (
               <Button
-                variant="subtle"
-                color="red"
+                variant="danger-light"
                 onClick={onRevoke}
                 disabled={!mayReject}
                 loading={submitting}
@@ -509,8 +508,7 @@ export default function ReviewModal({
               </Button>
             ) : (
               <Button
-                variant="subtle"
-                color="red"
+                variant="danger-light"
                 onClick={onReject}
                 disabled={!mayReject || submitting}
               >

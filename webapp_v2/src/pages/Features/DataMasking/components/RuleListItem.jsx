@@ -60,8 +60,8 @@ function ConnectionsPanel({ connections, loading, onConfigureConnection }) {
                   </Text>
                 </Group>
                 <Button
+                  variant="secondary"
                   size="sm"
-                  variant="default"
                   onClick={() => onConfigureConnection(connection.name)}
                 >
                   Configure
@@ -129,9 +129,8 @@ export default function RuleListItem({
         <Group gap="sm" wrap="nowrap">
           {hasConnections && (
             <Button
-              size="sm"
               variant="subtle"
-              color="gray"
+              size="sm"
               onClick={() => setShowConnections((v) => !v)}
               rightSection={
                 showConnections ? (
@@ -147,7 +146,7 @@ export default function RuleListItem({
           {/* Hoop-managed rules (protection profiles) are immutable — the API
               rejects updates, so there is nothing to configure. */}
           {!rule.managed_by && (
-            <Button variant="default" onClick={() => onConfigure(rule.id)}>
+            <Button variant="secondary" onClick={() => onConfigure(rule.id)}>
               Configure
             </Button>
           )}

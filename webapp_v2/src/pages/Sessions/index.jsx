@@ -90,7 +90,7 @@ export default function Sessions() {
         <SessionsTable sessions={sessions} onOpen={openSession} />
         {hasNextPage && (
           <Center>
-            <Button variant="default" size="sm" loading={loadingMore} onClick={loadMore}>
+            <Button variant="secondary" size="sm" loading={loadingMore} onClick={loadMore}>
               Load more Sessions
             </Button>
           </Center>
@@ -115,7 +115,7 @@ export default function Sessions() {
           users={users}
           clear={
             filtered && (
-              <Button variant="subtle" color="gray" onClick={clearFilters}>
+              <Button variant="subtle" onClick={clearFilters}>
                 Clear filters
               </Button>
             )

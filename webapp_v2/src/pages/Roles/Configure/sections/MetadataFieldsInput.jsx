@@ -51,7 +51,7 @@ export default function MetadataFieldsInput() {
         </Grid>
       ))}
       <Button
-        variant="light"
+        variant="secondary"
         leftSection={<Plus size={14} />}
         w="fit-content"
         onClick={addField}

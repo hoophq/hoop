@@ -37,7 +37,7 @@ export default function RootPasswordsModal({ credentials, onFinish }) {
           <Text size="sm" fw={500}>
             Resources new root passwords:
           </Text>
-          <Button variant="light" rightSection={<Download size={16} />} onClick={() => downloadCredentialsFile(credentials)}>
+          <Button variant="secondary" rightSection={<Download size={16} />} onClick={() => downloadCredentialsFile(credentials)}>
             Download File
           </Button>
         </Stack>

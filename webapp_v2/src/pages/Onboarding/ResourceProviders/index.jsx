@@ -46,7 +46,7 @@ export default function ResourceProviders() {
       </Center>
       <FormFooter
         left={
-          <Button variant="light" color="gray" onClick={() => navigate(SETUP_PATH)}>
+          <Button variant="secondary" onClick={() => navigate(SETUP_PATH)}>
             Back
           </Button>
         }

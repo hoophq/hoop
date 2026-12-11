@@ -104,7 +104,7 @@ export default function AwsConnect() {
                 </Text>
               </Group>
             )}
-            <Button size="sm" variant="light" leftSection={<RefreshCw size={14} />} onClick={fetchJobs}>
+            <Button variant="secondary" size="sm" leftSection={<RefreshCw size={14} />} onClick={fetchJobs}>
               Refresh
             </Button>
           </Group>

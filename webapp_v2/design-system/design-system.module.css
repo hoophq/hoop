@@ -1,0 +1,536 @@
+/* The design-system pages. Every value is a theme variable, like the app's
+   CSS Modules (webapp_v2/CLAUDE.md, "CSS Modules"). A sample that shows a
+   token reads it from a CSS variable set on the element (`__vars`). */
+
+.swatchCell {
+  min-width: 0;
+}
+
+.swatch {
+  height: var(--mantine-spacing-xxlAlt);
+  border: 1px solid var(--hoop-border-subtle);
+}
+
+/* The primary shade of the primary color. */
+.swatch[data-marked] {
+  outline: var(--hoop-focus-ring) solid var(--mantine-primary-color-filled);
+  outline-offset: 2px;
+}
+
+.breakAll {
+  word-break: break-all;
+}
+
+.propsLabel {
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+}
+
+/* A spacing step or a size, drawn as a bar of that width. */
+.bar {
+  width: var(--sample-size);
+  height: var(--mantine-spacing-smAlt);
+  background: var(--mantine-primary-color-filled);
+}
+
+/* A control height, drawn as a bar of that height. */
+.heightBar {
+  height: var(--sample-size);
+  width: var(--mantine-spacing-xxxlAlt);
+  background: var(--mantine-primary-color-light);
+  border: 1px solid var(--mantine-primary-color-filled);
+}
+
+/* A radius sample: a square with those corners. */
+.radius {
+  width: var(--mantine-spacing-xxxlAlt);
+  height: var(--mantine-spacing-xxlAlt);
+  border-radius: var(--sample-radius);
+  background: var(--hoop-surface-muted);
+  border: 1px solid var(--hoop-border-strong);
+}
+
+/* A shadow sample on a white card. */
+.shadow {
+  height: var(--mantine-spacing-xxxlAlt);
+  background: var(--hoop-card-bg);
+  box-shadow: var(--sample-shadow);
+}
+
+/* A motion sample: hover moves the dot with that duration and the one ease. */
+.motionTrack {
+  width: calc(var(--mantine-spacing-xxxlAlt) * 2);
+  padding: var(--mantine-spacing-xsAlt);
+  background: var(--hoop-surface-muted);
+}
+
+.motionDot {
+  width: var(--mantine-spacing-mdAlt);
+  height: var(--mantine-spacing-mdAlt);
+  border-radius: var(--hoop-button-radius);
+  background: var(--mantine-primary-color-filled);
+  transition: transform var(--sample-duration) var(--hoop-ease);
+}
+
+.motionTrack:hover .motionDot {
+  transform: translateX(calc(var(--mantine-spacing-xxxlAlt) * 2 - var(--mantine-spacing-mdAlt) - var(--mantine-spacing-smAlt)));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .motionDot {
+    transition: none;
+  }
+}
+
+/* A row of the token table: name, sample, value, note. */
+.tokenRow {
+  display: grid;
+  grid-template-columns: minmax(0, 16rem) minmax(0, 5rem) minmax(0, 1fr);
+  gap: var(--mantine-spacing-md);
+  align-items: center;
+  padding-block: var(--mantine-spacing-smAlt);
+  border-bottom: 1px solid var(--hoop-border-divider);
+}
+
+@media (max-width: $mantine-breakpoint-sm) {
+  .tokenRow {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 4rem);
+  }
+
+  .tokenNote {
+    grid-column: 1 / -1;
+  }
+}
+
+.tokenSample {
+  height: var(--mantine-spacing-xlAlt);
+  border: 1px solid var(--hoop-border-subtle);
+}
+
+.tokenRadius {
+  width: var(--mantine-spacing-xxlAlt);
+  height: var(--mantine-spacing-xlAlt);
+  border: 1px solid var(--hoop-border-strong);
+  background: var(--hoop-surface-muted);
+  border-radius: var(--sample-radius);
+}
+
+/* ---- Button playground: variant menu | canvas and controls | spec ---- */
+
+.playground {
+  display: grid;
+  grid-template-columns: 13rem minmax(0, 1fr) 19rem;
+  border: 1px solid var(--hoop-border-subtle);
+  background: var(--hoop-card-bg);
+}
+
+@media (max-width: 62em) {
+  .playground {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .spec {
+    contain: none;
+  }
+}
+
+/* The small uppercase label over each group, as in a spec sheet. */
+.controlLabel {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--mantine-color-dimmed);
+  padding-bottom: var(--mantine-spacing-xsAlt);
+}
+
+.variantMenu {
+  padding: var(--mantine-spacing-md);
+  border-right: 1px solid var(--hoop-border-subtle);
+}
+
+.variantItem {
+  display: block;
+  width: 100%;
+  padding: var(--mantine-spacing-smAlt) var(--mantine-spacing-sm);
+  border-left: 2px solid transparent;
+}
+
+.variantItem:hover {
+  background: var(--hoop-surface-subtle);
+}
+
+.variantItem[data-active] {
+  border-left-color: var(--mantine-primary-color-filled);
+  background: var(--hoop-surface-muted);
+}
+
+.stage {
+  min-width: 0;
+  border-right: 1px solid var(--hoop-border-subtle);
+}
+
+/* The canvas: a dot grid, the button in the middle at twice its size.
+   Lines and labels on it divide by the scale, so they stay hairlines. */
+.canvas {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 10rem;
+  padding: var(--mantine-spacing-xxlAlt);
+  background-color: var(--hoop-surface-subtle);
+  background-image: radial-gradient(var(--hoop-border-strong) 1px, transparent 1px);
+  background-size: var(--mantine-spacing-mdAlt) var(--mantine-spacing-mdAlt);
+}
+
+/* The lower canvas: the button at 200% with its spaces marked. */
+.canvas[data-marked] {
+  --canvas-scale: 2;
+  --hair: calc(1px / var(--canvas-scale));
+  height: 17rem;
+  border-top: 1px solid var(--hoop-border-subtle);
+}
+
+/* The button, with a height line on its left and its inner spaces marked. */
+.measured {
+  position: relative;
+  display: inline-flex;
+  transform: scale(var(--canvas-scale));
+}
+
+.canvasZoom {
+  position: absolute;
+  top: var(--mantine-spacing-smAlt);
+  left: var(--mantine-spacing-smAlt);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+}
+
+.dimY {
+  position: absolute;
+  border-color: var(--mantine-primary-color-filled);
+  border-style: solid;
+  border-width: 0;
+}
+
+/* A space inside the button (padding, or the gap between icon and label):
+   hatched over the button, with its size on a line under it. */
+.zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--zone-x);
+  width: var(--zone-w);
+  z-index: 1;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--mantine-color-red-filled) 45%, transparent) 0 var(--hair),
+    transparent var(--hair) 2px
+  );
+  box-shadow: inset 0 0 0 var(--hair) color-mix(in srgb, var(--mantine-color-red-filled) 60%, transparent);
+}
+
+.zone::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + var(--mantine-spacing-smAlt) / var(--canvas-scale));
+  height: calc(var(--mantine-spacing-xsAlt) / var(--canvas-scale));
+  border: var(--hair) solid var(--mantine-color-red-filled);
+  border-top: 0;
+}
+
+.zoneLabel {
+  position: absolute;
+  left: 50%;
+  top: calc(100% + var(--mantine-spacing-mdAlt) / var(--canvas-scale));
+  transform: translateX(-50%);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: calc(var(--mantine-font-size-xs) / var(--canvas-scale));
+  line-height: 1;
+  color: var(--mantine-color-red-filled);
+}
+
+.zone[data-gap] .zoneLabel {
+  top: auto;
+  bottom: calc(100% + var(--mantine-spacing-smAlt) / var(--canvas-scale));
+}
+
+.zone[data-gap]::after {
+  top: auto;
+  bottom: calc(100% + var(--mantine-spacing-xsAlt) / var(--canvas-scale));
+  border-top: var(--hair) solid var(--mantine-color-red-filled);
+  border-bottom: 0;
+}
+
+.dimY {
+  top: 0;
+  bottom: 0;
+  right: calc(100% + var(--mantine-spacing-smAlt) / var(--canvas-scale));
+  width: calc(var(--mantine-spacing-smAlt) / var(--canvas-scale));
+  border-top-width: var(--hair);
+  border-bottom-width: var(--hair);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dimY::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  border-left: var(--hair) solid var(--mantine-primary-color-filled);
+}
+
+.dimLabel {
+  position: relative;
+  z-index: 1;
+  padding: 0 var(--mantine-spacing-xsAlt);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: calc(var(--mantine-font-size-xs) / var(--canvas-scale));
+  line-height: 1;
+  color: var(--mantine-primary-color-filled);
+  background: var(--hoop-surface-subtle);
+}
+
+.dimY .dimLabel {
+  position: absolute;
+  right: calc(100% + var(--mantine-spacing-xsAlt) / var(--canvas-scale));
+  padding: 0;
+}
+
+.controls {
+  padding: var(--mantine-spacing-md);
+  border-top: 1px solid var(--hoop-border-subtle);
+}
+
+.optionGroup {
+  border: 1px solid var(--hoop-border-strong);
+}
+
+.option {
+  padding: var(--mantine-spacing-xsAlt) var(--mantine-spacing-sm);
+  font-size: var(--mantine-font-size-sm);
+  color: var(--mantine-color-dimmed);
+}
+
+.option + .option {
+  border-left: 1px solid var(--hoop-border-strong);
+}
+
+.option:hover {
+  color: var(--mantine-color-text);
+  background: var(--hoop-surface-subtle);
+}
+
+.option[data-active] {
+  color: var(--mantine-color-text);
+  font-weight: 600;
+  background: var(--hoop-surface-muted);
+}
+
+/* The spec pane takes the height the canvases set and scrolls inside it:
+   `contain: size` keeps its content out of the row's height, so a longer
+   JSX block never moves the canvases. */
+.spec {
+  padding: var(--mantine-spacing-md);
+  min-width: 0;
+  contain: size;
+  overflow-y: auto;
+}
+
+.jsx {
+  font-size: var(--mantine-font-size-xs);
+  white-space: pre;
+}
+
+.specRow {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr);
+  gap: var(--mantine-spacing-smAlt);
+  padding: var(--mantine-spacing-xsAlt) 0;
+  border-bottom: 1px solid var(--hoop-border-divider);
+}
+
+.specKey {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+}
+
+.specValue {
+  min-width: 0;
+  word-break: break-all;
+}
+
+.colorChip {
+  flex: none;
+  width: var(--mantine-spacing-sm);
+  height: var(--mantine-spacing-sm);
+  border: 1px solid var(--hoop-border-strong);
+}
+
+/* The hover preview: the button in grayscale on a small grid, with its
+   outline, so it reads as a drawing of shape and size, not of color. */
+.previewDropdown {
+  padding: var(--mantine-spacing-sm);
+  max-width: 22rem;
+}
+
+.blueprint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--mantine-spacing-lgAlt);
+  background-color: var(--hoop-surface-subtle);
+  background-image: radial-gradient(var(--hoop-border-strong) 1px, transparent 1px);
+  background-size: var(--mantine-spacing-smAlt) var(--mantine-spacing-smAlt);
+}
+
+.blueprintFrame {
+  display: inline-flex;
+  filter: grayscale(1) contrast(1.1);
+  pointer-events: none;
+}
+
+/* ---- Page shell: full width, content on the left, page nav on the right ---- */
+
+.shell {
+  padding: var(--mantine-spacing-xlAlt) var(--mantine-spacing-xxlAlt);
+}
+
+.body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 14rem;
+  gap: var(--mantine-spacing-xxlAlt);
+  align-items: start;
+}
+
+.content {
+  min-width: 0;
+}
+
+@media (max-width: 62em) {
+  .shell {
+    padding: var(--mantine-spacing-lgAlt) var(--mantine-spacing-mdAlt);
+  }
+
+  .body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pageNav {
+    display: none;
+  }
+}
+
+/* A section a nav link scrolls to: it stops a little under the window top. */
+.anchor {
+  scroll-margin-top: var(--mantine-spacing-lgAlt);
+}
+
+.pageNav {
+  position: sticky;
+  top: var(--mantine-spacing-lgAlt);
+  max-height: calc(100vh - 2 * var(--mantine-spacing-lgAlt));
+  overflow-y: auto;
+  border-left: 1px solid var(--hoop-border-subtle);
+  padding-left: var(--mantine-spacing-md);
+}
+
+.pageNavItem {
+  position: relative;
+  display: block;
+  padding: var(--mantine-spacing-xsAlt) 0;
+  font-size: var(--mantine-font-size-sm);
+  color: var(--mantine-color-dimmed);
+  transition: color calc(2 * var(--hoop-motion-out)) var(--hoop-ease);
+}
+
+/* The marker: a primary bar on the nav's line, with space between it and the
+   text. It is folded into the line at every item; on the item in view it
+   slides out to the right, and on the item left behind it slides back into
+   the line. Twice the hover times, so the move reads as the page scrolls. */
+.pageNavItem::before {
+  content: '';
+  position: absolute;
+  top: var(--mantine-spacing-xsAlt);
+  bottom: var(--mantine-spacing-xsAlt);
+  left: calc(-1 * var(--mantine-spacing-md));
+  width: var(--mantine-spacing-smAlt);
+  background: var(--mantine-primary-color-filled);
+  transform: scaleX(0);
+  transform-origin: left center;
+  opacity: 0;
+  transition:
+    transform calc(2 * var(--hoop-motion-out)) var(--hoop-ease),
+    opacity calc(2 * var(--hoop-motion-out)) var(--hoop-ease);
+}
+
+.pageNavItem[data-level='1'] {
+  font-weight: 600;
+  margin-top: var(--mantine-spacing-smAlt);
+}
+
+.pageNavItem[data-level='2'] {
+  padding-left: var(--mantine-spacing-sm);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.pageNavItem:hover {
+  color: var(--mantine-color-text);
+}
+
+/* The item in view: primary text, and its bar grown in. */
+.pageNavItem[data-active] {
+  color: var(--mantine-primary-color-filled);
+  transition-duration: calc(2 * var(--hoop-motion-in));
+}
+
+.pageNavItem[data-active]::before {
+  transform: scaleX(1);
+  opacity: 1;
+  transition-duration: calc(2 * var(--hoop-motion-in));
+}
+
+
+/* The section the active item belongs to. */
+.pageNavItem[data-current-section] {
+  color: var(--mantine-color-text);
+}
+
+/* A subsection of another section: folded to nothing, and unfolded when its
+   section comes into view. */
+.pageNavItem[data-level='2'] {
+  max-height: calc(2 * var(--mantine-spacing-lgAlt));
+  /* Clip the text while it folds, but not the bar out on the left. */
+  clip-path: inset(0 0 0 calc(-1 * var(--mantine-spacing-md)));
+  transition:
+    color calc(2 * var(--hoop-motion-out)) var(--hoop-ease),
+    max-height calc(2 * var(--hoop-motion-in)) var(--hoop-ease),
+    padding calc(2 * var(--hoop-motion-in)) var(--hoop-ease),
+    opacity calc(2 * var(--hoop-motion-in)) var(--hoop-ease);
+}
+
+.pageNavItem[data-folded] {
+  max-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pageNavItem,
+  .pageNavItem::before,
+  .pageNavItem[data-level='2'] {
+    transition: none;
+  }
+}

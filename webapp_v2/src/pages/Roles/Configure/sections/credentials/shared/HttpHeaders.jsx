@@ -250,11 +250,11 @@ export default function HttpHeaders({
           )
         })}
         <Group gap="sm">
-          <Button size="sm" variant="light" leftSection={<Plus size={14} />} onClick={addEmptyRow}>
+          <Button variant="secondary" size="sm" leftSection={<Plus size={14} />} onClick={addEmptyRow}>
             {addLabel}
           </Button>
           {canRemove && (
-            <Button size="sm" variant="light" color="gray" onClick={removeLastRow}>
+            <Button variant="secondary" size="sm" onClick={removeLastRow}>
               Remove
             </Button>
           )}

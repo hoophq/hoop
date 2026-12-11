@@ -78,7 +78,6 @@ export default function EventCatalogTab() {
                 <Group w={140} justify="flex-end">
                   <Button
                     variant="subtle"
-                    color="gray"
                     size="sm"
                     rightSection={<ChevronRight size={12} />}
                     onClick={() => setEventDetail(e)}

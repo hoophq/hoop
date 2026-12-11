@@ -86,13 +86,12 @@ export default function SidecarDetailsPage() {
       />
 
       <Button
-        variant="transparent"
-        color="gray"
+        variant="subtle"
+        size="sm"
         leftSection={<ArrowLeft size={16} />}
         onClick={() => navigate('/sidecars')}
         px={0}
         w="fit-content"
-        size="compact-sm"
       >
         Back to Sidecars list
       </Button>

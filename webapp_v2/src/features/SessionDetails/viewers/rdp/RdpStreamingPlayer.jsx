@@ -300,7 +300,7 @@ export default function RdpStreamingPlayer({ sessionId, width, height }) {
       <Alert color="red" title="The recording could not be loaded">
         <Group justify="space-between" wrap="nowrap">
           <Text size="sm">{error}</Text>
-          <Button size="xs" variant="light" color="red" onClick={() => setAttempt((n) => n + 1)}>
+          <Button variant="danger-light" size="sm" onClick={() => setAttempt((n) => n + 1)}>
             Try again
           </Button>
         </Group>
@@ -357,7 +357,7 @@ export default function RdpStreamingPlayer({ sessionId, width, height }) {
         <Alert color="red">
           <Group justify="space-between" wrap="nowrap">
             <Text size="sm">{`Failed to load more frames: ${moreError}`}</Text>
-            <Button size="xs" variant="light" color="red" onClick={retryMore}>
+            <Button variant="danger-light" size="sm" onClick={retryMore}>
               Try again
             </Button>
           </Group>

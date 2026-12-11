@@ -123,7 +123,7 @@ export default function ActivationCards() {
                 {card.description}
               </Text>
             </Stack>
-            <Button variant="light" fullWidth onClick={() => onCta(card)}>
+            <Button variant="secondary" fullWidth onClick={() => onCta(card)}>
               {card.cta.label}
             </Button>
           </Stack>

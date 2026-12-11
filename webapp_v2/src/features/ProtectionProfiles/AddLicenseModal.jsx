@@ -94,11 +94,11 @@ function AddLicenseModal({ opened, onClose }) {
         />
 
         <Group justify="flex-end" gap="md">
-          <Button variant="subtle" color="gray" onClick={handleClose}>
+          <Button variant="subtle" onClick={handleClose}>
             Cancel
           </Button>
           <Button
-            variant="default"
+            variant="secondary"
             rightSection={<ExternalLink size={14} />}
             onClick={handleTalkToSales}
           >

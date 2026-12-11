@@ -54,7 +54,7 @@ export default function InputTab({ session }) {
       {insights}
       {onDownload && (
         <ViewOptions>
-          <Button size="sm" variant="light" color="gray" leftSection={<Download size={16} />} onClick={onDownload}>
+          <Button variant="secondary" size="sm" leftSection={<Download size={16} />} onClick={onDownload}>
             Download
           </Button>
         </ViewOptions>

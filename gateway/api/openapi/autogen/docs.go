@@ -17236,6 +17236,11 @@ const docTemplate = `{
                         "pii"
                     ]
                 },
+                "catalog_default": {
+                    "description": "True on a catalog default guardrail the control plane bound to a new\nlistener, while its sidecar rules are unedited. The free plan does not\ncount it toward its one rule.",
+                    "type": "boolean",
+                    "readOnly": true
+                },
                 "connection_ids": {
                     "description": "List of connection IDs that this guardrail applies to",
                     "type": "array",

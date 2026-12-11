@@ -51,7 +51,7 @@ function RuleRow({ rule, onEdit }) {
       )}
       <SourceBadge source={rule.source} />
       {onEdit && (
-        <Button variant="subtle" size="compact-xs" leftSection={<SquarePen size={14} />} onClick={onEdit}>
+        <Button variant="subtle" size="sm" leftSection={<SquarePen size={14} />} onClick={onEdit}>
           Edit
         </Button>
       )}
@@ -77,7 +77,7 @@ function AddAction({ blocked, onAdd }) {
     )
   }
   return (
-    <Button variant="subtle" size="compact-xs" leftSection={<CirclePlus size={14} />} onClick={onAdd}>
+    <Button variant="subtle" size="sm" leftSection={<CirclePlus size={14} />} onClick={onAdd}>
       Add
     </Button>
   )
