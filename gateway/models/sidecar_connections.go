@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -140,6 +141,11 @@ func SyncSidecarConnectionsTx(tx *gorm.DB, orgID, sidecarID string, mirrors []Co
 			return err
 		}
 	}
+	// In name order: two writers whose mirrors want the same names claim
+	// them in the same order, so they wait on each other, never deadlock.
+	mirrors = slices.SortedFunc(slices.Values(mirrors), func(a, b Connection) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	for _, m := range mirrors {
 		if name, ok := byListener[m.SidecarListener.String]; ok {
 			if err := updateSidecarConnection(tx, name, m); err != nil {
@@ -259,10 +265,7 @@ const (
 
 	sidecarMirrorNameInUseQuery = `SELECT EXISTS (SELECT 1 FROM private.connections WHERE org_id = ? AND (name = ? OR resource_name = ?))`
 
-	sidecarMirrorResourceCreateQuery = `INSERT INTO private.resources AS r (org_id, name, type, subtype) VALUES (?, ?, ?, ?)
-		ON CONFLICT (org_id, name) DO UPDATE SET type = EXCLUDED.type, subtype = EXCLUDED.subtype, updated_at = NOW()
-		WHERE r.agent_id IS NULL
-		  AND NOT EXISTS (SELECT 1 FROM private.connections c WHERE c.org_id = r.org_id AND c.resource_name = r.name)`
+	sidecarMirrorResourceInUseQuery = `SELECT EXISTS (SELECT 1 FROM private.connections WHERE org_id = ? AND resource_name = ?)`
 
 	orphanResourceDeleteQuery = `DELETE FROM private.resources r WHERE r.org_id = ? AND r.name = ?
 		AND NOT EXISTS (SELECT 1 FROM private.connections c WHERE c.org_id = r.org_id AND c.resource_name = r.name)`
@@ -273,8 +276,10 @@ const (
 // sidecar write: the sidecar config is the source of truth, and it may come
 // from a file the admin cannot rename from here.
 //
-// Every write is ON CONFLICT DO NOTHING, so a name another writer takes in
-// between moves to the next candidate instead of aborting the transaction.
+// Every insert is ON CONFLICT DO NOTHING, and a resource that exists is read
+// under its row lock (claimSidecarMirrorResource), so a name another writer
+// takes in between moves to the next candidate: the transaction does not
+// abort, and the other writer's resource keeps its type.
 func insertSidecarConnection(tx *gorm.DB, m Connection) error {
 	candidates := []string{m.Name}
 	if fallback := SidecarMirrorFallbackName(m.Name, m.SidecarID.String, m.SidecarListener.String); fallback != m.Name {
@@ -307,14 +312,11 @@ func createSidecarConnection(tx *gorm.DB, name string, m Connection) (bool, erro
 	if inUse {
 		return false, nil
 	}
-	res := tx.Exec(sidecarMirrorResourceCreateQuery, m.OrgID, name, m.Type, m.SubType)
-	if res.Error != nil {
-		return false, fmt.Errorf("failed writing resource %q, reason=%v", name, res.Error)
+	claimed, err := claimSidecarMirrorResource(tx, name, m)
+	if err != nil || !claimed {
+		return false, err
 	}
-	if res.RowsAffected == 0 {
-		return false, nil
-	}
-	res = tx.Exec(`INSERT INTO private.connections
+	res := tx.Exec(`INSERT INTO private.connections
 		(id, org_id, name, resource_name, type, subtype, status, managed_by, sidecar_id, sidecar_listener,
 		 access_mode_runbooks, access_mode_exec, access_mode_connect, access_schema)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -329,6 +331,50 @@ func createSidecarConnection(tx *gorm.DB, name string, m Connection) (bool, erro
 		// Taken between the check and the insert. The resource written
 		// above has no connection, so it goes too.
 		return false, deleteOrphanResource(tx, m.OrgID, name)
+	}
+	return true, nil
+}
+
+// claimSidecarMirrorResource writes the resource of a new mirror under name,
+// and reports false, with nothing written, when another connection uses it
+// or it names an agent.
+//
+// The resource is created, or locked before it is read: a writer that
+// created it, or put a connection on it, has committed or rolled back by
+// then. Each read is a statement of its own, so at READ COMMITTED it sees
+// that writer's connection. A check inside the upsert would read a snapshot
+// from before the wait, and overwrite the type of a resource that is in use.
+func claimSidecarMirrorResource(tx *gorm.DB, name string, m Connection) (bool, error) {
+	res := tx.Exec(`INSERT INTO private.resources (org_id, name, type, subtype) VALUES (?, ?, ?, ?)
+		ON CONFLICT (org_id, name) DO NOTHING`, m.OrgID, name, m.Type, m.SubType)
+	if res.Error != nil {
+		return false, fmt.Errorf("failed writing resource %q, reason=%v", name, res.Error)
+	}
+	if res.RowsAffected == 1 {
+		return true, nil
+	}
+	// The lock also stops a connection from starting to use it: the
+	// foreign key check of a connection insert takes a lock that conflicts.
+	var agentless []bool
+	err := tx.Raw(`SELECT agent_id IS NULL FROM private.resources WHERE org_id = ? AND name = ? FOR UPDATE`,
+		m.OrgID, name).Scan(&agentless).Error
+	if err != nil {
+		return false, fmt.Errorf("failed locking resource %q, reason=%v", name, err)
+	}
+	if len(agentless) == 0 || !agentless[0] {
+		return false, nil // deleted meanwhile, or it names an agent
+	}
+	var used bool
+	if err := tx.Raw(sidecarMirrorResourceInUseQuery, m.OrgID, name).Scan(&used).Error; err != nil {
+		return false, fmt.Errorf("failed checking resource %q, reason=%v", name, err)
+	}
+	if used {
+		return false, nil
+	}
+	err = tx.Exec(`UPDATE private.resources SET type = ?, subtype = ?, updated_at = NOW() WHERE org_id = ? AND name = ?`,
+		m.Type, m.SubType, m.OrgID, name).Error
+	if err != nil {
+		return false, fmt.Errorf("failed writing resource %q, reason=%v", name, err)
 	}
 	return true, nil
 }

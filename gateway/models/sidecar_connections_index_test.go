@@ -44,8 +44,8 @@ func TestSidecarMirrorWritesUseResourceNameIndex(t *testing.T) {
 		"name in use": func(t *testing.T) string {
 			return explain(t, models.SidecarMirrorNameInUseQuery, testOrgID, name, name)
 		},
-		"create resource": func(t *testing.T) string {
-			return explain(t, models.SidecarMirrorResourceCreateQuery, testOrgID, name, "database", "postgres")
+		"resource in use": func(t *testing.T) string {
+			return explain(t, models.SidecarMirrorResourceInUseQuery, testOrgID, name)
 		},
 		"delete orphan resource": func(t *testing.T) string {
 			return explain(t, models.OrphanResourceDeleteQuery, testOrgID, name)
