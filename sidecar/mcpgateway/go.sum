@@ -21,8 +21,8 @@ github.com/google/jsonschema-go v0.4.3 h1:/DBOLZTfDow7pe2GmaJNhltueGTtDKICi8V8p+
 github.com/google/jsonschema-go v0.4.3/go.mod h1:r5quNTdLOYEz95Ru18zA0ydNbBuYoo9tgaYcxEYhJVE=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
-github.com/hoophq/libhoop v0.0.0-20261209183455-0bae28298f78 h1:bUdOxj0lGA+rRUTufF+UWDPP/akkjKkxCC643RDRv48=
-github.com/hoophq/libhoop v0.0.0-20261209183455-0bae28298f78/go.mod h1:crUK0RLZNnTbTSLFolVTRJSEcIc7GjeUkTFFzSBhZLU=
+github.com/hoophq/libhoop v0.0.0-20261211202125-aed1be91920e h1:/BgGyDjEeppjJ/qYJsANHoZvZ9spItCxo29O2w5br+M=
+github.com/hoophq/libhoop v0.0.0-20261211202125-aed1be91920e/go.mod h1:nbH3BtmBrnxgSukNOFCauyjeBCDQ9ZwceTU7wfxrxjQ=
 github.com/hoophq/mcpproxy v0.3.0 h1:ozi3epfWNYTCEMyKyJTSxCOKphulV6Pg+AFgOy//3h8=
 github.com/hoophq/mcpproxy v0.3.0/go.mod h1:Wi7Z5bo0hJRwKa/gFaC9vRAWFCy3dxcYS2n28/TTphc=
 github.com/klauspost/compress v1.20.2 h1:v5tiZvm1KGLyg5d5oXdXe3lsSPrbEUiKoXGia//I7Qo=
