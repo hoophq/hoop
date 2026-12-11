@@ -304,6 +304,97 @@ func TestParallelFirstSidecarsCreateTheDefaultOnce(t *testing.T) {
 	}
 }
 
+// An admin deletes default rules while a creation binds its first listener.
+// The creation then locks the defaults it needs in catalog order, as other
+// writers do, so it does not deadlock (40P01) with a writer that takes the
+// mongodb default's lock, then the http default's.
+func TestDefaultsDeletedDuringACreationLockInCatalogOrder(t *testing.T) {
+	requireConcurrentSessions(t)
+	orgID, licenseData := newSeatsOrg(t, true)
+	sqlTpl, _ := guardrails.Default("postgres")
+	mongoTpl, _ := guardrails.Default("mongodb")
+	httpTpl, _ := guardrails.Default("http")
+	if err := postSidecar(seatsSidecar(orgID, "warm", lane("appdb", "postgres")), licenseData); err != nil {
+		t.Fatalf("creating the first sidecar: %v", err)
+	}
+	for _, tpl := range []guardrails.Template{mongoTpl, httpTpl} {
+		if err := models.DB.Exec(`INSERT INTO private.guardrail_rules (org_id, name) VALUES (?, ?)`,
+			orgID, tpl.ID).Error; err != nil {
+			t.Fatalf("creating rule %q: %v", tpl.ID, err)
+		}
+	}
+
+	// The creation reads every rule as present, then waits on this row lock
+	// to bind the postgres default to its first listener.
+	rowHolder := models.DB.Begin()
+	defer rowHolder.Rollback()
+	if err := rowHolder.Exec(`SELECT 1 FROM private.guardrail_rules WHERE org_id = ? AND name = ? FOR UPDATE`,
+		orgID, sqlTpl.ID).Error; err != nil {
+		t.Fatalf("locking the postgres rule: %v", err)
+	}
+	sc := seatsSidecar(orgID, "edge", lane("appdb", "postgres"), lane("api", "http"), lane("docs", "mongodb"))
+	done := make(chan error, 1)
+	go func() { done <- postSidecar(sc, licenseData) }()
+	waitForALockWait(t)
+
+	if err := models.DB.Exec(`DELETE FROM private.guardrail_rules WHERE org_id = ? AND name IN ?`,
+		orgID, []string{mongoTpl.ID, httpTpl.ID}).Error; err != nil {
+		t.Fatalf("deleting rules: %v", err)
+	}
+	writer := models.DB.Begin()
+	defer writer.Rollback()
+	lockDefault(t, writer, orgID, mongoTpl)
+	rowHolder.Rollback()
+	// The creation finds the http rule gone and waits on the mongodb lock.
+	waitForAnAdvisoryLockWait(t)
+	// Had it locked the http default first, this would deadlock.
+	if err := writer.Exec(`SET LOCAL lock_timeout = '10s'`).Error; err != nil {
+		t.Fatalf("setting lock_timeout: %v", err)
+	}
+	lockDefault(t, writer, orgID, httpTpl)
+	writer.Rollback()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("creation: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the creation did not finish")
+	}
+	if got := pgDefaultTargets(t, orgID); !got[sc.ID+"/appdb"] {
+		t.Errorf("default bound to %v, want listener appdb of %s too", got, sc.ID)
+	}
+}
+
+// lockDefault takes the lock BindDefaultGuardrailsTx takes for tpl.
+func lockDefault(t *testing.T, tx *gorm.DB, orgID string, tpl guardrails.Template) {
+	t.Helper()
+	if err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))`,
+		"private.guardrail_rules:"+orgID, tpl.ID).Error; err != nil {
+		t.Fatalf("locking default %q: %v", tpl.ID, err)
+	}
+}
+
+// waitForAnAdvisoryLockWait returns once another session of this database
+// waits on an advisory lock.
+func waitForAnAdvisoryLockWait(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		var n int
+		if err := models.DB.Raw(`SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event = 'advisory'`).Scan(&n).Error; err != nil {
+			t.Fatalf("reading sessions: %v", err)
+		}
+		if n > 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("no session waits on an advisory lock")
+}
+
 // Sidecar "a-b" with listener "c" and sidecar "a" with listener "b-c" both
 // want the mirror name "a-b-c". The one that commits first keeps it with its
 // own resource; the other moves to its fallback name and does not change

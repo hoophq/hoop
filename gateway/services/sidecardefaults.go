@@ -46,9 +46,8 @@ func BindDefaultGuardrailsTx(tx *gorm.DB, sc *models.Sidecar, before map[string]
 		return err
 	}
 	if before != nil {
-		// An update keeps the locks it took before ENG-1398. A creation takes
-		// one only to create a default the org does not have yet, so
-		// parallel creations do not wait on each other.
+		// An update keeps the locks it took before ENG-1398: every default's,
+		// in catalog order.
 		for _, tpl := range guardrails.Defaults() {
 			if err := lockDefaultTx(tx, sc.OrgID, tpl); err != nil {
 				return err
@@ -62,7 +61,10 @@ func BindDefaultGuardrailsTx(tx *gorm.DB, sc *models.Sidecar, before map[string]
 	if len(lanes) == 0 {
 		return nil
 	}
-	if err := lockMissingDefaultsTx(tx, sc.OrgID, lanes); err != nil {
+	// A creation locks the defaults only to create a rule the org does not
+	// have yet, so parallel creations do not wait on each other.
+	locks := &defaultLocks{orgID: sc.OrgID, lanes: lanes, held: before != nil}
+	if err := locks.takeIfMissing(tx); err != nil {
 		return err
 	}
 	// Rules already on a lane: bound items (an imported file's own rules
@@ -84,11 +86,10 @@ func BindDefaultGuardrailsTx(tx *gorm.DB, sc *models.Sidecar, before map[string]
 		if err != nil {
 			return err
 		}
-		if !exists {
-			// Held already, unless the rule went after lockMissingDefaultsTx
-			// read it. Read again under the lock: another writer may have
-			// created it while this one waited.
-			if err := lockDefaultTx(tx, sc.OrgID, tpl); err != nil {
+		if !exists && !locks.held {
+			// The rule went after takeIfMissing read it. Lock, then read
+			// again: another writer may have created it meanwhile.
+			if err := locks.take(tx); err != nil {
 				return err
 			}
 			if rules, exists, err = defaultRulesTx(tx, sc.OrgID, tpl); err != nil {
@@ -166,41 +167,53 @@ func lockDefaultTx(tx *gorm.DB, orgID string, tpl guardrails.Template) error {
 	return nil
 }
 
-// lockMissingDefaultsTx takes the lock of each default the lanes use whose
-// rule the org does not have yet, in catalog order, as an update takes all
-// of them: a writer that creates two defaults cannot deadlock with one that
-// creates them in the other lane order. When the org has every rule, as it
-// does after its first sidecars, it takes none.
-func lockMissingDefaultsTx(tx *gorm.DB, orgID string, lanes []defaultLane) error {
-	missing := make(map[string]bool, len(lanes))
-	names := make([]string, 0, len(lanes))
-	for _, l := range lanes {
-		if !missing[l.tpl.ID] {
-			missing[l.tpl.ID] = true
-			names = append(names, l.tpl.ID)
-		}
-	}
-	var stored []string
-	err := tx.Raw(`SELECT name FROM private.guardrail_rules WHERE org_id = ? AND name IN ?`, orgID, names).
-		Scan(&stored).Error
-	if err != nil {
-		return err
-	}
-	for _, name := range stored {
-		delete(missing, name)
-	}
-	if len(missing) == 0 {
+// defaultLocks are the locks of the defaults the lanes use. take locks all
+// of them at once, in catalog order, as an update does, and only once per
+// write. A writer never locks a default after it holds a later one, so two
+// writers cannot deadlock on them.
+type defaultLocks struct {
+	orgID string
+	lanes []defaultLane
+	held  bool
+}
+
+func (l *defaultLocks) take(tx *gorm.DB) error {
+	if l.held {
 		return nil
 	}
 	for _, tpl := range guardrails.Defaults() {
-		if !missing[tpl.ID] {
+		if !slices.ContainsFunc(l.lanes, func(d defaultLane) bool { return d.tpl.ID == tpl.ID }) {
 			continue
 		}
-		if err := lockDefaultTx(tx, orgID, tpl); err != nil {
+		if err := lockDefaultTx(tx, l.orgID, tpl); err != nil {
 			return err
 		}
 	}
+	l.held = true
 	return nil
+}
+
+// takeIfMissing takes the locks when the org does not have the rule of a
+// lane's default yet. When it has all of them, as after its first sidecars,
+// it takes none.
+func (l *defaultLocks) takeIfMissing(tx *gorm.DB) error {
+	if l.held {
+		return nil
+	}
+	names := make([]string, 0, len(l.lanes))
+	for _, d := range l.lanes {
+		if !slices.Contains(names, d.tpl.ID) {
+			names = append(names, d.tpl.ID)
+		}
+	}
+	// (org_id, name) is unique: the count is the number of names present.
+	var stored int
+	err := tx.Raw(`SELECT count(*) FROM private.guardrail_rules WHERE org_id = ? AND name IN ?`, l.orgID, names).
+		Scan(&stored).Error
+	if err != nil || stored == len(names) {
+		return err
+	}
+	return l.take(tx)
 }
 
 // pruneRemovedDefaultsTx unbinds the default templates from the listeners of
@@ -362,8 +375,8 @@ func catalogAgentHalf(tpl guardrails.Template) (input, output map[string]any, er
 }
 
 // createDefaultRuleTx creates the template's guardrail rule, with both
-// halves the catalog holds. The caller holds lockDefaultTx for tpl and saw
-// no rule of that name under it.
+// halves the catalog holds. The caller holds the template's lock and saw no
+// rule of that name under it.
 func createDefaultRuleTx(tx *gorm.DB, orgID string, tpl guardrails.Template) error {
 	spec, err := json.Marshal(tpl.Sidecar)
 	if err != nil {
