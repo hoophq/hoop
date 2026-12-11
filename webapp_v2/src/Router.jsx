@@ -61,6 +61,7 @@ import SidecarAiAnalyzerForm from '@/pages/Features/AiSessionAnalyzer/Create/Sid
 import GatewayAiAnalyzerConfigureTab from '@/pages/Features/AiSessionAnalyzer/GatewayConfigureTab'
 import Guardrails from '@/pages/Guardrails'
 import GuardrailForm from '@/pages/Guardrails/Create/GuardrailForm'
+import GuardrailNew from '@/pages/Guardrails/Gallery'
 import AiAgentsIdentities from '@/pages/AiAgentsIdentities'
 import AiAgentsIdentitiesForm from '@/pages/AiAgentsIdentities/Form'
 import AiAgentsIdentitiesCreated from '@/pages/AiAgentsIdentities/Created'
@@ -612,7 +613,7 @@ function Router() {
         path="/guardrails/new"
         element={
           <Page adminOnly licenseFeature="guardrails">
-            <GuardrailForm />
+            <GuardrailNew />
           </Page>
         }
       />
