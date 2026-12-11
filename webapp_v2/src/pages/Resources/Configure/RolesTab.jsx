@@ -21,14 +21,14 @@ function RoleActions({ role, testing, onDelete, onTest }) {
   return (
     <Group gap="sm" wrap="nowrap">
       {!mirror && (
-        <Button variant="outline" color="red" size="sm" onClick={() => onDelete(role.name)}>
+        <Button variant="danger-light" size="sm" onClick={() => onDelete(role.name)}>
           Delete
         </Button>
       )}
       {/* Hidden for agent-managed roles, as in the list (Q9). */}
       {role.managed_by !== 'hoopagent' && (
         <Button
-          variant="default"
+          variant="secondary"
           size="sm"
           onClick={() =>
             navigate('/roles/' + encodeURIComponent(role.name) + '/configure?from_page=resource-configure')
@@ -38,7 +38,7 @@ function RoleActions({ role, testing, onDelete, onTest }) {
         </Button>
       )}
       {!mirror && canTestConnection(role) && (
-        <Button variant="light" size="sm" disabled={testing} onClick={() => onTest(role.name)}>
+        <Button variant="secondary" size="sm" disabled={testing} onClick={() => onTest(role.name)}>
           Test connection
         </Button>
       )}
@@ -75,7 +75,7 @@ export default function RolesTab() {
     return (
       <Stack h={300} align="center" justify="center" gap="md">
         <PageLoader h="auto" error message="Could not load the roles." description={roles.error} />
-        <Button variant="default" onClick={retryRoles}>
+        <Button variant="secondary" onClick={retryRoles}>
           Try again
         </Button>
       </Stack>
@@ -111,7 +111,7 @@ export default function RolesTab() {
           <Text size="sm" c="red">
             {(roles.failedAppend ? 'Could not load more: ' : 'Could not refresh the roles: ') + roles.error}
           </Text>
-          <Button variant="default" onClick={retryRoles}>
+          <Button variant="secondary" onClick={retryRoles}>
             Try again
           </Button>
         </Stack>

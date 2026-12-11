@@ -12,7 +12,6 @@ Modern React-based web application for Hoop.
 | `COMPONENTS.md` | Catalog of components/hooks + non-obvious store/service notes |
 | `MIGRATION_CHECKLIST.md` | Step-by-step process for migrating one CLJS page |
 | `CLJS_PATTERNS.md` | CLJS → React rosetta stone (incl. reusable building blocks) |
-| `MIGRATION_ROADMAP.md` | Wave plan — what's left, in what order |
 
 Each topic has exactly one owner file (the one listed above); everything else
 is a pointer. When updating docs, edit the owner — don't re-duplicate content.

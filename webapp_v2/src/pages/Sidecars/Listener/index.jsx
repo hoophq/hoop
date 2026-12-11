@@ -24,13 +24,12 @@ import { saveErrorMessage, useListenerEditor } from '../useListenerEditor'
 function Parent({ name, onClick }) {
   return (
     <Button
-      variant="transparent"
-      color="gray"
+      variant="subtle"
+      size="sm"
       leftSection={<ArrowLeft size={16} />}
       onClick={onClick}
       px={0}
       w="fit-content"
-      size="compact-sm"
     >
       {`Back to ${name}`}
     </Button>
@@ -114,7 +113,7 @@ function Editor({ sidecar, index, onDone, onLeave }) {
                 </ActionMenu.Item>
               </ActionMenu>
             )}
-            <Button variant="default" onClick={onDone} disabled={saving}>
+            <Button variant="secondary" onClick={onDone} disabled={saving}>
               Cancel
             </Button>
             <Button onClick={handleSave} loading={saving}>

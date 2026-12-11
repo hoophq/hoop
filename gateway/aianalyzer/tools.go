@@ -26,8 +26,9 @@ const (
 )
 
 // identifierRe validates table/schema identifiers passed to metadata queries.
-// Only alphanumerics, underscore and dot are allowed (no quoting/injection surface).
-var identifierRe = regexp.MustCompile(`^[A-Za-z0-9_.]+$`)
+// Only alphanumerics, underscore, dot and hyphen are allowed. Every script puts
+// them inside a single-quoted literal, so no character here can end it.
+var identifierRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
 // Database-selection directives the webapp/CLI prepend to session scripts when
 // the user picks a database: psql "\c <db>", mysql/mongodb "use <db>;", and
@@ -136,7 +137,7 @@ func InvestigationTools() []laia.Tool {
 					},
 					"schema": {
 						Type:        "string",
-						Description: "Schema name. Optional; when omitted, postgres searches all user schemas and mysql all databases.",
+						Description: "Schema name; for mongodb, the database. Optional; when omitted, postgres searches all user schemas, mysql all databases, and mongodb uses the session's database. When the session selects a mongodb database, schema must be omitted or equal to it.",
 					},
 				},
 				Required: []string{"operation"},
@@ -286,6 +287,12 @@ func (e *gatewayToolExecutor) runMetadataQuery(ctx context.Context, arguments st
 		return "metadata queries are only supported for postgres, mysql, mssql, mongodb and oracledb connections", true
 	}
 
+	// The session's own database wins: metadata from another database's
+	// collection of the same name must not feed the verdict.
+	if subtype == "mongodb" && e.database != "" && args.Schema != "" && args.Schema != e.database {
+		return fmt.Sprintf("the session targets database %q; omit schema or set it to %q", e.database, e.database), true
+	}
+
 	// Argument validation lives in buildMetadataScript, beside the interpolation.
 	script, buildErr := buildMetadataScript(subtype, args)
 	if buildErr != "" {
@@ -402,6 +409,11 @@ func buildMetadataScript(subtype string, args runMetadataQueryArgs) (script stri
 	case "mysql":
 		return mysqlMetadataScript(args), ""
 	case "mssql":
+		// sys.indexes reads the current database only, so a database-qualified
+		// name would pair another database's object id with local indexes.
+		if args.Operation != "explain" && strings.Count(mssqlObjectName(args.Schema, args.Table), ".") > 1 {
+			return "", "database-qualified names are not supported; pass schema and table of the connection's database"
+		}
 		return mssqlMetadataScript(args), ""
 	case "mongodb":
 		if args.Operation == "explain" {
@@ -460,10 +472,7 @@ FROM information_schema.tables WHERE table_name = '%s'%s;`, args.Table, schemaFi
 // batch, hence the GO separators; it returns the estimated plan without
 // executing the statement.
 func mssqlMetadataScript(args runMetadataQueryArgs) string {
-	object := args.Table
-	if args.Schema != "" {
-		object = args.Schema + "." + args.Table
-	}
+	object := mssqlObjectName(args.Schema, args.Table)
 	switch args.Operation {
 	case "explain":
 		return "SET SHOWPLAN_ALL ON\nGO\n" + args.Query + "\nGO\nSET SHOWPLAN_ALL OFF\nGO"
@@ -486,14 +495,43 @@ ELSE
 	}
 }
 
-// mongoMetadataScript builds mongo shell JS; table names a collection.
+// mssqlObjectName brackets each part of a multipart name, so a part with "-"
+// resolves. identifierRe admits no "[" or "]".
+func mssqlObjectName(schema, table string) string {
+	name := table
+	if schema != "" {
+		name = schema + "." + table
+	}
+	parts := strings.Split(name, ".")
+	for i, p := range parts {
+		parts[i] = "[" + p + "]"
+	}
+	return strings.Join(parts, ".")
+}
+
+// mongoMetadataScript builds mongo shell JS; table names a collection and
+// schema, when set, its database.
 func mongoMetadataScript(args runMetadataQueryArgs) string {
+	database := "db"
+	if args.Schema != "" {
+		database = fmt.Sprintf("db.getSiblingDB('%s')", args.Schema)
+	}
 	if args.Operation == "table_size" {
-		return fmt.Sprintf(`var s = db.getCollection('%s').stats();
-print(JSON.stringify({ns: s.ns, count: s.count, avgObjSize: s.avgObjSize, size: s.size, storageSize: s.storageSize, totalIndexSize: s.totalIndexSize}));`, args.Table)
+		return fmt.Sprintf(`var s = %s.getCollection('%s').stats();
+print(JSON.stringify({ns: s.ns, count: s.count, avgObjSize: s.avgObjSize, size: s.size, storageSize: s.storageSize, totalIndexSize: s.totalIndexSize}));`, database, args.Table)
 	}
 	// table_indexes
-	return fmt.Sprintf(`print(JSON.stringify(db.getCollection('%s').getIndexes()));`, args.Table)
+	return fmt.Sprintf(`print(JSON.stringify(%s.getCollection('%s').getIndexes()));`, database, args.Table)
+}
+
+// oracleName returns the SQL literal an Oracle catalog name is compared with.
+// A name with "-" exists only as a quoted identifier, which keeps its case; any
+// other name is folded to upper case, as Oracle does for unquoted ones.
+func oracleName(name string) string {
+	if strings.Contains(name, "-") {
+		return "'" + name + "'"
+	}
+	return "UPPER('" + name + "')"
 }
 
 func oracleMetadataScript(args runMetadataQueryArgs) string {
@@ -503,15 +541,16 @@ func oracleMetadataScript(args runMetadataQueryArgs) string {
 	case "table_size":
 		ownerFilter := "user_segments"
 		if args.Schema != "" {
-			return fmt.Sprintf(`SELECT owner, segment_name, segment_type, ROUND(bytes/1024/1024, 2) AS size_mb FROM dba_segments WHERE segment_name = UPPER('%s') AND owner = UPPER('%s');`, args.Table, args.Schema)
+			return fmt.Sprintf(`SELECT owner, segment_name, segment_type, ROUND(bytes/1024/1024, 2) AS size_mb FROM dba_segments WHERE segment_name = %s AND owner = %s;`, oracleName(args.Table), oracleName(args.Schema))
 		}
-		return fmt.Sprintf(`SELECT segment_name, segment_type, ROUND(bytes/1024/1024, 2) AS size_mb FROM %s WHERE segment_name = UPPER('%s');`, ownerFilter, args.Table)
+		return fmt.Sprintf(`SELECT segment_name, segment_type, ROUND(bytes/1024/1024, 2) AS size_mb FROM %s WHERE segment_name = %s;`, ownerFilter, oracleName(args.Table))
 	default: // table_indexes
 		ownerFilter := ""
 		if args.Schema != "" {
-			ownerFilter = fmt.Sprintf(" AND owner = UPPER('%s')", args.Schema)
+			// schema names the table's owner; all_indexes.owner is the index's.
+			ownerFilter = " AND table_owner = " + oracleName(args.Schema)
 		}
-		return fmt.Sprintf(`SELECT index_name, index_type, uniqueness, status FROM all_indexes WHERE table_name = UPPER('%s')%s;`, args.Table, ownerFilter)
+		return fmt.Sprintf(`SELECT index_name, index_type, uniqueness, status FROM all_indexes WHERE table_name = %s%s;`, oracleName(args.Table), ownerFilter)
 	}
 }
 

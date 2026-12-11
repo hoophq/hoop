@@ -69,7 +69,7 @@ function SkippedResources({ connected }) {
           Additional resources found in already created connections.
         </Text>
         <Button
-          variant="light"
+          variant="secondary"
           rightSection={shown ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
           aria-expanded={shown}
           onClick={() => setShown((value) => !value)}
@@ -148,8 +148,8 @@ export default function ResourcesStep() {
               onChange={(e) => setMapValue('securityGroups', row.id, e.currentTarget.value)}
             />
             <Button
+              variant="secondary"
               size="sm"
-              variant="light"
               flex="none"
               disabled={!cidr}
               onClick={() => applyToAccount(row.accountId, cidr)}

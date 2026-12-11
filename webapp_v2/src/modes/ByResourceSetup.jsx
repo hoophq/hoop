@@ -6,16 +6,15 @@ import { useConnectionsMetadataStore } from '@/stores/useConnectionsMetadataStor
 import { isReactSetup, setupConfigFor } from '@/pages/Resources/Setup/catalog'
 
 /**
- * Picks the React or the CLJS resource setup wizard for /resources/new.
- * Used in Router.jsx only:
+ * Picks what /resources/new renders for `?type=`. Used in Router.jsx only:
  *
- *   <ByResourceSetup react={<Page adminOnly><ResourceSetup /></Page>} cljs={CatchAll} />
+ *   <ByResourceSetup react={<Page adminOnly><ResourceSetup /></Page>} unsupported={...} />
  *
- * `?type=` is a catalog id. A subtype in REACT_SETUP_SUBTYPES renders React;
- * any other known id renders the CLJS wizard. No id, or an unknown one, goes
+ * `?type=` is a catalog id. A subtype in REACT_SETUP_SUBTYPES renders `react`;
+ * any other known id renders `unsupported`. No id, or an unknown one, goes
  * back to `catalogPath`.
  */
-export default function ByResourceSetup({ react, cljs, catalogPath = '/resource-catalog' }) {
+export default function ByResourceSetup({ react, unsupported, catalogPath = '/resource-catalog' }) {
   const [searchParams] = useSearchParams()
   const catalogId = searchParams.get('type')
   const metadata = useConnectionsMetadataStore((s) => s.metadata)
@@ -36,9 +35,8 @@ export default function ByResourceSetup({ react, cljs, catalogPath = '/resource-
     )
   }
   if (!catalogId) return <Navigate to={catalogPath} replace />
-  // A mapped CLJS type needs no metadata, so a failed load does not block it.
   const config = setupConfigFor(catalogId, metadata?.connections)
-  if (config && !isReactSetup(config)) return cljs
+  if (config && !isReactSetup(config)) return unsupported
   if (!metadata) {
     if (!error) return <PageLoader h={400} />
     return (

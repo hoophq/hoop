@@ -21,9 +21,7 @@
                  routes))
           [sidebar-constants/main-routes
            sidebar-constants/discover-routes
-           sidebar-constants/organization-routes
-           sidebar-constants/integrations-management
-           sidebar-constants/settings-management]))
+           sidebar-constants/integrations-management]))
 
 ;; Generate connection actions dynamically based on connection permissions
 (defn get-connection-actions [connection admin? postgres-proxy-enabled?]
@@ -75,9 +73,7 @@
         selfhosted? (= (:tenancy_type user-data) "selfhosted")
         all-routes (concat sidebar-constants/main-routes
                            sidebar-constants/discover-routes
-                           sidebar-constants/organization-routes
-                           sidebar-constants/integrations-management
-                           sidebar-constants/settings-management)]
+                           sidebar-constants/integrations-management)]
     (->> main-navigation-items
          (filter (fn [item]
                    (let [route (first (filter #(= (:name %) (:id item)) all-routes))]

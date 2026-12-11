@@ -107,8 +107,9 @@ npm run dev
 
 Please be patient; it may take over 20 seconds to see any output, and over 40 seconds to complete.
 
-When `[:app] Build completed` appears in the output, browse to
-[http://localhost:8280/](http://localhost:8280/).
+This serves only the CLJS assets, on port 8280; the app runs inside the React shell. To open the app, run
+`cd ../webapp_v2 && npm run dev:full` instead (it starts this build too) and browse to
+[http://localhost:5173/](http://localhost:5173/).
 
 [`shadow-cljs`](https://github.com/thheller/shadow-cljs) will automatically push ClojureScript code
 changes to your browser on save. To prevent a few common issues, see

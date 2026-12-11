@@ -109,7 +109,7 @@ function LoginDecision({ code }) {
               <Button loading={deciding === 'approve'} disabled={Boolean(deciding) || !name.trim()} onClick={approve}>
                 Approve
               </Button>
-              <Button variant="default" loading={deciding === 'deny'} disabled={Boolean(deciding)} onClick={deny}>
+              <Button variant="secondary" loading={deciding === 'deny'} disabled={Boolean(deciding)} onClick={deny}>
                 Deny
               </Button>
             </Group>

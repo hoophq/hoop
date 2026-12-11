@@ -50,11 +50,11 @@ export default function PromptCard({ prompt, onChange, defaultPrompt, loading, r
           </Text>
           <Group gap="sm" wrap="nowrap">
             {custom && (
-              <Button variant="subtle" color="gray" size="xs" leftSection={<Undo2 size={14} />} onClick={resetToDefault}>
+              <Button variant="subtle" size="sm" leftSection={<Undo2 size={14} />} onClick={resetToDefault}>
                 Reset to default
               </Button>
             )}
-            <Button variant="light" size="xs" leftSection={<Check size={14} />} onClick={() => setDraft(null)}>
+            <Button variant="secondary" size="sm" leftSection={<Check size={14} />} onClick={() => setDraft(null)}>
               Done
             </Button>
           </Group>
@@ -88,8 +88,8 @@ export default function PromptCard({ prompt, onChange, defaultPrompt, loading, r
           </Badge>
         </Group>
         <Button
-          variant="transparent"
-          size="xs"
+          variant="subtle"
+          size="sm"
           px={0}
           leftSection={<SquarePen size={14} />}
           disabled={loading && !shown}

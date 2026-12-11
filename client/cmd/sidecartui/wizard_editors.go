@@ -17,6 +17,7 @@ import (
 	"github.com/hoophq/hoop/sidecar/analyzer/hoop"
 	configyaml "github.com/hoophq/hoop/sidecar/config/yaml"
 	"github.com/hoophq/hoop/sidecar/daemon"
+	"github.com/hoophq/hoop/sidecar/guardrails"
 	"github.com/hoophq/hoop/sidecar/inspect"
 	"github.com/hoophq/hoop/sidecar/pii/alcatraz"
 	"github.com/hoophq/hoop/sidecar/policy"
@@ -257,29 +258,10 @@ func newDraft(id string, m machine) (*draft, error) {
 		}
 		d.listener = lf
 	}
-	switch d.protocol {
-	case "http":
-		d.rules = []policy.Rule{{Name: "no-deletes", Type: policy.MatchOperation, Operations: ops("delete"),
-			Message: "DELETE is not allowed through the sidecar"}}
-	case "mongodb":
-		d.rules = []policy.Rule{{Name: "no-drops", Type: policy.MatchOperation, Operations: ops("drop"),
-			Message: "dropping a collection is not allowed through the sidecar"}}
-	case "ssh":
-		d.rules = []policy.Rule{{Name: "no-file-removal", Type: policy.MatchOperation, Operations: ops("sftp_remove", "sftp_rmdir"),
-			Message: "removing files is not allowed through the sidecar"}}
-	case "grpc", "spanner":
-		// A gRPC lane reads operations, tables and data only from decoded
-		// payloads, which need descriptors no default can name; the person
-		// adds a rule once the listener captures them.
-	case "mcp":
-		r := policy.Rule{Name: "no-delete-tools", Type: policy.MatchMCPTool,
-			Message: "delete tools are not allowed through the sidecar"}
-		r.Tools = []string{"*delete*"}
-		d.rules = []policy.Rule{r}
-	default:
-		d.rules = []policy.Rule{{Name: "no-destructive-statements", Type: policy.MatchOperation, Operations: ops("drop", "truncate"),
-			Message: "DROP and TRUNCATE are not allowed through the sidecar"}}
-	}
+	// The default guardrail is the catalog's, the same one the control plane
+	// binds to a new listener (sidecar/guardrails/templates.json). grpc has
+	// none: its methods are the service's own, so no rule fits every one.
+	d.rules = guardrails.DefaultRules(d.protocol)
 	// grpc and spanner mask only through grpc.descriptors, which no
 	// default can supply. An mcp lane does not mask yet.
 	switch d.protocol {

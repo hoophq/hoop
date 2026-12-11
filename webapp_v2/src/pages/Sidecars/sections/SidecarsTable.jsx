@@ -157,10 +157,10 @@ export default function SidecarsTable({ sidecars }) {
               </Table.Td>
               <Table.Td>
                 <Button
+                  variant="subtle"
+                  size="sm"
                   component={Link}
                   to={`/sidecars/${encodeURIComponent(sidecar.id)}`}
-                  variant="subtle"
-                  size="compact-sm"
                 >
                   Edit
                 </Button>

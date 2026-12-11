@@ -82,7 +82,7 @@ export default function ApiKeys() {
           </Text>
         </Stack>
         {keys.length > 0 && (
-          <Button onClick={() => navigate('/settings/api-keys/new')}>Create new API key</Button>
+          <Button pill onClick={() => navigate('/settings/api-keys/new')}>Create new API key</Button>
         )}
       </Group>
 
@@ -165,10 +165,10 @@ export default function ApiKeys() {
             Are you sure you want to deactivate &apos;<strong>{confirmRevoke?.name}</strong>&apos;? You can reactivate it later.
           </Text>
           <Group justify="flex-end" gap="sm">
-            <Button variant="subtle" color="gray" onClick={() => setConfirmRevoke(null)}>
+            <Button variant="subtle" onClick={() => setConfirmRevoke(null)}>
               Cancel
             </Button>
-            <Button color="red" onClick={() => handleRevoke(confirmRevoke)}>
+            <Button variant="danger" onClick={() => handleRevoke(confirmRevoke)}>
               Deactivate
             </Button>
           </Group>

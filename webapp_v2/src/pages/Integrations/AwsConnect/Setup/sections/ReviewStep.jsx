@@ -120,8 +120,8 @@ export default function ReviewStep({ validationError, onAgentChange }) {
               onChange={(value) => assignAgent(row.id, value)}
             />
             <Button
+              variant="secondary"
               size="sm"
-              variant="light"
               flex="none"
               disabled={!agentId}
               onClick={() => applyToAccount(row.accountId, agentId)}

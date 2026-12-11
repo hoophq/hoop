@@ -66,13 +66,18 @@ Use the radius the theme gives. Never pass `radius` on a control.
 
 Square is the default: `defaultRadius` is 0, so a component with no shape
 rule of its own (a dropdown, a menu, a tooltip, inline `Code`, a skeleton)
-is square. Only what a theme makes round is round: `Button`, `ActionIcon`,
-`Pagination` numbers (`--hoop-button-radius`), `Badge` and `Pill`
+is square. Only what a theme makes round is round: a `pill` `Button`, `ActionIcon`,
+`Pagination` numbers (`--hoop-pill-radius`), `Badge` and `Pill`
 (`--hoop-badge-radius`), and Mantine's own round parts (`Avatar`, `Radio`,
 `Switch`, `Stepper` icons).
 
-Buttons are pills. The theme does it (`components/Button/theme.js`), so a
-call site sets nothing. Do not draw a pill by hand on another component.
+Buttons are square: square is the main button. A `pill` Button catches the
+eye: use it only for the add action in a page header, alone and away from a
+form, and the same action in its empty state (`EmptyState` and
+`NewRuleButton` set it). Do not draw a pill by hand on another component.
+A Button takes a variant (`primary`, `secondary`, `subtle`, `outline`,
+`danger`, `danger-light`) and never a `color` or a `radius`
+(`webapp_v2/COMPONENTS.md`, "Button").
 
 A button next to a field is square. In a filter bar, a search or any row
 where a button sits beside an input, use `Button variant="field"`, or
@@ -93,11 +98,11 @@ Lists are square. `List` and `Table` take their corners and lines from
 Fields are always square. Every input, select and textarea takes its corners
 from `--hoop-field-radius` (0), and so do `SourcedInput` and the `field`
 Button. Never round a field. Checkboxes are square too, from the same token.
-With square cards and fields, buttons are the only round thing: the action
-stands out.
+With square cards, fields and buttons, a `pill` Button is the one round
+action: it stands out.
 
-A link to the docs is `DocsBtnCallOut`: a `size="sm"` button with an arrow
-(`variant="indigo"` for the accented one). Never a hand-made link box.
+A link to the docs is `DocsBtnCallOut`: a `size="sm"` secondary button with
+an arrow. Never a hand-made link box.
 
 A selected option (`SelectionCard`) is indigo: a light tint and an indigo
 border. Never navy, which is for login and upsell visuals only.
@@ -110,14 +115,14 @@ Cards are square. Every surface (`Paper`, `Card`, `MethodCard`,
 takes its corners from `--hoop-card-radius` (0) and its white fill from
 `--hoop-card-bg`, so a card stands off the page. `Paper`, `Accordion`, `Alert` and `ThemeIcon` ignore
 a `radius` prop, so a page never passes one. Icon tiles (`ThemeIcon`) are
-square too, from `--hoop-icon-radius` (0). Icon buttons (`ActionIcon`) are round, from `--hoop-button-radius`, like
-`Button`. Badges are pills, from
+square too, from `--hoop-icon-radius` (0). Icon buttons (`ActionIcon`) are round, from `--hoop-pill-radius`, like a
+`pill` `Button`. Badges are pills, from
 `--hoop-badge-radius`; a `radius` prop on a Badge does nothing. A status badge is 11px
 and its text reads at 4.5:1 or more: filled and outline badges use step 7 of
 their color, a light badge writes its text in step 9 (`components/Badge`).
 Never pass a lighter `c` on a badge. Tabs and `SegmentedControl` are square, from
 `--hoop-tab-radius`: the hover fill, the focus ring and the moving indicator.
-Page numbers (`Pagination`) are circles, from `--hoop-button-radius`. Modals, menus and
+Page numbers (`Pagination`) are circles, from `--hoop-pill-radius`. Modals, menus and
 toasts are square like the rest.
 
 
@@ -138,9 +143,9 @@ it.
   about one choice goes in that section's `SectionRow` description. Never a
   loose `Text` between the header and the first section.
 - **One primary button per view.** Filled indigo, no variant. Top right of
-  the page header, or bottom right of a modal. Other buttons:
-  `variant="default"` (secondary), `variant="subtle"` (quiet, Cancel),
-  `color="red"` (destructive).
+  the page header, or bottom right of a modal. An add action alone in the
+  header is a `pill`. Other buttons: `variant="secondary"`,
+  `variant="subtle"` (quiet, Cancel), `variant="danger"` (destructive).
 - **Forms** sit on the page: `Stack gap="xxlAlt"` of `SectionRow`, fields in
   `Stack gap="md"`. No card or border around the fields. Long form:
   `FormFooter`.
@@ -148,20 +153,20 @@ it.
   when each item has a name, a description and one action. Use `Table` when
   items have many columns. A row draws no border, corner or first/last flag:
   `List` does. Row actions: `ActionMenu` (right), or `size="sm"`
-  `variant="default"` buttons ("Edit", "Configure"), never `compact-*` or a
-  subtle text button. Filters (`ValueFilter`, `AsyncValueFilter`) and a
+  `variant="secondary"` buttons ("Edit", "Configure"), never a subtle text
+  button. Filters (`ValueFilter`, `AsyncValueFilter`) and a
   search field in a `Group gap="sm"` above the list, at the standard control
   size (no `size="xs"`).
 - **A section inside a card** (as `pages/Sidecars/components/SidecarDetails.jsx`):
   its title is `Text fw={600}` like its siblings (Global settings, Features,
   Listeners); a count beside it is `Text size="sm" c="dimmed"`, lowercase
-  ("4 listeners"). Its action is a `variant="default" size="sm"` button.
+  ("4 listeners"). Its action is a `variant="secondary" size="sm"` button.
   Gray text uses `c="dimmed"`, never a role token on a `c` prop.
 - **No card inside a card.** One exception: `SettingsCard` in
   `pages/Features/AiSessionAnalyzer/` nests on purpose. Do not add a border
   around or inside it.
-- **Back link** on a form or details page: `Button variant="transparent"
-  color="gray"` with `leftSection={<ArrowLeft size={16} />}`, above the title.
+- **Back link** on a form or details page: `Button variant="subtle"
+  size="sm"` with `leftSection={<ArrowLeft size={16} />}`, above the title.
 - **Details page:** back link, `Title order={1}` with the item name, sections with
   `Title order={2}`. Facts in a key/value `Table`. More than three sections:
   `Tabs`.
@@ -189,8 +194,8 @@ Every control answers the pointer, and nothing else moves. The theme does
 the work: a page writes no `transition` or `transform` on a control.
 
 - **Buttons** step up 1px on hover and sink on press
-  (`components/Button/Button.module.css`). `subtle`, `transparent` and
-  `field` only change color.
+  (`components/Button/Button.module.css`). `subtle` and `field` only change
+  color.
 - **Fields** take the action border and a soft 3px ring on focus
   (`components/Input/Input.module.css`).
 - **Focus** shows at once, as Mantine draws it. Never remove the ring.

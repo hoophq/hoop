@@ -203,7 +203,7 @@ export default function RolesTab() {
       {pending && (
         <Group justify="flex-end" gap="xs">
           <Button
-            variant="default"
+            variant="secondary"
             disabled={applying}
             onClick={resetSelectedConnections}
           >

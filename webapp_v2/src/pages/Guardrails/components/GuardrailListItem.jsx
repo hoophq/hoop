@@ -24,7 +24,7 @@ export default function GuardrailListItem({ guardrail, traffic, onConfigure }) {
         {/* Hoop-managed guardrails (protection profiles) are immutable — the
             API rejects updates, so there is nothing to configure. */}
         {!guardrail.managed_by && (
-          <Button variant="default" onClick={() => onConfigure(guardrail.id)}>
+          <Button variant="secondary" onClick={() => onConfigure(guardrail.id)}>
             Configure
           </Button>
         )}
