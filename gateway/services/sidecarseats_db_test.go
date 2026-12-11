@@ -1,20 +1,19 @@
 package services
 
 import (
-	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	commonlicense "github.com/hoophq/hoop/common/license"
 	"github.com/hoophq/hoop/gateway/models"
-	modelsbootstrap "github.com/hoophq/hoop/gateway/models/bootstrap"
 	"github.com/hoophq/hoop/gateway/pglite/pglitetest"
+	"github.com/hoophq/hoop/sidecar/guardrails"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -22,32 +21,24 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(pglitetest.Main(m)) }
 
-// seatsPGEnv names a Postgres database for the tests that need concurrent
-// sessions, which the embedded database cannot serve. They skip without it:
-//
-//	HOOP_SIDECAR_SEATS_PG=postgres://postgres@127.0.0.1:5432/hoop_seats?sslmode=disable \
-//	  go test ./gateway/services/ -run SidecarCreation -count=1 -v
-const seatsPGEnv = "HOOP_SIDECAR_SEATS_PG"
-
-// startSeatsDB connects models.DB to the database of seatsPGEnv, or to an
-// embedded one, and adds an organization without a license: the free tier.
-func startSeatsDB(t *testing.T) (orgID string, concurrent bool) {
+// startSeatsDB connects models.DB to an embedded database and adds an
+// organization without a license: the free tier. The tests that need
+// concurrent sessions are in gateway/integration.
+func startSeatsDB(t *testing.T) (orgID string) {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping database test in -short mode")
 	}
-	if dsn := os.Getenv(seatsPGEnv); dsn != "" {
-		require.NoError(t, modelsbootstrap.MigrateDB(dsn, ""))
-		require.NoError(t, models.InitDatabaseConnection(dsn, 50))
-		concurrent = true
-	} else {
-		inst := pglitetest.StartMigrated(t)
-		require.NoError(t, models.InitDatabaseConnection(inst.DSN(), 1))
-	}
+	inst := pglitetest.StartMigrated(t)
+	// The embedded backend serves one session at a time.
+	require.NoError(t, models.InitDatabaseConnection(inst.DSN(), 1))
+	sqlDB, err := models.DB.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
 	orgID = uuid.NewString()
 	require.NoError(t, models.DB.Exec(`INSERT INTO private.orgs (id, name) VALUES (?, ?)`,
 		orgID, "seats-"+orgID).Error)
-	return orgID, concurrent
+	return orgID
 }
 
 // makeEnterprise gives orgID a license OrgHasEnterpriseSidecars accepts. The
@@ -88,6 +79,18 @@ func createWithinSeats(sc *models.Sidecar) error {
 	return models.DB.Transaction(func(tx *gorm.DB) error { return CreateSidecarWithinSeats(tx, sc) })
 }
 
+// postSidecarTx runs in tx what POST /sidecars runs: the creation, then the
+// defaults of its listeners.
+func postSidecarTx(t *testing.T, tx *gorm.DB, sc *models.Sidecar) error {
+	t.Helper()
+	licenseData, err := models.GetOrgLicenseData(tx, sc.OrgID)
+	require.NoError(t, err)
+	if err := CreateSidecarWithinSeats(tx, sc); err != nil {
+		return err
+	}
+	return BindDefaultGuardrailsTx(tx, sc, nil, licenseData)
+}
+
 // advisoryLocksHeld counts the advisory locks the session of tx holds. The
 // embedded database runs one session, whose locks carry no pid and whose
 // pg_backend_pid() is 0.
@@ -120,8 +123,23 @@ func mirrorsOf(t *testing.T, orgID string) map[string]map[string]string {
 	return out
 }
 
+// defaultTargets lists the listeners the postgres default is bound to, as
+// sidecar ID/listener.
+func defaultTargets(t *testing.T, orgID string) []string {
+	t.Helper()
+	tpl, ok := guardrails.Default("postgres")
+	require.True(t, ok)
+	targets, err := models.ListGuardrailRuleTargets(models.DB, uuid.MustParse(orgID), tpl.ID)
+	require.NoError(t, err)
+	var out []string
+	for _, tg := range targets {
+		out = append(out, tg.SidecarID+"/"+tg.ListenerName)
+	}
+	return out
+}
+
 func TestEnterpriseSidecarCreationTakesNoOrgLock(t *testing.T) {
-	orgID, _ := startSeatsDB(t)
+	orgID := startSeatsDB(t)
 	makeEnterprise(t, orgID)
 
 	first := seatsSidecar(t, orgID, "edge-1", "appdb", "reports")
@@ -139,8 +157,54 @@ func TestEnterpriseSidecarCreationTakesNoOrgLock(t *testing.T) {
 	}, mirrorsOf(t, orgID))
 }
 
+// What POST /sidecars runs takes the lock of a default only to create the
+// default's rule. Once the org has it, an Enterprise creation takes no
+// advisory lock, and a free one only the lock of its seat count.
+func TestPostSidecarLocksADefaultOnlyToCreateIt(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		enterprise bool
+		cold, warm int64
+	}{
+		{name: "enterprise", enterprise: true, cold: 1, warm: 0},
+		{name: "free", cold: 2, warm: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			orgID := startSeatsDB(t)
+			if tc.enterprise {
+				makeEnterprise(t, orgID)
+			}
+			post := func(sc *models.Sidecar, wantLocks int64) {
+				t.Helper()
+				require.NoError(t, models.DB.Transaction(func(tx *gorm.DB) error {
+					require.NoError(t, postSidecarTx(t, tx, sc))
+					assert.Equal(t, wantLocks, advisoryLocksHeld(t, tx))
+					return nil
+				}))
+			}
+			first := seatsSidecar(t, orgID, "edge-1", "appdb")
+			post(first, tc.cold)
+			if !tc.enterprise {
+				// The seat is taken: delete it to measure the next creation.
+				require.NoError(t, models.DB.Transaction(func(tx *gorm.DB) error {
+					_, err := models.DeleteSidecarByNameOrID(tx, orgID, first.ID)
+					return err
+				}))
+			}
+			second := seatsSidecar(t, orgID, "edge-2", "appdb")
+			post(second, tc.warm)
+
+			want := []string{second.ID + "/appdb"}
+			if tc.enterprise {
+				want = append(want, first.ID+"/appdb")
+			}
+			assert.ElementsMatch(t, want, defaultTargets(t, orgID), "each new listener gets the default")
+		})
+	}
+}
+
 func TestFreeSidecarCreationCountsItsSeatUnderTheOrgLock(t *testing.T) {
-	orgID, _ := startSeatsDB(t)
+	orgID := startSeatsDB(t)
 
 	first := seatsSidecar(t, orgID, "edge-1", "appdb")
 	require.NoError(t, models.DB.Transaction(func(tx *gorm.DB) error {
@@ -159,9 +223,25 @@ func TestFreeSidecarCreationCountsItsSeatUnderTheOrgLock(t *testing.T) {
 		"the refused sidecar left mirrors behind")
 }
 
+// Under REPEATABLE READ the count reads a snapshot from before the lock, and
+// misses a creation that committed while it waited: two could both fit.
+func TestFreeSidecarCreationRefusesAnotherIsolation(t *testing.T) {
+	orgID := startSeatsDB(t)
+
+	sc := seatsSidecar(t, orgID, "edge-1", "appdb")
+	err := models.DB.Transaction(func(tx *gorm.DB) error {
+		return CreateSidecarWithinSeats(tx, sc)
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	require.ErrorIs(t, err, models.ErrSidecarSeatIsolation)
+
+	n, err := models.CountSidecars(models.DB, orgID)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+}
+
 // A mirror that cannot be written takes the sidecar with it.
 func TestASidecarWhoseMirrorFailsIsNotCreated(t *testing.T) {
-	orgID, _ := startSeatsDB(t)
+	orgID := startSeatsDB(t)
 	makeEnterprise(t, orgID)
 
 	sc := seatsSidecar(t, orgID, "edge-1", "appdb")
@@ -175,83 +255,4 @@ func TestASidecarWhoseMirrorFailsIsNotCreated(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, n, "the sidecar was stored without its mirrors")
 	assert.Empty(t, mirrorsOf(t, orgID))
-}
-
-// holdOrgSidecarsLock takes the lock LockOrgSidecars takes, in a session of
-// its own, until the returned func runs.
-func holdOrgSidecarsLock(t *testing.T, orgID string) (release func()) {
-	t.Helper()
-	sqlDB, err := models.DB.DB()
-	require.NoError(t, err)
-	conn, err := sqlDB.Conn(context.Background())
-	require.NoError(t, err)
-	_, err = conn.ExecContext(context.Background(),
-		`SELECT pg_advisory_lock(hashtext('private.sidecars:' || $1))`, orgID)
-	require.NoError(t, err)
-	var once sync.Once
-	release = func() {
-		once.Do(func() {
-			_, err := conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock_all()`)
-			assert.NoError(t, err)
-			assert.NoError(t, conn.Close())
-		})
-	}
-	t.Cleanup(release)
-	return release
-}
-
-// Creations of an Enterprise organization run while another session holds
-// the organization's sidecar lock: none of them waits on it.
-func TestEnterpriseSidecarCreationsDoNotWaitOnTheOrgLock(t *testing.T) {
-	orgID, concurrent := startSeatsDB(t)
-	if !concurrent {
-		t.Skipf("needs concurrent sessions: set %s", seatsPGEnv)
-	}
-	makeEnterprise(t, orgID)
-	holdOrgSidecarsLock(t, orgID)
-
-	const creations = 20
-	errs := make(chan error, creations)
-	for i := range creations {
-		sc := seatsSidecar(t, orgID, fmt.Sprintf("edge-%02d", i), "appdb")
-		go func() { errs <- createWithinSeats(sc) }()
-	}
-	for range creations {
-		select {
-		case err := <-errs:
-			require.NoError(t, err)
-		case <-time.After(30 * time.Second):
-			t.Fatal("an Enterprise creation waits on the organization's sidecar lock")
-		}
-	}
-	n, err := models.CountSidecars(models.DB, orgID)
-	require.NoError(t, err)
-	assert.Equal(t, int64(creations), n)
-	assert.Len(t, mirrorsOf(t, orgID), creations)
-}
-
-// The control for the test above: the same held lock stops a free creation
-// until it is released.
-func TestFreeSidecarCreationWaitsOnTheOrgLock(t *testing.T) {
-	orgID, concurrent := startSeatsDB(t)
-	if !concurrent {
-		t.Skipf("needs concurrent sessions: set %s", seatsPGEnv)
-	}
-	release := holdOrgSidecarsLock(t, orgID)
-
-	sc := seatsSidecar(t, orgID, "edge-1", "appdb")
-	done := make(chan error, 1)
-	go func() { done <- createWithinSeats(sc) }()
-	select {
-	case err := <-done:
-		t.Fatalf("a free creation counted its seat without the lock: %v", err)
-	case <-time.After(500 * time.Millisecond):
-	}
-	release()
-	select {
-	case err := <-done:
-		require.NoError(t, err)
-	case <-time.After(30 * time.Second):
-		t.Fatal("the free creation did not finish after the lock was released")
-	}
 }

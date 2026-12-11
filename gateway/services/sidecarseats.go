@@ -68,7 +68,7 @@ func CreateSidecarWithinSeats(tx *gorm.DB, sidecar *models.Sidecar) error {
 // creations that count serialize: each one counts after every earlier one
 // committed or rolled back, and its own row is in the count. Two concurrent
 // creations therefore cannot both fit. The count must read what committed
-// before it, so tx runs at READ COMMITTED, as every caller's does.
+// before it, so LockOrgSidecars refuses a tx that is not READ COMMITTED.
 func checkNewSidecarSeat(tx *gorm.DB, orgID string) error {
 	if err := models.LockOrgSidecars(tx, orgID); err != nil {
 		return err
