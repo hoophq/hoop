@@ -72,6 +72,25 @@ func ListGuardrailRuleTargets(db *gorm.DB, orgID uuid.UUID, ruleName string) ([]
 	return out, err
 }
 
+// GuardrailRuleTarget is one listener a named rule is bound to.
+type GuardrailRuleTarget struct {
+	RuleName     string `gorm:"column:guardrail_rule_name"`
+	SidecarID    string `gorm:"column:sidecar_id"`
+	ListenerName string `gorm:"column:listener_name"`
+}
+
+// ListSidecarGuardrailRuleTargets returns where the named rules are bound on
+// one sidecar. Index idx_guardrail_rules_listeners_sidecar.
+func ListSidecarGuardrailRuleTargets(db *gorm.DB, orgID uuid.UUID, sidecarID string, ruleNames []string) ([]GuardrailRuleTarget, error) {
+	var out []GuardrailRuleTarget
+	err := db.Raw(`
+	SELECT guardrail_rule_name, sidecar_id, listener_name
+	FROM private.guardrail_rules_listeners
+	WHERE org_id = ? AND sidecar_id = ? AND guardrail_rule_name IN ?
+	ORDER BY guardrail_rule_name, listener_name`, orgID, sidecarID, ruleNames).Scan(&out).Error
+	return out, err
+}
+
 // SidecarsBoundToGuardrailRule names the sidecars a rule reaches. The write
 // guards re-run against each of them whenever the rule changes, so a rule
 // edited out of what a sidecar can enforce is refused rather than served.
