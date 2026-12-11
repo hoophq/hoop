@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { templateListenerBlocked } from '@/features/GuardrailCatalog/catalog'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import { showSnackbar } from '@/utils/snackbar'
 import { AGENT_GUARDRAIL_TYPES, guardrailAgentBlockers } from '@/utils/ruleSupport'
@@ -96,8 +97,12 @@ function agentHalfDiffersFrom(guardrail, rules) {
   return stored.length !== derived.length || stored.some((s, i) => s !== derived[i])
 }
 
+// The statement rules as save reads them, without the row keys.
+const statementsOf = (rules) =>
+  JSON.stringify(rules.filter((r) => r.direction === 'input').map(({ key: _key, ...r }) => r))
+
 // Shared by the rule page and the sidecar dialog. `targets` seeds a new rule's listeners.
-export function useGuardrailEditor({ guardrail, id, isEdit, targets: seed = [], onSaved, onDeleted }) {
+export function useGuardrailEditor({ guardrail, template, id, isEdit, targets: seed = [], onSaved, onDeleted }) {
   const submitting = useGuardrailsStore((s) => s.submitting)
   const createGuardrail = useGuardrailsStore((s) => s.createGuardrail)
   const updateGuardrail = useGuardrailsStore((s) => s.updateGuardrail)
@@ -110,7 +115,23 @@ export function useGuardrailEditor({ guardrail, id, isEdit, targets: seed = [], 
   const [attributes, setAttributes] = useState(guardrail?.attributes ?? [])
   const [targets, setTargets] = useState(guardrail?.sidecar_targets ?? seed)
   const [rules, setRules] = useState(() => loadRules(guardrail))
-  const [agentHalfDiffers] = useState(() => agentHalfDiffersFrom(guardrail, rules))
+  // A new rule seeded from a template has no stored agent half to rewrite.
+  const [agentHalfDiffers] = useState(() => Boolean(isEdit) && agentHalfDiffersFrom(guardrail, rules))
+  // A catalog template writes its agent half apart from its sidecar half: a
+  // sidecar operation rule has no agent form, so deriving the agent half
+  // from it would drop the template's agent rule. Saved with its statement
+  // rules unchanged, the template keeps its own agent half.
+  const [seeded] = useState(() => ({
+    input: !isEdit && guardrail?.sidecar_spec?.rules && guardrail?.input?.rules?.length ? guardrail.input : null,
+    statements: statementsOf(rules),
+  }))
+  // While the rules are still the template's, the template's protocols decide
+  // which listeners fit. Edited rules decide for themselves (the type list).
+  const asTemplate = Boolean(template) && statementsOf(rules) === seeded.statements
+  const listenerBlocked = useMemo(
+    () => (asTemplate ? templateListenerBlocked(template) : undefined),
+    [asTemplate, template],
+  )
 
   // A sidecar refuses at startup a rule type its lane cannot read, so the
   // type list narrows to what every bound lane accepts.
@@ -171,7 +192,7 @@ export function useGuardrailEditor({ guardrail, id, isEdit, targets: seed = [], 
       description,
       connection_ids: connectionIds,
       attributes,
-      input: { rules: agentInput(inputRules) },
+      input: seeded.input && statementsOf(rules) === seeded.statements ? seeded.input : { rules: agentInput(inputRules) },
       output: { rules: outputRules.map(agentRule) },
       sidecar_spec: spec.rules.length > 0 ? spec : null,
       sidecar_targets: targets,
@@ -199,6 +220,7 @@ export function useGuardrailEditor({ guardrail, id, isEdit, targets: seed = [], 
 
   return {
     isEdit,
+    listenerBlocked,
     name,
     setName,
     description,

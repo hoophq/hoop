@@ -6,7 +6,7 @@ import { SidebarExpanded } from './SidebarExpanded';
 import classes from './Sidebar.module.css';
 
 // Only the expanded nav gets `counts`: the collapsed rail shows no count.
-export function Sidebar({ nav, top, counts }) {
+export function Sidebar({ nav, top, bottom, counts }) {
   const sidebarCollapsed = useUIStore((s) => s.sidebarCollapsed);
 
   // navKey forces a remount of the expanded nav each time the sidebar opens,
@@ -34,7 +34,7 @@ export function Sidebar({ nav, top, counts }) {
         className={classes.expandedLayer}
         data-visible={!sidebarCollapsed || undefined}
       >
-        <SidebarExpanded nav={nav} navKey={navKey} top={top} counts={counts} />
+        <SidebarExpanded nav={nav} navKey={navKey} top={top} bottom={bottom} counts={counts} />
       </Box>
     </Box>
   );

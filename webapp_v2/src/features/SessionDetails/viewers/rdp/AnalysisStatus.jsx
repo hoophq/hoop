@@ -30,8 +30,8 @@ export default function AnalysisStatus({ analysis, retrying, onRetry, showNoEnti
       )}
       {badges.retry && onRetry && (
         <Button
-          size="compact-xs"
-          variant="light"
+          variant="secondary"
+          size="sm"
           disabled={retrying}
           onClick={(event) => {
             // It sits in an accordion title: the click must not toggle it.

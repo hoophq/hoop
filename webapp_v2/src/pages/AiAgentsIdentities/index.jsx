@@ -85,7 +85,7 @@ export default function AiAgentsIdentities() {
           </Text>
         </Stack>
         {agents.length > 0 && (
-          <Button onClick={() => navigate(NEW_PATH)}>Create new AI Agent</Button>
+          <Button pill onClick={() => navigate(NEW_PATH)}>Create new AI Agent</Button>
         )}
       </Group>
 
@@ -170,10 +170,10 @@ export default function AiAgentsIdentities() {
             {`Are you sure you want to deactivate '${confirmRevoke?.name ?? ''}'? You can reactivate it later.`}
           </Text>
           <Group justify="flex-end" gap="sm">
-            <Button variant="subtle" color="gray" onClick={() => setConfirmRevoke(null)}>
+            <Button variant="subtle" onClick={() => setConfirmRevoke(null)}>
               Cancel
             </Button>
-            <Button color="red" onClick={() => handleRevoke(confirmRevoke)}>
+            <Button variant="danger" onClick={() => handleRevoke(confirmRevoke)}>
               Deactivate
             </Button>
           </Group>

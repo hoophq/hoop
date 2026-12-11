@@ -2,11 +2,10 @@
   (:require
    ["@radix-ui/themes" :refer [Badge Flex Text]]
    ["lucide-react" :refer [BookMarked Boxes GalleryVerticalEnd
-                           Inbox LayoutDashboard PackageSearch Package Search
+                           PackageSearch Package Search
                            ShieldCheck SquareCode VenetianMask BookUp2
                            Sparkles KeyRound]]
    [re-frame.core :as rf]
-   [webapp.config :as config]
    [webapp.routes :as routes]))
 
 (def agents-flag "experimental.agents")
@@ -20,20 +19,10 @@
                 [:> BookUp2 {:size size}])
    "Sessions" (fn [& [{:keys [size] :or {size 24}}]]
                 [:> GalleryVerticalEnd {:size size}])
-   "Reviews" (fn [& [{:keys [size] :or {size 24}}]]
-               [:> Inbox {:size size}])
    "RunbooksSetup" (fn [& [{:keys [size] :or {size 24}}]]
                      [:> BookMarked {:size size}])
    "Guardrails" (fn [& [{:keys [size] :or {size 24}}]]
                   [:> ShieldCheck {:size size}])
-   "JiraTemplates" (fn [& [{:keys [size] :or {size 24}}]]
-                     (let [css-size (case size
-                                      16 "w-4 h-4"
-                                      24 "w-6 h-6"
-                                      "w-6 h-6")]
-                       [:img {:src (str config/webapp-url "/icons/icon-jira.svg")
-                              :alt "Jira"
-                              :class css-size}]))
    "AIDataMasking" (fn [& [{:keys [size] :or {size 24}}]]
                      [:> VenetianMask {:size size}])
    "AISessionAnalyzer" (fn [& [{:keys [size] :or {size 24}}]]
@@ -44,13 +33,6 @@
                          [:> PackageSearch {:size size}])
    "authentication" (fn [& [{:keys [size] :or {size 24}}]]
                       [:> ShieldCheck {:size size}])
-   "jira" (fn [& [{:keys [size] :or {size 24}}]]
-            (let [css-size (case size
-                             16 "w-4 h-4"
-                             24 "w-6 h-6"
-                             "w-6 h-6")]
-              [:img {:src (str config/webapp-url "/icons/icon-jira.svg")
-                     :class css-size}]))
    "Search" (fn [& [{:keys [size] :or {size 24}}]]
               [:> Search {:size size}])
    "Provisioning" (fn [& [{:keys [size] :or {size 24}}]]
@@ -136,13 +118,6 @@
     :navigate :ai-data-masking
     :admin-only? true
     :license-feature "data-masking"}
-   #_{:name "JustInTimeAccess"
-      :label "Just-in-Time Access"
-      :icon (fn []
-              [:> AlarmClockCheck {:size 24}])
-      :uri (routes/url-for :just-in-time)
-      :navigate :just-in-time
-      :admin-only? true}
    {:name "ResourceDiscovery"
     :label "Resource Discovery"
     :icon (get icons-registry "ResourceDiscovery")
@@ -161,13 +136,6 @@
     :license-feature "machine-identities"
     :feature-flag agents-flag}])
 
-;; Seção Settings
-;; Emptied by EVL-116 (Track A1) ahead of the route deletions in A2/A3 —
-;; /agents is served by the React shell and lives in its sidebar/palette.
-;; The def itself is removed with its consumers in A3.
-(def organization-routes
-  [])
-
 ;; Integrations
 (def integrations-management
   [{:name "authentication"
@@ -176,11 +144,3 @@
     :navigate :integrations-authentication
     :admin-only? true
     :selfhosted-only? true}])
-
-;; Settings
-;; Emptied by EVL-116 (Track A1) ahead of the route deletions in A2/A3 — every
-;; entry pointed at a /settings route the React shell already serves. The def
-;; and its consumers (navigation.cljs, main.cljs, command_palette_constants.cljs)
-;; are removed in A3.
-(def settings-management
-  [])

@@ -75,7 +75,7 @@ function SourceCallout({ fromFile, configured, awaitingFile, reported, editable,
         tone="info"
         action={
           editable && (
-            <Button variant="light" size="xs" onClick={() => onSwitch(false)} flex="0 0 auto">
+            <Button variant="secondary" size="sm" onClick={() => onSwitch(false)} flex="0 0 auto">
               Manage in Hoop
             </Button>
           )

@@ -135,8 +135,7 @@ function JiraTemplateFormFields({ template, id, isEdit }) {
     <Stack gap={0}>
       <Box>
         <Button
-          variant="transparent"
-          color="gray"
+          variant="subtle"
           leftSection={<ArrowLeft size={16} />}
           onClick={() => navigate('/jira-templates')}
           px={0}
@@ -175,8 +174,7 @@ function JiraTemplateFormFields({ template, id, isEdit }) {
         <Group gap="sm">
           {isEdit && (
             <Button
-              variant="subtle"
-              color="red"
+              variant="danger-light"
               onClick={deleteModal.open}
               disabled={submitting}
             >
@@ -331,10 +329,10 @@ function JiraTemplateFormFields({ template, id, isEdit }) {
             undone. Are you sure you want to proceed?
           </Text>
           <Group justify="flex-end" gap="sm">
-            <Button variant="subtle" color="gray" onClick={deleteModal.close}>
+            <Button variant="subtle" onClick={deleteModal.close}>
               Cancel
             </Button>
-            <Button color="red" onClick={handleDelete} loading={submitting}>
+            <Button variant="danger" onClick={handleDelete} loading={submitting}>
               Delete
             </Button>
           </Group>

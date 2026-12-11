@@ -139,7 +139,7 @@ function OriginSurvey() {
                 )}
 
                 <Group justify="flex-end">
-                  <Button size="xs" disabled={!canSubmit} onClick={handleSubmit}>
+                  <Button size="sm" disabled={!canSubmit} onClick={handleSubmit}>
                     Submit
                   </Button>
                 </Group>

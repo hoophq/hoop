@@ -1374,18 +1374,24 @@ describe('activation cards', () => {
 
   it('offers the next template not configured yet on enterprise', () => {
     const [guardrails] = cards({ lists: { ...lists, guardrails: [{ name: 'pg-block-unsafe-write' }] } })
-    expect(guardrails.cta).toMatchObject({ kind: 'create-with-template', templateId: 'pg-block-destructive-ddl' })
+    expect(guardrails.cta).toMatchObject({ kind: 'create-with-template', templateId: 'sql-block-destructive-ddl' })
   })
 
   it('falls back to the create page when every template is configured', () => {
-    const configured = ['pg-block-unsafe-write', 'pg-block-destructive-ddl', 'pg-mask-pgcrypto-output']
+    const configured = [
+      'pg-block-unsafe-write',
+      'pg-block-destructive-ddl',
+      'pg-mask-pgcrypto-output',
+      'sql-block-grant-changes',
+      'sql-block-instance-control',
+    ]
     const [guardrails] = cards({ lists: { ...lists, guardrails: configured.map((name) => ({ name })) } })
     expect(guardrails.cta.kind).toBe('create')
   })
 
   it('links the template with role ids, or names for the analyzer', () => {
     const [guardrails, , analyzer] = cards()
-    expect(ctaPath(guardrails, roles)).toBe('/guardrails/new?template=pg-block-unsafe-write&connections=c1')
+    expect(ctaPath(guardrails, roles)).toBe('/guardrails/new?template=sql-block-unsafe-write&connections=c1')
     expect(ctaPath(analyzer, roles)).toBe(
       '/features/ai-session-analyzer/rules/new?template=postgres-block-destructive-ddl&connections=pg-ro',
     )

@@ -32,7 +32,7 @@ export default function PreviewUnavailable({ title = 'Session Output', size, mes
             </Group>
           </Paper>
           {onDownload && (
-            <Button variant="light" rightSection={<Download size={16} />} onClick={onDownload}>
+            <Button variant="secondary" rightSection={<Download size={16} />} onClick={onDownload}>
               Download file
             </Button>
           )}

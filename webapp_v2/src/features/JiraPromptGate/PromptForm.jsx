@@ -121,7 +121,7 @@ export default function PromptForm({ onSubmit, onCancel }) {
           ))}
         </Stack>
         <Group justify="flex-end" gap="sm">
-          <Button variant="default" onClick={onCancel}>
+          <Button variant="secondary" onClick={onCancel}>
             Cancel
           </Button>
           <Button type="submit">Send</Button>

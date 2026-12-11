@@ -275,13 +275,28 @@ func Post(c *gin.Context) {
 		CreatedBy:     ctx.UserEmail,
 	}
 
+	licenseData, err := models.GetOrgLicenseData(models.DB, ctx.OrgID)
+	if err != nil {
+		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed reading the organization license")
+		return
+	}
 	err = models.DB.Transaction(func(tx *gorm.DB) error {
-		return services.CreateSidecarWithinSeats(tx, sidecar)
+		if err := services.CreateSidecarWithinSeats(tx, sidecar); err != nil {
+			return err
+		}
+		// Every listener of a new sidecar is new: each gets its protocol's
+		// default guardrail.
+		return services.BindDefaultGuardrailsTx(tx, sidecar, nil, licenseData)
 	})
 	switch {
 	case err == nil:
+		// With its bindings, as Get answers: the defaults bound above are in
+		// them, and a client that records this answer would miss them.
+		resp := toResponse(*sidecar)
+		bindings, bindingsRead := bindingsBySidecar(ctx.OrgID, sidecar.ID)
+		setBoundRules(&resp, bindings, bindingsRead)
 		c.JSON(http.StatusCreated, openapi.SidecarCreateResponse{
-			SidecarResponse: toResponse(*sidecar),
+			SidecarResponse: resp,
 			Token:           rawKey,
 		})
 	case errors.Is(err, services.ErrSidecarSeatLimit):
@@ -492,8 +507,14 @@ func Put(c *gin.Context) {
 		if usesConfigFile(current.Configuration) != usesConfigFile(models.SidecarConfiguration(cfg)) {
 			return nil, errSwitchNeedsPatch
 		}
-		return models.UpdateSidecarConfiguration(tx, ctx.OrgID,
+		sc, err := models.UpdateSidecarConfiguration(tx, ctx.OrgID,
 			c.Param("nameOrID"), models.SidecarConfiguration(cfg))
+		if err != nil {
+			return nil, err
+		}
+		// A listener this write added gets its protocol's default guardrail.
+		before := services.ListenerProtocols(current.Configuration)
+		return sc, services.BindDefaultGuardrailsTx(tx, sc, before, licenseData)
 	})
 	if err != nil {
 		answerSidecarWrite(c, err)
@@ -566,7 +587,9 @@ func Patch(c *gin.Context) {
 		}
 		wasFile, isFile := usesConfigFile(current.Configuration), usesConfigFile(sc.Configuration)
 		if wasFile == isFile {
-			return sc, nil
+			// A listener this patch added gets its protocol's default guardrail.
+			before := services.ListenerProtocols(current.Configuration)
+			return sc, services.BindDefaultGuardrailsTx(tx, sc, before, licenseData)
 		}
 		// A switch of owner. The control-plane rules of this sidecar go: to
 		// the config file, they would no longer apply; from it, the file is
@@ -598,7 +621,7 @@ func Patch(c *gin.Context) {
 		if err := services.CheckSidecarConfigurationLimits(*report, licenseData); err != nil {
 			return nil, err
 		}
-		return adoptConfigurationTx(tx, ctx.OrgID, sc.ID, current.Name, *report)
+		return adoptConfigurationTx(tx, ctx.OrgID, sc.ID, current.Name, *report, licenseData)
 	})
 	if err != nil {
 		answerSidecarWrite(c, err)
@@ -948,6 +971,11 @@ func ImportConfiguration(c *gin.Context) {
 	if refuseOverCap(c, sidecar.OrgID, cfg) {
 		return
 	}
+	licenseData, err := models.GetOrgLicenseData(models.DB, sidecar.OrgID)
+	if err != nil {
+		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed reading the organization license")
+		return
+	}
 	// Only a build older than the handshake's local_configuration reaches
 	// this route: a current sidecar reports its file and waits for an admin
 	// (Handshake). The older build fails its boot when the handshake after
@@ -955,7 +983,7 @@ func ImportConfiguration(c *gin.Context) {
 	var item *models.Sidecar
 	var invalid services.ErrImportedRuleInvalid
 	err = models.DB.Transaction(func(tx *gorm.DB) error {
-		item, err = adoptConfigurationTx(tx, sidecar.OrgID, sidecar.ID, sidecar.Name, cfg)
+		item, err = adoptConfigurationTx(tx, sidecar.OrgID, sidecar.ID, sidecar.Name, cfg, licenseData)
 		return err
 	})
 	var unmirrored services.ErrSidecarListenerInvalid
@@ -986,10 +1014,12 @@ func ImportConfiguration(c *gin.Context) {
 //
 // Each rule of the file becomes a rule item on its feature page, bound to the
 // listeners that ran it. The row keeps the rest; composition folds the items
-// back, so the served document enforces what the file did. The names are
+// back, so the served document enforces what the file did. Every listener of
+// the file is new to the plane, so a lane with no guardrail also gets its
+// protocol's default (services.BindDefaultGuardrailsTx). The names are
 // picked inside the transaction that writes them, so a writer racing the
 // adoption meets a unique key and not a stale check.
-func adoptConfigurationTx(tx *gorm.DB, orgID, sidecarID, sidecarName string, cfg daemon.Config) (*models.Sidecar, error) {
+func adoptConfigurationTx(tx *gorm.DB, orgID, sidecarID, sidecarName string, cfg daemon.Config, licenseData json.RawMessage) (*models.Sidecar, error) {
 	cfg.License = ""
 	// The flag is recorded explicitly off: the plane owns this document.
 	planeOwned := false
@@ -1013,6 +1043,11 @@ func adoptConfigurationTx(tx *gorm.DB, orgID, sidecarID, sidecarName string, cfg
 		return nil, err
 	}
 	if err := services.ImportSidecarRulesTx(tx, orgID, sidecarID, rules); err != nil {
+		return nil, err
+	}
+	// Every listener is new to the plane: one with no guardrail of its own
+	// gets its protocol's default, as one added in the web app does.
+	if err := services.BindDefaultGuardrailsTx(tx, item, nil, licenseData); err != nil {
 		return nil, err
 	}
 	// The plane runs the document now and the sidecar stops reporting its

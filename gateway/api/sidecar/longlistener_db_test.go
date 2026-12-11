@@ -83,8 +83,14 @@ func TestAListenerNameOver255CharactersIsMirrored(t *testing.T) {
 		} {
 			bound, err := list()
 			require.NoError(t, err, kind)
-			require.Len(t, bound, 1, kind)
-			assert.Equal(t, long, bound[0].ListenerName, kind)
+			// The other lane carries its protocol's default guardrail.
+			var onLong []models.BoundRule
+			for _, b := range bound {
+				if b.ListenerName == long {
+					onLong = append(onLong, b)
+				}
+			}
+			require.Len(t, onLong, 1, kind)
 		}
 
 		served, err := services.ComposeSidecarConfiguration(models.DB, sc)

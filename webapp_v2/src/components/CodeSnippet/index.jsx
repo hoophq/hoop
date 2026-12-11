@@ -19,12 +19,10 @@ function CodeSnippet({ code, variant = 'black' }) {
             {({ copied, copy }) => (
               <Button
                 variant="subtle"
-                color={copied ? 'teal' : 'gray'}
-                size="compact-xs"
+                size="sm"
                 onClick={copy}
                 leftSection={copied ? <Check size={12} /> : <Copy size={12} />}
                 className={classes.copyBtn}
-                data-copied={copied || undefined}
               >
                 {copied ? 'Copied' : 'Copy'}
               </Button>

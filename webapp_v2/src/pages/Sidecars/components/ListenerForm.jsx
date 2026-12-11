@@ -83,7 +83,7 @@ function MapInput({ field, value, onChange, ...wrapper }) {
         ))}
         <Button
           variant="subtle"
-          size="compact-sm"
+          size="sm"
           w="fit-content"
           leftSection={<Plus size={14} />}
           onClick={() => commit([...rows, ['', field.enum?.[0] ?? '']])}

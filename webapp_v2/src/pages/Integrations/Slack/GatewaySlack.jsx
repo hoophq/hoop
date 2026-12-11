@@ -71,7 +71,7 @@ function GatewaySlack({ showListeners = false }) {
             renderAction={(connection, enabled) => (
               <Button
                 variant="outline"
-                size="xs"
+                size="sm"
                 disabled={!enabled}
                 onClick={() => setConfigConnection(connection)}
               >

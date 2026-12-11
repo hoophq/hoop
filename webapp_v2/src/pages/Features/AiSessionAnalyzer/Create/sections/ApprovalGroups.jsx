@@ -95,10 +95,10 @@ export default function ApprovalGroups({ options, value, onChange, variant = 'st
                 {`${value.length} of ${options.length} selected`}
               </Text>
               <Group gap="md" wrap="nowrap">
-                <Button variant="transparent" color="gray" size="xs" px={0} onClick={() => onChange(options)}>
+                <Button variant="subtle" size="sm" px={0} onClick={() => onChange(options)}>
                   Select All
                 </Button>
-                <Button variant="transparent" size="xs" px={0} onClick={() => onChange([])}>
+                <Button variant="subtle" size="sm" px={0} onClick={() => onChange([])}>
                   Clear selection
                 </Button>
               </Group>

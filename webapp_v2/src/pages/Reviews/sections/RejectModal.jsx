@@ -31,10 +31,10 @@ export default function RejectModal({
           autosize
         />
         <Group justify="flex-end" gap="sm">
-          <Button variant="subtle" color="gray" onClick={onClose} disabled={loading}>
+          <Button variant="subtle" onClick={onClose} disabled={loading}>
             Cancel
           </Button>
-          <Button color="red" loading={loading} onClick={() => onConfirm(reason.trim())}>
+          <Button variant="danger" loading={loading} onClick={() => onConfirm(reason.trim())}>
             Reject
           </Button>
         </Group>

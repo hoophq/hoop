@@ -1,8 +1,7 @@
 (ns webapp.shared-ui.sidebar.navigation
   (:require
    ["@headlessui/react" :as ui]
-   ["@radix-ui/themes" :refer [Badge Box]]
-   ["lucide-react" :refer [ChevronDown ChevronRight Puzzle Settings]]
+   ["lucide-react" :refer [ChevronDown ChevronRight Puzzle]]
    [re-frame.core :as rf]
    [reagent.core :as r]
    [webapp.config :as config]
@@ -95,20 +94,6 @@
               [:ul {:role "list"
                     :aria-labelledby "sidebar-organization-heading"
                     :class "space-y-1 mt-2"}
-               (for [route sidebar-constants/organization-routes]
-                 ^{:key (:name route)}
-                 [nav-link {:uri (:uri route)
-                            :icon (:icon route)
-                            :label (:label route)
-                            :feature-flag (:feature-flag route)
-                            :license-feature (:license-feature route)
-                            :free-feature? (:free-feature? route)
-                            :admin-only? (:admin-only? route)
-                            :admin? admin?
-                            :current-route current-route
-                            :navigate (:navigate route)
-                            :on-activate (when is-mobile?
-                                           #(rf/dispatch [:sidebar-mobile->close]))}])
 
                (when admin?
                  [:> ui/Disclosure {:as "li"
@@ -153,48 +138,7 @@
                                                (rf/dispatch [:sidebar-mobile->close])))
                                  :class (str "flex justify-between items-center text-gray-300 hover:text-white hover:bg-white/5 "
                                              "block rounded-md py-2 pr-2 pl-9 text-sm leading-6")}
-                             (:label plugin)]]))]]))])
-
-               (when admin?
-                 [:> ui/Disclosure {:as "li"
-                                    :class "text-xs font-semibold leading-6 text-gray-400"}
-                  (fn [params]
-                    (r/as-element
-                     [:<>
-                      [:> (.-Button ui/Disclosure) {:class (str "w-full group flex items-center justify-between rounded-md p-2 text-sm "
-                                                                "font-semibold leading-6 text-gray-300 hover:bg-white/5 hover:text-white")
-                                                    :aria-label (if (.-open params)
-                                                                  "Collapse Settings section"
-                                                                  "Expand Settings section")}
-                       [:div {:class "flex gap-3 justify-start items-center"}
-                        [:> Settings {:size 24
-                                      :aria-hidden "true"}]
-                        "Settings"]
-                       (if (.-open params)
-                         [:> ChevronDown {:size 24
-                                          :aria-hidden "true"}]
-                         [:> ChevronRight {:size 24
-                                           :aria-hidden "true"}])]
-                      [:> (.-Panel ui/Disclosure) {:as "ul"
-                                                   :class "mt-1 px-2"}
-                       (for [route sidebar-constants/settings-management]
-                         (when (or selfhosted? (not (:selfhosted-only? route)))
-                           ^{:key (:name route)}
-                           [:li
-                            [:button {:type "button"
-                                      :on-click (fn []
-                                                  (rf/dispatch [:navigate (:navigate route)])
-                                                  (when is-mobile?
-                                                    (rf/dispatch [:sidebar-mobile->close])))
-                                      :class (str "w-full flex justify-between items-center text-gray-300 hover:text-white hover:bg-white/5 "
-                                                  "block rounded-md py-2 pr-2 pl-9 text-sm leading-6")
-                                      :aria-label (:label route)}
-                             [:span {:class "flex items-center gap-6"}
-                              (:label route)]
-                             [:> Box {:class "flex gap-2 items-center"}
-                              (when (string? (:badge route))
-                                [:> Badge {:variant "solid" :color "green"}
-                                 (:badge route)])]]]))]]))])]])
+                             (:label plugin)]]))]]))])]])
 
            [:li {:class "mt-auto mb-3"}
             [profile-dropdown {:user-data user-data

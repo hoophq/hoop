@@ -23,8 +23,9 @@ Fastest today, through the CLI:
    listener, Save. The defaults below are ready (DES-269).
 
 Through the web: Sidecars > Create (Kubernetes, Docker or CLI), wait for the
-check-in, then step 3. See "Gaps": the web config samples have no analyzer
-section, so step 3 cannot bind yet on that path.
+check-in, then step 3. CLI > "On my computer" runs the wizard above, which
+writes the analyzer section. See "Gaps": the other paths write no analyzer
+section, so step 3 cannot bind yet on them.
 
 ## Defaults and why
 
@@ -79,9 +80,11 @@ section, so step 3 cannot bind yet on that path.
 - **Two rule defaults.** The CLI wizard writes high block, medium warn, low
   allow. A rule made in the web writes the table above. Decide which one is the
   product default.
-- **Web setup path.** The Docker, Helm and CLI config samples in the setup
-  wizard have no analyzer section. A rule cannot bind to that sidecar ("No
-  analyzer section") until one is added.
+- **Web setup path.** The Kubernetes and Docker samples, and the CLI "On a
+  server" file (`webapp_v2/src/pages/Sidecars/Setup/starterConfig.js`), have
+  no analyzer section. A rule cannot bind to that sidecar ("No analyzer
+  section") until one is added. CLI "On my computer" runs the wizard, which
+  writes one.
 - **Compliance packs.** Pack analyzer rules (for example HIPAA Ready) use the
   Hoop model when no provider is saved. The pack picker does not say so.
 - **Agents.** The Hoop model for agent analysis needs an agent capability.

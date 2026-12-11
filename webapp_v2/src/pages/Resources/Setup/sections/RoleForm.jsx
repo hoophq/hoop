@@ -179,9 +179,8 @@ export default function RoleForm({ role }) {
         {canRemove && (
           <Group justify="flex-end">
             <Button
+              variant="danger-light"
               size="sm"
-              variant="subtle"
-              color="red"
               leftSection={<Trash2 size={16} />}
               onClick={() => removeRole(role.id)}
             >

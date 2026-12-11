@@ -133,7 +133,7 @@ export default function DataMasking() {
           </Text>
         </Stack>
         {list.length > 0 && (
-          <Button onClick={goCreate} disabled={atFreeLimit}>
+          <Button pill onClick={goCreate} disabled={atFreeLimit}>
             Create new rule
           </Button>
         )}

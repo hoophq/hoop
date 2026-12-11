@@ -13,6 +13,23 @@ details: `README.md`.
 - Lint: `npm run lint`
 - Test: `npm test` (vitest; the session fixtures in `test/fixtures/sessions` come from `npm --prefix ../webapp run fixtures:sessions`)
 - Preview production: `npm run preview`
+- Design system: `npm run design` opens `/design-system/` on the dev server
+
+## Design system pages
+
+`design-system/` (outside `src/`) renders two pages from `src/theme.js` and
+`src/components`: **Primitives** (palettes, role tokens with their notes,
+spacing, type, radius, shadows) and **Components** (each wrapper in its
+variants, and composed). They are not in `vite build`; `test/designSystem.test.js`
+holds that.
+
+- A value lives in `src/theme.js`. A role token goes in `HOOP_TOKENS` (or
+  `LIGHT_TOKENS` for a scheme override) with a `group` and a one-line `note`;
+  the page shows both, and `test/themeTokens.test.js` fails without them.
+- A change to the CSS variables the theme emits updates
+  `test/__snapshots__/themeTokens.test.js.snap` (`npx vitest run -u`). Review
+  that diff: it changes every page.
+- A new wrapper in `src/components` gets an example on the Components page.
 
 ## Project Structure
 
@@ -284,10 +301,9 @@ Authentication follows the same logic as the original webapp (ClojureScript):
 - `services/api.js` - Axios interceptor for auth header and 401 handling
 - `components/ProtectedRoute.jsx` - Route protection wrapper; `GatewayProtectedRoute.jsx` adds the agents swap
 - `pages/Auth/Login/` - Login page (detects auth method from gateway)
-- `pages/Auth/Register/` - Local auth signup form
-- `pages/Auth/Signup/` - IDP org setup (post-OAuth)
-- `pages/Auth/Callback/` - OAuth login callback
-- `pages/Auth/SignupCallback/` - OAuth signup callback → redirects to `/signup`
+- `pages/Auth/Setup/` - First admin of a single-tenant instance (`isSetupPending` in `services/auth.js`); every other visitor goes to `/login`
+- `pages/Auth/Callback/` - OAuth login callback, also served at `/signup/callback`
+- `/signup` and `/register` redirect to `/setup`. A multi-tenant org is made at the IdP callback, not on a page
 
 ### Auth Flow
 1. **Check token**: If no token in localStorage, redirect to `/login` (saves current URL)
@@ -295,7 +311,7 @@ Authentication follows the same logic as the original webapp (ClojureScript):
 3. **Validate user**: If user data is empty/invalid, clear token and redirect to login
 4. **401 Handling**: On any API 401 response, save URL, clear token, redirect to login
 5. **OAuth Callback**: On `/auth/callback`, extract token from cookie/query, save to localStorage, redirect to saved URL or home
-6. **OAuth Signup**: On `/signup/callback`, extract token, redirect to `/signup` for org setup
+6. **First admin**: `/login` sends a single-tenant instance with no user to `/setup`
 
 ### Environment Variables
 Env vars (`VITE_API_URL`, `SEGMENT_WRITE_KEY`, `SENTRY_DSN`, `SENTRY_SAMPLE_RATE`, `API_URL`, `VITE_CLJS_URL`): see the table in `README.md` (Environment Variables).
@@ -411,9 +427,9 @@ CSS Modules are allowed **only** for complex selectors that Mantine props cannot
 Available Mantine CSS variables (set by the theme in `src/theme.js`):
 
 ```css
-/* Spacing. The theme's own scale carries an `Alt` suffix; Mantine's five
-   defaults stay alongside it, so both spellings resolve and they are NOT the
-   same size. There is no --mantine-spacing-xxl: that one silently resolves to
+/* Spacing. Two scales, both in theme.js `spacing`: the `Alt` steps and
+   Mantine's five (copied in with Mantine's values). Both spellings resolve
+   and they are NOT the same size. There is no --mantine-spacing-xxl: that one silently resolves to
    nothing and the rule using it is dropped.
    theme:   xsAlt=4px smAlt=8px mdAlt=16px lgAlt=24px xlAlt=32px xxlAlt=48px xxxlAlt=64px
    Mantine: xs=10px sm=12px md=16px lg=20px xl=32px */
@@ -461,7 +477,7 @@ var(--mantine-color-text | dimmed | body)
 ## Text color — use Mantine tokens, not raw names
 
 - For secondary text use `c="dimmed"`. The `--mantine-color-dimmed` variable is set in `theme.js` `cssVariablesResolver()` to Radix slate11 (`#60646c`, ~5.7:1 on white — passes WCAG AA). Body text is `--mantine-color-text` = slate12 (`#1c2024`).
-- Never use raw names like `c="dark"` or `c="light"` — those palettes are not defined in `theme.js` and silently fall back to Mantine defaults. For near-black text simply omit the prop to inherit `var(--mantine-color-text)`; `gray.9` is `#4d4d60` (a mid slate), not near-black.
+- Never use raw names like `c="dark"` or `c="light"`: `dark` is in `theme.js` only for the terminal surfaces, and `light` is not a palette. For near-black text simply omit the prop to inherit `var(--mantine-color-text)`; `gray.9` is `#4d4d60` (a mid slate), not near-black.
 - On dark navy surfaces (`--brand-navy`), never color text with the gray scale — it is calibrated for light backgrounds. Use the `--hoop-on-navy-*` tokens (`theme.js`); `EnterpriseBanner` and `SelectionCard` keep their own tones inside `src/components`.
 - When adding a new palette or changing `primaryColor`, re-verify `c="dimmed"` contrast in DevTools.
 

@@ -58,7 +58,7 @@ export function RoleList({
         <Alert color="red" icon={<TriangleAlert size={16} />} title="Could not load Resource Roles">
           {error}
         </Alert>
-        <Button variant="light" size="xs" w="fit-content" onClick={onRetry}>
+        <Button variant="secondary" size="sm" w="fit-content" onClick={onRetry}>
           Try again
         </Button>
       </Stack>

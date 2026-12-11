@@ -30,8 +30,7 @@ function FormFields({ rule: stored, ruleName, isEdit }) {
     <Stack gap={0}>
       <Box>
         <Button
-          variant="transparent"
-          color="gray"
+          variant="subtle"
           leftSection={<ArrowLeft size={16} />}
           onClick={back}
           px={0}
@@ -73,7 +72,7 @@ function FormFields({ rule: stored, ruleName, isEdit }) {
         </Stack>
         <Group gap="sm">
           {isEdit && (
-            <Button variant="subtle" color="red" onClick={deleteModal.open} disabled={editor.submitting}>
+            <Button variant="danger-light" onClick={deleteModal.open} disabled={editor.submitting}>
               Delete
             </Button>
           )}
@@ -91,10 +90,10 @@ function FormFields({ rule: stored, ruleName, isEdit }) {
             {`Are you sure you want to delete the rule "${ruleName}"? Every listener it is distributed to stops running it. This action cannot be undone.`}
           </Text>
           <Group justify="flex-end" gap="sm">
-            <Button variant="subtle" color="gray" onClick={deleteModal.close}>
+            <Button variant="subtle" onClick={deleteModal.close}>
               Cancel
             </Button>
-            <Button color="red" onClick={handleDelete} loading={editor.submitting}>
+            <Button variant="danger" onClick={handleDelete} loading={editor.submitting}>
               Delete
             </Button>
           </Group>

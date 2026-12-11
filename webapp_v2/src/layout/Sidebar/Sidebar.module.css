@@ -348,3 +348,21 @@
   font-size: 11px;
 }
 
+
+/* ── License upsell (expanded footer): a gray card on the sidebar. ── */
+
+.licenseCta {
+  position: relative;
+  flex-shrink: 0;
+  margin: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  padding: var(--mantine-spacing-md);
+  background-color: var(--hoop-surface-strong);
+  border: 1px solid var(--hoop-border-strong);
+  border-radius: var(--hoop-card-radius);
+}
+
+.licenseCtaClose {
+  position: absolute;
+  top: var(--mantine-spacing-xs);
+  right: var(--mantine-spacing-xs);
+}
