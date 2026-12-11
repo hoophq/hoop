@@ -289,3 +289,16 @@ export function boolSetting(secret, key, whenUnset) {
 export function textSetting(secret, key) {
   return decodePlain(secret?.[key])
 }
+
+// The toast after a save. The gateway can keep the role but refuse the OAuth
+// login, which then stops working when the provider expires the token.
+export function savedRoleSnackbar(updated, name) {
+  if (updated?.mcp_oauth_warning) {
+    return {
+      level: 'warning',
+      text: 'Saved, but the MCP OAuth login was not attached',
+      description: updated.mcp_oauth_warning,
+    }
+  }
+  return { level: 'success', text: `Resource Role "${name}" updated.` }
+}
