@@ -294,14 +294,15 @@ func TestRefusalLoggedOnce(t *testing.T) {
 	}
 }
 
-// logged holds every line the process logs, message and fields, with the
-// line's sid.
+// logged holds the message of every line the process logs, with the line's
+// sid. It keeps no other field: a random sid or connection number must not
+// match a certificate field the tests look for.
 var (
 	logMu  sync.Mutex
 	logged []loggedLine
 )
 
-type loggedLine struct{ sid, text string }
+type loggedLine struct{ sid, msg string }
 
 // TestMain captures every log line. The tests count info and warn lines and
 // the observer receives only what the default logger level enables, so a
@@ -311,7 +312,7 @@ func TestMain(m *testing.M) {
 	log.TailObserve(func(e log.TailEntry) {
 		logMu.Lock()
 		sid, _ := e.Fields["sid"].(string)
-		logged = append(logged, loggedLine{sid, fmt.Sprintf("%s %v", e.Message, e.Fields)})
+		logged = append(logged, loggedLine{sid, e.Message})
 		logMu.Unlock()
 	})
 	level := log.GetLogger().Level()
@@ -325,26 +326,26 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// linesFor returns the lines logged with sid.
+// linesFor returns the messages logged with sid.
 func linesFor(sid string) []string {
 	logMu.Lock()
 	defer logMu.Unlock()
 	var lines []string
 	for _, l := range logged {
 		if l.sid == sid {
-			lines = append(lines, l.text)
+			lines = append(lines, l.msg)
 		}
 	}
 	return lines
 }
 
-// sidsWith returns the sids of the logged lines that contain substr.
+// sidsWith returns the sids of the logged messages that contain substr.
 func sidsWith(substr string) map[string]bool {
 	logMu.Lock()
 	defer logMu.Unlock()
 	sids := map[string]bool{}
 	for _, l := range logged {
-		if l.sid != "" && strings.Contains(l.text, substr) {
+		if l.sid != "" && strings.Contains(l.msg, substr) {
 			sids[l.sid] = true
 		}
 	}
