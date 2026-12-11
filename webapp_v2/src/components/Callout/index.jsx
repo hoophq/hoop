@@ -1,8 +1,7 @@
 import { Group, Paper, Stack } from '@mantine/core'
 
-// `tone` picks the Paper surface: neutral (muted), info or warning. The icon
-// sits in a box as tall as one line of the text, so it centres on the first
-// line whatever the copy wraps to.
+// `tone` picks the Paper surface. The icon box is one text line tall, so the
+// icon centres on the first line.
 const SURFACES = { neutral: 'muted', info: 'info', warning: 'warning' }
 
 export default function Callout({ icon: Icon, tone = 'neutral', action, children }) {

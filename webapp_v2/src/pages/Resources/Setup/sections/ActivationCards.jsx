@@ -80,14 +80,6 @@ export default function ActivationCards() {
       surface: 'resource-success',
       kind: card.cta.kind,
     })
-    // The admin already saw the pitch: skip the analyzer's first-visit promotion.
-    if (card.feature === 'ai-analyzer' && card.cta.kind !== 'talk-to-sales') {
-      try {
-        localStorage.setItem('ai-session-analyzer-promotion-seen', 'true')
-      } catch {
-        // Blocked storage only means the promotion shows once.
-      }
-    }
     if (card.cta.kind === 'talk-to-sales') {
       if (!showIntercomMessage(INTERCOM_MESSAGE)) {
         window.open(SALES_URL, '_blank', 'noopener,noreferrer')

@@ -1,3 +1,34 @@
+import { TRAFFIC_AGENT, TRAFFIC_SIDECAR } from '@/utils/ruleTraffic'
+
+// The empty state's line on what a rule reaches, for the traffics an admin can create.
+export function ruleHint(traffics) {
+  const targets = [
+    traffics.includes(TRAFFIC_SIDECAR) && 'sidecar listeners',
+    traffics.includes(TRAFFIC_AGENT) && 'Resource Roles',
+  ].filter(Boolean)
+  if (targets.length === 0) return 'A rule tells AI Analyzer what to do with risky commands.'
+  return `A rule tells AI Analyzer what to do with risky commands on your ${targets.join(' and ')}.`
+}
+
+// True when every rule the admin can create is an agent rule, which needs the
+// gateway provider. A sidecar rule carries its own.
+export function needsProviderFirst(traffics) {
+  return traffics.length > 0 && traffics.every((t) => t === TRAFFIC_AGENT)
+}
+
+const LEVEL_ACTIONS = {
+  [TRAFFIC_SIDECAR]: 'allow, warn, hold for approval or block',
+  [TRAFFIC_AGENT]: 'allow, block or require an access request',
+}
+
+// The actions one traffic offers; Warn is sidecar only, so two traffics name none.
+export function levelActionsHint(traffics) {
+  const only = traffics.length === 1 ? LEVEL_ACTIONS[traffics[0]] : null
+  return only
+    ? `Set the action for each risk level: ${only}.`
+    : 'Set the action for each risk level, from allowing a command to blocking it.'
+}
+
 // The three risk tiers, in render order. `recommended` is pre-selected on a new
 // rule and carries the "Recommended" badge.
 export const RISK_LEVELS = [

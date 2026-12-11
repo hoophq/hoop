@@ -54,5 +54,6 @@ export function useRuleTrafficFilter(kind) {
       onClear: () => setLabel(null),
     },
     active: Boolean(selected),
+    selected,
   }
 }

@@ -40,6 +40,9 @@ function written(state, updated) {
   }
 }
 
+// The list read in flight: its generation and its promise (fetchSidecars).
+let listInFlight = null
+
 // The fleet as the gateway lists it, and the single record the details page
 // reads. createSidecar returns the response, token included, and keeps none of
 // it: the token is shown once by the wizard that asked for it and must not
@@ -68,7 +71,19 @@ export const useSidecarStore = create((set, get) => ({
       ownersRequestId: state.ownersRequestId + 1,
     })),
 
-  fetchSidecars: async () => {
+  fetchSidecars: () => {
+    // A current read in flight answers every caller, so a second read cannot
+    // supersede it and clear `loading` early.
+    if (listInFlight && listInFlight.id === get().listRequestId) return listInFlight.promise
+    const promise = get().readSidecars()
+    listInFlight = { id: get().listRequestId, promise }
+    promise.finally(() => {
+      if (listInFlight?.promise === promise) listInFlight = null
+    })
+    return promise
+  },
+
+  readSidecars: async () => {
     const requestId = get().listRequestId + 1
     set({ listRequestId: requestId, loading: true, error: null })
     // A superseded response still clears `loading` — the request it belonged to

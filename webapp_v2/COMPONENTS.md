@@ -381,7 +381,7 @@ Surfaces by role, set in `Paper.module.css` from the theme tokens. Pick a
 | `muted` | a gray strip, a "preview not available" card | — |
 | `strong` | a chip or a notice on a subtle surface | — |
 | `accent`, `accent-strong` | AI features (Figma "AI Data Masking") | — |
-| `info`, `warning` | a tinted note (the sidecar `Callout`) | — |
+| `info`, `warning` | a tinted note (`Callout`) | — |
 
 ```jsx
 <Paper withBorder variant="subtle" radius="md" p="sm">…</Paper>
@@ -626,6 +626,17 @@ import DatePickerInput from '@/components/DatePickerInput'
 <DatePickerInput label="Start date" value={date} onChange={setDate} />
 // Date range:
 <DatePickerInput type="range" label="Period" value={[start, end]} onChange={setRange} w={220} />
+```
+
+### `Callout`
+A tinted note with an icon, an optional action on the right. `tone`: `neutral` (default), `info` or `warning`.
+
+```jsx
+import Callout from '@/components/Callout'
+
+<Callout icon={TriangleAlert} tone="warning" action={<Button size="xs">Try again</Button>}>
+  <Text size="sm">Could not load the sidecars.</Text>
+</Callout>
 ```
 
 ### `FreeLicenseCallout`
