@@ -15,10 +15,10 @@ export default function DeleteSidecarModal({ sidecar, opened, onClose, onConfirm
           <Text size="sm">This cannot be undone.</Text>
         </Stack>
         <Group justify="flex-end" mt="xs">
-          <Button variant="subtle" color="gray" onClick={onClose} disabled={loading}>
+          <Button variant="subtle" onClick={onClose} disabled={loading}>
             Cancel
           </Button>
-          <Button color="red" onClick={onConfirm} loading={loading}>
+          <Button variant="danger" onClick={onConfirm} loading={loading}>
             Delete sidecar
           </Button>
         </Group>

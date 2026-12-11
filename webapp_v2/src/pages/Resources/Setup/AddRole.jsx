@@ -23,9 +23,8 @@ function Footer() {
   return (
     <Group justify="flex-end" gap="lg" className={classes.footer}>
       <Button
-        size="sm"
         variant="subtle"
-        color="gray"
+        size="sm"
         onClick={() => navigate('/resources/configure/' + encodeURIComponent(name))}
       >
         Back
@@ -84,7 +83,7 @@ export default function ResourceAddRole() {
     return (
       <Stack h={400} align="center" justify="center" gap="md">
         <PageLoader h="auto" error message="Could not load the resource." description={target.error} />
-        <Button variant="default" onClick={() => loadTarget(target.name)}>
+        <Button variant="secondary" onClick={() => loadTarget(target.name)}>
           Try again
         </Button>
       </Stack>

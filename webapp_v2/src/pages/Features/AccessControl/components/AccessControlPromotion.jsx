@@ -56,7 +56,7 @@ export default function AccessControlPromotion({ onActivate, activating }) {
             Resource Role permission is set.
           </Text>
           <Group justify="flex-end" gap="sm">
-            <Button variant="subtle" color="gray" onClick={modal.close}>
+            <Button variant="subtle" onClick={modal.close}>
               Cancel
             </Button>
             <Button onClick={handleConfirm} loading={activating}>

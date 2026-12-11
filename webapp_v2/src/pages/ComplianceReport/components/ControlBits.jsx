@@ -57,7 +57,7 @@ export function ActionLink({ action }) {
   if (!action) return null
   if (action.type === 'app') {
     return (
-      <Button component={Link} to={action.target} variant="subtle" size="compact-sm">
+      <Button variant="subtle" size="sm" component={Link} to={action.target}>
         {action.label}
       </Button>
     )
@@ -65,12 +65,12 @@ export function ActionLink({ action }) {
   if (action.type === 'docs') {
     return (
       <Button
+        variant="subtle"
+        size="sm"
         component="a"
         href={catalogDocsUrl(action.target)}
         target="_blank"
         rel="noopener noreferrer"
-        variant="subtle"
-        size="compact-sm"
       >
         {action.label}
       </Button>

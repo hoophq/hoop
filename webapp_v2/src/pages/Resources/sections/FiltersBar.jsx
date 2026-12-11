@@ -45,7 +45,7 @@ export default function FiltersBar() {
   return (
     <Group gap="xs" wrap="nowrap">
       {hasFilters(filters) && (
-        <Button variant="light" color="gray" size="sm" onClick={onClear}>
+        <Button variant="secondary" size="sm" onClick={onClear}>
           Clear filters
         </Button>
       )}

@@ -7,17 +7,16 @@ import classes from './InlineAction.module.css'
 //   restore (editing state) → drops the staged change, back to the stored value.
 // Co-located so every SecretField state renders the same control.
 const ACTIONS = {
-  replace: { label: 'Replace', icon: RefreshCw, color: 'indigo' },
-  restore: { label: 'Restore', icon: RotateCcw, color: 'gray' },
+  replace: { label: 'Replace', icon: RefreshCw },
+  restore: { label: 'Restore', icon: RotateCcw },
 }
 
 export default function InlineAction({ kind, onClick }) {
-  const { label, icon: Icon, color } = ACTIONS[kind]
+  const { label, icon: Icon } = ACTIONS[kind]
   return (
     <Button
       variant="subtle"
-      color={color}
-      size="compact-sm"
+      size="sm"
       rightSection={<Icon size={14} />}
       onClick={onClick}
       classNames={{ label: classes.label }}

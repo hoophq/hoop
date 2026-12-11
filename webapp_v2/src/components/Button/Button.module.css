@@ -1,3 +1,27 @@
+/* Square is the main shape. A pill (the wrapper's `pill`) is for an action that
+   must catch the eye. The field trigger keeps the field's corners. */
+.root {
+  --button-radius: var(--hoop-button-radius);
+}
+
+.root[data-pill] {
+  --button-radius: var(--hoop-pill-radius);
+}
+
+.root[data-variant='field'] {
+  --button-radius: var(--hoop-field-radius);
+}
+
+/* The side that holds an icon takes --button-padding-x-icon (theme.js), a
+   whole pixel, in place of Mantine's padding / 1.5. */
+.root:where([data-with-left-section]) {
+  padding-inline-start: var(--button-padding-x-icon);
+}
+
+.root:where([data-with-right-section]) {
+  padding-inline-end: var(--button-padding-x-icon);
+}
+
 /* Mantine's default is its xs (10px). */
 .section:where([data-position='left']) {
   margin-inline-end: var(--mantine-spacing-xsAlt);
@@ -22,7 +46,7 @@
 }
 
 /* Feedback: a button steps up 1px on hover and sinks on press, so every
-   click shows. Quiet variants (subtle, transparent) and the field trigger
+   click shows. The subtle variant and the field trigger
    read as text and do not step; they still change color. */
 .root {
   transition:
@@ -33,13 +57,13 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .root:where(:not([data-variant='subtle'], [data-variant='transparent'], [data-variant='field'], :disabled, [data-disabled], [data-loading])):hover {
+  .root:where(:not([data-variant='subtle'], [data-variant='field'], :disabled, [data-disabled], [data-loading])):hover {
     transform: translateY(-1px);
     transition-duration: var(--hoop-motion-in);
   }
 }
 
-.root:where(:not([data-variant='subtle'], [data-variant='transparent'], [data-variant='field'], :disabled, [data-disabled], [data-loading])):active {
+.root:where(:not([data-variant='subtle'], [data-variant='field'], :disabled, [data-disabled], [data-loading])):active {
   transform: translateY(1px) scale(0.985);
   transition-duration: var(--hoop-motion-press);
 }

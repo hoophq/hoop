@@ -113,7 +113,6 @@ function SettingsLicense() {
         <Group gap="md">
           <Button
             variant="subtle"
-            color="gray"
             component="a"
             href="https://help.hoop.dev/"
             target="_blank"

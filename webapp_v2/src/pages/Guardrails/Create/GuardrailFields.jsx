@@ -380,7 +380,7 @@ export default function GuardrailFields({ editor }) {
         title="Configure rules"
         description="Evaluated in order. The first rule that denies wins."
         callout={
-          <DocsBtnCallOut text="See our docs for every rule type" href={docsUrl.sidecar.policyRules} variant="indigo" />
+          <DocsBtnCallOut text="See our docs for every rule type" href={docsUrl.sidecar.policyRules} />
         }
       >
         <Stack gap="md">
@@ -411,7 +411,7 @@ export default function GuardrailFields({ editor }) {
             />
           ))}
           <Button
-            variant="light"
+            variant="secondary"
             leftSection={<Plus size={16} />}
             onClick={() => setRules([...rules, emptyRule()])}
             disabled={isFreeLicense && rules.length >= 1}

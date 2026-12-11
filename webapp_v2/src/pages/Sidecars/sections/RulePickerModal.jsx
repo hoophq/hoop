@@ -126,7 +126,7 @@ function Picker({ feature, sidecar, listener, onClose, onCreate, onSaved }) {
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}
           />
-          <Button variant="light" onClick={onCreate} flex="0 0 auto">
+          <Button variant="secondary" onClick={onCreate} flex="0 0 auto">
             Create rule
           </Button>
         </Group>
@@ -192,7 +192,7 @@ function Picker({ feature, sidecar, listener, onClose, onCreate, onSaved }) {
       <Group justify="space-between" px="lgAlt">
         <Text size="sm">{`${count} of ${rules.length} selected`}</Text>
         <Group gap="sm">
-          <Button variant="default" onClick={onClose} disabled={saving}>
+          <Button variant="secondary" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
           <Button onClick={save} loading={saving} disabled={changes.length === 0}>

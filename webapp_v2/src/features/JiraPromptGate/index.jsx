@@ -24,7 +24,7 @@ function CmdbError({ onRetry, onCancel }) {
         </Text>
       </Stack>
       <Group justify="flex-end" gap="sm">
-        <Button variant="default" onClick={onCancel}>
+        <Button variant="secondary" onClick={onCancel}>
           Cancel
         </Button>
         <Button onClick={onRetry}>Try again</Button>

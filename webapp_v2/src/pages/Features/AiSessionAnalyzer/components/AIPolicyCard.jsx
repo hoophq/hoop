@@ -55,10 +55,10 @@ function RuleList({ featureKey, options, rules, create, status, onToggle, onSele
           {/* Hidden when nothing can be selected; "Select All" with all selected changes nothing. */}
           {!disabled && options.length > 0 && (
             <Group gap="md" wrap="nowrap">
-              <Button variant="transparent" color="gray" size="xs" px={0} onClick={onSelectAll}>
+              <Button variant="subtle" size="sm" px={0} onClick={onSelectAll}>
                 Select All
               </Button>
-              <Button variant="transparent" size="xs" px={0} onClick={onClear}>
+              <Button variant="subtle" size="sm" px={0} onClick={onClear}>
                 Clear selection
               </Button>
             </Group>

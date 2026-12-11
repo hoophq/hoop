@@ -487,12 +487,12 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
               : 'Name the sidecar you are about to deploy to issue its token, pick where it runs, then work through each block in order.'}
           </Text>
           <Button
+            variant="outline"
+            size="sm"
             component="a"
             href={docsUrl.sidecar.connectToControlPlane}
             target="_blank"
             rel="noopener noreferrer"
-            variant="outline"
-            size="sm"
             rightSection={<ExternalLink size={14} aria-hidden="true" />}
             w="fit-content"
             mt="xs"
@@ -518,7 +518,7 @@ export default function ConnectStep({ mode, sidecar, token, controlPlaneUrl, ima
                 maw={420}
               />
               {!created && (
-                <Button type="submit" size="sm" loading={creating} disabled={!name.trim()}>
+                <Button size="sm" type="submit" loading={creating} disabled={!name.trim()}>
                   Create sidecar
                 </Button>
               )}

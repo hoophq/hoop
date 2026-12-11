@@ -7,6 +7,7 @@
     "dev": "vite",
     "dev:cljs": "npm --prefix ../webapp run dev",
     "dev:full": "run-p -l --race dev dev:cljs",
+    "design": "vite --open /design-system/",
     "build": "vite build",
     "lint": "eslint .",
     "test": "vitest run",

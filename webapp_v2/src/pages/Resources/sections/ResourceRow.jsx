@@ -15,9 +15,8 @@ export default function ResourceRow({ resource, iconSrc, iconAlt, isAdmin }) {
       </Group>
       {isAdmin && (
         <Button
-          variant="light"
+          variant="secondary"
           size="sm"
-          color="gray"
           aria-label={'Configure ' + resource.name}
           onClick={() => navigate('/resources/configure/' + encodeURIComponent(resource.name))}
         >

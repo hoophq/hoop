@@ -104,7 +104,7 @@ export default function SuccessStep({ onboarding = false }) {
 
       {onboarding && (
         <Center>
-          <Button variant="default" onClick={() => navigate('/resources')}>
+          <Button variant="secondary" onClick={() => navigate('/resources')}>
             Go to Resources
           </Button>
         </Center>

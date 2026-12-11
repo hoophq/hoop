@@ -107,7 +107,7 @@ export default function ListenersTable({ sidecar, onAdd, onEdit }) {
         </Group>
         {/* One create button: in the empty state while there are none. */}
         {editable && listeners.length > 0 && (
-          <Button variant="default" size="sm" leftSection={<Plus size={16} />} onClick={onAdd}>
+          <Button variant="secondary" size="sm" leftSection={<Plus size={16} />} onClick={onAdd}>
             Add listener
           </Button>
         )}
@@ -200,7 +200,7 @@ export default function ListenersTable({ sidecar, onAdd, onEdit }) {
                   </Table.Td>
                   {editable && (
                     <Table.Td>
-                      <Button variant="default" size="sm" onClick={() => onEdit(index)}>
+                      <Button variant="secondary" size="sm" onClick={() => onEdit(index)}>
                         Edit
                       </Button>
                     </Table.Td>

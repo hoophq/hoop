@@ -48,7 +48,7 @@ const openInNewTab = (url) => window.open(url, '_blank', 'noopener')
 
 function LinkButton({ children, onClick }) {
   return (
-    <Button size="compact-xs" variant="light" rightSection={<ArrowUpRight size={14} />} onClick={onClick}>
+    <Button variant="secondary" size="sm" rightSection={<ArrowUpRight size={14} />} onClick={onClick}>
       {children}
     </Button>
   )
@@ -181,8 +181,8 @@ export default function InfoModule({ session }) {
           </Collapse>
           <Box className={expanded ? undefined : classes.fade}>
             <Button
-              size="compact-xs"
               variant="subtle"
+              size="sm"
               rightSection={expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
               onClick={() => setExpanded((v) => !v)}
               aria-expanded={expanded}

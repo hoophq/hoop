@@ -78,7 +78,7 @@ export function PendingReviewPanel({
       )}
       {sessionId && (
         <Group justify="flex-end" gap="sm">
-          <Button variant="default" size="sm" onClick={viewReview}>
+          <Button variant="secondary" size="sm" onClick={viewReview}>
             View approval request
           </Button>
           <Button

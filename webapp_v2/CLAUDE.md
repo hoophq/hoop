@@ -13,6 +13,23 @@ details: `README.md`.
 - Lint: `npm run lint`
 - Test: `npm test` (vitest; the session fixtures in `test/fixtures/sessions` come from `npm --prefix ../webapp run fixtures:sessions`)
 - Preview production: `npm run preview`
+- Design system: `npm run design` opens `/design-system/` on the dev server
+
+## Design system pages
+
+`design-system/` (outside `src/`) renders two pages from `src/theme.js` and
+`src/components`: **Primitives** (palettes, role tokens with their notes,
+spacing, type, radius, shadows) and **Components** (each wrapper in its
+variants, and composed). They are not in `vite build`; `test/designSystem.test.js`
+holds that.
+
+- A value lives in `src/theme.js`. A role token goes in `HOOP_TOKENS` (or
+  `LIGHT_TOKENS` for a scheme override) with a `group` and a one-line `note`;
+  the page shows both, and `test/themeTokens.test.js` fails without them.
+- A change to the CSS variables the theme emits updates
+  `test/__snapshots__/themeTokens.test.js.snap` (`npx vitest run -u`). Review
+  that diff: it changes every page.
+- A new wrapper in `src/components` gets an example on the Components page.
 
 ## Project Structure
 
@@ -411,9 +428,9 @@ CSS Modules are allowed **only** for complex selectors that Mantine props cannot
 Available Mantine CSS variables (set by the theme in `src/theme.js`):
 
 ```css
-/* Spacing. The theme's own scale carries an `Alt` suffix; Mantine's five
-   defaults stay alongside it, so both spellings resolve and they are NOT the
-   same size. There is no --mantine-spacing-xxl: that one silently resolves to
+/* Spacing. Two scales, both in theme.js `spacing`: the `Alt` steps and
+   Mantine's five (copied in with Mantine's values). Both spellings resolve
+   and they are NOT the same size. There is no --mantine-spacing-xxl: that one silently resolves to
    nothing and the rule using it is dropped.
    theme:   xsAlt=4px smAlt=8px mdAlt=16px lgAlt=24px xlAlt=32px xxlAlt=48px xxxlAlt=64px
    Mantine: xs=10px sm=12px md=16px lg=20px xl=32px */
@@ -461,7 +478,7 @@ var(--mantine-color-text | dimmed | body)
 ## Text color — use Mantine tokens, not raw names
 
 - For secondary text use `c="dimmed"`. The `--mantine-color-dimmed` variable is set in `theme.js` `cssVariablesResolver()` to Radix slate11 (`#60646c`, ~5.7:1 on white — passes WCAG AA). Body text is `--mantine-color-text` = slate12 (`#1c2024`).
-- Never use raw names like `c="dark"` or `c="light"` — those palettes are not defined in `theme.js` and silently fall back to Mantine defaults. For near-black text simply omit the prop to inherit `var(--mantine-color-text)`; `gray.9` is `#4d4d60` (a mid slate), not near-black.
+- Never use raw names like `c="dark"` or `c="light"`: `dark` is in `theme.js` only for the terminal surfaces, and `light` is not a palette. For near-black text simply omit the prop to inherit `var(--mantine-color-text)`; `gray.9` is `#4d4d60` (a mid slate), not near-black.
 - On dark navy surfaces (`--brand-navy`), never color text with the gray scale — it is calibrated for light backgrounds. Use the `--hoop-on-navy-*` tokens (`theme.js`); `EnterpriseBanner` and `SelectionCard` keep their own tones inside `src/components`.
 - When adding a new palette or changing `primaryColor`, re-verify `c="dimmed"` contrast in DevTools.
 

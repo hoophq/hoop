@@ -19,8 +19,7 @@ function DetailHeader({ rulepack, onBack }) {
   return (
     <Stack gap="md">
       <Button
-        variant="transparent"
-        color="gray"
+        variant="subtle"
         leftSection={<ArrowLeft size={16} />}
         onClick={onBack}
         w="fit-content"

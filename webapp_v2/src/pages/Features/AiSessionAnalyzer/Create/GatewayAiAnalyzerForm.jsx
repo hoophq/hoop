@@ -122,8 +122,7 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
     <Stack gap={0}>
       <Box>
         <Button
-          variant="transparent"
-          color="gray"
+          variant="subtle"
           leftSection={<ArrowLeft size={16} />}
           onClick={() => navigate(LIST_PATH)}
           px={0}
@@ -160,8 +159,7 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
         <Group gap="sm">
           {isEdit && (
             <Button
-              variant="subtle"
-              color="red"
+              variant="danger-light"
               onClick={deleteModal.open}
               disabled={submitting}
             >
@@ -292,10 +290,10 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
             {`Are you sure you want to delete the rule "${ruleName}"? This action cannot be undone.`}
           </Text>
           <Group justify="flex-end" gap="sm">
-            <Button variant="subtle" color="gray" onClick={deleteModal.close}>
+            <Button variant="subtle" onClick={deleteModal.close}>
               Cancel
             </Button>
-            <Button color="red" onClick={handleDelete} loading={submitting}>
+            <Button variant="danger" onClick={handleDelete} loading={submitting}>
               Delete
             </Button>
           </Group>
