@@ -1,19 +1,10 @@
-import { useMemo, useState } from "react";
-import {
-  Flex,
-  Group,
-  Input,
-  Paper,
-  SimpleGrid,
-  Stack,
-  Text,
-  UnstyledButton,
-} from "@mantine/core";
-import { Search } from "lucide-react";
-import Badge from "@/components/Badge";
-import Checkbox from "@/components/Checkbox";
-import TextInput from "@/components/TextInput";
-import EmptyState from "@/layout/EmptyState";
+import { useMemo, useState } from 'react'
+import { Flex, Group, Input, Paper, SimpleGrid, Stack, Text, UnstyledButton } from '@mantine/core'
+import { Search } from 'lucide-react'
+import Badge from '@/components/Badge'
+import Checkbox from '@/components/Checkbox'
+import TextInput from '@/components/TextInput'
+import EmptyState from '@/layout/EmptyState'
 import {
   FRAMEWORKS,
   catalogProtocolLabel,
@@ -21,8 +12,8 @@ import {
   filterTemplates,
   frameworkLabel,
   sortTemplates,
-} from "./catalog";
-import classes from "./GuardrailCatalog.module.css";
+} from './catalog'
+import classes from './GuardrailCatalog.module.css'
 
 // The badges a template shows on its card and in its detail.
 export function TemplateBadges({ template, added }) {
@@ -44,16 +35,12 @@ export function TemplateBadges({ template, added }) {
         </Badge>
       ))}
     </Group>
-  );
+  )
 }
 
 function TemplateCard({ template, added, onOpen }) {
   return (
-    <UnstyledButton
-      className={classes.card}
-      onClick={() => onOpen(template)}
-      aria-label={template.title}
-    >
+    <UnstyledButton className={classes.card} onClick={() => onOpen(template)} aria-label={template.title}>
       <Paper withBorder p="md" h="100%" className={classes.surface}>
         <Stack gap="sm" h="100%" justify="space-between">
           <Stack gap={4}>
@@ -66,14 +53,14 @@ function TemplateCard({ template, added, onOpen }) {
           </Stack>
           <Stack gap="xs">
             <Text size="xs" c="dimmed">
-              {template.protocols.map(catalogProtocolLabel).join(", ")}
+              {template.protocols.map(catalogProtocolLabel).join(', ')}
             </Text>
             <TemplateBadges template={template} added={added} />
           </Stack>
         </Stack>
       </Paper>
     </UnstyledButton>
-  );
+  )
 }
 
 function ChipGroup({ label, options, value, onToggle, labelOf }) {
@@ -81,7 +68,7 @@ function ChipGroup({ label, options, value, onToggle, labelOf }) {
     <Input.Wrapper label={label} labelElement="div">
       <Group gap="xs" mt="sm">
         {options.map((option) => {
-          const on = value.includes(option);
+          const on = value.includes(option)
           return (
             <Badge
               key={option}
@@ -89,22 +76,21 @@ function ChipGroup({ label, options, value, onToggle, labelOf }) {
               type="button"
               size="chip"
               tag
-              variant={on ? "filled" : "inactive"}
+              variant={on ? 'filled' : 'inactive'}
               aria-pressed={on}
               className={classes.toggle}
               onClick={() => onToggle(option)}
             >
               {labelOf(option)}
             </Badge>
-          );
+          )
         })}
       </Group>
     </Input.Wrapper>
-  );
+  )
 }
 
-const toggled = (list, item) =>
-  list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
+const toggled = (list, item) => (list.includes(item) ? list.filter((x) => x !== item) : [...list, item])
 
 // The template gallery. `layout="page"` puts the filters in a side column, as
 // the Resource catalog does; `layout="dialog"` stacks them above the cards.
@@ -115,38 +101,29 @@ export default function GuardrailGallery({
   templates,
   addedNames,
   onOpen,
-  layout = "page",
+  layout = 'page',
   lockedProtocols,
   preferredProtocols = [],
 }) {
-  const [search, setSearch] = useState("");
-  const [protocols, setProtocols] = useState([]);
-  const [frameworks, setFrameworks] = useState([]);
+  const [search, setSearch] = useState('')
+  const [protocols, setProtocols] = useState([])
+  const [frameworks, setFrameworks] = useState([])
 
   const scoped = useMemo(
-    () =>
-      lockedProtocols
-        ? templates.filter((t) =>
-            t.protocols.some((p) => lockedProtocols.includes(p)),
-          )
-        : templates,
+    () => (lockedProtocols ? templates.filter((t) => t.protocols.some((p) => lockedProtocols.includes(p))) : templates),
     [templates, lockedProtocols],
-  );
-  const protocolOptions = useMemo(() => catalogProtocols(scoped), [scoped]);
+  )
+  const protocolOptions = useMemo(() => catalogProtocols(scoped), [scoped])
   const frameworkOptions = FRAMEWORKS.map((f) => f.id).filter((id) =>
     scoped.some((t) => (t.compliance ?? []).includes(id)),
-  );
-  const visible = sortTemplates(
-    filterTemplates(scoped, { search, protocols, frameworks }),
-    preferredProtocols,
-  );
-  const dialog = layout === "dialog";
+  )
+  const visible = sortTemplates(filterTemplates(scoped, { search, protocols, frameworks }), preferredProtocols)
+  const dialog = layout === 'dialog'
 
   const filters = (
-    <Stack gap={dialog ? "md" : "xlAlt"}>
+    <Stack gap={dialog ? 'md' : 'xlAlt'}>
       <TextInput
-        label={dialog ? undefined : "Search"}
-        aria-label="Search templates"
+        label="Search"
         placeholder="DROP, PII, admin paths"
         leftSection={<Search size={16} />}
         value={search}
@@ -162,11 +139,7 @@ export default function GuardrailGallery({
         />
       )}
       {!lockedProtocols && !dialog && (
-        <Checkbox.Group
-          label="Protocol"
-          value={protocols}
-          onChange={setProtocols}
-        >
+        <Checkbox.Group label="Protocol" value={protocols} onChange={setProtocols}>
           <Stack gap="sm" mt="sm">
             {protocolOptions.map((p) => (
               <Checkbox
@@ -189,30 +162,18 @@ export default function GuardrailGallery({
         />
       )}
     </Stack>
-  );
+  )
 
   const grid =
     visible.length > 0 ? (
-      <SimpleGrid
-        cols={dialog ? { base: 1, sm: 2 } : { base: 1, sm: 2, lg: 3 }}
-        spacing="md"
-      >
+      <SimpleGrid cols={dialog ? { base: 1, sm: 2 } : { base: 1, sm: 2, lg: 3 }} spacing="md">
         {visible.map((t) => (
-          <TemplateCard
-            key={t.id}
-            template={t}
-            added={addedNames.has(t.id)}
-            onOpen={onOpen}
-          />
+          <TemplateCard key={t.id} template={t} added={addedNames.has(t.id)} onOpen={onOpen} />
         ))}
       </SimpleGrid>
     ) : (
-      <EmptyState
-        compact
-        title="No templates match your filters"
-        description="Try clearing the filters."
-      />
-    );
+      <EmptyState compact title="No templates match your filters" description="Try clearing the filters." />
+    )
 
   if (dialog) {
     return (
@@ -220,24 +181,16 @@ export default function GuardrailGallery({
         {filters}
         {grid}
       </Stack>
-    );
+    )
   }
   return (
-    <Flex
-      direction={{ base: "column", md: "row" }}
-      gap="xxlAlt"
-      align="flex-start"
-    >
-      <Stack
-        component="aside"
-        aria-label="Filters"
-        w={{ base: "100%", md: 260 }}
-      >
+    <Flex direction={{ base: 'column', md: 'row' }} gap="xxlAlt" align="flex-start">
+      <Stack component="aside" aria-label="Filters" w={{ base: '100%', md: 260 }}>
         {filters}
       </Stack>
       <Stack flex={1} miw={0} w="100%">
         {grid}
       </Stack>
     </Flex>
-  );
+  )
 }

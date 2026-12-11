@@ -290,8 +290,13 @@ func Post(c *gin.Context) {
 	})
 	switch {
 	case err == nil:
+		// With its bindings, as Get answers: the defaults bound above are in
+		// them, and a client that records this answer would miss them.
+		resp := toResponse(*sidecar)
+		bindings, bindingsRead := bindingsBySidecar(ctx.OrgID, sidecar.ID)
+		setBoundRules(&resp, bindings, bindingsRead)
 		c.JSON(http.StatusCreated, openapi.SidecarCreateResponse{
-			SidecarResponse: toResponse(*sidecar),
+			SidecarResponse: resp,
 			Token:           rawKey,
 		})
 	case errors.Is(err, services.ErrSidecarSeatLimit):
@@ -508,7 +513,7 @@ func Put(c *gin.Context) {
 			return nil, err
 		}
 		// A listener this write added gets its protocol's default guardrail.
-		before := services.ListenerNames(current.Configuration)
+		before := services.ListenerProtocols(current.Configuration)
 		return sc, services.BindDefaultGuardrailsTx(tx, sc, before, licenseData)
 	})
 	if err != nil {
@@ -583,7 +588,7 @@ func Patch(c *gin.Context) {
 		wasFile, isFile := usesConfigFile(current.Configuration), usesConfigFile(sc.Configuration)
 		if wasFile == isFile {
 			// A listener this patch added gets its protocol's default guardrail.
-			before := services.ListenerNames(current.Configuration)
+			before := services.ListenerProtocols(current.Configuration)
 			return sc, services.BindDefaultGuardrailsTx(tx, sc, before, licenseData)
 		}
 		// A switch of owner. The control-plane rules of this sidecar go: to

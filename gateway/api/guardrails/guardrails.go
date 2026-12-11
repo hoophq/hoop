@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -82,6 +83,10 @@ func Post(c *gin.Context) {
 			httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed listing guardrail rules: %v", err)
 			return
 		}
+		// A default the plane added, unedited, is not the admin's rule.
+		rules = slices.DeleteFunc(rules, func(r *models.GuardRailRules) bool {
+			return services.IsUnchangedDefaultGuardrail(r.Name, r.SidecarSpec)
+		})
 		if len(rules) >= 1 {
 			c.JSON(http.StatusForbidden, gin.H{"message": "guardrail rules are limited to 1 rule in OSS version"})
 			return
@@ -155,6 +160,7 @@ func Post(c *gin.Context) {
 			ConnectionIDs:  rule.ConnectionIDs,
 			Attributes:     req.Attributes,
 			SidecarSpec:    req.SidecarSpec,
+			CatalogDefault: services.IsUnchangedDefaultGuardrail(rule.Name, req.SidecarSpec),
 			SidecarTargets: targets,
 			CreatedAt:      rule.CreatedAt,
 			UpdatedAt:      rule.UpdatedAt,
@@ -276,6 +282,7 @@ func Put(c *gin.Context) {
 			ConnectionIDs:  rule.ConnectionIDs,
 			Attributes:     req.Attributes,
 			SidecarSpec:    rule.SidecarSpec,
+			CatalogDefault: services.IsUnchangedDefaultGuardrail(rule.Name, rule.SidecarSpec),
 			SidecarTargets: targets,
 			CreatedAt:      rule.CreatedAt,
 			UpdatedAt:      rule.UpdatedAt,
@@ -322,6 +329,7 @@ func List(c *gin.Context) {
 			ConnectionIDs:  rule.ConnectionIDs,
 			Attributes:     rule.Attributes,
 			SidecarSpec:    rule.SidecarSpec,
+			CatalogDefault: services.IsUnchangedDefaultGuardrail(rule.Name, rule.SidecarSpec),
 			SidecarTargets: targets[rule.Name],
 			CreatedAt:      rule.CreatedAt,
 			UpdatedAt:      rule.UpdatedAt,
@@ -367,6 +375,7 @@ func Get(c *gin.Context) {
 			ConnectionIDs:  rule.ConnectionIDs,
 			Attributes:     rule.Attributes,
 			SidecarSpec:    rule.SidecarSpec,
+			CatalogDefault: services.IsUnchangedDefaultGuardrail(rule.Name, rule.SidecarSpec),
 			SidecarTargets: targets,
 			CreatedAt:      rule.CreatedAt,
 			UpdatedAt:      rule.UpdatedAt,

@@ -3,6 +3,7 @@ import {
   TEMPLATES,
   agentTemplatesForSubtype,
   availableTemplates,
+  countsTowardFreePlan,
   describeRule,
   describeTemplate,
   filterTemplates,
@@ -86,5 +87,17 @@ describe('guardrail catalog', () => {
       },
     }
     expect(lanesFor(findTemplate('pg-block-destructive-ddl'), sidecar, ['appdb', 'api'])).toEqual(['appdb'])
+  })
+
+  it('says a deferred match flags instead of blocking', () => {
+    expect(describeRule({ type: 'operation', operations: ['drop'], action: 'defer' })).toBe(
+      'Flags DROP, and the Rego policy decides',
+    )
+    expect(describeRule({ type: 'operation', operations: ['drop'] })).toBe('Blocks DROP')
+  })
+
+  it('does not count an unedited default toward the free plan', () => {
+    expect(countsTowardFreePlan({ name: 'pg-block-destructive-ddl', catalog_default: true })).toBe(false)
+    expect(countsTowardFreePlan({ name: 'mine' })).toBe(true)
   })
 })

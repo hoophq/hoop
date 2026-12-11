@@ -34,11 +34,13 @@ the control plane and the web read it. The reason ships in each template's
 
 | Setting | Default | Why |
 |---|---|---|
-| Which listeners | A listener new to this write only | Removing the default must stick without a column that remembers it. |
+| Which listeners | A listener new to this write only, or one whose protocol changed | Removing the default must stick without a column that remembers it. A new protocol needs its own default. |
 | Free plan | The first listener only | The free plan runs one guardrail rule per sidecar. A second default would make the write fail. |
+| Free plan rule count | An unedited default does not count | The plane added it, not the admin, as with the managed rulepacks. Edited, it counts. |
+| Org rule of the default's name | Bound as it is saved; none if it has no sidecar rule | The admin's edit wins. An empty rule would look like protection and enforce nothing. |
 | Lane with guardrails (its own, bound, inherited top-level), or `rules: []` | No default | The admin already decided. |
 | Sidecar on its config file | No default | The file owns its rules. |
-| Listener removed | Its default binding goes with it | The plane bound it unasked, so it must not block the removal. Other rules still block it. |
+| Listener removed, or its protocol changed | Its default binding goes with it | The plane bound it unasked, so it must not block the change. Other rules still block it. |
 
 ## Must stay true
 
@@ -50,6 +52,8 @@ the control plane and the web read it. The reason ships in each template's
 | The free plan gets one default per sidecar. | `gateway/api/sidecar/defaults_db_test.go` |
 | Moving a config file to Hoop binds the default to a bare lane only. | `gateway/api/sidecar/defaults_db_test.go`, `handover_test.go` |
 | Removing a listener with a default is not refused; a rename gets it again. | `gateway/api/sidecar/defaults_db_test.go` |
+| A protocol change swaps the default; an emptied rule is not bound. | `gateway/api/sidecar/defaults_db_test.go` |
+| An unedited default does not count toward the free plan. | `gateway/services/sidecardefaults_test.go` |
 | The TUI writes the catalog default. | `client/cmd/sidecartui` tests |
 
 ## Trade-offs we accepted

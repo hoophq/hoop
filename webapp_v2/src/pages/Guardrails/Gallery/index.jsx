@@ -9,7 +9,12 @@ import PageLoader from '@/components/PageLoader'
 import SidecarTargetPicker from '@/components/SidecarTargetPicker'
 import GuardrailGallery from '@/features/GuardrailCatalog/GuardrailGallery'
 import TemplateDetail from '@/features/GuardrailCatalog/TemplateDetail'
-import { availableTemplates, templatePayload } from '@/features/GuardrailCatalog/catalog'
+import {
+  availableTemplates,
+  catalogProtocolLabel,
+  countsTowardFreePlan,
+  templatePayload,
+} from '@/features/GuardrailCatalog/catalog'
 import { useAgentsEnabled } from '@/modes/agents'
 import { usesConfigFile } from '@/pages/Sidecars/config'
 import { useSidecarStore } from '@/stores/useSidecarStore'
@@ -31,14 +36,21 @@ function matchingTargets(sidecars, template) {
     )
 }
 
-// Mounted per template (keyed by its id), so the targets start from the
-// listeners that match it.
+// Mounted per template (keyed by its id). Until the admin changes them, the
+// targets follow the listeners that match it, so sidecars that load after the
+// modal opened still count.
 function TemplateModal({ template, onClose, existing, atFreeLimit }) {
   const navigate = useNavigate()
   const sidecars = useSidecarStore((s) => s.sidecars)
+  const sidecarsLoading = useSidecarStore((s) => s.loading)
   const createGuardrail = useGuardrailsStore((s) => s.createGuardrail)
   const submitting = useGuardrailsStore((s) => s.submitting)
-  const [targets, setTargets] = useState(() => matchingTargets(sidecars, template))
+  const [picked, setTargets] = useState(null)
+  const targets = picked ?? matchingTargets(sidecars, template)
+  const runsOn = template.protocols.map(catalogProtocolLabel).join(', ')
+  // A listener of another protocol would make the gateway refuse the save.
+  const listenerBlocked = (_sc, l) =>
+    template.protocols.includes(l.protocol) ? null : `This template runs on ${runsOn}`
   const customize = () => navigate(`/guardrails/new?template=${encodeURIComponent(template.id)}`)
 
   const add = async () => {
@@ -66,7 +78,7 @@ function TemplateModal({ template, onClose, existing, atFreeLimit }) {
         <Button variant="default" onClick={customize}>
           Customize
         </Button>
-        <Button onClick={add} loading={submitting} disabled={atFreeLimit}>
+        <Button onClick={add} loading={submitting} disabled={atFreeLimit || sidecarsLoading}>
           Add Guardrail
         </Button>
       </>
@@ -81,6 +93,7 @@ function TemplateModal({ template, onClose, existing, atFreeLimit }) {
           <SidecarTargetPicker
             value={targets}
             onChange={setTargets}
+            listenerBlocked={listenerBlocked}
             label="Listeners"
             description="Every listener that runs this protocol. Leave it empty to add the Guardrail without one."
           />
@@ -148,18 +161,14 @@ function Gallery() {
         </Button>
       </Group>
       {isFreeLicense && <FreeLicenseCallout message="The free plan includes one Guardrail with one rule." />}
-      <GuardrailGallery
-        templates={templates}
-        addedNames={addedNames}
-        onOpen={setSelected}
-      />
+      <GuardrailGallery templates={templates} addedNames={addedNames} onOpen={setSelected} />
       {selected && (
         <TemplateModal
           key={selected.id}
           template={selected}
           onClose={() => setSelected(null)}
           existing={byName.get(selected.id)}
-          atFreeLimit={isFreeLicense && list.length >= 1}
+          atFreeLimit={isFreeLicense && list.filter(countsTowardFreePlan).length >= 1}
         />
       )}
     </Stack>
