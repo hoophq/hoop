@@ -65,6 +65,8 @@ import GuardrailNew from '@/pages/Guardrails/Gallery'
 import AiAgentsIdentities from '@/pages/AiAgentsIdentities'
 import AiAgentsIdentitiesForm from '@/pages/AiAgentsIdentities/Form'
 import AiAgentsIdentitiesCreated from '@/pages/AiAgentsIdentities/Created'
+import RunbooksSetup from '@/pages/Features/RunbooksSetup'
+import RunbooksRuleForm from '@/pages/Features/RunbooksSetup/RuleForm'
 import JiraTemplates from '@/pages/JiraTemplates'
 import JiraTemplateForm from '@/pages/JiraTemplates/Form'
 import GatewaySlack from '@/pages/Integrations/Slack/GatewaySlack'
@@ -656,6 +658,31 @@ function Router() {
         element={
           <Page adminOnly licenseFeature="ai-agents">
             <AiAgentsIdentitiesForm />
+          </Page>
+        }
+      />
+
+      <Route
+        path="/features/runbooks/setup"
+        element={
+          <Page adminOnly licenseFeature="runbooks">
+            <RunbooksSetup />
+          </Page>
+        }
+      />
+      <Route
+        path="/features/runbooks/rules/new"
+        element={
+          <Page adminOnly licenseFeature="runbooks">
+            <RunbooksRuleForm />
+          </Page>
+        }
+      />
+      <Route
+        path="/features/runbooks/rules/edit/:ruleId"
+        element={
+          <Page adminOnly licenseFeature="runbooks">
+            <RunbooksRuleForm />
           </Page>
         }
       />
