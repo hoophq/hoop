@@ -61,6 +61,8 @@ const ROLE_FORMS = {
   'claude-code': 'claude-code',
   mcp: 'mcp',
   mcpproxy: 'mcpproxy',
+  // Add role only: no catalog entry creates this subtype.
+  'kubernetes-token': 'kubernetes-token',
 }
 
 const MCP_GATEWAY_FLAG = 'experimental.mcp_gateway'
@@ -110,7 +112,7 @@ export function isReactSetup(config) {
 export function metadataForSubtype(connections = [], subtype) {
   return (
     connections.find((c) => c.resourceConfiguration?.subtype === subtype) ??
-    connections.find((c) => c.id === subtype) ??
+    (subtype === 'httpproxy' ? connections.find((c) => c.id === subtype) : null) ??
     null
   )
 }

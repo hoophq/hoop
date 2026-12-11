@@ -102,7 +102,7 @@ with `<ByRuleTraffic>`. See `CLAUDE.md`, "Routing, gates and roles".
 | `/roles/:connectionName/configure` | React | Done |
 | `/resources` | React | Done (ENG-911) |
 | `/resources/new?type=<catalog id>` | React per family | ENG-913: metadata-driven types and dev envs; ENG-914: SSH, TCP, Linux VM, HTTP proxy; ENG-915: Claude Code, MCP, MCP Gateway (`REACT_SETUP_SUBTYPES` in `pages/Resources/Setup/catalog.js`). `modes/ByResourceSetup` renders a message for every other type, and a stable page for the MCP OAuth popup return (`?mcp_oauth=`) |
-| `/resources/:resourceName/add-role` | React per family | ENG-917. `modes/ByAddRoleSetup` renders the CLJS page for a subtype outside `REACT_SETUP_SUBTYPES` until ENG-1427 |
+| `/resources/:resourceName/add-role` | React | Done (ENG-917, ENG-1427). A subtype with no form of its own gets the metadata form, or no credentials |
 | `/resources/configure/:resourceName` | React | Done (ENG-912) |
 | `/resource-catalog` | React | Done (ENG-918) |
 | `/rulepacks` | React | Done (gated by `experimental.rulepacks`) |
@@ -157,7 +157,6 @@ with `<ByRuleTraffic>`. See `CLAUDE.md`, "Routing, gates and roles".
 ```
 /sessions (with experimental.sessions_react off), /sessions/filtered, /sessions/:id
 /workflows/:correlation-id
-/resources/:id/add-role (subtypes outside REACT_SETUP_SUBTYPES, until ENG-1427)
 /provisioning
 /features/machine-identities/*   (decision gate vs React /ai-agents-identities)
 /features/runbooks/setup, /features/runbooks/rules/*
@@ -171,8 +170,7 @@ with `<ByRuleTraffic>`. See `CLAUDE.md`, "Routing, gates and roles".
 navigation fails silently. CI does not run it: run it after you delete a bidi
 entry or a CLJS namespace.
 
-The Resources, Onboarding and AWS Connect panels are deleted, except
-`:add-role-to-resource` (ENG-1427). Their bidi entries `:resources`,
+The Resources, Onboarding and AWS Connect panels are deleted. Their bidi entries `:resources`,
 `:configure-resource`, `:configure-role`, `:resource-catalog`,
 `:integrations-aws-connect`, `:onboarding` and `:onboarding-setup` stay because
 CLJS still names them.

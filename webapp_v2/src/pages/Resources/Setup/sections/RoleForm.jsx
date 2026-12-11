@@ -21,6 +21,7 @@ import FederationSection from '@/pages/Roles/Configure/sections/FederationSectio
 import ClaudeCodeRenderer from '@/pages/Roles/Configure/sections/credentials/ClaudeCodeRenderer'
 import FreeFormCustomRenderer from '@/pages/Roles/Configure/sections/credentials/FreeFormCustomRenderer'
 import HttpProxyRenderer from '@/pages/Roles/Configure/sections/credentials/HttpProxyRenderer'
+import KubernetesTokenRenderer from '@/pages/Roles/Configure/sections/credentials/KubernetesTokenRenderer'
 import McpProxyRenderer from '@/pages/Roles/Configure/sections/credentials/McpProxyRenderer'
 import McpRenderer from '@/pages/Roles/Configure/sections/credentials/McpRenderer'
 import SshRenderer from '@/pages/Roles/Configure/sections/credentials/SshRenderer'
@@ -89,6 +90,7 @@ function CredentialsForm({ form, role, fields, connection, availableSources }) {
   if (form === 'claude-code') return <ClaudeCodeRenderer {...props} />
   if (form === 'mcp') return <McpRenderer {...props} />
   if (form === 'mcpproxy') return <McpProxyRenderer {...props} connectionMethod={role.method} />
+  if (form === 'kubernetes-token') return <KubernetesTokenRenderer {...props} />
   return <PredefinedFields {...props} fields={fields} connectionMethod={role.method} />
 }
 
@@ -97,14 +99,15 @@ function RoleCredentials({ form, role, fields }) {
   const setRoleProvider = useResourceSetupStore((s) => s.setRoleProvider)
   const agentId = useResourceSetupStore((s) => s.agentId)
   const connection = useStore(role.credentials, (s) => s.connection)
-  // Local SSH has no credentials, so no method.
+  // Local SSH has no credentials, so no method. CLJS offers none for Kubernetes token.
   const localSsh = useStore(role.credentials, (s) => s.drafts.subtype === 'ssh-local')
+  const methodless = localSsh || form === 'kubernetes-token'
   const isSecretsManager = role.method === CONNECTION_METHODS.SECRETS_MANAGER
   const isFederation = role.method === CONNECTION_METHODS.IAM_FEDERATION
 
   return (
     <Stack gap="xl">
-      {!localSsh && (
+      {!methodless && (
         <Stack gap="md">
           <ConnectionMethodSection
             heading="Role connection method"

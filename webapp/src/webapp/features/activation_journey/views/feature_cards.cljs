@@ -56,24 +56,21 @@
   Props:
   - :subtype           connection subtype scoping the guardrail templates
   - :surface           keyword identifying the host surface (analytics)
-  - :with-roles?       resolve connections from the just-created resource roles
   - :connection-ids    explicit connection ids for the CTA deep links
   - :connection-names  explicit connection names (AI analyzer rules)
   - :on-navigate       called before any navigation (e.g. close the modal)
 
   Renders nothing until every backing fetch has settled, and nothing at all
   for non-admin users (the CTAs target admin-only pages)."
-  [{:keys [with-roles?]}]
-  (rf/dispatch [:activation-journey/init {:with-roles? with-roles?}])
-  (fn [{:keys [subtype surface with-roles? connection-ids connection-names on-navigate]}]
+  [_]
+  (rf/dispatch [:activation-journey/init {}])
+  (fn [{:keys [subtype surface connection-ids connection-names on-navigate]}]
     (let [admin? @(rf/subscribe [:activation-journey/admin?])
           requested? @(rf/subscribe [:activation-journey/requested?])
           ready? @(rf/subscribe [:activation-journey/ready?])
-          roles (when with-roles?
-                  @(rf/subscribe [:activation-journey/roles-with-ids]))
           ctx {:surface surface
-               :connection-ids (or connection-ids (mapv :id roles))
-               :connection-names (or connection-names (mapv :name roles))
+               :connection-ids connection-ids
+               :connection-names connection-names
                :on-navigate on-navigate}
           cards @(rf/subscribe [:activation-journey/cards
                                 {:subtype subtype
@@ -83,7 +80,7 @@
       ;; loaded yet (init is admin-gated); request once more when the admin
       ;; flag settles so the cards recover from that race.
       (when (and admin? (not requested?))
-        (rf/dispatch [:activation-journey/init {:with-roles? with-roles?}]))
+        (rf/dispatch [:activation-journey/init {}]))
       (when (and admin? ready?)
         [:> Grid {:columns "3" :gap "5"}
          (for [card cards]
