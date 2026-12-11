@@ -23,7 +23,6 @@ function CodeSnippet({ code, variant = 'black' }) {
                 onClick={copy}
                 leftSection={copied ? <Check size={12} /> : <Copy size={12} />}
                 className={classes.copyBtn}
-                data-copied={copied || undefined}
               >
                 {copied ? 'Copied' : 'Copy'}
               </Button>

@@ -57,14 +57,17 @@ function topLevel(tag) {
 }
 
 // The top-level attribute `name` of a tag: its string value, or the string
-// literals in its {expression}. null when absent.
+// literals in its {expression}; [] for a value with no literal or a bare prop.
+// null when absent.
 function attr(tag, name) {
-  const at = topLevel(tag).search(new RegExp(`\\s${name}=`))
+  const at = topLevel(tag).search(new RegExp(`\\s${name}(?=[\\s=/>])`))
   if (at < 0) return null
-  const m = tag.slice(at).match(new RegExp(`^\\s${name}=(?:"([^"]*)"|\\{((?:[^{}]|\\{[^{}]*\\})*)\\})`))
-  if (!m) return null
-  if (m[1] !== undefined) return [m[1]]
-  return [...m[2].matchAll(/'([^']*)'|"([^"]*)"/g)].map((s) => s[1] ?? s[2])
+  const m = tag
+    .slice(at)
+    .match(new RegExp(`^\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|\\{((?:[^{}]|\\{[^{}]*\\})*)\\})`))
+  if (!m) return []
+  if (m[1] !== undefined || m[2] !== undefined) return [m[1] ?? m[2]]
+  return [...m[3].matchAll(/'([^']*)'|"([^"]*)"|`([^`$]*)`/g)].map((s) => s[1] ?? s[2] ?? s[3])
 }
 
 const sites = DIRS.flatMap((dir) =>
@@ -74,6 +77,20 @@ const sites = DIRS.flatMap((dir) =>
       buttonTags(readFileSync(file, 'utf8')).map(({ tag, line }) => ({ where: `${relative(ROOT, file)}:${line}`, tag }))
     )
 )
+
+describe('attr', () => {
+  it('reads every JSX attribute form', () => {
+    expect(attr(`<Button size="xs">`, 'size')).toEqual(['xs'])
+    expect(attr(`<Button size='xs'>`, 'size')).toEqual(['xs'])
+    expect(attr(`<Button size = "xs">`, 'size')).toEqual(['xs'])
+    expect(attr(`<Button size={big ? 'xs' : "sm"}>`, 'size')).toEqual(['xs', 'sm'])
+    expect(attr('<Button size={`xs`}>', 'size')).toEqual(['xs'])
+    expect(attr(`<Button color={tone}>`, 'color')).toEqual([])
+    expect(attr(`<Button radius>`, 'radius')).toEqual([])
+    expect(attr(`<Button leftSection={<Badge color="red" />}>`, 'color')).toBeNull()
+    expect(attr(`<Button sizeX="xs">`, 'size')).toBeNull()
+  })
+})
 
 describe('Button call sites', () => {
   it('finds the call sites', () => {

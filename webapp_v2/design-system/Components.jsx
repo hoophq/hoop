@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Code, Divider, Group, Paper, Pill, SimpleGrid, Stack, Text, ThemeIcon, Title } from '@mantine/core';
+import { Divider, Group, Paper, Pill, SimpleGrid, Stack, Text, ThemeIcon, Title } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { ArrowRight, Database, Plus, Rotate3d, Search, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 import Accordion from '@/components/Accordion';
@@ -11,6 +11,7 @@ import Avatar from '@/components/Avatar';
 import Badge from '@/components/Badge';
 import Button from '@/components/Button';
 import Checkbox from '@/components/Checkbox';
+import Code from '@/components/Code';
 import CodeSnippet from '@/components/CodeSnippet';
 import ConfirmDialog from '@/components/ConfirmDialog';
 import DatePickerInput from '@/components/DatePickerInput';
@@ -41,8 +42,8 @@ import { showSnackbar } from '@/utils/snackbar';
 import ButtonPlayground from './ButtonPlayground';
 import { Example, Section, SubSection } from './parts';
 
-// The app's components, from src/components (Paper, Divider, ThemeIcon, Pill
-// and Code are styled in their theme and have no wrapper). Each example prints
+// The app's components, from src/components (Paper, Divider, ThemeIcon and
+// Pill are styled in their theme and have no wrapper). Each example prints
 // the props it renders with, from the same object, so the label cannot drift.
 
 const RESOURCES = ['pg-prod', 'pg-staging', 'mysql-billing', 'mongo-events'];
@@ -97,6 +98,7 @@ function Inputs() {
   const [tags, setTags] = useState(['team:data']);
   const [groups, setGroups] = useState(['admin']);
   const [mode, setMode] = useState('allow');
+  const [card, setCard] = useState('review');
   const [range, setRange] = useState('7');
   const [resource, setResource] = useState(null);
 
@@ -161,8 +163,8 @@ function Inputs() {
       </SubSection>
 
       <SubSection title="A filter bar" description={'A search field, then filters. ValueFilter is a Button variant="field".'}>
-        <Group gap="sm">
-          <TextInput aria-label="Search" placeholder="Search by name" leftSection={<Search size={16} />} />
+        <Group gap="sm" align="flex-end">
+          <TextInput label="Search" placeholder="Search by name" leftSection={<Search size={16} />} />
           <ValueFilter
             icon={Rotate3d}
             label="Resource"
@@ -183,15 +185,15 @@ function Inputs() {
             icon={ShieldCheck}
             title="Require review"
             description="A person approves each command before it runs."
-            selected={mode === 'review'}
-            onClick={() => setMode('review')}
+            selected={card === 'review'}
+            onClick={() => setCard('review')}
           />
           <SelectionCard
             icon={Sparkles}
             title="AI Analyzer"
             description="The AI Analyzer reads each command and flags risk."
-            selected={mode === 'analyzer'}
-            onClick={() => setMode('analyzer')}
+            selected={card === 'analyzer'}
+            onClick={() => setCard('analyzer')}
           />
         </SimpleGrid>
       </SubSection>

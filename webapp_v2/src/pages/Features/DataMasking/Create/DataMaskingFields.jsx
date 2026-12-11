@@ -322,7 +322,6 @@ export default function DataMaskingFields({ editor }) {
           <DocsBtnCallOut
             text="See our docs for every masking option"
             href={docsUrl.sidecar.dataMasking}
-            variant="indigo"
           />
         }
       >

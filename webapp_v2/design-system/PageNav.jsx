@@ -6,6 +6,10 @@ import classes from "./design-system.module.css";
 // (data-toc, set by parts/Section), so a new section shows here with no list
 // to keep. A click scrolls to it and puts it in the URL (#page/section); the
 // section in view is marked as you scroll, and only its subsections unfold.
+// A smooth scroll, unless the reader asks for reduced motion.
+const scrollBehavior = () =>
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+
 export default function PageNav({ page }) {
   const [items, setItems] = useState([]);
   const [active, setActive] = useState(null);
@@ -29,6 +33,17 @@ export default function PageNav({ page }) {
       else window.scrollTo(0, 0);
     });
     return () => cancelAnimationFrame(frame);
+  }, [page]);
+
+  // A link to another section of this page changes only the hash: App keeps
+  // the page, so scroll here.
+  useEffect(() => {
+    const onHash = () => {
+      const [hashPage, target] = window.location.hash.replace("#", "").split("/");
+      if (hashPage === page && target) document.getElementById(target)?.scrollIntoView({ behavior: scrollBehavior() });
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
   }, [page]);
 
   // The section in view: the last heading above the top quarter of the window.
@@ -59,7 +74,7 @@ export default function PageNav({ page }) {
 
   const go = (id) => {
     window.history.replaceState(null, "", `#${page}/${id}`);
-    document.getElementById(id)?.scrollIntoView({ behavior: "smooth" });
+    document.getElementById(id)?.scrollIntoView({ behavior: scrollBehavior() });
   };
 
   return (

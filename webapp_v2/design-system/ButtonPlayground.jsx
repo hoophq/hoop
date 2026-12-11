@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { Box, Code, Group, HoverCard, Stack, Text, UnstyledButton } from '@mantine/core';
+import { Box, Group, HoverCard, Stack, Text, UnstyledButton } from '@mantine/core';
 import { ArrowRight, Plus } from 'lucide-react';
 import Button from '@/components/Button';
+import Code from '@/components/Code';
 import { BUTTON_SIZES, BUTTON_SPACING, BUTTON_VARIANTS } from '@/components/Button/variants';
 import classes from './design-system.module.css';
 import { toHex } from './parts/helpers';
@@ -204,7 +205,25 @@ function Preview({ config, position, children }) {
   );
 }
 
+// A radio group's keys: Tab stops on the checked option only, and the arrows
+// (Home, End) move to the next option and select it.
+function radioKeys(values, current, pick) {
+  return (event) => {
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
+    const at = values.indexOf(current);
+    let next;
+    if (step) next = (at + step + values.length) % values.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = values.length - 1;
+    else return;
+    event.preventDefault();
+    pick(values[next]);
+    event.currentTarget.closest('[role=radiogroup]').querySelectorAll('[role=radio]')[next]?.focus();
+  };
+}
+
 function VariantMenu({ config, onChange }) {
+  const onKeyDown = radioKeys(VARIANTS, config.variant, (variant) => onChange({ variant }));
   return (
     <Stack gap={0} className={classes.variantMenu} role="radiogroup" aria-label="Variant">
       <Text className={classes.controlLabel}>Variant</Text>
@@ -215,9 +234,11 @@ function VariantMenu({ config, onChange }) {
             <UnstyledButton
               role="radio"
               aria-checked={active}
+              tabIndex={active ? 0 : -1}
               data-active={active || undefined}
               className={classes.variantItem}
               onClick={() => onChange({ variant })}
+              onKeyDown={onKeyDown}
             >
               <Text size="sm" fw={600}>
                 {VARIANT_USES[variant]?.label ?? variant}
@@ -234,6 +255,11 @@ function VariantMenu({ config, onChange }) {
 }
 
 function Control({ control, config, onChange }) {
+  const onKeyDown = radioKeys(
+    control.options.map((option) => option.value),
+    config[control.key],
+    (value) => onChange({ [control.key]: value }),
+  );
   return (
     <Stack gap="xsAlt">
       <Text className={classes.controlLabel}>{control.label}</Text>
@@ -245,9 +271,11 @@ function Control({ control, config, onChange }) {
               <UnstyledButton
                 role="radio"
                 aria-checked={active}
+                tabIndex={active ? 0 : -1}
                 data-active={active || undefined}
                 className={classes.option}
                 onClick={() => onChange({ [control.key]: option.value })}
+                onKeyDown={onKeyDown}
               >
                 {option.label}
               </UnstyledButton>
@@ -348,7 +376,7 @@ export default function ButtonPlayground() {
         </Stack>
         <Stack gap="xsAlt">
           <Text className={classes.controlLabel}>JSX</Text>
-          <Code block className={classes.jsx}>
+          <Code block display="block" w="auto" className={classes.jsx}>
             {jsxFor(config)}
           </Code>
         </Stack>

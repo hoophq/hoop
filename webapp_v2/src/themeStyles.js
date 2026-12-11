@@ -16,5 +16,7 @@ import '@mantine/carousel/styles.layer.css';
 // Inter, bundled: theme.js names it first, and nothing else loads it, so
 // without this it shows only where Inter is installed. Self-hosted, not a
 // font CDN: the gateway runs on customer networks without internet access.
-// The browser fetches only the subsets (unicode-range) a page uses.
+// The browser fetches only the subsets (unicode-range) and the faces (the
+// italic for fs="italic") a page uses.
 import '@fontsource-variable/inter/wght.css';
+import '@fontsource-variable/inter/wght-italic.css';

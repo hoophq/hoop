@@ -1,5 +1,6 @@
-import { Box, Code, Group, SimpleGrid, Stack, Text, Title, useMantineTheme } from '@mantine/core';
+import { Box, Group, SimpleGrid, Stack, Text, Title, useMantineTheme } from '@mantine/core';
 import Badge from '@/components/Badge';
+import Code from '@/components/Code';
 import Table from '@/components/Table';
 import { theme as ownTheme, HOOP_TOKENS, LIGHT_TOKENS, TOKEN_GROUPS } from '@/theme';
 import { Section, SubSection, Swatch } from './parts';
@@ -284,7 +285,7 @@ function RadiusAndShadows() {
   return (
     <Section
       title="Radius and shadows"
-      description="defaultRadius is 0: what has no shape rule is square. Buttons, badges and pagination are pills, from the role tokens above. A page never passes radius."
+      description="defaultRadius is 0: what has no shape rule is square, a Button included. A pill Button, ActionIcon and pagination are round (--hoop-pill-radius); badges and pills too (--hoop-badge-radius). A page never passes radius."
     >
       <SubSection title="Radius steps" description="theme.radius. Kept for Mantine parts; the app's shapes come from the --hoop-*-radius tokens.">
         <Group gap="lg">

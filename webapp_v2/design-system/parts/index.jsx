@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
-import { Box, Code, Stack, Text, Title } from '@mantine/core';
+import { Box, Stack, Text, Title } from '@mantine/core';
+import Code from '@/components/Code';
 import classes from '../design-system.module.css';
 import { formatProps, slugify, toHex, useComputed } from './helpers';
 

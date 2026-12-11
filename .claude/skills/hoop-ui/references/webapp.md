@@ -67,7 +67,7 @@ Use the radius the theme gives. Never pass `radius` on a control.
 Square is the default: `defaultRadius` is 0, so a component with no shape
 rule of its own (a dropdown, a menu, a tooltip, inline `Code`, a skeleton)
 is square. Only what a theme makes round is round: a `pill` `Button`, `ActionIcon`,
-`Pagination` numbers (`--hoop-button-radius`), `Badge` and `Pill`
+`Pagination` numbers (`--hoop-pill-radius`), `Badge` and `Pill`
 (`--hoop-badge-radius`), and Mantine's own round parts (`Avatar`, `Radio`,
 `Switch`, `Stepper` icons).
 
@@ -98,11 +98,11 @@ Lists are square. `List` and `Table` take their corners and lines from
 Fields are always square. Every input, select and textarea takes its corners
 from `--hoop-field-radius` (0), and so do `SourcedInput` and the `field`
 Button. Never round a field. Checkboxes are square too, from the same token.
-With square cards and fields, buttons are the only round thing: the action
-stands out.
+With square cards, fields and buttons, a `pill` Button is the one round
+action: it stands out.
 
-A link to the docs is `DocsBtnCallOut`: a `size="sm"` button with an arrow
-(`variant="indigo"` for the accented one). Never a hand-made link box.
+A link to the docs is `DocsBtnCallOut`: a `size="sm"` secondary button with
+an arrow. Never a hand-made link box.
 
 A selected option (`SelectionCard`) is indigo: a light tint and an indigo
 border. Never navy, which is for login and upsell visuals only.
@@ -115,14 +115,14 @@ Cards are square. Every surface (`Paper`, `Card`, `MethodCard`,
 takes its corners from `--hoop-card-radius` (0) and its white fill from
 `--hoop-card-bg`, so a card stands off the page. `Paper`, `Accordion`, `Alert` and `ThemeIcon` ignore
 a `radius` prop, so a page never passes one. Icon tiles (`ThemeIcon`) are
-square too, from `--hoop-icon-radius` (0). Icon buttons (`ActionIcon`) are round, from `--hoop-button-radius`, like
-`Button`. Badges are pills, from
+square too, from `--hoop-icon-radius` (0). Icon buttons (`ActionIcon`) are round, from `--hoop-pill-radius`, like a
+`pill` `Button`. Badges are pills, from
 `--hoop-badge-radius`; a `radius` prop on a Badge does nothing. A status badge is 11px
 and its text reads at 4.5:1 or more: filled and outline badges use step 7 of
 their color, a light badge writes its text in step 9 (`components/Badge`).
 Never pass a lighter `c` on a badge. Tabs and `SegmentedControl` are square, from
 `--hoop-tab-radius`: the hover fill, the focus ring and the moving indicator.
-Page numbers (`Pagination`) are circles, from `--hoop-button-radius`. Modals, menus and
+Page numbers (`Pagination`) are circles, from `--hoop-pill-radius`. Modals, menus and
 toasts are square like the rest.
 
 
