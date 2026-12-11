@@ -4565,7 +4565,8 @@ session as activities: `mcp.tool_denied`, `mcp.budget_exceeded`,
 
 Each `tools/call` is one statement: `operation: call`, `tables: [<tool>]`,
 the text `<tool>` and its arguments JSON on the next line, and the metadata
-`mcp.method`, `mcp.tool` and `mcp.session`. A call to a SQL tool adds one
+`mcp.method`, `mcp.tool`, `mcp.session` and `text.json_offset` (the byte
+where the arguments start). A call to a SQL tool adds one
 statement per SQL statement; see "SQL tools". These rule types read it:
 
 ```yaml
@@ -4578,6 +4579,12 @@ guardrails:
 ```
 
 The metadata names the tool in the audit trail and in OPA's input.
+
+`deny_words_list`, `pattern_match` and `pii` rules read the arguments as the
+client sent them, and again as the server reads them: each JSON string with
+only the escapes JSON requires, key order and whitespace kept. So
+`{"path":"\/etc\/passwd"}` matches the word `/etc/passwd`. A string that holds
+JSON is decoded one level only. The audit keeps the arguments as sent.
 
 Each `tools/list` is one catalog statement: `direction: server`,
 `operation: show`, no tables, one `<name>: <description>` line per tool.
@@ -4592,7 +4599,18 @@ input for a call, beside the `context` every lane sends:
 ```json
 {"protocol": "mcp", "direction": "client", "operation": "call",
  "tables": ["get_file_contents"], "statement": "get_file_contents\n{\"path\":\"README.md\"}",
- "metadata": {"mcp.method": "tools/call", "mcp.tool": "get_file_contents", "mcp.session": "<id>"}}
+ "metadata": {"mcp.method": "tools/call", "mcp.tool": "get_file_contents", "mcp.session": "<id>", "text.json_offset": "18"}}
+```
+
+`statement` keeps the arguments as sent. Decode them in Rego; `substring`
+counts characters, not bytes, so strip the tool name instead of using the
+offset. A call without arguments has no `text.json_offset`, so `args` is
+undefined:
+
+```rego
+args := json.unmarshal(trim_prefix(input.statement, concat("", [input.metadata["mcp.tool"], "\n"]))) if {
+	input.metadata["text.json_offset"]
+}
 ```
 
 Each `resources/read`, `prompts/get`, `resources/list`,

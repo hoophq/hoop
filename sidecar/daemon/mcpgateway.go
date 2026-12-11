@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -530,6 +531,9 @@ func (s *mcpLaneSession) ToolCall(ctx context.Context, tool string, args []byte)
 		Metadata: map[string]string{
 			inspect.MetadataMCPMethod: "tools/call", inspect.MetadataMCPTool: tool, inspect.MetadataMCPSession: s.mcpSID,
 		},
+	}
+	if len(args) > 0 {
+		stmt.Metadata[inspect.MetadataJSONOffset] = strconv.Itoa(len(tool) + 1)
 	}
 	t, isSQL, err := mcpSQLFor(s.sql, tool)
 	switch {

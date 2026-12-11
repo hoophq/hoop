@@ -111,7 +111,7 @@ defaults to \`:latest\`.
 - [hoop-ng-chart-${VERSION}](https://releases.hoop.dev/release/${VERSION}/hoop-ng-chart-${VERSION}.tgz) — the gateway chart defaulting to hoophq/hoop-ng
 - [hoopagent-ng-chart-${VERSION}](https://releases.hoop.dev/release/${VERSION}/hoopagent-ng-chart-${VERSION}.tgz) — the agent chart defaulting to hoophq/hoopdev-ng
 
-The same charts are pushed to \`oci://ghcr.io/hoophq/helm-charts/\`.
+The same charts are pushed to \`oci://ghcr.io/hoophq/helm-charts\`.
 
 ## Bundles
 
