@@ -2,6 +2,7 @@ package sshcertproxy
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -44,12 +45,11 @@ func TestHandshakeSourceAddress(t *testing.T) {
 				t.Fatalf("cert signer: %v", err)
 			}
 
-			acceptedBefore := countLogged("cert auth accepted")
 			res, clientErr := runHandshake(t, s, certSigner)
 
 			// x/crypto checks source-address after the callback, so only a
 			// login that passes it logs the certificate as accepted.
-			accepted := countLogged("cert auth accepted") - acceptedBefore
+			accepted := countContaining(linesFor(res.sid), "cert auth accepted")
 			if tc.wantLogin {
 				if clientErr != nil || res.err != nil {
 					t.Fatalf("login refused: client=%v server=%v", clientErr, res.err)
@@ -114,26 +114,40 @@ func TestHandshakeLogsEarlierRefusals(t *testing.T) {
 		t.Fatalf("cert signer: %v", err)
 	}
 
-	start := numLogged()
 	res, clientErr := runHandshake(t, s, expiredSigner, otherNetSigner, validSigner)
 	if clientErr != nil || res.err != nil {
 		t.Fatalf("login refused: client=%v server=%v", clientErr, res.err)
 	}
-	lines := loggedSince(start)
+	lines := linesFor(res.sid)
 	if len(lines) != 1 || !strings.Contains(lines[0], "cert auth accepted") {
 		t.Fatalf("logged %q, want one accepted line", lines)
 	}
 	// x/crypto refuses the source-address after PublicKeyCallback.
-	if !strings.Contains(lines[0], `earlier_refusals=["certificate verification failed: ssh: cert has expired" "ssh: remote address 127.0.0.1:`) ||
-		!strings.Contains(lines[0], `is not allowed because of source-address restriction"]`) {
+	if !strings.Contains(lines[0], `earlier_refusals=["user=\"alice\" reason=\"certificate verification failed: ssh: cert has expired\"" "user=\"alice\" reason=\"ssh: remote address 127.0.0.1:`) ||
+		!strings.Contains(lines[0], `is not allowed because of source-address restriction\""]`) {
 		t.Fatalf("the accepted line does not name both refusals: %s", lines[0])
 	}
 	if strings.Contains(lines[0], expired.KeyId) {
 		t.Fatalf("the accepted line has a field of the refused certificate: %s", lines[0])
 	}
+
+	// golang.org/x/crypto/ssh clients send one login name for a connection,
+	// so the login name change is given to the recorder the handshake uses.
+	t.Run("each refusal names its login name", func(t *testing.T) {
+		var r authRefusals
+		r.record(connMeta{user: "bob"}, "publickey", errors.New("ssh: cert has expired"))
+		r.record(connMeta{user: "alice"}, "publickey", errors.New("ssh: principal \"alice\" not in the set"))
+		r.record(connMeta{user: "alice"}, "none", errors.New("ssh: no auth passed yet"))
+		r.record(connMeta{user: "alice"}, "publickey", nil)
+		want := `["user=\"bob\" reason=\"ssh: cert has expired\"" "user=\"alice\" reason=\"ssh: principal \\\"alice\\\" not in the set\""]`
+		if got := fmt.Sprintf("%q", r); got != want {
+			t.Fatalf("got %s, want %s", got, want)
+		}
+	})
 }
 
 type handshakeResult struct {
+	sid  string
 	cert *ssh.Certificate
 	err  error
 }
@@ -148,20 +162,22 @@ func runHandshake(t *testing.T, s *Server, signers ...ssh.Signer) (handshakeResu
 	}
 	defer lis.Close()
 
+	// A sid for each handshake, so a test reads only its own log lines.
+	sid := uuid.NewString()
 	done := make(chan handshakeResult, 1)
 	go func() {
 		conn, err := lis.Accept()
 		if err != nil {
-			done <- handshakeResult{err: err}
+			done <- handshakeResult{sid: sid, err: err}
 			return
 		}
 		defer conn.Close()
 		_ = conn.SetDeadline(time.Now().Add(handshakeTimeout))
-		sshConn, _, got, err := s.handshake("sid", conn)
+		sshConn, _, got, err := s.handshake(sid, conn)
 		if err == nil {
 			_ = sshConn.Close()
 		}
-		done <- handshakeResult{cert: got, err: err}
+		done <- handshakeResult{sid: sid, cert: got, err: err}
 	}()
 
 	clientErr := dialCert(t, lis.Addr().String(), s.hostKey.PublicKey(), signers...)
@@ -235,36 +251,41 @@ func TestRefusalLoggedOnce(t *testing.T) {
 			if err != nil {
 				t.Fatalf("cert signer: %v", err)
 			}
-			marks := []string{acceptLoopRefusal, tc.reason, "cert auth accepted", cert.KeyId, "424242"}
-			before := map[string]int{}
-			for _, m := range marks {
-				before[m] = countLogged(m)
-			}
-			start := numLogged()
+			seen := sidsWith(acceptLoopRefusal)
 			if err := dialCert(t, s.listener.Addr().String(), hostKey.PublicKey(), certSigner); err == nil {
 				t.Fatal("login accepted")
 			}
 
 			// Wait until newCertConnection has returned and the accept loop
-			// has logged the refusal, then count every line logged since.
+			// has logged the refusal. Its sid identifies this connection's
+			// lines; count only those.
+			var sid string
 			deadline := time.Now().Add(handshakeTimeout)
-			for countLogged(acceptLoopRefusal) == before[acceptLoopRefusal] && time.Now().Before(deadline) {
+			for sid == "" && time.Now().Before(deadline) {
+				for id := range sidsWith(acceptLoopRefusal) {
+					if !seen[id] {
+						sid = id
+					}
+				}
 				time.Sleep(10 * time.Millisecond)
 			}
-			since := func(m string) int { return countLogged(m) - before[m] }
-			if n := since(acceptLoopRefusal); n != 1 {
+			if sid == "" {
+				t.Fatal("the accept loop did not log the refusal")
+			}
+			lines := linesFor(sid)
+			if n := countContaining(lines, acceptLoopRefusal); n != 1 {
 				t.Fatalf("the accept loop logged %d refusals, want 1", n)
 			}
-			if n := since(tc.reason); n != 1 {
+			if n := countContaining(lines, tc.reason); n != 1 {
 				t.Fatalf("logged the reason %d times, want 1", n)
 			}
-			if n := since("cert auth accepted"); n != 0 {
+			if n := countContaining(lines, "cert auth accepted"); n != 0 {
 				t.Fatalf("refused certificate logged as accepted %d times", n)
 			}
-			if n := since(cert.KeyId) + since("424242"); n != 0 {
+			if n := countContaining(lines, cert.KeyId) + countContaining(lines, "424242"); n != 0 {
 				t.Fatalf("logged a certificate field %d times", n)
 			}
-			for _, line := range loggedSince(start) {
+			for _, line := range lines {
 				if strings.ContainsAny(line, "\r\n") {
 					t.Fatalf("a log line has a line break: %q", line)
 				}
@@ -273,12 +294,14 @@ func TestRefusalLoggedOnce(t *testing.T) {
 	}
 }
 
-// logged holds every line the process logs, message and fields, also
-// those with no sid.
+// logged holds every line the process logs, message and fields, with the
+// line's sid.
 var (
 	logMu  sync.Mutex
-	logged []string
+	logged []loggedLine
 )
+
+type loggedLine struct{ sid, text string }
 
 // TestMain captures every log line. The tests count info and warn lines and
 // the observer receives only what the default logger level enables, so a
@@ -287,7 +310,8 @@ var (
 func TestMain(m *testing.M) {
 	log.TailObserve(func(e log.TailEntry) {
 		logMu.Lock()
-		logged = append(logged, fmt.Sprintf("%s %v", e.Message, e.Fields))
+		sid, _ := e.Fields["sid"].(string)
+		logged = append(logged, loggedLine{sid, fmt.Sprintf("%s %v", e.Message, e.Fields)})
 		logMu.Unlock()
 	})
 	level := log.GetLogger().Level()
@@ -301,18 +325,30 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// numLogged returns the number of logged lines.
-func numLogged() int {
+// linesFor returns the lines logged with sid.
+func linesFor(sid string) []string {
 	logMu.Lock()
 	defer logMu.Unlock()
-	return len(logged)
+	var lines []string
+	for _, l := range logged {
+		if l.sid == sid {
+			lines = append(lines, l.text)
+		}
+	}
+	return lines
 }
 
-// loggedSince returns the lines logged after the first n.
-func loggedSince(n int) []string {
+// sidsWith returns the sids of the logged lines that contain substr.
+func sidsWith(substr string) map[string]bool {
 	logMu.Lock()
 	defer logMu.Unlock()
-	return append([]string(nil), logged[n:]...)
+	sids := map[string]bool{}
+	for _, l := range logged {
+		if l.sid != "" && strings.Contains(l.text, substr) {
+			sids[l.sid] = true
+		}
+	}
+	return sids
 }
 
 // handshakeTimeout bounds every test connection, so a stalled handshake
@@ -341,12 +377,10 @@ func dialCert(t *testing.T, addr string, hostKey ssh.PublicKey, signers ...ssh.S
 	return err
 }
 
-// countLogged returns the number of logged lines that contain substr.
-func countLogged(substr string) int {
-	logMu.Lock()
-	defer logMu.Unlock()
+// countContaining returns the number of lines that contain substr.
+func countContaining(lines []string, substr string) int {
 	n := 0
-	for _, line := range logged {
+	for _, line := range lines {
 		if strings.Contains(line, substr) {
 			n++
 		}
