@@ -19,8 +19,6 @@
    [webapp.components.snackbar :as snackbar]
    [webapp.components.theme-provider :refer [theme-provider]]
    [webapp.shared-ui.cmdk.command-palette :as command-palette]
-   [webapp.connections.views.setup.events.db-events]
-   [webapp.connections.views.setup.events.subs]
    [webapp.provisioning.main :as provisioning]
    [webapp.resources.setup.events.mcp-oauth]
    [webapp.resources.subs]
