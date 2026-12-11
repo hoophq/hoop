@@ -1589,10 +1589,11 @@ A sidecar older than 1.198.0 cannot decode `rate_limit`, so the control plane
 refuses to serve a document that carries it to one.
 
 **`resource_check: true` gives the model the database's own estimates.** On
-a postgres, mysql or mssql lane, before a select, insert, update or delete
+a postgres, mysql, mssql or mongodb lane, before a select, insert, update or delete
 that the trigger selects, the sidecar reads the size and indexes of each
 table the statement names, on the client's own connection. On postgres, and
-on mysql for a select, it also reads the `EXPLAIN` plan (never `ANALYZE`). The prompt then
+on mysql for a select, it also reads the `EXPLAIN` plan (never `ANALYZE`); on
+mongodb, the winning plan of `explain` with `queryPlanner` verbosity. The prompt then
 carries lines such as `Table orders: about 12M rows, 3.1 GB, indexes: ...`
 and the plan, so one SELECT can rate low on a small table and high on a large
 unindexed one.
@@ -1672,6 +1673,24 @@ unindexed one.
   and drains the reply. A temporary table or synonym is named as such,
   without a size. A table in another database or on a linked server gets
   no line: the catalog views are the current database's.
+- On mongodb, the check is one write of pipelined commands, sent when no
+  reply is owed: an `explain`, and per collection a `$collStats` aggregate
+  and a `listIndexes` (the built-in `read` role allows all three). Each
+  carries `comment: "hoop sidecar resource check"`, the client's
+  `$readPreference` and `apiVersion`, no session or transaction field, and a
+  share of 400 ms as `maxTimeMS`. It runs before `find`, `aggregate`
+  without `$out` or `$merge`, `count`, `distinct`, `update`, `delete` and
+  `findAndModify`; not before an insert, a command in `explain`, or one with
+  `$where`, `$function` or `$accumulator`: a plan's trial run executes them.
+  A write of more than one statement, or over 64 KiB, gets no plan. The plan
+  has no row or cost estimates. A view is named as such, without a size.
+- On mongodb, facts and plans are cached per connection. A plan is keyed by
+  the command without its session fields, each value replaced by its type,
+  except a `"$field"` path and the values of `key`, `localField`,
+  `foreignField`, `connectFromField`, `connectToField`, `from`, `coll`,
+  `limit`, `skip` and `size`. A command with `hint` or `collation`, a view, a
+  partial, sparse or wildcard index, a collection with 8 indexes or more, or 8
+  collections keep every value.
 - On mysql and mssql nothing is cached: the database a name resolves in and
   a temporary table that hides it can change without the sidecar seeing it.
 - A statement that reads the previous result gets no check, and neither do
