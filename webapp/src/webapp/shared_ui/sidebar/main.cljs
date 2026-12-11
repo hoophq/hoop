@@ -3,7 +3,7 @@
    ["@headlessui/react" :as ui]
    ["@heroicons/react/24/outline" :as hero-outline-icon]
    ["@radix-ui/themes" :refer [ScrollArea]]
-   ["lucide-react" :refer [ChevronsLeft ChevronsRight Puzzle Settings]]
+   ["lucide-react" :refer [ChevronsLeft ChevronsRight Puzzle]]
    ["react" :as react]
    [re-frame.core :as rf]
    [webapp.components.skip-link :as skip-link]
@@ -183,20 +183,6 @@
                  [:ul {:role "list"
                        :aria-label "Organization"
                        :class "flex flex-col items-center space-y-1"}
-                  (for [route constants/organization-routes
-                        :when (not (and (:admin-only? route) (not admin?)))]
-                    ^{:key (:name route)}
-                    [:li
-                     [:a {:href (:uri route)
-                          :class (str (styles/hover-side-menu-link (:uri route) current-route)
-                                      "group flex gap-x-3 rounded-md p-2 text-sm leading-6 font-semibold ")
-                          :aria-current (when (= (:uri route) current-route) "page")
-                          :aria-label (:label route)}
-                      [(:icon route) {:class (:standard styles/icon-styles)
-                                      :aria-hidden "true"}]
-                      [:span {:class "sr-only"}
-                       (:label route)]]])
-
                   (when admin?
                     [:li
                      [:button {:on-click #(rf/dispatch [:sidebar-desktop->open])
@@ -205,18 +191,7 @@
                       [:> Puzzle {:size 24
                                   :aria-hidden "true"}]
                       [:span {:class "sr-only"}
-                       "Integrations"]]])
-
-                  (when admin?
-                    [:li
-                     [:button {:type "button"
-                               :on-click #(rf/dispatch [:sidebar-desktop->open])
-                               :class "text-gray-300 hover:text-white hover:bg-white/5 group items-start flex gap-x-3 rounded-md p-2 text-sm leading-6 font-semibold"
-                               :aria-label "Expand Settings section"}
-                      [:> Settings {:size 24
-                                    :aria-hidden "true"}]
-                      [:span {:class "sr-only"}
-                       "Settings"]]])]]
+                       "Integrations"]]])]]
 
                 [:li {:class "mt-auto mb-3"}
                  [:button {:onClick #(rf/dispatch [:sidebar-desktop->open])
