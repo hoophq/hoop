@@ -67,13 +67,16 @@ func startMongoDBCheckingSidecar(t *testing.T, upstream, modelURL string) (*side
 	return startSidecar(t, upstream, config, func(l *sidecarLaunch) { l.stderr = logs }), logs
 }
 
-// singleMongoDB is a client of one connection, so each command meets the
-// cache of the one before.
+// singleMongoDB is a client of one connection.
 func singleMongoDB(t *testing.T, addr string) *mongo.Client {
+	return singleMongoDBAs(t, addr, dbUser, dbPass)
+}
+
+func singleMongoDBAs(t *testing.T, addr, user, pass string) *mongo.Client {
 	t.Helper()
 	client, err := mongo.Connect(options.Client().ApplyURI(fmt.Sprintf(
 		"mongodb://%s:%s@%s/%s?authSource=admin&directConnection=true&maxPoolSize=1&serverMonitoringMode=poll",
-		dbUser, dbPass, addr, dbName)))
+		user, pass, addr, dbName)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,8 +126,8 @@ func TestMongoDBResourceCheckReachesTheModel(t *testing.T) {
 		assertCheckRecord(t, s, `{"find":"big"`, "ran", "", "Collection "+dbName+".big: about 20K documents")
 	})
 
+	checks := func() int { return strings.Count(logs.String(), `"msg":"resource check"`) }
 	t.Run("two values of one shape share one check", func(t *testing.T) {
-		checks := func() int { return strings.Count(logs.String(), `"msg":"resource check"`) }
 		before := checks()
 		for _, v := range []string{"v1", "v2", "v3"} {
 			if mongoBlocked(t, client, "small", v, message) {
@@ -136,16 +139,35 @@ func TestMongoDBResourceCheckReachesTheModel(t *testing.T) {
 		}
 	})
 
+	t.Run("another connection of the same user shares the cache", func(t *testing.T) {
+		before := checks()
+		if mongoBlocked(t, singleMongoDB(t, s.addr), "small", "v4", message) {
+			t.Fatal("find v4 was blocked")
+		}
+		if n := checks() - before; n != 0 {
+			t.Fatalf("%d checks on a new connection of the same user, want 0", n)
+		}
+	})
+
 	t.Run("the check runs nothing but its reads", func(t *testing.T) {
 		direct := openMongoDB(t, addr).Database(dbName)
 		ctx := context.Background()
+		if err := direct.Collection("system.profile").Drop(ctx); err != nil {
+			t.Fatal(err)
+		}
 		if err := direct.RunCommand(ctx, bson.D{{Key: "profile", Value: 2}}).Err(); err != nil {
 			t.Fatal(err)
 		}
 		defer direct.RunCommand(ctx, bson.D{{Key: "profile", Value: 0}})
-		// A new connection has an empty cache. The profiler records no
-		// explain of a write, so a find shows the check's three commands.
-		other := singleMongoDB(t, s.addr)
+		// Another user has an empty cache. The profiler records no explain
+		// of a write, so a find shows the check's three commands.
+		admin := openMongoDB(t, addr).Database("admin")
+		_ = admin.RunCommand(ctx, bson.D{{Key: "dropUser", Value: "other"}}).Err()
+		if err := admin.RunCommand(ctx, bson.D{{Key: "createUser", Value: "other"}, {Key: "pwd", Value: dbPass},
+			{Key: "roles", Value: bson.A{bson.D{{Key: "role", Value: "readWrite"}, {Key: "db", Value: dbName}}}}}).Err(); err != nil {
+			t.Fatal(err)
+		}
+		other := singleMongoDBAs(t, s.addr, "other", dbPass)
 		if mongoBlocked(t, other, "small", "v5", message) {
 			t.Fatal("find v5 was blocked")
 		}

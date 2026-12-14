@@ -1684,7 +1684,10 @@ unindexed one.
   `$where`, `$function` or `$accumulator`: a plan's trial run executes them.
   A write of more than one statement, or over 64 KiB, gets no plan. The plan
   has no row or cost estimates. A view is named as such, without a size.
-- On mongodb, facts and plans are cached per connection. A plan is keyed by
+- On mongodb, facts and plans are cached per user: the name a SCRAM, PLAIN
+  or X.509 login gave, once the server accepted it. A connection without a
+  login shares one cache. Another mechanism, a second login or a `logout`
+  keeps the connection's own cache. A plan is keyed by
   the command without its session fields, each value replaced by its type,
   except a `"$field"` path and the values of `key`, `localField`,
   `foreignField`, `connectFromField`, `connectToField`, `from`, `coll`,
@@ -1705,8 +1708,11 @@ unindexed one.
 - On clickhouse, the check sends no settings, because a readonly user refuses
   them. Past 500 ms the sidecar sends a Cancel packet and drains the reply.
   Facts and plans are cached per database and user; a plan by the
-  statement's exact text. After `USE`, `SET ROLE` or a temporary table, the
-  connection keeps its own cache.
+  statement's exact text. A select of one table whose `WHERE` is a chain of
+  `AND` with `column = literal` for every column of a plain primary key shares
+  its plan across those literals: the estimate is the granules of one key
+  value. After `USE`, `SET ROLE` or a temporary table, the connection keeps
+  its own cache.
 - On mysql and mssql nothing is cached: the database a name resolves in and
   a temporary table that hides it can change without the sidecar seeing it.
 - A statement that reads the previous result gets no check, and neither do
