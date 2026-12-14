@@ -41,10 +41,13 @@ func cgroupTree(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-// selfCgroup stands in for /proc/self/cgroup; an empty body is a missing
-// file.
-func selfCgroup(body string) func() (io.ReadCloser, error) {
+// selfCgroup stands in for /proc/self/cgroup. A non-nil err fails the open;
+// an empty body is a missing file.
+func selfCgroup(body string, err error) func() (io.ReadCloser, error) {
 	return func() (io.ReadCloser, error) {
+		if err != nil {
+			return nil, err
+		}
 		if body == "" {
 			return nil, fs.ErrNotExist
 		}
@@ -74,13 +77,14 @@ func TestApplyMemoryLimitFromCgroup(t *testing.T) {
 	const gib = 1 << 30
 	v1Unlimited := "9223372036854771712\n"
 	cases := []struct {
-		name   string
-		self   string // /proc/self/cgroup; empty: missing
-		files  map[string]string
-		cgroup int64  // the limit applied; zero: none
-		file   string // where cgroup comes from, under the root
-		reason string // why none applies, unless the case fails
-		fails  bool
+		name    string
+		self    string // /proc/self/cgroup; empty: missing
+		selfErr error  // the open of /proc/self/cgroup fails
+		files   map[string]string
+		cgroup  int64  // the limit applied; zero: none
+		file    string // where cgroup comes from, under the root
+		reason  string // why none applies, unless the case fails
+		fails   bool
 	}{
 		{name: "v2 number", files: map[string]string{"memory.max": "1073741824\n"},
 			cgroup: gib, file: "memory.max"},
@@ -135,21 +139,31 @@ func TestApplyMemoryLimitFromCgroup(t *testing.T) {
 		{name: "hybrid", self: "9:memory:/a\n0::/a\n", files: map[string]string{
 			"unified/a/cgroup.procs": "1\n", "memory/a/memory.limit_in_bytes": "1073741824\n"},
 			cgroup: gib, file: "memory/a/memory.limit_in_bytes"},
+		// Read, but no usable path: the root files are not its ancestor.
 		{name: "malformed self", self: "garbage\n0:/a\n", files: map[string]string{
 			"memory.max": "1073741824\n", "a/memory.max": "536870912\n"},
-			cgroup: gib, file: "memory.max"},
+			reason: noLimitPathUnusable},
 		{name: "self outside the namespace", self: "0::/../..\n", files: map[string]string{
 			"memory.max": "1073741824\n"},
-			cgroup: gib, file: "memory.max"},
+			reason: noLimitPathUnusable},
 		{name: "self too long", self: "0::/a\n" + strings.Repeat("#", selfCgroupMax), files: map[string]string{
 			"memory.max": "1073741824\n", "a/memory.max": "536870912\n"},
+			reason: noLimitPathUnusable},
+		{name: "self without memory", self: "1:name=systemd:/a\n", files: map[string]string{
+			"memory/memory.limit_in_bytes": "1073741824\n"},
+			reason: noLimitPathUnusable},
+		// Not opened: only the root files are left.
+		{name: "self not permitted", selfErr: fs.ErrPermission, files: map[string]string{
+			"memory.max": "1073741824\n"},
 			cgroup: gib, file: "memory.max"},
+		{name: "self open fails", selfErr: errors.New("input/output error"), files: map[string]string{
+			"memory.max": "1073741824\n"}, fails: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &recorder{current: math.MaxInt64}
 			root := os.DirFS(cgroupTree(t, tc.files))
-			got, err := applyMemoryLimit(root, selfCgroup(tc.self), noEnv, rec.setMemoryLimit)
+			got, err := applyMemoryLimit(root, selfCgroup(tc.self, tc.selfErr), noEnv, rec.setMemoryLimit)
 			if tc.fails != (err != nil) {
 				t.Fatalf("error = %v, want error %v", err, tc.fails)
 			}
@@ -185,7 +199,7 @@ func TestApplyMemoryLimitGOMEMLIMITWins(t *testing.T) {
 		return ""
 	}
 	rec := &recorder{current: 512 << 20}
-	got, err := applyMemoryLimit(root, selfCgroup("0::/\n"), env, rec.setMemoryLimit)
+	got, err := applyMemoryLimit(root, selfCgroup("0::/\n", nil), env, rec.setMemoryLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,6 +233,9 @@ func TestLogMemLimit(t *testing.T) {
 		{name: "none", got: memLimit{source: memLimitNone, reason: noLimitFile},
 			want: map[string]any{"level": "INFO", "msg": "go memory limit", "source": "none",
 				"reason": "no limit file found"}},
+		{name: "path unusable", got: memLimit{source: memLimitNone, reason: noLimitPathUnusable},
+			want: map[string]any{"level": "WARN", "msg": "go memory limit not set", "source": "none",
+				"reason": "cgroup path unusable"}},
 		{name: "error", got: memLimit{source: memLimitNone}, err: errors.New("bad cgroup"),
 			want: map[string]any{"level": "WARN", "msg": "go memory limit not set", "source": "none",
 				"error": "bad cgroup"}},

@@ -54,8 +54,9 @@ const (
 
 // Why no cgroup limit applies, as the log line reports it.
 const (
-	noLimitConfigured = "no limit configured"
-	noLimitFile       = "no limit file found"
+	noLimitConfigured   = "no limit configured"
+	noLimitFile         = "no limit file found"
+	noLimitPathUnusable = "cgroup path unusable"
 )
 
 // goMemoryLimit is debug.SetMemoryLimit. TestMain replaces it, so a test
@@ -80,6 +81,10 @@ type limitFile struct{ mount, name string }
 var (
 	limitV2 = limitFile{mount: ".", name: "memory.max"}
 	limitV1 = limitFile{mount: "memory", name: "memory.limit_in_bytes"}
+
+	// rootWalks read the files at the root, for a process that cannot
+	// open /proc/self/cgroup.
+	rootWalks = []cgroupWalk{{file: limitV2, dir: "."}, {file: limitV1, dir: "."}}
 )
 
 // cgroupWalk reads file in dir, relative to the mount of file, and in each
@@ -118,7 +123,19 @@ func applyMemoryLimit(cgroup fs.FS, openSelf func() (io.ReadCloser, error),
 		// A negative argument reads the limit and does not change it.
 		return memLimit{source: memLimitFromEnv, bytes: set(-1), env: env}, nil
 	}
-	limit, err := cgroupMemoryLimit(cgroup, readSelfCgroup(openSelf))
+	self, ok, err := readSelfCgroup(openSelf)
+	if err != nil {
+		return memLimit{source: memLimitNone}, err
+	}
+	walks := rootWalks
+	if ok {
+		// The root files are not an ancestor of a cgroup outside the
+		// namespace, so a path that cannot be used gives no limit.
+		if walks = selfCgroupWalks(self); len(walks) == 0 {
+			return memLimit{source: memLimitNone, reason: noLimitPathUnusable}, nil
+		}
+	}
+	limit, err := cgroupMemoryLimit(cgroup, walks)
 	switch {
 	case err != nil:
 		return memLimit{source: memLimitNone}, err
@@ -136,29 +153,33 @@ func applyMemoryLimit(cgroup fs.FS, openSelf func() (io.ReadCloser, error),
 	return memLimit{source: memLimitFromCgroup, bytes: soft, cgroup: limit.bytes, file: limit.file}, nil
 }
 
-// readSelfCgroup returns /proc/self/cgroup, or nil when it cannot be read
-// or is longer than selfCgroupMax.
-func readSelfCgroup(open func() (io.ReadCloser, error)) []byte {
+// readSelfCgroup returns /proc/self/cgroup. ok is false when the file cannot
+// be opened: it does not exist or the process may not read it. A file longer
+// than selfCgroupMax is not cgroupfs: raw is nil and ok is true.
+func readSelfCgroup(open func() (io.ReadCloser, error)) (raw []byte, ok bool, err error) {
 	f, err := open()
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+		return nil, false, nil
+	}
 	if err != nil {
-		return nil
+		return nil, false, err
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, selfCgroupMax+1))
-	if err != nil || len(raw) > selfCgroupMax {
-		return nil
+	raw, err = io.ReadAll(io.LimitReader(f, selfCgroupMax+1))
+	if err != nil {
+		return nil, false, fmt.Errorf("%s: %w", selfCgroupFile, err)
 	}
-	return raw
+	if len(raw) > selfCgroupMax {
+		return nil, true, nil
+	}
+	return raw, true, nil
 }
 
-// cgroupMemoryLimit returns the memory limit of the cgroup self names: the
-// smallest limit from its directory up to the root, from memory.max under
-// v2 or memory/.../memory.limit_in_bytes under v1. The first walk that finds
-// a limit file decides, v2 first. When self names no usable path, it reads
-// the files at the root.
-func cgroupMemoryLimit(cgroup fs.FS, self []byte) (cgroupLimit, error) {
-	walks := append(selfCgroupWalks(self),
-		cgroupWalk{file: limitV2, dir: "."}, cgroupWalk{file: limitV1, dir: "."})
+// cgroupMemoryLimit returns the memory limit the walks find: the smallest
+// limit from the cgroup directory up to the mount, from memory.max under v2
+// or memory/.../memory.limit_in_bytes under v1. The first walk that finds a
+// limit file decides.
+func cgroupMemoryLimit(cgroup fs.FS, walks []cgroupWalk) (cgroupLimit, error) {
 	for _, w := range walks {
 		got, err := smallestLimit(cgroup, w)
 		if err != nil || got.found {
@@ -267,6 +288,8 @@ func memLimitRecord(got memLimit, err error) (slog.Level, string, []slog.Attr) {
 	switch {
 	case err != nil:
 		return slog.LevelWarn, "go memory limit not set", []slog.Attr{source, slog.String("error", err.Error())}
+	case got.source == memLimitNone && got.reason == noLimitPathUnusable:
+		return slog.LevelWarn, "go memory limit not set", []slog.Attr{source, slog.String("reason", got.reason)}
 	case got.source == memLimitFromCgroup:
 		return slog.LevelInfo, "go memory limit", []slog.Attr{source, slog.Int64("bytes", got.bytes),
 			slog.Int64("cgroup_limit_bytes", got.cgroup), slog.String("cgroup_file", got.file),
