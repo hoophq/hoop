@@ -162,6 +162,33 @@ func TestClickHouseResourceCheckReachesTheModel(t *testing.T) {
 		}
 	})
 
+	t.Run("a read of one primary key value shares its estimate", func(t *testing.T) {
+		direct := dialClickHouse(t, addr)
+		estimates := func() uint64 {
+			if err := chRun(t, direct, "SYSTEM FLUSH LOGS", nil); err != nil {
+				t.Fatal(err)
+			}
+			var n proto.ColUInt64
+			err := chRun(t, direct, "SELECT count() AS n FROM system.query_log WHERE type = 'QueryFinish' AND "+
+				"startsWith(query, '/* hoop sidecar resource check */ EXPLAIN') AND position(query, 'WHERE id = ') > 0",
+				proto.Results{{Name: "n", Data: &n}})
+			if err != nil || n.Rows() != 1 {
+				t.Fatalf("%d rows, %v", n.Rows(), err)
+			}
+			return n.Row(0)
+		}
+		before := estimates()
+		for _, id := range []string{"3", "4"} {
+			if chBlocked(t, s, "SELECT v FROM appdb.small WHERE id = "+id, message) {
+				t.Fatal("the small table was blocked")
+			}
+		}
+		assertCheckRecord(t, s, "SELECT v FROM appdb.small WHERE id = 4", "cached", "", "Read on "+dbName+".small (rows 10)")
+		if n := estimates() - before; n != 1 {
+			t.Fatalf("%d estimates for two values, want 1", n)
+		}
+	})
+
 	t.Run("the check runs nothing but its reads", func(t *testing.T) {
 		direct := dialClickHouse(t, addr)
 		if err := chRun(t, direct, "SYSTEM FLUSH LOGS", nil); err != nil {

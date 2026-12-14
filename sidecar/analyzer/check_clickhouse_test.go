@@ -43,3 +43,65 @@ func TestAClickHouseCheckGetsThePlanOnTheNextCheck(t *testing.T) {
 		t.Fatalf("%d checks, want the plan cached", n)
 	}
 }
+
+func TestAClickHousePlanIsSharedOnlyWhenTheWholePrimaryKeyIsPinned(t *testing.T) {
+	p := &stubProvider{level: analyzer.RiskLow}
+	ev := checkEvaluator(t, p, nil)
+	chk := &fakeChecker{
+		ready: true,
+		tables: map[string]inspect.TableFacts{"shop.orders": {
+			Name: "shop.orders", Found: true, Resolved: true, Kind: "table", Rows: 200_000, Bytes: 4 << 20,
+			Indexes: []inspect.IndexFacts{{Name: "primary key", Definition: "sparse (customer, id)"}},
+		}},
+		plan: []inspect.PlanNode{{Node: "Read", Relation: "shop.orders", Rows: 8192, Cost: -1}},
+	}
+	run := func(text string) int {
+		stmt := sqlStmt(text, inspect.OpSelect, "shop.orders")
+		stmt.Protocol = inspect.ClickHouse
+		ev.EvaluateWith(stmt, &policy.EvalContext{ResourceCheck: chk})
+		return len(chk.checks())
+	}
+	run("SELECT * FROM shop.orders WHERE customer = 1 AND id = 5")
+	for _, text := range []string{
+		"SELECT * FROM shop.orders WHERE customer = 2 AND id = 6",
+		"SELECT * FROM shop.orders WHERE customer = 'x' AND id = 7",
+	} {
+		if n := run(text); n != 1 {
+			t.Fatalf("%s: %d checks, want the shared plan", text, n)
+		}
+	}
+	for i, text := range []string{
+		"SELECT * FROM shop.orders WHERE customer = 1",
+		"SELECT * FROM shop.orders WHERE customer = 2",
+		"SELECT * FROM shop.orders WHERE customer = 1 AND id > 5",
+		"SELECT * FROM shop.orders WHERE customer = 1 AND id > 6",
+	} {
+		if n := run(text); n != i+2 {
+			t.Fatalf("%s: %d checks, want its own estimate", text, n)
+		}
+	}
+}
+
+func TestAClickHouseKeyExpressionKeepsTheText(t *testing.T) {
+	p := &stubProvider{level: analyzer.RiskLow}
+	ev := checkEvaluator(t, p, nil)
+	chk := &fakeChecker{
+		ready: true,
+		tables: map[string]inspect.TableFacts{"shop.events": {
+			Name: "shop.events", Found: true, Resolved: true, Kind: "table", Rows: 200_000,
+			Indexes: []inspect.IndexFacts{{Name: "primary key", Definition: "sparse (toStartOfHour(ts))"}},
+		}},
+		plan: []inspect.PlanNode{{Node: "Read", Relation: "shop.events", Rows: 8192, Cost: -1}},
+	}
+	for i, text := range []string{
+		"SELECT * FROM shop.events WHERE ts = 1",
+		"SELECT * FROM shop.events WHERE ts = 2",
+	} {
+		stmt := sqlStmt(text, inspect.OpSelect, "shop.events")
+		stmt.Protocol = inspect.ClickHouse
+		ev.EvaluateWith(stmt, &policy.EvalContext{ResourceCheck: chk})
+		if n := len(chk.checks()); n != i+1 {
+			t.Fatalf("%s: %d checks", text, n)
+		}
+	}
+}
