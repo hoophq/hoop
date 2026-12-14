@@ -1,7 +1,6 @@
 package analyzer
 
 import (
-	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,60 +18,56 @@ func mongodbCollections(stmt inspect.Statement) ([]string, bool) {
 	if name == "" || stmt.Database == "" || len(stmt.Text) > maxMongoDBTablesText {
 		return nil, false
 	}
-	var cmd map[string]any
-	if json.Unmarshal([]byte(stmt.Text), &cmd) != nil {
+	d, ok := parseMongoJSON(stmt.Text)
+	if !ok || d[0].kind != '{' {
 		return nil, false
 	}
 	db := stmt.Database
 	var out []string
-	if coll, ok := cmd[name].(string); ok && coll != "" {
+	if coll := d.str(d.get(0, name)); coll != "" {
 		out = append(out, db+"."+coll)
 	}
 	if name == "aggregate" {
-		out = mongodbPipelineCollections(out, db, cmd["pipeline"], 0)
+		out = mongodbPipelineCollections(out, db, d, d.get(0, "pipeline"), 0)
 	}
 	return out, len(out) > 0
 }
 
-func mongodbPipelineCollections(out []string, db string, pipeline any, depth int) []string {
-	stages, _ := pipeline.([]any)
-	if depth > 8 {
+func mongodbPipelineCollections(out []string, db string, d mongoDoc, pipeline, depth int) []string {
+	if pipeline < 0 || d[pipeline].kind != '[' || depth > 8 {
 		return out
 	}
-	for _, s := range stages {
-		stage, _ := s.(map[string]any)
+	for stage := pipeline + 1; stage < d[pipeline].end; stage = d[stage].end {
 		for _, op := range []string{"$lookup", "$graphLookup", "$unionWith"} {
-			switch body := stage[op].(type) {
-			case string:
+			body := d.get(stage, op)
+			if body < 0 {
+				continue
+			}
+			switch d[body].kind {
+			case '"':
 				if op == "$unionWith" {
-					out = append(out, db+"."+body)
+					out = append(out, db+"."+d[body].text)
 				}
-			case map[string]any:
+			case '{':
 				key := "from"
 				if op == "$unionWith" {
 					key = "coll"
 				}
-				switch from := body[key].(type) {
-				case string:
-					out = append(out, db+"."+from)
-				case map[string]any:
-					fdb, _ := from["db"].(string)
-					coll, _ := from["coll"].(string)
-					if fdb != "" && coll != "" {
-						out = append(out, fdb+"."+coll)
-					}
+				if from := d.get(body, key); from >= 0 && d[from].kind == '"' {
+					out = append(out, db+"."+d[from].text)
+				} else if fdb, coll := d.str(d.get(from, "db")), d.str(d.get(from, "coll")); fdb != "" && coll != "" {
+					out = append(out, fdb+"."+coll)
 				}
-				out = mongodbPipelineCollections(out, db, body["pipeline"], depth+1)
+				out = mongodbPipelineCollections(out, db, d, d.get(body, "pipeline"), depth+1)
 			}
 		}
-		if facets, ok := stage["$facet"].(map[string]any); ok {
-			names := make([]string, 0, len(facets))
-			for k := range facets {
-				names = append(names, k)
+		if facets := d.get(stage, "$facet"); facets >= 0 && d[facets].kind == '{' {
+			var names []string
+			for k := facets + 1; k < d[facets].end; k = d[k+1].end {
+				names = append(names, d[k].text)
 			}
-			slices.Sort(names)
-			for _, k := range names {
-				out = mongodbPipelineCollections(out, db, facets[k], depth+1)
+			for _, k := range slices.Compact(slices.Sorted(slices.Values(names))) {
+				out = mongodbPipelineCollections(out, db, d, d.get(facets, k), depth+1)
 			}
 		}
 	}
@@ -130,28 +125,19 @@ func valueIndexes(t inspect.TableFacts) bool {
 }
 
 func mongodbPlanText(b *strings.Builder, text string, shape bool) bool {
-	dec := json.NewDecoder(strings.NewReader(text))
-	dec.UseNumber()
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+	d, ok := parseMongoJSON(text)
+	if !ok || d[0].kind != '{' {
 		return false
 	}
+	b.Grow(len(text))
 	b.WriteByte('{')
-	for dec.More() {
-		tok, err := dec.Token()
-		key, ok := tok.(string)
-		if err != nil || !ok {
-			return false
-		}
-		if mongodbSessionFields[key] {
-			var skip json.RawMessage
-			if dec.Decode(&skip) != nil {
-				return false
-			}
+	for k := 1; k < d[0].end; k = d[k+1].end {
+		if mongodbSessionFields[d[k].text] {
 			continue
 		}
-		b.WriteString(strconv.Quote(key))
+		writeQuoted(b, d[k].text)
 		b.WriteByte(':')
-		if !mongodbPlanValue(b, dec, key, shape, 0) {
+		if !mongodbPlanValue(b, d, k+1, d[k].text, shape, 0) {
 			return false
 		}
 		b.WriteByte(',')
@@ -160,60 +146,64 @@ func mongodbPlanText(b *strings.Builder, text string, shape bool) bool {
 	return true
 }
 
-func mongodbPlanValue(b *strings.Builder, dec *json.Decoder, key string, shape bool, depth int) bool {
-	tok, err := dec.Token()
-	if err != nil || depth > 64 {
+func mongodbPlanValue(b *strings.Builder, d mongoDoc, i int, key string, shape bool, depth int) bool {
+	if depth > 64 {
 		return false
 	}
 	keep := !shape || mongodbPlanKeys[key]
-	switch v := tok.(type) {
-	case json.Delim:
-		end := json.Delim('}')
-		if v == '[' {
-			end = ']'
-		}
-		b.WriteString(v.String())
-		for dec.More() {
-			inner := key
-			if v == '{' {
-				t, err := dec.Token()
-				k, ok := t.(string)
-				if err != nil || !ok {
-					return false
-				}
-				b.WriteString(strconv.Quote(k))
-				b.WriteByte(':')
-				inner = k
-			}
-			if !mongodbPlanValue(b, dec, inner, shape, depth+1) {
+	switch v := d[i]; v.kind {
+	case '{':
+		b.WriteByte('{')
+		for k := i + 1; k < v.end; k = d[k+1].end {
+			writeQuoted(b, d[k].text)
+			b.WriteByte(':')
+			if !mongodbPlanValue(b, d, k+1, d[k].text, shape, depth+1) {
 				return false
 			}
 			b.WriteByte(',')
 		}
-		if t, err := dec.Token(); err != nil || t != end {
-			return false
+		b.WriteByte('}')
+	case '[':
+		b.WriteByte('[')
+		for k := i + 1; k < v.end; k = d[k].end {
+			if !mongodbPlanValue(b, d, k, key, shape, depth+1) {
+				return false
+			}
+			b.WriteByte(',')
 		}
-		b.WriteString(end.String())
-	case string:
-		if keep || strings.HasPrefix(v, "$") {
-			b.WriteString(strconv.Quote(v))
+		b.WriteByte(']')
+	case '"':
+		if keep || strings.HasPrefix(v.text, "$") {
+			writeQuoted(b, v.text)
 		} else {
 			b.WriteString(`"$string"`)
 		}
-	case json.Number:
+	case '0':
 		if keep {
-			b.WriteString(v.String())
+			b.WriteString(v.text)
 		} else {
 			b.WriteString(`"$number"`)
 		}
-	case bool:
+	case 't', 'f':
 		if keep {
-			b.WriteString(strconv.FormatBool(v))
+			b.WriteString(v.text)
 		} else {
 			b.WriteString(`"$bool"`)
 		}
-	case nil:
+	case 'n':
 		b.WriteString("null")
 	}
 	return true
+}
+
+func writeQuoted(b *strings.Builder, s string) {
+	for i := range len(s) {
+		if c := s[i]; c < 0x20 || c > 0x7e || c == '"' || c == '\\' {
+			b.WriteString(strconv.Quote(s))
+			return
+		}
+	}
+	b.WriteByte('"')
+	b.WriteString(s)
+	b.WriteByte('"')
 }

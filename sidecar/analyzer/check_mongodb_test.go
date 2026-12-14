@@ -49,9 +49,10 @@ func TestAMongoDBCheckNamesCollectionsAsWritten(t *testing.T) {
 	text := `{"aggregate":"Orders","pipeline":[` +
 		`{"$lookup":{"from":"Customers","pipeline":[{"$unionWith":"archive.2024"}],"as":"c"}},` +
 		`{"$facet":{"b":[{"$lookup":{"from":"B","as":"x"}}],"a":[{"$unionWith":{"coll":"A"}}]}},` +
+		`{"$lookup":{"from":{"db":"Hist","coll":"Old"},"as":"h"}},` +
 		`{"$lookup":{"from":"Orders","as":"self"}}],"cursor":{},"$db":"shop"}`
 	ev.EvaluateWith(mongoStmt("aggregate", text, inspect.OpSelect, "shop.orders", "shop.customers"), &policy.EvalContext{ResourceCheck: chk})
-	want := []string{"shop.Orders", "shop.Customers", "shop.archive.2024", "shop.A", "shop.B"}
+	want := []string{"shop.Orders", "shop.Customers", "shop.archive.2024", "shop.A", "shop.B", "Hist.Old"}
 	if w := chk.checks(); len(w) != 1 || !slices.Equal(w[0].Tables, want) {
 		t.Fatalf("checks = %+v, want tables %q", w, want)
 	}
