@@ -5,10 +5,9 @@ import Button from '@/components/Button'
 import PageLoader from '@/components/PageLoader'
 import GuardrailGallery from '@/features/GuardrailCatalog/GuardrailGallery'
 import TemplateDetail from '@/features/GuardrailCatalog/TemplateDetail'
-import { TEMPLATES, catalogProtocolLabel, templatePayload } from '@/features/GuardrailCatalog/catalog'
-import { guardrailsService } from '@/services/guardrails'
+import { TEMPLATES, catalogProtocolLabel } from '@/features/GuardrailCatalog/catalog'
 import { showSnackbar } from '@/utils/snackbar'
-import { RULE_APIS, applyBindings, lanesAsTargets, lanesFor, ruleErrorMessage } from '../rules'
+import { RULE_APIS, addTemplate, lanesFor, ruleErrorMessage } from '../rules'
 
 const SIDECAR_TEMPLATES = TEMPLATES.filter((t) => t.sidecar)
 
@@ -74,22 +73,7 @@ export default function TemplatePicker({ sidecar, lanes, listener, scope, onClos
   const add = async () => {
     const targetLanes = missingLanes(selected)
     setSaving(true)
-    const existing = byName.get(selected.id)
-    let error = null
-    if (existing) {
-      const failed = await applyBindings(api, sidecar, targetLanes, [{ rule: existing, on: true }])
-      error = failed[0]?.error ?? null
-    } else {
-      try {
-        await guardrailsService.create(
-          templatePayload(selected, {
-            targets: lanesAsTargets(sidecar, targetLanes),
-          }),
-        )
-      } catch (err) {
-        error = err
-      }
-    }
+    const error = await addTemplate(selected, sidecar, targetLanes, byName.get(selected.id))
     setSaving(false)
     if (error) {
       showSnackbar({

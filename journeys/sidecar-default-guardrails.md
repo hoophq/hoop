@@ -12,7 +12,11 @@ refused from the first statement. We optimize for zero inputs.
    config file to Hoop: every listener of the file is new to the plane.
 2. The control plane binds the protocol's default guardrail to it. The TUI
    writes the same rules into the config file.
-3. Optional: Guardrails > Create, or the listener's Guardrails > Add. Pick a
+3. In the web Create flow (DES-270), the optional Policies step opens on
+   the first check-in and shows each default with the use case's suggestions.
+   Continue moves the configuration to Hoop, which binds the defaults; the
+   page then binds or unbinds what the admin changed.
+4. Optional: Guardrails > Create, or the listener's Guardrails > Add. Pick a
    template from the gallery (filter by protocol or compliance). One click
    adds it; Customize opens the form.
 
@@ -57,6 +61,7 @@ the control plane and the web read it. The reason ships in each template's
 | An unedited default does not count toward the free plan. | `gateway/services/sidecardefaults_test.go` |
 | An unchanged listener keeps a hand binding; a refused or managed rule is not bound. | `gateway/api/sidecar/defaults_db_test.go` |
 | Each protocol a template lists denies a real statement. | `sidecar/guardrails/catalog_test.go` |
+| A sidecar made in the web Create flow serves its defaults once its Policies step is stored. | `gateway/api/sidecar/guidedsetup_db_test.go` |
 | The TUI writes the catalog default. | `client/cmd/sidecartui` tests |
 
 ## Trade-offs we accepted

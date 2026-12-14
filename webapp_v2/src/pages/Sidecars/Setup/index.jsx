@@ -13,7 +13,11 @@ import { showSnackbar } from '@/utils/snackbar'
 import SidecarDetails from '../components/SidecarDetails'
 import { sidecarImage } from './image'
 import ConnectStep from './sections/ConnectStep'
+import ProtectionStep from './sections/ProtectionStep'
+import StoredInHoop from './sections/StoredInHoop'
 import WaitingStep from './sections/WaitingStep'
+import { useSidecarCreateStore } from './store'
+import { analyzerChoiceProblem, analyzerLanes } from './wizard'
 
 const LIST_PATH = '/sidecars'
 
@@ -29,15 +33,16 @@ const COPY = {
   create: {
     title: 'Create and deploy a new Sidecar',
     subtitle: 'Deploy a new sidecar with Kubernetes, Docker or the CLI, then point it at Hoop.',
-    steps: ['Deploy', 'Configure', 'Overview'],
+    steps: ['Deploy', 'Configure', 'Policies', 'Overview'],
   },
 }
 
 /**
- * Three steps: name the sidecar and work through the blocks that connect it,
- * wait for its first check-in, then review what it is configured to run. The
- * token lives in this component's state and dies with it; a refresh restarts
- * at step one.
+ * Name the sidecar and work through the blocks that connect it, wait for its
+ * first check-in, then review what it is configured to run. Create adds an
+ * optional Policies step after the check-in: use cases for the Guardrails
+ * and the AI Analyzer, stored in Hoop, or Skip. The token lives in this
+ * component's state and dies with it; a refresh restarts at step one.
  */
 export default function SidecarSetup({ mode = 'connect' }) {
   const copy = COPY[mode] ?? COPY.connect
@@ -59,6 +64,21 @@ export default function SidecarSetup({ mode = 'connect' }) {
   // never offers an action whose outcome is still unknown.
   const [waiting, setWaiting] = useState(false)
 
+  const isCreate = mode === 'create'
+  const overviewStep = isCreate ? 3 : 2
+  const isFree = useUserStore((s) => s.isFreeLicense)
+  const multitenant = useUserStore((s) => s.user?.tenancy_type === 'multitenant')
+  const protect = useSidecarCreateStore()
+
+  // The Policies step's store lives with this page.
+  useEffect(() => {
+    if (!isCreate) return undefined
+    useSidecarCreateStore.getState().reset()
+    useSidecarCreateStore.getState().loadOrgProvider()
+    useSidecarCreateStore.getState().loadAnalyzerRules()
+    return () => useSidecarCreateStore.getState().reset()
+  }, [isCreate])
+
   const handleCreate = async (name) => {
     setCreating(true)
     setCreateError(null)
@@ -76,15 +96,27 @@ export default function SidecarSetup({ mode = 'connect' }) {
   // The fresh record carries version and last_seen_at; the overview shows both.
   // The store loads it too, so the overview can move the configuration to
   // Hoop: the switch writes the store's record, not this copy.
+  // Create: the check-in opens the Policies step, with the listeners the
+  // sidecar runs. Connect: the overview.
   const handleConnected = useCallback(
     (fresh) => {
       setWaiting(false)
       setSidecar(fresh)
+      if (isCreate) {
+        useSidecarCreateStore.getState().openProtection({ isFree, multitenant, sidecar: fresh })
+        setStep(2)
+        return
+      }
       setStep(2)
       fetchSidecar(fresh.id)
     },
-    [fetchSidecar],
+    [fetchSidecar, isCreate, isFree, multitenant],
   )
+
+  const toOverview = () => {
+    setStep(overviewStep)
+    fetchSidecar(sidecar.id)
+  }
 
   useEffect(() => clearSelected, [clearSelected])
 
@@ -125,9 +157,13 @@ export default function SidecarSetup({ mode = 'connect' }) {
     }
   }
 
+  const lanes = analyzerLanes(protect.listeners)
+  const analyzerProblem =
+    isCreate && step === 2 && !protect.existingAnalyzer ? analyzerChoiceProblem(protect.analyzer, lanes) : null
+
   // Step 1 has no forward action of its own: the check-in decides, and
   // handleConnected moves on. Cancel, in the banner, is the way out.
-  const action = [
+  const steps = [
     {
       label: 'Continue',
       disabled: !sidecar,
@@ -139,9 +175,24 @@ export default function SidecarSetup({ mode = 'connect' }) {
     // Never actionable: while polling it spins, and once the sidecar is gone
     // there is nothing to continue to. Back and Cancel are the ways out.
     { label: 'Continue', loading: waiting, disabled: true },
+    // Create only: store the protection, or Skip to the overview as it is.
+    ...(isCreate
+      ? [
+          {
+            label: 'Continue',
+            disabled: !protect.presetId || !!analyzerProblem || protect.listeners.length === 0 || protect.applying,
+            loading: protect.applying,
+            onClick: async () => {
+              if (await protect.applyProtection(isFree)) toOverview()
+            },
+            skip: toOverview,
+          },
+        ]
+      : []),
     // To the sidecar just set up, where its configuration moves to Hoop.
     { label: 'Finish', disabled: false, onClick: () => navigate(`${LIST_PATH}/${sidecar.id}`) },
-  ][step]
+  ]
+  const action = steps[step]
 
   return (
     <Stack gap="xl">
@@ -169,12 +220,21 @@ export default function SidecarSetup({ mode = 'connect' }) {
             ))}
           </Stepper>
         </Stack>
-        <Button
-          variant={step === 0 && !sidecar ? 'secondary' : 'primary'}
-          onClick={action.onClick}
-          disabled={action.disabled} loading={action.loading} flex="0 0 auto">
-          {action.label}
-        </Button>
+        <Group gap="sm" wrap="nowrap" flex="0 0 auto">
+          {action.skip && (
+            <Button variant="secondary" onClick={action.skip} disabled={protect.applying}>
+              Skip
+            </Button>
+          )}
+          <Button
+            variant={step === 0 && !sidecar ? 'secondary' : 'primary'}
+            onClick={action.onClick}
+            disabled={action.disabled}
+            loading={action.loading}
+          >
+            {action.label}
+          </Button>
+        </Group>
       </Group>
 
       {/* The waiting banner sits above the blocks, which stay mounted through
@@ -208,7 +268,33 @@ export default function SidecarSetup({ mode = 'connect' }) {
           never takes it on its own. */}
       {/* Read-only until the store holds the record: the switch writes the
           store's copy, so acting on this page's copy would show the old owner. */}
-      {step === 2 && sidecar && (
+      {isCreate && step === 2 && (
+        <ProtectionStep
+          isFree={isFree}
+          presetId={protect.presetId}
+          hasCustom={!!protect.custom}
+          listeners={protect.listeners}
+          protection={protect.protection(isFree)}
+          analyzer={protect.analyzer}
+          analyzerLanes={lanes}
+          onPickPreset={(id) => protect.pickPreset(id, isFree)}
+          onLaneGuardrails={(lane, ids) =>
+            protect.editProtection(isFree, (p) => ({ ...p, guardrails: { ...p.guardrails, [lane]: ids } }))
+          }
+          onAnalyzerRule={(a) => protect.editProtection(isFree, (p) => ({ ...p, analyzer: a }))}
+          ownRules={protect.analyzerRules}
+          onAnalyzer={protect.setAnalyzer}
+          fileOwned={protect.fileOwned}
+          existingAnalyzer={protect.existingAnalyzer}
+          applyError={protect.applyError}
+        />
+      )}
+
+      {isCreate && step === overviewStep && protect.applied && (
+        <StoredInHoop tasks={protect.tasks} onRetry={protect.retryTask} />
+      )}
+
+      {step === overviewStep && sidecar && (
         <SidecarDetails
           sidecar={selected?.id === sidecar.id ? selected : sidecar}
           editable={selected?.id === sidecar.id}

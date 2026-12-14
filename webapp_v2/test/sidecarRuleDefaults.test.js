@@ -14,7 +14,7 @@ vi.mock('@/utils/snackbar', () => ({ showSnackbar: vi.fn() }))
 vi.mock('@/stores/useAuthStore', () => ({ useAuthStore: { subscribe: () => () => {} } }))
 vi.mock('@/stores/useSidecarStore', () => ({ useSidecarStore: () => [] }))
 
-const { recommendedForm, formToSpec, humanLevelsWithoutMode } = await import(
+const { recommendedForm, formToSpec, humanLevelsWithoutMode, rulePayload } = await import(
   '@/pages/Features/AiSessionAnalyzer/Create/useSidecarAiAnalyzerEditor'
 )
 
@@ -35,5 +35,28 @@ describe('a new sidecar rule', () => {
     expect(spec.approvers.high).toEqual({ type: 'human', routing: { notify: { slack: { delivery: 'both' } } } })
     expect(spec.message).toBe('Refused by risk analysis')
     expect(spec.prompt).toBeUndefined()
+  })
+})
+
+// The rule form and the sidecar Create wizard send this body.
+describe('a sidecar rule payload', () => {
+  it('carries the sidecar half and empty gateway fields', () => {
+    const spec = formToSpec(recommendedForm(), 'r')
+    const targets = [{ sidecar_id: 's', listener_name: 'postgres' }]
+    expect(rulePayload({ name: 'r', description: '', spec, targets })).toEqual({
+      name: 'r',
+      description: null,
+      connection_names: [],
+      risk_evaluation: {
+        low_risk_action: 'allow_execution',
+        medium_risk_action: 'allow_execution',
+        high_risk_action: 'allow_execution',
+      },
+      agentic: false,
+      sidecar_spec: spec,
+      sidecar_targets: targets,
+      pending_ttl_sec: undefined,
+      approval_ttl_sec: undefined,
+    })
   })
 })

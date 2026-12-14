@@ -340,6 +340,29 @@ export function formToSpec(f, ruleName) {
   return spec
 }
 
+// The POST or PUT body of a sidecar analyzer rule. The rule form and the
+// sidecar Create wizard send the same shape.
+export function rulePayload({ name, description, spec, targets, pendingTtlSec, approvalTtlSec }) {
+  return {
+    name,
+    description: description || null,
+    // Gateway-only fields.
+    connection_names: [],
+    risk_evaluation: {
+      low_risk_action: 'allow_execution',
+      medium_risk_action: 'allow_execution',
+      high_risk_action: 'allow_execution',
+    },
+    agentic: false,
+    sidecar_spec: spec,
+    sidecar_targets: targets,
+    // No reviewers_groups: the gateway derives the rule's own approval rule
+    // groups from approvers, and an imported rule keeps its groups.
+    pending_ttl_sec: pendingTtlSec,
+    approval_ttl_sec: approvalTtlSec,
+  }
+}
+
 // The API stores seconds; the form shows minutes. An emptied field sends 0,
 // which clears the stored limit.
 const secToMinutes = (s) => (s ? s / 60 : '')
@@ -584,24 +607,14 @@ export function useSidecarAiAnalyzerEditor({ rule: stored, ruleName, isEdit, tar
       showSnackbar({ level: 'error', text: `Select how approval is done for ${missing} risk.` })
       return false
     }
-    const payload = {
+    const payload = rulePayload({
       name: name.trim(),
-      description: description || null,
-      // Gateway-only fields.
-      connection_names: [],
-      risk_evaluation: {
-        low_risk_action: 'allow_execution',
-        medium_risk_action: 'allow_execution',
-        high_risk_action: 'allow_execution',
-      },
-      agentic: false,
-      sidecar_spec: spec,
-      sidecar_targets: targets,
-      // No reviewers_groups: the gateway derives the rule's own approval rule
-      // groups from approvers, and an imported rule keeps its groups.
-      pending_ttl_sec: humanHold && pendingTouched ? minutesToSec(pendingMinutes) : undefined,
-      approval_ttl_sec: humanHold && approvalTouched ? minutesToSec(approvalMinutes) : undefined,
-    }
+      description,
+      spec,
+      targets,
+      pendingTtlSec: humanHold && pendingTouched ? minutesToSec(pendingMinutes) : undefined,
+      approvalTtlSec: humanHold && approvalTouched ? minutesToSec(approvalMinutes) : undefined,
+    })
     const { ok, error } = isEdit ? await updateRule(ruleName, payload) : await createRule(payload)
     if (ok) {
       showSnackbar({ level: 'success', text: isEdit ? 'Rule updated.' : 'Rule created.' })

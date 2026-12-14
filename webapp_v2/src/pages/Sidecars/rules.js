@@ -1,6 +1,7 @@
 import { aiSessionAnalyzerService } from '@/services/aiSessionAnalyzer'
 import { dataMaskingService } from '@/services/dataMasking'
 import { guardrailsService } from '@/services/guardrails'
+import { templatePayload } from '@/features/GuardrailCatalog/catalog'
 import { analyzerBlocked, laneFeatureBlocked } from './config'
 
 // Guardrail and masking rules are addressed by id, analyzer rules by name.
@@ -67,6 +68,22 @@ export function boundCount(boundRules, kind, ruleName, lanes) {
 function withLanes(targets, sidecar, lanes, on) {
   const kept = (targets ?? []).filter((t) => !(t.sidecar_id === sidecar.id && lanes.includes(t.listener_name)))
   return on ? [...kept, ...lanesAsTargets(sidecar, lanes)] : kept
+}
+
+// Adds a catalog template to `lanes`: binds the org's rule of the template's
+// name when there is one (`existing`, which an admin may have edited), or
+// creates the rule from the catalog. The error, or null.
+export async function addTemplate(template, sidecar, lanes, existing) {
+  if (existing) {
+    const failed = await applyBindings(RULE_APIS.guardrails, sidecar, lanes, [{ rule: existing, on: true }])
+    return failed[0]?.error ?? null
+  }
+  try {
+    await guardrailsService.create(templatePayload(template, { targets: lanesAsTargets(sidecar, lanes) }))
+    return null
+  } catch (err) {
+    return err
+  }
 }
 
 export const ruleErrorMessage = (error) =>

@@ -22,10 +22,12 @@ Fastest today, through the CLI:
 3. Optional: AI Analyzer > Create new rule > Sidecar. Type a name, select the
    listener, Save. The defaults below are ready (DES-269).
 
-Through the web: Sidecars > Create (Kubernetes, Docker or CLI), wait for the
-check-in, then step 3. CLI > "On my computer" runs the wizard above, which
-writes the analyzer section. See "Gaps": the other paths write no analyzer
-section, so step 3 cannot bind yet on them.
+Through the web: Sidecars > Create. On the first check-in its optional
+Policies step moves the configuration to Hoop, stores the analyzer section
+and binds the analyzer rule; the sidecar turns it on at its next restart
+(DES-270, [sidecar-guided-setup.md](sidecar-guided-setup.md)). Sidecars >
+Connect keeps the config file; its file needs an analyzer section before
+step 3 can bind.
 
 ## Defaults and why
 
@@ -59,6 +61,7 @@ section, so step 3 cannot bind yet on them.
 | An org with no saved provider gets gateway analysis on the Hoop model. | `gateway/transport/aianalyzer_hoop_test.go` (`aianalyzer.OrgProvider`) |
 | The gateway never sends the Hoop provider to an agent. | `gateway/transport/aianalyzer_hoop_test.go` |
 | Gateway calls to the Hoop model are signed. | `gateway/aianalyzer/provider_test.go` |
+| A sidecar made in the web Create flow serves the analyzer block on each listener once its Policies step is stored. | `gateway/api/sidecar/guidedsetup_db_test.go` |
 | A sidecar rule with no listener is listed as Sidecar. | `webapp_v2/test/ruleTraffic.test.js` |
 | "Explore AI Analyzer" completes with a rule and no saved provider. | `gateway/models/org_onboarding_test.go` |
 | Wherever the Hoop model is used, the admin is told that statement text goes to Hoop. | Not tested. Configure tab, agent rule form, sidecar page notice, sidecar log. |
@@ -77,14 +80,10 @@ section, so step 3 cannot bind yet on them.
   does this. The gateway default (DES-269) does not check the license yet:
   an Enterprise org with no saved provider gets the Hoop model. Fix in a
   later PR.
-- **Two rule defaults.** The CLI wizard writes high block, medium warn, low
-  allow. A rule made in the web writes the table above. Decide which one is the
-  product default.
-- **Web setup path.** The Kubernetes and Docker samples, and the CLI "On a
-  server" file (`webapp_v2/src/pages/Sidecars/Setup/starterConfig.js`), have
-  no analyzer section. A rule cannot bind to that sidecar ("No analyzer
-  section") until one is added. CLI "On my computer" runs the wizard, which
-  writes one.
+- **Two rule defaults (decided, DES-270).** Each default belongs to a use
+  case, not to an entry point. An AI agent can wait for a person: the table
+  above. An app cannot wait: high block, medium warn, low allow, which the
+  CLI wizard also writes. The web Create flow sets one per use case, named by who connects.
 - **Compliance packs.** Pack analyzer rules (for example HIPAA Ready) use the
   Hoop model when no provider is saved. The pack picker does not say so.
 - **Agents.** The Hoop model for agent analysis needs an agent capability.
