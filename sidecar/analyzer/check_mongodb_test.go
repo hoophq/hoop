@@ -58,6 +58,18 @@ func TestAMongoDBCheckNamesCollectionsAsWritten(t *testing.T) {
 	}
 }
 
+func TestAMongoDBCommandWithoutItsCollectionGetsNoCheck(t *testing.T) {
+	p := &stubProvider{level: analyzer.RiskLow}
+	ev := checkEvaluator(t, p, nil)
+	chk := &fakeChecker{ready: true}
+	for _, text := range []string{`{"find":`, `{"find":1,"$db":"shop"}`} {
+		ev.EvaluateWith(mongoStmt("find", text, inspect.OpSelect, "archive.2024"), &policy.EvalContext{ResourceCheck: chk})
+	}
+	if w := chk.checks(); len(w) != 0 {
+		t.Fatalf("checks = %+v, want none: stmt.Tables folds names and drops the database", w)
+	}
+}
+
 func TestAMongoDBBlockNamesCollectionsAndDocuments(t *testing.T) {
 	p := &stubProvider{level: analyzer.RiskLow}
 	ev := checkEvaluator(t, p, nil)

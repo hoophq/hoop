@@ -452,9 +452,8 @@ var checkDialects = map[inspect.Protocol]lexer.Dialect{
 func checkTables(stmt inspect.Statement) []string {
 	in := stmt.Tables
 	if stmt.Protocol == inspect.MongoDB {
-		if names, ok := mongodbCollections(stmt); ok {
-			in = names
-		}
+		// stmt.Tables folds names and leaves a dotted collection unqualified.
+		in, _ = mongodbCollections(stmt)
 	} else if d, ok := checkDialects[stmt.Protocol]; ok {
 		if a := lexer.Analyze(stmt.Text, d); len(a.Relations) == len(in) {
 			in = make([]string, len(a.Relations))
