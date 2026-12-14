@@ -8,6 +8,27 @@ var defaultClaudeSandboxPolicy string
 //go:embed omp-policy.yaml
 var defaultOMPSandboxPolicy string
 
+// ompLaunchScript starts omp (path in $0) after it wraps an OpenShell
+// placeholder in ANTHROPIC_OAUTH_TOKEN as `sk-ant-oat01-OPENSHELL-RESOLVE-ENV-…`.
+// omp 19.4 (pi-ai isOAuthToken) sends a token as a Claude OAuth bearer only
+// when it contains "sk-ant-oat"; else it sends x-api-key, and OpenShell
+// refuses the placeholder there. OpenShell resolves the alias like the
+// placeholder. Delete this when omp takes the auth mode from config.
+const ompLaunchScript = `case "${ANTHROPIC_OAUTH_TOKEN-}" in
+openshell:resolve:env:*) export ANTHROPIC_OAUTH_TOKEN="sk-ant-oat01-OPENSHELL-RESOLVE-ENV-${ANTHROPIC_OAUTH_TOKEN#openshell:resolve:env:}" ;;
+esac
+exec "$0" "$@"`
+
+// claudeLaunchScript starts Claude Code (path in $0). With an OAuth token it
+// first marks onboarding done in a new config: Claude Code 2.1 onboarding
+// ignores CLAUDE_CODE_OAUTH_TOKEN and asks for a browser login in every new
+// sandbox. Delete this when its onboarding accepts the token.
+const claudeLaunchScript = `if [ -n "${CLAUDE_CODE_OAUTH_TOKEN-}" ]; then
+	f="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+	[ -e "$f" ] || { mkdir -p "${f%/*}" && printf '{"hasCompletedOnboarding":true}\n' >"$f"; }
+fi
+exec "$0" "$@"`
+
 type sandboxAgentSpec struct {
 	ID              string
 	DisplayName     string
@@ -34,7 +55,7 @@ var sandboxAgents = map[string]sandboxAgentSpec{
 		DefaultPolicy: defaultClaudeSandboxPolicy,
 		SandboxPrefix: "hoop-c-",
 		ExampleImage:  "hoophq/sandbox-claude:2.1.114",
-		Command:       []string{"/usr/local/bin/claude"},
+		Command:       []string{"/bin/sh", "-c", claudeLaunchScript, "/usr/local/bin/claude"},
 		AgentBinaries: []string{
 			"/usr/local/bin/claude",
 			"/usr/local/bin/node",
@@ -45,9 +66,9 @@ var sandboxAgents = map[string]sandboxAgentSpec{
 		MaxProviders:    1,
 		ProviderPresets: []sandboxProviderPreset{{
 			Key:                 "anthropic",
-			DisplayName:         "Anthropic API key",
+			DisplayName:         "Anthropic",
 			DefaultProviderName: "hoop-claude",
-			CredentialEnvVar:    "ANTHROPIC_API_KEY",
+			AuthMethods:         sandboxAnthropicAuthMethods(),
 			ProfileYAML:         embeddedClaudeProviderProfile,
 			SourceName:          "embedded:claude.yaml",
 		}},
@@ -60,7 +81,7 @@ var sandboxAgents = map[string]sandboxAgentSpec{
 		DefaultPolicy: defaultOMPSandboxPolicy,
 		SandboxPrefix: "hoop-o-",
 		ExampleImage:  "hoophq/sandbox-omp:19.4.4",
-		Command:       []string{"/usr/local/bin/omp"},
+		Command:       []string{"/bin/sh", "-c", ompLaunchScript, "/usr/local/bin/omp"},
 		// Disable OMP HTTP request body compression so OpenShell + Hoop DLP can
 		// inspect JSON payloads before credential injection, and skip the
 		// interactive OAuth onboarding wizard (credentials are injected by OpenShell).
@@ -85,25 +106,25 @@ var sandboxAgents = map[string]sandboxAgentSpec{
 		ProviderPresets: []sandboxProviderPreset{
 			{
 				Key:                 "anthropic",
-				DisplayName:         "Anthropic API key",
+				DisplayName:         "Anthropic",
 				DefaultProviderName: "omp-anthropic",
-				CredentialEnvVar:    "ANTHROPIC_API_KEY",
+				AuthMethods:         sandboxAnthropicAuthMethods(),
 				ProfileYAML:         embeddedOMPAnthropicProviderProfile,
 				SourceName:          "embedded:omp-anthropic.yaml",
 			},
 			{
 				Key:                 "openai",
-				DisplayName:         "OpenAI API key",
+				DisplayName:         "OpenAI",
 				DefaultProviderName: "omp-openai",
-				CredentialEnvVar:    "OPENAI_API_KEY",
+				AuthMethods:         []sandboxAuthMethod{sandboxAPIKeyAuthMethod("OpenAI API key", "OPENAI_API_KEY", nil)},
 				ProfileYAML:         embeddedOMPOpenAIProviderProfile,
 				SourceName:          "embedded:omp-openai.yaml",
 			},
 			{
 				Key:                 "vertex",
-				DisplayName:         "Google Cloud API key",
+				DisplayName:         "Google Vertex AI",
 				DefaultProviderName: "omp-vertex",
-				CredentialEnvVar:    "GOOGLE_CLOUD_API_KEY",
+				AuthMethods:         sandboxVertexAuthMethods(),
 				ProfileYAML:         embeddedOMPVertexProviderProfile,
 				SourceName:          "embedded:omp-vertex.yaml",
 			},
