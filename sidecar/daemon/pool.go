@@ -27,8 +27,8 @@ func validateRuleKey(key string) bool {
 	return strings.HasPrefix(key, "context.") && len(key) > len("context.")
 }
 
-// WritesHeaderValue reports an entry an http lane writes into a header as
-// it is read.
+// WritesHeaderValue reports an entry an http or grpc lane writes into a
+// header as it is read.
 func (e CredentialEntry) WritesHeaderValue() bool { return e.ValueFile != "" || e.ValueKey != "" }
 
 // validateEntryHeader checks header, value_file and value_key of a pool
@@ -43,8 +43,8 @@ func validateEntryHeader(l ListenerConfig, e CredentialEntry, where string) []st
 		problems = append(problems, where+": "+fmt.Sprintf(format, args...))
 	}
 
-	if inspect.Protocol(l.Protocol) != inspect.HTTP || isGRPCTransport(l) {
-		pf("header, value_file and value_key write a header on an http listener, not %q", l.Protocol)
+	if inspect.Protocol(l.Protocol) != inspect.HTTP && !isGRPC(l) {
+		pf("header, value_file and value_key write a header on an http or grpc listener, not %q", l.Protocol)
 
 		return problems
 	}

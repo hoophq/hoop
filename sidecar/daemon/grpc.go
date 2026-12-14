@@ -19,6 +19,7 @@ import (
 
 	"github.com/hoophq/hoop/sidecar/analyzer"
 	"github.com/hoophq/hoop/sidecar/audit"
+	codechttp "github.com/hoophq/hoop/sidecar/codec/http"
 	"github.com/hoophq/hoop/sidecar/descriptors"
 	"github.com/hoophq/hoop/sidecar/gate"
 	"github.com/hoophq/hoop/sidecar/inspect"
@@ -413,6 +414,21 @@ func grpcMetadataAllowlist(gc GRPCCodecConfig, holds bool) []string {
 	return out
 }
 
+// grpcUpstreamHeader is the RPC's UpstreamAuthorization hook. libhoop writes
+// Authorization only, so a named header is set on the outgoing request here.
+func grpcUpstreamHeader(res codechttp.SwapResult) func(*http.Request) (string, bool) {
+	if res.Header == "" {
+		return func(*http.Request) (string, bool) { return res.Value, true }
+	}
+
+	return func(r *http.Request) (string, bool) {
+		r.Header.Del("Authorization")
+		r.Header.Set(res.Header, res.Value)
+
+		return "", false
+	}
+}
+
 // buildGRPCServer resolves one grpc lane's transport facts and builds the
 // reusable libhoop endpoint with sidecar-owned RPC callbacks. The returned
 // liveRules is the lane's reload target: every RPC reads its rules there.
@@ -601,8 +617,7 @@ func buildGRPCServer(
 			}
 			handler := state.callbacks()
 			if ln.auth != nil && credErr == nil {
-				value := ln.auth.UpstreamAuthorization(cred)
-				handler.UpstreamAuthorization = func(*http.Request) (string, bool) { return value, true }
+				handler.UpstreamAuthorization = grpcUpstreamHeader(ln.auth.UpstreamHeader(cred))
 			}
 			if err := g.Start(ctx); err != nil {
 				if failOnAuditError {

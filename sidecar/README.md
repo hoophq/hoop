@@ -6123,7 +6123,9 @@ entry with `value_file` (`secret_files`) or `value_key` (`vault`; on
 `header`, `Authorization` when it names none. An `x509` or `spiffe` entry is
 offered in the upstream TLS handshake instead, so the lane needs
 `upstream_tls` or an `https` upstream; no header is written. A grpc lane
-swaps `Authorization` per RPC. Every pooled SQL lane refuses `SET ROLE`, `RESET
+swaps per RPC with the same header keys; it refuses `x509` and `spiffe`, so
+its client certificate is `upstream_tls.cert_file`. A spanner lane swaps
+`Authorization` only. Every pooled SQL lane refuses `SET ROLE`, `RESET
 ROLE`, `SET SESSION AUTHORIZATION`, `EXECUTE AS` and `REVERT` ahead of its
 own rules, observing or not: the role the credential gave the session is the
 sidecar's choice.

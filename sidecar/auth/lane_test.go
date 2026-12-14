@@ -183,8 +183,8 @@ func TestCredentialComposesSelectAndSource(t *testing.T) {
 	if err != nil || res.Header != "" || res.Value != "Basic YXBwOnMzY3JldA==" {
 		t.Fatalf("swap: %+v %v", res, err)
 	}
-	if got := a.UpstreamAuthorization(cred); got != "Basic YXBwOnMzY3JldA==" {
-		t.Errorf("upstream authorization = %q", got)
+	if got := a.UpstreamHeader(cred); got != res {
+		t.Errorf("upstream header = %+v, want %+v", got, res)
 	}
 
 	a.rules = []daemon.CredentialRule{{Credential: "broken"}}

@@ -491,7 +491,7 @@ type CredentialEntry struct {
 	// projects/<p>/secrets/<s>/versions/<v>. The payload is the password
 	// when `user` is set, else a JSON document holding user and password.
 	Secret string `json:"secret,omitempty"`
-	// http: the header this credential is written into, as it is read.
+	// http, grpc: the header this credential is written into, as it is read.
 	// value_file (secret_files) or value_key (vault, gcp_secret_manager)
 	// names the value; header names the field, empty is Authorization.
 	Header    string `json:"header,omitempty"`

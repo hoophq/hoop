@@ -239,17 +239,7 @@ func (a *laneAuth) Swap(ctx context.Context) (codechttp.SwapResult, error) {
 		return codechttp.SwapResult{}, err
 	}
 
-	entry := a.entry(cred.Name)
-
-	switch {
-	case cred.Cert != nil:
-		// Offered when the lane dialed; no header carries it.
-		return codechttp.SwapResult{}, nil
-	case entry.WritesHeaderValue():
-		return codechttp.SwapResult{Header: entry.Header, Value: cred.Password}, nil
-	}
-
-	return codechttp.SwapResult{Value: a.UpstreamAuthorization(cred)}, nil
+	return a.UpstreamHeader(cred), nil
 }
 
 // bearer reports whether a credential travels as a bearer token: one with
@@ -258,13 +248,24 @@ func (a *laneAuth) bearer(cred daemon.Credential) bool {
 	return cred.User == "" || a.entry(cred.Name).Source == daemon.SourceGCPImpersonation
 }
 
-// UpstreamAuthorization is the gRPC server's per-RPC hook: the header value
-// the upstream sees for a credential swap already resolved.
-func (a *laneAuth) UpstreamAuthorization(cred daemon.Credential) string {
-	if a.bearer(cred) {
-		return "Bearer " + cred.Password
+// UpstreamHeader is the gRPC server's per-RPC hook: the header the upstream
+// sees for a credential already resolved.
+func (a *laneAuth) UpstreamHeader(cred daemon.Credential) codechttp.SwapResult {
+	entry := a.entry(cred.Name)
+
+	switch {
+	case cred.Cert != nil:
+		// Offered when the lane dialed; no header carries it.
+		return codechttp.SwapResult{}
+	case entry.WritesHeaderValue():
+		return codechttp.SwapResult{Header: entry.Header, Value: cred.Password}
+	case a.bearer(cred):
+		return codechttp.SwapResult{Value: "Bearer " + cred.Password}
 	}
-	return "Basic " + base64.StdEncoding.EncodeToString([]byte(cred.User+":"+cred.Password))
+
+	basic := base64.StdEncoding.EncodeToString([]byte(cred.User + ":" + cred.Password))
+
+	return codechttp.SwapResult{Value: "Basic " + basic}
 }
 
 // entry is the pool entry of a credential, the zero value when the pool
