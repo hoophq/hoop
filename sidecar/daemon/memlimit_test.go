@@ -1,14 +1,32 @@
 package daemon
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime/debug"
+	"strings"
 	"testing"
 )
 
-// cgroupDir writes files, keyed by path under the cgroup root, into a
+// Main applies the memory limit of the process. A test that boots through
+// Main must not change the limit of the test binary, so here the setter
+// only reads.
+func TestMain(m *testing.M) {
+	goMemoryLimit = func(int64) int64 { return debug.SetMemoryLimit(-1) }
+	os.Exit(m.Run())
+}
+
+// cgroupTree writes files, keyed by path under the cgroup root, into a
 // test directory and returns it as the root applyMemoryLimit reads.
-func cgroupDir(t *testing.T, files map[string]string) string {
+func cgroupTree(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	for name, body := range files {
@@ -21,6 +39,17 @@ func cgroupDir(t *testing.T, files map[string]string) string {
 		}
 	}
 	return dir
+}
+
+// selfCgroup stands in for /proc/self/cgroup; an empty body is a missing
+// file.
+func selfCgroup(body string) func() (io.ReadCloser, error) {
+	return func() (io.ReadCloser, error) {
+		if body == "" {
+			return nil, fs.ErrNotExist
+		}
+		return io.NopCloser(strings.NewReader(body)), nil
+	}
 }
 
 // recorder is a debug.SetMemoryLimit stand-in. current is what the runtime
@@ -43,46 +72,104 @@ func noEnv(string) string { return "" }
 
 func TestApplyMemoryLimitFromCgroup(t *testing.T) {
 	const gib = 1 << 30
+	v1Unlimited := "9223372036854771712\n"
 	cases := []struct {
 		name   string
+		self   string // /proc/self/cgroup; empty: missing
 		files  map[string]string
-		cgroup int64 // zero: no limit applies
+		cgroup int64  // the limit applied; zero: none
+		file   string // where cgroup comes from, under the root
+		reason string // why none applies, unless the case fails
 		fails  bool
 	}{
-		{name: "v2 number", files: map[string]string{"memory.max": "1073741824\n"}, cgroup: gib},
-		{name: "v2 max", files: map[string]string{"memory.max": "max\n"}},
+		{name: "v2 number", files: map[string]string{"memory.max": "1073741824\n"},
+			cgroup: gib, file: "memory.max"},
+		{name: "v2 max", files: map[string]string{"memory.max": "max\n"}, reason: noLimitConfigured},
 		// v2 wins: a v1 file beside it is not consulted.
 		{name: "v2 max with v1 limit", files: map[string]string{
-			"memory.max": "max\n", "memory/memory.limit_in_bytes": "1073741824\n"}},
-		{name: "v1 number", files: map[string]string{"memory/memory.limit_in_bytes": "1073741824\n"}, cgroup: gib},
+			"memory.max": "max\n", "memory/memory.limit_in_bytes": "1073741824\n"}, reason: noLimitConfigured},
+		{name: "v2 number with smaller v1 number", files: map[string]string{
+			"memory.max": "2147483648\n", "memory/memory.limit_in_bytes": "1073741824\n"},
+			cgroup: 2 * gib, file: "memory.max"},
+		{name: "v1 number", files: map[string]string{"memory/memory.limit_in_bytes": "1073741824\n"},
+			cgroup: gib, file: "memory/memory.limit_in_bytes"},
 		{name: "v1 unlimited sentinel", files: map[string]string{
-			"memory/memory.limit_in_bytes": "9223372036854771712\n"}},
-		{name: "missing files", files: map[string]string{"cpu.max": "max 100000\n"}},
+			"memory/memory.limit_in_bytes": v1Unlimited}, reason: noLimitConfigured},
+		{name: "largest limit", files: map[string]string{"memory.max": "4611686018427387903\n"},
+			cgroup: 1<<62 - 1, file: "memory.max"},
+		{name: "smallest unlimited", files: map[string]string{"memory.max": "4611686018427387904\n"},
+			reason: noLimitConfigured},
+		{name: "missing files", files: map[string]string{"cpu.max": "max 100000\n"}, reason: noLimitFile},
+		{name: "v2 zero", files: map[string]string{"memory.max": "0\n"}, fails: true},
+		// 90% of 50 bytes is 0, and SetMemoryLimit(0) would stop the process.
+		{name: "v2 below 100 bytes", files: map[string]string{"memory.max": "50\n"}, fails: true},
 		{name: "v2 garbage", files: map[string]string{"memory.max": "lots\n"}, fails: true},
 		{name: "v2 empty", files: map[string]string{"memory.max": ""}, fails: true},
+		{name: "v2 too long", files: map[string]string{"memory.max": strings.Repeat("1", 100)}, fails: true},
+		{name: "v2 is a directory", files: map[string]string{"memory.max/limit": "1073741824\n"}, fails: true},
 		{name: "v1 garbage", files: map[string]string{"memory/memory.limit_in_bytes": "-1\n"}, fails: true},
 		{name: "v1 overflow", files: map[string]string{
 			"memory/memory.limit_in_bytes": "99999999999999999999\n"}, fails: true},
+
+		// The cgroup of the process, from /proc/self/cgroup.
+		{name: "v2 nested, parent smaller", self: "0::/kubepods/pod1/ctr\n", files: map[string]string{
+			"kubepods/pod1/ctr/memory.max": "2147483648\n", "kubepods/pod1/memory.max": "1073741824\n",
+			"kubepods/memory.max": "max\n"},
+			cgroup: gib, file: "kubepods/pod1/memory.max"},
+		{name: "v2 nested, own smaller", self: "0::/kubepods/pod1/ctr\n", files: map[string]string{
+			"kubepods/pod1/ctr/memory.max": "536870912\n", "kubepods/pod1/memory.max": "1073741824\n"},
+			cgroup: gib / 2, file: "kubepods/pod1/ctr/memory.max"},
+		{name: "v2 nested, no limit", self: "0::/system.slice/x.service\n", files: map[string]string{
+			"system.slice/x.service/memory.max": "max\n", "system.slice/memory.max": "max\n"},
+			reason: noLimitConfigured},
+		{name: "v1 memory line", self: "12:cpuset:/kubepods/pod1\n9:memory:/kubepods/pod1\n" +
+			"1:name=systemd:/kubepods/pod1\n", files: map[string]string{
+			"memory/kubepods/pod1/memory.limit_in_bytes": "1073741824\n",
+			"memory/memory.limit_in_bytes":               v1Unlimited},
+			cgroup: gib, file: "memory/kubepods/pod1/memory.limit_in_bytes"},
+		// A v1 container sees its own cgroup at the mount, not at its path.
+		{name: "v1 path not mounted", self: "9:cpu,memory:/kubepods/pod1/ctr\n", files: map[string]string{
+			"memory/memory.limit_in_bytes": "1073741824\n"},
+			cgroup: gib, file: "memory/memory.limit_in_bytes"},
+		// Hybrid: the unified hierarchy has no memory controller.
+		{name: "hybrid", self: "9:memory:/a\n0::/a\n", files: map[string]string{
+			"unified/a/cgroup.procs": "1\n", "memory/a/memory.limit_in_bytes": "1073741824\n"},
+			cgroup: gib, file: "memory/a/memory.limit_in_bytes"},
+		{name: "malformed self", self: "garbage\n0:/a\n", files: map[string]string{
+			"memory.max": "1073741824\n", "a/memory.max": "536870912\n"},
+			cgroup: gib, file: "memory.max"},
+		{name: "self outside the namespace", self: "0::/../..\n", files: map[string]string{
+			"memory.max": "1073741824\n"},
+			cgroup: gib, file: "memory.max"},
+		{name: "self too long", self: "0::/a\n" + strings.Repeat("#", selfCgroupMax), files: map[string]string{
+			"memory.max": "1073741824\n", "a/memory.max": "536870912\n"},
+			cgroup: gib, file: "memory.max"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := &recorder{current: 1<<63 - 1}
-			got, err := applyMemoryLimit(os.DirFS(cgroupDir(t, tc.files)), noEnv, rec.setMemoryLimit)
+			rec := &recorder{current: math.MaxInt64}
+			root := os.DirFS(cgroupTree(t, tc.files))
+			got, err := applyMemoryLimit(root, selfCgroup(tc.self), noEnv, rec.setMemoryLimit)
 			if tc.fails != (err != nil) {
 				t.Fatalf("error = %v, want error %v", err, tc.fails)
 			}
+			if errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("error = %v, want a read or parse error", err)
+			}
 			if tc.cgroup == 0 {
-				if got.source != memLimitNone || len(rec.set) != 0 {
-					t.Fatalf("got %+v, set %v; want source none and no limit set", got, rec.set)
+				if got.source != memLimitNone || got.reason != tc.reason || len(rec.set) != 0 {
+					t.Fatalf("got %+v, set %v; want source none, reason %q, no limit set",
+						got, rec.set, tc.reason)
 				}
 				return
 			}
-			want := tc.cgroup / 100 * 90
-			if got.source != memLimitFromCgroup || got.bytes != want || got.cgroup != tc.cgroup {
-				t.Fatalf("got %+v, want cgroup source, bytes %d, cgroup %d", got, want, tc.cgroup)
+			want := memLimit{source: memLimitFromCgroup, bytes: tc.cgroup / 100 * 90,
+				cgroup: tc.cgroup, file: cgroupRoot + "/" + tc.file}
+			if got != want {
+				t.Fatalf("got %+v, want %+v", got, want)
 			}
-			if len(rec.set) != 1 || rec.set[0] != want {
-				t.Fatalf("set %v, want [%d]", rec.set, want)
+			if len(rec.set) != 1 || rec.set[0] != want.bytes {
+				t.Fatalf("set %v, want [%d]", rec.set, want.bytes)
 			}
 		})
 	}
@@ -90,7 +177,7 @@ func TestApplyMemoryLimitFromCgroup(t *testing.T) {
 
 // The runtime applies GOMEMLIMIT before main; the cgroup must not replace it.
 func TestApplyMemoryLimitGOMEMLIMITWins(t *testing.T) {
-	root := os.DirFS(cgroupDir(t, map[string]string{"memory.max": "1073741824\n"}))
+	root := os.DirFS(cgroupTree(t, map[string]string{"memory.max": "1073741824\n"}))
 	env := func(k string) string {
 		if k == "GOMEMLIMIT" {
 			return "512MiB"
@@ -98,14 +185,58 @@ func TestApplyMemoryLimitGOMEMLIMITWins(t *testing.T) {
 		return ""
 	}
 	rec := &recorder{current: 512 << 20}
-	got, err := applyMemoryLimit(root, env, rec.setMemoryLimit)
+	got, err := applyMemoryLimit(root, selfCgroup("0::/\n"), env, rec.setMemoryLimit)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.source != memLimitFromEnv || got.bytes != 512<<20 {
-		t.Fatalf("got %+v, want GOMEMLIMIT source with the runtime's limit", got)
+	want := memLimit{source: memLimitFromEnv, bytes: 512 << 20, env: "512MiB"}
+	if got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
 	if len(rec.set) != 0 || rec.current != 512<<20 {
 		t.Fatalf("set %v, limit now %d; want the runtime's limit unchanged", rec.set, rec.current)
+	}
+}
+
+func TestLogMemLimit(t *testing.T) {
+	cases := []struct {
+		name string
+		got  memLimit
+		err  error
+		want map[string]any
+	}{
+		{name: "cgroup", got: memLimit{source: memLimitFromCgroup, bytes: 966367641,
+			cgroup: 1073741824, file: "/sys/fs/cgroup/memory.max"},
+			want: map[string]any{"level": "INFO", "msg": "go memory limit", "source": "cgroup",
+				"bytes": json.Number("966367641"), "cgroup_limit_bytes": json.Number("1073741824"),
+				"cgroup_file": "/sys/fs/cgroup/memory.max", "percent": json.Number("90")}},
+		{name: "GOMEMLIMIT number", got: memLimit{source: memLimitFromEnv, bytes: 512 << 20, env: "512MiB"},
+			want: map[string]any{"level": "INFO", "msg": "go memory limit", "source": "GOMEMLIMIT",
+				"gomemlimit": "512MiB", "bytes": json.Number("536870912")}},
+		{name: "GOMEMLIMIT off", got: memLimit{source: memLimitFromEnv, bytes: math.MaxInt64, env: "off"},
+			want: map[string]any{"level": "INFO", "msg": "go memory limit", "source": "GOMEMLIMIT",
+				"gomemlimit": "off", "limit": "off"}},
+		{name: "none", got: memLimit{source: memLimitNone, reason: noLimitFile},
+			want: map[string]any{"level": "INFO", "msg": "go memory limit", "source": "none",
+				"reason": "no limit file found"}},
+		{name: "error", got: memLimit{source: memLimitNone}, err: errors.New("bad cgroup"),
+			want: map[string]any{"level": "WARN", "msg": "go memory limit not set", "source": "none",
+				"error": "bad cgroup"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logMemLimit(slog.New(slog.NewJSONHandler(&buf, nil)), tc.got, tc.err)
+			dec := json.NewDecoder(&buf)
+			dec.UseNumber()
+			var line map[string]any
+			if err := dec.Decode(&line); err != nil {
+				t.Fatalf("decode %q: %v", buf.String(), err)
+			}
+			delete(line, "time")
+			if !reflect.DeepEqual(line, tc.want) {
+				t.Fatalf("logged %v, want %v", line, tc.want)
+			}
+		})
 	}
 }

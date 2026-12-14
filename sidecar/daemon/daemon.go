@@ -524,6 +524,7 @@ func Main(version string, load Loader, build PluginBuilder) error {
 		return DiscoverGRPC(context.Background(), cfg, *grpcDiscover, *grpcDiscoverOut, os.Stdout)
 	}
 
+	ApplyMemoryLimit(cfg)
 	return Run(cfg, det)
 }
 
@@ -963,9 +964,6 @@ func noticeLicenseExpiry(lic license.Status, lastNotified int, log *slog.Logger)
 // The license comes from the Config, where Setup left it. A Config assembled
 // in Go carries the zero Status, so an embedder who never calls UseLicense
 // gets the caps rather than a bypass.
-//
-// Run sets the Go memory limit of the process to 90% of its cgroup memory
-// limit, unless GOMEMLIMIT is set (setMemoryLimit).
 func Run(cfg *Config, det Plugin) error {
 	// The entry point's early health listener serves through Run, and stops
 	// with it, whatever stops Run.
@@ -999,7 +997,6 @@ func Run(cfg *Config, det Plugin) error {
 			"connection; start it through Setup so the plane is reached first")
 	}
 	log := newLogger(cfg.LogLevel)
-	setMemoryLimit(log)
 	reportLicense(log, cfg.lic)
 	limit := capsFor(cfg.lic)
 	log.Info("rule limits",
