@@ -66,12 +66,13 @@ var goMemoryLimit = debug.SetMemoryLimit
 // memLimit is the soft memory limit the process runs with and where it
 // came from.
 type memLimit struct {
-	source string
-	bytes  int64  // the Go soft limit; zero when source is none
-	cgroup int64  // the cgroup limit it derives from; zero unless source is cgroup
-	file   string // the file cgroup was read from
-	env    string // GOMEMLIMIT as set; empty unless source is GOMEMLIMIT
-	reason string // why source is none
+	source  string
+	bytes   int64   // the Go soft limit; zero when source is none
+	cgroup  int64   // the cgroup limit it derives from; zero unless source is cgroup
+	file    string  // the file cgroup was read from
+	env     string  // GOMEMLIMIT as set; empty unless source is GOMEMLIMIT
+	reason  string  // why source is none
+	skipped []error // limit files the walk could not read or parse
 }
 
 // limitFile is the memory limit file of one cgroup version, and the
@@ -96,15 +97,17 @@ type cgroupWalk struct {
 
 // cgroupLimit is what a walk found.
 type cgroupLimit struct {
-	found bool   // a limit file exists
-	bytes int64  // the smallest limit; zero when every file found says no limit
-	file  string // the file bytes came from
+	found   bool    // a readable limit file exists
+	bytes   int64   // the smallest limit; zero when every file found says no limit
+	file    string  // the file bytes came from
+	skipped []error // files that exist but could not be read or parsed
 }
 
 // ApplyMemoryLimit sets the Go soft memory limit of the process to 90% of
 // its cgroup memory limit, unless GOMEMLIMIT is set, and logs one line at
-// cfg.LogLevel. The entry points call it before Run. Run does not, so a
-// program that embeds Run keeps its own limit.
+// cfg.LogLevel, plus one WARN line for each limit file it skipped. The entry
+// points call it before Run. Run does not, so a program that embeds Run
+// keeps its own limit.
 func ApplyMemoryLimit(cfg *Config) {
 	got, err := applyMemoryLimit(os.DirFS(cgroupRoot), openSelfCgroup, os.Getenv, goMemoryLimit)
 	logMemLimit(jsonLogger(os.Stderr, cfg.LogLevel), got, err)
@@ -136,21 +139,24 @@ func applyMemoryLimit(cgroup fs.FS, openSelf func() (io.ReadCloser, error),
 		}
 	}
 	limit, err := cgroupMemoryLimit(cgroup, walks)
+	got := memLimit{source: memLimitNone, skipped: limit.skipped}
 	switch {
 	case err != nil:
-		return memLimit{source: memLimitNone}, err
+		return got, err
 	case !limit.found:
-		return memLimit{source: memLimitNone, reason: noLimitFile}, nil
+		got.reason = noLimitFile
+		return got, nil
 	case limit.bytes == 0:
-		return memLimit{source: memLimitNone, reason: noLimitConfigured}, nil
+		got.reason = noLimitConfigured
+		return got, nil
 	}
 	soft := limit.bytes / 100 * memLimitPercent
 	if soft <= 0 {
-		return memLimit{source: memLimitNone},
-			fmt.Errorf("%s: memory limit of %d bytes is too small", limit.file, limit.bytes)
+		return got, fmt.Errorf("%s: memory limit of %d bytes is too small", limit.file, limit.bytes)
 	}
 	set(soft)
-	return memLimit{source: memLimitFromCgroup, bytes: soft, cgroup: limit.bytes, file: limit.file}, nil
+	got.source, got.bytes, got.cgroup, got.file = memLimitFromCgroup, soft, limit.bytes, limit.file
+	return got, nil
 }
 
 // readSelfCgroup returns /proc/self/cgroup. ok is false when the file cannot
@@ -228,25 +234,32 @@ func cgroupDir(p string) (string, bool) {
 }
 
 // smallestLimit reads the limit file of w in w.dir and in each parent up to
-// the mount, and returns the smallest limit.
+// the mount, and returns the smallest limit. A file that cannot be read or
+// parsed is skipped and reported in skipped, so one bad ancestor does not
+// drop the limits of the others. When no file is readable and one is bad,
+// it returns the errors.
 func smallestLimit(cgroup fs.FS, w cgroupWalk) (cgroupLimit, error) {
 	var got cgroupLimit
 	for dir := w.dir; ; dir = path.Dir(dir) {
 		name := path.Join(w.file.mount, dir, w.file.name)
 		n, exists, err := readLimit(cgroup, name)
-		if err != nil {
-			return cgroupLimit{}, err
-		}
-		if exists {
+		switch {
+		case err != nil:
+			got.skipped = append(got.skipped, err)
+		case exists:
 			got.found = true
 			if n > 0 && (got.bytes == 0 || n < got.bytes) {
 				got.bytes, got.file = n, path.Join(cgroupRoot, name)
 			}
 		}
 		if dir == "." {
-			return got, nil
+			break
 		}
 	}
+	if !got.found && len(got.skipped) > 0 {
+		return cgroupLimit{}, errors.Join(got.skipped...)
+	}
+	return got, nil
 }
 
 // readLimit reads one limit file. n is zero when the file says no limit;
@@ -307,6 +320,10 @@ func memLimitRecord(got memLimit, err error) (slog.Level, string, []slog.Attr) {
 }
 
 func logMemLimit(log *slog.Logger, got memLimit, err error) {
+	for _, skip := range got.skipped {
+		log.LogAttrs(context.Background(), slog.LevelWarn, "cgroup memory limit file skipped",
+			slog.String("error", skip.Error()))
+	}
 	level, msg, attrs := memLimitRecord(got, err)
 	log.LogAttrs(context.Background(), level, msg, attrs...)
 }

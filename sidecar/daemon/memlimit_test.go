@@ -85,6 +85,7 @@ func TestApplyMemoryLimitFromCgroup(t *testing.T) {
 		file    string // where cgroup comes from, under the root
 		reason  string // why none applies, unless the case fails
 		fails   bool
+		skipped int // limit files skipped as unreadable
 	}{
 		{name: "v2 number", files: map[string]string{"memory.max": "1073741824\n"},
 			cgroup: gib, file: "memory.max"},
@@ -158,6 +159,20 @@ func TestApplyMemoryLimitFromCgroup(t *testing.T) {
 			cgroup: gib, file: "memory.max"},
 		{name: "self open fails", selfErr: errors.New("input/output error"), files: map[string]string{
 			"memory.max": "1073741824\n"}, fails: true},
+
+		// A bad file in the walk is skipped; the readable ones decide.
+		{name: "v2 bad ancestor", self: "0::/kubepods/pod1/ctr\n", files: map[string]string{
+			"kubepods/pod1/ctr/memory.max": "536870912\n", "kubepods/pod1/memory.max": "lots\n",
+			"kubepods/memory.max": "1073741824\n"},
+			cgroup: gib / 2, file: "kubepods/pod1/ctr/memory.max", skipped: 1},
+		{name: "v2 bad own file", self: "0::/kubepods/pod1\n", files: map[string]string{
+			"kubepods/pod1/memory.max/x": "1\n", "kubepods/memory.max": "1073741824\n"},
+			cgroup: gib, file: "kubepods/memory.max", skipped: 1},
+		{name: "v2 bad ancestor, others max", self: "0::/a\n", files: map[string]string{
+			"a/memory.max": "max\n", "memory.max": "-5\n"},
+			reason: noLimitConfigured, skipped: 1},
+		{name: "v2 every file bad", self: "0::/a\n", files: map[string]string{
+			"a/memory.max": "lots\n", "memory.max": "0\n"}, fails: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -170,6 +185,9 @@ func TestApplyMemoryLimitFromCgroup(t *testing.T) {
 			if errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("error = %v, want a read or parse error", err)
 			}
+			if len(got.skipped) != tc.skipped {
+				t.Fatalf("skipped %v, want %d files", got.skipped, tc.skipped)
+			}
 			if tc.cgroup == 0 {
 				if got.source != memLimitNone || got.reason != tc.reason || len(rec.set) != 0 {
 					t.Fatalf("got %+v, set %v; want source none, reason %q, no limit set",
@@ -178,8 +196,8 @@ func TestApplyMemoryLimitFromCgroup(t *testing.T) {
 				return
 			}
 			want := memLimit{source: memLimitFromCgroup, bytes: tc.cgroup / 100 * 90,
-				cgroup: tc.cgroup, file: cgroupRoot + "/" + tc.file}
-			if got != want {
+				cgroup: tc.cgroup, file: cgroupRoot + "/" + tc.file, skipped: got.skipped}
+			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("got %+v, want %+v", got, want)
 			}
 			if len(rec.set) != 1 || rec.set[0] != want.bytes {
@@ -204,7 +222,7 @@ func TestApplyMemoryLimitGOMEMLIMITWins(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := memLimit{source: memLimitFromEnv, bytes: 512 << 20, env: "512MiB"}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 	if len(rec.set) != 0 || rec.current != 512<<20 {
@@ -214,10 +232,11 @@ func TestApplyMemoryLimitGOMEMLIMITWins(t *testing.T) {
 
 func TestLogMemLimit(t *testing.T) {
 	cases := []struct {
-		name string
-		got  memLimit
-		err  error
-		want map[string]any
+		name  string
+		got   memLimit
+		err   error
+		skips []map[string]any // the lines for skipped files, logged first
+		want  map[string]any
 	}{
 		{name: "cgroup", got: memLimit{source: memLimitFromCgroup, bytes: 966367641,
 			cgroup: 1073741824, file: "/sys/fs/cgroup/memory.max"},
@@ -236,6 +255,14 @@ func TestLogMemLimit(t *testing.T) {
 		{name: "path unusable", got: memLimit{source: memLimitNone, reason: noLimitPathUnusable},
 			want: map[string]any{"level": "WARN", "msg": "go memory limit not set", "source": "none",
 				"reason": "cgroup path unusable"}},
+		{name: "cgroup with a skipped file", got: memLimit{source: memLimitFromCgroup, bytes: 966367641,
+			cgroup: 1073741824, file: "/sys/fs/cgroup/memory.max",
+			skipped: []error{errors.New("/sys/fs/cgroup/a/memory.max: not a memory limit: \"lots\"")}},
+			skips: []map[string]any{{"level": "WARN", "msg": "cgroup memory limit file skipped",
+				"error": "/sys/fs/cgroup/a/memory.max: not a memory limit: \"lots\""}},
+			want: map[string]any{"level": "INFO", "msg": "go memory limit", "source": "cgroup",
+				"bytes": json.Number("966367641"), "cgroup_limit_bytes": json.Number("1073741824"),
+				"cgroup_file": "/sys/fs/cgroup/memory.max", "percent": json.Number("90")}},
 		{name: "error", got: memLimit{source: memLimitNone}, err: errors.New("bad cgroup"),
 			want: map[string]any{"level": "WARN", "msg": "go memory limit not set", "source": "none",
 				"error": "bad cgroup"}},
@@ -246,13 +273,17 @@ func TestLogMemLimit(t *testing.T) {
 			logMemLimit(slog.New(slog.NewJSONHandler(&buf, nil)), tc.got, tc.err)
 			dec := json.NewDecoder(&buf)
 			dec.UseNumber()
-			var line map[string]any
-			if err := dec.Decode(&line); err != nil {
-				t.Fatalf("decode %q: %v", buf.String(), err)
+			var lines []map[string]any
+			for dec.More() {
+				var line map[string]any
+				if err := dec.Decode(&line); err != nil {
+					t.Fatalf("decode %q: %v", buf.String(), err)
+				}
+				delete(line, "time")
+				lines = append(lines, line)
 			}
-			delete(line, "time")
-			if !reflect.DeepEqual(line, tc.want) {
-				t.Fatalf("logged %v, want %v", line, tc.want)
+			if want := append(tc.skips, tc.want); !reflect.DeepEqual(lines, want) {
+				t.Fatalf("logged %v, want %v", lines, want)
 			}
 		})
 	}
