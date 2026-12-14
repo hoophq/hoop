@@ -504,28 +504,24 @@ function Composed() {
               <MultiSelect label="Groups" data={['admin', 'auditor', 'developers']} defaultValue={['developers']} />
               <Switch label="Require review" defaultChecked />
               <List>
-                <Group justify="space-between" p="md">
-                  <Stack gap={0}>
-                    <Text fw={600}>Block DROP TABLE</Text>
-                    <Text size="sm" c="dimmed">
-                      Guardrail
-                    </Text>
-                  </Stack>
-                  <Button variant="secondary" size="sm">
-                    Configure
-                  </Button>
-                </Group>
-                <Group justify="space-between" p="md">
-                  <Stack gap={0}>
-                    <Text fw={600}>Mask emails</Text>
-                    <Text size="sm" c="dimmed">
-                      Live Data Masking
-                    </Text>
-                  </Stack>
-                  <Button variant="secondary" size="sm">
-                    Configure
-                  </Button>
-                </Group>
+                {[
+                  ['Block DROP TABLE', 'Guardrail'],
+                  ['Mask emails', 'Live Data Masking'],
+                ].map(([name, kind]) => (
+                  <List.Row key={name}>
+                    <List.Cell>
+                      <Text fw={600}>{name}</Text>
+                      <Text size="xs" c="dimmed">
+                        {kind}
+                      </Text>
+                    </List.Cell>
+                    <List.Cell>
+                      <Button variant="secondary" size="sm">
+                        Configure
+                      </Button>
+                    </List.Cell>
+                  </List.Row>
+                ))}
               </List>
             </Stack>
           </SectionRow>

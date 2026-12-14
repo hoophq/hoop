@@ -108,7 +108,7 @@ export default function SidecarsTable({ sidecars }) {
   const getIcon = useConnectionIconGetter()
 
   return (
-    <SimpleTable legacyStandalone verticalSpacing="md">
+    <SimpleTable legacyStandalone>
       <SimpleTable.Thead>
         <SimpleTable.Tr>
           <SimpleTable.Th>Sidecar</SimpleTable.Th>

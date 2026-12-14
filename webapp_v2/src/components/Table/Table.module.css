@@ -33,21 +33,47 @@
   border-top: 1px solid var(--hoop-border-divider);
 }
 
-/* SimpleTable takes the same header (SimpleTable.module.css): keep the two
-   in step. */
+/* Monospace, uppercase, 12px, faint. SimpleTable takes the same column
+   header (SimpleTable.module.css): keep the two in step. */
 .headerCell {
   grid-column: var(--table-cell-column);
   padding: var(--mantine-spacing-xs) var(--mantine-spacing-md);
-  font-size: var(--mantine-font-size-sm);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-xs);
   font-weight: 500;
-  line-height: var(--mantine-line-height-sm);
+  line-height: var(--mantine-line-height-xs);
+  text-transform: uppercase;
   color: var(--hoop-text-faint);
+}
+
+/* Text in a cell or a panel is 14px. --text-fz and --text-lh are what a
+   Mantine Text reads when it has no size, so a Text without `size` is 14px
+   too, and a Text with one keeps it. */
+.cell,
+.panel {
+  font-size: var(--mantine-font-size-sm);
+  line-height: var(--mantine-line-height-sm);
+  --text-fz: var(--mantine-font-size-sm);
+  --text-lh: var(--mantine-line-height-sm);
 }
 
 .cell {
   grid-column: var(--table-cell-column);
   min-width: 0;
   padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+}
+
+/* A control column (`control` in `columns`). Its control sits next to the
+   name, so the cell has no end padding. A toggle (an icon button with its
+   own hit area) also takes less space at the start. */
+.headerCell[data-control],
+.cell[data-control] {
+  padding-inline-end: 0;
+}
+
+.headerCell[data-control='toggle'],
+.cell[data-control='toggle'] {
+  padding-inline-start: var(--mantine-spacing-sm);
 }
 
 .headerCell[data-align='end'],
@@ -100,7 +126,7 @@
 
 .panel {
   grid-column: 1 / -1;
-  padding: var(--mantine-spacing-md);
+  padding: var(--mantine-spacing-lgAlt);
   border-top: 1px solid var(--hoop-border-divider);
   background-color: var(--hoop-surface-subtle);
   cursor: auto;
@@ -147,7 +173,8 @@
     border-top: 0;
   }
 
-  .cell {
+  .cell,
+  .cell[data-control] {
     padding: 0;
   }
 
@@ -158,6 +185,8 @@
 
   .stackedLabel {
     display: block;
+    font-family: var(--mantine-font-family-monospace);
+    text-transform: uppercase;
     font-size: var(--mantine-font-size-xs);
     line-height: var(--mantine-line-height-xs);
     color: var(--hoop-text-faint);

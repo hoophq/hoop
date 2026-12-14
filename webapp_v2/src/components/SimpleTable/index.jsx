@@ -27,21 +27,26 @@ import classes from './SimpleTable.module.css'
  *
  * `scrollable` lets a wide table scroll sideways instead of clipping, so
  * its right-hand columns stay reachable on a phone.
+ *
+ * Its spacing and text size are Table's and a call site cannot change them:
+ * `verticalSpacing` or `horizontalSpacing` throws.
  */
 function SimpleTable({ children, scrollable, legacyStandalone, ...props }) {
   const insideTable = useContext(TableContext) !== null
   if (!insideTable && !legacyStandalone) {
     throw new Error('SimpleTable works only inside a Table (a Table.Panel or a Table.Cell). A table of its own is a Table.')
   }
+  for (const prop of ['verticalSpacing', 'horizontalSpacing']) {
+    if (prop in props) {
+      throw new Error(`SimpleTable: remove ${prop}. Its spacing is Table's (SimpleTable.module.css).`)
+    }
+  }
 
   return (
     <Box className={scrollable ? `${classes.surface} ${classes.scrollable}` : classes.surface}>
       <MantineTable
         withRowBorders
-        borderColor="gray.1"
-        verticalSpacing="sm"
-        horizontalSpacing="md"
-        classNames={{ thead: classes.thead, th: classes.th }}
+        classNames={{ table: classes.table, thead: classes.thead, th: classes.th, td: classes.td }}
         {...props}
       >
         {children}

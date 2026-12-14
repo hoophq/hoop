@@ -188,8 +188,9 @@ and avoids the cycle a call from `useAuthStore` would create. Live examples:
 When something in `pages/[Page]/components/` starts getting reused outside the page, graduate it to `src/components/` (and update `COMPONENTS.md`).
 
 ### Tables — one `Table`
+- **Every list or table of items is a `Table` or a `List`.** Never build rows by hand (a `.map` of `Paper`, `Flex`, `Group` or `Box` with borders, a hand-made header row). Two tests hold what they can see: `test/simpleTable.test.js` (no `SimpleTable` of its own) and `test/listRows.test.js` (a `List`'s rows are `List.Row`). Rows built with no `List` at all pass them, so check that yourself.
 - **`Table`** (`@/components/Table`) is the table of every page: `<Table columns>` with `Table.Row` and `Table.Cell column="…"`. A row that opens the item (`onClick`), selection (`selected`) and expandable rows (`Table.Panel`) are its variations, not other components.
-- **`SimpleTable`** (`@/components/SimpleTable`) shows plain values only inside a `Table` (an item's facts in its panel). Outside one it throws; never pass `legacyStandalone` in a new file (`test/simpleTable.test.js`). **`List`** is a short block of rows with no columns. Full rule: `COMPONENTS.md`, "Tables: which one".
+- **`SimpleTable`** (`@/components/SimpleTable`) shows plain values only inside a `Table` (an item's facts in its panel). Outside one it throws; never pass `legacyStandalone` in a new file (`test/simpleTable.test.js`). **`List`** is a block of rows with no columns (a name, a description, one action), its rows `List.Row` (`icon` for the item's icon). Full rule: `COMPONENTS.md`, "Tables: which one".
 
 ### Layout
 - `src/layout/` = App shell infrastructure (Layout, Header, Sidebar, PageLayout, EmptyState)

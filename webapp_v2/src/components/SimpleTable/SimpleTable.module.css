@@ -10,16 +10,46 @@
   overflow-x: auto;
 }
 
-/* The header and the row labels look like Table's column header
-   (Table.module.css, .headerCell): no fill, faint, medium weight. Keep the
-   two in step. */
-.thead {
-  background-color: transparent;
+/* Everything below copies Table (Table.module.css): the header cell, the
+   cell, the row lines and the hover. Keep the two in step.
+   --table-border-color is what Mantine draws a row's line with (the lighter
+   divider), and --table-highlight-on-hover-color its `highlightOnHover`
+   fill (Table's hover). */
+.table {
+  --table-border-color: var(--hoop-border-divider);
+  --table-highlight-on-hover-color: var(--hoop-surface-muted);
 }
 
-/* Applies to both column headers (thead th) and row headers (tbody th) */
+/* The line under the header is the frame's color, as in Table. */
+.thead {
+  background-color: transparent;
+  --table-border-color: var(--hoop-list-border);
+}
+
+/* A cell, and a row label (a key in a key/value table): Table's .cell.
+   Text is 14px; a Mantine Text with no `size` is 14px too. */
+.th,
+.td {
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+  font-size: var(--mantine-font-size-sm);
+  line-height: var(--mantine-line-height-sm);
+  --text-fz: var(--mantine-font-size-sm);
+  --text-lh: var(--mantine-line-height-sm);
+}
+
+/* A row label stays in the body font and case, faint. */
 .th {
   color: var(--hoop-text-faint);
   font-weight: 500;
-  font-size: var(--mantine-font-size-sm);
+}
+
+/* A column header: Table's .headerCell. Monospace, uppercase, 12px, faint,
+   in a header as tall as Table's (a table cell's height is its minimum). */
+.thead .th {
+  height: var(--hoop-control-height-md);
+  padding-block: var(--mantine-spacing-xs);
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-xs);
+  line-height: var(--mantine-line-height-xs);
+  text-transform: uppercase;
 }

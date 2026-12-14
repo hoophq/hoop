@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Group, Paper, Pill, SimpleGrid, Stack, Text, ThemeIcon } from '@mantine/core';
-import { ChevronDown, ChevronRight, Database, Globe, Server } from 'lucide-react';
+import { Group, Paper, Pill, SimpleGrid, Stack, Text } from '@mantine/core';
+import { ChevronDown, ChevronRight, Database, EyeOff, Globe, Server, ShieldCheck } from 'lucide-react';
 import ActionIcon from '@/components/ActionIcon';
 import ActionMenu from '@/components/ActionMenu';
+import Avatar from '@/components/Avatar';
 import Badge from '@/components/Badge';
 import Button from '@/components/Button';
 import Checkbox from '@/components/Checkbox';
@@ -104,14 +105,14 @@ function NameCell({ resource }) {
   const Icon = resource.icon;
   return (
     <Group gap="sm" wrap="nowrap">
-      <ThemeIcon variant="light" color="gray">
+      <Avatar size={32} color="indigo" variant="light">
         <Icon size={16} />
-      </ThemeIcon>
+      </Avatar>
       <Stack gap={0} miw={0}>
         <Text fw={600} truncate>
           {resource.name}
         </Text>
-        <Text size="sm" c="dimmed" truncate>
+        <Text size="xs" c="dimmed" truncate>
           {resource.description}
         </Text>
       </Stack>
@@ -239,7 +240,7 @@ function Selection() {
     setSelected((prev) => (prev.includes(name) ? prev.filter((n) => n !== name) : [...prev, name]));
 
   const columns = [
-    { key: 'select', label: 'Select', width: 'max-content', labelHidden: true },
+    { key: 'select', label: 'Select', width: 'max-content', labelHidden: true, control: 'checkbox' },
     { key: 'name', label: 'Name', width: 'minmax(0, 2fr)' },
     { key: 'type', label: 'Type', width: 'minmax(0, 1fr)' },
     { key: 'status', label: 'Status', width: 'max-content' },
@@ -298,7 +299,7 @@ function Expandable() {
   const toggle = (name) => setOpen((prev) => (prev.includes(name) ? prev.filter((n) => n !== name) : [...prev, name]));
 
   const columns = [
-    { key: 'toggle', label: 'Details', width: 'max-content', labelHidden: true },
+    { key: 'toggle', label: 'Details', width: 'max-content', labelHidden: true, control: 'toggle' },
     { key: 'name', label: 'Name', width: 'minmax(0, 2fr)' },
     { key: 'roles', label: 'Resource Roles', width: 'minmax(0, 1fr)' },
     { key: 'status', label: 'Status', width: 'max-content' },
@@ -368,32 +369,43 @@ function Expandable() {
   );
 }
 
+const LIST_ITEMS = [
+  { name: 'Block DROP TABLE', kind: 'Guardrail', Icon: ShieldCheck },
+  { name: 'Mask emails', kind: 'Live Data Masking', Icon: EyeOff },
+];
+
+function ListRows({ withIcon }) {
+  return (
+    <List aria-label={withIcon ? 'Guardrails with icons' : 'Guardrails'}>
+      {LIST_ITEMS.map(({ name, kind, Icon }) => (
+        <List.Row key={name} icon={withIcon ? <Icon size={16} /> : undefined}>
+          <List.Cell>
+            <Text fw={600}>{name}</Text>
+            <Text size="xs" c="dimmed">
+              {kind}
+            </Text>
+          </List.Cell>
+          <List.Cell>
+            <Button variant="secondary" size="sm">
+              Configure
+            </Button>
+          </List.Cell>
+        </List.Row>
+      ))}
+    </List>
+  );
+}
+
 function Rows() {
   return (
     <SubSection
       title="List"
-      description="Not a table: a short block of rows with no columns, each a name, a description and one action."
+      description="Not a table: a short block of rows with no columns, each a name, a description and one action. List.Row icon adds the item's icon before the name."
     >
-      <List aria-label="Guardrails">
-        {[
-          ['Block DROP TABLE', 'Guardrail'],
-          ['Mask emails', 'Live Data Masking'],
-        ].map(([name, kind]) => (
-          <List.Row key={name}>
-            <List.Cell>
-              <Text fw={600}>{name}</Text>
-              <Text size="sm" c="dimmed">
-                {kind}
-              </Text>
-            </List.Cell>
-            <List.Cell>
-              <Button variant="secondary" size="sm">
-                Configure
-              </Button>
-            </List.Cell>
-          </List.Row>
-        ))}
-      </List>
+      <Stack gap="lg">
+        <ListRows />
+        <ListRows withIcon />
+      </Stack>
     </SubSection>
   );
 }

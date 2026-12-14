@@ -1,4 +1,5 @@
-import { Box } from '@mantine/core'
+import { Box, rem } from '@mantine/core'
+import Avatar from '@/components/Avatar'
 import classes from './List.module.css'
 
 /**
@@ -9,7 +10,11 @@ import classes from './List.module.css'
  * panel under the row are a `Table`.
  *
  * Each direct child is a row. `List.Row` gives a padded line whose first
- * `List.Cell` takes the space; any element works. Pass `component="ul"` for
+ * `List.Cell` takes the space; any element works. `List.Row icon` puts the
+ * item's icon (a lucide icon at 16) in a round indigo tile before the cells.
+ * Text in a `List.Row` is 14px; a `Text` with its own `size` keeps it.
+ * Below the `sm` breakpoint the other cells (the action) go under the
+ * first, so the name keeps the row's width. Pass `component="ul"` for
  * a semantic list whose rows are `li`.
  */
 function List({ component = 'div', className, children, ...props }) {
@@ -24,9 +29,21 @@ function List({ component = 'div', className, children, ...props }) {
   )
 }
 
-function Row({ className, children, ...props }) {
+// The icon tile's size; the narrow layout indents the actions by it.
+const ICON_SIZE = 32
+
+function Row({ icon, className, children, ...props }) {
   return (
-    <Box className={className ? `${classes.row} ${className}` : classes.row} {...props}>
+    <Box
+      className={className ? `${classes.row} ${className}` : classes.row}
+      __vars={{ '--list-icon-size': rem(ICON_SIZE) }}
+      {...props}
+    >
+      {icon && (
+        <Avatar size={ICON_SIZE} color="indigo" variant="light" className={classes.icon} aria-hidden="true">
+          {icon}
+        </Avatar>
+      )}
       {children}
     </Box>
   )

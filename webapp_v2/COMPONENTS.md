@@ -143,22 +143,29 @@ import CodeSnippet from '@/components/CodeSnippet'
 
 ### Tables: which one
 
-**One table.** `Table` is the table of every page. Columns, a row that opens
-the item, selection and expandable rows are its variations (props), not other
-components. The design-system page shows each one (`npm run design`,
+**Every list or table of items is a `Table` or a `List`.** No page builds its
+own rows: no `.map` of `Paper`, `Flex`, `Group` or `Box` with borders between
+them, no hand-made header row. `Table` is the table of every page. Columns, a
+row that opens the item, selection and expandable rows are its variations
+(props), not other components. The design-system page shows each one (`npm run design`,
 Components, "Tables").
 
 | You show | Use |
 | --- | --- |
-| Rows of items with columns: Resources, Guardrails, Agents, sessions, users, rules, facts on a details page | `Table` |
+| Rows of items with columns, or a panel under a row: Resources, Data Masking rules, Agents, sessions, users, facts on a details page | `Table` |
 | Plain values inside a `Table` row: an item's facts in its `Table.Panel`, a few numbers in a cell | `SimpleTable` (only inside a `Table`) |
-| A short block of rows with no columns: a name, a description and one action | `List` |
+| Rows with no columns: a name, a description and one action (Guardrails) | `List`, its rows `List.Row` |
 
 `SimpleTable` is never a table of its own: outside a `Table` it throws. Some
 older pages still use it on its own with `legacyStandalone`; those files are
 listed in `test/simpleTable.test.js`, and the list only shrinks. Do not add
 one: build the table with `Table`, and when you touch one of those pages, move
 it to `Table` and take it off the list.
+
+A `List`'s rows are `List.Row` (in the file, or in a local component it
+imports, such as `GuardrailListItem`). `test/listRows.test.js` fails on a file
+that renders `List` with rows of its own; the pages that still do are listed
+there, and that list only shrinks too.
 
 ### `Table`
 The app's table. Rows are items; a cell holds anything: a name with a
@@ -183,7 +190,7 @@ const COLUMNS = [
     <Table.Row key={r.id} onClick={() => navigate(`/resources/${r.name}`)}>
       <Table.Cell column="name">
         <Text fw={600} truncate>{r.name}</Text>
-        <Text size="sm" c="dimmed" truncate>{r.description}</Text>
+        <Text size="xs" c="dimmed" truncate>{r.description}</Text>
       </Table.Cell>
       <Table.Cell column="attributes">{r.tags.map((t) => <Pill key={t}>{t}</Pill>)}</Table.Cell>
       <Table.Cell column="status"><Badge variant="active">Online</Badge></Table.Cell>
@@ -196,22 +203,30 @@ const COLUMNS = [
 </Table>
 ```
 
-- **Column**: `{ key, label, width, align, labelHidden }`. `width` is a CSS
-  grid track: `minmax(0, 2fr)` for the name, `max-content` for a badge, a
-  switch or the actions. `align: 'end'` for the actions and for numbers.
-  `labelHidden` keeps the header label for screen readers only.
+- **Column**: `{ key, label, width, align, labelHidden, control }`. `width` is
+  a CSS grid track: `minmax(0, 2fr)` for the name, `max-content` for a badge,
+  a switch or the actions. `align: 'end'` for the actions and for numbers.
+  `labelHidden` keeps the header label for screen readers only. `control`
+  sets the padding of a control column: `'checkbox'` (no end padding, so the
+  checkbox sits next to the name) or `'toggle'` (a panel's chevron: `sm` at
+  the start, none at the end, as its button has its own hit area). Any other
+  value throws.
+- **Text**: 14px in a cell and in a panel. A `Text` with no `size` is 14px
+  there; give it a `size` only to change that.
 - **A row that opens the item**: `Table.Row onClick`. Hover fill
   (`--hoop-surface-muted`), focus ring, Enter and Space. A click on a control
   in the row (a button, a link, a switch, a checkbox, a menu, anything with
   `data-list-stop`) stays the control's, and so does a click in a portal
   opened from the row. A row with no `onClick` has no hover fill.
-- **Selection**: a `max-content` checkbox column with `labelHidden`, and
+- **Selection**: a `max-content` checkbox column with `labelHidden` and
+  `control: 'checkbox'`, and
   `Table.Row selected`: the row fills one gray step darker
   (`--hoop-surface-strong`) and gets `aria-selected`; the checkbox carries the
   indigo. Bulk actions go in a `Group` above the table.
 - **Expandable rows**: `Table.Panel` inside the row, after its cells: as wide
-  as the row, for the item's facts (a `SimpleTable`), a form or a note. Render
-  it only while open. The toggle is an `ActionIcon` in the row with
+  as the row, with `lgAlt` (24px) padding, for the item's facts (a
+  `SimpleTable`), a form or a note. Render it only while open. The toggle is
+  an `ActionIcon` in a `control: 'toggle'` column with
   `aria-expanded` and `aria-controls` set to the panel's `id`.
 - **No header**: `header={false}`, for facts on a details page (a key and a
   value column) or a sample list.
@@ -221,11 +236,20 @@ const COLUMNS = [
   sideways.
 - **States**: the page draws loading, empty and error around the table
   (`PageLoader`, `EmptyState`), as on any list page.
+- **Header**: monospace (JetBrains Mono), uppercase, 12px, faint
+  (`--hoop-text-faint`). Write the label in sentence case (`label: 'Resource
+  Roles'`): the CSS sets the font and the case.
+- **The name cell**: the name `Text fw={600}` (14px), its description
+  `Text size="xs" c="dimmed"` (12px). An icon only when it tells the rows
+  apart (a resource type, a provider): a round `Avatar` (`size={32}
+  color="indigo" variant="light"`: an indigo tint, the icon in solid indigo)
+  before them, in a `Group gap="sm"`. The same icon on every row is noise:
+  leave it out (Guardrails, Data Masking).
 
 ### `SimpleTable`
 Plain values in rows and columns, **only inside a `Table`** (a `Table.Panel`
-or a `Table.Cell`). Its header looks like `Table`'s: no fill, faint, medium
-weight. It is Mantine's table, so it re-exports `Thead`, `Tbody`, `Tr`, `Th`,
+or a `Table.Cell`). Its column header looks like `Table`'s: monospace,
+uppercase, 12px, faint, no fill. A row label (`Th` in `Tbody`, a key) stays in sentence case. It is Mantine's table, so it re-exports `Thead`, `Tbody`, `Tr`, `Th`,
 `Td` and `Caption`. `scrollable` lets a wide one scroll sideways on a phone.
 ```jsx
 import SimpleTable from '@/components/SimpleTable'
@@ -249,20 +273,31 @@ import SimpleTable from '@/components/SimpleTable'
 ```
 > The wrapper's CSS already sets the header size and weight on every `th`. Do not wrap the content in `<Text>`.
 
+Its spacing, text size and lines are `Table`'s: a 40px header with 10px × 16px
+header cells, 12px × 16px cells, 14px text, a header line in the frame's color
+and lighter lines between rows. `verticalSpacing` and `horizontalSpacing` throw:
+a call site does not change them.
+
 ### `List`
 A short block of rows with no columns (a name, a description and one action).
 It draws the outer border, the corners and the line between rows from
 `--hoop-list-radius` and `--hoop-list-border`; a row draws none of them and
 takes no first/last flag. `List.Row` is a padded line whose first `List.Cell`
-takes the space; any element works as a row. More than a name and one action,
+takes the space; any element works as a row. `List.Row icon={<ShieldCheck
+size={16} />}` puts the item's icon in a round indigo tile before the cells,
+as in a `Table` name cell. Give one only when the icons tell the rows apart;
+the same icon on every row is noise. Text in a
+`List.Row` is 14px: the name `Text fw={600}`, the description `Text size="xs"
+c="dimmed"`. Below `sm` (48em) a row's action goes to a second line,
+under the text, so the name keeps the row's width. More than a name and one action,
 selection or a panel: use `Table`.
 
 ```jsx
 import List from '@/components/List'
 
 <List>
-  <List.Row>
-    <List.Cell><Text fw={600}>Block DROP TABLE</Text><Text size="sm" c="dimmed">Guardrail</Text></List.Cell>
+  <List.Row icon={<ShieldCheck size={16} />}>
+    <List.Cell><Text fw={600}>Block DROP TABLE</Text><Text size="xs" c="dimmed">Guardrail</Text></List.Cell>
     <List.Cell><Button variant="secondary" size="sm">Configure</Button></List.Cell>
   </List.Row>
 </List>

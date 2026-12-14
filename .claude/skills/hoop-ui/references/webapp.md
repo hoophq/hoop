@@ -151,7 +151,8 @@ it.
 - **Forms** sit on the page: `Stack gap="xxlAlt"` of `SectionRow`, fields in
   `Stack gap="md"`. No card or border around the fields. Long form:
   `FormFooter`.
-- **One table.** Rows of items with columns are a `Table`
+- **One table.** Every list or table of items is a `Table` or a `List`; a
+  page never builds its own rows. Rows of items with columns are a `Table`
   (`@/components/Table`): `<Table columns>`, `Table.Row`, `Table.Cell
   column="…"`. A row that opens the item (`onClick`), selection
   (`selected`) and expandable rows (`Table.Panel`) are its variations.
@@ -159,7 +160,15 @@ it.
   its panel); outside one it throws, and `legacyStandalone` is for the old
   pages in `test/simpleTable.test.js` only. A short block of rows with no
   columns (a name, a description, one action) is a `List`. A row draws no
-  border, corner or first/last flag: the component does. Row actions: `ActionMenu` (right), or `size="sm"`
+  border, corner or first/last flag: the component does. The header is
+  monospace and uppercase from the CSS: write a column label in sentence
+  case. Text in a cell or a `List.Row` is 14px with no `size`; set one only
+  to change it. The name cell: the name `fw={600}`, its description
+  `size="xs" c="dimmed"`. An icon only when it tells the rows apart (the same
+  icon on every row is noise): a round indigo `Avatar` (`size={32}
+  color="indigo" variant="light"`; `List.Row icon` draws it), not a
+  `ThemeIcon`. A checkbox column takes `control: 'checkbox'`, a panel's
+  chevron column `control: 'toggle'`. Row actions: `ActionMenu` (right), or `size="sm"`
   `variant="secondary"` buttons ("Edit", "Configure"), never a subtle text
   button. Filters (`ValueFilter`, `AsyncValueFilter`) and a
   search field in a `Group gap="sm"` above the list, at the standard control
@@ -304,8 +313,9 @@ label in `gatewayNav.js` decides. One page uses one name.
 - [ ] Indigo is not used for a status. No status by color alone.
 - [ ] Title from the sidebar label, one dimmed description line.
 - [ ] Form fields sit on the page, in `SectionRow`. No card in a card.
-- [ ] Every table is a `Table`. `SimpleTable` only inside a `Table`, never
-      `legacyStandalone` in a new file.
+- [ ] Every list or table of items is a `Table` or a `List` (rows
+      `List.Row`), no rows built by hand. `SimpleTable` only inside a
+      `Table`, never `legacyStandalone` in a new file.
 - [ ] Loading, empty, error and data states exist.
 - [ ] Every icon-only button has a `Tooltip`.
 - [ ] Words match the copy table. Buttons start with a verb. No "Learn

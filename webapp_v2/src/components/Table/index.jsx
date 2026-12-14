@@ -4,6 +4,8 @@ import classes from './Table.module.css'
 import { TableContext } from './context'
 import { rowOwnsClick } from './rowClick'
 
+const CONTROLS = ['checkbox', 'toggle']
+
 /**
  * The app's table. Rows are items (a Resource, a Guardrail, an Agent, a
  * session) and a cell holds anything: a name with a description, badges,
@@ -20,10 +22,13 @@ import { rowOwnsClick } from './rowClick'
  * inside a Table.
  *
  * `columns` is required: `{ key, label, width = 'minmax(0, 1fr)', align =
- * 'start', labelHidden }`. `width` is a CSS grid track: `minmax(0, 2fr)` for
- * the name, `max-content` for a badge, a switch or the actions.
- * `labelHidden` keeps the label for screen readers only (an actions or a
- * checkbox column). A cell goes to its column by key (`Table.Cell
+ * 'start', labelHidden, control }`. `width` is a CSS grid track:
+ * `minmax(0, 2fr)` for the name, `max-content` for a badge, a switch or the
+ * actions. `labelHidden` keeps the label for screen readers only (an actions
+ * or a checkbox column). `control: 'checkbox'` (selection) or `'toggle'`
+ * (a panel's chevron) sets that column's padding.
+ *
+ * Text in a cell is 14px; a `Text` with its own `size` keeps it. A cell goes to its column by key (`Table.Cell
  * column="status"`), not by order; a key that is not in `columns` throws.
  * Below the `sm` breakpoint the header goes and each row stacks its cells,
  * each under its column label (not the first labelled column's, which is
@@ -36,6 +41,11 @@ function Table({ columns, header = true, className, children, ...props }) {
   const index = new Map(columns.map((column, i) => [column.key, i]))
   if (index.size !== columns.length || index.has(undefined)) {
     throw new Error('Table: every column needs a unique `key`.')
+  }
+  for (const column of columns) {
+    if (column.control !== undefined && !CONTROLS.includes(column.control)) {
+      throw new Error(`Table: column "${column.key}" has control "${column.control}"; use ${CONTROLS.join(' or ')}.`)
+    }
   }
   // The item's own column (its name): a stacked row shows no label over it.
   const primary = columns.findIndex((column) => !column.labelHidden)
@@ -56,6 +66,7 @@ function Table({ columns, header = true, className, children, ...props }) {
                 role="columnheader"
                 className={classes.headerCell}
                 data-align={column.align ?? 'start'}
+                data-control={column.control}
                 __vars={{ '--table-cell-column': String(i + 1) }}
               >
                 <span className={column.labelHidden ? classes.visuallyHidden : undefined}>{column.label}</span>
@@ -133,6 +144,7 @@ function Cell({ column, align, className, children, ...props }) {
       role="cell"
       className={className ? `${classes.cell} ${className}` : classes.cell}
       data-align={align ?? spec.align ?? 'start'}
+      data-control={spec.control}
       __vars={{ '--table-cell-column': String(i + 1) }}
       {...props}
     >

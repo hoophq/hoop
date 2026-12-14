@@ -491,7 +491,9 @@ export const theme = createTheme({
   },
 
   fontFamily: "'Inter Variable', Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', system-ui, sans-serif",
-  fontFamilyMonospace: "Menlo, Consolas, 'Bitstream Vera Sans Mono', monospace",
+  // JetBrains Mono, bundled in themeStyles.js; the rest is the fallback while
+  // it loads.
+  fontFamilyMonospace: "'JetBrains Mono Variable', 'JetBrains Mono', Menlo, Consolas, monospace",
   white: "#FBFCFD",
   black: "#212529",
 

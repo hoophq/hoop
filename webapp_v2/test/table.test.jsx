@@ -118,6 +118,24 @@ describe('Table', () => {
     expect(() => render(<Table columns={[{ key: 'a' }, { key: 'a' }]} />)).toThrow(/unique `key`/)
   })
 
+  it('marks a control column on its header and its cells', () => {
+    const columns = [{ key: 'select', label: 'Select', labelHidden: true, control: 'checkbox' }, ...COLUMNS]
+    const html = render(
+      <Table columns={columns}>
+        <Table.Row>
+          <Table.Cell column="select">x</Table.Cell>
+        </Table.Row>
+      </Table>
+    )
+    expect(html.match(/data-control="checkbox"/g)).toHaveLength(2)
+  })
+
+  it('throws on a control it does not know', () => {
+    expect(() => render(<Table columns={[{ key: 'pick', label: 'Pick', control: 'radio' }]} />)).toThrow(
+      /column "pick" has control "radio"; use checkbox or toggle/
+    )
+  })
+
   it('throws on a cell whose column is not in columns', () => {
     expect(() =>
       render(
@@ -156,6 +174,11 @@ describe('SimpleTable', () => {
   it('renders on its own only with legacyStandalone', () => {
     expect(render(<SimpleTable legacyStandalone />)).toContain('<table')
   })
+
+  it("throws on a spacing prop: its spacing is Table's", () => {
+    expect(() => render(<SimpleTable legacyStandalone verticalSpacing="md" />)).toThrow(/remove verticalSpacing/)
+    expect(() => render(<SimpleTable legacyStandalone horizontalSpacing="xs" />)).toThrow(/remove horizontalSpacing/)
+  })
 })
 
 describe('List', () => {
@@ -168,6 +191,26 @@ describe('List', () => {
     )
     expect(html).toContain('<div>pg-prod</div><div>mysql-billing</div>')
     expect(html).not.toContain('role="table"')
+  })
+
+  it('draws a row icon in a round tile only when given one', () => {
+    const withIcon = render(
+      <List>
+        <List.Row icon={<svg data-testid="icon" />}>
+          <List.Cell>pg-prod</List.Cell>
+        </List.Row>
+      </List>
+    )
+    expect(withIcon).toContain('mantine-Avatar-root')
+    expect(withIcon).toContain('data-testid="icon"')
+    const without = render(
+      <List>
+        <List.Row>
+          <List.Cell>pg-prod</List.Cell>
+        </List.Row>
+      </List>
+    )
+    expect(without).not.toContain('mantine-Avatar-root')
   })
 })
 

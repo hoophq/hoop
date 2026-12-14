@@ -138,7 +138,7 @@ export default function ListenersTable({ sidecar, onAdd, onEdit }) {
       ) : rows.length === 0 ? (
         <EmptyState compact title="No listeners match your search" description="Try clearing the search above." />
       ) : (
-        <SimpleTable legacyStandalone scrollable verticalSpacing="md">
+        <SimpleTable legacyStandalone scrollable>
           <SimpleTable.Thead>
             <SimpleTable.Tr>
               <SimpleTable.Th aria-label="Expand" w={40} />

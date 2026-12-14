@@ -89,7 +89,7 @@ function UserCell({ session }) {
 
 export default function SessionsTable({ sessions, onOpen }) {
   return (
-    <SimpleTable legacyStandalone verticalSpacing="md" highlightOnHover scrollable>
+    <SimpleTable legacyStandalone highlightOnHover scrollable>
       <SimpleTable.Thead>
         <SimpleTable.Tr>
           <SimpleTable.Th>User</SimpleTable.Th>
