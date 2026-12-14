@@ -287,6 +287,9 @@ func TestFirstRunObserverReportsTheURLAndEachVisit(t *testing.T) {
 		t.Errorf("visits = %d, want 2 (the favicon fetch is not a visit)", got)
 	}
 
+	// A request can leave a spare dialed conn in the client pool. The
+	// server holds it as new for 5s, as long as the Shutdown timeout.
+	client.CloseIdleConnections()
 	cancel()
 	select {
 	case err := <-done:
