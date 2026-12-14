@@ -3,7 +3,7 @@ import { Check, Clock2, EyeOff, ShieldX } from 'lucide-react'
 import Avatar from '@/components/Avatar'
 import Badge from '@/components/Badge'
 import RuleTrafficBadge from '@/components/RuleTrafficBadge'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import Tooltip from '@/components/Tooltip'
 import { formatFullDate } from '@/utils/datetime'
 import { TRAFFIC_SIDECAR } from '@/utils/ruleTraffic'
@@ -89,25 +89,25 @@ function UserCell({ session }) {
 
 export default function SessionsTable({ sessions, onOpen }) {
   return (
-    <Table verticalSpacing="md" highlightOnHover scrollable>
-      <Table.Thead>
-        <Table.Tr>
-          <Table.Th>User</Table.Th>
-          <Table.Th>Source</Table.Th>
-          <Table.Th>Verdict</Table.Th>
-          <Table.Th>Started</Table.Th>
-        </Table.Tr>
-      </Table.Thead>
-      <Table.Tbody>
+    <SimpleTable legacyStandalone verticalSpacing="md" highlightOnHover scrollable>
+      <SimpleTable.Thead>
+        <SimpleTable.Tr>
+          <SimpleTable.Th>User</SimpleTable.Th>
+          <SimpleTable.Th>Source</SimpleTable.Th>
+          <SimpleTable.Th>Verdict</SimpleTable.Th>
+          <SimpleTable.Th>Started</SimpleTable.Th>
+        </SimpleTable.Tr>
+      </SimpleTable.Thead>
+      <SimpleTable.Tbody>
         {sessions.map((s) => (
-          <Table.Tr key={s.id} className={classes.row} onClick={() => onOpen(s)}>
-            <Table.Td miw={200}>
+          <SimpleTable.Tr key={s.id} className={classes.row} onClick={() => onOpen(s)}>
+            <SimpleTable.Td miw={200}>
               <UserCell session={s} />
-            </Table.Td>
-            <Table.Td miw={280}>
+            </SimpleTable.Td>
+            <SimpleTable.Td miw={280}>
               <SourceCell session={s} onOpen={onOpen} />
-            </Table.Td>
-            <Table.Td miw={180}>
+            </SimpleTable.Td>
+            <SimpleTable.Td miw={180}>
               <Group gap="xs">
                 <VerdictBadge session={s} />
                 {isLive(s) && (
@@ -116,15 +116,15 @@ export default function SessionsTable({ sessions, onOpen }) {
                   </Badge>
                 )}
               </Group>
-            </Table.Td>
-            <Table.Td miw={160}>
+            </SimpleTable.Td>
+            <SimpleTable.Td miw={160}>
               <Text size="xs" c="dimmed">
                 {formatFullDate(s.start_date)}
               </Text>
-            </Table.Td>
-          </Table.Tr>
+            </SimpleTable.Td>
+          </SimpleTable.Tr>
         ))}
-      </Table.Tbody>
-    </Table>
+      </SimpleTable.Tbody>
+    </SimpleTable>
   )
 }

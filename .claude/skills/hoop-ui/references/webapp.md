@@ -20,7 +20,8 @@ Reference pages to copy from:
 
 | You build | Open |
 | --- | --- |
-| A list page | `pages/Guardrails/index.jsx`, `pages/Agents/index.jsx` for the page; rows from `List` or `Table` (section 4), not their row code |
+| A list page | `pages/Guardrails/index.jsx`, `pages/Agents/index.jsx` for the page; rows from `List` (section 4), not their row code |
+| A table of any kind | `design-system/Tables.jsx` (`npm run design`, Components, "Tables"): `Table` with a row that opens the item, selection and panels; `SimpleTable` inside a panel |
 | A create or edit form | `pages/Guardrails/Create/GuardrailForm.jsx`, `pages/Agents/Create/index.jsx` |
 | A details page | `pages/Sidecars/Details/index.jsx` |
 
@@ -92,8 +93,9 @@ Nav items are square, from `--hoop-nav-radius` (0): the sidebar items, the
 header user button, their hover and active fill. An open group keeps the
 weight and color of every other item; only the current page is bold.
 
-Lists are square. `List` and `Table` take their corners and lines from
-`--hoop-list-radius` (0) and `--hoop-list-border`. A page never sets them.
+Tables and lists are square. `Table`, `SimpleTable` and `List` take their
+corners and lines from `--hoop-list-radius` (0) and `--hoop-list-border`. A
+page never sets them.
 
 Fields are always square. Every input, select and textarea takes its corners
 from `--hoop-field-radius` (0), and so do `SourcedInput` and the `field`
@@ -149,10 +151,15 @@ it.
 - **Forms** sit on the page: `Stack gap="xxlAlt"` of `SectionRow`, fields in
   `Stack gap="md"`. No card or border around the fields. Long form:
   `FormFooter`.
-- **Lists:** one `Table`, or one `List` (`@/components/List`). Use `List`
-  when each item has a name, a description and one action. Use `Table` when
-  items have many columns. A row draws no border, corner or first/last flag:
-  `List` does. Row actions: `ActionMenu` (right), or `size="sm"`
+- **One table.** Rows of items with columns are a `Table`
+  (`@/components/Table`): `<Table columns>`, `Table.Row`, `Table.Cell
+  column="…"`. A row that opens the item (`onClick`), selection
+  (`selected`) and expandable rows (`Table.Panel`) are its variations.
+  `SimpleTable` shows plain values only inside a `Table` (an item's facts in
+  its panel); outside one it throws, and `legacyStandalone` is for the old
+  pages in `test/simpleTable.test.js` only. A short block of rows with no
+  columns (a name, a description, one action) is a `List`. A row draws no
+  border, corner or first/last flag: the component does. Row actions: `ActionMenu` (right), or `size="sm"`
   `variant="secondary"` buttons ("Edit", "Configure"), never a subtle text
   button. Filters (`ValueFilter`, `AsyncValueFilter`) and a
   search field in a `Group gap="sm"` above the list, at the standard control
@@ -168,7 +175,8 @@ it.
 - **Back link** on a form or details page: `Button variant="subtle"
   size="sm"` with `leftSection={<ArrowLeft size={16} />}`, above the title.
 - **Details page:** back link, `Title order={1}` with the item name, sections with
-  `Title order={2}`. Facts in a key/value `Table`. More than three sections:
+  `Title order={2}`. Facts in a key/value `Table` (`header={false}`, a key
+  and a value column). More than three sections:
   `Tabs`.
 - **Modals:** `Modal` from `@/components/Modal`. A delete or an action that
   cannot be undone: `ConfirmDialog` with `danger`.
@@ -296,6 +304,8 @@ label in `gatewayNav.js` decides. One page uses one name.
 - [ ] Indigo is not used for a status. No status by color alone.
 - [ ] Title from the sidebar label, one dimmed description line.
 - [ ] Form fields sit on the page, in `SectionRow`. No card in a card.
+- [ ] Every table is a `Table`. `SimpleTable` only inside a `Table`, never
+      `legacyStandalone` in a new file.
 - [ ] Loading, empty, error and data states exist.
 - [ ] Every icon-only button has a `Tooltip`.
 - [ ] Words match the copy table. Buttons start with a verb. No "Learn

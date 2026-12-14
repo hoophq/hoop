@@ -14,3 +14,19 @@
 .root > * + * {
   border-top: 1px solid var(--hoop-list-border);
 }
+
+/* List.Row: a padded line of cells; the first takes the space. */
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-md);
+  padding: var(--mantine-spacing-md);
+}
+
+.cell {
+  min-width: 0;
+}
+
+.row > .cell:first-child {
+  flex: 1;
+}

@@ -3,7 +3,7 @@ import Checkbox from '@/components/Checkbox'
 import Select from '@/components/Select'
 import TextInput from '@/components/TextInput'
 import TagsInput from '@/components/TagsInput'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import RuleTableControls from '@/components/RuleTableControls'
 import { makeRowOps } from '@/utils/rowOps'
 import {
@@ -23,30 +23,30 @@ export default function PromptsTable({
 
   return (
     <Stack gap="md">
-      <Table>
-        <Table.Thead>
-          <Table.Tr>
-            {selectMode && <Table.Th w={40} />}
-            <Table.Th>Label</Table.Th>
-            <Table.Th>Jira Field</Table.Th>
-            <Table.Th>Type</Table.Th>
-            <Table.Th>Description (Optional)</Table.Th>
-            <Table.Th w={100}>Required</Table.Th>
-          </Table.Tr>
-        </Table.Thead>
-        <Table.Tbody>
+      <SimpleTable legacyStandalone>
+        <SimpleTable.Thead>
+          <SimpleTable.Tr>
+            {selectMode && <SimpleTable.Th w={40} />}
+            <SimpleTable.Th>Label</SimpleTable.Th>
+            <SimpleTable.Th>Jira Field</SimpleTable.Th>
+            <SimpleTable.Th>Type</SimpleTable.Th>
+            <SimpleTable.Th>Description (Optional)</SimpleTable.Th>
+            <SimpleTable.Th w={100}>Required</SimpleTable.Th>
+          </SimpleTable.Tr>
+        </SimpleTable.Thead>
+        <SimpleTable.Tbody>
           {ops.visible.map((row) => (
-            <Table.Tr key={row.id}>
+            <SimpleTable.Tr key={row.id}>
               {selectMode && (
-                <Table.Td>
+                <SimpleTable.Td>
                   <Checkbox
                     checked={!!row.selected}
                     onChange={() => ops.toggleSelect(row.id)}
                     aria-label="Select rule"
                   />
-                </Table.Td>
+                </SimpleTable.Td>
               )}
-              <Table.Td>
+              <SimpleTable.Td>
                 <TextInput
                   placeholder="e.g. Employee ID"
                   value={row.label}
@@ -54,8 +54,8 @@ export default function PromptsTable({
                     ops.patchRow(row.id, { label: e.currentTarget.value })
                   }
                 />
-              </Table.Td>
-              <Table.Td>
+              </SimpleTable.Td>
+              <SimpleTable.Td>
                 <TextInput
                   placeholder="e.g. customfield_0410"
                   value={row.jira_field}
@@ -63,8 +63,8 @@ export default function PromptsTable({
                     ops.patchRow(row.id, { jira_field: e.currentTarget.value })
                   }
                 />
-              </Table.Td>
-              <Table.Td w={row.field_type === 'select' ? 256 : undefined}>
+              </SimpleTable.Td>
+              <SimpleTable.Td w={row.field_type === 'select' ? 256 : undefined}>
                 <Stack gap="xs">
                   <Select
                     placeholder="Select type"
@@ -84,8 +84,8 @@ export default function PromptsTable({
                     />
                   )}
                 </Stack>
-              </Table.Td>
-              <Table.Td>
+              </SimpleTable.Td>
+              <SimpleTable.Td>
                 <TextInput
                   placeholder="e.g. customfield_0410"
                   value={row.description}
@@ -93,8 +93,8 @@ export default function PromptsTable({
                     ops.patchRow(row.id, { description: e.currentTarget.value })
                   }
                 />
-              </Table.Td>
-              <Table.Td>
+              </SimpleTable.Td>
+              <SimpleTable.Td>
                 <Select
                   data={REQUIRED_OPTIONS}
                   value={String(row.required)}
@@ -102,11 +102,11 @@ export default function PromptsTable({
                   comboboxProps={{ withinPortal: true }}
                   aria-label="Required"
                 />
-              </Table.Td>
-            </Table.Tr>
+              </SimpleTable.Td>
+            </SimpleTable.Tr>
           ))}
-        </Table.Tbody>
-      </Table>
+        </SimpleTable.Tbody>
+      </SimpleTable>
 
       <RuleTableControls
         onAdd={() => ops.addRow()}

@@ -40,6 +40,7 @@ import ValueFilter from '@/components/ValueFilter';
 import EmptyState from '@/layout/EmptyState';
 import { showSnackbar } from '@/utils/snackbar';
 import ButtonPlayground from './ButtonPlayground';
+import Tables from './Tables';
 import { Example, Section, SubSection } from './parts';
 
 // The app's components, from src/components (Paper, Divider, ThemeIcon and
@@ -420,6 +421,13 @@ const ROWS = [
   { name: 'mongo-events', type: 'MongoDB', status: 'inactive', label: 'Offline' },
 ];
 
+const LIST_PAGE_COLUMNS = [
+  { key: 'name', label: 'Name', width: 'minmax(0, 2fr)' },
+  { key: 'type', label: 'Type', width: 'minmax(0, 1fr)' },
+  { key: 'status', label: 'Status', width: 'max-content' },
+  { key: 'actions', label: 'Actions', width: 'max-content', align: 'end', labelHidden: true },
+];
+
 function Composed() {
   const [page, setPage] = useState(1);
   const [resource, setResource] = useState(null);
@@ -450,38 +458,30 @@ function Composed() {
               onClear={() => setResource(null)}
             />
           </Group>
-          <Table>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Name</Table.Th>
-                <Table.Th>Type</Table.Th>
-                <Table.Th>Status</Table.Th>
-                <Table.Th />
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {ROWS.map((row) => (
-                <Table.Tr key={row.name}>
-                  <Table.Td>{row.name}</Table.Td>
-                  <Table.Td>{row.type}</Table.Td>
-                  <Table.Td>
-                    <Badge variant={row.status}>{row.label}</Badge>
-                  </Table.Td>
-                  <Table.Td>
-                    <Group justify="flex-end" gap="sm">
-                      <Button variant="secondary" size="sm">
-                        Configure
-                      </Button>
-                      <ActionMenu>
-                        <ActionMenu.Item>Test connection</ActionMenu.Item>
-                        <ActionMenu.Divider />
-                        <ActionMenu.Item danger>Delete</ActionMenu.Item>
-                      </ActionMenu>
-                    </Group>
-                  </Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
+          <Table columns={LIST_PAGE_COLUMNS} aria-label="Resources">
+            {ROWS.map((row) => (
+              <Table.Row key={row.name} onClick={() => {}}>
+                <Table.Cell column="name">
+                  <Text fw={600}>{row.name}</Text>
+                </Table.Cell>
+                <Table.Cell column="type">{row.type}</Table.Cell>
+                <Table.Cell column="status">
+                  <Badge variant={row.status}>{row.label}</Badge>
+                </Table.Cell>
+                <Table.Cell column="actions">
+                  <Group gap="sm" wrap="nowrap">
+                    <Button variant="secondary" size="sm">
+                      Configure
+                    </Button>
+                    <ActionMenu>
+                      <ActionMenu.Item>Test connection</ActionMenu.Item>
+                      <ActionMenu.Divider />
+                      <ActionMenu.Item danger>Delete</ActionMenu.Item>
+                    </ActionMenu>
+                  </Group>
+                </Table.Cell>
+              </Table.Row>
+            ))}
           </Table>
           <Group justify="flex-end">
             <Pagination total={3} value={page} onChange={setPage} />
@@ -546,6 +546,7 @@ export default function Components() {
       <Inputs />
       <Status />
       <Structure />
+      <Tables />
       <Composed />
     </Stack>
   );

@@ -187,6 +187,10 @@ and avoids the cycle a call from `useAuthStore` would create. Live examples:
 
 When something in `pages/[Page]/components/` starts getting reused outside the page, graduate it to `src/components/` (and update `COMPONENTS.md`).
 
+### Tables — one `Table`
+- **`Table`** (`@/components/Table`) is the table of every page: `<Table columns>` with `Table.Row` and `Table.Cell column="…"`. A row that opens the item (`onClick`), selection (`selected`) and expandable rows (`Table.Panel`) are its variations, not other components.
+- **`SimpleTable`** (`@/components/SimpleTable`) shows plain values only inside a `Table` (an item's facts in its panel). Outside one it throws; never pass `legacyStandalone` in a new file (`test/simpleTable.test.js`). **`List`** is a short block of rows with no columns. Full rule: `COMPONENTS.md`, "Tables: which one".
+
 ### Layout
 - `src/layout/` = App shell infrastructure (Layout, Header, Sidebar, PageLayout, EmptyState)
 - These are not generic reusable components, but structural elements that define the app shell
@@ -439,7 +443,7 @@ var(--mantine-spacing-xs | sm | md | lg | xl)
 /* Colors come from the theme. A surface is a component (Paper variant,
    Divider, Alert, CodeSnippet) whose theme sets its color; a CSS Module names
    no color unless it draws a one-off effect. Where no component fits, use the
-   role tokens below, never gray-N (the gray scale starts at Radix step 3;
+   role tokens below, never gray-N (the theme's gray-N is Radix slate N+3;
    CLJS_PATTERNS.md has the mapping). */
 var(--hoop-surface-subtle | muted | strong | raised)
 var(--hoop-border-subtle | divider | strong | selected)

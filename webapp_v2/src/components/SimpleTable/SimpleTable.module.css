@@ -1,0 +1,25 @@
+.surface {
+  border: 1px solid var(--hoop-list-border);
+  border-radius: var(--hoop-list-radius);
+  overflow: hidden;
+}
+
+/* Opt-in, via the `scrollable` prop. Overflow is the documented CSS-Module
+   exception: no Mantine style prop expresses it. */
+.scrollable {
+  overflow-x: auto;
+}
+
+/* The header and the row labels look like Table's column header
+   (Table.module.css, .headerCell): no fill, faint, medium weight. Keep the
+   two in step. */
+.thead {
+  background-color: transparent;
+}
+
+/* Applies to both column headers (thead th) and row headers (tbody th) */
+.th {
+  color: var(--hoop-text-faint);
+  font-weight: 500;
+  font-size: var(--mantine-font-size-sm);
+}

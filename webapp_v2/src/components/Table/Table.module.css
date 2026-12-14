@@ -1,22 +1,170 @@
-.surface {
+/* One grid; the header and each row are subgrids, so every row's cells line
+   up with the header whatever they hold. --table-columns is set by Table
+   from `columns`. The frame and corners come from the list tokens, like
+   List and SimpleTable. */
+.root {
+  display: grid;
+  grid-template-columns: var(--table-columns);
   border: 1px solid var(--hoop-list-border);
   border-radius: var(--hoop-list-radius);
-  overflow: hidden;
+  overflow: clip;
+  background-color: var(--mantine-color-body);
 }
 
-/* Opt-in, via the `scrollable` prop. Overflow is the documented CSS-Module
-   exception: no Mantine style prop expresses it. */
-.scrollable {
-  overflow-x: auto;
+.header,
+.row {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  align-items: center;
 }
 
-.thead {
-  background-color: var(--mantine-color-gray-0);
+.header {
+  min-height: var(--hoop-control-height-md);
 }
 
-/* Applies to both column headers (thead th) and row headers (tbody th) */
-.th {
-  color: var(--mantine-color-text);
-  font-weight: 700;
+/* The frame holds the block; the lines between rows are lighter and only
+   part the items. */
+.header + .row {
+  border-top: 1px solid var(--hoop-list-border);
+}
+
+.row + .row {
+  border-top: 1px solid var(--hoop-border-divider);
+}
+
+/* SimpleTable takes the same header (SimpleTable.module.css): keep the two
+   in step. */
+.headerCell {
+  grid-column: var(--table-cell-column);
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-md);
   font-size: var(--mantine-font-size-sm);
+  font-weight: 500;
+  line-height: var(--mantine-line-height-sm);
+  color: var(--hoop-text-faint);
+}
+
+.cell {
+  grid-column: var(--table-cell-column);
+  min-width: 0;
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+}
+
+.headerCell[data-align='end'],
+.cell[data-align='end'] {
+  display: flex;
+  justify-content: flex-end;
+  text-align: end;
+}
+
+.headerCell[data-align='center'],
+.cell[data-align='center'] {
+  display: flex;
+  justify-content: center;
+  text-align: center;
+}
+
+/* ---- States. Each one is one gray step on the one before it: rest,
+   hover, selected, selected and hovered. Only colors move. ---- */
+
+.row {
+  transition: background-color var(--hoop-motion-out) var(--hoop-ease);
+}
+
+.row[data-interactive] {
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .row[data-interactive]:hover {
+    background-color: var(--hoop-surface-muted);
+    transition-duration: var(--hoop-motion-in);
+  }
+
+  .row[data-interactive][data-selected]:hover {
+    background-color: var(--hoop-surface-strong-hover);
+  }
+}
+
+.row[data-selected] {
+  background-color: var(--hoop-surface-strong);
+}
+
+.row[data-interactive]:focus-visible {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: -2px;
+}
+
+/* ---- The panel under a row: as wide as the row, on a subtle surface so it
+   reads as part of the item above it. ---- */
+
+.panel {
+  grid-column: 1 / -1;
+  padding: var(--mantine-spacing-md);
+  border-top: 1px solid var(--hoop-border-divider);
+  background-color: var(--hoop-surface-subtle);
+  cursor: auto;
+}
+
+.stackedLabel {
+  display: none;
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- Narrow: no header; each row stacks its cells, each under its column
+   label. Nothing scrolls sideways. ---- */
+
+@media (max-width: $mantine-breakpoint-sm) {
+  .root {
+    display: block;
+  }
+
+  .header {
+    display: none;
+  }
+
+  .row {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--mantine-spacing-xs);
+    padding: var(--mantine-spacing-md);
+  }
+
+  .row + .row {
+    border-top-color: var(--hoop-list-border);
+  }
+
+  .header + .row {
+    border-top: 0;
+  }
+
+  .cell {
+    padding: 0;
+  }
+
+  .cell[data-align] {
+    display: block;
+    text-align: start;
+  }
+
+  .stackedLabel {
+    display: block;
+    font-size: var(--mantine-font-size-xs);
+    line-height: var(--mantine-line-height-xs);
+    color: var(--hoop-text-faint);
+    margin-bottom: var(--mantine-spacing-xsAlt);
+  }
+
+  .panel {
+    margin: var(--mantine-spacing-xs) calc(var(--mantine-spacing-md) * -1) calc(var(--mantine-spacing-md) * -1);
+  }
 }

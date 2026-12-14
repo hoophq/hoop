@@ -115,6 +115,67 @@
   border-radius: var(--sample-radius);
 }
 
+/* ---- Gray scale: the stacking demo and the ink samples ---- */
+
+.grayStack {
+  padding: var(--mantine-spacing-mdAlt);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.grayStack[data-step='card'] {
+  background: var(--hoop-card-bg);
+  border: 1px solid var(--hoop-list-border);
+}
+
+.grayStack[data-step='0'],
+.grayState[data-step='0'] {
+  background: var(--mantine-color-gray-0);
+}
+
+.grayStack[data-step='1'],
+.grayState[data-step='1'] {
+  background: var(--mantine-color-gray-1);
+}
+
+.grayStack[data-step='2'],
+.grayState[data-step='2'] {
+  background: var(--mantine-color-gray-2);
+}
+
+.grayStack[data-step='3'] {
+  background: var(--mantine-color-gray-3);
+}
+
+.grayStates {
+  flex: 1;
+  min-width: 14rem;
+  border: 1px solid var(--hoop-list-border);
+  background: var(--hoop-card-bg);
+}
+
+.grayState {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--mantine-spacing-md);
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
+}
+
+.grayState + .grayState {
+  border-top: 1px solid var(--hoop-border-divider);
+}
+
+.grayInkRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--mantine-spacing-md);
+  padding: var(--mantine-spacing-xsAlt) 0;
+  background: var(--mantine-color-body);
+}
+
 /* ---- Button playground: variant menu | canvas and controls | spec ---- */
 
 .playground {

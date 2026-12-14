@@ -141,56 +141,134 @@ import CodeSnippet from '@/components/CodeSnippet'
 <CodeSnippet code={mcpConfigJson} variant="gray" />
 ```
 
+### Tables: which one
+
+**One table.** `Table` is the table of every page. Columns, a row that opens
+the item, selection and expandable rows are its variations (props), not other
+components. The design-system page shows each one (`npm run design`,
+Components, "Tables").
+
+| You show | Use |
+| --- | --- |
+| Rows of items with columns: Resources, Guardrails, Agents, sessions, users, rules, facts on a details page | `Table` |
+| Plain values inside a `Table` row: an item's facts in its `Table.Panel`, a few numbers in a cell | `SimpleTable` (only inside a `Table`) |
+| A short block of rows with no columns: a name, a description and one action | `List` |
+
+`SimpleTable` is never a table of its own: outside a `Table` it throws. Some
+older pages still use it on its own with `legacyStandalone`; those files are
+listed in `test/simpleTable.test.js`, and the list only shrinks. Do not add
+one: build the table with `Table`, and when you touch one of those pages, move
+it to `Table` and take it off the list.
+
+### `Table`
+The app's table. Rows are items; a cell holds anything: a name with a
+description, badges, `Pill`s, an avatar, a `Switch`, buttons, an `ActionMenu`.
+Cells line up with the header whatever they hold (a CSS grid with subgrid
+rows). A cell goes to its column by `column` key, not by order; a key that is
+not in `columns` throws, and so does a `Table.Row`, `Table.Cell` or
+`Table.Panel` outside a `Table`. Code: `components/Table/index.jsx`.
+
+```jsx
+import Table from '@/components/Table'
+
+const COLUMNS = [
+  { key: 'name', label: 'Name', width: 'minmax(0, 2fr)' },
+  { key: 'attributes', label: 'Attributes' },               // width defaults to minmax(0, 1fr)
+  { key: 'status', label: 'Status', width: 'max-content' },
+  { key: 'actions', label: 'Actions', width: 'max-content', align: 'end', labelHidden: true },
+]
+
+<Table columns={COLUMNS} aria-label="Resources">
+  {resources.map((r) => (
+    <Table.Row key={r.id} onClick={() => navigate(`/resources/${r.name}`)}>
+      <Table.Cell column="name">
+        <Text fw={600} truncate>{r.name}</Text>
+        <Text size="sm" c="dimmed" truncate>{r.description}</Text>
+      </Table.Cell>
+      <Table.Cell column="attributes">{r.tags.map((t) => <Pill key={t}>{t}</Pill>)}</Table.Cell>
+      <Table.Cell column="status"><Badge variant="active">Online</Badge></Table.Cell>
+      <Table.Cell column="actions">
+        <Button variant="secondary" size="sm">Configure</Button>
+        <ActionMenu>…</ActionMenu>
+      </Table.Cell>
+    </Table.Row>
+  ))}
+</Table>
+```
+
+- **Column**: `{ key, label, width, align, labelHidden }`. `width` is a CSS
+  grid track: `minmax(0, 2fr)` for the name, `max-content` for a badge, a
+  switch or the actions. `align: 'end'` for the actions and for numbers.
+  `labelHidden` keeps the header label for screen readers only.
+- **A row that opens the item**: `Table.Row onClick`. Hover fill
+  (`--hoop-surface-muted`), focus ring, Enter and Space. A click on a control
+  in the row (a button, a link, a switch, a checkbox, a menu, anything with
+  `data-list-stop`) stays the control's, and so does a click in a portal
+  opened from the row. A row with no `onClick` has no hover fill.
+- **Selection**: a `max-content` checkbox column with `labelHidden`, and
+  `Table.Row selected`: the row fills one gray step darker
+  (`--hoop-surface-strong`) and gets `aria-selected`; the checkbox carries the
+  indigo. Bulk actions go in a `Group` above the table.
+- **Expandable rows**: `Table.Panel` inside the row, after its cells: as wide
+  as the row, for the item's facts (a `SimpleTable`), a form or a note. Render
+  it only while open. The toggle is an `ActionIcon` in the row with
+  `aria-expanded` and `aria-controls` set to the panel's `id`.
+- **No header**: `header={false}`, for facts on a details page (a key and a
+  value column) or a sample list.
+- **Narrow screens** (below `sm`, 48em): the header goes and each row stacks
+  its cells, each under its column label (not the first labelled column's,
+  which is the item's name, nor a `labelHidden` one). Nothing scrolls
+  sideways.
+- **States**: the page draws loading, empty and error around the table
+  (`PageLoader`, `EmptyState`), as on any list page.
+
+### `SimpleTable`
+Plain values in rows and columns, **only inside a `Table`** (a `Table.Panel`
+or a `Table.Cell`). Its header looks like `Table`'s: no fill, faint, medium
+weight. It is Mantine's table, so it re-exports `Thead`, `Tbody`, `Tr`, `Th`,
+`Td` and `Caption`. `scrollable` lets a wide one scroll sideways on a phone.
+```jsx
+import SimpleTable from '@/components/SimpleTable'
+
+<Table.Panel id={panelId}>
+  <SimpleTable>
+    <SimpleTable.Thead>
+      <SimpleTable.Tr>
+        <SimpleTable.Th>Host</SimpleTable.Th>
+        <SimpleTable.Th ta="end">Sessions this week</SimpleTable.Th>
+      </SimpleTable.Tr>
+    </SimpleTable.Thead>
+    <SimpleTable.Tbody>
+      <SimpleTable.Tr>
+        <SimpleTable.Td>pg-prod.internal:5432</SimpleTable.Td>
+        <SimpleTable.Td ta="end">1,284</SimpleTable.Td>
+      </SimpleTable.Tr>
+    </SimpleTable.Tbody>
+  </SimpleTable>
+</Table.Panel>
+```
+> The wrapper's CSS already sets the header size and weight on every `th`. Do not wrap the content in `<Text>`.
+
 ### `List`
-The one shape for a block of rows (rules, agents, groups, templates). It draws
-the outer border, the corners and the line between rows from
-`--hoop-list-radius` and `--hoop-list-border` (`theme.js`). A row draws none
-of them and takes no first/last flag. Many columns: use `Table` instead.
+A short block of rows with no columns (a name, a description and one action).
+It draws the outer border, the corners and the line between rows from
+`--hoop-list-radius` and `--hoop-list-border`; a row draws none of them and
+takes no first/last flag. `List.Row` is a padded line whose first `List.Cell`
+takes the space; any element works as a row. More than a name and one action,
+selection or a panel: use `Table`.
 
 ```jsx
 import List from '@/components/List'
 
 <List>
-  {rules.map((rule) => <RuleListItem key={rule.id} rule={rule} />)}
+  <List.Row>
+    <List.Cell><Text fw={600}>Block DROP TABLE</Text><Text size="sm" c="dimmed">Guardrail</Text></List.Cell>
+    <List.Cell><Button variant="secondary" size="sm">Configure</Button></List.Cell>
+  </List.Row>
 </List>
 
 <List component="ul">{items.map((i) => <li key={i.id}>…</li>)}</List>
 ```
-
-### `Table`
-Surface-style table — matches Radix `Table.Root variant="surface"` from the legacy webapp. Re-exports all sub-components so call sites never import from Mantine directly.
-```jsx
-import Table from '@/components/Table'
-
-// Standard table with column headers
-<Table>
-  <Table.Thead>
-    <Table.Tr>
-      <Table.Th>Name</Table.Th>
-      <Table.Th>Status</Table.Th>
-    </Table.Tr>
-  </Table.Thead>
-  <Table.Tbody>
-    <Table.Tr>
-      <Table.Td>agent-1</Table.Td>
-      <Table.Td>Online</Table.Td>
-    </Table.Tr>
-  </Table.Tbody>
-</Table>
-
-// Key-value table (no thead — use Table.Th as row labels)
-<Table>
-  <Table.Tbody>
-    <Table.Tr>
-      <Table.Th w="30%">Hostname</Table.Th>
-      <Table.Td>app.hoop.dev</Table.Td>
-    </Table.Tr>
-  </Table.Tbody>
-</Table>
-```
-Styles: light chrome — `1px solid gray.1` outer border with `border-radius`, `gray.1` row separators, `verticalSpacing="sm"` / `horizontalSpacing="md"`. Striping is opt-in: pass `striped` and rows alternate with `gray.0`. Defined in `components/Table/index.jsx` + `Table.module.css`.
-
-> **Note on `Table.Th`**: The wrapper's CSS already sets `font-size: sm` and `font-weight: 700` on all `th` cells. Do not wrap the content in `<Text>` — it's redundant.
 
 ### `DocsBtnCallOut`
 Bordered link to external documentation. Equivalent of `webapp.components.callout-link` in CLJS.
@@ -1247,7 +1325,7 @@ const ops = makeRowOps({ rows, setRows, factory: createEmptyRow })
 // ops.visible, ops.allSelected
 // ops.patchRow(id, patch), ops.toggleSelect(id), ops.toggleAll()
 // ops.deleteSelected(), ops.addRow(transform?)
-<Table.Tr key={row.id}>…</Table.Tr>
+<SimpleTable.Tr key={row.id}>…</SimpleTable.Tr>
 ```
 Returns `{ visible, allSelected, patchRow, toggleSelect, toggleAll, deleteSelected, addRow }`. `addRow(transform)` applies `transform` to the fresh row before appending (used to pre-fill a type/value).
 

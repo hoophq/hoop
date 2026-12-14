@@ -5,7 +5,7 @@ import { Network, CircleAlert, ChevronDown, ChevronRight, User, BadgeCheck, Link
 import Code from '@/components/Code'
 import PageLoader from '@/components/PageLoader'
 import EmptyState from '@/layout/EmptyState'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import Badge from '@/components/Badge'
 import TextInput from '@/components/TextInput'
 import DatePickerInput from '@/components/DatePickerInput'
@@ -274,44 +274,44 @@ export default function AuditLogs() {
       ) : (
         <>
           <Text size="sm" c="dimmed">{`Showing ${logs.length} of ${pagination.total} logs`}</Text>
-          <Table>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Timestamp</Table.Th>
-                <Table.Th>User</Table.Th>
-                <Table.Th>Operation</Table.Th>
-                <Table.Th w={40} />
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
+          <SimpleTable legacyStandalone>
+            <SimpleTable.Thead>
+              <SimpleTable.Tr>
+                <SimpleTable.Th>Timestamp</SimpleTable.Th>
+                <SimpleTable.Th>User</SimpleTable.Th>
+                <SimpleTable.Th>Operation</SimpleTable.Th>
+                <SimpleTable.Th w={40} />
+              </SimpleTable.Tr>
+            </SimpleTable.Thead>
+            <SimpleTable.Tbody>
               {logs.map((log) => {
                 const expanded = expandedRows.has(log.id)
                 return [
-                  <Table.Tr
+                  <SimpleTable.Tr
                     key={log.id}
                     onClick={() => toggleRow(log.id)}
                     className={classes.expandableRow}
                   >
-                    <Table.Td>{formatTimestamp(log.created_at)}</Table.Td>
-                    <Table.Td>{log.actor_email ?? log.actor_name ?? 'Unknown'}</Table.Td>
-                    <Table.Td>
+                    <SimpleTable.Td>{formatTimestamp(log.created_at)}</SimpleTable.Td>
+                    <SimpleTable.Td>{log.actor_email ?? log.actor_name ?? 'Unknown'}</SimpleTable.Td>
+                    <SimpleTable.Td>
                       {formatOperation(log.action, log.resource_type, log.resource_name)}
-                    </Table.Td>
-                    <Table.Td>
+                    </SimpleTable.Td>
+                    <SimpleTable.Td>
                       {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                    </Table.Td>
-                  </Table.Tr>,
+                    </SimpleTable.Td>
+                  </SimpleTable.Tr>,
                   expanded && (
-                    <Table.Tr key={`${log.id}-expanded`}>
-                      <Table.Td colSpan={4} p={0}>
+                    <SimpleTable.Tr key={`${log.id}-expanded`}>
+                      <SimpleTable.Td colSpan={4} p={0}>
                         <ExpandedRow log={log} />
-                      </Table.Td>
-                    </Table.Tr>
+                      </SimpleTable.Td>
+                    </SimpleTable.Tr>
                   ),
                 ]
               })}
-            </Table.Tbody>
-          </Table>
+            </SimpleTable.Tbody>
+          </SimpleTable>
 
           {pagination.hasMore && (
             <Group justify="center">
