@@ -1589,7 +1589,7 @@ A sidecar older than 1.198.0 cannot decode `rate_limit`, so the control plane
 refuses to serve a document that carries it to one.
 
 **`resource_check: true` gives the model the database's own estimates.** On
-a postgres, mysql, mssql or mongodb lane, before a select, insert, update or delete
+a postgres, mysql, mssql, mongodb or clickhouse lane, before a select, insert, update or delete
 that the trigger selects, the sidecar reads the size and indexes of each
 table the statement names, on the client's own connection. On postgres, and
 on mysql for a select, it also reads the `EXPLAIN` plan (never `ANALYZE`); on
@@ -1691,6 +1691,22 @@ unindexed one.
   `limit`, `skip` and `size`. A command with `hint` or `collation`, a view, a
   partial, sparse or wildcard index, a collection with 8 indexes or more, or 8
   collections keep every value.
+- On clickhouse (native protocol), the check is one query, sent when no
+  reply or Pong is owed, before a `Query` without external tables: a select,
+  update or delete, or an insert that reads. Sizes, the primary key and the
+  partition key come from `system.tables`, which every user can read.
+  Skipping indexes are not read: `system.data_skipping_indices` needs a
+  grant.
+- On clickhouse, a select whose tables are cached gets `EXPLAIN ESTIMATE`
+  instead: rows to read per table, no cost. So the first run of a statement
+  on new tables gets their facts, and its next run the plan. A select with a
+  table function that reaches outside the server (`url`, `s3`, `remote`,
+  `mysql`, `file`, ...) gets no plan.
+- On clickhouse, the check sends no settings, because a readonly user refuses
+  them. Past 500 ms the sidecar sends a Cancel packet and drains the reply.
+  Facts and plans are cached per database and user; a plan by the
+  statement's exact text. After `USE`, `SET ROLE` or a temporary table, the
+  connection keeps its own cache.
 - On mysql and mssql nothing is cached: the database a name resolves in and
   a temporary table that hides it can change without the sidecar seeing it.
 - A statement that reads the previous result gets no check, and neither do

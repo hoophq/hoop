@@ -627,8 +627,11 @@ func planLine(n inspect.PlanNode) string {
 	if n.Index != "" {
 		s += " using " + clean(n.Index)
 	}
-	if n.Rows < 0 {
+	switch {
+	case n.Rows < 0:
 		return s
+	case n.Cost < 0:
+		return s + " (rows " + approx(n.Rows) + ")"
 	}
 	return s + " (rows " + approx(n.Rows) + ", cost " + approx(n.Cost) + ")"
 }
