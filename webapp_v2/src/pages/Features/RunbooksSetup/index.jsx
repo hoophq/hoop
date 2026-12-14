@@ -44,10 +44,6 @@ export default function RunbooksSetup() {
     return <PageLoader h={400} />
   }
 
-  if (rulesStatus === 'error') {
-    return <PageLoader error h={300} message="Failed to load Runbooks rules." />
-  }
-
   // A new org starts with a demo repository, so the promotion shows once per
   // browser, as in CLJS. A deep link to the Configurations tab skips it.
   if (!promotionSeen && tab !== 'configurations') {

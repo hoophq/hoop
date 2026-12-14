@@ -5,6 +5,7 @@ import { Rotate3d } from 'lucide-react'
 import AsyncValueFilter from '@/components/AsyncValueFilter'
 import Button from '@/components/Button'
 import List from '@/components/List'
+import PageLoader from '@/components/PageLoader'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
 import EmptyState from '@/layout/EmptyState'
 import { useConnectionIconGetter } from '@/utils/connectionIcons'
@@ -35,6 +36,7 @@ function RuleListItem({ rule, onConfigure }) {
 export default function RulesTab() {
   const navigate = useNavigate()
   const rules = useRunbooksSetupStore((s) => s.rules)
+  const rulesStatus = useRunbooksSetupStore((s) => s.rulesStatus)
 
   const [selectedRole, setSelectedRole] = useState(null)
   const roleFilter = usePaginatedConnections({ pageSize: 50 })
@@ -55,6 +57,10 @@ export default function RulesTab() {
     () => rulesForConnection(rules, selectedRole?.value),
     [rules, selectedRole],
   )
+
+  if (rulesStatus === 'error') {
+    return <PageLoader error h={300} message="Failed to load Runbooks rules." />
+  }
 
   if (rules.length === 0) {
     return (
