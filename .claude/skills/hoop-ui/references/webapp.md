@@ -155,7 +155,7 @@ it.
   page never builds its own rows. Rows of items with columns are a `Table`
   (`@/components/Table`): `<Table columns>`, `Table.Row`, `Table.Cell
   column="…"`. A row that opens the item (`onClick`), selection
-  (`selected`) and expandable rows (`Table.Panel`) are its variations.
+  (`selected`) and expandable rows (`Table.Panel`, right after its row) are its variations.
   `SimpleTable` shows plain values only inside a `Table` (an item's facts in
   its panel); outside one it throws, and `legacyStandalone` is for the old
   pages in `test/simpleTable.test.js` only. A short block of rows with no

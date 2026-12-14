@@ -280,8 +280,10 @@ translucent bar, a video stage), which says so in a comment.
 | dark terminal | `CodeSnippet` (`black`), or `--hoop-terminal-bg` / `--hoop-terminal-text` |
 | `--gray-11` text | `c="dimmed"` |
 
-The theme's `gray-N` is Radix slate N+3 for steps 0 to 6 (`gray-8` is slate 11),
-so a CLJS `--gray-N` is the theme's `gray-(N-3)`, never its `gray-N`. Where no component fits (rows of a custom list), use the role
+The theme's gray is its own ramp, not Radix slate: a CLJS `--gray-N` has no
+numbered twin, and its `gray-N` is a different color. Map the use, not the
+number (the table above). `gray-8` is `--mantine-color-dimmed` (slate 11).
+Where no component fits (rows of a custom list), use the role
 tokens in `src/theme.js` (`--hoop-surface-*`, `--hoop-border-*`). Modals dim the
 page at 40%, as Radix dialogs do (`components/Modal/theme.js`).
 

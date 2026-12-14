@@ -29,7 +29,8 @@
   border-top: 1px solid var(--hoop-list-border);
 }
 
-.row + .row {
+.row + .row,
+.panel + .row {
   border-top: 1px solid var(--hoop-border-divider);
 }
 
@@ -37,6 +38,7 @@
    header (SimpleTable.module.css): keep the two in step. */
 .headerCell {
   grid-column: var(--table-cell-column);
+  grid-row: 1;
   padding: var(--mantine-spacing-xs) var(--mantine-spacing-md);
   font-family: var(--mantine-font-family-monospace);
   font-size: var(--mantine-font-size-xs);
@@ -50,15 +52,18 @@
    Mantine Text reads when it has no size, so a Text without `size` is 14px
    too, and a Text with one keeps it. */
 .cell,
-.panel {
+.panelCell {
   font-size: var(--mantine-font-size-sm);
   line-height: var(--mantine-line-height-sm);
   --text-fz: var(--mantine-font-size-sm);
   --text-lh: var(--mantine-line-height-sm);
 }
 
+/* grid-row: 1 keeps a row's cells on one line whatever their order in the
+   markup: a cell goes to its column by key. */
 .cell {
   grid-column: var(--table-cell-column);
+  grid-row: 1;
   min-width: 0;
   padding: var(--mantine-spacing-sm) var(--mantine-spacing-md);
 }
@@ -121,15 +126,18 @@
   outline-offset: -2px;
 }
 
-/* ---- The panel under a row: as wide as the row, on a subtle surface so it
-   reads as part of the item above it. ---- */
+/* ---- The panel after a row: a row of its own, as wide as the table, on a
+   subtle surface so it reads as part of the item above it. ---- */
 
 .panel {
   grid-column: 1 / -1;
-  padding: var(--mantine-spacing-lgAlt);
   border-top: 1px solid var(--hoop-border-divider);
   background-color: var(--hoop-surface-subtle);
-  cursor: auto;
+}
+
+.panelCell {
+  min-width: 0;
+  padding: var(--mantine-spacing-lgAlt);
 }
 
 .stackedLabel {
@@ -165,7 +173,8 @@
     padding: var(--mantine-spacing-md);
   }
 
-  .row + .row {
+  .row + .row,
+  .panel + .row {
     border-top-color: var(--hoop-list-border);
   }
 
@@ -193,7 +202,7 @@
     margin-bottom: var(--mantine-spacing-xsAlt);
   }
 
-  .panel {
-    margin: var(--mantine-spacing-xs) calc(var(--mantine-spacing-md) * -1) calc(var(--mantine-spacing-md) * -1);
+  .panelCell {
+    padding: var(--mantine-spacing-md);
   }
 }

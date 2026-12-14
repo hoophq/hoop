@@ -42,6 +42,8 @@ function Family({ title, description, steps }) {
 }
 
 // Text in an ink step on the page color, with the contrast the browser draws.
+// theme-exception: this page shows the raw gray ramp, so it names numbered
+// steps (gray.N, theme.colors.gray[N]) a page would take from role tokens.
 function InkSample({ step }) {
   const [ref, color] = useComputed('color');
   const [pageRef, page] = useComputed('backgroundColor');

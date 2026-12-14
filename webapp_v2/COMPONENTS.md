@@ -152,7 +152,7 @@ Components, "Tables").
 
 | You show | Use |
 | --- | --- |
-| Rows of items with columns, or a panel under a row: Resources, Data Masking rules, Agents, sessions, users, facts on a details page | `Table` |
+| Rows of items with columns, or a panel after a row: Resources, Data Masking rules, Agents, sessions, users, facts on a details page | `Table` |
 | Plain values inside a `Table` row: an item's facts in its `Table.Panel`, a few numbers in a cell | `SimpleTable` (only inside a `Table`) |
 | Rows with no columns: a name, a description and one action (Guardrails) | `List`, its rows `List.Row` |
 
@@ -163,9 +163,11 @@ one: build the table with `Table`, and when you touch one of those pages, move
 it to `Table` and take it off the list.
 
 A `List`'s rows are `List.Row` (in the file, or in a local component it
-imports, such as `GuardrailListItem`). `test/listRows.test.js` fails on a file
-that renders `List` with rows of its own; the pages that still do are listed
-there, and that list only shrinks too.
+imports, such as `GuardrailListItem`). `test/listRows.test.js` is a coarse
+check: it fails on a file that renders `List` and never names `List.Row`
+(the pages that still do are listed there, and that list only shrinks). A
+file that mixes `List.Row` with rows of its own passes it, so check that in
+review.
 
 ### `Table`
 The app's table. Rows are items; a cell holds anything: a name with a
@@ -221,10 +223,12 @@ const COLUMNS = [
 - **Selection**: a `max-content` checkbox column with `labelHidden` and
   `control: 'checkbox'`, and
   `Table.Row selected`: the row fills one gray step darker
-  (`--hoop-surface-strong`) and gets `aria-selected`; the checkbox carries the
-  indigo. Bulk actions go in a `Group` above the table.
-- **Expandable rows**: `Table.Panel` inside the row, after its cells: as wide
-  as the row, with `lgAlt` (24px) padding, for the item's facts (a
+  (`--hoop-surface-strong`); the checkbox carries the indigo and the state
+  (a plain table has no row selection for assistive technology, so the row
+  gets no `aria-selected`). Bulk actions go in a `Group` above the table.
+- **Expandable rows**: `Table.Panel` right after its `Table.Row`, not inside
+  it (inside, it throws): a row of its own with one cell, as wide as the
+  table, so a click in it never reaches the row. `lgAlt` (24px) padding, for the item's facts (a
   `SimpleTable`), a form or a note. Render it only while open. The toggle is
   an `ActionIcon` in a `control: 'toggle'` column with
   `aria-expanded` and `aria-controls` set to the panel's `id`.
@@ -253,23 +257,27 @@ uppercase, 12px, faint, no fill. A row label (`Th` in `Tbody`, a key) stays in s
 `Td` and `Caption`. `scrollable` lets a wide one scroll sideways on a phone.
 ```jsx
 import SimpleTable from '@/components/SimpleTable'
+import Table from '@/components/Table'
 
-<Table.Panel id={panelId}>
-  <SimpleTable>
-    <SimpleTable.Thead>
-      <SimpleTable.Tr>
-        <SimpleTable.Th>Host</SimpleTable.Th>
-        <SimpleTable.Th ta="end">Sessions this week</SimpleTable.Th>
-      </SimpleTable.Tr>
-    </SimpleTable.Thead>
-    <SimpleTable.Tbody>
-      <SimpleTable.Tr>
-        <SimpleTable.Td>pg-prod.internal:5432</SimpleTable.Td>
-        <SimpleTable.Td ta="end">1,284</SimpleTable.Td>
-      </SimpleTable.Tr>
-    </SimpleTable.Tbody>
-  </SimpleTable>
-</Table.Panel>
+<Table columns={columns}>
+  <Table.Row>{/* the item's cells, with the toggle */}</Table.Row>
+  <Table.Panel id={panelId}>
+    <SimpleTable>
+      <SimpleTable.Thead>
+        <SimpleTable.Tr>
+          <SimpleTable.Th>Host</SimpleTable.Th>
+          <SimpleTable.Th ta="end">Sessions this week</SimpleTable.Th>
+        </SimpleTable.Tr>
+      </SimpleTable.Thead>
+      <SimpleTable.Tbody>
+        <SimpleTable.Tr>
+          <SimpleTable.Td>pg-prod.internal:5432</SimpleTable.Td>
+          <SimpleTable.Td ta="end">1,284</SimpleTable.Td>
+        </SimpleTable.Tr>
+      </SimpleTable.Tbody>
+    </SimpleTable>
+  </Table.Panel>
+</Table>
 ```
 > The wrapper's CSS already sets the header size and weight on every `th`. Do not wrap the content in `<Text>`.
 

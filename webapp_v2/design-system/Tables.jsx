@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { Group, Paper, Pill, SimpleGrid, Stack, Text } from '@mantine/core';
 import { ChevronDown, ChevronRight, Database, EyeOff, Globe, Server, ShieldCheck } from 'lucide-react';
 import ActionIcon from '@/components/ActionIcon';
@@ -269,7 +269,7 @@ function Selection() {
           </Group>
         )}
       </Group>
-      <Table columns={columns} aria-label="Resources" aria-multiselectable="true">
+      <Table columns={columns} aria-label="Resources">
         {RESOURCES.map((resource) => {
           const isSelected = selected.includes(resource.name);
           return (
@@ -308,7 +308,7 @@ function Expandable() {
   return (
     <SubSection
       title="With panels"
-      description="Table.Panel opens under a row, as wide as the row. The toggle is a control in the row with aria-expanded. The item's facts in the panel are a SimpleTable."
+      description="Table.Panel is a row of its own right after its item's row, as wide as the table. The toggle is a control in the row with aria-expanded. The item's facts in the panel are a SimpleTable."
     >
       <Table columns={columns} aria-label="Resources">
         {RESOURCES.map((resource) => {
@@ -316,32 +316,34 @@ function Expandable() {
           const panelId = `resource-panel-${resource.name}`;
           const Chevron = isOpen ? ChevronDown : ChevronRight;
           return (
-            <Table.Row key={resource.name} onClick={() => toggle(resource.name)}>
-              <Table.Cell column="toggle">
-                <Tooltip label={isOpen ? 'Hide details' : 'Show details'}>
-                  <ActionIcon
-                    variant="subtle"
-                    aria-label={`${isOpen ? 'Hide' : 'Show'} details of ${resource.name}`}
-                    aria-expanded={isOpen}
-                    aria-controls={panelId}
-                    onClick={() => toggle(resource.name)}
-                  >
-                    <Chevron size={16} />
-                  </ActionIcon>
-                </Tooltip>
-              </Table.Cell>
-              <Table.Cell column="name">
-                <NameCell resource={resource} />
-              </Table.Cell>
-              <Table.Cell column="roles">
-                <Text size="sm">{resource.roles === 1 ? '1 role' : `${resource.roles} roles`}</Text>
-              </Table.Cell>
-              <Table.Cell column="status">
-                <Badge variant={resource.status[0]}>{resource.status[1]}</Badge>
-              </Table.Cell>
+            <Fragment key={resource.name}>
+              <Table.Row onClick={() => toggle(resource.name)}>
+                <Table.Cell column="toggle">
+                  <Tooltip label={isOpen ? 'Hide details' : 'Show details'}>
+                    <ActionIcon
+                      variant="subtle"
+                      aria-label={`${isOpen ? 'Hide' : 'Show'} details of ${resource.name}`}
+                      aria-expanded={isOpen}
+                      aria-controls={panelId}
+                      onClick={() => toggle(resource.name)}
+                    >
+                      <Chevron size={16} />
+                    </ActionIcon>
+                  </Tooltip>
+                </Table.Cell>
+                <Table.Cell column="name">
+                  <NameCell resource={resource} />
+                </Table.Cell>
+                <Table.Cell column="roles">
+                  <Text size="sm">{resource.roles === 1 ? '1 role' : `${resource.roles} roles`}</Text>
+                </Table.Cell>
+                <Table.Cell column="status">
+                  <Badge variant={resource.status[0]}>{resource.status[1]}</Badge>
+                </Table.Cell>
+              </Table.Row>
               {isOpen && (
                 <Table.Panel id={panelId}>
-                  <SimpleTable>
+                  <SimpleTable scrollable>
                     <SimpleTable.Thead>
                       <SimpleTable.Tr>
                         <SimpleTable.Th>Type</SimpleTable.Th>
@@ -361,7 +363,7 @@ function Expandable() {
                   </SimpleTable>
                 </Table.Panel>
               )}
-            </Table.Row>
+            </Fragment>
           );
         })}
       </Table>

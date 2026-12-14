@@ -129,6 +129,8 @@
   border: 1px solid var(--hoop-list-border);
 }
 
+/* theme-exception: this page shows the raw gray ramp, so it paints the
+   numbered steps (0 to 3) a page would take from role tokens. */
 .grayStack[data-step='0'],
 .grayState[data-step='0'] {
   background: var(--mantine-color-gray-0);

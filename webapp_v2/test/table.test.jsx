@@ -64,9 +64,11 @@ describe('Table', () => {
         </Table.Row>
       </Table>
     )
-    expect(html.match(/aria-hidden="true">Status</g)).toHaveLength(1)
-    expect(html).not.toMatch(/aria-hidden="true">Name</)
-    expect(html).not.toMatch(/aria-hidden="true">Actions</)
+    // Read by assistive technology: below `sm` it is the only column name.
+    expect(html).not.toContain('aria-hidden')
+    expect(html.match(/stackedLabel[^"]*">Status</g)).toHaveLength(1)
+    expect(html).not.toMatch(/stackedLabel[^"]*">Name</)
+    expect(html).not.toMatch(/stackedLabel[^"]*">Actions</)
   })
 
   it('skips the label of the name column when a control column comes first', () => {
@@ -80,12 +82,12 @@ describe('Table', () => {
         </Table.Row>
       </Table>
     )
-    expect(html).not.toMatch(/aria-hidden="true">Name</)
-    expect(html).not.toMatch(/aria-hidden="true">Select</)
-    expect(html.match(/aria-hidden="true">Status</g)).toHaveLength(1)
+    expect(html).not.toMatch(/stackedLabel[^"]*">Name</)
+    expect(html).not.toMatch(/stackedLabel[^"]*">Select</)
+    expect(html.match(/stackedLabel[^"]*">Status</g)).toHaveLength(1)
   })
 
-  it('marks a row with onClick as a focusable target and a selected row as selected', () => {
+  it('marks a row with onClick as a focusable target and a selected row as selected, for the eye only', () => {
     const html = render(
       <Table columns={COLUMNS}>
         <Table.Row onClick={() => {}} selected>
@@ -93,20 +95,39 @@ describe('Table', () => {
         </Table.Row>
       </Table>
     )
-    expect(html).toMatch(/role="row"[^>]*data-interactive="true"[^>]*data-selected="true"[^>]*aria-selected="true"[^>]*tabindex="0"/)
+    expect(html).toMatch(/role="row"[^>]*data-interactive="true"[^>]*data-selected="true"[^>]*tabindex="0"/)
+    // A plain table has no row selection for assistive technology: the row's checkbox carries it.
+    expect(html).not.toContain('aria-selected')
   })
 
-  it('spans a panel across every column', () => {
+  it('puts a panel in a row of its own after its item, one cell across every column', () => {
     const html = render(
       <Table columns={COLUMNS}>
         <Table.Row>
           <Table.Cell column="name">pg-prod</Table.Cell>
-          <Table.Panel id="pg-prod-details">{FACTS}</Table.Panel>
         </Table.Row>
+        <Table.Panel id="pg-prod-details">{FACTS}</Table.Panel>
       </Table>
     )
-    expect(html).toMatch(/role="cell" aria-colspan="3"[^>]*id="pg-prod-details"/)
+    const panel = html.slice(html.lastIndexOf('<div', html.indexOf('id="pg-prod-details"')))
+    expect(panel).toMatch(/^<div[^>]*role="row"/)
+    expect(panel).toMatch(/^<div[^>]*><div[^>]*role="cell"[^>]*aria-colspan="3"/)
+    // After the item's row, not inside it.
+    expect(html.indexOf('pg-prod</div></div>')).toBeLessThan(html.indexOf('id="pg-prod-details"'))
     expect(html).toContain('pg-prod.internal:5432')
+  })
+
+  it('throws on a panel inside its row: a click in it would be the row\'s', () => {
+    expect(() =>
+      render(
+        <Table columns={COLUMNS}>
+          <Table.Row>
+            <Table.Cell column="name">pg-prod</Table.Cell>
+            <Table.Panel>{FACTS}</Table.Panel>
+          </Table.Row>
+        </Table>
+      )
+    ).toThrow(/Table.Panel goes right after its Table.Row, not inside it/)
   })
 
   it('throws without columns: rows with no columns are a List', () => {

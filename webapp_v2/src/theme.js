@@ -384,6 +384,8 @@ export const HOOP_TOKENS = {
 // on white. These match the CLJS app's Radix soft text (step 11). Yellow has no
 // readable step, so its text is amber's (lead, 2026-11-03, ENG-994).
 const STATUS_TEXT = 'Readable status text: the filled shade fails WCAG AA on white.';
+const GRAY_INK =
+  'Ink of color="gray" (an icon button, an outline or light badge, a filled control): gray-7, 4.5:1 on white. The primary shade, gray-5, is a dot.';
 export const LIGHT_TOKENS = {
   '--mantine-color-body': {
     group: 'surface',
@@ -431,6 +433,17 @@ export const LIGHT_TOKENS = {
   '--mantine-color-orange-text': { group: 'text', value: 'var(--mantine-color-orange-9)', note: STATUS_TEXT },
   '--mantine-color-orange-light-color': { group: 'text', value: 'var(--mantine-color-orange-9)', note: STATUS_TEXT },
   '--mantine-color-indigo-text': { group: 'text', value: 'var(--mantine-color-indigo-7)', note: STATUS_TEXT },
+  // Mantine draws an unshaded gray (color="gray") with gray-5, the primary
+  // shade: on this ramp a dot, about 2:1 on white. Its ink takes gray-7.
+  '--mantine-color-gray-text': { group: 'text', value: 'var(--mantine-color-gray-7)', note: GRAY_INK },
+  '--mantine-color-gray-light-color': { group: 'text', value: 'var(--mantine-color-gray-7)', note: GRAY_INK },
+  '--mantine-color-gray-outline': { group: 'text', value: 'var(--mantine-color-gray-7)', note: GRAY_INK },
+  '--mantine-color-gray-filled': { group: 'text', value: 'var(--mantine-color-gray-7)', note: GRAY_INK },
+  '--mantine-color-gray-filled-hover': {
+    group: 'text',
+    value: 'var(--mantine-color-gray-8)',
+    note: 'A filled gray control on hover: one ink step darker than gray-filled.',
+  },
 };
 
 function tokenValues(tokens, theme) {
@@ -535,7 +548,7 @@ export const theme = createTheme({
       '#afb3b9',
       '#8f949c',
       '#6f747b',
-      '#60656c',
+      '#60646c',
       '#4d5158'
     ],
 

@@ -1,7 +1,7 @@
 import { useContext } from 'react'
 import { Box } from '@mantine/core'
 import classes from './Table.module.css'
-import { TableContext } from './context'
+import { RowContext, TableContext } from './context'
 import { rowOwnsClick } from './rowClick'
 
 const CONTROLS = ['checkbox', 'toggle']
@@ -14,7 +14,7 @@ const CONTROLS = ['checkbox', 'toggle']
  *
  * - a row that opens the item: `Table.Row onClick`
  * - selection: a checkbox column and `Table.Row selected`
- * - expandable rows: `Table.Panel` under a row's cells
+ * - expandable rows: a `Table.Panel` right after its row
  * - no header: `header={false}`
  *
  * A short block of rows with no columns is `List`. Plain values inside a
@@ -90,7 +90,8 @@ function useTable(part) {
  * One item. `onClick` makes the whole row a target: a hover fill, a focus
  * ring, Enter and Space. A click on a control inside it (a button, a link,
  * a switch, a menu) stays the control's. `selected` fills it one gray step
- * darker and sets `aria-selected`.
+ * darker. A plain table has no row selection for assistive technology, so
+ * the row's checkbox carries the state.
  */
 function Row({ onClick, selected, className, children, ...props }) {
   useTable('Table.Row')
@@ -118,13 +119,12 @@ function Row({ onClick, selected, className, children, ...props }) {
       className={className ? `${classes.row} ${className}` : classes.row}
       data-interactive={interactive || undefined}
       data-selected={selected || undefined}
-      aria-selected={selected !== undefined ? Boolean(selected) : undefined}
       tabIndex={interactive ? 0 : undefined}
       onClick={handleClick}
       onKeyDown={handleKeyDown}
       {...props}
     >
-      {children}
+      <RowContext.Provider value={true}>{children}</RowContext.Provider>
     </Box>
   )
 }
@@ -148,32 +148,31 @@ function Cell({ column, align, className, children, ...props }) {
       __vars={{ '--table-cell-column': String(i + 1) }}
       {...props}
     >
-      {showLabel && (
-        <span className={classes.stackedLabel} aria-hidden="true">
-          {spec.label}
-        </span>
-      )}
+      {/* Shown, and read, only below `sm`, where the header is gone. */}
+      {showLabel && <span className={classes.stackedLabel}>{spec.label}</span>}
       {children}
     </Box>
   )
 }
 
 /**
- * Content under a row's cells, as wide as the row: the item's facts (a
- * SimpleTable), a form, a note. Render it only while the row is open; the
- * toggle is a control in the row with `aria-expanded` and `aria-controls`
- * set to this id.
+ * Content for the row before it, as wide as the table: the item's facts (a
+ * SimpleTable), a form, a note. It is a row of its own with one cell, placed
+ * right after its `Table.Row` (a sibling, not a child: inside a row it
+ * throws), so a click in it is never the row's. Render it only while the row
+ * is open; the toggle is a control in the row with `aria-expanded` and
+ * `aria-controls` set to this id.
  */
 function Panel({ className, children, ...props }) {
   const { columns } = useTable('Table.Panel')
+  if (useContext(RowContext)) {
+    throw new Error('Table.Panel goes right after its Table.Row, not inside it.')
+  }
   return (
-    <Box
-      role="cell"
-      aria-colspan={columns.length}
-      className={className ? `${classes.panel} ${className}` : classes.panel}
-      {...props}
-    >
-      {children}
+    <Box role="row" className={className ? `${classes.panel} ${className}` : classes.panel} {...props}>
+      <Box role="cell" aria-colspan={columns.length} className={classes.panelCell}>
+        {children}
+      </Box>
     </Box>
   )
 }
