@@ -10,7 +10,7 @@ export default function ProviderLoadError({ onRetry }) {
       icon={TriangleAlert}
       tone="warning"
       action={
-        <Button variant="light" size="xs" flex="0 0 auto" onClick={onRetry}>
+        <Button variant="secondary" size="sm" flex="0 0 auto" onClick={onRetry}>
           Try again
         </Button>
       }
