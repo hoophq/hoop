@@ -39,6 +39,10 @@ describe('validForParallel', () => {
     for (const subtype of ['tcp', 'httpproxy', 'grafana', 'kibana', 'ssh', 'ssh-local', 'git', 'github']) {
       expect(validForParallel(role('a', { subtype }), SOURCES.RUNBOOK)).toBe(false)
     }
+    for (const subtype of ['claude-code', 'mcp', 'mcpproxy']) {
+      expect(validForParallel(role('a', { subtype }), SOURCES.RUNBOOK)).toBe(false)
+      expect(validForParallel(role('a', { subtype }), SOURCES.TERMINAL)).toBe(true)
+    }
   })
 })
 

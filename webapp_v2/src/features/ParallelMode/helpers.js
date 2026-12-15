@@ -1,3 +1,5 @@
+import { canRunRunbooks } from '@/utils/connectionPolicy'
+
 export const MIN_ROLES = 2
 
 export const SOURCES = { RUNBOOK: 'runbook', TERMINAL: 'terminal' }
@@ -10,8 +12,8 @@ const EXCLUDED_SUBTYPES = new Set(['tcp', 'httpproxy', 'grafana', 'kibana', 'ssh
 export function validForParallel(connection, source) {
   if (!connection || EXCLUDED_SUBTYPES.has(connection.subtype)) return false
   if (connection.status !== 'online') return false
-  const mode = source === SOURCES.RUNBOOK ? connection.access_mode_runbooks : connection.access_mode_exec
-  return mode === 'enabled'
+  if (source === SOURCES.RUNBOOK) return canRunRunbooks(connection)
+  return connection.access_mode_exec === 'enabled'
 }
 
 export const STATUS = {
