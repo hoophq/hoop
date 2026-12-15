@@ -2,6 +2,7 @@ package apisidecar
 
 import (
 	"bytes"
+	"github.com/hoophq/hoop/common/featureflag"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -20,7 +21,7 @@ import (
 // catalog (sidecar/masking/templates.json), once, and removing it sticks.
 
 const (
-	maskDefault    = "hoop-default"
+	maskDefault = "hoop-default"
 )
 
 const sshLane = `{"name":"jump","protocol":"ssh","listen":":2222",
@@ -327,4 +328,22 @@ func TestTheAdminsRuleTakesTheFreeSlotFromTheDefault(t *testing.T) {
 	w = callDataMasking(t, apidatamasking.Post, http.MethodPost, "", own)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	assert.Empty(t, maskTargets(t, maskDefault), "the default leaves the free sidecar")
+}
+
+func TestWithTheSwitchOffTheDefaultKeepsTheFreeSlot(t *testing.T) {
+	startSwitchDB(t)
+	sc := newSidecar(t, "maskkeep")
+	w, _ := callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[
+		{"name":"a","protocol":"postgres","listen":"127.0.0.1:15432","upstream":"db:5432"},
+		{"name":"b","protocol":"postgres","listen":"127.0.0.1:15433","upstream":"db2:5432"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, []string{"a"}, maskTargets(t, maskDefault))
+
+	featureflag.Set(sc.OrgID, services.DefaultMaskingFlag, false)
+	t.Cleanup(func() { featureflag.SetAll(sc.OrgID, map[string]bool{}) })
+	own := `{"name":"own","sidecar_spec":{"rules":[{"name":"own","entities":["BR_CPF"],"strategy":"redact"}]},
+		"sidecar_targets":[{"sidecar_id":"` + sc.ID + `","listener_name":"b"}]}`
+	w = callDataMasking(t, apidatamasking.Post, http.MethodPost, "", own)
+	assert.NotEqual(t, http.StatusCreated, w.Code, w.Body.String())
+	assert.Equal(t, []string{"a"}, maskTargets(t, maskDefault), "off: the default keeps its slot")
 }

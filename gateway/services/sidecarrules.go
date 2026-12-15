@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hoophq/hoop/common/featureflag"
 	"strings"
 
 	"github.com/google/uuid"
@@ -289,7 +290,11 @@ func checkComposedWithRule(db *gorm.DB, sc *models.Sidecar, kind SidecarRuleKind
 		return nil
 	}
 	if err := CheckSidecarConfigurationLimits(withRule, licenseData); err != nil {
-		if fitsWithoutMaskDefaults(db, sc, kind, ruleName, storedName, candidates, licenseData, err) {
+		fits, ferr := fitsWithoutMaskDefaults(db, sc, kind, ruleName, storedName, candidates, licenseData, err)
+		if ferr != nil {
+			return ferr
+		}
+		if fits {
 			return nil // the write's persist step unbinds them (YieldMaskDefaultsTx)
 		}
 		return fmt.Errorf("binding %s rule %q to sidecar %q puts that sidecar over its rule "+
@@ -517,13 +522,18 @@ func heldTargets(db *gorm.DB, orgID string, kind SidecarRuleKind, storedName str
 
 // fitsWithoutMaskDefaults reports whether an admin's mask rule over the cap
 // fits once the sidecar's unchanged mask defaults step aside.
+// With the kill switch off, defaults keep their slot and the cap error stands.
 func fitsWithoutMaskDefaults(db *gorm.DB, sc *models.Sidecar, kind SidecarRuleKind, ruleName, storedName string,
-	candidates []models.BoundRule, licenseData json.RawMessage, capErr error) bool {
+	candidates []models.BoundRule, licenseData json.RawMessage, capErr error) (bool, error) {
 	var overCap ErrSidecarConfigOverCap
 	if kind != SidecarRuleMask || !errors.As(capErr, &overCap) || len(candidates) == 0 ||
-		isUnchangedDefaultSpec(ruleName, candidates[0].Spec) {
-		return false
+		isUnchangedDefaultSpec(ruleName, candidates[0].Spec) ||
+		!featureflag.IsEnabled(sc.OrgID, DefaultMaskingFlag) {
+		return false, nil
 	}
 	without, err := composeSidecarConfiguration(db, sc, kind, storedName, true, candidates...)
-	return err == nil && CheckSidecarConfigurationLimits(without, licenseData) == nil
+	if err != nil {
+		return false, err
+	}
+	return CheckSidecarConfigurationLimits(without, licenseData) == nil, nil
 }

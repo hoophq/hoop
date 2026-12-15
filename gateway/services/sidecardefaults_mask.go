@@ -325,13 +325,25 @@ func isUnchangedDefaultSpec(name string, spec json.RawMessage) bool {
 	return sameJSON(s, tpl.Sidecar)
 }
 
+// LockMaskDefaultsTx serializes a mask binding write with the default binder.
+// Take it before the write's own bindings, so the cap check sees one writer.
+func LockMaskDefaultsTx(tx *gorm.DB, orgID string) error { return lockMaskDefaultsTx(tx, orgID) }
+
 // YieldMaskDefaultsTx unbinds the unchanged mask defaults from each sidecar of
 // targets that is over its mask cap: the admin's rule takes the free slot.
+// A sidecar still over its cap after that fails the write.
 func YieldMaskDefaultsTx(tx *gorm.DB, orgID string, targets []models.SidecarRuleTarget) error {
+	if len(targets) == 0 {
+		return nil
+	}
 	org, err := uuid.Parse(orgID)
 	if err != nil {
 		return err
 	}
+	if err := lockMaskDefaultsTx(tx, orgID); err != nil {
+		return err
+	}
+	yield := featureflag.IsEnabled(orgID, DefaultMaskingFlag)
 	licenseData, err := models.GetOrgLicenseData(tx, orgID)
 	if err != nil {
 		return fmt.Errorf("%w: reading the organization's license: %v", ErrSidecarRulesUnavailable, err)
@@ -354,25 +366,42 @@ func YieldMaskDefaultsTx(tx *gorm.DB, orgID string, targets []models.SidecarRule
 		if !errors.As(CheckSidecarConfigurationLimits(composed, licenseData), &overCap) {
 			continue
 		}
-		for _, tpl := range masking.Defaults() {
-			spec, _, err := defaultMaskSpecTx(tx, orgID, tpl)
-			if err != nil {
+		if yield {
+			if err := unbindMaskDefaultsTx(tx, org, sc); err != nil {
 				return err
 			}
-			if spec == nil || !isUnchangedDefaultSpec(tpl.ID, spec) {
+			if composed, err = ComposeSidecarConfiguration(tx, sc); err != nil {
+				return err
+			}
+		}
+		if err := CheckSidecarConfigurationLimits(composed, licenseData); err != nil {
+			return fmt.Errorf("sidecar %q is over its mask rule limit: %w", sc.Name, err)
+		}
+	}
+	return nil
+}
+
+// unbindMaskDefaultsTx unbinds the unchanged mask defaults from sc.
+func unbindMaskDefaultsTx(tx *gorm.DB, org uuid.UUID, sc *models.Sidecar) error {
+	orgID := org.String()
+	for _, tpl := range masking.Defaults() {
+		spec, _, err := defaultMaskSpecTx(tx, orgID, tpl)
+		if err != nil {
+			return err
+		}
+		if spec == nil || !isUnchangedDefaultSpec(tpl.ID, spec) {
+			continue
+		}
+		bound, err := models.ListDataMaskingRuleTargets(tx, org, tpl.ID)
+		if err != nil {
+			return err
+		}
+		for _, b := range bound {
+			if b.SidecarID != sc.ID {
 				continue
 			}
-			bound, err := models.ListDataMaskingRuleTargets(tx, org, tpl.ID)
-			if err != nil {
-				return err
-			}
-			for _, b := range bound {
-				if b.SidecarID != sc.ID {
-					continue
-				}
-				if err := models.RemoveDataMaskingRuleListenerTx(tx, org, tpl.ID, b); err != nil {
-					return fmt.Errorf("unbinding default data masking rule %q from listener %q: %w", tpl.ID, b.ListenerName, err)
-				}
+			if err := models.RemoveDataMaskingRuleListenerTx(tx, org, tpl.ID, b); err != nil {
+				return fmt.Errorf("unbinding default data masking rule %q from listener %q: %w", tpl.ID, b.ListenerName, err)
 			}
 		}
 	}

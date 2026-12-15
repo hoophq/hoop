@@ -105,4 +105,13 @@ describe('data masking catalog', () => {
     ]
     expect(activeDefaultTargets(list)).toEqual([a])
   })
+
+  it('names the listeners where the free slot leaves the default', async () => {
+    const { defaultYieldsOn } = await import('@/features/MaskingCatalog/catalog')
+    const a = { sidecar_id: 's1', listener_name: 'a' }
+    const b = { sidecar_id: 's1', listener_name: 'b' }
+    const c = { sidecar_id: 's2', listener_name: 'c' }
+    expect(defaultYieldsOn([a, c], [b])).toEqual([a])
+    expect(defaultYieldsOn([a], [a])).toEqual([])
+  })
 })

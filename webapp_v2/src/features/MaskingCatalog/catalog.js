@@ -104,3 +104,11 @@ export function activeDefaultTargets(list) {
     .flatMap((r) => r.sidecar_targets ?? [])
     .filter((t) => !others.has(targetKey(t)))
 }
+
+// On the free plan a new rule takes its sidecar's one slot from Hoop's
+// default: the listeners, not picked, where the default stops.
+export function defaultYieldsOn(defaultTargets, picked) {
+  const sidecars = new Set(picked.map((t) => t.sidecar_id))
+  const pickedKeys = new Set(picked.map(targetKey))
+  return defaultTargets.filter((d) => sidecars.has(d.sidecar_id) && !pickedKeys.has(targetKey(d)))
+}

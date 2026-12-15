@@ -13,6 +13,7 @@ import MaskingTemplateDetail from '@/features/MaskingCatalog/MaskingTemplateDeta
 import {
   TEMPLATES,
   activeDefaultTargets,
+  defaultYieldsOn,
   countsTowardFreePlan,
   encodeTargets,
   templateListenerBlocked,
@@ -24,13 +25,14 @@ import { showSnackbar } from '@/utils/snackbar'
 import DataMaskingForm from '../Create/DataMaskingForm'
 import { useDataMaskingStore } from '../store'
 
-function TemplateModal({ template, onClose, existing, atFreeLimit, defaultTargets = [] }) {
+function TemplateModal({ template, onClose, existing, atFreeLimit, freePlan, defaultTargets = [] }) {
   const navigate = useNavigate()
   const createRule = useDataMaskingStore((s) => s.createRule)
   const submitting = useDataMaskingStore((s) => s.submitting)
   // No listener is picked for the admin: a lane's bound rules replace its
   // own and inherited mask blocks, so which lanes get this template is theirs.
   const [targets, setTargets] = useState([])
+  const yields = freePlan ? defaultYieldsOn(defaultTargets, targets) : []
   const replacesDefault = targets.some((t) =>
     defaultTargets.some((d) => d.sidecar_id === t.sidecar_id && d.listener_name === t.listener_name),
   )
@@ -77,6 +79,10 @@ function TemplateModal({ template, onClose, existing, atFreeLimit, defaultTarget
               : ''}
             . Other rules bound there stay. Types covered only by what it replaces stop being masked; Customize it
             to add them.
+            {yields.length > 0 &&
+              ` The free plan runs one mask rule per sidecar, so Hoop's default also stops on ${yields
+                .map((t) => t.listener_name)
+                .join(', ')}.`}
           </Alert>
         )}
         {atFreeLimit && !existing && (
@@ -158,6 +164,7 @@ function Gallery() {
           onClose={() => setSelected(null)}
           existing={byName.get(selected.id)}
           atFreeLimit={isFreeLicense && list.filter(countsTowardFreePlan).length >= 1}
+          freePlan={isFreeLicense}
           defaultTargets={activeDefaultTargets(list)}
         />
       )}

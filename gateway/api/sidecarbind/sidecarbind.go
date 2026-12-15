@@ -172,12 +172,25 @@ func bindingName(req Request) string {
 // a write that says nothing about sidecars changes nothing about them. An
 // explicit [] is the admin unbinding the rule.
 func PersistTx(tx *gorm.DB, orgID string, kind services.SidecarRuleKind, ruleName string, targets *[]openapi.SidecarRuleTarget) error {
-	if targets == nil {
-		return nil
-	}
 	org, err := uuid.Parse(orgID)
 	if err != nil {
 		return err
+	}
+	if kind == services.SidecarRuleMask {
+		if err := services.LockMaskDefaultsTx(tx, orgID); err != nil {
+			return err
+		}
+	}
+	if targets == nil {
+		if kind != services.SidecarRuleMask {
+			return nil
+		}
+		// An edit of the spec alone can still need the free slot on its sidecars.
+		kept, err := models.ListDataMaskingRuleTargets(tx, org, ruleName)
+		if err != nil {
+			return err
+		}
+		return services.YieldMaskDefaultsTx(tx, orgID, kept)
 	}
 	rows, err := toModelTargets(targets)
 	if err != nil {
