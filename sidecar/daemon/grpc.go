@@ -773,12 +773,6 @@ type grpcRPCState struct {
 	// audited.
 	denialMu sync.Mutex
 	denials  map[string]string
-
-	// limitRefusal is the text of libhoop's limit refusal of this RPC, nil
-	// until there is one. responseStatus does not judge the status that
-	// carries it: limitRefused already recorded the refusal, and a rule on
-	// the trailers must not replace it or record it a second time.
-	limitRefusal atomic.Pointer[string]
 }
 
 // denied is the status for d. libhoop gives that status to responseStatus,
@@ -950,21 +944,16 @@ func (r *grpcRPCState) refuseOverLimit(ctx context.Context, rendered string, ind
 // whole for inspection: 16 MiB, in either direction. The client already gets
 // RESOURCE_EXHAUSTED and `x-hoop-denied: limit` from libhoop. No rule runs:
 // the lane never read the message. The violation and the denied count are
-// what keep the session from looking clean. libhoop calls it once per RPC.
+// what keep the session from looking clean. libhoop calls it once per RPC,
+// and the refusal is the RPC's final status: libhoop does not call
+// responseStatus after it, so a trailer rule cannot replace it or record it
+// again.
 func (r *grpcRPCState) limitRefused(cbCtx context.Context, direction inspect.Direction, index int, refusal *codecgrpc.LimitError) {
 	message := refusal.Error()
-	r.limitRefusal.Store(&message)
 	ctx := r.evalCtx(context.WithoutCancel(cbCtx))
 	d := r.gate.Refuse(ctx, r.stmts.message(direction, "", true, index),
 		grpcOverLimitRule, gate.SourceStream, message)
 	r.logDecisionError("inspection limit", d)
-}
-
-// isLimitRefusal reports the status libhoop ends a limit refusal with.
-func (r *grpcRPCState) isLimitRefusal(trailers http.Header, code int, message string) bool {
-	refusal := r.limitRefusal.Load()
-	return refusal != nil && code == grpcResourceExhausted && message == *refusal &&
-		trailers.Get("X-Hoop-Denied") == "limit"
 }
 
 // evaluateSpannerUnreadable runs the fail-closed statement for a SQL-bearing
@@ -1006,9 +995,6 @@ func (r *grpcRPCState) responseStatus(
 	// A unary error answers with trailers alone, so the status is the
 	// first answer when no message preceded it.
 	r.firstAnswer(ctx)
-	if r.isLimitRefusal(trailers, code, message) {
-		return nil
-	}
 	if title, ok := r.deniedTitle(message); ok {
 		message = title
 		trailers = trailers.Clone()
