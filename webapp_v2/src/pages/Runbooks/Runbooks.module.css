@@ -1,0 +1,143 @@
+.runner {
+  background: var(--hoop-surface-raised);
+}
+
+.toolbar,
+.bar {
+  height: var(--hoop-control-height-md);
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--hoop-border-subtle);
+}
+
+.toolbar {
+  background: var(--hoop-surface-muted);
+}
+
+.pane {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.library,
+.metadata {
+  background: var(--hoop-surface-subtle);
+}
+
+.library {
+  border-right: 1px solid var(--hoop-border-subtle);
+}
+
+.metadata {
+  border-left: 1px solid var(--hoop-border-subtle);
+  overflow-y: auto;
+}
+
+.treeRow {
+  display: block;
+  width: 100%;
+  padding: var(--mantine-spacing-xsAlt) var(--mantine-spacing-xsAlt);
+  margin-bottom: var(--mantine-spacing-xsAlt);
+}
+
+.treeRow:hover {
+  background: var(--hoop-surface-muted);
+}
+
+.treeRow[data-active] {
+  background: var(--mantine-primary-color-light);
+}
+
+.treeIcon {
+  flex-shrink: 0;
+  color: var(--mantine-color-dimmed);
+}
+
+.handleX,
+.handleY {
+  flex-shrink: 0;
+  background: var(--hoop-border-subtle);
+  touch-action: none;
+}
+
+.handleX {
+  width: var(--mantine-spacing-xsAlt);
+  cursor: col-resize;
+}
+
+.handleY {
+  height: var(--mantine-spacing-xsAlt);
+  cursor: row-resize;
+}
+
+.handleX:hover,
+.handleY:hover,
+.handleX:focus-visible,
+.handleY:focus-visible {
+  background: var(--hoop-border-selected);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  background: var(--hoop-surface-raised);
+}
+
+.preWrap {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.outputPanel {
+  background: var(--hoop-surface-muted);
+  border-top: 1px solid var(--hoop-border-subtle);
+}
+
+/* The output follows the runner theme (localStorage dark-mode), as the CLJS output did. */
+.outputPanel[data-dark] {
+  --mantine-color-body: var(--hoop-terminal-bg);
+  --mantine-color-text: var(--hoop-terminal-text);
+  --mantine-color-dimmed: var(--hoop-terminal-muted);
+  background: var(--hoop-terminal-bg);
+  color: var(--hoop-terminal-text);
+}
+
+.output {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.reviewNote {
+  display: block;
+  margin-bottom: var(--mantine-spacing-xsAlt);
+}
+
+.reviewNote:hover {
+  text-decoration: underline;
+}
+
+.pickerRow {
+  display: block;
+  width: 100%;
+  padding: var(--mantine-spacing-smAlt) var(--mantine-spacing-sm);
+}
+
+.pickerRow:hover,
+.pickerRow[data-selected] {
+  background: var(--hoop-surface-muted);
+}
+
+.floatTop,
+.floatBottom {
+  position: absolute;
+  right: var(--mantine-spacing-sm);
+  z-index: 2;
+}
+
+.floatTop {
+  top: var(--mantine-spacing-sm);
+}
+
+.floatBottom {
+  bottom: var(--mantine-spacing-sm);
+}

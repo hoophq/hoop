@@ -1,0 +1,28 @@
+.row {
+  display: block;
+  width: 100%;
+  padding: var(--mantine-spacing-smAlt) var(--mantine-spacing-sm);
+  border: 1px solid var(--hoop-border-subtle);
+}
+
+.row:hover,
+.row[data-checked] {
+  background: var(--hoop-surface-muted);
+}
+
+.section {
+  padding: var(--mantine-spacing-xsAlt);
+}
+
+.chevron[data-expanded] {
+  transform: rotate(90deg);
+}
+
+.summaryRow {
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-lgAlt);
+  border-bottom: 1px solid var(--hoop-border-subtle);
+}
+
+.summaryRow:last-child {
+  border-bottom: 0;
+}

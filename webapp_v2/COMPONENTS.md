@@ -1272,6 +1272,14 @@ Non-obvious notes only:
   this one. CMDB picks go in `jira_fields` too; the gateway reads nothing else.
   The pure parts (`cascade.js`, `jiraFields.js`) are tested against fixtures the
   CLJS code writes (`npm --prefix ../webapp run fixtures:jira`). Resets on logout.
+- `useParallelModeStore` (`features/ParallelMode`) — Parallel Mode for the
+  Runbooks runner and the Web Terminal. A host page renders
+  `<ParallelModeButton source hostRole>`, `<SelectionModal>` and
+  `<ExecutionSummary>`; on run it calls `prepare()` (reads each role again,
+  pre-fails Jira and required-metadata roles) and then
+  `start({ ...batch, send })`, where `send(role, { batchId, signal })` posts one
+  request and resolves to the gateway reply. `isParallelActive(state)` is true
+  from two roles. Resets on logout.
 
 ---
 
@@ -1422,6 +1430,7 @@ canOpenWebTerminal(connection) // browser terminal — what an access request of
 canHoopCli(connection)         // reachable with `hoop connect` (everything but custom RDP)
 canAccessNativeClient(connection) // command-palette native-client flow
 canTestConnection({ type, subtype }) // Test Connection action
+canRunRunbooks(connection)     // Runbooks runner role picker: runbooks enabled, no TCP, SSH or HTTP proxy
 supportsAwsIam(subtype)        // AWS IAM Role auth (postgres/mysql only)
 isFreeFormCustomSubtype(subtype) // free-form credentials editor
 ```
