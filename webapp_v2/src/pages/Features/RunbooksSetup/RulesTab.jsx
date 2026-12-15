@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Flex, Group, Stack, Text } from '@mantine/core'
+import { Group, Stack, Text } from '@mantine/core'
 import { Rotate3d } from 'lucide-react'
 import AsyncValueFilter from '@/components/AsyncValueFilter'
 import Button from '@/components/Button'
@@ -15,21 +15,23 @@ import { useRunbooksSetupStore } from './store'
 
 function RuleListItem({ rule, onConfigure }) {
   return (
-    <Flex p="lg" align="center" justify="space-between" gap="md">
-      <Stack gap="xs" flex={1} miw={0}>
-        <Text fw={500} fz="lg">
+    <List.Row>
+      <List.Cell>
+        <Text fw={600} truncate>
           {rule.name}
         </Text>
         {rule.description && (
-          <Text size="sm" c="dimmed">
+          <Text size="xs" c="dimmed" lineClamp={2}>
             {rule.description}
           </Text>
         )}
-      </Stack>
-      <Button variant="secondary" size="sm" onClick={() => onConfigure(rule.id)}>
-        Configure
-      </Button>
-    </Flex>
+      </List.Cell>
+      <List.Cell>
+        <Button variant="secondary" size="sm" onClick={() => onConfigure(rule.id)}>
+          Configure
+        </Button>
+      </List.Cell>
+    </List.Row>
   )
 }
 
