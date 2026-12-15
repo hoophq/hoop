@@ -53,17 +53,19 @@ export default function FileAnalyzerRules({ rules }) {
         {rules.map((rule) => (
           <List.Row key={rule.key}>
             <List.Cell>
-              <Group gap="xs">
-                <Text fw={600} truncate>
-                  {rule.listenerName}
+              <Stack gap="xs">
+                <Group gap="sm">
+                  <Text fw={500} fz="lg">
+                    {rule.listenerName}
+                  </Text>
+                  <Badge tag chip variant="light" color="gray" icon={<FileCode size={12} aria-hidden="true" />}>
+                    Config file
+                  </Badge>
+                </Group>
+                <Text size="sm" c="dimmed">
+                  {`${rule.sidecarName} · ${rule.summary}`}
                 </Text>
-                <Badge tag chip variant="light" color="gray" icon={<FileCode size={12} aria-hidden="true" />}>
-                  Config file
-                </Badge>
-              </Group>
-              <Text size="xs" c="dimmed" lineClamp={2}>
-                {`${rule.sidecarName} · ${rule.summary}`}
-              </Text>
+              </Stack>
             </List.Cell>
             <List.Cell>
               <Button variant="secondary" size="sm" onClick={() => navigate(`/sidecars/${rule.sidecarId}`)}>

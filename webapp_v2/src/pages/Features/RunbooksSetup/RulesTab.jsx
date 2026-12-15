@@ -37,14 +37,16 @@ function RuleListItem({ rule, onConfigure }) {
   return (
     <List.Row>
       <List.Cell>
-        <Text fw={600} truncate>
-          {rule.name}
-        </Text>
-        {rule.description && (
-          <Text size="xs" c="dimmed" lineClamp={2}>
-            {rule.description}
+        <Stack gap="xs">
+          <Text fw={500} fz="lg">
+            {rule.name}
           </Text>
-        )}
+          {rule.description && (
+            <Text size="sm" c="dimmed">
+              {rule.description}
+            </Text>
+          )}
+        </Stack>
       </List.Cell>
       <List.Cell>
         <Button variant="secondary" size="sm" onClick={() => onConfigure(rule.id)}>
