@@ -12,7 +12,7 @@ import (
 )
 
 func TestIsUnchangedDefaultMask(t *testing.T) {
-	for _, protocol := range []string{"postgres", "ssh"} {
+	for _, protocol := range []string{"postgres", "http"} {
 		tpl, ok := masking.Default(protocol)
 		require.True(t, ok, protocol)
 		spec, err := json.Marshal(tpl.Sidecar)

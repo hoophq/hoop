@@ -18,10 +18,10 @@ import { ENTITY_TYPES } from '@/pages/sidecarRuleVocabulary'
 describe('data masking catalog', () => {
   it('has the approved default, with an ssh copy that keeps the length', () => {
     const defaults = TEMPLATES.filter((t) => t.default)
-    expect(defaults.map((t) => t.id)).toEqual(['hoop-default', 'hoop-default-ssh'])
+    expect(defaults.map((t) => t.id)).toEqual(['hoop-default'])
     const protocols = defaults.flatMap((t) => t.protocols)
     expect(new Set(protocols).size).toBe(protocols.length)
-    expect(findTemplate('hoop-default-ssh').sidecar.rules[0].strategy).toBe('mask')
+    expect(findTemplate('ssh-sensitive-data').sidecar.rules[0].strategy).toBe('mask')
     for (const t of defaults) {
       expect(t.why, t.id).toBeTruthy()
       // The entity field offers every type the default names.
@@ -41,9 +41,12 @@ describe('data masking catalog', () => {
   it('filters by region, framework and search, defaults first', () => {
     expect(filterTemplates(TEMPLATES, { regions: ['br'] }).map((t) => t.id)).toEqual(['br-personal-ids'])
     expect(filterTemplates(TEMPLATES, { search: 'br_cpf' }).map((t) => t.id)).toEqual(['br-personal-ids'])
-    expect(filterTemplates(TEMPLATES, { frameworks: ['pci_dss'] }).every((t) => t.default)).toBe(true)
+    expect(filterTemplates(TEMPLATES, { frameworks: ['pci_dss'] }).map((t) => t.id)).toEqual([
+      'hoop-default',
+      'ssh-sensitive-data',
+    ])
     const sorted = sortTemplates([...TEMPLATES].reverse())
-    expect(sorted.slice(0, 2).every((t) => t.default)).toBe(true)
+    expect(sorted[0].id).toBe('hoop-default')
   })
 
   it('adds a template with its sidecar half only', () => {
@@ -56,7 +59,7 @@ describe('data masking catalog', () => {
   })
 
   it('offers a listener of another protocol disabled, with the reason', () => {
-    const blocked = templateListenerBlocked(findTemplate('hoop-default-ssh'))
+    const blocked = templateListenerBlocked(findTemplate('ssh-sensitive-data'))
     expect(blocked(null, { protocol: 'ssh' })).toBeNull()
     expect(blocked(null, { protocol: 'postgres' })).toMatch(/runs on/)
   })

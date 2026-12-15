@@ -95,8 +95,8 @@ func TestTemplatesRunOnEveryLane(t *testing.T) {
 }
 
 // TestDefaults pins the approved default (journeys/sidecar-default-data-masking.md,
-// DES-268): every protocol that can mask gets one, ssh gets the
-// length-preserving copy, and both name the same seven types.
+// DES-268): every decoding protocol gets one. SSH gets none: its masking
+// refuses uploads and large transfers, so it is an opt-in template.
 func TestDefaults(t *testing.T) {
 	want := map[string]string{
 		"postgres":   "hoop-default",
@@ -106,7 +106,6 @@ func TestDefaults(t *testing.T) {
 		"clickhouse": "hoop-default",
 		"mongodb":    "hoop-default",
 		"http":       "hoop-default",
-		"ssh":        "hoop-default-ssh",
 	}
 	entities := []string{"EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD", "IBAN_CODE", "AWS_ACCESS_KEY", "JWT", "PRIVATE_KEY"}
 	got := map[string]string{}
@@ -124,12 +123,8 @@ func TestDefaults(t *testing.T) {
 		if !slices.Equal(r.Entities, entities) {
 			t.Errorf("default %q names %v, want %v", tpl.ID, r.Entities, entities)
 		}
-		wantStrategy := "redact"
-		if tpl.ID == "hoop-default-ssh" {
-			wantStrategy = "mask"
-		}
-		if r.Strategy != wantStrategy {
-			t.Errorf("default %q has strategy %q, want %q", tpl.ID, r.Strategy, wantStrategy)
+		if r.Strategy != "redact" {
+			t.Errorf("default %q has strategy %q, want redact", tpl.ID, r.Strategy)
 		}
 	}
 	for p, id := range want {
@@ -143,15 +138,40 @@ func TestDefaults(t *testing.T) {
 		}
 	}
 	// Every protocol that can mask has a default, except the two that mask
-	// only through a descriptor set no default can supply.
+	// only through a descriptor set no default can supply, and ssh, whose
+	// masking refuses ordinary transfers (an opt-in template).
 	for _, p := range daemon.Protocols() {
+		if p == "ssh" {
+			continue
+		}
 		if gate.MaskSupported(inspect.Protocol(p)) && got[p] == "" {
 			t.Errorf("protocol %q can mask and has no default", p)
 		}
 	}
-	for _, p := range []string{"grpc", "spanner", "mcp", "ica"} {
+	for _, p := range []string{"ssh", "grpc", "spanner", "mcp", "ica"} {
 		if masking.DefaultRules(p) != nil {
 			t.Errorf("%s has no default, got %s", p, masking.DefaultRules(p))
 		}
 	}
+}
+
+// SSH masking is opt-in: a template, not a default, with the one strategy an
+// SSH lane accepts.
+func TestSSHMaskingIsATemplate(t *testing.T) {
+	if _, ok := masking.Default("ssh"); ok {
+		t.Fatal("ssh has a default")
+	}
+	c, err := masking.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tpl := range c.Templates {
+		if tpl.ID == "ssh-sensitive-data" {
+			if tpl.Default || tpl.Sidecar.Rules[0].Strategy != "mask" {
+				t.Errorf("ssh template = default %v, strategy %q", tpl.Default, tpl.Sidecar.Rules[0].Strategy)
+			}
+			return
+		}
+	}
+	t.Error("no ssh-sensitive-data template")
 }

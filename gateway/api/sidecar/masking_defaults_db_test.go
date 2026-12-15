@@ -21,7 +21,6 @@ import (
 
 const (
 	maskDefault    = "hoop-default"
-	maskDefaultSSH = "hoop-default-ssh"
 )
 
 const sshLane = `{"name":"jump","protocol":"ssh","listen":":2222",
@@ -65,13 +64,13 @@ func TestANewListenerGetsTheMaskDefault(t *testing.T) {
 	assert.Empty(t, maskTargets(t, maskDefault), "a removed default must not come back")
 }
 
-func TestAnSSHListenerGetsTheLengthPreservingDefault(t *testing.T) {
+// SSH masking refuses uploads and large transfers, so it is opt-in.
+func TestAnSSHListenerGetsNoMaskDefault(t *testing.T) {
 	startSwitchDB(t)
 	sc := newSidecar(t, "maskssh")
 
 	w, _ := callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[`+sshLane+`]}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	assert.Equal(t, []string{"jump"}, maskTargets(t, maskDefaultSSH))
 	assert.Empty(t, maskTargets(t, maskDefault))
 }
 
@@ -132,8 +131,8 @@ func TestRemovingAListenerTakesItsMaskDefaultWithIt(t *testing.T) {
 	assert.Equal(t, []string{"maindb"}, maskTargets(t, maskDefault))
 }
 
-// Postgres and HTTP share the default, so the binding stays. SSH has its
-// own, so a move to ssh swaps it.
+// Postgres and HTTP share the default, so the binding stays. SSH has none,
+// so a move to ssh drops it.
 func TestAProtocolChangeKeepsOrSwapsTheMaskDefault(t *testing.T) {
 	startSwitchDB(t)
 	sc := newSidecar(t, "maskswap")
@@ -148,8 +147,7 @@ func TestAProtocolChangeKeepsOrSwapsTheMaskDefault(t *testing.T) {
 
 	w, _ = callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[`+sshLane+`]}`)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	assert.Empty(t, maskTargets(t, maskDefault), "redact cannot run on ssh")
-	assert.Equal(t, []string{"jump"}, maskTargets(t, maskDefaultSSH))
+	assert.Empty(t, maskTargets(t, maskDefault), "ssh gets no default")
 }
 
 func TestAnEmptiedMaskDefaultIsNotBound(t *testing.T) {

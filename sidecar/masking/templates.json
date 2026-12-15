@@ -37,19 +37,18 @@
       }
     },
     {
-      "id": "hoop-default-ssh",
-      "title": "Hoop default (SSH)",
+      "id": "ssh-sensitive-data",
+      "title": "Sensitive data in SSH",
       "summary": "Masks emails, phone numbers, cards, bank accounts and credentials with ****",
-      "description": "Default data masking for a new SSH listener",
-      "why": "The same types as Hoop default. An SSH lane changes bytes in place, so each value becomes **** of the same length.",
+      "description": "Data masking for an SSH listener",
+      "why": "The same types as Hoop default. An SSH lane changes bytes in place, so each value becomes **** of the same length. Opt-in, because on SSH: an upload that holds a match is refused; file transfers over 64 MiB are refused; a match with non-ASCII text closes the stream; a value split across two terminal reads can pass unmasked.",
       "protocols": ["ssh"],
-      "default": true,
       "region": "global",
       "compliance": ["gdpr", "pci_dss", "soc2"],
       "sidecar": {
         "rules": [
           {
-            "name": "hoop-default-ssh",
+            "name": "ssh-sensitive-data",
             "entities": ["EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD", "IBAN_CODE", "AWS_ACCESS_KEY", "JWT", "PRIVATE_KEY"],
             "strategy": "mask"
           }

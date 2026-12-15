@@ -84,9 +84,9 @@ func TestEveryChoiceDefaultsToAValidConfig(t *testing.T) {
 }
 
 // DES-268: the wizard writes the catalog's default mask rule, the one the
-// control plane binds: redact on a decoding lane, mask on ssh, none on grpc.
+// control plane binds: redact on a decoding lane, none on ssh or grpc.
 func TestTheWizardWritesTheCatalogMaskDefault(t *testing.T) {
-	want := map[string]alcatraz.Strategy{"postgres": alcatraz.StrategyRedact, "http": alcatraz.StrategyRedact, "ssh": alcatraz.StrategyMask}
+	want := map[string]alcatraz.Strategy{"postgres": alcatraz.StrategyRedact, "http": alcatraz.StrategyRedact}
 	for p, strategy := range want {
 		d, err := newDraft(p, noMachine())
 		if err != nil {
@@ -97,7 +97,7 @@ func TestTheWizardWritesTheCatalogMaskDefault(t *testing.T) {
 			t.Errorf("%s masks = %+v, want the catalog default with %s", p, d.masks, strategy)
 		}
 	}
-	for _, p := range []string{"grpc", "spanner", "mcp"} {
+	for _, p := range []string{"ssh", "grpc", "spanner", "mcp"} {
 		d, err := newDraft(p, noMachine())
 		if err != nil {
 			t.Fatalf("newDraft(%s): %v", p, err)
