@@ -111,6 +111,9 @@ export function envVarsFor(connection, selectedDatabase) {
   return null
 }
 
+// The gateway labels the session "webapp.runbook.exec" from this header, as for the CLJS runner.
+export const EXEC_HEADERS = { 'User-Client': 'webapp.core' }
+
 export function execPayload({ runbook, connection, params, metadata, selectedDatabase, extra, batchId }) {
   const payload = {
     file_name: runbook.name,

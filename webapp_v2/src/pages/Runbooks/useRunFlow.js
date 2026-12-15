@@ -3,7 +3,7 @@ import { isParallelActive, useParallelModeStore } from '@/features/ParallelMode'
 import { runbooksService } from '@/services/runbooks'
 import { useJiraPromptStore } from '@/stores/useJiraPromptStore'
 import { showSnackbar } from '@/utils/snackbar'
-import { execPayload } from './helpers'
+import { EXEC_HEADERS, execPayload } from './helpers'
 import { SELECTED_DATABASE_KEY, useRunbooksRunnerStore } from './store'
 
 const readSelectedDatabase = () => {
@@ -39,7 +39,10 @@ export function useRunFlow() {
       ...batch,
       send: (role, { batchId, signal }) =>
         runbooksService
-          .exec(execPayload({ runbook, connection: role, params, metadata, selectedDatabase, batchId }), { signal })
+          .exec(execPayload({ runbook, connection: role, params, metadata, selectedDatabase, batchId }), {
+            signal,
+            headers: EXEC_HEADERS,
+          })
           .then((res) => res.data),
     })
   }

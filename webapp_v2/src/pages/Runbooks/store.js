@@ -4,7 +4,7 @@ import { connectionsService } from '@/services/connections'
 import { runbooksService } from '@/services/runbooks'
 import { useAuthStore } from '@/stores/useAuthStore'
 import { showSnackbar } from '@/utils/snackbar'
-import { execPayload, execSnackbar, metadataObject } from './helpers'
+import { EXEC_HEADERS, execPayload, execSnackbar, metadataObject } from './helpers'
 
 // Shared with the CLJS runner, so a role picked on one side opens on the other.
 export const SELECTED_ROLE_KEY = 'runbooks-selected-connection'
@@ -151,7 +151,7 @@ export const useRunbooksRunnerStore = create((set, get) => ({
     })
     set({ exec: { status: 'loading', data: null, runbookName: runbook.name } })
     try {
-      const { data } = await runbooksService.exec(payload)
+      const { data } = await runbooksService.exec(payload, { headers: EXEC_HEADERS })
       const snackbar = execSnackbar(data, runbook.name)
       if (snackbar) showSnackbar(snackbar)
       set({

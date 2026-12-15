@@ -191,8 +191,9 @@ describe('runner store', () => {
 
     await useRunbooksRunnerStore.getState().run({ params: {}, requiredMetadata: { reason: 'fix' } })
 
-    const [url, body] = api.post.mock.calls[0]
+    const [url, body, config] = api.post.mock.calls[0]
     expect(url).toBe('/runbooks/exec')
+    expect(config.headers).toEqual({ 'User-Client': 'webapp.core' })
     expect(body.metadata).toEqual({ ticket: 'T-1', reason: 'fix' })
     expect(body.ref_hash).toBe('abc123')
     const state = useRunbooksRunnerStore.getState()
