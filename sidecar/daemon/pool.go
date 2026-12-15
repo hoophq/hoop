@@ -28,8 +28,11 @@ func validateRuleKey(key string) bool {
 }
 
 // WritesHeaderValue reports an entry an http or grpc lane writes into a
-// header as it is read.
-func (e CredentialEntry) WritesHeaderValue() bool { return e.ValueFile != "" || e.ValueKey != "" }
+// header as it is read. On envoy_sds, header alone names the value:
+// generic_secret.secret.
+func (e CredentialEntry) WritesHeaderValue() bool {
+	return e.ValueFile != "" || e.ValueKey != "" || (e.Source == SourceEnvoySDS && e.Header != "")
+}
 
 // validateEntryHeader checks header, value_file and value_key of a pool
 // entry against its source and its lane. where names the entry.
@@ -54,8 +57,8 @@ func validateEntryHeader(l ListenerConfig, e CredentialEntry, where string) []st
 		pf("value_file and value_key both name the value; keep one")
 	case e.ValueFile != "" && e.Source != SourceSecretFiles:
 		pf("value_file is a secret_files setting, not a %s one", e.Source)
-	case e.ValueKey != "" && e.Source != SourceVault && e.Source != SourceGCPSecretManager:
-		pf("value_key is a vault or gcp_secret_manager setting, not a %s one", e.Source)
+	case e.ValueKey != "" && e.Source != SourceVault && e.Source != SourceGCPSecretManager && e.Source != SourceEnvoySDS:
+		pf("value_key is a vault, gcp_secret_manager or envoy_sds setting, not a %s one", e.Source)
 	case !e.WritesHeaderValue():
 		pf("header names where a value is written; set value_file or value_key")
 	}
@@ -84,18 +87,38 @@ func validateEntryHeader(l ListenerConfig, e CredentialEntry, where string) []st
 // credential: the lane originates TLS, and names no client certificate of
 // its own. where names the entry.
 func validateHTTPCertificate(l ListenerConfig, where string) []string {
+	if p := httpCertificateProblem(l); p != "" {
+		return []string{where + ": " + p}
+	}
+
+	return nil
+}
+
+// httpCertificateProblem says why an http lane cannot offer a certificate
+// credential; "" when it can, and on any other protocol.
+func httpCertificateProblem(l ListenerConfig) string {
 	if inspect.Protocol(l.Protocol) != inspect.HTTP {
-		return nil
+		return ""
 	}
 
 	t := l.upstreamTLS()
 
 	switch {
 	case t == nil:
-		return []string{where + ": a certificate is offered in the upstream TLS handshake; set upstream_tls, or an https upstream URL"}
+		return "a certificate is offered in the upstream TLS handshake; set upstream_tls, or an https upstream URL"
 	case t.CertFile != "" || t.KeyFile != "":
-		return []string{where + ": upstream_tls.cert_file and this credential both name the client certificate; keep one"}
+		return "upstream_tls.cert_file and this credential both name the client certificate; keep one"
 	}
 
-	return nil
+	return ""
+}
+
+// CertificateProblem says why this lane cannot offer a certificate
+// credential; "" when it can.
+func (l ListenerConfig) CertificateProblem() string {
+	if isGRPCTransport(l) {
+		return fmt.Sprintf("a certificate is offered per connection, and a %s listener swaps the credential per request", l.Protocol)
+	}
+
+	return httpCertificateProblem(l)
 }

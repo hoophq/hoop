@@ -14,6 +14,8 @@ func TestLaneCredentialsAreRefusedWhereTheyCannotWork(t *testing.T) {
 	const pool = `"credentials":{"pool":[{"name":"ro","source":"secret_files","user":"app","password_file":"ro/password"}],"select":{"rules":[{"credential":"ro"}]}}`
 	const sources = `"credentials":{"secret_files":{"dir":"/run/creds"}},`
 	const vault = `"credentials":{"vault":{"addr":"https://vault","auth":{"type":"kubernetes","role":"r"}}},`
+	const sds = `"credentials":{"envoy_sds":{"address":"unix:///run/sds.sock"}},`
+	const sdsFiles = `"credentials":{"envoy_sds":{}},`
 	for _, tc := range []struct{ name, top, listener, want string }{
 		{"identity key", sources, `"protocol":"postgres","identity":{"type":"none"},` + pool,
 			`unknown field "identity"`},
@@ -26,7 +28,7 @@ func TestLaneCredentialsAreRefusedWhereTheyCannotWork(t *testing.T) {
 		{"empty pool", sources, `"protocol":"postgres","credentials":{"pool":[],"select":{"opa":true}}`,
 			"credentials.pool is empty"},
 		{"unknown source", sources, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"consul"}],"select":{"rules":[{"credential":"a"}]}}`,
-			`source "consul" is not secret_files, gcp_impersonation, x509, vault, gcp_secret_manager, spiffe or kerberos`},
+			`source "consul" is not secret_files, gcp_impersonation, x509, vault, gcp_secret_manager, spiffe, kerberos or envoy_sds`},
 		{"vault without addr", `"credentials":{"vault":{"auth":{"type":"kubernetes","role":"r"}}},`, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"vault","path":"secret/data/x"}],"select":{"rules":[{"credential":"a"}]}}`,
 			"credentials.vault: addr is required"},
 		{"vault dynamic path on http", vault, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"vault","path":"database/creds/x"}],"select":{"rules":[{"credential":"a"}]}}`,
@@ -74,7 +76,7 @@ func TestLaneCredentialsAreRefusedWhereTheyCannotWork(t *testing.T) {
 		{"value_file with password_file", sources, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"secret_files","password_file":"p","value_file":"k"}],"select":{"rules":[{"credential":"a"}]}}`,
 			"password_file and value_file both name the secret; keep one"},
 		{"value_key on secret_files", sources, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"secret_files","password_file":"p","value_key":"k"}],"select":{"rules":[{"credential":"a"}]}}`,
-			"value_key is a vault or gcp_secret_manager setting, not a secret_files one"},
+			"value_key is a vault, gcp_secret_manager or envoy_sds setting, not a secret_files one"},
 		{"header that is not a name", sources, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"secret_files","value_file":"k","header":"X Key"}],"select":{"rules":[{"credential":"a"}]}}`,
 			`header "X Key" is not a header name`},
 		{"header the lane reads its caller from", sources, `"protocol":"http","identity_header":"X-User","credentials":{"pool":[{"name":"a","source":"secret_files","value_file":"k","header":"X-User"}],"select":{"rules":[{"credential":"a"}]}}`,
@@ -95,6 +97,24 @@ func TestLaneCredentialsAreRefusedWhereTheyCannotWork(t *testing.T) {
 			`context key "principal" is one the policy context reserves`},
 		{"secret_files without a dir", `"credentials":{"secret_files":{}},`, `"protocol":"postgres"`,
 			"credentials.secret_files.dir is required"},
+		{"envoy_sds without a secret", sds, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"envoy_sds","user":"u"}],"select":{"rules":[{"credential":"a"}]}}`,
+			"secret is required"},
+		{"envoy_sds without a path or an address", sdsFiles, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"envoy_sds","secret":"s","user":"u"}],"select":{"rules":[{"credential":"a"}]}}`,
+			"path is required, or credentials.envoy_sds.address"},
+		{"envoy_sds address without a scheme", `"credentials":{"envoy_sds":{"address":"sds:8234"}},`, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"envoy_sds","secret":"s","user":"u"}],"select":{"rules":[{"credential":"a"}]}}`,
+			`credentials.envoy_sds: address "sds:8234" is not unix:///<path> or tcp://<host>:<port>`},
+		{"envoy_sds path that is not yaml or json", sdsFiles, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"envoy_sds","secret":"s","path":"/etc/sds/s.pb"}],"select":{"rules":[{"credential":"a"}]}}`,
+			"is not a .yaml, .yml or .json file"},
+		{"envoy_sds header with a user", sds, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"envoy_sds","secret":"s","header":"X-API-Key","user":"u"}],"select":{"rules":[{"credential":"a"}]}}`,
+			"user, user_key and password_key do not apply"},
+		{"envoy_sds header with a password_key", sds, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"envoy_sds","secret":"s","header":"X-API-Key","password_key":"pw"}],"select":{"rules":[{"credential":"a"}]}}`,
+			"user, user_key and password_key do not apply"},
+		{"envoy_sds value_key with a user_key", sds, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"envoy_sds","secret":"s","value_key":"token","user_key":"user"}],"select":{"rules":[{"credential":"a"}]}}`,
+			"user, user_key and password_key do not apply"},
+		{"envoy_sds user beside a user_key", sds, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"envoy_sds","secret":"s","user":"u","user_key":"user","password_key":"pw"}],"select":{"rules":[{"credential":"a"}]}}`,
+			"user and user_key both name the user; keep one"},
+		{"envoy_sds header on postgres", sds, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"envoy_sds","secret":"s","header":"X-API-Key"}],"select":{"rules":[{"credential":"a"}]}}`,
+			`header, value_file and value_key write a header on an http or grpc listener, not "postgres"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := writeConfig(t, `{`+tc.top+`"listeners": [{"listen":":1","upstream":"h:1",`+tc.listener+`}]}`)
@@ -112,6 +132,8 @@ func TestLaneCredentialsLoad(t *testing.T) {
 	cert, key := tlsKeypairFiles(t)
 	const files = `"credentials":{"secret_files":{"dir":"/run/creds"}},`
 	const certs = `"credentials":{"x509":{}},"opa":{"url":"http://opa:8181/v1/data/hoop"},`
+	const sds = `"credentials":{"envoy_sds":{"address":"unix:///run/sds.sock"}},`
+	const sdsFiles = `"credentials":{"envoy_sds":{}},`
 	for _, tc := range []struct{ name, top, listener string }{
 		{"tcp postgres", files,
 			`"protocol":"postgres","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"rw","source":"secret_files","user":"app","password_file":"rw/password"}],"select":{"rules":[{"credential":"rw"}]}}`},
@@ -135,6 +157,16 @@ func TestLaneCredentialsLoad(t *testing.T) {
 			`"protocol":"http","listen":":1","upstream":"h:1","upstream_tls":{},"credentials":{"pool":[{"name":"tls","source":"x509","cert_file":"c.pem","key_file":"k.pem"}],"select":{"rules":[{"credential":"tls"}]}}`},
 		{"http certificate with an https upstream", `"credentials":{"x509":{}},`,
 			`"protocol":"http","listen":":1","upstream":"https://h","credentials":{"pool":[{"name":"tls","source":"x509","cert_file":"c.pem","key_file":"k.pem"}],"select":{"rules":[{"credential":"tls"}]}}`},
+		{"postgres password from an sds server", sds,
+			`"protocol":"postgres","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"db","source":"envoy_sds","secret":"db-password","user":"app"}],"select":{"rules":[{"credential":"db"}]}}`},
+		{"postgres user and password from keys of an sds secret", sds,
+			`"protocol":"postgres","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"db","source":"envoy_sds","secret":"appdb","user_key":"user","password_key":"password"}],"select":{"rules":[{"credential":"db"}]}}`},
+		{"http header value from an sds server", sds,
+			`"protocol":"http","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"key","source":"envoy_sds","secret":"api","header":"X-API-Key"}],"select":{"rules":[{"credential":"key"}]}}`},
+		{"grpc header value from a key of an sds secret", sds,
+			`"protocol":"grpc","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"tok","source":"envoy_sds","secret":"api","value_key":"token"}],"select":{"rules":[{"credential":"tok"}]}}`},
+		{"http secret from an sds file", sdsFiles,
+			`"protocol":"http","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"file","source":"envoy_sds","secret":"api","path":"/etc/sds/api.yaml"}],"select":{"rules":[{"credential":"file"}]}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := writeConfig(t, `{`+tc.top+`"listeners": [{`+tc.listener+`}]}`)

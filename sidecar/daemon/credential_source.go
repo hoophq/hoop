@@ -12,7 +12,7 @@ import (
 )
 
 // The source vocabulary a pool entry may name. The built-in sources register
-// from sidecar/auth's init; spiffe and kerberos from the nested
+// from sidecar/auth's init; spiffe, kerberos and envoy_sds from the nested
 // sidecar/identity modules, so a build without a module knows the name and
 // refuses the lane on the host (checkAuthEngine, checkCredentialSources),
 // while the control plane accepts it.
@@ -24,13 +24,14 @@ const (
 	SourceGCPSecretManager = "gcp_secret_manager"
 	SourceSPIFFE           = "spiffe"
 	SourceKerberos         = "kerberos"
+	SourceEnvoySDS         = "envoy_sds"
 )
 
 // KubernetesTokenFile is the pod's projected service account token, what a
 // source presents when it logs in as the pod.
 const KubernetesTokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 
-var knownCredentialSources = []string{SourceSecretFiles, SourceGCPImpersonation, SourceX509, SourceVault, SourceGCPSecretManager, SourceSPIFFE, SourceKerberos}
+var knownCredentialSources = []string{SourceSecretFiles, SourceGCPImpersonation, SourceX509, SourceVault, SourceGCPSecretManager, SourceSPIFFE, SourceKerberos, SourceEnvoySDS}
 
 // Credential is what a source materializes for one login: the relay's own
 // type, so a source fills what the driver presents upstream. A source fills
@@ -120,6 +121,8 @@ func (c *CredentialSourcesConfig) configured(name string) bool {
 		return c.SPIFFE != nil
 	case SourceKerberos:
 		return c.Kerberos != nil
+	case SourceEnvoySDS:
+		return c.EnvoySDS != nil
 	}
 	return false
 }
@@ -139,6 +142,11 @@ func (c *CredentialSourcesConfig) validate() []string {
 	if v := c.Vault; v != nil {
 		for _, p := range v.Validate() {
 			problems = append(problems, "credentials.vault: "+p)
+		}
+	}
+	if s := c.EnvoySDS; s != nil {
+		for _, p := range s.Validate() {
+			problems = append(problems, "credentials.envoy_sds: "+p)
 		}
 	}
 	return problems
@@ -185,6 +193,8 @@ func sourceModuleFor(source string) string {
 		return "sidecar/identity/krb5"
 	case SourceSPIFFE:
 		return "sidecar/identity/spiffe"
+	case SourceEnvoySDS:
+		return "sidecar/identity/sds"
 	}
 	return "sidecar/auth"
 }

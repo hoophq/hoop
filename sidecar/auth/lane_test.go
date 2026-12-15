@@ -213,9 +213,16 @@ func (certSource) Credential(context.Context, daemon.CredentialEntry) (daemon.Cr
 	return daemon.Credential{Cert: &tls.Certificate{}}, nil
 }
 
+// headerSource is a source whose credential is a header value.
+type headerSource struct{}
+
+func (headerSource) Credential(context.Context, daemon.CredentialEntry) (daemon.Credential, error) {
+	return daemon.Credential{Password: "Bearer t"}, nil
+}
+
 // On an http lane a value_file entry goes into the header it names, as it
-// is read, and into Authorization when it names none; a certificate writes
-// no header.
+// is read, and into Authorization when it names none; an envoy_sds entry
+// with a header does the same; a certificate writes no header.
 func TestSwapWritesTheEntryHeader(t *testing.T) {
 	dir := t.TempDir()
 	writeMode(t, filepath.Join(dir, "api", "key"), "k-123\n", 0o400)
@@ -228,19 +235,22 @@ func TestSwapWritesTheEntryHeader(t *testing.T) {
 	sources := map[string]daemon.CredentialSource{
 		daemon.SourceSecretFiles: files,
 		daemon.SourceX509:        certSource{},
+		daemon.SourceEnvoySDS:    headerSource{},
 	}
 
 	for _, tc := range []struct {
 		name          string
 		entry         daemon.CredentialEntry
+		upstreamTLS   *daemon.TLSConfig
 		header, value string
 	}{
-		{"a named header", daemon.CredentialEntry{Name: "key", Source: daemon.SourceSecretFiles, ValueFile: "api/key", Header: "X-API-Key"}, "X-API-Key", "k-123"},
-		{"no header name", daemon.CredentialEntry{Name: "key", Source: daemon.SourceSecretFiles, ValueFile: "api/key"}, "", "k-123"},
-		{"a certificate", daemon.CredentialEntry{Name: "tls", Source: daemon.SourceX509, CertFile: "c", KeyFile: "k"}, "", ""},
+		{"a named header", daemon.CredentialEntry{Name: "key", Source: daemon.SourceSecretFiles, ValueFile: "api/key", Header: "X-API-Key"}, nil, "X-API-Key", "k-123"},
+		{"no header name", daemon.CredentialEntry{Name: "key", Source: daemon.SourceSecretFiles, ValueFile: "api/key"}, nil, "", "k-123"},
+		{"a certificate", daemon.CredentialEntry{Name: "tls", Source: daemon.SourceX509, CertFile: "c", KeyFile: "k"}, &daemon.TLSConfig{}, "", ""},
+		{"an envoy_sds header", daemon.CredentialEntry{Name: "sds", Source: daemon.SourceEnvoySDS, Secret: "s", Header: "X-Auth"}, nil, "X-Auth", "Bearer t"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			lc := daemon.ListenerConfig{Protocol: "http", Credentials: &daemon.CredentialsConfig{
+			lc := daemon.ListenerConfig{Protocol: "http", UpstreamTLS: tc.upstreamTLS, Credentials: &daemon.CredentialsConfig{
 				Pool:   []daemon.CredentialEntry{tc.entry},
 				Select: daemon.SelectConfig{Rules: []daemon.CredentialRule{{Credential: tc.entry.Name}}},
 			}}
@@ -253,6 +263,36 @@ func TestSwapWritesTheEntryHeader(t *testing.T) {
 			res, err := a.Swap(context.Background())
 			if err != nil || res.Header != tc.header || res.Value != tc.value {
 				t.Fatalf("swap = %+v, %v; want header %q, value %q", res, err, tc.header, tc.value)
+			}
+		})
+	}
+}
+
+// A certificate the lane cannot offer refuses the login: an http lane with
+// no upstream TLS has no handshake for it, and a grpc lane swaps per request.
+func TestACertificateTheLaneCannotOfferIsRefused(t *testing.T) {
+	sources := map[string]daemon.CredentialSource{daemon.SourceX509: certSource{}}
+
+	for _, protocol := range []string{"http", "grpc"} {
+		t.Run(protocol, func(t *testing.T) {
+			lc := daemon.ListenerConfig{Protocol: protocol, Upstream: "h:1", Credentials: &daemon.CredentialsConfig{
+				Pool:   []daemon.CredentialEntry{{Name: "tls", Source: daemon.SourceX509, CertFile: "c", KeyFile: "k"}},
+				Select: daemon.SelectConfig{Rules: []daemon.CredentialRule{{Credential: "tls"}}},
+			}}
+
+			a, err := buildLaneAuth(lc, "api", daemon.AuthDeps{}, sources)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ctx := context.Background()
+
+			if cred, err := a.Credential(ctx); !errors.Is(err, codectypes.ErrLoginRefused) || cred.Cert != nil {
+				t.Errorf("credential = %+v, %v; want a refusal with no certificate", cred, err)
+			}
+
+			if res, err := a.Swap(ctx); !errors.Is(err, codectypes.ErrLoginRefused) {
+				t.Errorf("swap = %+v, %v; want a refusal", res, err)
 			}
 		})
 	}

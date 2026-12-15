@@ -29,7 +29,10 @@ type laneAuth struct {
 	// credential; nil under rules.
 	opa     *policy.OPAClient
 	context map[string]string
-	log     *slog.Logger
+	// certProblem is why a certificate credential cannot be offered on this
+	// lane; empty when it can.
+	certProblem string
+	log         *slog.Logger
 }
 
 // buildLaneAuth builds a lane's upstream login. Every error is a config
@@ -46,13 +49,14 @@ func buildLaneAuth(lc daemon.ListenerConfig, name string, deps daemon.AuthDeps,
 		laneLog = slog.Default().With("listener", name)
 	}
 	a := &laneAuth{
-		lane:    name,
-		proto:   inspect.Protocol(lc.Protocol),
-		pool:    lc.Credentials.Pool,
-		sources: map[string]daemon.CredentialSource{},
-		rules:   lc.Credentials.Select.Rules,
-		context: lc.Context,
-		log:     laneLog,
+		lane:        name,
+		proto:       inspect.Protocol(lc.Protocol),
+		pool:        lc.Credentials.Pool,
+		sources:     map[string]daemon.CredentialSource{},
+		rules:       lc.Credentials.Select.Rules,
+		context:     lc.Context,
+		certProblem: lc.CertificateProblem(),
+		log:         laneLog,
 	}
 	for _, e := range lc.Credentials.Pool {
 		src, ok := sources[e.Source]
@@ -84,6 +88,11 @@ func (a *laneAuth) Credential(ctx context.Context) (daemon.Credential, error) {
 	if err != nil {
 		return a.refuse("credential", err)
 	}
+
+	if cred.Cert != nil && a.certProblem != "" {
+		return a.refuse("credential", fmt.Errorf("credential %q: %s", entry.Name, a.certProblem))
+	}
+
 	cred.Name = entry.Name
 
 	return cred, nil
