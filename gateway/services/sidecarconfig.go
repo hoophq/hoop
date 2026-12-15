@@ -34,7 +34,7 @@ import (
 // per-lane rule document, so a rule edit hot-swaps into a running sidecar
 // instead of asking it to restart (ADR-0014).
 func ComposeSidecarConfiguration(db *gorm.DB, sc *models.Sidecar) (daemon.Config, error) {
-	return composeSidecarConfiguration(db, sc, "", "")
+	return composeSidecarConfiguration(db, sc, "", "", false)
 }
 
 // ComposeSidecarConfigurationFrom is ComposeSidecarConfiguration over bound
@@ -88,7 +88,7 @@ var ErrSidecarRulesUnavailable = errors.New("the rules bound to this sidecar cou
 // way: a second mask rule REPLACES a lane's block and a second analyzer rule
 // on one lane is a conflict, so a candidate laid over a composed result would
 // under-count the first and never see the second.
-func composeSidecarConfiguration(db *gorm.DB, sc *models.Sidecar, skipKind SidecarRuleKind, skipName string, candidates ...models.BoundRule) (daemon.Config, error) {
+func composeSidecarConfiguration(db *gorm.DB, sc *models.Sidecar, skipKind SidecarRuleKind, skipName string, dropDefaults bool, candidates ...models.BoundRule) (daemon.Config, error) {
 	cfg := daemon.Config(sc.Configuration)
 
 	orgID, err := uuid.Parse(sc.OrgID)
@@ -110,6 +110,11 @@ func composeSidecarConfiguration(db *gorm.DB, sc *models.Sidecar, skipKind Sidec
 		case SidecarRuleAnalyzer:
 			analyzers = withoutRule(analyzers, skipName)
 		}
+	}
+	if dropDefaults {
+		masking = slices.DeleteFunc(slices.Clone(masking), func(b models.BoundRule) bool {
+			return isUnchangedDefaultSpec(b.RuleName, b.Spec)
+		})
 	}
 	switch {
 	case len(candidates) == 0:

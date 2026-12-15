@@ -310,3 +310,21 @@ func TestALaneThatDisablesMaskingGetsNoDefault(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Empty(t, maskTargets(t, maskDefault))
 }
+
+// On a free sidecar the default holds the one mask slot; the admin's rule on
+// another listener takes it, and the default leaves that sidecar.
+func TestTheAdminsRuleTakesTheFreeSlotFromTheDefault(t *testing.T) {
+	startSwitchDB(t)
+	sc := newSidecar(t, "maskyield")
+	w, _ := callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[
+		{"name":"a","protocol":"postgres","listen":"127.0.0.1:15432","upstream":"db:5432"},
+		{"name":"b","protocol":"postgres","listen":"127.0.0.1:15433","upstream":"db2:5432"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, []string{"a"}, maskTargets(t, maskDefault))
+
+	own := `{"name":"own","sidecar_spec":{"rules":[{"name":"own","entities":["BR_CPF"],"strategy":"redact"}]},
+		"sidecar_targets":[{"sidecar_id":"` + sc.ID + `","listener_name":"b"}]}`
+	w = callDataMasking(t, apidatamasking.Post, http.MethodPost, "", own)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	assert.Empty(t, maskTargets(t, maskDefault), "the default leaves the free sidecar")
+}

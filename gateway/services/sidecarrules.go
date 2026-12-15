@@ -265,7 +265,7 @@ func checkComposedWithRule(db *gorm.DB, sc *models.Sidecar, kind SidecarRuleKind
 	// Composed with the rule's own stored version left out and the incoming
 	// one folded in its place: an edit would otherwise count the old content
 	// and the new one as two rules and refuse itself at a cap it does not move.
-	withRule, err := composeSidecarConfiguration(db, sc, kind, storedName, candidates...)
+	withRule, err := composeSidecarConfiguration(db, sc, kind, storedName, false, candidates...)
 	if err != nil {
 		if errors.Is(err, ErrSidecarRulesUnavailable) {
 			return err
@@ -289,6 +289,9 @@ func checkComposedWithRule(db *gorm.DB, sc *models.Sidecar, kind SidecarRuleKind
 		return nil
 	}
 	if err := CheckSidecarConfigurationLimits(withRule, licenseData); err != nil {
+		if fitsWithoutMaskDefaults(db, sc, kind, ruleName, storedName, candidates, licenseData, err) {
+			return nil // the write's persist step unbinds them (YieldMaskDefaultsTx)
+		}
 		return fmt.Errorf("binding %s rule %q to sidecar %q puts that sidecar over its rule "+
 			"limit: %w", kind, ruleName, sc.Name, err)
 	}
@@ -510,4 +513,17 @@ func heldTargets(db *gorm.DB, orgID string, kind SidecarRuleKind, storedName str
 		out[r.SidecarID+"/"+r.ListenerName] = true
 	}
 	return out, nil
+}
+
+// fitsWithoutMaskDefaults reports whether an admin's mask rule over the cap
+// fits once the sidecar's unchanged mask defaults step aside.
+func fitsWithoutMaskDefaults(db *gorm.DB, sc *models.Sidecar, kind SidecarRuleKind, ruleName, storedName string,
+	candidates []models.BoundRule, licenseData json.RawMessage, capErr error) bool {
+	var overCap ErrSidecarConfigOverCap
+	if kind != SidecarRuleMask || !errors.As(capErr, &overCap) || len(candidates) == 0 ||
+		isUnchangedDefaultSpec(ruleName, candidates[0].Spec) {
+		return false
+	}
+	without, err := composeSidecarConfiguration(db, sc, kind, storedName, true, candidates...)
+	return err == nil && CheckSidecarConfigurationLimits(without, licenseData) == nil
 }

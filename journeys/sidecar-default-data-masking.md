@@ -49,6 +49,8 @@ one mask rule per sidecar, and a rule can name many types.
 | Which listeners | A listener new to this write only, or one whose protocol changed | As the guardrail default: removing it sticks without a column that remembers it. |
 | Free plan | The first listener only | The free plan runs one mask rule per sidecar. A second default would make the write fail. The guardrail default has its own cap, so the first listener gets both. |
 | Free plan rule count | An unedited default does not count | The plane added it, not the admin. An edit to either half makes it count, and must fit the limit. |
+| Free plan sidecar slot | The admin's rule takes it | The default holds the sidecar's one mask slot. An admin rule bound to another listener of that sidecar unbinds the unchanged default from it. |
+| Kill switch | `experimental.sidecar_default_masking`, on | Off, new listeners get no mask default; bound ones keep it. |
 | Org rule of the default's name | Bound as it is saved; none if it has no sidecar half, Hoop manages it, or the lane refuses it | The admin's edit wins. A rule with no sidecar half masks nothing on a lane. |
 | Lane that masks (bound rules, its own block, an inherited top-level block), or `mask: {rules: []}` | No default | The admin already decided. |
 | Sidecar whose `pii` section leaves out a default type (`entities` or `ignored`) | No default | The sidecar refuses a mask rule that names a type its detector does not run, and with it the whole document. |
@@ -99,6 +101,7 @@ None of them is bound by default. Each one fits one market.
 | A detector narrowed later unbinds the default. | `TestNarrowingTheDetectorUnbindsTheMaskDefault` |
 | The admin's own mask rule on a lane replaces the default there. | `TestTheAdminsMaskRuleDisplacesTheDefault`, `TestTheAdminsRuleDisplacesTheDefault` |
 | A write is refused when a lane's rules claim one entity twice, or one the detector does not run. | `TestValidateComposedMasks` |
+| An admin rule on a free sidecar takes the default's slot. | `TestTheAdminsRuleTakesTheFreeSlotFromTheDefault` |
 | The gallery selects no listener for the admin. | `webapp_v2/src/pages/Features/DataMasking/Gallery/index.jsx` |
 | An unedited default does not count toward the free plan; an edit makes it count (REST and MCP). | `gateway/api/sidecar/masking_defaults_db_test.go`, `gateway/api/mcpserver/rules_sidecar_db_test.go`, `gateway/services/sidecardefaults_mask_test.go` |
 | The TUI writes the catalog default. | `client/cmd/sidecartui/wizard_test.go` |
@@ -116,10 +119,6 @@ None of them is bound by default. Each one fits one market.
 
 ## Gaps and open questions
 
-- Free plan: the Data Masking form allows one entity type per rule, a limit
-  of the gateway half. The default has seven and no gateway half. An admin on
-  the free plan who opens the default in the form cannot save it with seven.
-  Decide whether the free plan limits the sidecar half too.
 - The listener's Data Masking dialog has no Templates tab yet (the Guardrails
   dialog has one). The gallery is on Data Masking > Create.
 - The CLI has no gallery yet. It can read the same catalog.

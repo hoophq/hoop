@@ -187,7 +187,10 @@ func PersistTx(tx *gorm.DB, orgID string, kind services.SidecarRuleKind, ruleNam
 	case services.SidecarRuleGuardrail:
 		return models.SetGuardrailRuleListenersTx(tx, org, ruleName, rows)
 	case services.SidecarRuleMask:
-		return models.SetDataMaskingRuleListenersTx(tx, org, ruleName, rows)
+		if err := models.SetDataMaskingRuleListenersTx(tx, org, ruleName, rows); err != nil {
+			return err
+		}
+		return services.YieldMaskDefaultsTx(tx, orgID, rows)
 	case services.SidecarRuleAnalyzer:
 		return models.SetAnalyzerRuleListenersTx(tx, org, ruleName, rows)
 	}

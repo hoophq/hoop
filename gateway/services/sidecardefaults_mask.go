@@ -7,11 +7,15 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
+	"github.com/hoophq/hoop/common/featureflag"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/sidecar/daemon"
 	"github.com/hoophq/hoop/sidecar/masking"
 	"gorm.io/gorm"
 )
+
+// DefaultMaskingFlag turns off binding the mask default to new listeners.
+const DefaultMaskingFlag = "experimental.sidecar_default_masking"
 
 // BindDefaultsTx binds every catalog default a new listener gets: its
 // protocol's guardrail and its protocol's mask rule. The API calls this one
@@ -45,6 +49,7 @@ func BindDefaultMaskingTx(tx *gorm.DB, sc *models.Sidecar, before map[string]str
 	if sc.Configuration.LoadFromDisk != nil && *sc.Configuration.LoadFromDisk {
 		return nil // the sidecar's own file owns its rules
 	}
+	bindNew := featureflag.IsEnabled(sc.OrgID, DefaultMaskingFlag)
 	org, err := uuid.Parse(sc.OrgID)
 	if err != nil {
 		return err
@@ -70,7 +75,7 @@ func BindDefaultMaskingTx(tx *gorm.DB, sc *models.Sidecar, before map[string]str
 		if proto, ok := before[lane.Name]; ok && proto == lane.Protocol {
 			continue
 		}
-		if lane.Name == "" || masked[lane.Name] || inherits {
+		if !bindNew || lane.Name == "" || masked[lane.Name] || inherits {
 			continue
 		}
 		if effectiveMask(nil, lane.Mask) != nil {
@@ -316,4 +321,58 @@ func isUnchangedDefaultSpec(name string, spec json.RawMessage) bool {
 		return false
 	}
 	return sameJSON(s, tpl.Sidecar)
+}
+
+// YieldMaskDefaultsTx unbinds the unchanged mask defaults from each sidecar of
+// targets that is over its mask cap: the admin's rule takes the free slot.
+func YieldMaskDefaultsTx(tx *gorm.DB, orgID string, targets []models.SidecarRuleTarget) error {
+	org, err := uuid.Parse(orgID)
+	if err != nil {
+		return err
+	}
+	licenseData, err := models.GetOrgLicenseData(tx, orgID)
+	if err != nil {
+		return fmt.Errorf("%w: reading the organization's license: %v", ErrSidecarRulesUnavailable, err)
+	}
+	done := map[string]bool{}
+	for _, t := range targets {
+		if done[t.SidecarID] {
+			continue
+		}
+		done[t.SidecarID] = true
+		sc, err := models.GetSidecarByNameOrID(tx, orgID, t.SidecarID)
+		if err != nil {
+			return err
+		}
+		composed, err := ComposeSidecarConfiguration(tx, sc)
+		if err != nil {
+			return err
+		}
+		var overCap ErrSidecarConfigOverCap
+		if !errors.As(CheckSidecarConfigurationLimits(composed, licenseData), &overCap) {
+			continue
+		}
+		for _, tpl := range masking.Defaults() {
+			spec, _, err := defaultMaskSpecTx(tx, orgID, tpl)
+			if err != nil {
+				return err
+			}
+			if spec == nil || !isUnchangedDefaultSpec(tpl.ID, spec) {
+				continue
+			}
+			bound, err := models.ListDataMaskingRuleTargets(tx, org, tpl.ID)
+			if err != nil {
+				return err
+			}
+			for _, b := range bound {
+				if b.SidecarID != sc.ID {
+					continue
+				}
+				if err := models.RemoveDataMaskingRuleListenerTx(tx, org, tpl.ID, b); err != nil {
+					return fmt.Errorf("unbinding default data masking rule %q from listener %q: %w", tpl.ID, b.ListenerName, err)
+				}
+			}
+		}
+	}
+	return nil
 }
