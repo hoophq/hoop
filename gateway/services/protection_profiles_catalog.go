@@ -1,6 +1,7 @@
-// Code generated from docs/protection-profiles-rules.json (schema 2.6.0). DO NOT EDIT BY HAND
-// without updating the JSON catalog; the JSON file is the design source of truth
-// shared with the frontend.
+// The compliance packs (protection profiles). Their guardrails are templates of
+// the guardrail catalog (sidecar/guardrails/templates.json), named by ID, so a
+// pack rule carries the sidecar half and the agent half the gallery shows.
+// Masking, access and analyzer rules are the gateway's own vocabulary.
 package services
 
 // protection profile ids (orgs.default_protection_profile). NULL/nil = manual configuration.
@@ -11,13 +12,6 @@ const (
 	ProtectionProfileProtectionMedium     = "protection-medium"
 	ProtectionProfileProtectionHigh       = "protection-high"
 )
-
-type protectionGuardrailSpec struct {
-	Name        string
-	Description string
-	InputJSON   string
-	OutputJSON  string
-}
 
 type protectionMaskingSpec struct {
 	Name                 string
@@ -47,91 +41,11 @@ type protectionProfileSpec struct {
 	AttributeName string
 	// EnterpriseOnly profiles are rejected on an OSS license.
 	EnterpriseOnly bool
-	Guardrails     []string
-	Masking        []string
-	AccessRules    []string
-	Analyzers      []string
-}
-
-var protectionGuardrailCatalog = map[string]protectionGuardrailSpec{
-	"Hoop - Unsafe update and delete": {
-		Name:        "Hoop - Unsafe update and delete",
-		Description: "Blocks UPDATE or DELETE statements that have no WHERE clause.",
-		InputJSON:   "{\"rules\": [{\"type\": \"pattern_match\",\"words\": [],\"pattern_regex\": \"(?is)^\\\\s*(?:update|delete)\\\\b(?:\\\\s+(?:[^\\\\s;wW][^\\\\s;]*|[wW](?:[^\\\\s;hH][^\\\\s;]*)?|[wW][hH](?:[^\\\\s;eE][^\\\\s;]*)?|[wW][hH][eE](?:[^\\\\s;rR][^\\\\s;]*)?|[wW][hH][eE][rR](?:[^\\\\s;eE][^\\\\s;]*)?|[wW][hH][eE][rR][eE][^\\\\s;]+))*\\\\s*;?\\\\s*$\",\"message\": \"UPDATE and DELETE need a WHERE clause on this connection.\"}]}",
-		OutputJSON:  "{\"rules\": []}",
-	},
-	"Hoop - Destructive DDL": {
-		Name:        "Hoop - Destructive DDL",
-		Description: "Blocks DROP, TRUNCATE and ALTER TABLE statements.",
-		InputJSON:   "{\"rules\": [{\"type\": \"pattern_match\",\"words\": [],\"pattern_regex\": \"(?i)\\\\b(drop|truncate)\\\\s+(table|database|schema|index|view)\\\\b|\\\\balter\\\\s+table\\\\b\",\"message\": \"Destructive DDL is blocked. Use a reviewed change process.\"}]}",
-		OutputJSON:  "{\"rules\": []}",
-	},
-	"Hoop - Select without limit": {
-		Name:        "Hoop - Select without limit",
-		Description: "Blocks SELECT statements that have no LIMIT clause.",
-		InputJSON:   "{\"rules\": [{\"type\": \"pattern_match\",\"words\": [],\"pattern_regex\": \"(?is)^\\\\s*select\\\\b(?:\\\\s+(?:[^\\\\s;lL][^\\\\s;]*|[lL](?:[^\\\\s;iI][^\\\\s;]*)?|[lL][iI](?:[^\\\\s;mM][^\\\\s;]*)?|[lL][iI][mM](?:[^\\\\s;iI][^\\\\s;]*)?|[lL][iI][mM][iI](?:[^\\\\s;tT][^\\\\s;]*)?|[lL][iI][mM][iI][tT][^\\\\s;]+))*\\\\s*;?\\\\s*$\",\"message\": \"Add a LIMIT clause. Unbounded SELECTs are blocked on this connection.\"}]}",
-		OutputJSON:  "{\"rules\": []}",
-	},
-	"Hoop - Select star on sensitive tables": {
-		Name:        "Hoop - Select star on sensitive tables",
-		Description: "Blocks SELECT * against tables commonly holding personal or health data. Table list is configurable.",
-		InputJSON:   "{\"rules\": [{\"type\": \"pattern_match\",\"words\": [],\"pattern_regex\": \"(?i)select\\\\s+\\\\*\\\\s+from\\\\s+\\\\S*(users?|patients?|customers?|accounts?|members?|people|employees?)\\\\b\",\"message\": \"SELECT * is blocked on sensitive tables. Select only the columns you need.\"}]}",
-		OutputJSON:  "{\"rules\": []}",
-	},
-	"Hoop - PHI columns": {
-		Name:        "Hoop - PHI columns",
-		Description: "Blocks queries that reference column names typical of protected health information.",
-		InputJSON:   "{\"rules\": [{\"type\": \"pattern_match\",\"words\": [],\"pattern_regex\": \"(?i)\\\\b(ssn|social_security(_number)?|date_of_birth|dob|mrn|medical_record(_number)?|diagnosis|icd_?10|icd_?9|npi|health_plan(_id)?|prescription|lab_result)\\\\b\",\"message\": \"This query references protected health information columns and is blocked.\"}]}",
-		OutputJSON:  "{\"rules\": []}",
-	},
-	"Hoop - Bulk export": {
-		Name:        "Hoop - Bulk export",
-		Description: "Blocks bulk export statements and dump utilities.",
-		InputJSON:   "{\"rules\": [{\"type\": \"pattern_match\",\"words\": [],\"pattern_regex\": \"(?i)(\\\\bcopy\\\\b[^;]*\\\\bto\\\\b|into\\\\s+(outfile|dumpfile)|\\\\bpg_dump\\\\b|\\\\bmysqldump\\\\b|\\\\bmongodump\\\\b|\\\\bmongoexport\\\\b|\\\\bbcp\\\\b|\\\\bexpdp\\\\b)\",\"message\": \"Bulk export is blocked on this connection.\"}]}",
-		OutputJSON:  "{\"rules\": []}",
-	},
-	"Hoop - Redis flush": {
-		Name:        "Hoop - Redis flush",
-		Description: "Blocks FLUSHALL, FLUSHDB, SHUTDOWN, CONFIG SET and KEYS * on Redis connections.",
-		InputJSON:   "{\"rules\": [{\"type\": \"pattern_match\",\"words\": [],\"pattern_regex\": \"(?i)^\\\\s*(flushall|flushdb|shutdown|config\\\\s+set)\\\\b|(?i)\\\\bkeys\\\\s+\\\\*\",\"message\": \"Destructive or blocking Redis commands are not allowed here.\"}]}",
-		OutputJSON:  "{\"rules\": []}",
-	},
-	"Hoop - MongoDB drops": {
-		Name:        "Hoop - MongoDB drops",
-		Description: "Blocks dropDatabase, collection drop and deleteMany with an empty filter.",
-		InputJSON:   "{\"rules\": [{\"type\": \"pattern_match\",\"words\": [],\"pattern_regex\": \"(?i)(dropDatabase\\\\s*\\\\(|\\\\.drop\\\\s*\\\\(\\\\s*\\\\)|deleteMany\\\\s*\\\\(\\\\s*\\\\{\\\\s*\\\\}\\\\s*\\\\)|remove\\\\s*\\\\(\\\\s*\\\\{\\\\s*\\\\}\\\\s*\\\\))\",\"message\": \"Destructive MongoDB operations are blocked on this connection.\"}]}",
-		OutputJSON:  "{\"rules\": []}",
-	},
-	"Hoop - Dangerous shell commands": {
-		Name:        "Hoop - Dangerous shell commands",
-		Description: "Blocks filesystem-destroying commands and reads of credential material in shell sessions.",
-		InputJSON:   "{\"rules\": [{\"type\": \"pattern_match\",\"words\": [],\"pattern_regex\": \"(?i)(rm\\\\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r)[a-z]*\\\\s+/(\\\\s|$)|\\\\bmkfs(\\\\.|\\\\s)|dd\\\\s+if=\\\\S+\\\\s+of=/dev/|>\\\\s*/dev/sd[a-z]|chmod\\\\s+-?R?\\\\s*777\\\\s+/(\\\\s|$))\",\"message\": \"Destructive filesystem commands are blocked.\"},{\"type\": \"pattern_match\",\"words\": [],\"pattern_regex\": \"(?i)\\\\b(cat|less|more|head|tail|vim?|nano|scp|base64)\\\\b\\\\s+\\\\S*(\\\\.aws/credentials|\\\\.env(\\\\s|$)|id_rsa(\\\\s|$|\\\\.)|\\\\.ssh/|\\\\.netrc|\\\\.pgpass)\",\"message\": \"Reading credential files is blocked in this session.\"}]}",
-		OutputJSON:  "{\"rules\": []}",
-	},
-	"Hoop - Risky kubectl": {
-		Name:        "Hoop - Risky kubectl",
-		Description: "Blocks kubectl delete, drain, cordon and secret dumps.",
-		InputJSON:   "{\"rules\": [{\"type\": \"pattern_match\",\"words\": [],\"pattern_regex\": \"(?i)kubectl\\\\s+(delete|drain|cordon)\\\\b\",\"message\": \"Cluster-mutating kubectl commands need an approved workflow.\"},{\"type\": \"pattern_match\",\"words\": [],\"pattern_regex\": \"(?i)kubectl\\\\s+get\\\\s+secrets?\\\\b.*(-o\\\\s*(yaml|json)|--output[= ](yaml|json))\",\"message\": \"Dumping Kubernetes secrets is blocked.\"}]}",
-		OutputJSON:  "{\"rules\": []}",
-	},
-	"Hoop - Pipe to shell": {
-		Name:        "Hoop - Pipe to shell",
-		Description: "Blocks curl|sh, wget|sh and ad-hoc package installs on production hosts.",
-		InputJSON:   "{\"rules\": [{\"type\": \"pattern_match\",\"words\": [],\"pattern_regex\": \"(?i)(curl|wget)[^|;\\\\n]*\\\\|\\\\s*(sudo\\\\s+)?(ba|z|da)?sh\\\\b\",\"message\": \"Piping downloads into a shell is blocked.\"},{\"type\": \"pattern_match\",\"words\": [],\"pattern_regex\": \"(?i)\\\\b(apt(-get)?|yum|dnf|apk)\\\\s+install\\\\b|\\\\bpip3?\\\\s+install\\\\b|\\\\bnpm\\\\s+install\\\\s+-g\\\\b\",\"message\": \"Ad-hoc package installs are blocked on this host.\"}]}",
-		OutputJSON:  "{\"rules\": []}",
-	},
-	"Hoop - IAM escalation": {
-		Name:        "Hoop - IAM escalation",
-		Description: "Blocks AWS IAM access key creation, user creation and policy attachment from sessions.",
-		InputJSON:   "{\"rules\": [{\"type\": \"pattern_match\",\"words\": [],\"pattern_regex\": \"(?i)aws\\\\s+iam\\\\s+(create-access-key|create-user|create-login-profile|attach-(user|role|group)-policy|put-(user|role|group)-policy|update-assume-role-policy)\",\"message\": \"IAM mutations are blocked from interactive sessions.\"}]}",
-		OutputJSON:  "{\"rules\": []}",
-	},
-	"Hoop - SSN in output": {
-		Name:        "Hoop - SSN in output",
-		Description: "Output rule. Flags US SSN patterns in session output as a second layer behind live data masking.",
-		InputJSON:   "{\"rules\": []}",
-		OutputJSON:  "{\"rules\": [{\"type\": \"pattern_match\",\"words\": [],\"pattern_regex\": \"\\\\b\\\\d{3}-\\\\d{2}-\\\\d{4}\\\\b\",\"message\": \"Output contains SSN-shaped data and was blocked by policy.\"}]}",
-	},
+	// Guardrails are template IDs of the guardrail catalog.
+	Guardrails  []string
+	Masking     []string
+	AccessRules []string
+	Analyzers   []string
 }
 
 var protectionMaskingCatalog = map[string]protectionMaskingSpec{
@@ -229,7 +143,7 @@ var protectionProfileCatalog = map[string]protectionProfileSpec{
 		DisplayName:    "HIPAA Ready",
 		AttributeName:  "hoop_protection_profile-hipaa_ready",
 		EnterpriseOnly: true,
-		Guardrails:     []string{"Hoop - Unsafe update and delete", "Hoop - Destructive DDL", "Hoop - Select star on sensitive tables", "Hoop - PHI columns", "Hoop - Bulk export", "Hoop - Redis flush", "Hoop - MongoDB drops", "Hoop - Dangerous shell commands", "Hoop - Risky kubectl", "Hoop - Pipe to shell", "Hoop - IAM escalation", "Hoop - SSN in output"},
+		Guardrails:     []string{"sql-block-unsafe-write", "sql-block-destructive-ddl", "sql-block-select-star-sensitive", "sql-block-phi-columns", "sql-block-bulk-export", "redis-block-flush", "mongo-block-drop", "ssh-block-rm-rf", "k8s-block-destructive", "ssh-block-pipe-to-shell", "aws-block-iam-mutations", "pii-block-national-ids"},
 		Masking:        []string{"Hoop - PHI strict"},
 		AccessRules:    []string{"Hoop-JIT_4_hours", "Hoop-Command_approval"},
 		Analyzers:      []string{"Hoop - Block high risk PHI"},
@@ -239,7 +153,7 @@ var protectionProfileCatalog = map[string]protectionProfileSpec{
 		DisplayName:    "SOC 2 Type II",
 		AttributeName:  "hoop_protection_profile-soc2_type2",
 		EnterpriseOnly: true,
-		Guardrails:     []string{"Hoop - Unsafe update and delete", "Hoop - Destructive DDL", "Hoop - Bulk export", "Hoop - Redis flush", "Hoop - MongoDB drops", "Hoop - Dangerous shell commands", "Hoop - Risky kubectl", "Hoop - Pipe to shell", "Hoop - IAM escalation"},
+		Guardrails:     []string{"sql-block-unsafe-write", "sql-block-destructive-ddl", "sql-block-bulk-export", "redis-block-flush", "mongo-block-drop", "ssh-block-rm-rf", "k8s-block-destructive", "ssh-block-pipe-to-shell", "aws-block-iam-mutations"},
 		Masking:        []string{"Hoop - Confidential data"},
 		AccessRules:    []string{"Hoop-JIT_8_hours", "Hoop-Command_approval"},
 		Analyzers:      []string{"Hoop - Review high risk"},
@@ -248,7 +162,7 @@ var protectionProfileCatalog = map[string]protectionProfileSpec{
 		ID:            "protection-permissive",
 		DisplayName:   "Essential Guardrails",
 		AttributeName: "hoop_protection_profile-protection_permissive",
-		Guardrails:    []string{"Hoop - Unsafe update and delete"},
+		Guardrails:    []string{"sql-block-unsafe-write"},
 		Masking:       []string{"Hoop - API Keys"},
 		AccessRules:   []string{},
 		Analyzers:     []string{},
@@ -258,7 +172,7 @@ var protectionProfileCatalog = map[string]protectionProfileSpec{
 		DisplayName:    "Balanced",
 		AttributeName:  "hoop_protection_profile-protection_medium",
 		EnterpriseOnly: true,
-		Guardrails:     []string{"Hoop - Unsafe update and delete", "Hoop - Destructive DDL", "Hoop - Select star on sensitive tables", "Hoop - Bulk export", "Hoop - Redis flush", "Hoop - MongoDB drops", "Hoop - Dangerous shell commands"},
+		Guardrails:     []string{"sql-block-unsafe-write", "sql-block-destructive-ddl", "sql-block-select-star-sensitive", "sql-block-bulk-export", "redis-block-flush", "mongo-block-drop", "ssh-block-rm-rf"},
 		Masking:        []string{"Hoop - Confidential data"},
 		AccessRules:    []string{"Hoop-JIT_8_hours", "Hoop-Command_approval"},
 		Analyzers:      []string{"Hoop - Review high risk"},
@@ -268,7 +182,7 @@ var protectionProfileCatalog = map[string]protectionProfileSpec{
 		DisplayName:    "Maximum",
 		AttributeName:  "hoop_protection_profile-protection_high",
 		EnterpriseOnly: true,
-		Guardrails:     []string{"Hoop - Unsafe update and delete", "Hoop - Destructive DDL", "Hoop - Select without limit", "Hoop - Select star on sensitive tables", "Hoop - Bulk export", "Hoop - Redis flush", "Hoop - MongoDB drops", "Hoop - Dangerous shell commands", "Hoop - Risky kubectl", "Hoop - Pipe to shell", "Hoop - IAM escalation", "Hoop - SSN in output"},
+		Guardrails:     []string{"sql-block-unsafe-write", "sql-block-destructive-ddl", "sql-require-limit", "sql-block-select-star-sensitive", "sql-block-bulk-export", "redis-block-flush", "mongo-block-drop", "ssh-block-rm-rf", "k8s-block-destructive", "ssh-block-pipe-to-shell", "aws-block-iam-mutations", "pii-block-national-ids"},
 		Masking:        []string{"Hoop - Full masking"},
 		AccessRules:    []string{"Hoop-JIT_2_hours", "Hoop-Command_approval"},
 		Analyzers:      []string{"Hoop - Block high risk"},

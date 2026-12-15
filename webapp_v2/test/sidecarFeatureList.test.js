@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { featureList } from '@/pages/Sidecars/features'
+import { SOURCE_ATTRIBUTE, featureList } from '@/pages/Sidecars/features'
 
 // A document Hoop owns, stored as sent: the rules sit on the listeners.
 const config = {
@@ -127,5 +127,31 @@ describe('the approver of a held level in the analyzer summary', () => {
     expect(detail({ type: 'human', groups: ['a', 'b', 'c'], min_approvals: 2 })).toBe(
       'Every statement · high: hold (Human: a, b, c, min 2)',
     )
+  })
+})
+
+describe('attribute rules (Compliance Pack)', () => {
+  const config = { listeners: [{ name: 'appdb', protocol: 'postgres' }, { name: 'api', protocol: 'http' }] }
+  const attributeRules = [
+    { attribute_name: 'hoop_protection_profile-protection_high', kind: 'guardrail', rule_name: 'sql-block-unsafe-write', listeners: ['appdb'], skipped: [{ listener: 'api', reason: 'not_for_protocol' }] },
+    { attribute_name: 'hoop_protection_profile-protection_high', kind: 'guardrail', rule_name: 'redis-block-flush', listeners: [], skipped: [{ listener: 'appdb', reason: 'agent_only' }, { listener: 'api', reason: 'agent_only' }] },
+  ]
+  const guardrails = (listener) =>
+    featureList(listener, config, [], { attributeRules }).find((f) => f.key === 'guardrails').rules
+
+  it('shows where a pack rule runs, and an agent-only one as such', () => {
+    const rows = guardrails(null)
+    expect(rows.find((r) => r.name === 'sql-block-unsafe-write')).toMatchObject({ source: SOURCE_ATTRIBUTE, detail: 'On appdb', flag: null })
+    expect(rows.find((r) => r.name === 'redis-block-flush')).toMatchObject({ flag: 'Agent only' })
+  })
+
+  it('reads one listener: runs here, or the reason it does not', () => {
+    expect(guardrails(config.listeners[0]).find((r) => r.name === 'sql-block-unsafe-write').flag).toBeNull()
+    expect(guardrails(config.listeners[1]).find((r) => r.name === 'sql-block-unsafe-write').flag).toBe('Other protocol')
+  })
+
+  it('leaves them out of what a new listener inherits', () => {
+    const rows = featureList(null, config, [], { defaultsOnly: true, attributeRules })[0].rules
+    expect(rows.some((r) => r.source === SOURCE_ATTRIBUTE)).toBe(false)
   })
 })

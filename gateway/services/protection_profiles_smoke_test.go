@@ -55,7 +55,7 @@ func TestProtectionProfileLifecycleSmoke(t *testing.T) {
 		t.Fatalf("apply medium: prev=%v affected=%d, want nil/2", res.PreviousProfile, res.ConnectionsAffected)
 	}
 	assertCount(t, 1, `SELECT COUNT(*) FROM private.attributes WHERE org_id = ? AND managed_by = 'hoop'`, orgID)
-	assertCount(t, 7, `SELECT COUNT(*) FROM private.guardrail_rules WHERE org_id = ? AND managed_by = 'hoop'`, orgID)
+	assertCount(t, 5, `SELECT COUNT(*) FROM private.guardrail_rules WHERE org_id = ? AND managed_by = 'hoop'`, orgID)
 	assertCount(t, 1, `SELECT COUNT(*) FROM private.datamasking_rules WHERE org_id = ? AND managed_by = 'hoop'`, orgID)
 	assertCount(t, 2, `SELECT COUNT(*) FROM private.access_request_rules WHERE org_id = ? AND managed_by = 'hoop'`, orgID)
 	assertCount(t, 1, `SELECT COUNT(*) FROM private.ai_session_analyzer_rules WHERE org_id = ? AND managed_by = 'hoop'`, orgID)
@@ -84,7 +84,7 @@ func TestProtectionProfileLifecycleSmoke(t *testing.T) {
 	if _, err := ApplyOrgProtectionProfile(ctx, orgID, &medium, ""); err != nil {
 		t.Fatalf("re-apply medium: %v", err)
 	}
-	assertCount(t, 7, `SELECT COUNT(*) FROM private.guardrail_rules WHERE org_id = ? AND managed_by = 'hoop'`, orgID)
+	assertCount(t, 5, `SELECT COUNT(*) FROM private.guardrail_rules WHERE org_id = ? AND managed_by = 'hoop'`, orgID)
 
 	// 3. Switch to Maximum: shared rules survive, medium-only rows GC'd,
 	//    connections move to the new attribute.
@@ -96,7 +96,7 @@ func TestProtectionProfileLifecycleSmoke(t *testing.T) {
 		t.Fatalf("apply high: prev=%v affected=%d, want medium/2", res.PreviousProfile, res.ConnectionsAffected)
 	}
 	assertCount(t, 1, `SELECT COUNT(*) FROM private.attributes WHERE org_id = ? AND managed_by = 'hoop'`, orgID)
-	assertCount(t, 12, `SELECT COUNT(*) FROM private.guardrail_rules WHERE org_id = ? AND managed_by = 'hoop'`, orgID)
+	assertCount(t, 10, `SELECT COUNT(*) FROM private.guardrail_rules WHERE org_id = ? AND managed_by = 'hoop'`, orgID)
 	// "Hoop - Confidential data" (medium-only) GC'd, "Hoop - Full masking" created.
 	assertCount(t, 1, `SELECT COUNT(*) FROM private.datamasking_rules WHERE org_id = ? AND managed_by = 'hoop'`, orgID)
 	assertCount(t, 0, `SELECT COUNT(*) FROM private.datamasking_rules WHERE org_id = ? AND name = 'Hoop - Confidential data'`, orgID)

@@ -130,6 +130,170 @@
       }
     },
     {
+      "id": "sql-require-limit",
+      "title": "Require LIMIT",
+      "summary": "Blocks SELECT statements without a LIMIT clause",
+      "description": "Block SELECT without LIMIT",
+      "protocols": [
+        "postgres",
+        "mysql",
+        "clickhouse"
+      ],
+      "compliance": [
+        "best_practices"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "require-limit",
+            "type": "pattern_match",
+            "operations": [
+              "select"
+            ],
+            "pattern_regex": "(?is)^\\s*select\\b(?:\\s+(?:[^\\s;lL][^\\s;]*|[lL](?:[^\\s;iI][^\\s;]*)?|[lL][iI](?:[^\\s;mM][^\\s;]*)?|[lL][iI][mM](?:[^\\s;iI][^\\s;]*)?|[lL][iI][mM][iI](?:[^\\s;tT][^\\s;]*)?|[lL][iI][mM][iI][tT][^\\s;]+))*\\s*;?\\s*$",
+            "message": "Add a LIMIT clause. Unbounded SELECTs are not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?is)^\\s*select\\b(?:\\s+(?:[^\\s;lL][^\\s;]*|[lL](?:[^\\s;iI][^\\s;]*)?|[lL][iI](?:[^\\s;mM][^\\s;]*)?|[lL][iI][mM](?:[^\\s;iI][^\\s;]*)?|[lL][iI][mM][iI](?:[^\\s;tT][^\\s;]*)?|[lL][iI][mM][iI][tT][^\\s;]+))*\\s*;?\\s*$"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "sql-block-select-star-sensitive",
+      "title": "Block SELECT * on sensitive tables",
+      "summary": "Blocks SELECT * on tables that usually hold personal data",
+      "description": "Block SELECT * on users, patients, customers, accounts, members, people and employees tables",
+      "protocols": [
+        "postgres",
+        "mysql",
+        "mssql",
+        "oracle",
+        "clickhouse"
+      ],
+      "compliance": [
+        "hipaa",
+        "gdpr"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-select-star-sensitive",
+            "type": "pattern_match",
+            "operations": [
+              "select"
+            ],
+            "pattern_regex": "(?i)select\\s+\\*\\s+from\\s+\\S*(users?|patients?|customers?|accounts?|members?|people|employees?)\\b",
+            "message": "SELECT * is not allowed on sensitive tables. Select only the columns you need"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)select\\s+\\*\\s+from\\s+\\S*(users?|patients?|customers?|accounts?|members?|people|employees?)\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "sql-block-phi-columns",
+      "title": "Block PHI columns",
+      "summary": "Blocks queries that name protected health information columns",
+      "description": "Block queries that name SSN, date of birth, MRN, diagnosis and other PHI columns",
+      "protocols": [
+        "postgres",
+        "mysql",
+        "mssql",
+        "oracle",
+        "clickhouse"
+      ],
+      "compliance": [
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-phi-columns",
+            "type": "pattern_match",
+            "pattern_regex": "(?i)\\b(ssn|social_security(_number)?|date_of_birth|dob|mrn|medical_record(_number)?|diagnosis|icd_?10|icd_?9|npi|health_plan(_id)?|prescription|lab_result)\\b",
+            "message": "This query names protected health information columns"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(ssn|social_security(_number)?|date_of_birth|dob|mrn|medical_record(_number)?|diagnosis|icd_?10|icd_?9|npi|health_plan(_id)?|prescription|lab_result)\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "sql-block-bulk-export",
+      "title": "Block bulk export",
+      "summary": "Blocks COPY TO, INTO OUTFILE and dump utilities",
+      "description": "Block bulk export of tables to files",
+      "protocols": [
+        "postgres",
+        "mysql",
+        "clickhouse"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-bulk-export",
+            "type": "pattern_match",
+            "pattern_regex": "(?i)(\\bcopy\\b[^;]*\\bto\\b|into\\s+(outfile|dumpfile)|\\bpg_dump\\b|\\bmysqldump\\b)",
+            "message": "Bulk export is not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)(\\bcopy\\b[^;]*\\bto\\b|into\\s+(outfile|dumpfile)|\\bpg_dump\\b|\\bmysqldump\\b)"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
       "id": "pg-mask-pgcrypto-output",
       "title": "Block server file reads",
       "summary": "Blocks pg_read_file, pg_ls_dir and pg_stat_file",
@@ -2571,6 +2735,20 @@
             "message": "national identifiers are not allowed through the sidecar"
           }
         ]
+      },
+      "agent": {
+        "input": {
+          "rules": []
+        },
+        "output": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "\\b\\d{3}-\\d{2}-\\d{4}\\b"
+            }
+          ]
+        }
       }
     },
     {

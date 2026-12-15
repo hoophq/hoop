@@ -435,6 +435,12 @@ type SidecarResponse struct {
 	// BoundRules is then empty because it is unknown, not because nothing is
 	// bound, and a page must not read it as "no rules".
 	BoundRulesUnavailable bool `json:"bound_rules_unavailable,omitempty"`
+	// Attributes are the attributes on this sidecar's listeners. A rule
+	// tagged with one runs on the sidecar where the sidecar can run it.
+	Attributes []string `json:"attributes,omitempty"`
+	// AttributeRules are the rules the attributes reach: where each runs,
+	// and where it does not and why. Only on the single-sidecar answers.
+	AttributeRules []SidecarAttributeRule `json:"attribute_rules,omitempty"`
 	// DetachedRules names the rules an owner switch removed, on the PATCH
 	// that switched. Deleted rules came from this sidecar's file; unbound
 	// rules stay for their other targets.
@@ -2192,6 +2198,34 @@ type OrgHideRoleInfoResponse struct {
 	HideRoleInfo bool `json:"hide_role_info" example:"true"`
 }
 
+// SidecarAttributeRule is one rule an attribute on a sidecar reaches.
+type SidecarAttributeRule struct {
+	// The attribute that reaches the rule
+	AttributeName string `json:"attribute_name" example:"hoop_protection_profile-protection_high"`
+	// guardrail, datamasking, analyzer or access_request
+	Kind string `json:"kind" example:"guardrail"`
+	// The rule's name
+	RuleName string `json:"rule_name" example:"sql-block-unsafe-write"`
+	// The listeners that run it
+	Listeners []string `json:"listeners"`
+	// The listeners that do not run it, and why
+	Skipped []SidecarAttributeRuleSkip `json:"skipped"`
+}
+
+// SidecarAttributeRuleSkip is one listener that does not run a rule.
+type SidecarAttributeRuleSkip struct {
+	// The listener; every listener when the reason is agent_only or config_file
+	Listener string `json:"listener" example:"appdb"`
+	// agent_only, config_file, not_for_protocol, refused_on_listener, analyzer_conflict or over_plan_limit
+	Reason string `json:"reason" example:"agent_only"`
+}
+
+// SidecarAttributesRequest replaces the attributes on a sidecar's listeners.
+type SidecarAttributesRequest struct {
+	// The attribute names. A name that does not exist is created.
+	Attributes []string `json:"attributes" binding:"required"`
+}
+
 // OrgProtectionProfileRequest selects the organization's default protection
 // profile. Pass null to switch to manual configuration: all Hoop-managed
 // protection rules and the profile attribute are removed.
@@ -2199,7 +2233,7 @@ type OrgProtectionProfileRequest struct {
 	// The protection profile id, or null for manual configuration
 	Profile *string `json:"profile" enums:"hipaa-ready,soc2-type2,protection-permissive,protection-medium,protection-high" example:"protection-medium"`
 	// Where the selection happened; used for analytics only
-	Source string `json:"source" binding:"required" enums:"onboarding,settings" example:"onboarding"`
+	Source string `json:"source" binding:"required" enums:"onboarding,settings,sidecar" example:"onboarding"`
 }
 
 type OrgProtectionProfileResponse struct {
@@ -2208,6 +2242,9 @@ type OrgProtectionProfileResponse struct {
 	// The Hoop-managed attribute that binds the profile's rules to
 	// connections; null when no profile is active
 	AttributeName *string `json:"attribute_name" example:"hoop_protection_profile-protection_medium"`
+	// True when the organization holds the profile's rules from before they
+	// moved to the guardrail templates. Applying the profile again updates them.
+	Outdated bool `json:"outdated,omitempty"`
 }
 
 // OrgOnboardingChecks is the per-item state of the setup checklist. Every field

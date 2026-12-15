@@ -16,6 +16,11 @@ import { COMPLIANCE_PROFILES, GENERAL_PROFILES, MANUAL_CARD } from './constants'
  * - value:    selected profile id, MANUAL_PROFILE, or null (nothing selected)
  * - onChange: (profileId) => void
  */
+// Columns follow the selector's own width, not the screen's: it also renders
+// inside a dialog. A general card needs about 18rem before its text crowds.
+const COMPLIANCE_COLS = { base: 1, '40rem': 2 }
+const GENERAL_COLS = { base: 1, '40rem': 2, '58rem': 3 }
+
 function ProfileSelector({ value, onChange }) {
   const isFreeLicense = useUserStore((s) => s.isFreeLicense)
   const [licenseModalOpened, { open: openLicenseModal, close: closeLicenseModal }] =
@@ -49,14 +54,14 @@ function ProfileSelector({ value, onChange }) {
             </Anchor>
           )}
         </Group>
-        <SimpleGrid cols={{ base: 1, md: 2 }} spacing="md">
+        <SimpleGrid type="container" cols={COMPLIANCE_COLS} spacing="md">
           {COMPLIANCE_PROFILES.map(renderCard)}
         </SimpleGrid>
       </Stack>
 
       <Stack gap="md">
         <Title order={3}>General purpose protection</Title>
-        <SimpleGrid cols={{ base: 1, md: 3 }} spacing="md">
+        <SimpleGrid type="container" cols={GENERAL_COLS} spacing="md">
           {GENERAL_PROFILES.map(renderCard)}
         </SimpleGrid>
       </Stack>

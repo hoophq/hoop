@@ -165,9 +165,20 @@ func GetOrgProtectionProfile(c *gin.Context) {
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed to load organization: %v", err)
 		return
 	}
+	orgID, err := uuid.Parse(ctx.OrgID)
+	if err != nil {
+		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "invalid organization id: %v", err)
+		return
+	}
+	outdated, err := services.ProtectionProfileOutdated(models.DB, orgID, org.DefaultProtectionProfile)
+	if err != nil {
+		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed reading the protection profile rules: %v", err)
+		return
+	}
 	c.JSON(http.StatusOK, openapi.OrgProtectionProfileResponse{
 		Profile:       org.DefaultProtectionProfile,
 		AttributeName: services.ProtectionProfileAttributeName(org.DefaultProtectionProfile),
+		Outdated:      outdated,
 	})
 }
 
@@ -189,8 +200,8 @@ func UpdateOrgProtectionProfile(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
 		return
 	}
-	if req.Source != "onboarding" && req.Source != "settings" {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "invalid source, accepted values are 'onboarding', 'settings'"})
+	if req.Source != "onboarding" && req.Source != "settings" && req.Source != "sidecar" {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "invalid source, accepted values are 'onboarding', 'settings', 'sidecar'"})
 		return
 	}
 	if req.Profile != nil &&

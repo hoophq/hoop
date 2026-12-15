@@ -55,6 +55,10 @@ export const sidecarsService = {
     api.put(`/sidecars/${encodeURIComponent(nameOrId)}/slack-channels`, body),
   getOwners: (nameOrId) => api.get(`/sidecars/${encodeURIComponent(nameOrId)}/owners`),
   putOwners: (nameOrId, owners) => api.put(`/sidecars/${encodeURIComponent(nameOrId)}/owners`, { owners }),
+  // Replaces the attributes on every listener of a sidecar and answers the
+  // sidecar, with `attributes` and `attribute_rules`. 422 with no listener.
+  putAttributes: (nameOrId, attributes) =>
+    api.put(`/sidecars/${encodeURIComponent(nameOrId)}/attributes`, { attributes }),
   // A sidecar started with no token shows a code; approving it creates the
   // sidecar in this organization with the token the sidecar made for itself.
   getLogin: (code) => api.get(`/sidecars/login/${encodeURIComponent(code)}`),

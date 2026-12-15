@@ -56,15 +56,21 @@ the control plane and the web read it. The reason ships in each template's
 | A protocol change swaps the default; an emptied rule is not bound. | `gateway/api/sidecar/defaults_db_test.go` |
 | An unedited default does not count toward the free plan. | `gateway/services/sidecardefaults_test.go` |
 | An unchanged listener keeps a hand binding; a refused or managed rule is not bound. | `gateway/api/sidecar/defaults_db_test.go` |
+| A Compliance Pack keeps the default for new listeners. | `gateway/api/sidecar/compliancepack_db_test.go` |
 | Each protocol a template lists denies a real statement. | `sidecar/guardrails/catalog_test.go` |
 | The TUI writes the catalog default. | `client/cmd/sidecartui` tests |
+
+A Compliance Pack creates the default templates unmanaged, so a pack does
+not stop new listeners from getting their default. See
+[sidecar-compliance-pack.md](sidecar-compliance-pack.md).
 
 ## Trade-offs we accepted
 
 - A renamed listener is a new listener: it gets the default again, even if
   the admin removed it from the old name.
 - Compliance tags come from the compliance report and the protection
-  profiles. The GDPR tags on the PII templates are our inference.
+  profiles. The GDPR tags on the PII templates are our inference. The
+  Compliance Packs now use these templates.
 
 ## Gaps and open questions
 

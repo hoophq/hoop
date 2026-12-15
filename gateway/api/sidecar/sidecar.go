@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -397,7 +398,59 @@ func Response(orgID string, s models.Sidecar) openapi.SidecarResponse {
 	resp := toResponse(s)
 	bindings, bindingsRead := bindingsBySidecar(orgID, s.ID)
 	setBoundRules(&resp, bindings, bindingsRead)
+	setAttributeRules(&resp, orgID, s)
 	return resp
+}
+
+// setAttributeRules annotates one answer with the sidecar's attributes and
+// what each rule they reach does there. It resolves them as the handshake
+// does, so the page shows what the sidecar is served. A read that fails
+// leaves both out: the page then shows no attribute, as it did before.
+func setAttributeRules(resp *openapi.SidecarResponse, orgID string, s models.Sidecar) {
+	org, err := uuid.Parse(orgID)
+	if err != nil {
+		return
+	}
+	byListener, err := models.ListSidecarAttributes(models.DB, org, s.ID)
+	if err != nil {
+		log.Warnf("failed reading the attributes of sidecar %s: %v", s.ID, err)
+		return
+	}
+	resp.Attributes = []string{}
+	for _, attrs := range byListener {
+		for _, a := range attrs {
+			if !slices.Contains(resp.Attributes, a) {
+				resp.Attributes = append(resp.Attributes, a)
+			}
+		}
+	}
+	slices.Sort(resp.Attributes)
+
+	hand, err := models.ListBoundRulesForSidecar(models.DB, org, s.ID)
+	if err != nil {
+		return
+	}
+	rows, err := models.ListSidecarAttributeRules(models.DB, org, s.ID)
+	if err != nil {
+		log.Warnf("failed reading the attribute rules of sidecar %s: %v", s.ID, err)
+		return
+	}
+	licenseData, err := models.GetOrgLicenseData(models.DB, orgID)
+	if err != nil {
+		return
+	}
+	_, outcomes := services.ResolveSidecarAttributeRules(&s, hand, rows, licenseData)
+	resp.AttributeRules = make([]openapi.SidecarAttributeRule, 0, len(outcomes))
+	for _, o := range outcomes {
+		rule := openapi.SidecarAttributeRule{
+			AttributeName: o.AttributeName, Kind: o.Kind, RuleName: o.RuleName,
+			Listeners: o.Listeners, Skipped: []openapi.SidecarAttributeRuleSkip{},
+		}
+		for _, sk := range o.Skipped {
+			rule.Skipped = append(rule.Skipped, openapi.SidecarAttributeRuleSkip{Listener: sk.Listener, Reason: sk.Reason})
+		}
+		resp.AttributeRules = append(resp.AttributeRules, rule)
+	}
 }
 
 // Delete Sidecar
@@ -843,6 +896,14 @@ func composeDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.
 	if err != nil {
 		return servedDocument{}, fingerprint, false, fmt.Errorf("%w: failed loading the rules bound to this sidecar: %v", services.ErrSidecarRulesUnavailable, err)
 	}
+	// The rules its listeners reach through attributes (a Compliance Pack)
+	// join the bound ones, each where the sidecar can run it. They become
+	// part of bound, so the fingerprint below covers them.
+	attrRules, err := models.ListSidecarAttributeRules(models.DB, orgID, sc.ID)
+	if err != nil {
+		return servedDocument{}, fingerprint, false, fmt.Errorf("%w: failed loading the rules this sidecar's attributes reach: %v", services.ErrSidecarRulesUnavailable, err)
+	}
+	bound, _ = services.ResolveSidecarAttributeRules(sc, bound, attrRules, licenseData)
 	// The library rules the analyzer levels let the AI apply are served in
 	// rule_library. They come from the organization's guardrail and data
 	// masking rows, not from this sidecar's row or its bindings, so they are

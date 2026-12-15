@@ -9,6 +9,7 @@ import EmptyState from '@/layout/EmptyState'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import { showSnackbar } from '@/utils/snackbar'
 import { hasConfiguration, reportedConfiguration, usesConfigFile } from '../config'
+import CompliancePack from '../sections/CompliancePack'
 import GlobalSettings from '../sections/GlobalSettings'
 import ListenersTable from '../sections/ListenersTable'
 import { sidecarStatus } from '../status'
@@ -215,6 +216,9 @@ export default function SidecarDetails({ sidecar, editable, listenerActions, onD
               )}
             </Group>
           </Group>
+
+          {/* The organization's pack, and whether this sidecar follows it. */}
+          <CompliancePack sidecar={shown} editable={editable} />
 
           {/* Read-only on the file's config. The key drops an open editor when that flips. */}
           <GlobalSettings

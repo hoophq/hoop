@@ -138,7 +138,12 @@ export default function TemplatePicker({ sidecar, lanes, listener, scope, onClos
             </Box>
             <Title order={3}>{selected.title}</Title>
             <TemplateDetail template={shown} added={added} />
-            {existing && !added && (
+            {existing?.managed_by && !added && (
+              <Text size="sm" c="dimmed">
+                Your Compliance Pack holds this Guardrail. It reaches this sidecar through the pack attribute.
+              </Text>
+            )}
+            {existing && !existing.managed_by && !added && (
               <Text size="sm" c="dimmed">
                 Your organization already has this Guardrail. Add uses it as it is saved now.
               </Text>
@@ -154,7 +159,7 @@ export default function TemplatePicker({ sidecar, lanes, listener, scope, onClos
           <Button variant="secondary" onClick={() => onCustomize(selected)} disabled={saving}>
             Customize
           </Button>
-          <Button onClick={add} loading={saving} disabled={added || !fits}>
+          <Button onClick={add} loading={saving} disabled={added || !fits || Boolean(existing?.managed_by)}>
             {`Add to ${scope}`}
           </Button>
         </Group>

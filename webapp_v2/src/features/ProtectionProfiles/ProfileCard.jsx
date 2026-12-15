@@ -29,11 +29,11 @@ function ProfileCard({ profile, selected, disabled, onSelect }) {
           <Icon size={20} aria-hidden="true" />
         </ThemeIcon>
 
-        <Stack gap="xs" flex={1}>
-          <Group gap="sm" wrap="nowrap">
+        <Stack gap="xs" flex={1} miw={0}>
+          <Group gap="xs" wrap="wrap">
             <Text fw={600}>{title}</Text>
             {badge && (
-              <Badge variant="light" color={badge.color} size="sm" tt="none" ml="auto" fullLabel>
+              <Badge variant="light" color={badge.color} size="sm" tt="none" fullLabel>
                 {badge.label}
               </Badge>
             )}
@@ -56,7 +56,7 @@ function ProfileCard({ profile, selected, disabled, onSelect }) {
           )}
         </Stack>
 
-        <Radio.Indicator checked={!!selected} disabled={disabled} size="sm" />
+        <Radio.Indicator checked={!!selected} disabled={disabled} size="sm" flex="0 0 auto" />
       </Group>
     </UnstyledButton>
   )

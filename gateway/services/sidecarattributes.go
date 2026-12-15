@@ -1,0 +1,182 @@
+package services
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+
+	"github.com/hoophq/hoop/gateway/models"
+	"github.com/hoophq/hoop/sidecar/daemon"
+)
+
+// Why a sidecar does not run a rule one of its attributes reaches. The web
+// app shows each one beside the rule, so an admin sees what the sidecar
+// enforces and what only an agent does.
+const (
+	// The rule has no sidecar half: a gateway agent runs it, a sidecar cannot.
+	AttributeRuleAgentOnly = "agent_only"
+	// The sidecar runs its own config file, which owns its rules.
+	AttributeRuleConfigFile = "config_file"
+	// A catalog template written for other protocols than this listener's.
+	AttributeRuleNotForProtocol = "not_for_protocol"
+	// The sidecar's own checks refuse the rule on this listener.
+	AttributeRuleRefused = "refused_on_listener"
+	// The listener already runs another analyzer rule; it runs one.
+	AttributeRuleAnalyzerConflict = "analyzer_conflict"
+	// Adding it would put the sidecar over its license's rule cap.
+	AttributeRuleOverPlanLimit = "over_plan_limit"
+)
+
+// AttributeRuleSkip is one listener that does not run a rule, and why.
+type AttributeRuleSkip struct {
+	Listener string
+	Reason   string
+}
+
+// AttributeRuleOutcome is what one sidecar does with one rule an attribute
+// reaches: the listeners that run it, and those that do not.
+type AttributeRuleOutcome struct {
+	Kind          string
+	RuleName      string
+	AttributeName string
+	Listeners     []string
+	Skipped       []AttributeRuleSkip
+}
+
+// ResolveSidecarAttributeRules adds to the rules bound to a sidecar by hand
+// the rules its listeners reach through attributes, each where the sidecar
+// can run it, and reports per rule where it runs and where it does not.
+//
+// A rule is skipped, never an error. An attribute is set for a whole fleet
+// (a Compliance Pack tags every sidecar), so one rule a listener cannot run
+// must not stop the sidecar from getting the rest: an error here would fail
+// the handshake, and the sidecar would keep its old rules. The rules bound by
+// hand and the protocol defaults are placed first and win a cap.
+func ResolveSidecarAttributeRules(sc *models.Sidecar, hand models.SidecarBoundRules, rows []models.SidecarAttributeRuleRow, licenseData json.RawMessage) (models.SidecarBoundRules, []AttributeRuleOutcome) {
+	cfg := daemon.Config(sc.Configuration)
+	fileMode := cfg.LoadFromDisk != nil && *cfg.LoadFromDisk
+	lanes := map[string]daemon.ListenerConfig{}
+	for _, l := range cfg.Listeners {
+		lanes[l.Name] = l
+	}
+
+	merged := models.SidecarBoundRules{
+		Guardrails: slices.Clone(hand.Guardrails),
+		Masking:    slices.Clone(hand.Masking),
+		Analyzers:  slices.Clone(hand.Analyzers),
+	}
+	placed := map[string]bool{}
+	analyzerOn := map[string]bool{}
+	for kind, list := range map[string][]models.BoundRule{
+		"guardrail": hand.Guardrails, "datamasking": hand.Masking, "analyzer": hand.Analyzers,
+	} {
+		for _, b := range list {
+			placed[kind+"/"+b.RuleName+"/"+b.ListenerName] = true
+			if kind == "analyzer" {
+				analyzerOn[b.ListenerName] = true
+			}
+		}
+	}
+
+	var outcomes []AttributeRuleOutcome
+	index := map[string]int{}
+	outcome := func(r models.SidecarAttributeRuleRow) *AttributeRuleOutcome {
+		key := r.Kind + "/" + r.RuleName + "/" + r.AttributeName
+		if i, ok := index[key]; ok {
+			return &outcomes[i]
+		}
+		index[key] = len(outcomes)
+		outcomes = append(outcomes, AttributeRuleOutcome{
+			Kind: r.Kind, RuleName: r.RuleName, AttributeName: r.AttributeName,
+			Listeners: []string{}, Skipped: []AttributeRuleSkip{},
+		})
+		return &outcomes[len(outcomes)-1]
+	}
+
+	for _, r := range rows {
+		o := outcome(r)
+		skip := func(reason string) {
+			o.Skipped = append(o.Skipped, AttributeRuleSkip{Listener: r.ListenerName, Reason: reason})
+		}
+		kind, ok := sidecarRuleKinds[r.Kind]
+		switch {
+		case !ok || len(r.Spec) == 0 || string(r.Spec) == "null":
+			skip(AttributeRuleAgentOnly)
+			continue
+		case fileMode:
+			skip(AttributeRuleConfigFile)
+			continue
+		}
+		lane, ok := lanes[r.ListenerName]
+		if !ok {
+			continue // a mirror of a listener this write removed
+		}
+		key := r.Kind + "/" + r.RuleName + "/" + r.ListenerName
+		if placed[key] {
+			o.Listeners = appendOnce(o.Listeners, r.ListenerName)
+			continue
+		}
+		if kind == SidecarRuleGuardrail {
+			if tpl, ok := guardrailTemplate(r.RuleName); ok && !slices.Contains(tpl.Protocols, lane.Protocol) {
+				skip(AttributeRuleNotForProtocol)
+				continue
+			}
+		}
+		if ValidateSidecarRuleSpec(kind, r.RuleName, r.Spec) != nil ||
+			validateSpecForLane(kind, r.RuleName, r.Spec, sc.Name, lane, cfg.Analyzer != nil) != nil {
+			skip(AttributeRuleRefused)
+			continue
+		}
+		if kind == SidecarRuleAnalyzer && (analyzerOn[r.ListenerName] || lane.Analyzer != nil) {
+			skip(AttributeRuleAnalyzerConflict)
+			continue
+		}
+
+		b := models.BoundRule{RuleName: r.RuleName, ListenerName: r.ListenerName, Spec: r.Spec}
+		trial := merged
+		switch kind {
+		case SidecarRuleGuardrail:
+			trial.Guardrails = append(slices.Clone(merged.Guardrails), b)
+		case SidecarRuleMask:
+			trial.Masking = append(slices.Clone(merged.Masking), b)
+		case SidecarRuleAnalyzer:
+			trial.Analyzers = append(slices.Clone(merged.Analyzers), b)
+		}
+		composed, err := foldSidecarRules(cfg, trial.Guardrails, trial.Masking, trial.Analyzers)
+		if err != nil {
+			skip(AttributeRuleRefused)
+			continue
+		}
+		if err := CheckSidecarConfigurationLimits(composed, licenseData); err != nil {
+			var overCap ErrSidecarConfigOverCap
+			if errors.As(err, &overCap) {
+				skip(AttributeRuleOverPlanLimit)
+			} else {
+				skip(AttributeRuleRefused)
+			}
+			continue
+		}
+		merged = trial
+		placed[key] = true
+		if kind == SidecarRuleAnalyzer {
+			analyzerOn[r.ListenerName] = true
+		}
+		o.Listeners = appendOnce(o.Listeners, r.ListenerName)
+	}
+	return merged, outcomes
+}
+
+// sidecarRuleKinds maps the kind a rule row carries to the binding kind. An
+// access request rule has no sidecar half.
+var sidecarRuleKinds = map[string]SidecarRuleKind{
+	"guardrail":   SidecarRuleGuardrail,
+	"datamasking": SidecarRuleMask,
+	"analyzer":    SidecarRuleAnalyzer,
+}
+
+func appendOnce(list []string, v string) []string {
+	if slices.Contains(list, v) {
+		return list
+	}
+	return append(list, v)
+}

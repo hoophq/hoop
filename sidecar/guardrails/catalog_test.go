@@ -204,6 +204,34 @@ func TestUnsafeWriteNeedsWhere(t *testing.T) {
 	}
 }
 
+// The LIMIT regex has no lookahead either. A bounded SELECT must pass, or
+// the Maximum pack refuses every read an application makes.
+func TestRequireLimitAllowsABoundedSelect(t *testing.T) {
+	var spec *guardrails.Spec
+	for _, tpl := range load(t).Templates {
+		if tpl.ID == "sql-require-limit" {
+			spec = tpl.Sidecar
+		}
+	}
+	if spec == nil {
+		t.Fatal("sql-require-limit has no sidecar half")
+	}
+	rules, err := policy.NewRules(spec.Rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for text, deny := range map[string]bool{
+		"SELECT id FROM customers":            true,
+		"SELECT id FROM customers LIMIT 10":   false,
+		"select * from t where a = 1 limit 5": false,
+		"SELECT id FROM limits":               true,
+	} {
+		if got := rules.Evaluate(inspect.Statement{Text: text, Operation: inspect.OpSelect}).Denied; got != deny {
+			t.Errorf("%q: denied = %v, want %v", text, got, deny)
+		}
+	}
+}
+
 // sqlProtocols are the sidecar protocols whose statements the classifier
 // reads as SQL, each under its own dialect.
 var sqlProtocols = []string{"postgres", "mysql", "mssql", "oracle", "clickhouse"}
@@ -232,6 +260,20 @@ func TestEveryProtocolDeniesASample(t *testing.T) {
 			return m
 		}(),
 		"sql-block-grant-changes": sql("GRANT SELECT ON customers TO analyst"),
+		// The compliance packs' rules. LIMIT and the export syntax are not
+		// SQL Server's or Oracle's, so those engines are not listed.
+		"sql-require-limit": {
+			"postgres":   "SELECT id FROM customers",
+			"mysql":      "SELECT id FROM customers",
+			"clickhouse": "SELECT id FROM customers",
+		},
+		"sql-block-select-star-sensitive": sql("SELECT * FROM patients"),
+		"sql-block-phi-columns":           sql("SELECT ssn FROM members WHERE id = 1"),
+		"sql-block-bulk-export": {
+			"postgres":   "COPY customers TO '/tmp/customers.csv'",
+			"mysql":      "SELECT * FROM customers INTO OUTFILE '/tmp/customers.csv'",
+			"clickhouse": "SELECT * FROM customers INTO OUTFILE 'customers.csv'",
+		},
 		"sql-block-instance-control": {
 			"postgres": "ALTER SYSTEM SET work_mem = '1GB'",
 			"mysql":    "SHUTDOWN",

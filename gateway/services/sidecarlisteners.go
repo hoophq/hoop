@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/google/uuid"
 	"github.com/hoophq/hoop/common/log"
 	"github.com/hoophq/hoop/common/proto"
 	apivalidation "github.com/hoophq/hoop/gateway/api/validation"
@@ -33,7 +34,54 @@ func SyncSidecarListenerConnectionsTx(tx *gorm.DB, sc *models.Sidecar) error {
 	if err != nil {
 		return ErrSidecarListenerInvalid{err}
 	}
-	return models.SyncSidecarConnectionsTx(tx, sc.OrgID, sc.ID, mirrors)
+	orgID, err := uuid.Parse(sc.OrgID)
+	if err != nil {
+		return err
+	}
+	before, err := models.ListSidecarAttributes(tx, orgID, sc.ID)
+	if err != nil {
+		return err
+	}
+	if err := models.SyncSidecarConnectionsTx(tx, sc.OrgID, sc.ID, mirrors); err != nil {
+		return err
+	}
+	return inheritMirrorAttributesTx(tx, orgID, sc.ID, before, mirrors)
+}
+
+// inheritMirrorAttributesTx tags the mirrors this sync created. A new listener
+// joins the attributes every other listener of its sidecar carries, so an
+// admin who removed the Compliance Pack from a sidecar keeps it removed when
+// the sidecar grows a listener. A sidecar with no listener before gets the
+// organization's active pack: the pack applies everywhere unless an admin
+// opts a sidecar out.
+func inheritMirrorAttributesTx(tx *gorm.DB, orgID uuid.UUID, sidecarID string, before map[string][]string, mirrors []models.Connection) error {
+	var added []string
+	for _, m := range mirrors {
+		if _, ok := before[m.SidecarListener.String]; !ok {
+			added = append(added, m.SidecarListener.String)
+		}
+	}
+	if len(added) == 0 {
+		return nil
+	}
+	var kept = map[string][]string{}
+	for _, m := range mirrors {
+		if attrs, ok := before[m.SidecarListener.String]; ok {
+			kept[m.SidecarListener.String] = attrs
+		}
+	}
+	names := models.SharedAttributes(kept)
+	if len(kept) == 0 {
+		var profile *string
+		err := tx.Raw(`SELECT default_protection_profile FROM private.orgs WHERE id = ?`, orgID).Scan(&profile).Error
+		if err != nil {
+			return fmt.Errorf("failed reading the organization's Compliance Pack: %w", err)
+		}
+		if attr := ProtectionProfileAttributeName(profile); attr != nil {
+			names = []string{*attr}
+		}
+	}
+	return models.AddMirrorAttributesTx(tx, orgID, sidecarID, added, names)
 }
 
 // ReconcileSidecarListenerConnections writes the mirrors of every sidecar of

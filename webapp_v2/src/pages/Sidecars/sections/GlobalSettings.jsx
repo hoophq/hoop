@@ -12,6 +12,7 @@ import { ADMIN_ADDRESSES, adminWith, analyzerLabel, auditEnabled, hasConfigurati
 import { opaSummary, resolveOPA } from '../features'
 import { configState } from '../status'
 import { saveErrorMessage } from '../useListenerEditor'
+import AttributesRow from './AttributesRow'
 import AuditModal from './AuditModal'
 import OwnersRow from './OwnersRow'
 
@@ -159,6 +160,9 @@ export default function GlobalSettings({ sidecar, editable, showOwners = false }
             <OwnersRow sidecar={sidecar} />
           </Row>
         )}
+        <Row label="Attributes" align={sidecar.attributes?.length > 3 ? 'flex-start' : 'center'}>
+          <AttributesRow sidecar={sidecar} editable={editable} />
+        </Row>
         <Row label="Created">
           <Text size="sm">{`${new Date(sidecar.created_at).toLocaleString()} by ${sidecar.created_by}`}</Text>
         </Row>

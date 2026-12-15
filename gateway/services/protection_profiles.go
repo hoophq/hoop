@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/storagev2/types"
+	"github.com/hoophq/hoop/sidecar/guardrails"
 	"github.com/lib/pq"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -47,6 +49,43 @@ func ProtectionProfileAttributeName(id *string) *string {
 		return &spec.AttributeName
 	}
 	return nil
+}
+
+// ProtectionProfileOutdated reports whether the org's guardrails for an
+// active profile are not the set the catalog names now: an org that applied
+// the profile before its rules moved to the guardrail templates holds the
+// old agent-only rules. Applying the same profile again swaps them.
+func ProtectionProfileOutdated(db *gorm.DB, orgID uuid.UUID, profile *string) (bool, error) {
+	if profile == nil {
+		return false, nil
+	}
+	spec, ok := protectionProfileCatalog[*profile]
+	if !ok {
+		return false, nil
+	}
+	var linked []string
+	err := db.Raw(`SELECT guardrail_rule_name FROM private.guardrail_rules_attributes
+		WHERE org_id = ? AND attribute_name = ?`, orgID, spec.AttributeName).Scan(&linked).Error
+	if err != nil {
+		return false, err
+	}
+	return !sameNames(linked, spec.Guardrails), nil
+}
+
+func sameNames(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[string]bool, len(a))
+	for _, n := range a {
+		seen[n] = true
+	}
+	for _, n := range b {
+		if !seen[n] {
+			return false
+		}
+	}
+	return true
 }
 
 // ProtectionProfileApplyResult summarizes an apply operation for tracking.
@@ -158,30 +197,17 @@ func materializeProfile(tx *gorm.DB, orgID uuid.UUID, spec protectionProfileSpec
 		return fmt.Errorf("failed creating profile attribute: %w", err)
 	}
 
-	for _, name := range spec.Guardrails {
-		gr := protectionGuardrailCatalog[name]
-		var input, output map[string]any
-		if err := json.Unmarshal([]byte(gr.InputJSON), &input); err != nil {
-			return fmt.Errorf("malformed guardrail catalog input %q: %w", name, err)
-		}
-		if err := json.Unmarshal([]byte(gr.OutputJSON), &output); err != nil {
-			return fmt.Errorf("malformed guardrail catalog output %q: %w", name, err)
-		}
-		err := tx.Table("private.guardrail_rules").Clauses(clause.OnConflict{DoNothing: true}).
-			Create(&models.GuardRailRules{
-				ID:          uuid.NewString(),
-				OrgID:       orgID.String(),
-				Name:        gr.Name,
-				Description: gr.Description,
-				Input:       input,
-				Output:      output,
-				ManagedBy:   &managed,
-			}).Error
+	for _, id := range spec.Guardrails {
+		row, err := profileGuardrailRow(orgID, id)
 		if err != nil {
-			return fmt.Errorf("failed creating guardrail rule %q: %w", name, err)
+			return err
+		}
+		err = tx.Table("private.guardrail_rules").Clauses(clause.OnConflict{DoNothing: true}).Create(row).Error
+		if err != nil {
+			return fmt.Errorf("failed creating guardrail rule %q: %w", id, err)
 		}
 		if err := linkAttr(tx, &models.GuardrailRuleAttribute{
-			OrgID: orgID, AttributeName: spec.AttributeName, GuardrailRuleName: gr.Name,
+			OrgID: orgID, AttributeName: spec.AttributeName, GuardrailRuleName: row.Name,
 		}); err != nil {
 			return err
 		}
@@ -274,6 +300,55 @@ func materializeProfile(tx *gorm.DB, orgID uuid.UUID, spec protectionProfileSpec
 		}
 	}
 	return nil
+}
+
+// profileGuardrailRow is the guardrail rule a pack creates from a catalog
+// template: the template's name, both halves, and the Hoop marker.
+//
+// A protocol default (sql-block-destructive-ddl, mongo-block-drop) is created
+// without the marker, as BindDefaultGuardrailsTx creates it. The plane binds
+// a default to new listeners only when nothing manages it, and a pack switch
+// or manual mode deletes managed rules: marked, the default would stop
+// reaching new listeners while a pack is set, and its bindings would go with
+// the pack.
+func profileGuardrailRow(orgID uuid.UUID, id string) (*models.GuardRailRules, error) {
+	tpl, ok := guardrailTemplate(id)
+	if !ok {
+		return nil, fmt.Errorf("protection profile names guardrail template %q, which the catalog does not have", id)
+	}
+	input, output, err := catalogAgentHalf(tpl)
+	if err != nil {
+		return nil, err
+	}
+	row := &models.GuardRailRules{
+		ID: uuid.NewString(), OrgID: orgID.String(), Name: tpl.ID, Description: tpl.Description,
+		Input: input, Output: output,
+	}
+	if tpl.Sidecar != nil {
+		if row.SidecarSpec, err = json.Marshal(tpl.Sidecar); err != nil {
+			return nil, err
+		}
+	}
+	if !tpl.Default {
+		managed := ProtectionProfileManagedBy
+		row.ManagedBy = &managed
+	}
+	return row, nil
+}
+
+// guardrailTemplate finds a catalog template by its ID, or by a name it had
+// before (an alias), which a rule made from it may still carry.
+func guardrailTemplate(id string) (guardrails.Template, bool) {
+	c, err := guardrails.Load()
+	if err != nil {
+		return guardrails.Template{}, false
+	}
+	for _, t := range c.Templates {
+		if t.ID == id || slices.Contains(t.Aliases, id) {
+			return t, true
+		}
+	}
+	return guardrails.Template{}, false
 }
 
 func linkAttr(tx *gorm.DB, junction any) error {

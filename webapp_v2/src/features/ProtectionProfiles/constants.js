@@ -98,6 +98,9 @@ export const MANAGED_ATTRIBUTE_LABELS = {
   'hoop_protection_profile-protection_high': 'Maximum',
 }
 
+// The attribute a Compliance Pack tags Resources and Sidecars with.
+export const isProfileAttribute = (name) => typeof name === 'string' && name.startsWith('hoop_protection_profile-')
+
 export function labelForManagedAttribute(name) {
   return MANAGED_ATTRIBUTE_LABELS[name] ?? name
 }
@@ -110,4 +113,10 @@ export const MANUAL_CARD = {
   iconColor: 'gray',
   iconVariant: 'light',
   description: 'Skip the defaults. Build your own masking, guardrails and access rules.',
+}
+
+// The title of a profile id, as its card shows it. Manual for no profile.
+export function profileLabel(id) {
+  if (id === MANUAL_PROFILE || id === null || id === undefined) return MANUAL_CARD.title
+  return [...COMPLIANCE_PROFILES, ...GENERAL_PROFILES].find((p) => p.id === id)?.title ?? id
 }

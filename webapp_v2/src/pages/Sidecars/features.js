@@ -299,10 +299,56 @@ function laneRows(key, config) {
   return rows
 }
 
+// A rule an attribute on the sidecar reaches (a Compliance Pack). The gateway
+// resolves where it runs; a row says why it does not run somewhere.
+export const SOURCE_ATTRIBUTE = 'attribute'
+
+export const ATTRIBUTE_SKIP_LABELS = {
+  agent_only: 'Agent only',
+  config_file: 'Config file',
+  not_for_protocol: 'Other protocol',
+  refused_on_listener: 'Not supported here',
+  analyzer_conflict: 'Analyzer already set',
+  over_plan_limit: 'Over plan limit',
+}
+
+const ATTRIBUTE_SKIP_DETAILS = {
+  agent_only: 'Runs on gateway agents; a Sidecar cannot run it',
+  config_file: 'This Sidecar runs its config file',
+  not_for_protocol: 'Written for another protocol',
+  refused_on_listener: 'The Sidecar cannot run it on this listener',
+  analyzer_conflict: 'The listener runs another analyzer rule',
+  over_plan_limit: 'Your plan runs one rule of this kind per Sidecar',
+}
+
+function attributeRows(attributeRules, listener, kind) {
+  const scope = scopeOf(listener)
+  if (scope === '') return []
+  const rows = []
+  for (const r of attributeRules ?? []) {
+    if (r.kind !== kind) continue
+    const runs = scope === null ? r.listeners : r.listeners.filter((l) => l === scope)
+    const skipped = scope === null ? r.skipped : r.skipped.filter((s) => s.listener === scope)
+    if (runs.length === 0 && skipped.length === 0) continue
+    const reason = runs.length === 0 ? skipped[0].reason : null
+    rows.push({
+      id: `attr-${r.attribute_name}-${r.rule_name}`,
+      name: r.rule_name,
+      detail: reason ? ATTRIBUTE_SKIP_DETAILS[reason] ?? reason : scope === null ? `On ${runs.join(', ')}` : null,
+      flag: reason ? ATTRIBUTE_SKIP_LABELS[reason] ?? reason : null,
+      source: SOURCE_ATTRIBUTE,
+      attribute: r.attribute_name,
+    })
+  }
+  return rows
+}
+
 // defaultsOnly leaves the lanes' own rules out: what a new listener inherits.
-export function featureList(listener, config, boundRules, { defaultsOnly = false } = {}) {
+// attributeRules are the sidecar's `attribute_rules`.
+export function featureList(listener, config, boundRules, { defaultsOnly = false, attributeRules = [] } = {}) {
   return FEATURE_ORDER.map((key) => {
     const rules = ROWS[key](listener, config, boundRules)
+    if (!defaultsOnly) rules.push(...attributeRows(attributeRules, listener, FEATURE_KIND[key]))
     if (listener == null && !defaultsOnly) rules.push(...laneRows(key, config))
     return {
       ...FEATURES[key],

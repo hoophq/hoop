@@ -5044,7 +5044,8 @@
             "description": "Where the selection happened; used for analytics only",
             "enum": [
               "onboarding",
-              "settings"
+              "settings",
+              "sidecar"
             ],
             "example": "onboarding",
             "type": "string"
@@ -5061,6 +5062,10 @@
             "description": "The Hoop-managed attribute that binds the profile's rules to\nconnections; null when no profile is active",
             "example": "hoop_protection_profile-protection_medium",
             "type": "string"
+          },
+          "outdated": {
+            "description": "True when the organization holds the profile's rules from before they\nmoved to the guardrail templates. Applying the profile again updates them.",
+            "type": "boolean"
           },
           "profile": {
             "description": "The active protection profile id; null means manual configuration",
@@ -9124,6 +9129,70 @@
         },
         "type": "object"
       },
+      "openapi.SidecarAttributeRule": {
+        "properties": {
+          "attribute_name": {
+            "description": "The attribute that reaches the rule",
+            "example": "hoop_protection_profile-protection_high",
+            "type": "string"
+          },
+          "kind": {
+            "description": "guardrail, datamasking, analyzer or access_request",
+            "example": "guardrail",
+            "type": "string"
+          },
+          "listeners": {
+            "description": "The listeners that run it",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rule_name": {
+            "description": "The rule's name",
+            "example": "sql-block-unsafe-write",
+            "type": "string"
+          },
+          "skipped": {
+            "description": "The listeners that do not run it, and why",
+            "items": {
+              "$ref": "#/components/schemas/openapi.SidecarAttributeRuleSkip"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.SidecarAttributeRuleSkip": {
+        "properties": {
+          "listener": {
+            "description": "The listener; every listener when the reason is agent_only or config_file",
+            "example": "appdb",
+            "type": "string"
+          },
+          "reason": {
+            "description": "agent_only, config_file, not_for_protocol, refused_on_listener, analyzer_conflict or over_plan_limit",
+            "example": "agent_only",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.SidecarAttributesRequest": {
+        "properties": {
+          "attributes": {
+            "description": "The attribute names. A name that does not exist is created.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "attributes"
+        ],
+        "type": "object"
+      },
       "openapi.SidecarConfigError": {
         "properties": {
           "message": {
@@ -9148,6 +9217,20 @@
           "applied_revision": {
             "example": "8f14e45fceea167a5a36dedd4bea2543",
             "type": "string"
+          },
+          "attribute_rules": {
+            "description": "AttributeRules are the rules the attributes reach: where each runs,\nand where it does not and why. Only on the single-sidecar answers.",
+            "items": {
+              "$ref": "#/components/schemas/openapi.SidecarAttributeRule"
+            },
+            "type": "array"
+          },
+          "attributes": {
+            "description": "Attributes are the attributes on this sidecar's listeners. A rule\ntagged with one runs on the sidecar where the sidecar can run it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "bound_rules": {
             "description": "BoundRules names the rules the control plane distributes to this\nsidecar, and the listener each one lands on.\n\nThey are NOT inside Configuration and never will be: a bound rule is\nfolded into the SERVED document on every handshake and nothing is\nstored, so one row update reaches a fleet. That is also why this field\nhas to exist — a page reading Configuration alone shows a listener\nenforcing nothing while the sidecar enforces the rule.",
@@ -9600,6 +9683,20 @@
           "applied_revision": {
             "example": "8f14e45fceea167a5a36dedd4bea2543",
             "type": "string"
+          },
+          "attribute_rules": {
+            "description": "AttributeRules are the rules the attributes reach: where each runs,\nand where it does not and why. Only on the single-sidecar answers.",
+            "items": {
+              "$ref": "#/components/schemas/openapi.SidecarAttributeRule"
+            },
+            "type": "array"
+          },
+          "attributes": {
+            "description": "Attributes are the attributes on this sidecar's listeners. A rule\ntagged with one runs on the sidecar where the sidecar can run it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "bound_rules": {
             "description": "BoundRules names the rules the control plane distributes to this\nsidecar, and the listener each one lands on.\n\nThey are NOT inside Configuration and never will be: a bound rule is\nfolded into the SERVED document on every handshake and nothing is\nstored, so one row update reaches a fleet. That is also why this field\nhas to exist — a page reading Configuration alone shows a listener\nenforcing nothing while the sidecar enforces the rule.",
@@ -26344,6 +26441,90 @@
           }
         },
         "summary": "Update Sidecar",
+        "tags": [
+          "Sidecars"
+        ]
+      }
+    },
+    "/sidecars/{nameOrID}/attributes": {
+      "put": {
+        "description": "Replace the attributes on every listener of a sidecar. A rule tagged with one of them runs on the sidecar where the sidecar can run it; the answer says where each rule runs and why it does not run elsewhere. Removing the Compliance Pack attribute opts this sidecar out of the pack. A name that does not exist is created.",
+        "parameters": [
+          {
+            "description": "Name or UUID of the sidecar",
+            "in": "path",
+            "name": "nameOrID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.SidecarAttributesRequest"
+              }
+            }
+          },
+          "description": "The attribute names",
+          "required": true,
+          "x-originalParamName": "request"
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.SidecarResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Replace Sidecar Attributes",
         "tags": [
           "Sidecars"
         ]

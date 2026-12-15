@@ -233,6 +233,22 @@ export const useSidecarStore = create((set, get) => ({
   },
 
   /**
+   * Replace the attributes on a sidecar's listeners. A Compliance Pack reaches
+   * the sidecar through its attribute; removing it opts the sidecar out.
+   * Returns `{ ok, error }`, as patchSidecar does.
+   */
+  saveAttributes: async (nameOrId, attributes) => {
+    try {
+      const session = get().session
+      const { data: updated } = await sidecarsService.putAttributes(nameOrId, attributes)
+      set((state) => (state.session === session ? written(state, updated) : {}))
+      return { ok: true, sidecar: updated }
+    } catch (error) {
+      return { ok: false, error }
+    }
+  },
+
+  /**
    * Replace a sidecar's whole configuration document.
    *
    * Returns `{ ok, error }` rather than throwing, so a form can put the

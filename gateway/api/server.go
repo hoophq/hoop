@@ -382,6 +382,13 @@ func (api *Api) buildSidecarRoutes(r *apiroutes.Router) {
 		r.AuthMiddleware,
 		api.AuditMiddleware(),
 		apisidecar.PutOwners)
+	// The attributes on the sidecar's listeners: a Compliance Pack reaches
+	// a sidecar through one, and removing it opts the sidecar out.
+	r.PUT("/sidecars/:nameOrID/attributes",
+		apiroutes.AdminOnlyAccessRole,
+		r.AuthMiddleware,
+		api.AuditMiddleware(),
+		apisidecar.PutAttributes)
 }
 
 // sidecarOf names the sidecar a request authenticated as, for the telemetry

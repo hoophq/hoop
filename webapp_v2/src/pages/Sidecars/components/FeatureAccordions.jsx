@@ -1,9 +1,10 @@
 import { Divider, Group, Stack, Text } from '@mantine/core'
-import { CirclePlus, SquarePen } from 'lucide-react'
+import { Award, CirclePlus, SquarePen } from 'lucide-react'
 import Accordion from '@/components/Accordion'
 import Badge from '@/components/Badge'
 import Button from '@/components/Button'
-import { SOURCE_SIDECAR, featureList, opaSummary, overridesOPA, resolveOPA } from '../features'
+import { isProfileAttribute, labelForManagedAttribute } from '@/features/ProtectionProfiles/constants'
+import { SOURCE_ATTRIBUTE, SOURCE_SIDECAR, featureList, opaSummary, overridesOPA, resolveOPA } from '../features'
 import { MODE_ENFORCE, MODE_OBSERVE, SOURCE_DISTRIBUTED, SOURCE_LISTENER } from '../resolve'
 import classes from './FeatureAccordions.module.css'
 
@@ -16,8 +17,22 @@ const SOURCE_LABELS = {
 // Every rule says where it came from, because the merge is not a union:
 // guardrails concatenate, masking replaces, and each has a spelling that
 // means "none" rather than "inherit" (resolve.js holds the rules).
-function SourceBadge({ source }) {
-  const { label, color } = SOURCE_LABELS[source] ?? { label: 'Inherited', color: 'gray' }
+function SourceBadge({ rule }) {
+  if (rule.source === SOURCE_ATTRIBUTE && isProfileAttribute(rule.attribute)) {
+    return (
+      <Badge tag variant="light" color="indigo" icon={<Award size={12} aria-hidden="true" />}>
+        {labelForManagedAttribute(rule.attribute)}
+      </Badge>
+    )
+  }
+  if (rule.source === SOURCE_ATTRIBUTE) {
+    return (
+      <Badge tag variant="light" color="gray">
+        {rule.attribute}
+      </Badge>
+    )
+  }
+  const { label, color } = SOURCE_LABELS[rule.source] ?? { label: 'Inherited', color: 'gray' }
   return (
     <Badge tag variant="light" color={color}>
       {label}
@@ -49,7 +64,7 @@ function RuleRow({ rule, onEdit }) {
           Enforce
         </Badge>
       )}
-      <SourceBadge source={rule.source} />
+      <SourceBadge rule={rule} />
       {onEdit && (
         <Button variant="subtle" size="sm" leftSection={<SquarePen size={14} />} onClick={onEdit}>
           Edit
@@ -118,10 +133,11 @@ export default function FeatureAccordions({
   listener = null,
   config,
   boundRules,
+  attributeRules,
   defaultsOnly = false,
   actions,
 }) {
-  const features = featureList(listener, config, boundRules, { defaultsOnly })
+  const features = featureList(listener, config, boundRules, { defaultsOnly, attributeRules })
   // The sidecar's endpoint is a Global settings row; a lane speaks only on override.
   const ownOPA = overridesOPA(listener)
   const opa = ownOPA ? resolveOPA(listener, config) : null

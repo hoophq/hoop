@@ -35,6 +35,7 @@ export default function FeatureRules({ sidecar, listener = null, editable = fals
         listener={listener}
         config={sidecar.configuration}
         boundRules={sidecar.bound_rules}
+        attributeRules={sidecar.attribute_rules}
         actions={actions}
       />
       {actions && (
