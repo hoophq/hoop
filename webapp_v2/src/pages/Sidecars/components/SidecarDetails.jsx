@@ -13,7 +13,7 @@ import GlobalSettings from '../sections/GlobalSettings'
 import ListenersTable from '../sections/ListenersTable'
 import { sidecarStatus } from '../status'
 import SidecarSourceModal from '../sections/SidecarSourceModal'
-import Callout from './Callout'
+import Callout from '@/components/Callout'
 import FeatureRules from './FeatureRules'
 
 // The reason a sidecar gave is its own words, so it renders as code under the
