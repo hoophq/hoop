@@ -387,8 +387,8 @@ const (
 // number its refusal names is the number libhoop cut at.
 const grpcDefaultMaxPayloadBytes = 64 << 10
 
-// grpcOverLimitRule is the rule a refusal under refuse_over_limit is
-// recorded under.
+// grpcOverLimitRule is the rule a refusal under refuse_over_limit, or of a
+// message over libhoop's 16 MiB inspection limit, is recorded under.
 const grpcOverLimitRule = "inspection-limit"
 
 // metadataGRPCSchema is set to "unavailable" on every statement of an RPC a
@@ -848,6 +848,7 @@ func (r *grpcRPCState) callbacks() *codecgrpc.RPCHandler {
 		ResponseStatus:  r.responseStatus,
 		MaskCell:        r.maskCell,
 		RecordMasked:    r.recordMasked,
+		LimitRefused:    r.limitRefused,
 		Close:           r.close,
 	}
 }
@@ -937,6 +938,18 @@ func (r *grpcRPCState) refuseOverLimit(ctx context.Context, rendered string, ind
 		Message:  message,
 		Trailers: http.Header{"X-Hoop-Denied": {"policy"}},
 	}
+}
+
+// limitRefused records a message libhoop refused because it cannot hold it
+// whole for inspection: 16 MiB, in either direction. The client already gets
+// RESOURCE_EXHAUSTED and `x-hoop-denied: limit` from libhoop. No rule runs:
+// the lane never read the message. The violation and the denied count are
+// what keep the session from looking clean.
+func (r *grpcRPCState) limitRefused(cbCtx context.Context, direction inspect.Direction, index int, refusal *codecgrpc.LimitError) {
+	ctx := r.evalCtx(context.WithoutCancel(cbCtx))
+	d := r.gate.Refuse(ctx, r.stmts.message(direction, "", true, index),
+		grpcOverLimitRule, gate.SourceStream, refusal.Error())
+	r.logDecisionError("inspection limit", d)
 }
 
 // evaluateSpannerUnreadable runs the fail-closed statement for a SQL-bearing

@@ -2715,7 +2715,7 @@ the 403; grpc sends the same keys, lowercase, as trailing metadata beside
 
 | Field | Value |
 |---|---|
-| `X-Hoop-Denied` | `review`; any other denial says `policy` |
+| `X-Hoop-Denied` | `review`; `limit` for a grpc message over the 16 MiB inspection limit; any other denial says `policy` |
 | `X-Hoop-Approval-Id` | the approval id |
 | `X-Hoop-Approval-Status` | the plane's status, such as `PENDING` or `REJECTED`; absent when the sidecar could not read it |
 | `X-Hoop-Review-Id`, `X-Hoop-Review-Status` | the same values under the earlier names, kept for existing clients |
@@ -4014,7 +4014,7 @@ such as a number at a path declared a string, refuse the response
 (`INTERNAL`). The listener form turns `raw` on; `string_fields` is set in the
 config file.
 
-**A message over the inspection limit.** `max_payload_bytes` (64 KiB
+**A rendering over `max_payload_bytes`.** `max_payload_bytes` (64 KiB
 unless set) cuts the rendering that policy, the analyzer and the audit trail
 read. It does not cut the message. By default the lane judges the first part
 and forwards the whole message, so a value after the cut reaches the
@@ -4054,6 +4054,28 @@ upstream unseen by any rule. OPA can refuse such a message on
   `descriptors`, `raw`, `discover` (once the schema loads) and on `spanner`
   lanes. A control plane serves it only to a sidecar that reports
   `grpc_refuse_over_limit`.
+
+**A message over the inspection limit.** A grpc or spanner lane that
+captures, masks or is strict holds each message whole while it inspects
+it. The limit is 16 MiB (16777216 bytes) per message, in both directions.
+No setting changes it or turns the refusal off.
+
+- A bigger message does not reach the other side. On a stream, the
+  messages before it do.
+- The client gets `RESOURCE_EXHAUSTED`,
+  `message of N bytes exceeds the 16777216-byte inspection limit`, and
+  `x-hoop-denied: limit`. This is also true when the upstream already
+  answered.
+- No rule judges the message. The audit trail records a violation under
+  rule `inspection-limit`, with the same message and the message's
+  direction. The session counts it as denied: its verdict is `denied`, and
+  the control plane shows the violation.
+- The sidecar logs one WARN line per refusal,
+  `grpc message over the inspection limit refused`, with `method`,
+  `direction`, `size` and `limit`.
+- A lane that only forwards (no `capture_payload`, masking or `strict`),
+  or a discovering lane before its schema loads, does not hold messages
+  and does not refuse them.
 
 The Postgres codec is stateful because one `RowDescription` describes every
 `DataRow` after it, and those land in different TCP reads. That is why the
