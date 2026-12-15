@@ -15,8 +15,10 @@ export default function RuleListItem({ rule, traffic, onConfigure }) {
           </Text>
           {traffic && <RuleTrafficBadge traffic={traffic} />}
         </Group>
+        {/* A managed rule has no Configure action, so its full description
+            shows here. */}
         {rule.description && (
-          <Text size="xs" c="dimmed" lineClamp={2}>
+          <Text size="xs" c="dimmed" lineClamp={rule.managed_by ? undefined : 2}>
             {rule.description}
           </Text>
         )}

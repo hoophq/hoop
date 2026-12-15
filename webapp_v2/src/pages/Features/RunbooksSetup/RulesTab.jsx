@@ -12,6 +12,7 @@ import { useConnectionIconGetter } from '@/utils/connectionIcons'
 import { docsUrl } from '@/utils/docsUrl'
 import { NEW_RULE_PATH, editRulePath, rulesForConnection } from './helpers'
 import { useRunbooksSetupStore } from './store'
+import classes from './RulesTab.module.css'
 
 // One row of the rules list: a List.Row, so List draws the border, the
 // corners and the line between rows.
@@ -19,7 +20,7 @@ function RuleListItem({ rule, onConfigure }) {
   return (
     <List.Row>
       <List.Cell>
-        <Text fw={600} truncate>
+        <Text fw={600} className={classes.name}>
           {rule.name}
         </Text>
         {rule.description && (
