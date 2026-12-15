@@ -19,7 +19,7 @@ export const regionLabel = (id) => REGIONS.find((r) => r.id === id)?.label ?? id
 
 export const findTemplate = (id) => (id ? (TEMPLATES.find((t) => t.id === id) ?? null) : null)
 
-// search matches title, summary, why and entity types; regions and frameworks
+// search matches title, summary, why, region, compliance labels and entity types; regions and frameworks
 // are OR within a list and AND across the two.
 export function filterTemplates(templates, { search = '', regions = [], frameworks = [] }) {
   const q = search.trim().toLowerCase()
@@ -28,7 +28,11 @@ export function filterTemplates(templates, { search = '', regions = [], framewor
     if (frameworks.length > 0 && !(t.compliance ?? []).some((f) => frameworks.includes(f))) return false
     if (!q) return true
     const entities = t.sidecar.rules.flatMap((r) => r.entities ?? [])
-    return [t.title, t.summary, t.why, regionLabel(t.region), ...entities].join(' ').toLowerCase().includes(q)
+    const compliance = (t.compliance ?? []).map(frameworkLabel)
+    return [t.title, t.summary, t.why, regionLabel(t.region), ...compliance, ...entities]
+      .join(' ')
+      .toLowerCase()
+      .includes(q)
   })
 }
 
@@ -62,6 +66,18 @@ export function templateToRule(t, extra = {}) {
 export function templatePayload(t, { targets = [] } = {}) {
   return { ...templateToRule(t), sidecar_targets: targets }
 }
+
+// The listeners picked in the gallery, carried to the form by Customize:
+// `targets=<sidecar id>~<listener>,...`. Names hold no comma or tilde.
+export const encodeTargets = (targets) =>
+  targets.map((t) => `${t.sidecar_id}~${t.listener_name}`).join(',')
+
+export const decodeTargets = (raw) =>
+  (raw ?? '')
+    .split(',')
+    .map((pair) => pair.split('~'))
+    .filter(([sidecar, listener]) => sidecar && listener)
+    .map(([sidecar_id, listener_name]) => ({ sidecar_id, listener_name }))
 
 // A SidecarTargetPicker listenerBlocked for a template: a listener of a
 // protocol the template does not run on is offered disabled, with the reason.

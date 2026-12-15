@@ -159,3 +159,13 @@ func DefaultRules(protocol string) json.RawMessage {
 	}
 	return b
 }
+
+// DefaultByID returns the default template whose id is name.
+func DefaultByID(name string) (Template, bool) {
+	for _, t := range Defaults() {
+		if t.ID == name {
+			return t, true
+		}
+	}
+	return Template{}, false
+}

@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	apidatamasking "github.com/hoophq/hoop/gateway/api/datamasking"
 	"github.com/hoophq/hoop/gateway/models"
+	"github.com/hoophq/hoop/gateway/services"
 	"github.com/hoophq/hoop/gateway/storagev2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -255,4 +256,44 @@ func TestTheFreePlanDoesNotCountAnUneditedMaskDefault(t *testing.T) {
 	edit := `{"name":"hoop-default","sidecar_spec":{"rules":[{"name":"hoop-default","entities":["EMAIL_ADDRESS"],"strategy":"redact"}]}}`
 	w = callDataMasking(t, apidatamasking.Put, http.MethodPut, def.ID, edit)
 	assert.Equal(t, http.StatusForbidden, w.Code, "an edit makes the default count: %s", w.Body.String())
+}
+
+// A detector narrowed after the default was bound takes the default with it:
+// the plane bound it unasked, and the sidecar refuses a mask rule outside the
+// detector's set.
+func TestNarrowingTheDetectorUnbindsTheMaskDefault(t *testing.T) {
+	startSwitchDB(t)
+	sc := newSidecar(t, "masknarrowlater")
+	lanes := `"listeners":[{"name":"appdb","protocol":"postgres","listen":"127.0.0.1:15432","upstream":"db:5432"}]`
+	w, _ := callAdmin(t, Put, http.MethodPut, sc.ID, `{`+lanes+`}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, []string{"appdb"}, maskTargets(t, maskDefault))
+
+	w, _ = callAdmin(t, Put, http.MethodPut, sc.ID, `{"pii":{"entities":["EMAIL_ADDRESS"]},`+lanes+`}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Empty(t, maskTargets(t, maskDefault))
+}
+
+// The admin's own rule on a lane the default covers replaces the default
+// there: no entity is claimed twice, and the free plan's one rule fits.
+func TestTheAdminsMaskRuleDisplacesTheDefault(t *testing.T) {
+	startSwitchDB(t)
+	sc := newSidecar(t, "maskdisplace")
+	w, _ := callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[{"name":"appdb","protocol":"postgres","listen":"127.0.0.1:15432","upstream":"db:5432"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, []string{"appdb"}, maskTargets(t, maskDefault))
+
+	own := `{"name":"own","sidecar_spec":{"rules":[{"name":"own","entities":["EMAIL_ADDRESS"],"strategy":"redact"}]},
+		"sidecar_targets":[{"sidecar_id":"` + sc.ID + `","listener_name":"appdb"}]}`
+	w = callDataMasking(t, apidatamasking.Post, http.MethodPost, "", own)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+	row, err := models.GetSidecarByNameOrID(models.DB, switchOrgID, sc.ID)
+	require.NoError(t, err)
+	served, err := services.ComposeSidecarConfiguration(models.DB, row)
+	require.NoError(t, err)
+	require.Len(t, served.Listeners, 1)
+	require.NotNil(t, served.Listeners[0].Mask)
+	assert.JSONEq(t, `[{"name":"own","entities":["EMAIL_ADDRESS"],"strategy":"redact"}]`, string(served.Listeners[0].Mask.Rules))
+	assert.Equal(t, []string{"appdb"}, maskTargets(t, maskDefault), "the binding stays for when the admin's rule goes")
 }

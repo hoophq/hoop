@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/hoophq/hoop/gateway/models"
+	"github.com/hoophq/hoop/sidecar/daemon"
 	"github.com/hoophq/hoop/sidecar/masking"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -50,4 +51,38 @@ func TestDetectorCovers(t *testing.T) {
 	assert.False(t, detectorCovers([]byte(`{"entities":["EMAIL_ADDRESS"]}`), spec), "a list that leaves types out")
 	assert.False(t, detectorCovers([]byte(`{"ignored":["PHONE_NUMBER"]}`), spec), "a type the section ignores")
 	assert.False(t, detectorCovers([]byte(`not json`), spec), "a section this build cannot read")
+}
+
+func TestValidateComposedMasks(t *testing.T) {
+	lane := func(name, rules string) daemon.ListenerConfig {
+		return daemon.ListenerConfig{Name: name, Mask: &daemon.MaskConfig{Rules: json.RawMessage(rules)}}
+	}
+	ok := daemon.Config{Listeners: []daemon.ListenerConfig{
+		lane("appdb", `[{"name":"a","entities":["EMAIL_ADDRESS"]},{"name":"b","entities":["BR_CPF"]}]`),
+	}}
+	assert.NoError(t, validateComposedMasks(ok))
+
+	dup := daemon.Config{Listeners: []daemon.ListenerConfig{
+		lane("appdb", `[{"name":"a","entities":["EMAIL_ADDRESS"]},{"name":"b","entities":["EMAIL_ADDRESS"]}]`),
+	}}
+	assert.ErrorContains(t, validateComposedMasks(dup), `entity "EMAIL_ADDRESS" is masked by both "a" and "b"`)
+
+	narrowed := ok
+	narrowed.PII = json.RawMessage(`{"entities":["EMAIL_ADDRESS"]}`)
+	assert.ErrorContains(t, validateComposedMasks(narrowed), `mask rule "b" names an entity type the pii section does not detect`)
+
+	// A lane with no block of its own runs the top-level one.
+	inherited := daemon.Config{
+		Mask:      &daemon.MaskConfig{Rules: json.RawMessage(`[{"name":"a","entities":["JWT","JWT"]}]`)},
+		Listeners: []daemon.ListenerConfig{{Name: "api"}},
+	}
+	assert.Error(t, validateComposedMasks(inherited))
+}
+
+func TestTheAdminsRuleDisplacesTheDefault(t *testing.T) {
+	def := models.BoundRule{RuleName: "hoop-default", ListenerName: "appdb"}
+	own := models.BoundRule{RuleName: "own", ListenerName: "appdb"}
+	assert.Equal(t, []models.BoundRule{def}, withoutDisplacedDefaults([]models.BoundRule{def}))
+	assert.Equal(t, []models.BoundRule{own}, withoutDisplacedDefaults([]models.BoundRule{def, own}))
+	assert.Equal(t, []models.BoundRule{own}, withoutDisplacedDefaults([]models.BoundRule{own}))
 }

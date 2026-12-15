@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/sidecar/daemon"
+	"github.com/hoophq/hoop/sidecar/masking"
 	"github.com/hoophq/hoop/sidecar/policy"
 	"gorm.io/gorm"
 )
@@ -43,6 +44,23 @@ func ComposeSidecarConfiguration(db *gorm.DB, sc *models.Sidecar) (daemon.Config
 // them only when it does not.
 func ComposeSidecarConfigurationFrom(sc *models.Sidecar, bound models.SidecarBoundRules) (daemon.Config, error) {
 	return foldSidecarRules(daemon.Config(sc.Configuration), bound.Guardrails, bound.Masking, bound.Analyzers)
+}
+
+// withoutDisplacedDefaults drops the catalog's default mask rules from a lane
+// that has another mask rule bound. The admin's rule is the lane's masking
+// decision, as a lane that already masks gets no default: kept, the default
+// would claim the same entity types (the sidecar refuses two rules for one
+// type) and count toward the plan's per-sidecar cap. The binding stays, so
+// the default serves again when the admin's rule is unbound.
+func withoutDisplacedDefaults(bound []models.BoundRule) []models.BoundRule {
+	isDefault := func(b models.BoundRule) bool {
+		_, ok := masking.DefaultByID(b.RuleName)
+		return ok
+	}
+	if !slices.ContainsFunc(bound, func(b models.BoundRule) bool { return !isDefault(b) }) {
+		return bound
+	}
+	return slices.DeleteFunc(slices.Clone(bound), isDefault)
 }
 
 // ErrSidecarRulesUnavailable marks a composition that could not be ATTEMPTED,
@@ -197,7 +215,7 @@ func foldSidecarRules(cfg daemon.Config, guardrails, masking, analyzers []models
 	}
 	for _, lane := range lanes {
 		rules := []json.RawMessage{}
-		for _, b := range maskByLane[lane] {
+		for _, b := range withoutDisplacedDefaults(maskByLane[lane]) {
 			// The rules stay RAW here. Their shape belongs to the detector
 			// plugin the sidecar links, which is why daemon.MaskConfig keeps
 			// them as bytes too; what this layer owns is which lane they land
@@ -448,7 +466,55 @@ func CheckComposedSidecarConfiguration(db *gorm.DB, sc *models.Sidecar) error {
 	if err := validateComposedAnalyzers(composed); err != nil {
 		return err
 	}
+	if err := validateComposedMasks(composed); err != nil {
+		return ErrSidecarBindingBroken{Reason: err.Error()}
+	}
 	return CheckSidecarCapabilities(sc, composed)
+}
+
+// validateComposedMasks refuses a lane mask the sidecar's masker refuses at
+// load, and with it the whole document: two rules for one entity type, or a
+// type the pii section's detector does not run (sidecar/pii/alcatraz,
+// BuildMasker). The masker is a nested module the plane does not link, so
+// this mirrors those two checks; the others need the detector itself.
+func validateComposedMasks(cfg daemon.Config) error {
+	var problems []string
+	for _, l := range cfg.Listeners {
+		block := l.Mask
+		if block == nil {
+			block = cfg.Mask
+		}
+		if block == nil || len(block.Rules) == 0 {
+			continue
+		}
+		var rules []struct {
+			Name     string   `json:"name"`
+			Entities []string `json:"entities"`
+		}
+		if err := json.Unmarshal(block.Rules, &rules); err != nil {
+			continue // the shape is the plugin's; other checks own it
+		}
+		owner := map[string]string{}
+		for _, r := range rules {
+			spec, err := json.Marshal(map[string]any{"rules": []any{map[string]any{"entities": r.Entities}}})
+			if err == nil && !detectorCovers(cfg.PII, spec) {
+				problems = append(problems, fmt.Sprintf(
+					"listener %q: mask rule %q names an entity type the pii section does not detect", l.Name, r.Name))
+			}
+			for _, e := range r.Entities {
+				if prev, dup := owner[e]; dup {
+					problems = append(problems, fmt.Sprintf(
+						"listener %q: entity %q is masked by both %q and %q", l.Name, e, prev, r.Name))
+					continue
+				}
+				owner[e] = r.Name
+			}
+		}
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
 }
 
 // reportedVersion is the release the sidecar last reported, or empty.

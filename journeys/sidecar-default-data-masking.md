@@ -96,6 +96,10 @@ None of them is bound by default. Each one fits one market.
 | A protocol change keeps or swaps the default; a removal takes it. | `gateway/api/sidecar/masking_defaults_db_test.go` |
 | Moving a config file to Hoop binds the default. | `gateway/api/sidecar/masking_defaults_db_test.go` |
 | A narrowed detector gets no default. | `gateway/api/sidecar/masking_defaults_db_test.go`, `gateway/services/sidecardefaults_mask_test.go` |
+| A detector narrowed later unbinds the default. | `TestNarrowingTheDetectorUnbindsTheMaskDefault` |
+| The admin's own mask rule on a lane replaces the default there. | `TestTheAdminsMaskRuleDisplacesTheDefault`, `TestTheAdminsRuleDisplacesTheDefault` |
+| A write is refused when a lane's rules claim one entity twice, or one the detector does not run. | `TestValidateComposedMasks` |
+| The gallery selects no listener for the admin. | `webapp_v2/src/pages/Features/DataMasking/Gallery/index.jsx` |
 | An unedited default does not count toward the free plan; an edit makes it count (REST and MCP). | `gateway/api/sidecar/masking_defaults_db_test.go`, `gateway/api/mcpserver/rules_sidecar_db_test.go`, `gateway/services/sidecardefaults_mask_test.go` |
 | The TUI writes the catalog default. | `client/cmd/sidecartui/wizard_test.go` |
 

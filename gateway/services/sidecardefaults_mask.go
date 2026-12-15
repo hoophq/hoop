@@ -163,8 +163,10 @@ func lockMaskDefaultsTx(tx *gorm.DB, orgID string) error {
 }
 
 // pruneRemovedMaskDefaultsTx is pruneRemovedDefaultsTx for the data masking
-// defaults: a removed listener, or one moved to a protocol the default does
-// not run on, takes the plane's binding with it.
+// defaults: a removed listener, one moved to a protocol the default does not
+// run on, or a sidecar whose pii section no longer detects every type the
+// default names, takes the plane's binding with it. The plane bound it
+// unasked, so it must not make the admin's change fail.
 func pruneRemovedMaskDefaultsTx(tx *gorm.DB, org uuid.UUID, sc *models.Sidecar, before map[string]string) error {
 	lanes := ListenerProtocols(sc.Configuration)
 	for _, tpl := range masking.Defaults() {
@@ -172,12 +174,18 @@ func pruneRemovedMaskDefaultsTx(tx *gorm.DB, org uuid.UUID, sc *models.Sidecar, 
 		if err != nil {
 			return err
 		}
+		covered := true
+		if spec, _, err := defaultMaskSpecTx(tx, sc.OrgID, tpl); err != nil {
+			return err
+		} else if spec != nil {
+			covered = detectorCovers(sc.Configuration.PII, spec)
+		}
 		for _, t := range targets {
 			if t.SidecarID != sc.ID {
 				continue
 			}
 			proto, ok := lanes[t.ListenerName]
-			if ok && (before[t.ListenerName] == proto || slices.Contains(tpl.Protocols, proto)) {
+			if covered && ok && (before[t.ListenerName] == proto || slices.Contains(tpl.Protocols, proto)) {
 				continue
 			}
 			if err := models.RemoveDataMaskingRuleListenerTx(tx, org, tpl.ID, t); err != nil {
@@ -193,6 +201,11 @@ func pruneRemovedMaskDefaultsTx(tx *gorm.DB, org uuid.UUID, sc *models.Sidecar, 
 // the lane has none (the caller checked), so the probe sets it.
 func maskDefaultFitsCap(tx *gorm.DB, sc *models.Sidecar, laneName string, spec json.RawMessage, licenseData json.RawMessage) (bool, error) {
 	composed, err := ComposeSidecarConfiguration(tx, sc)
+	if errors.Is(err, ErrSidecarRulesUnavailable) {
+		// The read failed: the write fails with it (500), so no listener
+		// is saved without the default it should have.
+		return false, err
+	}
 	if err != nil {
 		// A binding this write already broke. The write's own checks refuse
 		// it with a reason (422); adding a default here only hides that.

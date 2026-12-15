@@ -4,6 +4,8 @@ import {
   TEMPLATES,
   catalogRegions,
   countsTowardFreePlan,
+  decodeTargets,
+  encodeTargets,
   filterTemplates,
   findTemplate,
   sortTemplates,
@@ -62,5 +64,20 @@ describe('data masking catalog', () => {
   it('does not count an unedited default toward the free plan', () => {
     expect(countsTowardFreePlan({ name: 'hoop-default', catalog_default: true })).toBe(false)
     expect(countsTowardFreePlan({ name: 'hoop-default' })).toBe(true)
+  })
+
+  it('finds a template by the compliance label it shows', () => {
+    const ids = filterTemplates(TEMPLATES, { search: 'GDPR' }).map((t) => t.id)
+    for (const t of TEMPLATES.filter((x) => (x.compliance ?? []).includes('gdpr'))) expect(ids).toContain(t.id)
+  })
+
+  it('carries the picked listeners to the form', () => {
+    const targets = [
+      { sidecar_id: 's1', listener_name: 'appdb' },
+      { sidecar_id: 's2', listener_name: 'api' },
+    ]
+    expect(decodeTargets(encodeTargets(targets))).toEqual(targets)
+    expect(decodeTargets(null)).toEqual([])
+    expect(decodeTargets('s1~,~x,broken')).toEqual([])
   })
 })

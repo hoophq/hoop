@@ -100,7 +100,12 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
   const [attributes, setAttributes] = useState(stored?.attributes ?? [])
   const [targets, setTargets] = useState(stored?.sidecar_targets ?? seed)
   const [rules, setRules] = useState(() => loadRules(stored))
-  const [agentHalfDiffers] = useState(() => agentHalfDiffersFrom(stored, rules))
+  const [storedDiffers] = useState(() => agentHalfDiffersFrom(stored, rules))
+  // A rule with a sidecar half and no agent half (the default, a gallery
+  // template) is sidecar-only: saving it writes no agent half until the admin
+  // binds a connection or an attribute, so the free plan's one-entity limit,
+  // which is the agent half's, does not apply to it.
+  const [sidecarOnly] = useState(() => stored?.sidecar_spec != null && !hasMaskingAgentHalf(stored))
   const [customEntities, setCustomEntities] = useState(
     () => stored?.custom_entity_types?.map((c) => ({ key: newKey(), name: c.name, regex: c.regex })) ?? [],
   )
@@ -118,6 +123,9 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
   // Rules the agent cannot run. One of them empties the agent's entity list.
   const agentBlocked = useMemo(() => rules.filter((r) => maskingAgentBlockers(r).length > 0), [rules])
   const agentBound = connectionIds.length > 0 || attributes.length > 0
+  const writesAgentHalf = !sidecarOnly || agentBound
+  // Saving a sidecar-only rule bound to agents adds the agent half: say so.
+  const agentHalfDiffers = storedDiffers || (sidecarOnly && agentBound)
 
   const canSubmit = name.trim() !== '' && !submitting
 
@@ -136,7 +144,7 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
       description,
       connection_ids: connectionIds,
       attributes,
-      supported_entity_types: agentEntities(named),
+      supported_entity_types: writesAgentHalf ? agentEntities(named) : [],
       custom_entity_types: custom.map((c) => ({
         name: normalizeEntityName(c.name),
         regex: c.regex.trim(),
@@ -191,6 +199,7 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
     agentBlocked,
     agentBound,
     agentHalfDiffers,
+    writesAgentHalf,
     canSubmit,
     submitting,
     save,

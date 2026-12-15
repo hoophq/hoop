@@ -12,41 +12,30 @@ import MaskingTemplateDetail from '@/features/MaskingCatalog/MaskingTemplateDeta
 import {
   TEMPLATES,
   countsTowardFreePlan,
+  encodeTargets,
   templateListenerBlocked,
   templatePayload,
 } from '@/features/MaskingCatalog/catalog'
-import { usesConfigFile } from '@/pages/Sidecars/config'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import { useUserStore } from '@/stores/useUserStore'
 import { showSnackbar } from '@/utils/snackbar'
 import DataMaskingForm from '../Create/DataMaskingForm'
 import { useDataMaskingStore } from '../store'
 
-// A listener a default template targets when nobody picked one: every
-// listener of its protocols. A regional template starts with none: which
-// lanes hold that market's data is the admin's call.
-function matchingTargets(sidecars, template) {
-  if (!template.default) return []
-  return sidecars
-    .filter((sc) => !usesConfigFile(sc))
-    .flatMap((sc) =>
-      (sc.configuration?.listeners ?? [])
-        .filter((l) => l?.name && template.protocols.includes(l.protocol))
-        .map((l) => ({ sidecar_id: sc.id, listener_name: l.name })),
-    )
-}
-
 function TemplateModal({ template, onClose, existing, atFreeLimit }) {
   const navigate = useNavigate()
-  const sidecars = useSidecarStore((s) => s.sidecars)
-  const sidecarsLoading = useSidecarStore((s) => s.loading)
   const createRule = useDataMaskingStore((s) => s.createRule)
   const submitting = useDataMaskingStore((s) => s.submitting)
-  const [picked, setTargets] = useState(null)
-  const targets = picked ?? matchingTargets(sidecars, template)
+  // No listener is picked for the admin: a lane's bound rules replace its
+  // own and inherited mask blocks, so which lanes get this template is theirs.
+  const [targets, setTargets] = useState([])
   // A listener of another protocol would make the gateway refuse the save.
   const listenerBlocked = useMemo(() => templateListenerBlocked(template), [template])
-  const customize = () => navigate(`/features/data-masking/new?template=${encodeURIComponent(template.id)}`)
+  const customize = () => {
+    const params = new URLSearchParams({ template: template.id })
+    if (targets.length > 0) params.set('targets', encodeTargets(targets))
+    navigate(`/features/data-masking/new?${params}`)
+  }
 
   const add = async () => {
     const { ok, error } = await createRule(templatePayload(template, { targets }))
@@ -88,7 +77,7 @@ function TemplateModal({ template, onClose, existing, atFreeLimit }) {
               <Button variant="secondary" onClick={customize}>
                 Customize
               </Button>
-              <Button onClick={add} loading={submitting} disabled={atFreeLimit || sidecarsLoading}>
+              <Button onClick={add} loading={submitting} disabled={atFreeLimit}>
                 Add rule
               </Button>
             </>
