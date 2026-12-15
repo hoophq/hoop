@@ -28,9 +28,15 @@ vi.mock('@/services/aiSessionAnalyzer', () => ({
 }))
 vi.mock('@/utils/snackbar', () => ({ showSnackbar }))
 
-const { setupConfigFor, setupConfigForResource, isReactSetup, metadataForSubtype, hiddenByFlags } = await import(
-  '@/pages/Resources/Setup/catalog'
-)
+const {
+  setupConfigFor,
+  setupConfigForResource,
+  isReactSetup,
+  metadataForSubtype,
+  hiddenByFlags,
+  roleFormFor,
+  needsCatalog,
+} = await import('@/pages/Resources/Setup/catalog')
 const { defaultAuthMode } = await import('@/pages/Roles/Configure/utils/mcpGateway')
 const { useResourceSetupStore } = await import('@/pages/Resources/Setup/store')
 const { buildCreatePayload } = await import('@/pages/Resources/Setup/payload')
@@ -189,6 +195,22 @@ describe('metadataForSubtype', () => {
 
   it('does not take the kubernetes-token catalog entry for the kubernetes-token subtype', () => {
     expect(metadataForSubtype(connections, 'kubernetes-token')).toBeNull()
+  })
+})
+
+describe('roleFormFor', () => {
+  it('gives an Object.prototype name the metadata form', () => {
+    expect(roleFormFor('constructor')).toBe('metadata')
+    expect(roleFormFor('toString')).toBe('metadata')
+  })
+})
+
+describe('needsCatalog', () => {
+  it('is false only for no subtype and kubernetes-token', () => {
+    expect(needsCatalog('')).toBe(false)
+    expect(needsCatalog('kubernetes-token')).toBe(false)
+    expect(needsCatalog('custom')).toBe(true)
+    expect(needsCatalog('postgres')).toBe(true)
   })
 })
 
@@ -913,6 +935,18 @@ describe('/resources/:name/add-role', () => {
     typeKey(0, 'envvar:HEADER_AUTHORIZATION', 'Bearer tok')
     await store().addRoles(connections)
     expect(posted()).toEqual(fixture('add-role-kubernetes-token'))
+  })
+
+  it('no subtype and kubernetes-token save the same body without the catalog', async () => {
+    startOn(resource('bash', 'custom', ''))
+    store().setRoleName(role(0).id, 'bash-shell')
+    await store().addRoles([])
+    startOn(resource('ar-k8s', 'custom', 'kubernetes-token'))
+    store().setRoleName(role(0).id, 'ar-k8s-ops')
+    typeKey(0, 'envvar:REMOTE_URL', 'https://k8s.internal:6443')
+    typeKey(0, 'envvar:HEADER_AUTHORIZATION', 'Bearer tok')
+    await store().addRoles([])
+    expect(posted()).toEqual([...fixture('add-role-custom-empty'), ...fixture('add-role-kubernetes-token')])
   })
 
   it('a subtype the metadata lists but React has no form for uses its metadata fields', async () => {

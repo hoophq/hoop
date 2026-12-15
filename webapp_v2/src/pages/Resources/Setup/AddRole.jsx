@@ -6,6 +6,7 @@ import PageLoader from '@/components/PageLoader'
 import EmptyState from '@/layout/EmptyState'
 import FullBleed from '@/layout/FullBleed'
 import { useConnectionsMetadataStore } from '@/stores/useConnectionsMetadataStore'
+import { needsCatalog } from './catalog'
 import { useResourceSetupStore } from './store'
 import RolesStep from './RolesStep'
 import SuccessStep from './SuccessStep'
@@ -94,7 +95,7 @@ export default function ResourceAddRole() {
       </Stack>
     )
   }
-  if (!metadata) {
+  if (!metadata && needsCatalog(target.resource?.subtype)) {
     if (!metadataError) return <PageLoader h={400} />
     return (
       <EmptyState
@@ -109,7 +110,7 @@ export default function ResourceAddRole() {
 
   const onSubmit = (event) => {
     event.preventDefault()
-    addRoles(metadata.connections)
+    addRoles(metadata?.connections ?? [])
   }
 
   return (
