@@ -4093,8 +4093,8 @@ refusal off.
   violation with the session.
 - The sidecar logs one WARN line per refused call,
   `grpc message refused: the lane cannot hold it for inspection`, with
-  `method`, `direction`, `size`, `limit` and `reason` (the message the
-  client gets).
+  `method` and `direction`, `size` and `limit` for a byte-limit refusal,
+  and `reason` (the message the client gets) always.
 
 The Postgres codec is stateful because one `RowDescription` describes every
 `DataRow` after it, and those land in different TCP reads. That is why the
