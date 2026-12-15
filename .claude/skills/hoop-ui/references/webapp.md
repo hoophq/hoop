@@ -193,7 +193,9 @@ it.
   cannot be undone: `ConfirmDialog` with `danger`.
 - **Icon-only button:** `ActionIcon` in a `Tooltip` that says what it does.
 - **Plan gates:** `FreeLicenseCallout` under the header, `EnterpriseBanner`
-  on a form, `FeaturePromotion` in `FullBleed` for a feature that is off.
+  on a form. A feature with no data, or one that is off, opens on
+  `FeatureEmptyState` under its page header. `FeaturePromotion` in
+  `FullBleed` is only for Upgrade Plan.
 
 ## 5. Four states
 

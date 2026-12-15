@@ -22,7 +22,7 @@ const VALUE_POINTS = [
 ]
 
 export const DLP_REQUIRED_INFO =
-  'Guardrails require a DLP provider (Microsoft Presidio or Google Cloud DLP) to be enforced. Configure a DLP provider to create and manage guardrails.'
+  'Guardrails for agent resources need a DLP provider (alcatraz, Microsoft Presidio or Google Cloud DLP). Configure one to create and manage guardrails.'
 
 function ruleTargets(agentRules, sidecarRules) {
   if (agentRules && sidecarRules) return 'Create one for your Resource Roles or Sidecar listeners.'
