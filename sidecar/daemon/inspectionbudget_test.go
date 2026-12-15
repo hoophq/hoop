@@ -8,12 +8,14 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"reflect"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -261,6 +263,11 @@ func buildBudgetTestLane(t *testing.T, protocol, upstream string, budget *codecg
 func budgetTestCall(addr, path string, message []byte) (overLimitTestResult, error) {
 	transport := grpcTestTransport()
 	defer transport.CloseIdleConnections()
+	return budgetTestCallOn(transport, addr, path, message)
+}
+
+// budgetTestCallOn is budgetTestCall on the connections of transport.
+func budgetTestCallOn(transport *http.Transport, addr, path string, message []byte) (overLimitTestResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+path, bytes.NewReader(grpcTestFrame(0, message)))
@@ -435,5 +442,77 @@ func waitForBudgetTestRelease(t *testing.T, budget *codecgrpc.Budget) {
 			t.Fatalf("in use = %d after every call ended", budget.InUse())
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// Many calls on one client connection share a budget smaller than what
+// they hold together. A call that waits for space does not read its
+// request, and the lane's HTTP/2 windows keep such calls from taking the
+// whole connection window: the calls that hold space finish, the waiting
+// ones go on as space frees, and none waits out the budget.
+func TestCallsOnOneConnectionShareTheInspectionBudget(t *testing.T) {
+	const calls, messageBytes = 64, 256 << 10
+	budget, err := codecgrpc.NewBudget(4*messageBytes, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream, stop := startGRPCTestH2C(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/grpc")
+		w.Header().Set("Trailer", "Grpc-Status")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(grpcTestFrame(0, nil))
+		w.Header().Set("Grpc-Status", "0")
+	}))
+	t.Cleanup(stop)
+	sink := newGRPCTestMemorySink()
+	lane := buildBudgetTestLane(t, "grpc", upstream, budget, sink)
+	message := marshalOverLimitTestMessage(strings.Repeat("a", messageBytes), "v")
+
+	transport := grpcTestTransport()
+	defer transport.CloseIdleConnections()
+	var dials atomic.Int64
+	dialer := &net.Dialer{}
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dials.Add(1)
+		return dialer.DialContext(ctx, network, addr)
+	}
+	// The first call opens the connection the others share.
+	if got, err := budgetTestCallOn(transport, lane, "/test.v1.Echo/Say", message); err != nil || got.status != "0" {
+		t.Fatalf("the first call: %+v, %v", got, err)
+	}
+
+	start := time.Now()
+	results := make(chan budgetTestResult, calls)
+	for range calls {
+		go func() {
+			got, err := budgetTestCallOn(transport, lane, "/test.v1.Echo/Say", message)
+			results <- budgetTestResult{got, err}
+		}()
+	}
+	failed, refused := 0, 0
+	for range calls {
+		r := <-results
+		if r.err == nil && r.got.status == "0" {
+			continue
+		}
+		if failed++; failed == 1 {
+			t.Errorf("a call failed: %s %q, %v", r.got.status, r.got.message, r.err)
+		}
+		if r.got.denied == "limit" {
+			refused++
+		}
+	}
+	elapsed := time.Since(start)
+	t.Logf("%d calls on one connection: %d failed, %d refused, in %s", calls, failed, refused, elapsed)
+	if n := dials.Load(); n != 1 {
+		t.Errorf("the calls used %d connections, want 1", n)
+	}
+	if elapsed >= budget.Wait() {
+		t.Errorf("the calls took %s: a call waited out the budget", elapsed)
+	}
+	waitForBudgetTestRelease(t, budget)
+	if v := budgetTestViolations(sink); len(v) != 0 {
+		t.Errorf("%d violations, the first %+v", len(v), v[0])
 	}
 }
