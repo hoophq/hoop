@@ -8,6 +8,7 @@ import {
   configurationToForm,
   emptyRepository,
   formToConfigurationPayload,
+  needsSecretAgain,
   rowsAfterSave,
 } from './helpers'
 import { useRunbooksSetupStore } from './store'
@@ -29,6 +30,14 @@ function ConfigurationForm({ configuration }) {
       showSnackbar({ level: 'error', text: 'Fill in the Git URL of every repository.' })
       return
     }
+    if (rows.some(needsSecretAgain)) {
+      showSnackbar({
+        level: 'error',
+        text: 'Enter the token or SSH key again for each repository whose Git URL changed.',
+      })
+      return
+    }
+    // The fields stay disabled until the answer: it replaces the rows.
     const result = await saveConfiguration(formToConfigurationPayload(rows))
     if (result.ok) {
       showSnackbar({ level: 'success', text: 'Git repositories saved.' })
@@ -52,6 +61,7 @@ function ConfigurationForm({ configuration }) {
               row={row}
               index={index}
               count={rows.length}
+              disabled={submitting}
               onChange={(patch) => updateRow(row.key, patch)}
               onRemove={rows.length > 1 ? () => removeRow(row.key) : undefined}
             />
@@ -61,7 +71,12 @@ function ConfigurationForm({ configuration }) {
         <Grid columns={7} gutter="xl">
           <Grid.Col span={{ base: 7, sm: 5 }} offset={{ base: 0, sm: 2 }}>
             <Group justify="space-between" maw={600}>
-              <Button variant="secondary" leftSection={<Plus size={16} />} onClick={addRow}>
+              <Button
+                variant="secondary"
+                leftSection={<Plus size={16} />}
+                onClick={addRow}
+                disabled={submitting}
+              >
                 Add repository
               </Button>
               <Button type="submit" loading={submitting}>
@@ -81,6 +96,9 @@ export default function ConfigurationsTab() {
 
   if (configurationStatus === 'error') {
     return <PageLoader error h={300} message="Failed to load the Git repositories." />
+  }
+  if (configurationStatus === 'idle' || configurationStatus === 'loading') {
+    return <PageLoader h={300} />
   }
 
   return <ConfigurationForm configuration={configuration} />

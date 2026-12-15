@@ -23,7 +23,7 @@ export const emptyRepository = () => ({
   sshKeyPassword: '',
   sshKnownHosts: '',
   gitHookTtl: undefined,
-  saved: { gitPassword: '', sshKey: '', sshKeyPassword: '' },
+  saved: { gitUrl: '', gitPassword: '', sshKey: '', sshKeyPassword: '' },
 })
 
 // The gateway returns saved secrets in clear. They stay in `saved`, never in
@@ -41,6 +41,7 @@ export function apiRepoToForm(repo) {
     sshKnownHosts: repo.ssh_known_hosts ?? '',
     gitHookTtl: repo.git_hook_ttl || undefined,
     saved: {
+      gitUrl: repo.git_url ?? '',
       gitPassword: repo.git_password ?? '',
       sshKey: repo.ssh_key ?? '',
       sshKeyPassword: repo.ssh_keypass ?? '',
@@ -61,16 +62,28 @@ const setIf = (target, key, value) => {
   return target
 }
 
+// A saved secret goes back only to the Git URL it was saved for.
+export const keepsSavedSecrets = (row) => row.gitUrl === row.saved.gitUrl
+
+export function needsSecretAgain(row) {
+  if (row.repositoryType !== 'private' || keepsSavedSecrets(row)) return false
+  return row.credentialType === 'ssh'
+    ? Boolean(row.saved.sshKey && !row.sshKey)
+    : Boolean(row.saved.gitPassword && !row.httpToken)
+}
+
 export function formRepoToApi(row) {
   const payload = { git_url: row.gitUrl }
+  const saved = keepsSavedSecrets(row) ? row.saved : {}
   if (row.repositoryType === 'private' && row.credentialType === 'http') {
     setIf(payload, 'git_user', row.httpUser)
-    setIf(payload, 'git_password', row.httpToken || row.saved.gitPassword)
+    setIf(payload, 'git_password', row.httpToken || saved.gitPassword)
   }
   if (row.repositoryType === 'private' && row.credentialType === 'ssh') {
-    setIf(payload, 'ssh_key', row.sshKey || row.saved.sshKey)
+    setIf(payload, 'ssh_key', row.sshKey || saved.sshKey)
     setIf(payload, 'ssh_user', row.sshUser)
-    setIf(payload, 'ssh_keypass', row.sshKeyPassword || row.saved.sshKeyPassword)
+    // A new key comes with its own password, or with none.
+    setIf(payload, 'ssh_keypass', row.sshKeyPassword || (row.sshKey ? '' : saved.sshKeyPassword))
     setIf(payload, 'ssh_known_hosts', row.sshKnownHosts)
   }
   return setIf(payload, 'git_hook_ttl', row.gitHookTtl)
@@ -153,5 +166,8 @@ export function formToRulePayload(form, id) {
   return id ? { ...payload, id } : payload
 }
 
+// A rule with no Resource Role applies to all of them, as the gateway reads it.
 export const rulesForConnection = (rules, connectionName) =>
-  connectionName ? rules.filter((rule) => (rule.connections ?? []).includes(connectionName)) : rules
+  connectionName
+    ? rules.filter((rule) => !rule.connections?.length || rule.connections.includes(connectionName))
+    : rules

@@ -26,127 +26,160 @@ const initialState = {
 
 const isNotFound = (error) => error?.response?.status === 404
 
-export const useRunbooksSetupStore = create((set) => ({
-  ...initialState,
-
-  reset: () => set(initialState),
-
-  fetchRules: async () => {
-    set({ rulesStatus: 'loading' })
-    try {
-      const { data } = await runbooksService.listRules()
-      set({ rules: data ?? [], rulesStatus: 'success' })
-    } catch {
-      set({ rulesStatus: 'error' })
-    }
-  },
-
-  fetchConfiguration: async () => {
-    set({ configurationStatus: 'loading' })
-    try {
-      const { data } = await runbooksService.getConfiguration()
-      set({ configuration: data ?? null, configurationStatus: 'success' })
-    } catch (error) {
-      if (isNotFound(error)) {
-        set({ configuration: null, configurationStatus: 'success' })
-        return
-      }
-      set({ configurationStatus: 'error' })
-    }
-  },
-
-  saveConfiguration: async (payload) => {
-    set({ submitting: true })
-    try {
-      const { data } = await runbooksService.updateConfiguration(payload)
-      set({ submitting: false, configuration: data })
-      return { ok: true, configuration: data }
-    } catch (error) {
-      set({ submitting: false })
-      return { ok: false, error }
-    }
-  },
-
-  fetchRule: async (id) => {
-    set({ active: null, activeStatus: 'loading' })
-    try {
-      const { data } = await runbooksService.getRule(id)
-      set({ active: data, activeStatus: 'success' })
-    } catch {
-      set({ activeStatus: 'error' })
-    }
-  },
-
-  clearActive: () => set({ active: null, activeStatus: 'idle' }),
-
-  // A 404 means no repository is configured: the picker is empty, not broken.
-  fetchRunbooks: async () => {
-    set({ runbooksStatus: 'loading' })
-    try {
-      const { data } = await runbooksService.list()
-      set({
-        runbookRepositories: data?.repositories ?? [],
-        runbookErrors: data?.errors ?? [],
-        runbooksStatus: 'success',
+export const useRunbooksSetupStore = create((set, get) => {
+  // Commits only while the session that sent the request is current, so an
+  // answer that arrives after the logout reset is dropped.
+  const inSession = () => {
+    const { session } = get()
+    return (patch) =>
+      set((state) => {
+        if (state.session !== session) return {}
+        return typeof patch === 'function' ? patch(state) : patch
       })
-    } catch (error) {
-      if (isNotFound(error)) {
-        set({ runbookRepositories: [], runbookErrors: [], runbooksStatus: 'success' })
-        return
-      }
-      set({ runbookRepositories: [], runbookErrors: [], runbooksStatus: 'error' })
-    }
-  },
+  }
 
-  fetchGroups: async () => {
-    set({ groupsStatus: 'loading' })
-    try {
-      const { data } = await userGroupsService.list()
-      set({ groups: data ?? [], groupsStatus: 'success' })
-    } catch {
-      set({ groups: [], groupsStatus: 'error' })
-    }
-  },
+  return {
+    ...initialState,
+    session: 0,
+    // Bumped by every fetchRule, clearActive and reset: a late answer for
+    // another rule cannot fill the edit form.
+    activeRequestId: 0,
 
-  createRule: async (payload) => {
-    set({ submitting: true })
-    try {
-      await runbooksService.createRule(payload)
-      set({ submitting: false })
-      return { ok: true }
-    } catch (error) {
-      set({ submitting: false })
-      return { ok: false, error }
-    }
-  },
-
-  updateRule: async (id, payload) => {
-    set({ submitting: true })
-    try {
-      await runbooksService.updateRule(id, payload)
-      set({ submitting: false })
-      return { ok: true }
-    } catch (error) {
-      set({ submitting: false })
-      return { ok: false, error }
-    }
-  },
-
-  deleteRule: async (id) => {
-    set({ submitting: true })
-    try {
-      await runbooksService.deleteRule(id)
+    reset: () =>
       set((state) => ({
-        submitting: false,
-        rules: state.rules.filter((rule) => rule.id !== id),
-      }))
-      return { ok: true }
-    } catch (error) {
-      set({ submitting: false })
-      return { ok: false, error }
-    }
-  },
-}))
+        ...initialState,
+        session: state.session + 1,
+        activeRequestId: state.activeRequestId + 1,
+      })),
+
+    fetchRules: async () => {
+      const commit = inSession()
+      set({ rulesStatus: 'loading' })
+      try {
+        const { data } = await runbooksService.listRules()
+        commit({ rules: data ?? [], rulesStatus: 'success' })
+      } catch {
+        commit({ rulesStatus: 'error' })
+      }
+    },
+
+    fetchConfiguration: async () => {
+      const commit = inSession()
+      set({ configurationStatus: 'loading' })
+      try {
+        const { data } = await runbooksService.getConfiguration()
+        commit({ configuration: data ?? null, configurationStatus: 'success' })
+      } catch (error) {
+        if (isNotFound(error)) {
+          commit({ configuration: null, configurationStatus: 'success' })
+          return
+        }
+        commit({ configurationStatus: 'error' })
+      }
+    },
+
+    saveConfiguration: async (payload) => {
+      const commit = inSession()
+      set({ submitting: true })
+      try {
+        const { data } = await runbooksService.updateConfiguration(payload)
+        commit({ submitting: false, configuration: data })
+        return { ok: true, configuration: data }
+      } catch (error) {
+        commit({ submitting: false })
+        return { ok: false, error }
+      }
+    },
+
+    fetchRule: async (id) => {
+      const requestId = get().activeRequestId + 1
+      set({ activeRequestId: requestId, active: null, activeStatus: 'loading' })
+      const commit = (patch) => set((state) => (state.activeRequestId === requestId ? patch : {}))
+      try {
+        const { data } = await runbooksService.getRule(id)
+        commit({ active: data, activeStatus: 'success' })
+      } catch {
+        commit({ activeStatus: 'error' })
+      }
+    },
+
+    clearActive: () =>
+      set((state) => ({ active: null, activeStatus: 'idle', activeRequestId: state.activeRequestId + 1 })),
+
+    // A 404 means no repository is configured: the picker is empty, not broken.
+    fetchRunbooks: async () => {
+      const commit = inSession()
+      set({ runbooksStatus: 'loading' })
+      try {
+        const { data } = await runbooksService.list()
+        commit({
+          runbookRepositories: data?.repositories ?? [],
+          runbookErrors: data?.errors ?? [],
+          runbooksStatus: 'success',
+        })
+      } catch (error) {
+        if (isNotFound(error)) {
+          commit({ runbookRepositories: [], runbookErrors: [], runbooksStatus: 'success' })
+          return
+        }
+        commit({ runbookRepositories: [], runbookErrors: [], runbooksStatus: 'error' })
+      }
+    },
+
+    fetchGroups: async () => {
+      const commit = inSession()
+      set({ groupsStatus: 'loading' })
+      try {
+        const { data } = await userGroupsService.list()
+        commit({ groups: data ?? [], groupsStatus: 'success' })
+      } catch {
+        commit({ groups: [], groupsStatus: 'error' })
+      }
+    },
+
+    createRule: async (payload) => {
+      const commit = inSession()
+      set({ submitting: true })
+      try {
+        await runbooksService.createRule(payload)
+        commit({ submitting: false })
+        return { ok: true }
+      } catch (error) {
+        commit({ submitting: false })
+        return { ok: false, error }
+      }
+    },
+
+    updateRule: async (id, payload) => {
+      const commit = inSession()
+      set({ submitting: true })
+      try {
+        await runbooksService.updateRule(id, payload)
+        commit({ submitting: false })
+        return { ok: true }
+      } catch (error) {
+        commit({ submitting: false })
+        return { ok: false, error }
+      }
+    },
+
+    deleteRule: async (id) => {
+      const commit = inSession()
+      set({ submitting: true })
+      try {
+        await runbooksService.deleteRule(id)
+        commit((state) => ({
+          submitting: false,
+          rules: state.rules.filter((rule) => rule.id !== id),
+        }))
+        return { ok: true }
+      } catch (error) {
+        commit({ submitting: false })
+        return { ok: false, error }
+      }
+    },
+  }
+})
 
 // The configuration holds Git secrets: drop it with the session.
 useAuthStore.subscribe((state, prev) => {

@@ -8,14 +8,20 @@ import SectionRow from '@/components/SectionRow'
 import Textarea from '@/components/Textarea'
 import TextInput from '@/components/TextInput'
 import { docsUrl } from '@/utils/docsUrl'
+import { keepsSavedSecrets } from '../helpers'
 
 const SAVED_HINT = 'A value is saved. Leave empty to keep it.'
+const URL_CHANGED_HINT = 'The Git URL changed. Enter the value again.'
 
-export default function RepositoryFields({ row, index, count, onChange, onRemove }) {
+export default function RepositoryFields({ row, index, count, disabled, onChange, onRemove }) {
   const isPrivate = row.repositoryType === 'private'
   const isHttp = isPrivate && row.credentialType === 'http'
   const isSsh = isPrivate && row.credentialType === 'ssh'
   const field = (name) => (event) => onChange({ [name]: event.currentTarget.value })
+  const savedHint = (value) => {
+    if (!value) return undefined
+    return keepsSavedSecrets(row) ? SAVED_HINT : URL_CHANGED_HINT
+  }
 
   return (
     <SectionRow
@@ -34,8 +40,8 @@ export default function RepositoryFields({ row, index, count, onChange, onRemove
           onChange={(value) => onChange({ repositoryType: value })}
         >
           <Group gap="lg" mt="xs">
-            <Radio value="public" label="Public" />
-            <Radio value="private" label="Private" />
+            <Radio value="public" label="Public" disabled={disabled} />
+            <Radio value="private" label="Private" disabled={disabled} />
           </Group>
         </Radio.Group>
 
@@ -46,8 +52,8 @@ export default function RepositoryFields({ row, index, count, onChange, onRemove
             onChange={(value) => onChange({ credentialType: value })}
           >
             <Group gap="lg" mt="xs">
-              <Radio value="http" label="HTTP" />
-              <Radio value="ssh" label="SSH" />
+              <Radio value="http" label="HTTP" disabled={disabled} />
+              <Radio value="ssh" label="SSH" disabled={disabled} />
             </Group>
           </Radio.Group>
         )}
@@ -57,6 +63,7 @@ export default function RepositoryFields({ row, index, count, onChange, onRemove
           placeholder="https://github.com/your-org/runbooks"
           required
           value={row.gitUrl}
+          disabled={disabled}
           onChange={field('gitUrl')}
         />
 
@@ -67,13 +74,15 @@ export default function RepositoryFields({ row, index, count, onChange, onRemove
               description="Defaults to oauth2. Set it only for a Git provider that needs a specific user."
               autoComplete="off"
               value={row.httpUser}
+              disabled={disabled}
               onChange={field('httpUser')}
             />
             <PasswordInput
               label="Access password or token"
-              description={row.saved.gitPassword ? SAVED_HINT : undefined}
+              description={savedHint(row.saved.gitPassword)}
               autoComplete="new-password"
               value={row.httpToken}
+              disabled={disabled}
               onChange={field('httpToken')}
             />
           </>
@@ -83,26 +92,29 @@ export default function RepositoryFields({ row, index, count, onChange, onRemove
           <>
             <Textarea
               label="SSH key"
-              description={row.saved.sshKey ? SAVED_HINT : undefined}
+              description={savedHint(row.saved.sshKey)}
               placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
               minRows={6}
               maxRows={12}
               autoComplete="off"
               spellCheck={false}
               value={row.sshKey}
+              disabled={disabled}
               onChange={field('sshKey')}
             />
             <TextInput
               label="SSH user (Optional)"
               autoComplete="off"
               value={row.sshUser}
+              disabled={disabled}
               onChange={field('sshUser')}
             />
             <PasswordInput
               label="SSH key password (Optional)"
-              description={row.saved.sshKeyPassword ? SAVED_HINT : undefined}
+              description={row.sshKey ? undefined : savedHint(row.saved.sshKeyPassword)}
               autoComplete="new-password"
               value={row.sshKeyPassword}
+              disabled={disabled}
               onChange={field('sshKeyPassword')}
             />
             <Textarea
@@ -111,6 +123,7 @@ export default function RepositoryFields({ row, index, count, onChange, onRemove
               minRows={4}
               spellCheck={false}
               value={row.sshKnownHosts}
+              disabled={disabled}
               onChange={field('sshKnownHosts')}
             />
           </>
@@ -123,6 +136,7 @@ export default function RepositoryFields({ row, index, count, onChange, onRemove
               size="sm"
               leftSection={<Trash2 size={14} />}
               onClick={onRemove}
+              disabled={disabled}
             >
               Remove repository
             </Button>

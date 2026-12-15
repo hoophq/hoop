@@ -5,6 +5,7 @@ const runbooksService = {
   getConfiguration: vi.fn(),
   updateConfiguration: vi.fn(),
   listRules: vi.fn(),
+  getRule: vi.fn(),
 }
 vi.mock('@/services/runbooks', () => ({ runbooksService }))
 vi.mock('@/services/userGroups', () => ({ userGroupsService: { list: vi.fn() } }))
@@ -20,6 +21,7 @@ const {
   formRepoToApi,
   formToConfigurationPayload,
   formToRulePayload,
+  needsSecretAgain,
   rowsAfterSave,
   ruleToForm,
   rulesForConnection,
@@ -135,6 +137,26 @@ describe('saved secrets', () => {
     expect(formRepoToApi(form).git_password).toBe('ghp_new')
   })
 
+  it('never sends a saved secret to a changed Git URL', () => {
+    const http = { ...apiRepoToForm(httpRepo), gitUrl: 'https://other.example/acme/private' }
+    expect(formRepoToApi(http)).toEqual({ git_url: http.gitUrl, git_user: 'oauth2' })
+    expect(needsSecretAgain(http)).toBe(true)
+    expect(needsSecretAgain({ ...http, httpToken: 'ghp_new' })).toBe(false)
+
+    const ssh = { ...apiRepoToForm(sshRepo), gitUrl: 'git@other.example:acme/ops.git' }
+    expect(formRepoToApi(ssh)).not.toHaveProperty('ssh_key')
+    expect(formRepoToApi(ssh)).not.toHaveProperty('ssh_keypass')
+    expect(needsSecretAgain(ssh)).toBe(true)
+    expect(needsSecretAgain(apiRepoToForm(sshRepo))).toBe(false)
+  })
+
+  it('sends a new SSH key without the saved key password', () => {
+    const form = { ...apiRepoToForm(sshRepo), sshKey: 'NEW KEY' }
+    expect(formRepoToApi(form)).toMatchObject({ ssh_key: 'NEW KEY' })
+    expect(formRepoToApi(form)).not.toHaveProperty('ssh_keypass')
+    expect(formRepoToApi({ ...form, sshKeyPassword: 'new pass' }).ssh_keypass).toBe('new pass')
+  })
+
   it('drops the secrets when the repository turns public', () => {
     const form = { ...apiRepoToForm(sshRepo), repositoryType: 'public' }
     expect(formRepoToApi(form)).toEqual({ git_url: 'git@github.com:acme/ops.git', git_hook_ttl: 600 })
@@ -246,14 +268,15 @@ describe('runbook options', () => {
 })
 
 describe('rules filter', () => {
-  it('matches the Resource Role by name', () => {
+  it('matches the Resource Role by name, and keeps rules for every role', () => {
     const rules = [
       { id: '1', connections: ['pg-prod'] },
       { id: '2', connections: ['mysql'] },
       { id: '3' },
+      { id: '4', connections: [] },
     ]
-    expect(rulesForConnection(rules, 'pg-prod').map((r) => r.id)).toEqual(['1'])
-    expect(rulesForConnection(rules, null)).toHaveLength(3)
+    expect(rulesForConnection(rules, 'pg-prod').map((r) => r.id)).toEqual(['1', '3', '4'])
+    expect(rulesForConnection(rules, null)).toHaveLength(4)
   })
 })
 
@@ -300,5 +323,30 @@ describe('store', () => {
     useRunbooksSetupStore.setState({ configuration: { repositories: [{ git_password: 'x' }] } })
     authListeners.forEach((listener) => listener({ isAuthenticated: false }, { isAuthenticated: true }))
     expect(useRunbooksSetupStore.getState().configuration).toBeNull()
+  })
+
+  it('drops a configuration that answers after the logout', async () => {
+    let answer
+    runbooksService.getConfiguration.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const pending = useRunbooksSetupStore.getState().fetchConfiguration()
+    authListeners.forEach((listener) => listener({ isAuthenticated: false }, { isAuthenticated: true }))
+    answer({ data: { repositories: [{ git_password: 'x' }] } })
+    await pending
+    expect(useRunbooksSetupStore.getState()).toMatchObject({ configuration: null, configurationStatus: 'idle' })
+  })
+
+  it('keeps the rule the form asked for last', async () => {
+    const answers = {}
+    runbooksService.getRule.mockImplementation((id) => new Promise((resolve) => (answers[id] = resolve)))
+    const { fetchRule, clearActive } = useRunbooksSetupStore.getState()
+    const first = fetchRule('a')
+    clearActive()
+    const second = fetchRule('b')
+    answers.a({ data: { id: 'a' } })
+    await first
+    expect(useRunbooksSetupStore.getState()).toMatchObject({ active: null, activeStatus: 'loading' })
+    answers.b({ data: { id: 'b' } })
+    await second
+    expect(useRunbooksSetupStore.getState()).toMatchObject({ active: { id: 'b' }, activeStatus: 'success' })
   })
 })

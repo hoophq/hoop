@@ -62,6 +62,11 @@ export default function RulesTab() {
     return <PageLoader error h={300} message="Failed to load Runbooks rules." />
   }
 
+  // A revisit renders the rules it has while they refresh.
+  if ((rulesStatus === 'idle' || rulesStatus === 'loading') && rules.length === 0) {
+    return <PageLoader h={300} />
+  }
+
   if (rules.length === 0) {
     return (
       <EmptyState

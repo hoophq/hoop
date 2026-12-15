@@ -48,6 +48,7 @@ function RuleFormFields({ rule, id }) {
   const [deleteOpened, deleteModal] = useDisclosure(false)
 
   const groups = useRunbooksSetupStore((s) => s.groups)
+  const groupsStatus = useRunbooksSetupStore((s) => s.groupsStatus)
   const repositories = useRunbooksSetupStore((s) => s.runbookRepositories)
   const runbookErrors = useRunbooksSetupStore((s) => s.runbookErrors)
   const runbooksStatus = useRunbooksSetupStore((s) => s.runbooksStatus)
@@ -69,7 +70,9 @@ function RuleFormFields({ rule, id }) {
     [repositories, rule],
   )
 
-  const canSubmit = form.name.trim().length > 0 && !submitting
+  // The gateway reads an empty group list as every group: no save without the list.
+  const canSubmit = form.name.trim().length > 0 && groupsStatus === 'success' && !submitting
+  const loadingGroups = groupsStatus === 'idle' || groupsStatus === 'loading'
   const loadingRunbooks = runbooksStatus === 'idle' || runbooksStatus === 'loading'
 
   const handleSubmit = async (event) => {
@@ -200,10 +203,12 @@ function RuleFormFields({ rule, id }) {
             <Box maw={600}>
               <MultiSelect
                 label="User Groups"
-                placeholder="Select user groups"
+                placeholder={loadingGroups ? 'Loading user groups...' : 'Select user groups'}
                 data={groupOptions}
                 value={form.userGroups}
                 onChange={(userGroups) => setField({ userGroups })}
+                disabled={groupsStatus !== 'success'}
+                error={groupsStatus === 'error' ? 'Failed to load user groups. Reload the page.' : undefined}
                 searchable
                 clearable
                 nothingFoundMessage="No user groups found"

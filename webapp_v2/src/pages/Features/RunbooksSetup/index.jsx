@@ -2,16 +2,16 @@ import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Group, Stack, Text, Title } from '@mantine/core'
 import Button from '@/components/Button'
-import PageLoader from '@/components/PageLoader'
 import Tabs from '@/components/Tabs'
 import FullBleed from '@/layout/FullBleed'
+import { useUserStore } from '@/stores/useUserStore'
 import { NEW_RULE_PATH } from './helpers'
 import { useRunbooksSetupStore } from './store'
 import RulesTab from './RulesTab'
 import ConfigurationsTab from './ConfigurationsTab'
 import RunbooksPromotion from './sections/RunbooksPromotion'
 
-// The key the CLJS page writes: an admin who saw the promotion there skips it here.
+// Per user, unlike the CLJS key (runbooks-promotion-seen), which one user sets for all.
 const PROMOTION_SEEN_STORAGE_KEY = 'runbooks-promotion-seen'
 
 export default function RunbooksSetup() {
@@ -20,39 +20,34 @@ export default function RunbooksSetup() {
 
   const rules = useRunbooksSetupStore((s) => s.rules)
   const rulesStatus = useRunbooksSetupStore((s) => s.rulesStatus)
-  const configurationStatus = useRunbooksSetupStore((s) => s.configurationStatus)
   const fetchRules = useRunbooksSetupStore((s) => s.fetchRules)
   const fetchConfiguration = useRunbooksSetupStore((s) => s.fetchConfiguration)
+  const userId = useUserStore((s) => s.user?.id)
 
   // ?tab=configurations is the link the CLJS runner opens.
   const tab = searchParams.get('tab') === 'configurations' ? 'configurations' : 'rules'
   const setTab = (value) =>
     setSearchParams(value === 'configurations' ? { tab: value } : {}, { replace: true })
 
-  const [promotionSeen, setPromotionSeen] = useState(() =>
-    Boolean(localStorage.getItem(PROMOTION_SEEN_STORAGE_KEY)),
-  )
+  const promotionKey = `${PROMOTION_SEEN_STORAGE_KEY}:${userId ?? ''}`
+  // Kept per key, so a different person in this tab reads their own choice.
+  const [seenKeys, setSeenKeys] = useState({})
+  const promotionSeen = Boolean(seenKeys[promotionKey] || localStorage.getItem(promotionKey))
 
   useEffect(() => {
     fetchRules()
     fetchConfiguration()
   }, [fetchRules, fetchConfiguration])
 
-  const pending = (status) => status === 'idle' || status === 'loading'
-  // A revisit renders the rules it has while they refresh.
-  if ((pending(rulesStatus) && rules.length === 0) || pending(configurationStatus)) {
-    return <PageLoader h={400} />
-  }
-
   // A new org starts with a demo repository, so the promotion shows once per
-  // browser, as in CLJS. A deep link to the Configurations tab skips it.
+  // user and browser. A deep link to the Configurations tab skips it.
   if (!promotionSeen && tab !== 'configurations') {
     return (
       <FullBleed>
         <RunbooksPromotion
           onConfigure={() => {
-            localStorage.setItem(PROMOTION_SEEN_STORAGE_KEY, 'true')
-            setPromotionSeen(true)
+            localStorage.setItem(promotionKey, 'true')
+            setSeenKeys((seen) => ({ ...seen, [promotionKey]: true }))
           }}
         />
       </FullBleed>
@@ -60,7 +55,7 @@ export default function RunbooksSetup() {
   }
 
   // The Configurations tab has its own Save: one filled button per view.
-  const showCreate = rules.length > 0 && tab === 'rules'
+  const showCreate = rules.length > 0 && rulesStatus !== 'error' && tab === 'rules'
 
   return (
     <Stack gap="xl">
