@@ -82,6 +82,25 @@ func TestAClickHousePlanIsSharedOnlyWhenTheWholePrimaryKeyIsPinned(t *testing.T)
 	}
 }
 
+func TestAClickHouseCheckKeepsAQuotedNamesCase(t *testing.T) {
+	p := &stubProvider{level: analyzer.RiskLow}
+	ev := checkEvaluator(t, p, nil)
+	chk := &fakeChecker{ready: true}
+	for _, text := range []string{"SELECT * FROM shop.`Orders`", `SELECT * FROM "Shop"."Orders"`, "SELECT * FROM shop.Orders"} {
+		stmt := sqlStmt(text, inspect.OpSelect, "shop.orders")
+		stmt.Protocol = inspect.ClickHouse
+		ev.EvaluateWith(stmt, &policy.EvalContext{ResourceCheck: chk})
+	}
+	w := chk.checks()
+	var got []string
+	for _, c := range w {
+		got = append(got, c.Tables...)
+	}
+	if want := []string{"shop.Orders", "Shop.Orders", "shop.orders"}; strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("checked tables %q, want %q", got, want)
+	}
+}
+
 func TestAClickHouseKeyExpressionKeepsTheText(t *testing.T) {
 	p := &stubProvider{level: analyzer.RiskLow}
 	ev := checkEvaluator(t, p, nil)

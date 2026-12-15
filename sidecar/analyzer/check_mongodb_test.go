@@ -142,6 +142,35 @@ func TestAMongoDBPlanServesItsShape(t *testing.T) {
 	}
 }
 
+func TestAMongoDBPlanKeepsSortProjectionAndRegexValues(t *testing.T) {
+	p := &stubProvider{level: analyzer.RiskLow}
+	ev := checkEvaluator(t, p, nil)
+	chk := mongoOrders()
+	ec := &policy.EvalContext{ResourceCheck: chk}
+	for _, text := range []string{
+		`{"find":"Orders","filter":{"customer":"a"},"sort":{"customer":1,"total":-1},"$db":"shop"}`,
+		`{"find":"Orders","filter":{"customer":"b"},"sort":{"customer":1,"total":-1},"$db":"shop"}`,
+		`{"find":"Orders","filter":{"customer":"a"},"sort":{"customer":1,"total":1},"$db":"shop"}`,
+		`{"find":"Orders","filter":{"customer":"a"},"projection":{"customer":1,"_id":0},"$db":"shop"}`,
+		`{"find":"Orders","filter":{"customer":"a"},"projection":{"customer":0},"$db":"shop"}`,
+		`{"find":"Orders","filter":{"customer":{"$exists":true}},"$db":"shop"}`,
+		`{"find":"Orders","filter":{"customer":{"$exists":false}},"$db":"shop"}`,
+		`{"find":"Orders","filter":{"customer":{"$regex":"^a"}},"$db":"shop"}`,
+		`{"find":"Orders","filter":{"customer":{"$regex":"a"}},"$db":"shop"}`,
+		`{"find":"Orders","filter":{"customer":{"$regex":"^a","$options":"i"}},"$db":"shop"}`,
+		`{"find":"Orders","filter":{"customer":{"$regularExpression":{"pattern":"^a","options":""}}},"$db":"shop"}`,
+		`{"find":"Orders","filter":{"customer":{"$regularExpression":{"pattern":"a","options":""}}},"$db":"shop"}`,
+		`{"aggregate":"Orders","pipeline":[{"$sort":{"total":1}}],"cursor":{},"$db":"shop"}`,
+		`{"aggregate":"Orders","pipeline":[{"$sort":{"total":-1}}],"cursor":{},"$db":"shop"}`,
+	} {
+		command, _, _ := strings.Cut(strings.TrimPrefix(text, `{"`), `"`)
+		ev.EvaluateWith(mongoStmt(command, text, inspect.OpSelect, "shop.orders"), ec)
+	}
+	if w := chk.checks(); len(w) != 13 {
+		t.Fatalf("%d checks, want one per sort direction, projection flag, $exists and regex", len(w))
+	}
+}
+
 func TestAMongoDBPartialIndexKeepsTheValues(t *testing.T) {
 	for name, idx := range map[string]inspect.IndexFacts{
 		"partial":  {Name: "p", Definition: "(status) partial"},

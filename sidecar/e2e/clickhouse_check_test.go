@@ -206,3 +206,33 @@ func TestClickHouseResourceCheckReachesTheModel(t *testing.T) {
 		}
 	})
 }
+
+func TestClickHouseResourceCheckWithARealModel(t *testing.T) {
+	analyzer := realAnalyzer(t)
+	addr := checkClickHouse(t)
+	seedClickHouseCheck(t, addr)
+	const grow = "INSERT INTO big SELECT number, concat('v', toString(number)) FROM numbers(200000, 9800000)"
+	if err := chRun(t, dialClickHouse(t, addr), grow, nil); err != nil {
+		t.Fatalf("%s: %v", grow, err)
+	}
+	config := func(check bool) string {
+		return strings.Replace(realModelConfig(t, analyzer, check), `"protocol":"postgres"`, `"protocol":"clickhouse"`, 1)
+	}
+	const onBig, onSmall, message = "SELECT * FROM appdb.big WHERE v = 'v42'", "SELECT * FROM appdb.small WHERE v = 'v42'", "blocked by the analyzer"
+
+	plain := startSidecar(t, addr, config(false))
+	if chBlocked(t, plain, onBig, message) || chBlocked(t, plain, onSmall, message) {
+		t.Fatal("without the check the model already rated a select above low; the comparison proves nothing")
+	}
+	logs := &lockedBuffer{}
+	checked := startSidecar(t, addr, config(true), func(l *sidecarLaunch) { l.stderr = logs })
+	if !chBlocked(t, checked, onBig, message) {
+		t.Errorf("with the check, the scan of 10M rows was rated low")
+	}
+	if chBlocked(t, checked, onSmall, message) {
+		t.Errorf("with the check, the 10-row table was rated above low")
+	}
+	if !strings.Contains(logs.String(), `"msg":"resource check`) {
+		t.Errorf("no resource check in the log:\n%s", logs.String())
+	}
+}

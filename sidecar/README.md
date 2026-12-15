@@ -1691,7 +1691,8 @@ unindexed one.
   the command without its session fields, each value replaced by its type,
   except a `"$field"` path and the values of `key`, `localField`,
   `foreignField`, `connectFromField`, `connectToField`, `from`, `coll`,
-  `limit`, `skip` and `size`. A command with `hint` or `collation`, a view, a
+  `limit`, `skip`, `size`, `$exists`, `$regex`, `$options` and `$type`, and
+  every value under a sort, a projection or a regex. A command with `hint` or `collation`, a view, a
   partial, sparse or wildcard index, a collection with 8 indexes or more, or 8
   collections keep every value.
 - On clickhouse (native protocol), the check is one query, sent when no

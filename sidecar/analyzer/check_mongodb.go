@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,12 +63,12 @@ func mongodbPipelineCollections(out []string, db string, d mongoDoc, pipeline, d
 			}
 		}
 		if facets := d.get(stage, "$facet"); facets >= 0 && d[facets].kind == '{' {
-			var names []string
+			last := map[string]int{}
 			for k := facets + 1; k < d[facets].end; k = d[k+1].end {
-				names = append(names, d[k].text)
+				last[d[k].text] = k + 1
 			}
-			for _, k := range slices.Compact(slices.Sorted(slices.Values(names))) {
-				out = mongodbPipelineCollections(out, db, d, d.get(facets, k), depth+1)
+			for _, name := range slices.Sorted(maps.Keys(last)) {
+				out = mongodbPipelineCollections(out, db, d, last[name], depth+1)
 			}
 		}
 	}
@@ -88,12 +89,18 @@ var mongodbSessionFields = map[string]bool{
 var mongodbPlanKeys = map[string]bool{
 	"key": true, "localField": true, "foreignField": true, "connectFromField": true,
 	"connectToField": true, "from": true, "coll": true, "limit": true, "$limit": true,
-	"skip": true, "$skip": true, "size": true,
+	"skip": true, "$skip": true, "size": true, "$exists": true, "$regex": true, "$options": true, "$type": true,
+}
+
+// mongodbPlanTrees keep every value below them: a sort direction, a
+// projection flag or a regex can change the plan.
+var mongodbPlanTrees = map[string]bool{
+	"sort": true, "$sort": true, "projection": true, "$project": true, "fields": true, "$regularExpression": true,
 }
 
 // mongodbPlanShape keys a plan by the command without its session fields,
 // with each value replaced by its type, except a "$field" path and the
-// values of mongodbPlanKeys. A hint, a collation, a view, a partial, sparse
+// values of mongodbPlanKeys and mongodbPlanTrees. A hint, a collation, a view, a partial, sparse
 // or wildcard index, an index list that can be cut, or 8 tables keep every
 // value: the plan can depend on it.
 func mongodbPlanShape(stmt inspect.Statement, tables []string, facts map[string]tableEntry) (string, bool) {
@@ -150,6 +157,7 @@ func mongodbPlanValue(b *strings.Builder, d mongoDoc, i int, key string, shape b
 	if depth > 64 {
 		return false
 	}
+	shape = shape && !mongodbPlanTrees[key]
 	keep := !shape || mongodbPlanKeys[key]
 	switch v := d[i]; v.kind {
 	case '{':

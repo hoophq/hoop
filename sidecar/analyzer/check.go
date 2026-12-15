@@ -442,9 +442,10 @@ func (e *Evaluator) reportCheck(ev ResourceCheckEvent) {
 }
 
 var checkDialects = map[inspect.Protocol]lexer.Dialect{
-	inspect.Postgres: lexer.Postgres,
-	inspect.MySQL:    lexer.MySQL,
-	inspect.MSSQL:    lexer.MSSQL,
+	inspect.Postgres:   lexer.Postgres,
+	inspect.MySQL:      lexer.MySQL,
+	inspect.MSSQL:      lexer.MSSQL,
+	inspect.ClickHouse: lexer.ClickHouse,
 }
 
 // checkTables keeps a quoted name's case, which stmt.Tables folds for policy
