@@ -111,9 +111,13 @@ func refuseOverCap(c *gin.Context, orgID string, cfg daemon.Config) bool {
 // rule: composition answers an error, and every rule on every other lane stops
 // being delivered with it. The sidecar keeps its last good document and goes
 // on looking healthy while an admin edits rules that no longer reach it.
-func writeSidecarConfiguration(db *gorm.DB, licenseData json.RawMessage, write func(tx *gorm.DB) (*models.Sidecar, error)) (*models.Sidecar, error) {
+func writeSidecarConfiguration(db *gorm.DB, orgID string, licenseData json.RawMessage, write func(tx *gorm.DB) (*models.Sidecar, error)) (*models.Sidecar, error) {
 	var item *models.Sidecar
 	err := db.Transaction(func(tx *gorm.DB) error {
+		// The mask lock before the sidecar row: mask rule writes take it first too.
+		if err := services.LockMaskDefaultsTx(tx, orgID); err != nil {
+			return err
+		}
 		sc, err := write(tx)
 		if err != nil {
 			return err
@@ -281,6 +285,10 @@ func Post(c *gin.Context) {
 		return
 	}
 	err = models.DB.Transaction(func(tx *gorm.DB) error {
+		// The mask lock first, before any row: one order for every writer.
+		if err := services.LockMaskDefaultsTx(tx, ctx.GetOrgID()); err != nil {
+			return err
+		}
 		if err := services.CreateSidecarWithinSeats(tx, sidecar); err != nil {
 			return err
 		}
@@ -495,7 +503,7 @@ func Put(c *gin.Context) {
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed reading the organization license")
 		return
 	}
-	item, err := writeSidecarConfiguration(models.DB, licenseData, func(tx *gorm.DB) (*models.Sidecar, error) {
+	item, err := writeSidecarConfiguration(models.DB, ctx.GetOrgID(), licenseData, func(tx *gorm.DB) (*models.Sidecar, error) {
 		// Locked, so two owner switches cannot both read the old mode and
 		// each skip the half of the switch the other one did.
 		current, err := models.GetSidecarByNameOrIDForUpdate(tx, ctx.OrgID, c.Param("nameOrID"))
@@ -574,7 +582,7 @@ func Patch(c *gin.Context) {
 	// reading the stored document first and racing another writer between the
 	// read and the write.
 	var detached *openapi.SidecarDetachedRules
-	item, err := writeSidecarConfiguration(models.DB, licenseData, func(tx *gorm.DB) (*models.Sidecar, error) {
+	item, err := writeSidecarConfiguration(models.DB, ctx.GetOrgID(), licenseData, func(tx *gorm.DB) (*models.Sidecar, error) {
 		// Locked, so two owner switches cannot both read the old mode and
 		// each skip the half of the switch the other one did.
 		current, err := models.GetSidecarByNameOrIDForUpdate(tx, ctx.OrgID, c.Param("nameOrID"))
@@ -983,6 +991,9 @@ func ImportConfiguration(c *gin.Context) {
 	var item *models.Sidecar
 	var invalid services.ErrImportedRuleInvalid
 	err = models.DB.Transaction(func(tx *gorm.DB) error {
+		if err := services.LockMaskDefaultsTx(tx, sidecar.OrgID); err != nil {
+			return err
+		}
 		item, err = adoptConfigurationTx(tx, sidecar.OrgID, sidecar.ID, sidecar.Name, cfg, licenseData)
 		return err
 	})

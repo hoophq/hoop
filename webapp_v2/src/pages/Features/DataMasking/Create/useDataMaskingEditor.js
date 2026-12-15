@@ -138,6 +138,10 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
   const agentBlocked = useMemo(() => rules.filter((r) => maskingAgentBlockers(r).length > 0), [rules])
   const agentBound = connectionIds.length > 0 || attributes.length > 0
   const writesAgentHalf = !sidecarOnly || agentBound
+  // A sidecar-only rule that gains an agent half shows, and saves, the
+  // new-rule 85 until the admin edits the field.
+  const effectiveThreshold =
+    scoreThreshold === '' && !thresholdTouched && sidecarOnly && writesAgentHalf ? 85 : scoreThreshold
   const isFreeLicense = useUserStore((s) => s.isFreeLicense)
   // The free plan's agent half takes one entity type per rule.
   const maxEntities = isFreeLicense && writesAgentHalf ? 1 : undefined
@@ -175,9 +179,9 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
       sidecar_spec: spec,
       sidecar_targets: targets,
     }
-    if (scoreThreshold !== '') payload.score_threshold = Number(scoreThreshold) / 100
-    // A sidecar-only rule that gains an agent half takes the new-rule threshold.
-    else if (sidecarOnly && writesAgentHalf && !thresholdTouched) payload.score_threshold = 0.85
+    if (effectiveThreshold !== '') payload.score_threshold = Number(effectiveThreshold) / 100
+    // Cleared by the admin: no cutoff. An absent value reads as 0.5 on the agent.
+    else if (thresholdTouched && writesAgentHalf) payload.score_threshold = 0
     const { ok, error } = isEdit ? await updateRule(id, payload) : await createRule(payload)
     if (ok) {
       showSnackbar({ level: 'success', text: isEdit ? 'Rule updated.' : 'Rule created.' })
@@ -215,7 +219,7 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
     setRules,
     customEntities,
     setCustomEntities,
-    scoreThreshold,
+    scoreThreshold: effectiveThreshold,
     setScoreThreshold,
     strategies,
     sshBound,
