@@ -2601,6 +2601,7 @@ answer before the client reads it:
 | http 4xx | given back (`APPROVED`) |
 | grpc `invalid_argument`, `not_found`, `already_exists`, `permission_denied`, `resource_exhausted`, `failed_precondition`, `aborted`, `out_of_range`, `unimplemented`, `unauthenticated` | given back |
 | any other final status, or a grpc response message | spent (`EXECUTED`) |
+| the relay's own refusal of a later message, such as a grpc message over the 16 MiB inspection limit (`resource_exhausted`, `x-hoop-denied: limit`) | spent |
 | none: the connection ends first | spent |
 
 A 5xx spends the approval because the upstream may have done the work before
@@ -4038,9 +4039,10 @@ upstream unseen by any rule. OPA can refuse such a message on
   rule `inspection-limit`, with the same message.
 - On a stream, the messages before it reach the upstream. It and the
   messages after it do not.
-- One exception until ENG-1238 lands: on a bidirectional stream where the
-  upstream already answered, the client gets `INTERNAL` without
-  `x-hoop-denied`. The refused message still never reaches the upstream.
+- On a bidirectional stream where the upstream already answered, the client
+  gets the same status. This needs the libhoop pin with ENG-1238; a build
+  before it answers `INTERNAL` without `x-hoop-denied`. The refused message
+  never reaches the upstream in either case.
 - It measures only the messages the lane renders. A message forwarded
   before the schema loads (`discover.fail_open`), on a method the
   descriptors do not define, or that the descriptors cannot decode (lenient
@@ -4048,34 +4050,51 @@ upstream unseen by any rule. OPA can refuse such a message on
 - The limit applies to the rendering (protojson, or the field-number JSON
   of `raw`), not to the wire bytes. Escaped text makes a rendering longer
   than its message.
-- Responses are not refused. A response over the limit is judged on its
-  first part and reaches the client whole.
+- `refuse_over_limit` does not refuse responses. A response whose rendering
+  is over the limit is judged on its first part and reaches the client
+  whole. A response over 16 MiB is refused all the same (see below).
 - It needs `capture_payload`: `-validate` refuses it without. It works with
   `descriptors`, `raw`, `discover` (once the schema loads) and on `spanner`
   lanes. A control plane serves it only to a sidecar that reports
   `grpc_refuse_over_limit`.
 
-**A message over the inspection limit.** A grpc or spanner lane that
-captures, masks or is strict holds each message whole while it inspects
-it. The limit is 16 MiB (16777216 bytes) per message, in both directions.
-No setting changes it or turns the refusal off.
+**A message over the inspection limit.** A grpc or spanner lane holds a
+message whole while it inspects it. The limit is 16 MiB (16777216 bytes)
+per message, in both directions. No setting changes it or turns the
+refusal off.
 
+- The lane holds a request when it has `capture_payload` or `strict`, and
+  a response when it has `capture_payload`, masking or `strict`. It does
+  not refuse a message it does not hold.
+- A lane without `strict` or masking forwards a method the descriptors do
+  not define uninspected, so it does not refuse that method's messages. A
+  strict or masking lane refuses the method before it dials the upstream.
+  A discovering lane holds no message before its schema loads.
 - A bigger message does not reach the other side. On a stream, the
   messages before it do.
 - The client gets `RESOURCE_EXHAUSTED`,
   `message of N bytes exceeds the 16777216-byte inspection limit`, and
-  `x-hoop-denied: limit`. This is also true when the upstream already
-  answered.
-- No rule judges the message. The audit trail records a violation under
-  rule `inspection-limit`, with the same message and the message's
-  direction. The session counts it as denied: its verdict is `denied`, and
-  the control plane shows the violation.
-- The sidecar logs one WARN line per refusal,
-  `grpc message over the inspection limit refused`, with `method`,
-  `direction`, `size` and `limit`.
-- A lane that only forwards (no `capture_payload`, masking or `strict`),
-  or a discovering lane before its schema loads, does not hold messages
-  and does not refuse them.
+  `x-hoop-denied: limit`. Before the upstream answers, the reply is
+  Trailers-Only and `x-hoop-denied` is in its one HEADERS frame; after, it
+  is a trailer. A gRPC client reads both as trailing metadata.
+- On a bidirectional stream where the upstream already answered, the client
+  gets the same status. This needs the libhoop pin with ENG-1238.
+- No rule judges the message, or the status that ends the call: a rule on
+  the response trailers cannot replace the refusal. The audit trail
+  records one violation under rule `inspection-limit`, with the same
+  message and the message's direction. When both directions of a
+  bidirectional call go over the limit, only the first is refused and
+  recorded.
+- The refusal spends the approval the call holds under
+  `spend_approval_on: accepted`, in either direction. It never gives it
+  back.
+- The session end counts it in `denied_count`, so the sidecar's session
+  store lists the session as `denied`. The control plane shows the
+  violation with the session.
+- The sidecar logs one WARN line per refused call,
+  `grpc message refused: the lane cannot hold it for inspection`, with
+  `method`, `direction`, `size`, `limit` and `reason` (the message the
+  client gets).
 
 The Postgres codec is stateful because one `RowDescription` describes every
 `DataRow` after it, and those land in different TCP reads. That is why the
