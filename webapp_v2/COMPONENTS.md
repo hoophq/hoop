@@ -141,56 +141,177 @@ import CodeSnippet from '@/components/CodeSnippet'
 <CodeSnippet code={mcpConfigJson} variant="gray" />
 ```
 
+### Tables: which one
+
+**Every list or table of items is a `Table` or a `List`.** No page builds its
+own rows: no `.map` of `Paper`, `Flex`, `Group` or `Box` with borders between
+them, no hand-made header row. `Table` is the table of every page. Columns, a
+row that opens the item, selection and expandable rows are its variations
+(props), not other components. The design-system page shows each one (`npm run design`,
+Components, "Tables").
+
+| You show | Use |
+| --- | --- |
+| Rows of items with columns, or a panel after a row: Resources, Data Masking rules, Agents, sessions, users, facts on a details page | `Table` |
+| Plain values inside a `Table` row: an item's facts in its `Table.Panel`, a few numbers in a cell | `SimpleTable` (only inside a `Table`) |
+| Rows with no columns: a name, a description and one action (Guardrails) | `List`, its rows `List.Row` |
+
+`SimpleTable` is never a table of its own: outside a `Table` it throws. Some
+older pages still use it on its own with `legacyStandalone`; those files are
+listed in `test/simpleTable.test.js`, and the list only shrinks. Do not add
+one: build the table with `Table`, and when you touch one of those pages, move
+it to `Table` and take it off the list.
+
+A `List`'s rows are `List.Row` (in the file, or in a local component it
+imports, such as `GuardrailListItem`). `test/listRows.test.js` is a coarse
+check: it fails on a file that renders `List` and never names `List.Row`
+(the pages that still do are listed there, and that list only shrinks). A
+file that mixes `List.Row` with rows of its own passes it, so check that in
+review.
+
+### `Table`
+The app's table. Rows are items; a cell holds anything: a name with a
+description, badges, `Pill`s, an avatar, a `Switch`, buttons, an `ActionMenu`.
+Cells line up with the header whatever they hold (a CSS grid with subgrid
+rows). A cell goes to its column by `column` key, not by order; a key that is
+not in `columns` throws, and so does a `Table.Row`, `Table.Cell` or
+`Table.Panel` outside a `Table`. Code: `components/Table/index.jsx`.
+
+```jsx
+import Table from '@/components/Table'
+
+const COLUMNS = [
+  { key: 'name', label: 'Name', width: 'minmax(0, 2fr)' },
+  { key: 'attributes', label: 'Attributes' },               // width defaults to minmax(0, 1fr)
+  { key: 'status', label: 'Status', width: 'max-content' },
+  { key: 'actions', label: 'Actions', width: 'max-content', align: 'end', labelHidden: true },
+]
+
+<Table columns={COLUMNS} aria-label="Resources">
+  {resources.map((r) => (
+    <Table.Row key={r.id} onClick={() => navigate(`/resources/${r.name}`)}>
+      <Table.Cell column="name">
+        <Text fw={600} truncate>{r.name}</Text>
+        <Text size="xs" c="dimmed" truncate>{r.description}</Text>
+      </Table.Cell>
+      <Table.Cell column="attributes">{r.tags.map((t) => <Pill key={t}>{t}</Pill>)}</Table.Cell>
+      <Table.Cell column="status"><Badge variant="active">Online</Badge></Table.Cell>
+      <Table.Cell column="actions">
+        <Button variant="secondary" size="sm">Configure</Button>
+        <ActionMenu>…</ActionMenu>
+      </Table.Cell>
+    </Table.Row>
+  ))}
+</Table>
+```
+
+- **Column**: `{ key, label, width, align, labelHidden, control }`. `width` is
+  a CSS grid track: `minmax(0, 2fr)` for the name, `max-content` for a badge,
+  a switch or the actions. `align: 'end'` for the actions and for numbers.
+  `labelHidden` keeps the header label for screen readers only. `control`
+  sets the padding of a control column: `'checkbox'` (no end padding, so the
+  checkbox sits next to the name) or `'toggle'` (a panel's chevron: `sm` at
+  the start, none at the end, as its button has its own hit area). Any other
+  value throws.
+- **Text**: 14px in a cell and in a panel. A `Text` with no `size` is 14px
+  there; give it a `size` only to change that.
+- **A row that opens the item**: `Table.Row onClick`. Hover fill
+  (`--hoop-surface-muted`), focus ring, Enter and Space. A click on a control
+  in the row (a button, a link, a switch, a checkbox, a menu, anything with
+  `data-list-stop`) stays the control's, and so does a click in a portal
+  opened from the row. A row with no `onClick` has no hover fill.
+- **Selection**: a `max-content` checkbox column with `labelHidden` and
+  `control: 'checkbox'`, and
+  `Table.Row selected`: the row fills one gray step darker
+  (`--hoop-surface-strong`); the checkbox carries the indigo and the state
+  (a plain table has no row selection for assistive technology, so the row
+  gets no `aria-selected`). Bulk actions go in a `Group` above the table.
+- **Expandable rows**: `Table.Panel` right after its `Table.Row`, not inside
+  it (inside, it throws): a row of its own with one cell, as wide as the
+  table, so a click in it never reaches the row. `lgAlt` (24px) padding, for the item's facts (a
+  `SimpleTable`), a form or a note. Render it only while open. The toggle is
+  an `ActionIcon` in a `control: 'toggle'` column with
+  `aria-expanded` and `aria-controls` set to the panel's `id`.
+- **No header**: `header={false}`, for facts on a details page (a key and a
+  value column) or a sample list.
+- **Narrow screens** (below `sm`, 48em): the header goes and each row stacks
+  its cells, each under its column label (not the first labelled column's,
+  which is the item's name, nor a `labelHidden` one). Nothing scrolls
+  sideways.
+- **States**: the page draws loading, empty and error around the table
+  (`PageLoader`, `EmptyState`), as on any list page.
+- **Header**: monospace (JetBrains Mono), uppercase, 12px, faint
+  (`--hoop-text-faint`). Write the label in sentence case (`label: 'Resource
+  Roles'`): the CSS sets the font and the case.
+- **The name cell**: the name `Text fw={600}` (14px), its description
+  `Text size="xs" c="dimmed"` (12px). An icon only when it tells the rows
+  apart (a resource type, a provider): a round `Avatar` (`size={32}
+  color="indigo" variant="light"`: an indigo tint, the icon in solid indigo)
+  before them, in a `Group gap="sm"`. The same icon on every row is noise:
+  leave it out (Guardrails, Data Masking).
+
+### `SimpleTable`
+Plain values in rows and columns, **only inside a `Table`** (a `Table.Panel`
+or a `Table.Cell`). Its column header looks like `Table`'s: monospace,
+uppercase, 12px, faint, no fill. A row label (`Th` in `Tbody`, a key) stays in sentence case. It is Mantine's table, so it re-exports `Thead`, `Tbody`, `Tr`, `Th`,
+`Td` and `Caption`. `scrollable` lets a wide one scroll sideways on a phone.
+```jsx
+import SimpleTable from '@/components/SimpleTable'
+import Table from '@/components/Table'
+
+<Table columns={columns}>
+  <Table.Row>{/* the item's cells, with the toggle */}</Table.Row>
+  <Table.Panel id={panelId}>
+    <SimpleTable>
+      <SimpleTable.Thead>
+        <SimpleTable.Tr>
+          <SimpleTable.Th>Host</SimpleTable.Th>
+          <SimpleTable.Th ta="end">Sessions this week</SimpleTable.Th>
+        </SimpleTable.Tr>
+      </SimpleTable.Thead>
+      <SimpleTable.Tbody>
+        <SimpleTable.Tr>
+          <SimpleTable.Td>pg-prod.internal:5432</SimpleTable.Td>
+          <SimpleTable.Td ta="end">1,284</SimpleTable.Td>
+        </SimpleTable.Tr>
+      </SimpleTable.Tbody>
+    </SimpleTable>
+  </Table.Panel>
+</Table>
+```
+> The wrapper's CSS already sets the header size and weight on every `th`. Do not wrap the content in `<Text>`.
+
+Its spacing, text size and lines are `Table`'s: a 40px header with 10px × 16px
+header cells, 12px × 16px cells, 14px text, a header line in the frame's color
+and lighter lines between rows. `verticalSpacing` and `horizontalSpacing` throw:
+a call site does not change them.
+
 ### `List`
-The one shape for a block of rows (rules, agents, groups, templates). It draws
-the outer border, the corners and the line between rows from
-`--hoop-list-radius` and `--hoop-list-border` (`theme.js`). A row draws none
-of them and takes no first/last flag. Many columns: use `Table` instead.
+A short block of rows with no columns (a name, a description and one action).
+It draws the outer border, the corners and the line between rows from
+`--hoop-list-radius` and `--hoop-list-border`; a row draws none of them and
+takes no first/last flag. `List.Row` is a padded line whose first `List.Cell`
+takes the space; any element works as a row. `List.Row icon={<ShieldCheck
+size={16} />}` puts the item's icon in a round indigo tile before the cells,
+as in a `Table` name cell. Give one only when the icons tell the rows apart;
+the same icon on every row is noise. Text in a
+`List.Row` is 14px: the name `Text fw={600}`, the description `Text size="xs"
+c="dimmed"`. Below `sm` (48em) a row's action goes to a second line,
+under the text, so the name keeps the row's width. More than a name and one action,
+selection or a panel: use `Table`.
 
 ```jsx
 import List from '@/components/List'
 
 <List>
-  {rules.map((rule) => <RuleListItem key={rule.id} rule={rule} />)}
+  <List.Row icon={<ShieldCheck size={16} />}>
+    <List.Cell><Text fw={600}>Block DROP TABLE</Text><Text size="xs" c="dimmed">Guardrail</Text></List.Cell>
+    <List.Cell><Button variant="secondary" size="sm">Configure</Button></List.Cell>
+  </List.Row>
 </List>
 
 <List component="ul">{items.map((i) => <li key={i.id}>…</li>)}</List>
 ```
-
-### `Table`
-Surface-style table — matches Radix `Table.Root variant="surface"` from the legacy webapp. Re-exports all sub-components so call sites never import from Mantine directly.
-```jsx
-import Table from '@/components/Table'
-
-// Standard table with column headers
-<Table>
-  <Table.Thead>
-    <Table.Tr>
-      <Table.Th>Name</Table.Th>
-      <Table.Th>Status</Table.Th>
-    </Table.Tr>
-  </Table.Thead>
-  <Table.Tbody>
-    <Table.Tr>
-      <Table.Td>agent-1</Table.Td>
-      <Table.Td>Online</Table.Td>
-    </Table.Tr>
-  </Table.Tbody>
-</Table>
-
-// Key-value table (no thead — use Table.Th as row labels)
-<Table>
-  <Table.Tbody>
-    <Table.Tr>
-      <Table.Th w="30%">Hostname</Table.Th>
-      <Table.Td>app.hoop.dev</Table.Td>
-    </Table.Tr>
-  </Table.Tbody>
-</Table>
-```
-Styles: light chrome — `1px solid gray.1` outer border with `border-radius`, `gray.1` row separators, `verticalSpacing="sm"` / `horizontalSpacing="md"`. Striping is opt-in: pass `striped` and rows alternate with `gray.0`. Defined in `components/Table/index.jsx` + `Table.module.css`.
-
-> **Note on `Table.Th`**: The wrapper's CSS already sets `font-size: sm` and `font-weight: 700` on all `th` cells. Do not wrap the content in `<Text>` — it's redundant.
 
 ### `DocsBtnCallOut`
 Bordered link to external documentation. Equivalent of `webapp.components.callout-link` in CLJS.
@@ -414,7 +535,7 @@ Surfaces by role, set in `Paper.module.css` from the theme tokens. Pick a
 | `muted` | a gray strip, a "preview not available" card | — |
 | `strong` | a chip or a notice on a subtle surface | — |
 | `accent`, `accent-strong` | AI features (Figma "AI Data Masking") | — |
-| `info`, `warning` | a tinted note (the sidecar `Callout`) | — |
+| `info`, `warning` | a tinted note (`Callout`) | — |
 
 ```jsx
 <Paper withBorder variant="subtle" radius="md" p="sm">…</Paper>
@@ -659,6 +780,17 @@ import DatePickerInput from '@/components/DatePickerInput'
 <DatePickerInput label="Start date" value={date} onChange={setDate} />
 // Date range:
 <DatePickerInput type="range" label="Period" value={[start, end]} onChange={setRange} w={220} />
+```
+
+### `Callout`
+A tinted note with an icon, an optional action on the right. `tone`: `neutral` (default), `info` or `warning`.
+
+```jsx
+import Callout from '@/components/Callout'
+
+<Callout icon={TriangleAlert} tone="warning" action={<Button size="xs">Try again</Button>}>
+  <Text size="sm">Could not load the sidecars.</Text>
+</Callout>
 ```
 
 ### `FreeLicenseCallout`
@@ -1247,7 +1379,7 @@ const ops = makeRowOps({ rows, setRows, factory: createEmptyRow })
 // ops.visible, ops.allSelected
 // ops.patchRow(id, patch), ops.toggleSelect(id), ops.toggleAll()
 // ops.deleteSelected(), ops.addRow(transform?)
-<Table.Tr key={row.id}>…</Table.Tr>
+<SimpleTable.Tr key={row.id}>…</SimpleTable.Tr>
 ```
 Returns `{ visible, allSelected, patchRow, toggleSelect, toggleAll, deleteSelected, addRow }`. `addRow(transform)` applies `transform` to the fresh row before appending (used to pre-fill a type/value).
 

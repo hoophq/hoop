@@ -20,3 +20,6 @@ import '@mantine/carousel/styles.layer.css';
 // italic for fs="italic") a page uses.
 import '@fontsource-variable/inter/wght.css';
 import '@fontsource-variable/inter/wght-italic.css';
+// JetBrains Mono, bundled the same way: theme.js fontFamilyMonospace names it
+// first (code, terminals, table headers).
+import '@fontsource-variable/jetbrains-mono/wght.css';
