@@ -129,9 +129,7 @@ func Default(protocol string) (Template, bool) {
 	return Template{}, false
 }
 
-// Defaults returns every default template. There is more than one because
-// an ssh lane masks bytes in place and takes only the mask strategy, and one
-// stored rule has one strategy.
+// Defaults returns every default template, one per set of protocols.
 func Defaults() []Template {
 	c, err := Load()
 	if err != nil {

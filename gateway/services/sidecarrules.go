@@ -275,8 +275,10 @@ func checkComposedWithRule(db *gorm.DB, sc *models.Sidecar, kind SidecarRuleKind
 	if err := validateComposedAnalyzers(withRule); err != nil {
 		return fmt.Errorf("binding %s rule %q to sidecar %q: %w", kind, ruleName, sc.Name, err)
 	}
-	if err := validateComposedMasks(withRule); err != nil {
-		return fmt.Errorf("binding %s rule %q to sidecar %q: %w", kind, ruleName, sc.Name, err)
+	if kind == SidecarRuleMask {
+		if err := validateComposedMasks(withRule); err != nil {
+			return fmt.Errorf("binding %s rule %q to sidecar %q: %w", kind, ruleName, sc.Name, err)
+		}
 	}
 	if err := CheckSidecarCapabilities(sc, withRule); err != nil {
 		return err

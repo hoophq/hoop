@@ -22,13 +22,16 @@ import { showSnackbar } from '@/utils/snackbar'
 import DataMaskingForm from '../Create/DataMaskingForm'
 import { useDataMaskingStore } from '../store'
 
-function TemplateModal({ template, onClose, existing, atFreeLimit }) {
+function TemplateModal({ template, onClose, existing, atFreeLimit, defaultTargets = [] }) {
   const navigate = useNavigate()
   const createRule = useDataMaskingStore((s) => s.createRule)
   const submitting = useDataMaskingStore((s) => s.submitting)
   // No listener is picked for the admin: a lane's bound rules replace its
   // own and inherited mask blocks, so which lanes get this template is theirs.
   const [targets, setTargets] = useState([])
+  const replacesDefault = targets.some((t) =>
+    defaultTargets.some((d) => d.sidecar_id === t.sidecar_id && d.listener_name === t.listener_name),
+  )
   // A listener of another protocol would make the gateway refuse the save.
   const listenerBlocked = useMemo(() => templateListenerBlocked(template), [template])
   const customize = () => {
@@ -66,9 +69,11 @@ function TemplateModal({ template, onClose, existing, atFreeLimit }) {
         )}
         {!existing && targets.length > 0 && (
           <Alert color="yellow" title="This rule replaces what these listeners mask today">
-            On each listener you picked, this rule takes the place of the rules it runs now, including Hoop&apos;s
-            default (email, phone, cards, bank accounts and credentials). Types this rule does not name stop being
-            masked there. Customize it to add them.
+            On each listener you picked, this rule takes the place of the mask rules it runs now
+            {replacesDefault
+              ? ", including Hoop's default (email, phone, cards, bank accounts and credentials)"
+              : ''}
+            . Types this rule does not name stop being masked there. Customize it to add them.
           </Alert>
         )}
         {atFreeLimit && !existing && (
@@ -150,6 +155,7 @@ function Gallery() {
           onClose={() => setSelected(null)}
           existing={byName.get(selected.id)}
           atFreeLimit={isFreeLicense && list.filter(countsTowardFreePlan).length >= 1}
+          defaultTargets={list.filter((r) => r.catalog_default).flatMap((r) => r.sidecar_targets ?? [])}
         />
       )}
     </Stack>

@@ -65,7 +65,7 @@ func BindDefaultMaskingTx(tx *gorm.DB, sc *models.Sidecar, before map[string]str
 	}
 	// A top-level block, even `rules: []`, is what every lane without its
 	// own block runs: the admin decided for all of them.
-	inherits := sc.Configuration.Mask != nil && sc.Configuration.Mask.Rules != nil
+	inherits := effectiveMask(sc.Configuration.Mask, nil) != nil
 	for _, lane := range sc.Configuration.Listeners {
 		if proto, ok := before[lane.Name]; ok && proto == lane.Protocol {
 			continue
@@ -73,8 +73,8 @@ func BindDefaultMaskingTx(tx *gorm.DB, sc *models.Sidecar, before map[string]str
 		if lane.Name == "" || masked[lane.Name] || inherits {
 			continue
 		}
-		if lane.Mask != nil && lane.Mask.Rules != nil {
-			continue
+		if effectiveMask(nil, lane.Mask) != nil {
+			continue // its own block, `rules: []` or `enabled: false`
 		}
 		tpl, ok := masking.Default(lane.Protocol)
 		if !ok {

@@ -295,3 +295,18 @@ func TestTheAdminsMaskRuleDisplacesTheDefault(t *testing.T) {
 	assert.JSONEq(t, `[{"name":"own","entities":["EMAIL_ADDRESS"],"strategy":"redact"}]`, string(served.Listeners[0].Mask.Rules))
 	assert.Equal(t, []string{"appdb"}, maskTargets(t, maskDefault), "the binding stays for when the admin's rule goes")
 }
+
+// `enabled: false` is the deprecated spelling of `rules: []`: an opt-out.
+func TestALaneThatDisablesMaskingGetsNoDefault(t *testing.T) {
+	startSwitchDB(t)
+	sc := newSidecar(t, "maskdisabled")
+
+	w, _ := callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[{"name":"appdb","protocol":"postgres","listen":"127.0.0.1:15432","upstream":"db:5432","mask":{"enabled":false}}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Empty(t, maskTargets(t, maskDefault))
+
+	sc2 := newSidecar(t, "maskdisabledtop")
+	w, _ = callAdmin(t, Put, http.MethodPut, sc2.ID, `{"mask":{"enabled":false},"listeners":[{"name":"other","protocol":"postgres","listen":"127.0.0.1:15433","upstream":"db:5432"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Empty(t, maskTargets(t, maskDefault))
+}
