@@ -4131,25 +4131,43 @@ inspection_budget_bytes: 268435456   # 256 MiB; top level, not per listener
   `message of N bytes waited 30s for the B-byte inspection budget`.
 - A message bigger than the whole budget is refused at once:
   `message of N bytes exceeds the B-byte inspection budget`.
+- At most B / 256 KiB messages wait at one time, and never fewer than 16
+  (a 256 MiB budget: 1024). A message that would wait when that many
+  already wait is refused at once, the same way:
+  `message of N bytes refused: W messages already wait for the B-byte inspection budget`.
 - After the lane reads the header of a message, the rest must keep coming.
-  When no bytes come for 30 seconds, the lane closes the call, gives back
-  the space and refuses the message the same way, with
-  `message of N bytes stalled for 30s after M bytes`. This applies on every
-  grpc and spanner listener, with or without a budget. The lane allocates a
-  message as its bytes arrive, not when the header gives its size.
+  When no bytes come for 30 seconds, the message is stalled:
+  `message of N bytes stalled for 30s after M bytes`. The whole message
+  must also arrive within 30 seconds plus N at 64 KiB a second (16 MiB:
+  30 s + 256 s), or it is late:
+  `message of N bytes did not arrive in D: M bytes came`. Either way the
+  lane closes the call and gives back the space. A client's message is
+  refused like a message over the 16 MiB limit. An upstream's response
+  fails the call with `UNAVAILABLE` and the same message, with no
+  `x-hoop-denied` and no violation; the lane logs WARN
+  `grpc upstream response stopped` with `method` and `reason`. This
+  applies on every grpc and spanner listener, with or without a budget.
+  The lane allocates a message as its bytes arrive, not when the header
+  gives its size.
 - A call the client cancels stops its wait at once. It is not a violation
   or a denial, the lane logs no warning, and no rule judges a status for
-  it.
-- The lane gives each call (an HTTP/2 stream) a 64 KiB receive window, and
-  each client connection 100 calls at one time and a window large enough
-  for all of them. A call that waits keeps at most 64 KiB in the lane, and
-  cannot take the window of a call on the same connection that holds space.
-  A client connection can make the lane keep about 6.3 MiB that the budget
-  does not count. The 64 KiB window limits the upload of one call to 64 KiB
-  per round trip: about 6.4 MB/s at 10 ms. A gRPC client queues the calls
-  over 100 on one connection, or opens another connection.
-- Each response from the upstream has a 256 KiB receive window, so a
-  response that waits keeps at most 256 KiB in the lane.
+  it. A call the lane refused or denied before the client cancels keeps
+  that refusal or denial.
+- With a budget, the lane gives each call (an HTTP/2 stream) a 64 KiB
+  receive window, and each client connection 100 calls at one time and a
+  window large enough for all of them. A call that waits keeps at most
+  64 KiB in the lane, and cannot take the window of a call on the same
+  connection that holds space. Each response from the upstream also has a
+  64 KiB window. The 64 KiB window limits one call to about 64 KiB per
+  round trip: about 6.4 MB/s at 10 ms, 64 KiB/s at 1 s. A gRPC client
+  queues the calls over 100 on one connection, or opens another
+  connection. Without a budget, the lane keeps Go's windows and their
+  throughput.
+- Memory the budget does not count, at most: the windows of the messages
+  that wait, 64 KiB each, so a quarter of the budget (1 MiB under a 4 MiB
+  budget); plus about 6.3 MiB per client connection (100 calls × 64 KiB)
+  and 64 KiB per call on each upstream connection, for bytes that arrive
+  while the lane forwards the message before them.
 - At start, the sidecar logs one INFO line, `grpc inspection budget`, with
   `source` (`config`, `cgroup` or `none`), `bytes` and `wait`; from the
   cgroup also `cgroup_limit_bytes`, `cgroup_file` and `percent`; with no
