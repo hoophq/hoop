@@ -26,7 +26,9 @@ const render = (node) =>
   )
 const buttons = (html) =>
   [...html.matchAll(/<(?:button|a)\b[^>]*class="[^"]*mantine-Button-root[^"]*"[^>]*>/g)].map((m) => m[0])
-const points = (html) => (html.match(/<h3/g) || []).length
+// The points are a ul of li, each with an h3 title.
+const points = (html) => (html.match(/<li\b/g) || []).length
+const pointTitles = (html) => (html.match(/<h3/g) || []).length
 
 function expectEmptyState(html, { withAction = true } = {}) {
   const found = buttons(html)
@@ -35,7 +37,9 @@ function expectEmptyState(html, { withAction = true } = {}) {
     expect(tag).toContain('data-size="md"')
     expect(tag).not.toContain('data-pill')
   }
+  expect(html).toMatch(/<ul\b/)
   expect(points(html)).toBe(3)
+  expect(pointTitles(html)).toBe(3)
 }
 
 const noop = () => {}

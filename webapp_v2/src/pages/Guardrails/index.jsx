@@ -190,7 +190,7 @@ export default function Guardrails() {
 
       {list.length === 0 ? (
         <GuardrailsEmptyState
-          agentRules={agentRules}
+          agentRules={agentsEnabled && agentRules}
           sidecarRules={sidecarRules}
           canCreate={canCreate}
           onCreate={goCreate}

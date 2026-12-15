@@ -186,7 +186,7 @@ export default function DataMasking() {
 
       {list.length === 0 ? (
         <DataMaskingEmptyState
-          agentRules={agentRules}
+          agentRules={agentsEnabled && agentRules}
           sidecarRules={sidecarRules}
           redactProvider={redactProvider}
           onCreate={goCreate}

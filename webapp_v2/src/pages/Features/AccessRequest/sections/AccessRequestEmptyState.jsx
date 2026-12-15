@@ -12,7 +12,7 @@ const VALUE_POINTS = [
   {
     icon: ListCheck,
     title: 'Multi-level approvals',
-    description: 'Require one or more approver groups. A command runs only after every group approves.',
+    description: 'Require approval from every approver group, or from a minimum number of them.',
   },
   {
     icon: Settings2,

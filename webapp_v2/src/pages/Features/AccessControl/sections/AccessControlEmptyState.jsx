@@ -1,8 +1,8 @@
-import { Group, Stack, Text } from '@mantine/core'
+import { Text } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
 import { ListCheck, Settings2, UserRoundCheck } from 'lucide-react'
 import Button from '@/components/Button'
-import Modal from '@/components/Modal'
+import ConfirmDialog from '@/components/ConfirmDialog'
 import FeatureEmptyState from '@/layout/FeatureEmptyState'
 import { docsUrl } from '@/utils/docsUrl'
 
@@ -39,22 +39,21 @@ function ActivateButton({ onActivate, activating }) {
   return (
     <>
       <Button onClick={modal.open}>Activate Access Control</Button>
-      <Modal opened={opened} onClose={modal.close} title="Activate Access Control">
-        <Stack gap="lg">
-          <Text size="sm">
-            By activating this feature users will have their accesses blocked until a
-            Resource Role permission is set.
-          </Text>
-          <Group justify="flex-end" gap="sm">
-            <Button variant="subtle" onClick={modal.close}>
-              Cancel
-            </Button>
-            <Button onClick={handleConfirm} loading={activating}>
-              Confirm
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
+      {/* Danger: no product path turns Access Control off again. */}
+      <ConfirmDialog
+        opened={opened}
+        title="Activate Access Control?"
+        confirmLabel="Activate Access Control"
+        danger
+        loading={activating}
+        onConfirm={handleConfirm}
+        onClose={modal.close}
+      >
+        <Text size="sm">
+          By activating this feature users will have their accesses blocked until a
+          Resource Role permission is set.
+        </Text>
+      </ConfirmDialog>
     </>
   )
 }
@@ -64,7 +63,7 @@ export default function AccessControlEmptyState({ active, onActivate, activating
     return (
       <FeatureEmptyState
         title="Access Control is not active yet"
-        description="Every user can access every Resource Role. Activate Access Control, then create a group."
+        description="Access Control group permissions are not enforced yet. Activate Access Control, then create a group."
         points={VALUE_POINTS}
         action={<ActivateButton onActivate={onActivate} activating={activating} />}
         docsUrl={docsUrl.features.accessControl}

@@ -13,7 +13,7 @@ const VALUE_POINTS = [
   {
     icon: Combine,
     title: 'Real-time protection',
-    description: 'Data is masked as it passes, so no unmasked data reaches a session.',
+    description: 'Configured columns and detected values are masked as results stream through the Resource Roles or Sidecar listeners a rule covers.',
   },
   {
     icon: SlidersHorizontal,

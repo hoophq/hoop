@@ -37,9 +37,11 @@ export default function FeatureEmptyState({
       {points.length > 0 && (
         // Indigo icons, as in the design ref: a design call that breaks the
         // hoop-ui "indigo is the action" rule (DES-259).
-        <Stack gap="lg" py="smAlt">
+        // A ul/li, so a screen reader announces a list of N points. The li are
+        // flex, so they draw no bullet.
+        <Stack component="ul" gap="lg" py="smAlt" px={0} my={0}>
           {points.map(({ icon: Icon, title: pointTitle, description: pointText }) => (
-            <Group key={pointTitle} gap="mdAlt" align="flex-start" wrap="nowrap">
+            <Group component="li" key={pointTitle} gap="mdAlt" align="flex-start" wrap="nowrap">
               <Text c="indigo" lh={0} pt={2}>
                 <Icon size={20} aria-hidden="true" />
               </Text>

@@ -7,7 +7,7 @@ const VALUE_POINTS = [
   {
     icon: ListCheck,
     title: 'Automated change management',
-    description: 'Hoop opens and tracks a Jira issue for each access request, so no one writes it by hand.',
+    description: 'Hoop opens and tracks a Jira issue for access requests on each Resource with a Jira template.',
   },
   {
     icon: Settings2,
