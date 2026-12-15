@@ -13,7 +13,6 @@ const LEGACY = [
   'src/pages/Agents/index.jsx',
   'src/pages/Features/AccessControl/index.jsx',
   'src/pages/Features/AccessRequest/index.jsx',
-  'src/pages/Features/AiSessionAnalyzer/RulesTab.jsx',
   'src/pages/Resources/Configure/RolesTab.jsx',
   'src/pages/Resources/index.jsx',
   'src/pages/Rulepacks/Detail/ConfigurationTab.jsx',

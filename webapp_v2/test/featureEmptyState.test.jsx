@@ -3,9 +3,11 @@ import { join, relative } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MantineProvider } from '@mantine/core'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import NewRuleButton from '@/components/NewRuleButton'
 import AccessControlEmptyState from '@/pages/Features/AccessControl/sections/AccessControlEmptyState'
+import AccessRequestEmptyState from '@/pages/Features/AccessRequest/sections/AccessRequestEmptyState'
+import RunbooksRulesTab from '@/pages/Features/RunbooksSetup/RulesTab'
 import AnalyzerEmptyState from '@/pages/Features/AiSessionAnalyzer/sections/AnalyzerEmptyState'
 import DataMaskingEmptyState from '@/pages/Features/DataMasking/sections/DataMaskingEmptyState'
 import GuardrailsEmptyState from '@/pages/Guardrails/sections/GuardrailsEmptyState'
@@ -38,7 +40,29 @@ function expectEmptyState(html, { withAction = true } = {}) {
 
 const noop = () => {}
 
+// The Runbooks rules tab reads its rules from the store and the Resource
+// Roles from the API: an org with no rules, and no API call.
+vi.mock('@/pages/Features/RunbooksSetup/store', () => {
+  const state = { rules: [], rulesStatus: 'success' }
+  return { useRunbooksSetupStore: (select) => select(state) }
+})
+vi.mock('@/hooks/usePaginatedConnections', () => ({
+  usePaginatedConnections: () => ({ items: [], loading: false, hasMore: false, search: () => {}, loadMore: () => {} }),
+}))
+
 describe('feature empty states', () => {
+  it('Approval rules: create the first rule', () => {
+    const html = render(<AccessRequestEmptyState createLabel="Create Approval rule" onCreate={noop} />)
+    expectEmptyState(html)
+    expect(html).toContain('Create Approval rule')
+  })
+
+  it('Runbooks Setup: create the first rule', () => {
+    const html = render(<RunbooksRulesTab />)
+    expectEmptyState(html)
+    expect(html).toContain('Create new Runbooks rule')
+  })
+
   it('Data Masking: an action when a rule can be made, the docs alone when not', () => {
     expectEmptyState(render(<DataMaskingEmptyState agentRules sidecarRules redactProvider="" onCreate={noop} />))
     expectEmptyState(render(<DataMaskingEmptyState agentRules redactProvider="gcp" onCreate={noop} />), {
