@@ -16647,6 +16647,11 @@ const docTemplate = `{
                     "type": "number",
                     "example": 0.6
                 },
+                "sidecar_default": {
+                    "description": "True when the sidecar half is the catalog default's, unedited. Another\nmask rule bound to the same listener displaces it there.",
+                    "type": "boolean",
+                    "readOnly": true
+                },
                 "sidecar_spec": {
                     "description": "SidecarSpec is this rule in the SIDECAR's own vocabulary, which the\ngateway's fields above do not share: entities OR column names, a strategy (redact, mask,\npartial, hash) and a keep_last. It holds the mask block the listener\nreceives: {\"rules\": [...]}.\n\nOmitted on a rule no sidecar runs.",
                     "type": "object"

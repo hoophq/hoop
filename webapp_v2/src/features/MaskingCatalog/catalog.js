@@ -98,9 +98,10 @@ export const countsTowardFreePlan = (rule) => !rule.catalog_default
 // mask rule bound there (that rule displaces it).
 const targetKey = (t) => `${t.sidecar_id}\u0000${t.listener_name}`
 export function activeDefaultTargets(list) {
-  const others = new Set(list.filter((r) => !r.catalog_default).flatMap((r) => (r.sidecar_targets ?? []).map(targetKey)))
+  const isDefault = (r) => r.sidecar_default ?? r.catalog_default
+  const others = new Set(list.filter((r) => !isDefault(r)).flatMap((r) => (r.sidecar_targets ?? []).map(targetKey)))
   return list
-    .filter((r) => r.catalog_default)
+    .filter(isDefault)
     .flatMap((r) => r.sidecar_targets ?? [])
     .filter((t) => !others.has(targetKey(t)))
 }

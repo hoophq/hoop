@@ -630,6 +630,7 @@ func toOpenApi(obj *models.DataMaskingRule) *openapi.DataMaskingRule {
 		ID:             obj.ID,
 		ManagedBy:      obj.ManagedBy,
 		CatalogDefault: services.IsUnchangedDefaultMask(obj),
+		SidecarDefault: services.IsUnchangedDefaultSidecar(obj),
 		DataMaskingRuleRequest: openapi.DataMaskingRuleRequest{
 			Name:                    obj.Name,
 			Description:             obj.Description,

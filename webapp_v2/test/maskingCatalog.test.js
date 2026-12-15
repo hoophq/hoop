@@ -114,4 +114,11 @@ describe('data masking catalog', () => {
     expect(defaultYieldsOn([a, c], [b])).toEqual([a])
     expect(defaultYieldsOn([a], [a])).toEqual([])
   })
+
+  it('reads the sidecar half to find an active default', async () => {
+    const { activeDefaultTargets } = await import('@/features/MaskingCatalog/catalog')
+    const a = { sidecar_id: 's1', listener_name: 'a' }
+    const list = [{ name: 'hoop-default', catalog_default: false, sidecar_default: true, sidecar_targets: [a] }]
+    expect(activeDefaultTargets(list)).toEqual([a])
+  })
 })

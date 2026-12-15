@@ -119,7 +119,13 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
   )
   // Percent, '' = unset. A new rule starts at 85, also without agents: an agent bound
   // later reads an unset value as 0.5. A stored or template rule keeps its own value.
-  const [scoreThreshold, setScoreThreshold] = useState(() => (stored ? scoreToPercent(stored.score_threshold) : 85))
+  const [scoreThreshold, setThresholdValue] = useState(() => (stored ? scoreToPercent(stored.score_threshold) : 85))
+  // A field the admin cleared stays clear: blank means no confidence filter.
+  const [thresholdTouched, setThresholdTouched] = useState(false)
+  const setScoreThreshold = (v) => {
+    setThresholdTouched(true)
+    setThresholdValue(v)
+  }
 
   const protocols = useMemo(() => targetProtocols(targets, sidecars), [targets, sidecars])
   // An ssh lane masks bytes in place, so only the length-preserving strategy is offered.
@@ -171,7 +177,7 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
     }
     if (scoreThreshold !== '') payload.score_threshold = Number(scoreThreshold) / 100
     // A sidecar-only rule that gains an agent half takes the new-rule threshold.
-    else if (sidecarOnly && writesAgentHalf) payload.score_threshold = 0.85
+    else if (sidecarOnly && writesAgentHalf && !thresholdTouched) payload.score_threshold = 0.85
     const { ok, error } = isEdit ? await updateRule(id, payload) : await createRule(payload)
     if (ok) {
       showSnackbar({ level: 'success', text: isEdit ? 'Rule updated.' : 'Rule created.' })

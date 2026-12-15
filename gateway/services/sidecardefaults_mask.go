@@ -313,6 +313,12 @@ func IsUnchangedDefaultMask(r *models.DataMaskingRule) bool {
 
 // isUnchangedDefaultSpec reports whether name is a catalog default and spec
 // is that default's sidecar half as the catalog writes it.
+// IsUnchangedDefaultSidecar reports whether r's sidecar half is the catalog
+// default's, unedited: the test composition uses to displace it.
+func IsUnchangedDefaultSidecar(r *models.DataMaskingRule) bool {
+	return isUnchangedDefaultSpec(r.Name, r.SidecarSpec)
+}
+
 func isUnchangedDefaultSpec(name string, spec json.RawMessage) bool {
 	tpl, ok := masking.DefaultByID(name)
 	if !ok {
