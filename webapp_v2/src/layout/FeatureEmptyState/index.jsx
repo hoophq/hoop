@@ -1,4 +1,6 @@
+import { isValidElement } from 'react'
 import { Group, Stack, Text, Title } from '@mantine/core'
+import Button from '@/components/Button'
 import DocsBtnCallOut from '@/components/DocsBtnCallOut'
 
 // The empty state of a feature that has no data yet (DES-259). It replaces the
@@ -6,8 +8,9 @@ import DocsBtnCallOut from '@/components/DocsBtnCallOut'
 // promotion's three points become a plain list with no card.
 //
 // `points` is [{ icon, title, description }], `icon` a lucide component.
-// `action` is an element (a Button or a create menu), so a page keeps one
-// filled button per view.
+// `action` is { label, onClick, disabled }, drawn as a square primary Button,
+// or an element (a create menu: NewRuleButton with `pill={false}`). Both
+// buttons are square and 40px: the docs button takes `md`, not its usual sm.
 export default function FeatureEmptyState({
   title,
   description,
@@ -15,8 +18,16 @@ export default function FeatureEmptyState({
   action,
   docsUrl,
   docsLabel,
-  children,
 }) {
+  const actionNode = isValidElement(action)
+    ? action
+    : action && (
+        <Button onClick={action.onClick} disabled={action.disabled}>
+          {action.label}
+        </Button>
+      )
+  const docs = docsUrl && docsLabel
+
   return (
     // Spacing of design ref B (DES-259): 16 between blocks, 20 between points.
     <Stack gap="mdAlt" pt="lgAlt">
@@ -45,12 +56,10 @@ export default function FeatureEmptyState({
         </Stack>
       )}
 
-      {children}
-
-      {(action || (docsUrl && docsLabel)) && (
+      {(actionNode || docs) && (
         <Group gap="lgAlt" pt="smAlt">
-          {action}
-          {docsUrl && docsLabel && <DocsBtnCallOut href={docsUrl} text={docsLabel} />}
+          {actionNode}
+          {docs && <DocsBtnCallOut href={docsUrl} text={docsLabel} size="md" />}
         </Group>
       )}
     </Stack>

@@ -30,7 +30,8 @@ throws on anything else, and `test/buttonUsage.test.js` finds it first.
 - **Square is the main button.** Pass no shape prop.
 - **`pill` catches the eye.** Only for the add action in a page header, alone
   and away from a form, and the same action in its empty state (`EmptyState`
-  and `NewRuleButton` set it).
+  and `NewRuleButton` set it). A feature's empty state (`FeatureEmptyState`)
+  is square: its action and its docs button.
 - **Two sizes:** no size (40px) or `size="sm"` (32px) for dense places: a table
   row, a card header, a dialog. No `xs`, `lg` or `compact-*`.
 
@@ -144,14 +145,18 @@ import { ListTodo } from 'lucide-react'
   title="No Approval rules yet"
   description="Create a rule to require an approval before access."
   points={[{ icon: ListTodo, title: 'Just-in-time access', description: '…' }]}
-  action={<Button onClick={goCreate}>Create Approval rule</Button>}
+  action={{ label: 'Create Approval rule', onClick: goCreate }}
   docsUrl={docsUrl.features.accessRequests}
   docsLabel="Approval rules documentation"
 />
 ```
 `points` is `[{ icon, title, description }]` with `icon` a lucide component.
-`action` is an element; omit it when the user cannot create yet (no provider).
-Used by Access Requests, Access Control, Data Masking, Guardrails and Jira Templates.
+`action` is `{ label, onClick, disabled }`, drawn as a square primary Button,
+or an element for a create menu (`NewRuleButton pill={false}`) or an action
+with a dialog. Omit it when the user cannot create yet (no provider). Both
+buttons are square and 40px: the docs button takes `size="md"`.
+Used by Access Requests, Access Control, AI Analyzer, Data Masking, Guardrails,
+Jira Templates and Runbooks Setup.
 
 ### `CodeSnippet`
 Scrollable code block with copy-to-clipboard button. `variant` accepts `'black'` (default, terminal look) or `'gray'` (light surface).
@@ -341,7 +346,8 @@ import DocsBtnCallOut from '@/components/DocsBtnCallOut'
 
 <DocsBtnCallOut href="https://hoop.dev/docs/..." text="Learn more about gRPC" />
 ```
-Props: `href` (string), `text` (string).
+Props: `href` (string), `text` (string), `size` (`sm` by default; `md` beside a
+default-size action, as in `FeatureEmptyState`).
 
 ### `SetupDocsHint`
 Inline "Learn more about `<topic>` setup in our Docs ↗" line under a setup choice, as the CLJS wizard shows it.

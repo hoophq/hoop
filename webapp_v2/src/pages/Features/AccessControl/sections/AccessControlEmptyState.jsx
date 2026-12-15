@@ -78,7 +78,7 @@ export default function AccessControlEmptyState({ active, onActivate, activating
       title="No Access Control groups yet"
       description="Create a group to choose who can access each Resource Role."
       points={VALUE_POINTS}
-      action={<Button onClick={onCreate}>Create group</Button>}
+      action={{ label: 'Create group', onClick: onCreate }}
       docsUrl={docsUrl.features.accessControl}
       docsLabel="Access Control documentation"
     />

@@ -1,5 +1,4 @@
 import { ListCheck, ShieldCheck, TextSearch } from 'lucide-react'
-import Button from '@/components/Button'
 import FeatureEmptyState from '@/layout/FeatureEmptyState'
 import { docsUrl } from '@/utils/docsUrl'
 
@@ -51,7 +50,7 @@ export default function GuardrailsEmptyState({ agentRules, sidecarRules, canCrea
       title="No Guardrails yet"
       description={ruleTargets(agentRules, sidecarRules)}
       points={VALUE_POINTS}
-      action={<Button onClick={onCreate}>Create new rule</Button>}
+      action={{ label: 'Create new rule', onClick: onCreate }}
       docsUrl={docsUrl.features.guardrails}
       docsLabel="Guardrails documentation"
     />

@@ -1,5 +1,4 @@
 import { FileLock2, ListCheck, Settings2 } from 'lucide-react'
-import Button from '@/components/Button'
 import FeatureEmptyState from '@/layout/FeatureEmptyState'
 import { docsUrl } from '@/utils/docsUrl'
 
@@ -31,7 +30,7 @@ export default function JiraEmptyState({ integrated, onCreate, onGoConfiguration
         title="No Jira integration yet"
         description="Configure your Jira instance to start creating Jira Templates."
         points={VALUE_POINTS}
-        action={<Button onClick={onGoConfiguration}>Configure Jira integration</Button>}
+        action={{ label: 'Configure Jira integration', onClick: onGoConfiguration }}
         docsUrl={docsUrl.integrations.jira}
         docsLabel="Jira Templates documentation"
       />
@@ -43,7 +42,7 @@ export default function JiraEmptyState({ integrated, onCreate, onGoConfiguration
       title="No Jira Templates yet"
       description="Create a template to set the fields of the Jira issues Hoop opens."
       points={VALUE_POINTS}
-      action={<Button onClick={onCreate}>Create Jira template</Button>}
+      action={{ label: 'Create Jira template', onClick: onCreate }}
       docsUrl={docsUrl.integrations.jira}
       docsLabel="Jira Templates documentation"
     />

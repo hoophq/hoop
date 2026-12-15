@@ -419,7 +419,7 @@ function Structure() {
             { icon: ShieldCheck, title: 'Command filtering', description: 'Block dangerous commands before they run.' },
             { icon: Search, title: 'Context-aware rules', description: 'Match on the operation, the tables or the words a command holds.' },
           ]}
-          action={<Button onClick={() => {}}>Create new rule</Button>}
+          action={{ label: 'Create new rule', onClick: () => {} }}
           docsUrl="https://hoop.dev/docs"
           docsLabel="Guardrails documentation"
         />

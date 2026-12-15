@@ -1,5 +1,4 @@
 import { Combine, FolderLock, SlidersHorizontal } from 'lucide-react'
-import Button from '@/components/Button'
 import FeatureEmptyState from '@/layout/FeatureEmptyState'
 import { docsUrl } from '@/utils/docsUrl'
 import { RULE_DRIVEN_PROVIDERS } from '../helpers'
@@ -60,7 +59,7 @@ export default function DataMaskingEmptyState({ agentRules, sidecarRules, redact
       title="No Data Masking rules yet"
       description={ruleTargets(agentRules, sidecarRules)}
       points={VALUE_POINTS}
-      action={<Button onClick={onCreate}>Create new rule</Button>}
+      action={{ label: 'Create new rule', onClick: onCreate }}
       docsUrl={docs}
       docsLabel="Data Masking documentation"
     />

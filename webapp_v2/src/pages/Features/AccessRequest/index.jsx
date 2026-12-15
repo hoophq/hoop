@@ -131,7 +131,7 @@ export default function AccessRequest() {
           title="No Approval rules yet"
           description="Create a rule to require an approval before access."
           points={VALUE_POINTS}
-          action={<Button onClick={goCreate}>{CREATE_LABEL}</Button>}
+          action={{ label: CREATE_LABEL, onClick: goCreate }}
           docsUrl={docsUrl.features.accessRequests}
           docsLabel="Approval rules documentation"
         />
