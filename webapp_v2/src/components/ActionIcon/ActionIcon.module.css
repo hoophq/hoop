@@ -14,5 +14,5 @@
   --ai-bg: var(--hoop-surface-raised);
   --ai-hover: var(--hoop-surface-raised);
   --ai-color: var(--mantine-color-dimmed);
-  --ai-bd: 1px solid var(--mantine-color-gray-2);
+  --ai-bd: 1px solid var(--mantine-color-gray-4);
 }

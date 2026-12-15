@@ -3,7 +3,7 @@ import { Image, Text } from '@mantine/core'
 import Avatar from '@/components/Avatar'
 import Badge from '@/components/Badge'
 import Button from '@/components/Button'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import Tooltip from '@/components/Tooltip'
 import { useConnectionIconGetter } from '@/utils/connectionIcons'
 import { configFeatures, usesConfigFile, protocolInfo } from '../config'
@@ -108,41 +108,41 @@ export default function SidecarsTable({ sidecars }) {
   const getIcon = useConnectionIconGetter()
 
   return (
-    <Table verticalSpacing="md">
-      <Table.Thead>
-        <Table.Tr>
-          <Table.Th>Sidecar</Table.Th>
-          <Table.Th>Status</Table.Th>
-          <Table.Th>Source</Table.Th>
-          <Table.Th>Listeners</Table.Th>
-          <Table.Th>Policies</Table.Th>
-          <Table.Th aria-label="Actions" w={96} />
-        </Table.Tr>
-      </Table.Thead>
-      <Table.Tbody>
+    <SimpleTable legacyStandalone>
+      <SimpleTable.Thead>
+        <SimpleTable.Tr>
+          <SimpleTable.Th>Sidecar</SimpleTable.Th>
+          <SimpleTable.Th>Status</SimpleTable.Th>
+          <SimpleTable.Th>Source</SimpleTable.Th>
+          <SimpleTable.Th>Listeners</SimpleTable.Th>
+          <SimpleTable.Th>Policies</SimpleTable.Th>
+          <SimpleTable.Th aria-label="Actions" w={96} />
+        </SimpleTable.Tr>
+      </SimpleTable.Thead>
+      <SimpleTable.Tbody>
         {sidecars.map((sidecar) => {
           const features = usesConfigFile(sidecar) ? [] : configFeatures(sidecar.configuration, sidecar.bound_rules)
           return (
-            <Table.Tr key={sidecar.id}>
+            <SimpleTable.Tr key={sidecar.id}>
               {/* A hyphenated name is a legal break point, so a narrower cell
                   splits "payments-sidecar" across two lines. */}
-              <Table.Td miw={190}>
+              <SimpleTable.Td miw={190}>
                 <Text size="sm" fw={500}>
                   {sidecar.name}
                 </Text>
-              </Table.Td>
-              <Table.Td miw={200}>
+              </SimpleTable.Td>
+              <SimpleTable.Td miw={200}>
                 <SidecarStatusBadge sidecar={sidecar} />
-              </Table.Td>
-              <Table.Td miw={140}>
+              </SimpleTable.Td>
+              <SimpleTable.Td miw={140}>
                 <Badge variant="light" color="gray" fullLabel>
                   {usesConfigFile(sidecar) ? 'Config file' : 'Hoop'}
                 </Badge>
-              </Table.Td>
-              <Table.Td>
+              </SimpleTable.Td>
+              <SimpleTable.Td>
                 <Listeners sidecar={sidecar} getIcon={getIcon} />
-              </Table.Td>
-              <Table.Td miw={150}>
+              </SimpleTable.Td>
+              <SimpleTable.Td miw={150}>
                 {usesConfigFile(sidecar) ? (
                   <Text size="xs" fw={500} c="var(--hoop-text-faint)">
                     Not delivered
@@ -154,8 +154,8 @@ export default function SidecarsTable({ sidecars }) {
                     No policies configured
                   </Text>
                 )}
-              </Table.Td>
-              <Table.Td>
+              </SimpleTable.Td>
+              <SimpleTable.Td>
                 <Button
                   variant="subtle"
                   size="sm"
@@ -164,11 +164,11 @@ export default function SidecarsTable({ sidecars }) {
                 >
                   Edit
                 </Button>
-              </Table.Td>
-            </Table.Tr>
+              </SimpleTable.Td>
+            </SimpleTable.Tr>
           )
         })}
-      </Table.Tbody>
-    </Table>
+      </SimpleTable.Tbody>
+    </SimpleTable>
   )
 }

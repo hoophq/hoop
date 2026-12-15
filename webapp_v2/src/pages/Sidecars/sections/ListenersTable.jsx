@@ -5,7 +5,7 @@ import ActionIcon from '@/components/ActionIcon'
 import Tooltip from '@/components/Tooltip'
 import Badge from '@/components/Badge'
 import Button from '@/components/Button'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import TextInput from '@/components/TextInput'
 import EmptyState from '@/layout/EmptyState'
 import { useConnectionIconGetter } from '@/utils/connectionIcons'
@@ -138,26 +138,26 @@ export default function ListenersTable({ sidecar, onAdd, onEdit }) {
       ) : rows.length === 0 ? (
         <EmptyState compact title="No listeners match your search" description="Try clearing the search above." />
       ) : (
-        <Table scrollable verticalSpacing="md">
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th aria-label="Expand" w={40} />
-              <Table.Th>Name</Table.Th>
-              <Table.Th>Protocol</Table.Th>
-              <Table.Th>Listen</Table.Th>
-              <Table.Th>Upstream</Table.Th>
-              <Table.Th>Policies</Table.Th>
-              {editable && <Table.Th aria-label="Actions" w={96} />}
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
+        <SimpleTable legacyStandalone scrollable>
+          <SimpleTable.Thead>
+            <SimpleTable.Tr>
+              <SimpleTable.Th aria-label="Expand" w={40} />
+              <SimpleTable.Th>Name</SimpleTable.Th>
+              <SimpleTable.Th>Protocol</SimpleTable.Th>
+              <SimpleTable.Th>Listen</SimpleTable.Th>
+              <SimpleTable.Th>Upstream</SimpleTable.Th>
+              <SimpleTable.Th>Policies</SimpleTable.Th>
+              {editable && <SimpleTable.Th aria-label="Actions" w={96} />}
+            </SimpleTable.Tr>
+          </SimpleTable.Thead>
+          <SimpleTable.Tbody>
             {/* An array of two rows, not a fragment, so both stay direct
                 children of Tbody (pages/Settings/AuditLogs does the same). */}
             {rows.map(({ listener, index, label }) => {
               const open = expanded.has(index)
               return [
-                <Table.Tr key={`${label}-${index}`}>
-                  <Table.Td>
+                <SimpleTable.Tr key={`${label}-${index}`}>
+                  <SimpleTable.Td>
                     <Tooltip label={`${open ? 'Hide' : 'Show'} details for ${label}`}>
                       <ActionIcon
                         variant="subtle"
@@ -169,22 +169,22 @@ export default function ListenersTable({ sidecar, onAdd, onEdit }) {
                         {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                       </ActionIcon>
                     </Tooltip>
-                  </Table.Td>
-                  <Table.Td miw={140}>
+                  </SimpleTable.Td>
+                  <SimpleTable.Td miw={140}>
                     {/* An unnamed lane shows the name the daemon gives it, so
                         the row matches its own audit rows and log lines. */}
                     <Text size="sm" fw={600} c={listener.name ? undefined : 'dimmed'}>
                       {label}
                     </Text>
-                  </Table.Td>
-                  <Table.Td miw={140}>
+                  </SimpleTable.Td>
+                  <SimpleTable.Td miw={140}>
                     <ProtocolChip protocol={listener.protocol} getIcon={getIcon} />
-                  </Table.Td>
+                  </SimpleTable.Td>
                   {/* A floor, not a cap: past it the whole table scrolls. */}
-                  <Table.Td miw={170}>
+                  <SimpleTable.Td miw={170}>
                     <AddressChip value={listener.listen} inbound />
-                  </Table.Td>
-                  <Table.Td miw={200}>
+                  </SimpleTable.Td>
+                  <SimpleTable.Td miw={200}>
                     <Group gap="xs" wrap="nowrap">
                       <AddressChip value={listener.upstream} />
                       {/* A lane that accepts any upstream certificate must not look like one that checks. */}
@@ -194,29 +194,29 @@ export default function ListenersTable({ sidecar, onAdd, onEdit }) {
                         </Badge>
                       )}
                     </Group>
-                  </Table.Td>
-                  <Table.Td miw={150}>
+                  </SimpleTable.Td>
+                  <SimpleTable.Td miw={150}>
                     <PoliciesCell listener={listener} config={config} boundRules={sidecar.bound_rules} />
-                  </Table.Td>
+                  </SimpleTable.Td>
                   {editable && (
-                    <Table.Td>
+                    <SimpleTable.Td>
                       <Button variant="secondary" size="sm" onClick={() => onEdit(index)}>
                         Edit
                       </Button>
-                    </Table.Td>
+                    </SimpleTable.Td>
                   )}
-                </Table.Tr>,
+                </SimpleTable.Tr>,
                 open && (
-                  <Table.Tr key={`${label}-${index}-details`}>
-                    <Table.Td colSpan={columnCount} p={0}>
+                  <SimpleTable.Tr key={`${label}-${index}-details`}>
+                    <SimpleTable.Td colSpan={columnCount} p={0}>
                       <FeatureRules sidecar={sidecar} listener={listener} editable={editable} />
-                    </Table.Td>
-                  </Table.Tr>
+                    </SimpleTable.Td>
+                  </SimpleTable.Tr>
                 ),
               ]
             })}
-          </Table.Tbody>
-        </Table>
+          </SimpleTable.Tbody>
+        </SimpleTable>
       )}
     </Stack>
   )
