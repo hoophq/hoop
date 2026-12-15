@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useSidecarStore } from '@/stores/useSidecarStore'
+import { useUserStore } from '@/stores/useUserStore'
 import { showSnackbar } from '@/utils/snackbar'
 import { maskingAgentBlockers } from '@/utils/ruleSupport'
 import { DEFAULT_KEEP_LAST, MASK_STRATEGIES, SSH_ONLY_STRATEGY } from '@/pages/sidecarRuleVocabulary'
@@ -124,6 +125,9 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
   const agentBlocked = useMemo(() => rules.filter((r) => maskingAgentBlockers(r).length > 0), [rules])
   const agentBound = connectionIds.length > 0 || attributes.length > 0
   const writesAgentHalf = !sidecarOnly || agentBound
+  const isFreeLicense = useUserStore((s) => s.isFreeLicense)
+  // The free plan's agent half takes one entity type per rule.
+  const maxEntities = isFreeLicense && writesAgentHalf ? 1 : undefined
   // Saving a sidecar-only rule bound to agents adds the agent half: say so.
   const agentHalfDiffers = storedDiffers || (sidecarOnly && agentBound)
 
@@ -132,6 +136,14 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
   const save = async () => {
     if (!canSubmit) return false
     const checked = rulesToSave(rules, customEntities)
+    const over = maxEntities ? rules.findIndex((r) => r.match !== 'columns' && r.entities.length > maxEntities) : -1
+    if (over !== -1) {
+      showSnackbar({
+        level: 'error',
+        text: `Rule ${over + 1} has more entity types than the free plan allows with connections bound.`,
+      })
+      return false
+    }
     if (checked.error) {
       showSnackbar({ level: 'error', text: checked.error })
       return false
@@ -200,6 +212,7 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
     agentBound,
     agentHalfDiffers,
     writesAgentHalf,
+    maxEntities,
     canSubmit,
     submitting,
     save,

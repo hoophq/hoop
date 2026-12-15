@@ -111,6 +111,11 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, strategies, ss
               onChange={(v) => set({ entities: v })}
               renderOption={EntityOption}
               maxValues={maxEntities}
+              error={
+                maxEntities && rule.entities.length > maxEntities
+                  ? `With connections bound, the free plan takes ${maxEntities} entity type per rule. Keep one here, or remove the connections to keep this a sidecar-only rule.`
+                  : undefined
+              }
               searchable
               clearable
             />
@@ -224,7 +229,7 @@ export default function DataMaskingFields({ editor }) {
     agentBlocked,
     agentBound,
     agentHalfDiffers,
-    writesAgentHalf,
+    maxEntities,
   } = editor
   const isFreeLicense = useUserStore((s) => s.isFreeLicense)
   // Read once: clearing a binding while editing must not hide its section.
@@ -348,7 +353,7 @@ export default function DataMaskingFields({ editor }) {
               strategies={strategies}
               sshBound={sshBound}
               mcpBound={mcpBound}
-              maxEntities={isFreeLicense && writesAgentHalf ? 1 : undefined}
+              maxEntities={maxEntities}
               agents={agentsEnabled}
               removable={rules.length > 1}
               onChange={(next) => setRules(rules.map((r, j) => (j === i ? next : r)))}

@@ -80,9 +80,49 @@ func TestValidateComposedMasks(t *testing.T) {
 }
 
 func TestTheAdminsRuleDisplacesTheDefault(t *testing.T) {
-	def := models.BoundRule{RuleName: "hoop-default", ListenerName: "appdb"}
+	tpl, ok := masking.Default("postgres")
+	require.True(t, ok)
+	catalog, err := json.Marshal(tpl.Sidecar)
+	require.NoError(t, err)
+	def := models.BoundRule{RuleName: tpl.ID, ListenerName: "appdb", Spec: catalog}
 	own := models.BoundRule{RuleName: "own", ListenerName: "appdb"}
 	assert.Equal(t, []models.BoundRule{def}, withoutDisplacedDefaults([]models.BoundRule{def}))
 	assert.Equal(t, []models.BoundRule{own}, withoutDisplacedDefaults([]models.BoundRule{def, own}))
 	assert.Equal(t, []models.BoundRule{own}, withoutDisplacedDefaults([]models.BoundRule{own}))
+}
+
+func TestValidateComposedMasksReadsRulesAsTheMaskerDoes(t *testing.T) {
+	cfg := func(top, lane string) daemon.Config {
+		c := daemon.Config{PII: json.RawMessage(`{"entities":["EMAIL_ADDRESS"]}`)}
+		if top != "" {
+			c.Mask = &daemon.MaskConfig{Rules: json.RawMessage(top)}
+		}
+		l := daemon.ListenerConfig{Name: "appdb"}
+		if lane != "" {
+			l.Mask = &daemon.MaskConfig{}
+			require.NoError(t, json.Unmarshal([]byte(lane), l.Mask))
+		}
+		c.Listeners = []daemon.ListenerConfig{l}
+		return c
+	}
+	bad := `[{"name":"a","entities":["BR_CPF"]}]`
+	assert.Error(t, validateComposedMasks(cfg(bad, `{}`)), "mask: {} inherits the top-level rules")
+	assert.NoError(t, validateComposedMasks(cfg(bad, `{"rules":[]}`)), "rules: [] opts out")
+	assert.NoError(t, validateComposedMasks(cfg(bad, `{"enabled":false}`)), "enabled: false opts out")
+	assert.Error(t, validateComposedMasks(cfg("", `{"rules":[{"name":"a","entity":"BR_CPF"}]}`)), "the legacy spelling counts")
+	assert.Error(t, validateComposedMasks(cfg("", `{"rules":[{"name":"a","entity":"EMAIL_ADDRESS"},{"name":"b","entities":["EMAIL_ADDRESS"]}]}`)))
+	assert.NoError(t, validateComposedMasks(cfg("", `{"rules":[{"name":"c","columns":["ssn"],"entities":["US_SSN"]},{"name":"d","entities":["EMAIL_ADDRESS"]},{"name":"e","columns":["mail"],"entities":["EMAIL_ADDRESS"]}]}`)),
+		"a column rule's entity is a label")
+}
+
+func TestOnlyAnUnchangedDefaultIsDisplaced(t *testing.T) {
+	tpl, ok := masking.Default("postgres")
+	require.True(t, ok)
+	catalog, err := json.Marshal(tpl.Sidecar)
+	require.NoError(t, err)
+	def := models.BoundRule{RuleName: tpl.ID, ListenerName: "appdb", Spec: catalog}
+	edited := models.BoundRule{RuleName: tpl.ID, ListenerName: "appdb", Spec: json.RawMessage(`{"rules":[{"name":"x","entities":["JWT"]}]}`)}
+	own := models.BoundRule{RuleName: "own", ListenerName: "appdb"}
+	assert.Equal(t, []models.BoundRule{own}, withoutDisplacedDefaults([]models.BoundRule{def, own}))
+	assert.Equal(t, []models.BoundRule{edited, own}, withoutDisplacedDefaults([]models.BoundRule{edited, own}))
 }

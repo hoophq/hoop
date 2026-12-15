@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Box, Group, ScrollArea, Stack, Text, Title } from '@mantine/core'
+import { Alert, Box, Group, ScrollArea, Stack, Text, Title } from '@mantine/core'
 import { ArrowLeft } from 'lucide-react'
 import Button from '@/components/Button'
 import FreeLicenseCallout from '@/components/FreeLicenseCallout'
@@ -63,6 +63,13 @@ function TemplateModal({ template, onClose, existing, atFreeLimit }) {
             label="Listeners"
             description="The listeners that hold this data. Leave it empty to add the rule without one."
           />
+        )}
+        {!existing && targets.length > 0 && (
+          <Alert color="yellow" title="This rule replaces what these listeners mask today">
+            On each listener you picked, this rule takes the place of the rules it runs now, including Hoop&apos;s
+            default (email, phone, cards, bank accounts and credentials). Types this rule does not name stop being
+            masked there. Customize it to add them.
+          </Alert>
         )}
         {atFreeLimit && !existing && (
           <Text size="sm" c="dimmed">

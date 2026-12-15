@@ -137,6 +137,9 @@ func detectorCovers(pii json.RawMessage, spec json.RawMessage) bool {
 		return false
 	}
 	for _, r := range s.Rules {
+		if len(r.Columns) > 0 {
+			continue // a column rule runs no detector; its entity is a label
+		}
 		for _, e := range r.Entities {
 			if len(section.Entities) > 0 && !slices.Contains(section.Entities, e) {
 				return false
@@ -174,10 +177,12 @@ func pruneRemovedMaskDefaultsTx(tx *gorm.DB, org uuid.UUID, sc *models.Sidecar, 
 		if err != nil {
 			return err
 		}
+		// Only the plane's own, unchanged default is dropped. An edited one
+		// is the admin's: the write's checks refuse the narrowing instead.
 		covered := true
 		if spec, _, err := defaultMaskSpecTx(tx, sc.OrgID, tpl); err != nil {
 			return err
-		} else if spec != nil {
+		} else if spec != nil && isUnchangedDefaultSpec(tpl.ID, spec) {
 			covered = detectorCovers(sc.Configuration.PII, spec)
 		}
 		for _, t := range targets {
@@ -294,11 +299,21 @@ func IsUnchangedDefaultMask(r *models.DataMaskingRule) bool {
 		if len(r.SupportedEntityTypes) > 0 || len(r.CustomEntityTypes) > 0 || r.ScoreThreshold != nil {
 			return false
 		}
-		var s masking.Spec
-		if err := json.Unmarshal(r.SidecarSpec, &s); err != nil {
-			return false
-		}
-		return sameJSON(s, tpl.Sidecar)
+		return isUnchangedDefaultSpec(r.Name, r.SidecarSpec)
 	}
 	return false
+}
+
+// isUnchangedDefaultSpec reports whether name is a catalog default and spec
+// is that default's sidecar half as the catalog writes it.
+func isUnchangedDefaultSpec(name string, spec json.RawMessage) bool {
+	tpl, ok := masking.DefaultByID(name)
+	if !ok {
+		return false
+	}
+	var s masking.Spec
+	if err := json.Unmarshal(spec, &s); err != nil {
+		return false
+	}
+	return sameJSON(s, tpl.Sidecar)
 }

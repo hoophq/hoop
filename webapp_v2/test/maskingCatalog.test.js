@@ -77,7 +77,18 @@ describe('data masking catalog', () => {
       { sidecar_id: 's2', listener_name: 'api' },
     ]
     expect(decodeTargets(encodeTargets(targets))).toEqual(targets)
+    const odd = [
+      { sidecar_id: 's1', listener_name: 'pg~replica' },
+      { sidecar_id: 's1', listener_name: 'pg' },
+      { sidecar_id: 's1', listener_name: 'a,b' },
+      { sidecar_id: 's1', listener_name: 'bancodados-são-paulo' },
+    ]
+    const url = new URLSearchParams({ targets: encodeTargets(odd) }).toString()
+    expect(decodeTargets(new URLSearchParams(url).get('targets'))).toEqual(odd)
     expect(decodeTargets(null)).toEqual([])
-    expect(decodeTargets('s1~,~x,broken')).toEqual([])
+    expect(decodeTargets('s1~a,broken')).toEqual([])
+    expect(decodeTargets('[{"sidecar_id":"s1"},{"sidecar_id":"s1","listener_name":"x"}]')).toEqual([
+      { sidecar_id: 's1', listener_name: 'x' },
+    ])
   })
 })

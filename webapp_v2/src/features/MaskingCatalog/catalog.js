@@ -67,17 +67,23 @@ export function templatePayload(t, { targets = [] } = {}) {
   return { ...templateToRule(t), sidecar_targets: targets }
 }
 
-// The listeners picked in the gallery, carried to the form by Customize:
-// `targets=<sidecar id>~<listener>,...`. Names hold no comma or tilde.
+// The listeners picked in the gallery, carried to the form by Customize as
+// JSON in `targets=`: a listener name may hold any character.
 export const encodeTargets = (targets) =>
-  targets.map((t) => `${t.sidecar_id}~${t.listener_name}`).join(',')
+  JSON.stringify(targets.map((t) => ({ sidecar_id: t.sidecar_id, listener_name: t.listener_name })))
 
-export const decodeTargets = (raw) =>
-  (raw ?? '')
-    .split(',')
-    .map((pair) => pair.split('~'))
-    .filter(([sidecar, listener]) => sidecar && listener)
-    .map(([sidecar_id, listener_name]) => ({ sidecar_id, listener_name }))
+export function decodeTargets(raw) {
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((t) => t && typeof t.sidecar_id === 'string' && t.sidecar_id && typeof t.listener_name === 'string' && t.listener_name)
+      .map((t) => ({ sidecar_id: t.sidecar_id, listener_name: t.listener_name }))
+  } catch {
+    return []
+  }
+}
 
 // A SidecarTargetPicker listenerBlocked for a template: a listener of a
 // protocol the template does not run on is offered disabled, with the reason.

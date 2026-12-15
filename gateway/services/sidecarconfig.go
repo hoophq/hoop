@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/sidecar/daemon"
-	"github.com/hoophq/hoop/sidecar/masking"
 	"github.com/hoophq/hoop/sidecar/policy"
 	"gorm.io/gorm"
 )
@@ -46,17 +45,18 @@ func ComposeSidecarConfigurationFrom(sc *models.Sidecar, bound models.SidecarBou
 	return foldSidecarRules(daemon.Config(sc.Configuration), bound.Guardrails, bound.Masking, bound.Analyzers)
 }
 
-// withoutDisplacedDefaults drops the catalog's default mask rules from a lane
-// that has another mask rule bound. The admin's rule is the lane's masking
-// decision, as a lane that already masks gets no default: kept, the default
-// would claim the same entity types (the sidecar refuses two rules for one
-// type) and count toward the plan's per-sidecar cap. The binding stays, so
-// the default serves again when the admin's rule is unbound.
+// withoutDisplacedDefaults drops an UNCHANGED catalog default mask rule from
+// a lane that has another mask rule bound. The admin's rule is the lane's
+// masking decision, as a lane that already masks gets no default: kept, the
+// default would claim the same entity types (the sidecar refuses two rules
+// for one type) and count toward the plan's per-sidecar cap. The binding
+// stays, so the default serves again when the admin's rule is unbound.
+//
+// A default an admin edited is theirs: it is composed and validated like any
+// rule. An admin who binds an exact catalog copy next to another rule gets
+// the fallback behaviour; the binding records no origin to tell them apart.
 func withoutDisplacedDefaults(bound []models.BoundRule) []models.BoundRule {
-	isDefault := func(b models.BoundRule) bool {
-		_, ok := masking.DefaultByID(b.RuleName)
-		return ok
-	}
+	isDefault := func(b models.BoundRule) bool { return isUnchangedDefaultSpec(b.RuleName, b.Spec) }
 	if !slices.ContainsFunc(bound, func(b models.BoundRule) bool { return !isDefault(b) }) {
 		return bound
 	}
@@ -476,32 +476,45 @@ func CheckComposedSidecarConfiguration(db *gorm.DB, sc *models.Sidecar) error {
 // load, and with it the whole document: two rules for one entity type, or a
 // type the pii section's detector does not run (sidecar/pii/alcatraz,
 // BuildMasker). The masker is a nested module the plane does not link, so
-// this mirrors those two checks; the others need the detector itself.
+// this mirrors those two checks, as the masker reads a rule: the deprecated
+// `entity` spelling counts, and a column rule needs no detector (its entity
+// is a label). The other checks need the detector itself.
 func validateComposedMasks(cfg daemon.Config) error {
 	var problems []string
 	for _, l := range cfg.Listeners {
-		block := l.Mask
-		if block == nil {
-			block = cfg.Mask
-		}
+		block := effectiveMask(cfg.Mask, l.Mask)
 		if block == nil || len(block.Rules) == 0 {
 			continue
 		}
 		var rules []struct {
 			Name     string   `json:"name"`
+			Entity   string   `json:"entity"`
 			Entities []string `json:"entities"`
+			Columns  []string `json:"columns"`
 		}
 		if err := json.Unmarshal(block.Rules, &rules); err != nil {
 			continue // the shape is the plugin's; other checks own it
 		}
 		owner := map[string]string{}
 		for _, r := range rules {
-			spec, err := json.Marshal(map[string]any{"rules": []any{map[string]any{"entities": r.Entities}}})
+			if len(r.Columns) > 0 {
+				continue
+			}
+			ents := r.Entities
+			if r.Entity != "" {
+				if len(ents) > 0 {
+					problems = append(problems, fmt.Sprintf(
+						"listener %q: mask rule %q sets both entity and entities", l.Name, r.Name))
+					continue
+				}
+				ents = []string{r.Entity}
+			}
+			spec, err := json.Marshal(map[string]any{"rules": []any{map[string]any{"entities": ents}}})
 			if err == nil && !detectorCovers(cfg.PII, spec) {
 				problems = append(problems, fmt.Sprintf(
 					"listener %q: mask rule %q names an entity type the pii section does not detect", l.Name, r.Name))
 			}
-			for _, e := range r.Entities {
+			for _, e := range ents {
 				if prev, dup := owner[e]; dup {
 					problems = append(problems, fmt.Sprintf(
 						"listener %q: entity %q is masked by both %q and %q", l.Name, e, prev, r.Name))
@@ -515,6 +528,28 @@ func validateComposedMasks(cfg daemon.Config) error {
 		return errors.New(strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+// effectiveMask is the block a lane runs, as the daemon resolves it: the
+// lane's own when it sets `rules` (an explicit `enabled: false` is `rules:
+// []`), else the top-level one, read the same way.
+func effectiveMask(top, lane *daemon.MaskConfig) *daemon.MaskConfig {
+	read := func(m *daemon.MaskConfig) *daemon.MaskConfig {
+		if m == nil {
+			return nil
+		}
+		if m.Enabled != nil && !*m.Enabled {
+			return &daemon.MaskConfig{Rules: json.RawMessage("[]")}
+		}
+		if m.Rules == nil {
+			return nil
+		}
+		return m
+	}
+	if b := read(lane); b != nil {
+		return b
+	}
+	return read(top)
 }
 
 // reportedVersion is the release the sidecar last reported, or empty.
