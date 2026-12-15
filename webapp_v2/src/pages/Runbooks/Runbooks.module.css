@@ -116,17 +116,6 @@
   text-decoration: underline;
 }
 
-.pickerRow {
-  display: block;
-  width: 100%;
-  padding: var(--mantine-spacing-smAlt) var(--mantine-spacing-sm);
-}
-
-.pickerRow:hover,
-.pickerRow[data-selected] {
-  background: var(--hoop-surface-muted);
-}
-
 .floatTop,
 .floatBottom {
   position: absolute;

@@ -1,14 +1,19 @@
 import { useEffect, useMemo } from 'react'
-import { Box, Group, Image, Loader, ScrollArea, Stack, Text, UnstyledButton } from '@mantine/core'
-import { ChevronRight, Search } from 'lucide-react'
+import { Box, Group, Image, Loader, ScrollArea, Stack, Text } from '@mantine/core'
+import { Search } from 'lucide-react'
 import Badge from '@/components/Badge'
 import Modal from '@/components/Modal'
+import Table from '@/components/Table'
 import TextInput from '@/components/TextInput'
 import { useInfiniteScroll } from '@/hooks/useInfiniteScroll'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
 import { useConnectionIconGetter } from '@/utils/connectionIcons'
 import { canRunRunbooks } from '@/utils/connectionPolicy'
-import classes from '../Runbooks.module.css'
+
+const COLUMNS = [
+  { key: 'name', label: 'Resource Role', width: 'minmax(0, 1fr)' },
+  { key: 'state', label: 'State', width: 'max-content', align: 'end', labelHidden: true },
+]
 
 export default function RolePicker({ opened, onClose, selectedName, onSelect }) {
   const roles = usePaginatedConnections({ pageSize: 50 })
@@ -35,52 +40,50 @@ export default function RolePicker({ opened, onClose, selectedName, onSelect }) 
           data-autofocus
         />
         <ScrollArea.Autosize mah={360} type="auto">
-          <Stack gap={4} role="listbox" aria-label="Resource roles">
-            {valid.map((role) => {
-              const selected = role.name === selectedName
-              return (
-                <UnstyledButton
-                  key={role.id || role.name}
-                  className={classes.pickerRow}
-                  data-selected={selected || undefined}
-                  role="option"
-                  aria-selected={selected}
-                  onClick={() => onSelect(role)}
-                >
-                  <Group gap="sm" wrap="nowrap">
-                    <Image src={iconFor(role)} alt="" w={16} h={16} />
-                    <Stack gap={0} flex={1} miw={0}>
-                      <Text size="sm" truncate>
-                        {role.name}
-                      </Text>
-                      {role.status === 'offline' && (
-                        <Text size="xs" c="dimmed">
-                          Offline
-                        </Text>
+          {valid.length > 0 && (
+            <Table columns={COLUMNS} header={false} aria-label="Resource roles">
+              {valid.map((role) => {
+                const selected = role.name === selectedName
+                return (
+                  <Table.Row key={role.id || role.name} selected={selected} onClick={() => onSelect(role)}>
+                    <Table.Cell column="name">
+                      <Group gap="sm" wrap="nowrap">
+                        <Image src={iconFor(role)} w={20} h={20} fit="contain" alt="" />
+                        <Stack gap={0} miw={0}>
+                          <Text fw={600} truncate>
+                            {role.name}
+                          </Text>
+                          {role.status === 'offline' && (
+                            <Text size="xs" c="dimmed">
+                              Offline
+                            </Text>
+                          )}
+                        </Stack>
+                      </Group>
+                    </Table.Cell>
+                    <Table.Cell column="state">
+                      {selected && (
+                        <Badge color="indigo" variant="light" tt="none">
+                          Selected
+                        </Badge>
                       )}
-                    </Stack>
-                    {selected && (
-                      <Badge color="indigo" variant="light" tt="none">
-                        Selected
-                      </Badge>
-                    )}
-                    <ChevronRight size={16} aria-hidden />
-                  </Group>
-                </UnstyledButton>
-              )
-            })}
-            {!roles.loading && !roles.hasMore && valid.length === 0 && (
-              <Text size="sm" c="dimmed" ta="center" py="lg">
-                No resource roles found
-              </Text>
-            )}
-            {roles.loading && (
-              <Group justify="center" py="sm">
-                <Loader size="xs" />
-              </Group>
-            )}
-            <Box ref={sentinel} h={1} />
-          </Stack>
+                    </Table.Cell>
+                  </Table.Row>
+                )
+              })}
+            </Table>
+          )}
+          {!roles.loading && !roles.hasMore && valid.length === 0 && (
+            <Text size="sm" c="dimmed" ta="center" py="lg">
+              No resource roles found
+            </Text>
+          )}
+          {roles.loading && (
+            <Group justify="center" py="sm">
+              <Loader size="xs" />
+            </Group>
+          )}
+          <Box ref={sentinel} h={1} />
         </ScrollArea.Autosize>
       </Stack>
     </Modal>

@@ -5,6 +5,7 @@ import ActionIcon from '@/components/ActionIcon'
 import Badge from '@/components/Badge'
 import Button from '@/components/Button'
 import ConfirmDialog from '@/components/ConfirmDialog'
+import List from '@/components/List'
 import Modal from '@/components/Modal'
 import Tabs from '@/components/Tabs'
 import TextInput from '@/components/TextInput'
@@ -29,27 +30,31 @@ const ERROR_BADGES = {
 
 function Row({ item, iconFor, children }) {
   return (
-    <Group className={classes.summaryRow} justify="space-between" wrap="nowrap" gap="md">
-      <Group gap="sm" wrap="nowrap" miw={0}>
-        <Image src={iconFor(item)} alt="" w={20} h={20} />
-        <Stack gap={0} miw={0}>
-          <Text size="sm" fw={500} truncate>
-            {item.name}
-          </Text>
-          <Text size="xs" c="dimmed">
-            {item.subtype}
-          </Text>
-          {item.errorMessage && (
-            <Text size="xs" c="dimmed" lineClamp={2}>
-              {item.errorMessage}
+    <List.Row>
+      <List.Cell>
+        <Group gap="sm" wrap="nowrap" miw={0}>
+          <Image src={iconFor(item)} w={20} h={20} fit="contain" alt="" />
+          <Stack gap={0} miw={0}>
+            <Text fw={600} truncate>
+              {item.name}
             </Text>
-          )}
-        </Stack>
-      </Group>
-      <Group gap="sm" wrap="nowrap">
-        {children}
-      </Group>
-    </Group>
+            <Text size="xs" c="dimmed">
+              {item.subtype}
+            </Text>
+            {item.errorMessage && (
+              <Text size="xs" c="dimmed" lineClamp={2}>
+                {item.errorMessage}
+              </Text>
+            )}
+          </Stack>
+        </Group>
+      </List.Cell>
+      <List.Cell>
+        <Group gap="sm" wrap="nowrap">
+          {children}
+        </Group>
+      </List.Cell>
+    </List.Row>
   )
 }
 
@@ -158,7 +163,7 @@ export default function ExecutionSummary() {
         </Group>
 
         {running && (
-          <Stack gap="sm" px="lgAlt" py="md" className={classes.summaryRow}>
+          <Stack gap="sm" px="lgAlt" py="md" className={classes.progress}>
             <Group justify="space-between">
               <Text size="sm" fw={500}>{`Running ${runningCount} of ${total}`}</Text>
               <Group gap="xs">
@@ -172,14 +177,19 @@ export default function ExecutionSummary() {
           </Stack>
         )}
 
-        {running &&
-          runningItems.map((item) => (
-            <Row key={item.name} item={item} iconFor={iconFor}>
-              <Badge variant="inactive" tt="none" leftSection={<Loader size={10} />}>
-                Running
-              </Badge>
-            </Row>
-          ))}
+        {running && runningItems.length > 0 && (
+          <Box px="lgAlt" pb="lgAlt">
+            <List aria-label="Running">
+              {runningItems.map((item) => (
+                <Row key={item.name} item={item} iconFor={iconFor}>
+                  <Badge variant="inactive" tt="none" leftSection={<Loader size={10} />}>
+                    Running
+                  </Badge>
+                </Row>
+              ))}
+            </List>
+          </Box>
+        )}
 
         {!running && (
           <Box px="lgAlt" pb="lgAlt">
@@ -189,25 +199,35 @@ export default function ExecutionSummary() {
                 <Tabs.Tab value="error">{`Error (${errorItems.length})`}</Tabs.Tab>
               </Tabs.List>
               <Tabs.Panel value="success">
-                {successItems.length === 0 && <Empty text="No successful executions yet" />}
-                {successItems.map((item) => (
-                  <Row key={item.name} item={item} iconFor={iconFor}>
-                    {item.status === STATUS.WAITING_REVIEW && (
-                      <StatusBadge variant="warning" icon={Info} label="Approval Required" />
-                    )}
-                    {item.stillRunning && <StatusBadge variant="inactive" icon={Clock} label="Still running" />}
-                    <OpenSession sessionId={item.sessionId} />
-                  </Row>
-                ))}
+                {successItems.length === 0 ? (
+                  <Empty text="No successful executions yet" />
+                ) : (
+                  <List mt="md">
+                    {successItems.map((item) => (
+                      <Row key={item.name} item={item} iconFor={iconFor}>
+                        {item.status === STATUS.WAITING_REVIEW && (
+                          <StatusBadge variant="warning" icon={Info} label="Approval Required" />
+                        )}
+                        {item.stillRunning && <StatusBadge variant="inactive" icon={Clock} label="Still running" />}
+                        <OpenSession sessionId={item.sessionId} />
+                      </Row>
+                    ))}
+                  </List>
+                )}
               </Tabs.Panel>
               <Tabs.Panel value="error">
-                {errorItems.length === 0 && <Empty text="No errors" />}
-                {errorItems.map((item) => (
-                  <Row key={item.name} item={item} iconFor={iconFor}>
-                    <StatusBadge {...(ERROR_BADGES[item.status] || ERROR_BADGES[STATUS.ERROR])} />
-                    {item.sessionId && <OpenSession sessionId={item.sessionId} />}
-                  </Row>
-                ))}
+                {errorItems.length === 0 ? (
+                  <Empty text="No errors" />
+                ) : (
+                  <List mt="md">
+                    {errorItems.map((item) => (
+                      <Row key={item.name} item={item} iconFor={iconFor}>
+                        <StatusBadge {...(ERROR_BADGES[item.status] || ERROR_BADGES[STATUS.ERROR])} />
+                        {item.sessionId && <OpenSession sessionId={item.sessionId} />}
+                      </Row>
+                    ))}
+                  </List>
+                )}
               </Tabs.Panel>
             </Tabs>
           </Box>

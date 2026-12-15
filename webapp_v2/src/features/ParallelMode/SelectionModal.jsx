@@ -5,6 +5,7 @@ import Badge from '@/components/Badge'
 import Button from '@/components/Button'
 import Checkbox from '@/components/Checkbox'
 import Modal from '@/components/Modal'
+import Table from '@/components/Table'
 import TextInput from '@/components/TextInput'
 import { useInfiniteScroll } from '@/hooks/useInfiniteScroll'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
@@ -13,29 +14,46 @@ import { MIN_ROLES, SOURCE_BADGE, plural, validForParallel } from './helpers'
 import { useParallelModeStore } from './store'
 import classes from './ParallelMode.module.css'
 
-function RoleRow({ role, checked, badge, onToggle, iconFor }) {
+const COLUMNS = [
+  { key: 'check', label: 'Select', width: 'max-content', labelHidden: true, control: 'checkbox' },
+  { key: 'name', label: 'Resource Role', width: 'minmax(0, 1fr)' },
+  { key: 'source', label: 'Source', width: 'max-content', align: 'end', labelHidden: true },
+]
+
+function RoleRows({ roles, checked, badgeFor, onToggle, iconFor, label }) {
+  if (!roles.length) return null
   return (
-    <UnstyledButton
-      className={classes.row}
-      data-checked={checked || undefined}
-      onClick={() => onToggle(role)}
-      role="checkbox"
-      aria-checked={checked}
-      aria-label={`${role.name}${badge ? `, ${badge.toLowerCase()}` : ''}`}
-    >
-      <Group gap="sm" wrap="nowrap">
-        <Image src={iconFor(role)} alt="" w={16} h={16} />
-        <Text size="sm" fw={500} flex={1} truncate>
-          {role.name}
-        </Text>
-        {badge && (
-          <Badge color="indigo" variant="light" tt="none" aria-hidden>
-            {badge}
-          </Badge>
-        )}
-        <Checkbox checked={checked} readOnly tabIndex={-1} aria-hidden />
-      </Group>
-    </UnstyledButton>
+    <Table columns={COLUMNS} header={false} aria-label={label}>
+      {roles.map((role) => {
+        const badge = badgeFor(role)
+        return (
+          <Table.Row key={role.name} selected={checked} onClick={() => onToggle(role)}>
+            <Table.Cell column="check">
+              <Checkbox
+                checked={checked}
+                onChange={() => onToggle(role)}
+                aria-label={`${role.name}${badge ? `, ${badge.toLowerCase()}` : ''}`}
+              />
+            </Table.Cell>
+            <Table.Cell column="name">
+              <Group gap="sm" wrap="nowrap">
+                <Image src={iconFor(role)} w={20} h={20} fit="contain" alt="" />
+                <Text fw={600} truncate>
+                  {role.name}
+                </Text>
+              </Group>
+            </Table.Cell>
+            <Table.Cell column="source">
+              {badge && (
+                <Badge color="indigo" variant="light" tt="none">
+                  {badge}
+                </Badge>
+              )}
+            </Table.Cell>
+          </Table.Row>
+        )
+      })}
+    </Table>
   )
 }
 
@@ -121,11 +139,16 @@ export default function SelectionModal() {
                 onToggle={() => setExpanded((e) => ({ ...e, selected: !e.selected }))}
               />
             )}
-            {twoSections &&
-              expanded.selected &&
-              selected.map((role) => (
-                <RoleRow key={`s-${role.name}`} role={role} checked badge={badgeFor(role)} onToggle={toggle} iconFor={iconFor} />
-              ))}
+            {twoSections && expanded.selected && (
+              <RoleRows
+                roles={selected}
+                checked
+                badgeFor={badgeFor}
+                onToggle={toggle}
+                iconFor={iconFor}
+                label="Selected resource roles"
+              />
+            )}
             {twoSections && (
               <SectionToggle
                 label="All resource roles"
@@ -133,10 +156,16 @@ export default function SelectionModal() {
                 onToggle={() => setExpanded((e) => ({ ...e, all: !e.all }))}
               />
             )}
-            {allOpen &&
-              rows.map((role) => (
-                <RoleRow key={role.name} role={role} checked={false} badge={badgeFor(role)} onToggle={toggle} iconFor={iconFor} />
-              ))}
+            {allOpen && (
+              <RoleRows
+                roles={rows}
+                checked={false}
+                badgeFor={badgeFor}
+                onToggle={toggle}
+                iconFor={iconFor}
+                label="All resource roles"
+              />
+            )}
             {allOpen && empty && (
               <Text size="sm" c="dimmed" ta="center" py="lg" role="status">
                 {empty}
