@@ -501,10 +501,8 @@ func validateComposedMasks(cfg daemon.Config) error {
 			continue // the shape is the plugin's; other checks own it
 		}
 		owner := map[string]string{}
+		byColumn := map[string]string{}
 		for _, r := range rules {
-			if len(r.Columns) > 0 {
-				continue
-			}
 			ents := r.Entities
 			if r.Entity != "" {
 				if len(ents) > 0 {
@@ -513,6 +511,27 @@ func validateComposedMasks(cfg daemon.Config) error {
 					continue
 				}
 				ents = []string{r.Entity}
+			}
+			if len(r.Columns) > 0 {
+				// A column rule runs no detector; its one entity is a label.
+				if len(ents) > 1 {
+					problems = append(problems, fmt.Sprintf(
+						"listener %q: mask rule %q names %d entities beside columns; name one or none", l.Name, r.Name, len(ents)))
+				}
+				for _, col := range r.Columns {
+					key := strings.ToLower(strings.TrimSpace(col))
+					if key == "" {
+						problems = append(problems, fmt.Sprintf("listener %q: mask rule %q has an empty column name", l.Name, r.Name))
+						continue
+					}
+					if prev, dup := byColumn[key]; dup {
+						problems = append(problems, fmt.Sprintf(
+							"listener %q: column %q is masked by both %q and %q", l.Name, key, prev, r.Name))
+						continue
+					}
+					byColumn[key] = r.Name
+				}
+				continue
 			}
 			spec, err := json.Marshal(map[string]any{"rules": []any{map[string]any{"entities": ents}}})
 			if err == nil && !detectorCovers(cfg.PII, spec) {

@@ -182,14 +182,16 @@ func pruneRemovedMaskDefaultsTx(tx *gorm.DB, org uuid.UUID, sc *models.Sidecar, 
 		if err != nil {
 			return err
 		}
-		// Only the plane's own, unchanged default is dropped. An edited one
-		// is the admin's: the write's checks refuse the narrowing instead.
-		covered := true
-		if spec, _, err := defaultMaskSpecTx(tx, sc.OrgID, tpl); err != nil {
+		// Only the plane's own, unchanged default is pruned. An edited one is
+		// the admin's: the write's binding checks accept or refuse the change.
+		spec, _, err := defaultMaskSpecTx(tx, sc.OrgID, tpl)
+		if err != nil {
 			return err
-		} else if spec != nil && isUnchangedDefaultSpec(tpl.ID, spec) {
-			covered = detectorCovers(sc.Configuration.PII, spec)
 		}
+		if spec == nil || !isUnchangedDefaultSpec(tpl.ID, spec) {
+			continue
+		}
+		covered := detectorCovers(sc.Configuration.PII, spec)
 		for _, t := range targets {
 			if t.SidecarID != sc.ID {
 				continue

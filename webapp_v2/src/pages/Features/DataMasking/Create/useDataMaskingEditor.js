@@ -87,6 +87,13 @@ function rulesToSpec(rules, sshBound) {
   return { rules: out }
 }
 
+// The free plan's one-entity limit is the agent half's. A rule that started
+// sidecar-only writes one only because agents were bound to it.
+export const entityLimitHint = (sidecarOnly) =>
+  sidecarOnly
+    ? 'With agent connections or attributes bound, the free plan takes one entity type per rule. Keep one type, or remove those bindings to keep it sidecar-only.'
+    : 'The free plan takes one entity type per rule. Keep one type.'
+
 // Shared by the rule page and the sidecar dialog. `targets` seeds a new rule's listeners.
 export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed = [], onSaved, onDeleted }) {
   const submitting = useDataMaskingStore((s) => s.submitting)
@@ -138,10 +145,7 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
     const checked = rulesToSave(rules, customEntities)
     const over = maxEntities ? rules.findIndex((r) => r.match !== 'columns' && r.entities.length > maxEntities) : -1
     if (over !== -1) {
-      showSnackbar({
-        level: 'error',
-        text: `Rule ${over + 1} has more entity types than the free plan allows with connections bound.`,
-      })
+      showSnackbar({ level: 'error', text: `Rule ${over + 1}: ${entityLimitHint(sidecarOnly)}` })
       return false
     }
     if (checked.error) {
@@ -166,6 +170,8 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
       sidecar_targets: targets,
     }
     if (scoreThreshold !== '') payload.score_threshold = Number(scoreThreshold) / 100
+    // A sidecar-only rule that gains an agent half takes the new-rule threshold.
+    else if (sidecarOnly && writesAgentHalf) payload.score_threshold = 0.85
     const { ok, error } = isEdit ? await updateRule(id, payload) : await createRule(payload)
     if (ok) {
       showSnackbar({ level: 'success', text: isEdit ? 'Rule updated.' : 'Rule created.' })
@@ -212,6 +218,7 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
     agentBound,
     agentHalfDiffers,
     writesAgentHalf,
+    sidecarOnly,
     maxEntities,
     canSubmit,
     submitting,

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Alert, Box, Group, ScrollArea, Stack, Text, Title } from '@mantine/core'
+import { Box, Group, ScrollArea, Stack, Text, Title } from '@mantine/core'
 import { ArrowLeft } from 'lucide-react'
+import Alert from '@/components/Alert'
 import Button from '@/components/Button'
 import FreeLicenseCallout from '@/components/FreeLicenseCallout'
 import Modal from '@/components/Modal'
@@ -11,6 +12,7 @@ import MaskingGallery from '@/features/MaskingCatalog/MaskingGallery'
 import MaskingTemplateDetail from '@/features/MaskingCatalog/MaskingTemplateDetail'
 import {
   TEMPLATES,
+  activeDefaultTargets,
   countsTowardFreePlan,
   encodeTargets,
   templateListenerBlocked,
@@ -68,12 +70,13 @@ function TemplateModal({ template, onClose, existing, atFreeLimit, defaultTarget
           />
         )}
         {!existing && targets.length > 0 && (
-          <Alert color="yellow" title="This rule replaces what these listeners mask today">
-            On each listener you picked, this rule takes the place of the mask rules it runs now
+          <Alert color="yellow" title="This rule can replace masking on these listeners">
+            On each listener you picked, this rule replaces the listener&apos;s own or inherited mask block
             {replacesDefault
-              ? ", including Hoop's default (email, phone, cards, bank accounts and credentials)"
+              ? " and Hoop's default (email, phone, cards, bank accounts and credentials), which it runs now"
               : ''}
-            . Types this rule does not name stop being masked there. Customize it to add them.
+            . Other rules bound there stay. Types covered only by what it replaces stop being masked; Customize it
+            to add them.
           </Alert>
         )}
         {atFreeLimit && !existing && (
@@ -155,7 +158,7 @@ function Gallery() {
           onClose={() => setSelected(null)}
           existing={byName.get(selected.id)}
           atFreeLimit={isFreeLicense && list.filter(countsTowardFreePlan).length >= 1}
-          defaultTargets={list.filter((r) => r.catalog_default).flatMap((r) => r.sidecar_targets ?? [])}
+          defaultTargets={activeDefaultTargets(list)}
         />
       )}
     </Stack>

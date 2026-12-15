@@ -93,3 +93,14 @@ export const templateListenerBlocked = (t) => (_sc, l) =>
 // The free plan's one Data Masking rule: a default the control plane bound to
 // a new listener, unedited, does not count (the API marks it catalog_default).
 export const countsTowardFreePlan = (rule) => !rule.catalog_default
+
+// The listeners where Hoop's default is active: bound, and with no other
+// mask rule bound there (that rule displaces it).
+const targetKey = (t) => `${t.sidecar_id}\u0000${t.listener_name}`
+export function activeDefaultTargets(list) {
+  const others = new Set(list.filter((r) => !r.catalog_default).flatMap((r) => (r.sidecar_targets ?? []).map(targetKey)))
+  return list
+    .filter((r) => r.catalog_default)
+    .flatMap((r) => r.sidecar_targets ?? [])
+    .filter((t) => !others.has(targetKey(t)))
+}

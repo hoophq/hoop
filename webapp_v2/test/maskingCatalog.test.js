@@ -94,4 +94,15 @@ describe('data masking catalog', () => {
       { sidecar_id: 's1', listener_name: 'x' },
     ])
   })
+
+  it('names the default only where it is active', async () => {
+    const { activeDefaultTargets } = await import('@/features/MaskingCatalog/catalog')
+    const a = { sidecar_id: 's1', listener_name: 'a' }
+    const b = { sidecar_id: 's1', listener_name: 'b' }
+    const list = [
+      { name: 'hoop-default', catalog_default: true, sidecar_targets: [a, b] },
+      { name: 'own', sidecar_targets: [b] },
+    ]
+    expect(activeDefaultTargets(list)).toEqual([a])
+  })
 })

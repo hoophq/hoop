@@ -126,3 +126,13 @@ func TestOnlyAnUnchangedDefaultIsDisplaced(t *testing.T) {
 	assert.Equal(t, []models.BoundRule{own}, withoutDisplacedDefaults([]models.BoundRule{def, own}))
 	assert.Equal(t, []models.BoundRule{edited, own}, withoutDisplacedDefaults([]models.BoundRule{edited, own}))
 }
+
+func TestValidateComposedMasksChecksColumnRules(t *testing.T) {
+	lane := func(rules string) daemon.Config {
+		return daemon.Config{Listeners: []daemon.ListenerConfig{{Name: "appdb", Mask: &daemon.MaskConfig{Rules: json.RawMessage(rules)}}}}
+	}
+	assert.Error(t, validateComposedMasks(lane(`[{"name":"a","columns":["ssn"],"entities":["US_SSN","X"]}]`)), "two labels")
+	assert.Error(t, validateComposedMasks(lane(`[{"name":"a","columns":["SSN"]},{"name":"b","columns":[" ssn "]}]`)), "one column, two rules")
+	assert.Error(t, validateComposedMasks(lane(`[{"name":"a","columns":["  "]}]`)), "blank column")
+	assert.NoError(t, validateComposedMasks(lane(`[{"name":"a","columns":["ssn"],"entity":"US_SSN"},{"name":"b","columns":["mail"]}]`)))
+}
