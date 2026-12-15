@@ -349,4 +349,34 @@ describe('store', () => {
     await second
     expect(useRunbooksSetupStore.getState()).toMatchObject({ active: { id: 'b' }, activeStatus: 'success' })
   })
+
+  it('reads the configuration only after a pending save answers', async () => {
+    const after = { repositories: [{ git_url: 'new' }] }
+    let answerPut
+    runbooksService.updateConfiguration.mockReturnValue(new Promise((resolve) => (answerPut = resolve)))
+    runbooksService.getConfiguration.mockResolvedValue({ data: after })
+    const { saveConfiguration, fetchConfiguration } = useRunbooksSetupStore.getState()
+    const save = saveConfiguration(after)
+    const reopen = fetchConfiguration()
+    await Promise.resolve()
+    expect(runbooksService.getConfiguration).not.toHaveBeenCalled()
+    expect(useRunbooksSetupStore.getState().configurationStatus).toBe('loading')
+    answerPut({ data: after })
+    await Promise.all([save, reopen])
+    expect(runbooksService.getConfiguration).toHaveBeenCalledTimes(1)
+    expect(useRunbooksSetupStore.getState()).toMatchObject({ configuration: after, configurationStatus: 'success' })
+  })
+
+  it('drops a configuration read that started before a save answered', async () => {
+    const saved = { repositories: [{ git_url: 'new' }] }
+    let answerGet
+    runbooksService.getConfiguration.mockReturnValue(new Promise((resolve) => (answerGet = resolve)))
+    runbooksService.updateConfiguration.mockResolvedValue({ data: saved })
+    const { saveConfiguration, fetchConfiguration } = useRunbooksSetupStore.getState()
+    const read = fetchConfiguration()
+    await saveConfiguration(saved)
+    answerGet({ data: { repositories: [{ git_url: 'old' }] } })
+    await read
+    expect(useRunbooksSetupStore.getState()).toMatchObject({ configuration: saved, configurationStatus: 'success' })
+  })
 })

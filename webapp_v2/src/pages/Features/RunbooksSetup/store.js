@@ -38,18 +38,25 @@ export const useRunbooksSetupStore = create((set, get) => {
       })
   }
 
+  // The PUT replaces the whole repository list. A GET waits for the PUT in
+  // flight, and a successful PUT drops older GETs, so no form starts from
+  // the list a save replaced.
+  let pendingSave = null
+
   return {
     ...initialState,
     session: 0,
     // Bumped by every fetchRule, clearActive and reset: a late answer for
     // another rule cannot fill the edit form.
     activeRequestId: 0,
+    configurationRequestId: 0,
 
     reset: () =>
       set((state) => ({
         ...initialState,
         session: state.session + 1,
         activeRequestId: state.activeRequestId + 1,
+        configurationRequestId: state.configurationRequestId + 1,
       })),
 
     fetchRules: async () => {
@@ -64,8 +71,13 @@ export const useRunbooksSetupStore = create((set, get) => {
     },
 
     fetchConfiguration: async () => {
-      const commit = inSession()
+      const commitInSession = inSession()
       set({ configurationStatus: 'loading' })
+      if (pendingSave) await pendingSave
+      const requestId = get().configurationRequestId + 1
+      set({ configurationRequestId: requestId })
+      const commit = (patch) =>
+        commitInSession((state) => (state.configurationRequestId === requestId ? patch : {}))
       try {
         const { data } = await runbooksService.getConfiguration()
         commit({ configuration: data ?? null, configurationStatus: 'success' })
@@ -81,13 +93,26 @@ export const useRunbooksSetupStore = create((set, get) => {
     saveConfiguration: async (payload) => {
       const commit = inSession()
       set({ submitting: true })
+      const request = runbooksService.updateConfiguration(payload)
+      const settled = request.then(
+        () => {},
+        () => {},
+      )
+      pendingSave = settled
       try {
-        const { data } = await runbooksService.updateConfiguration(payload)
-        commit({ submitting: false, configuration: data })
+        const { data } = await request
+        commit((state) => ({
+          submitting: false,
+          configuration: data,
+          configurationStatus: 'success',
+          configurationRequestId: state.configurationRequestId + 1,
+        }))
         return { ok: true, configuration: data }
       } catch (error) {
         commit({ submitting: false })
         return { ok: false, error }
+      } finally {
+        if (pendingSave === settled) pendingSave = null
       }
     },
 
