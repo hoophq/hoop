@@ -44,6 +44,8 @@ export const docsUrl = {
     // button. They are the SIDECAR's, not the gateway's: features.guardrails
     // and features.aiDatamasking above document a different implementation.
     policyRules: 'https://hoop.dev/docs/setup/configuration/hoop-sidecar/policy-rules',
+    // The sidecar's per-listener analyzer, not the gateway's (features.aiSessionAnalyzer).
+    aiAnalyzer: 'https://hoop.dev/docs/setup/configuration/hoop-sidecar/risk-analysis',
     dataMasking: 'https://hoop.dev/docs/features/data-masking',
   },
   controlPlane: {
