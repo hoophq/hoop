@@ -41,7 +41,7 @@ const { defaultAuthMode } = await import('@/pages/Roles/Configure/utils/mcpGatew
 const { useResourceSetupStore } = await import('@/pages/Resources/Setup/store')
 const { buildCreatePayload } = await import('@/pages/Resources/Setup/payload')
 const { secretOf } = await import('@/pages/Resources/Setup/roleCredentials')
-const { buildCards, ctaPath } = await import('@/pages/Resources/Setup/activation')
+const { buildCards, ctaPath } = await import('@/features/ActivationJourney/activation')
 const { jsonCredentialToField } = await import('@/utils/connectionsMetadataMapper')
 const { decodeSecretValue, encodeSecretForSource, sourceFromEncodedValue, SOURCES } = await import(
   '@/pages/Roles/Configure/utils/secretsCodec'

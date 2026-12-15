@@ -5,6 +5,7 @@ import ActionMenu from '@/components/ActionMenu'
 import Alert from '@/components/Alert'
 import Button from '@/components/Button'
 import Tabs from '@/components/Tabs'
+import TerminalBanner from '@/features/ActivationJourney/TerminalBanner'
 import { downloadOutput } from '@/features/SessionDetails/viewers/exec/download'
 import {
   SQL_SUBTYPES,
@@ -34,6 +35,8 @@ const readTab = () => {
     return LOGS
   }
 }
+
+const EXECUTED = new Set(['success', 'running', 'failure'])
 
 const stamp = (ms) => `${clockTime()} [cost ${timeElapsed(ms)}]`
 
@@ -132,7 +135,7 @@ function Logs({ exec, lines, clipped, canExport, onDetails }) {
   )
 }
 
-export default function OutputPanel({ subtype, parallel, dark, onDetails }) {
+export default function OutputPanel({ role, subtype, parallel, dark, onDetails }) {
   const exec = useRunbooksRunnerStore((s) => s.exec)
   const disableClipboard = useUserStore((s) => s.disableClipboard)
   const disableDownload = useUserStore((s) => s.disableSessionsDownload)
@@ -209,6 +212,7 @@ export default function OutputPanel({ subtype, parallel, dark, onDetails }) {
           </ActionMenu>
         )}
       </Group>
+      <TerminalBanner connection={role} subtype={subtype} executed={EXECUTED.has(exec.status)} />
       <Box flex={1} mih={0} role="tabpanel" aria-label={current === TABULAR ? 'Tabular output' : 'Logs output'}>
         {current === TABULAR ? (
           exec.status === 'loading' ? (

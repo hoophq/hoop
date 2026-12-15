@@ -853,7 +853,7 @@ const isFreeLicense = useUserStore((s) => s.isFreeLicense)
 // Custom copy
 <EnterpriseBanner title="Protect your resource" subtitle="..." badgeLabel="Enterprise" />
 ```
-Props (all optional): `title` (default `"Unlock all protection controls"`), `subtitle` (default `"Unlock unlimited Guardrails, Masking Rules, AI Session Analyzer, and more."`), `badgeLabel` (default `"Enterprise"`). Always gate the render on `useUserStore.isFreeLicense` at the call site. Use `FreeLicenseCallout` for inline informational/limit callouts; use this for the pinned dark upsell surface.
+Props (all optional): `title` (default `"Unlock all protection controls"`), `subtitle` (default `"Unlock unlimited Guardrails, Masking Rules, AI Analyzer, and more."`), `badgeLabel` (default `"Enterprise"`), `primary` and `secondary` (`{ label, onClick }`; `primary` replaces Talk to Sales), `flat` (square corners, for a banner glued to another surface). Always gate the render on `useUserStore.isFreeLicense` at the call site. Use `FreeLicenseCallout` for inline informational/limit callouts; use this for the pinned dark upsell surface.
 
 ### `ValueFilter`
 Popover-backed single-value filter dropdown — icon trigger, search input, and a scrollable list. Used for filtering tables by a single column value (resource, type, attribute, tag, …).
@@ -1280,6 +1280,13 @@ Non-obvious notes only:
   `start({ ...batch, send })`, where `send(role, { batchId, signal })` posts one
   request and resolves to the gateway reply. `isParallelActive(state)` is true
   from two roles. Resets on logout.
+- `useActivationStore` (`features/ActivationJourney`) — the activation banner
+  above a run's output, ported from the CLJS terminal banner. A host page
+  renders `<TerminalBanner connection subtype executed>` and calls `advance()`
+  after each run. `terminalBanner()` (`activation.js`) decides the variant;
+  `buildCards`, `<FeatureCards>` and `useFeatureCta(surface, roles)` are shared
+  with the resource setup success step. The dismiss key is the CLJS one.
+  Resets on logout.
 
 ---
 

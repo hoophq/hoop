@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { useActivationStore } from '@/features/ActivationJourney/store'
 import { aiSessionAnalyzerService } from '@/services/aiSessionAnalyzer'
 import { connectionsService } from '@/services/connections'
 import { runbooksService } from '@/services/runbooks'
@@ -166,6 +167,7 @@ export const useRunbooksRunnerStore = create((set, get) => ({
       showSnackbar({ level: 'error', text: 'Failed to execute runbook', description: messageOf(err) })
       set({ exec: { status: 'failure', data: err?.response?.data || null, runbookName: runbook.name } })
     }
+    useActivationStore.getState().advance()
   },
 
   reset: () =>

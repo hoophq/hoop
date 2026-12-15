@@ -35,3 +35,21 @@
   background-color: var(--mantine-color-indigo-2);
   color: var(--brand-navy);
 }
+
+.root[data-flat] {
+  border-radius: 0;
+}
+
+.actions {
+  flex-shrink: 0;
+}
+
+.secondary {
+  background-color: color-mix(in srgb, var(--mantine-color-white) 10%, transparent);
+  color: var(--mantine-color-white);
+}
+
+.secondary:hover {
+  background-color: color-mix(in srgb, var(--mantine-color-white) 20%, transparent);
+  color: var(--mantine-color-white);
+}

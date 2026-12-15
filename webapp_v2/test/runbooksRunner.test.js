@@ -17,6 +17,7 @@ vi.mock('@/utils/snackbar', () => ({ showSnackbar }))
 const helpers = await import('@/pages/Runbooks/helpers')
 const { useRunbooksRunnerStore, SELECTED_ROLE_KEY } = await import('@/pages/Runbooks/store')
 const { canRunRunbooks } = await import('@/utils/connectionPolicy')
+const { useActivationStore } = await import('@/features/ActivationJourney/store')
 
 const ok = (data) => Promise.resolve({ data })
 const notFound = () => Promise.reject(Object.assign(new Error('nf'), { response: { status: 404 } }))
@@ -234,5 +235,17 @@ describe('runner store', () => {
     store.openRunbook({ name: 'ops/long.runbook.sh', repository: 'github.com/acme/ops' })
     await useRunbooksRunnerStore.getState().run({ params: {} })
     expect(useRunbooksRunnerStore.getState().exec.status).toBe('running')
+  })
+
+  it('moves the activation banner to the next feature after each run, failed or not', async () => {
+    const before = useActivationStore.getState().index
+    const store = useRunbooksRunnerStore.getState()
+    store.selectRole(shellRole)
+    store.openRunbook({ name: 'hello.runbook.sh', repository: 'github.com/acme/ops' })
+    api.post.mockReturnValueOnce(ok({ session_id: 's-3', output_status: 'success' }))
+    await useRunbooksRunnerStore.getState().run({ params: {} })
+    api.post.mockReturnValueOnce(Promise.reject(new Error('x')))
+    await useRunbooksRunnerStore.getState().run({ params: {} })
+    expect(useActivationStore.getState().index).toBe(before + 2)
   })
 })

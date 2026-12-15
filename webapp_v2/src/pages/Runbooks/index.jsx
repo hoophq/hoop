@@ -161,7 +161,7 @@ function Runner() {
             </Box>
             <Box className={classes.handleY} aria-label="Resize output" {...output.handleProps} />
             <Box h={output.size} className={classes.pane}>
-              <OutputPanel subtype={roleKind(role)} parallel={parallel} dark={dark} onDetails={openDetails} />
+              <OutputPanel role={role} subtype={roleKind(role)} parallel={parallel} dark={dark} onDetails={openDetails} />
             </Box>
           </Stack>
           {metadataOpen && (
