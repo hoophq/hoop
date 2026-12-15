@@ -96,6 +96,20 @@ var catalog = map[string]Flag{
 		Stability:   StabilityExperimental,
 		Components:  []Component{ComponentAgent},
 	},
+	"experimental.mssql_native_masking": {
+		Name:        "experimental.mssql_native_masking",
+		Description: "Apply Data Masking rules on native SQL Server connections (hoop connect), for IDEs such as SSMS and DBeaver, as in the Web Terminal. Text and XML values are masked with the Data Masking rules of the resource, set on it or through its Resource Roles (these rules need Microsoft Presidio or Alcatraz; with Google Cloud DLP, its configured info types are used); other column types are not changed unless experimental.mssql_masked_typed_placeholder is also on. A result with a column masking cannot read (a CLR type such as geography, an Always Encrypted column) shows an error and ends the hoop connect session, with every connection that shares it. Applies to new connections. When off, Hoop does not mask native SQL Server results; masking that SQL Server applies by itself is not affected.",
+		Default:     false,
+		Stability:   StabilityExperimental,
+		Components:  []Component{ComponentAgent},
+	},
+	"experimental.mssql_masked_typed_placeholder": {
+		Name:        "experimental.mssql_masked_typed_placeholder",
+		Description: "Needs experimental.mssql_native_masking: alone it does nothing. With it, also mask number, date, time and uniqueidentifier columns on native SQL Server connections. A masked value shows as a fixed value of the column type (0 for a number, 1970-01-01 for a date, 00000000-0000-0000-0000-000000000000 for a uniqueidentifier), so IDEs such as SSMS and DBeaver can read it. A masked bit or binary value shows as NULL. Not masked: a NOT NULL bit column, a binary value over 8000 bytes, and an int OUTPUT parameter (it can be a statement handle the IDE sends back). The other values of these columns go to the masking provider, so large results take longer: about 5 times longer in our tests. When off, native SQL Server masking covers text and XML columns only.",
+		Default:     false,
+		Stability:   StabilityExperimental,
+		Components:  []Component{ComponentAgent},
+	},
 	"experimental.db_exec_driver": {
 		Name:        "experimental.db_exec_driver",
 		Description: "Run Postgres/MySQL/MSSQL/Oracle exec commands through in-process Go database drivers instead of spawning the vendor CLI (psql/mysql/sqlcmd/sqlplus). Eliminates client meta-command shell escapes (e.g. psql \\!, sqlplus HOST) and keeps the connection credential out of any user-reachable process.",
