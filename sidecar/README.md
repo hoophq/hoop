@@ -4113,27 +4113,49 @@ inspection_budget_bytes: 268435456   # 256 MiB; top level, not per listener
 ```
 
 - Without the key, the budget is 50% of the container memory limit. With no
-  container limit, there is no budget. Zero is the same as no key. A
-  negative value is refused.
+  container limit, there is no budget: the lanes fail open and hold
+  messages with no bound on the total, as before the budget. Zero is the
+  same as no key. A negative value is refused.
+- The budget counts the bytes of each message. To capture or mask a
+  message, the lane also decodes it, and a message of many small fields
+  can decode to 10 or more times its size. That memory is not in the
+  budget: size the container for it.
 - A message that does not fit waits for space, up to 30 seconds. The lane
   does not read it while it waits, so HTTP/2 flow control slows the client
-  or upstream. Messages get space in the order they arrive.
+  or upstream. Messages get space in the order they arrive, so a large
+  message that waits also delays the smaller messages behind it, up to 30
+  seconds. A large message is not starved by small ones.
 - A message that waits 30 seconds is refused like a message over the 16 MiB
   limit: `RESOURCE_EXHAUSTED`, `x-hoop-denied: limit`, one violation under
   rule `inspection-limit`. The message is
   `message of N bytes waited 30s for the B-byte inspection budget`.
 - A message bigger than the whole budget is refused at once:
   `message of N bytes exceeds the B-byte inspection budget`.
-- A call the client cancels stops its wait at once and is not recorded as a
-  violation.
-- Calls on one client connection share that connection's HTTP/2 window.
-  While some wait, a call that holds space can get its next bytes slowly,
-  and more calls can wait out the 30 seconds.
+- After the lane reads the header of a message, the rest must keep coming.
+  When no bytes come for 30 seconds, the lane closes the call, gives back
+  the space and refuses the message the same way, with
+  `message of N bytes stalled for 30s after M bytes`. This applies on every
+  grpc and spanner listener, with or without a budget. The lane allocates a
+  message as its bytes arrive, not when the header gives its size.
+- A call the client cancels stops its wait at once. It is not a violation
+  or a denial, the lane logs no warning, and no rule judges a status for
+  it.
+- The lane gives each call (an HTTP/2 stream) a 64 KiB receive window, and
+  each client connection 100 calls at one time and a window large enough
+  for all of them. A call that waits keeps at most 64 KiB in the lane, and
+  cannot take the window of a call on the same connection that holds space.
+  A client connection can make the lane keep about 6.3 MiB that the budget
+  does not count. The 64 KiB window limits the upload of one call to 64 KiB
+  per round trip: about 6.4 MB/s at 10 ms. A gRPC client queues the calls
+  over 100 on one connection, or opens another connection.
+- Each response from the upstream has a 256 KiB receive window, so a
+  response that waits keeps at most 256 KiB in the lane.
 - At start, the sidecar logs one INFO line, `grpc inspection budget`, with
   `source` (`config`, `cgroup` or `none`), `bytes` and `wait`; from the
   cgroup also `cgroup_limit_bytes`, `cgroup_file` and `percent`; with no
   budget, `reason`. It logs WARN `grpc inspection budget not set` when it
-  cannot read the cgroup limit.
+  cannot read the cgroup limit. With `GOMEMLIMIT` set, it also logs WARN
+  `cgroup memory limit file skipped` for each limit file it cannot read.
 - A change to the key needs a restart. A control plane serves it only to a
   sidecar that reports `inspection_budget_bytes`.
 
