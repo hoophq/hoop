@@ -481,13 +481,15 @@ func waitForBudgetTestRelease(t *testing.T, budget *codecgrpc.Budget) {
 // they hold together. A call that waits for space does not read its
 // request, and the lane's HTTP/2 windows keep such calls from taking the
 // whole connection window: the calls that hold space finish, the waiting
-// ones go on as space frees, and none waits out the budget.
+// ones go on as space frees, and none waits out the budget. There are no
+// more calls than the budget lets wait, so none is refused for that.
 func TestCallsOnOneConnectionShareTheInspectionBudget(t *testing.T) {
-	const calls, messageBytes = 64, 256 << 10
+	const messageBytes = 256 << 10
 	budget, err := codecgrpc.NewBudget(4*messageBytes, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
+	calls := budget.MaxWaiters()
 	upstream, stop := startGRPCTestH2C(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "application/grpc")
