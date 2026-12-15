@@ -35,10 +35,12 @@ func TestTheInspectionBudgetSource(t *testing.T) {
 		self       string
 		selfErr    error
 		mountinfo  string // /proc/self/mountinfo; empty: missing
+		gomemlimit string // GOMEMLIMIT
 		files      map[string]string
 		want       inspectionBudget // budget compared by Size
 		size       int64
 		fails      bool
+		skipped    int // limit files kept as skipped
 	}{
 		{name: "config wins over the cgroup", configured: 64 << 20,
 			files: map[string]string{"memory.max": "1073741824\n"},
@@ -61,11 +63,27 @@ func TestTheInspectionBudgetSource(t *testing.T) {
 			want: inspectionBudget{source: budgetNone}, fails: true},
 		{name: "cgroup limit below 100 bytes", files: map[string]string{"memory.max": "50\n"},
 			want: inspectionBudget{source: budgetNone}, fails: true},
+		// applyMemoryLimit does not read the cgroup under GOMEMLIMIT, so the
+		// budget keeps the files it skipped, to log them.
+		{name: "a skipped file under GOMEMLIMIT", gomemlimit: "512MiB", self: "0::/a\n", files: map[string]string{
+			"a/memory.max": "lots\n", "memory.max": "1073741824\n"},
+			want: inspectionBudget{source: budgetFromCgroup, cgroup: gib, file: cgroupRoot + "/memory.max"},
+			size: gib / 100 * 50, skipped: 1},
+		{name: "a skipped file without GOMEMLIMIT", self: "0::/a\n", files: map[string]string{
+			"a/memory.max": "lots\n", "memory.max": "1073741824\n"},
+			want: inspectionBudget{source: budgetFromCgroup, cgroup: gib, file: cgroupRoot + "/memory.max"},
+			size: gib / 100 * 50},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			getenv := func(k string) string {
+				if k == "GOMEMLIMIT" {
+					return tc.gomemlimit
+				}
+				return ""
+			}
 			got, err := newInspectionBudget(tc.configured, os.DirFS(cgroupTree(t, tc.files)),
-				procFile(tc.self, tc.selfErr), procFile(tc.mountinfo, nil))
+				procFile(tc.self, tc.selfErr), procFile(tc.mountinfo, nil), getenv)
 			if tc.fails != (err != nil) {
 				t.Fatalf("error = %v, want error %v", err, tc.fails)
 			}
@@ -79,7 +97,10 @@ func TestTheInspectionBudgetSource(t *testing.T) {
 			if size != tc.size {
 				t.Errorf("budget = %d bytes, want %d", size, tc.size)
 			}
-			got.budget = nil
+			if len(got.skipped) != tc.skipped {
+				t.Errorf("skipped %v, want %d files", got.skipped, tc.skipped)
+			}
+			got.budget, got.skipped = nil, nil
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("got %+v, want %+v", got, tc.want)
 			}
@@ -96,10 +117,11 @@ func TestLogInspectionBudget(t *testing.T) {
 		return b
 	}
 	cases := []struct {
-		name string
-		got  inspectionBudget
-		err  error
-		want map[string]any
+		name  string
+		got   inspectionBudget
+		err   error
+		skips []map[string]any // the lines for skipped files, logged first
+		want  map[string]any
 	}{
 		{name: "config", got: inspectionBudget{budget: budget(64 << 20), source: budgetFromConfig},
 			want: map[string]any{"level": "INFO", "msg": "grpc inspection budget", "source": "config",
@@ -119,6 +141,15 @@ func TestLogInspectionBudget(t *testing.T) {
 		{name: "error", got: inspectionBudget{source: budgetNone}, err: errors.New("bad cgroup"),
 			want: map[string]any{"level": "WARN", "msg": "grpc inspection budget not set", "source": "none",
 				"error": "bad cgroup"}},
+		{name: "skipped files", got: inspectionBudget{budget: budget(536870912), source: budgetFromCgroup,
+			cgroup: 1073741824, file: "/sys/fs/cgroup/memory.max",
+			skipped: []error{errors.New("/sys/fs/cgroup/a/memory.max: not a memory limit: \"lots\"")}},
+			skips: []map[string]any{{"level": "WARN", "msg": "cgroup memory limit file skipped",
+				"error": "/sys/fs/cgroup/a/memory.max: not a memory limit: \"lots\""}},
+			want: map[string]any{"level": "INFO", "msg": "grpc inspection budget", "source": "cgroup",
+				"bytes": json.Number("536870912"), "cgroup_limit_bytes": json.Number("1073741824"),
+				"cgroup_file": "/sys/fs/cgroup/memory.max", "percent": json.Number("50"),
+				"wait": json.Number("30000000000")}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -126,16 +157,17 @@ func TestLogInspectionBudget(t *testing.T) {
 			logInspectionBudget(slog.New(slog.NewJSONHandler(&buf, nil)), tc.got, tc.err)
 			dec := json.NewDecoder(&buf)
 			dec.UseNumber()
-			var line map[string]any
-			if err := dec.Decode(&line); err != nil {
-				t.Fatalf("decode %q: %v", buf.String(), err)
+			var lines []map[string]any
+			for dec.More() {
+				var line map[string]any
+				if err := dec.Decode(&line); err != nil {
+					t.Fatalf("decode %q: %v", buf.String(), err)
+				}
+				delete(line, "time")
+				lines = append(lines, line)
 			}
-			if dec.More() {
-				t.Fatalf("more than one line: %q", buf.String())
-			}
-			delete(line, "time")
-			if !reflect.DeepEqual(line, tc.want) {
-				t.Errorf("line = %v, want %v", line, tc.want)
+			if want := append(tc.skips, tc.want); !reflect.DeepEqual(lines, want) {
+				t.Errorf("logged %v, want %v", lines, want)
 			}
 		})
 	}

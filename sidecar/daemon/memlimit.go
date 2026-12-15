@@ -464,10 +464,16 @@ func memLimitRecord(got memLimit, err error) (slog.Level, string, []slog.Attr) {
 }
 
 func logMemLimit(log *slog.Logger, got memLimit, err error) {
-	for _, skip := range got.skipped {
+	logSkippedLimitFiles(log, got.skipped)
+	level, msg, attrs := memLimitRecord(got, err)
+	log.LogAttrs(context.Background(), level, msg, attrs...)
+}
+
+// logSkippedLimitFiles writes one WARN line for each limit file the cgroup
+// walk skipped.
+func logSkippedLimitFiles(log *slog.Logger, skipped []error) {
+	for _, skip := range skipped {
 		log.LogAttrs(context.Background(), slog.LevelWarn, "cgroup memory limit file skipped",
 			slog.String("error", skip.Error()))
 	}
-	level, msg, attrs := memLimitRecord(got, err)
-	log.LogAttrs(context.Background(), level, msg, attrs...)
 }

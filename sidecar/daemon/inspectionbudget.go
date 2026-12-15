@@ -33,34 +33,45 @@ type inspectionBudget struct {
 	cgroup int64  // the cgroup limit; zero unless source is cgroup
 	file   string // the file cgroup came from
 	reason string // why source is none
+	// skipped are the limit files the walk could not read or parse, kept
+	// only when GOMEMLIMIT is set: applyMemoryLimit then does not read the
+	// cgroup, so it does not log them.
+	skipped []error
 }
 
 // newInspectionBudget returns the budget of configured bytes, or, when
 // configured is zero, inspectionBudgetPercent of the cgroup memory limit
-// of this process. With no cgroup limit there is no budget. root, openSelf
-// and openMounts are the seams of applyMemoryLimit.
-func newInspectionBudget(configured int64, root fs.FS, openSelf, openMounts func() (io.ReadCloser, error)) (inspectionBudget, error) {
+// of this process. With no cgroup limit there is no budget. root, openSelf,
+// openMounts and getenv are the seams of applyMemoryLimit.
+func newInspectionBudget(configured int64, root fs.FS, openSelf, openMounts func() (io.ReadCloser, error),
+	getenv func(string) string) (inspectionBudget, error) {
 	if configured > 0 {
 		b, err := codecgrpc.NewBudget(configured, 0)
 		return inspectionBudget{budget: b, source: budgetFromConfig}, err
 	}
 	limit, reason, err := processMemoryLimit(root, openSelf, openMounts)
+	got := inspectionBudget{source: budgetNone, reason: reason}
+	if getenv("GOMEMLIMIT") != "" {
+		got.skipped = limit.skipped
+	}
 	if err != nil || limit.bytes == 0 {
-		return inspectionBudget{source: budgetNone, reason: reason}, err
+		return got, err
 	}
 	b, err := codecgrpc.NewBudget(limit.bytes/100*inspectionBudgetPercent, 0)
 	if err != nil {
-		return inspectionBudget{source: budgetNone},
-			fmt.Errorf("%s: memory limit of %d bytes is too small", limit.file, limit.bytes)
+		return got, fmt.Errorf("%s: memory limit of %d bytes is too small", limit.file, limit.bytes)
 	}
-	return inspectionBudget{budget: b, source: budgetFromCgroup, cgroup: limit.bytes, file: limit.file}, nil
+	got.budget, got.source, got.cgroup, got.file = b, budgetFromCgroup, limit.bytes, limit.file
+	return got, nil
 }
 
 // logInspectionBudget writes one line: INFO with the budget and its source,
 // or WARN when the cgroup limit could not be read, as for the Go memory
-// limit. applyMemoryLimit logs the limit files it skipped; this does not
-// repeat them.
+// limit. Before it, it writes one WARN line for each file in got.skipped:
+// applyMemoryLimit logs the limit files it skipped, and this logs them only
+// when applyMemoryLimit did not read the cgroup.
 func logInspectionBudget(log *slog.Logger, got inspectionBudget, err error) {
+	logSkippedLimitFiles(log, got.skipped)
 	const msg = "grpc inspection budget"
 	source := slog.String("source", got.source)
 	var attrs []slog.Attr

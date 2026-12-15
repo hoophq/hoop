@@ -1121,7 +1121,7 @@ func Run(cfg *Config, det Plugin) error {
 	// lane that cannot be built (a token file it cannot read, an engine
 	// this build did not link) stops startup before any socket opens.
 	budget, budgetErr := newInspectionBudget(cfg.InspectionBudgetBytes, os.DirFS("/"),
-		openFile(selfCgroupFile), openFile(selfMountinfoFile))
+		openFile(selfCgroupFile), openFile(selfMountinfoFile), os.Getenv)
 	logInspectionBudget(log, budget, budgetErr)
 	rt := &laneRuntime{cfg: cfg, sink: auditSink, tel: tel, otel: otel, log: log,
 		set: &laneSet{}, tokens: &tokenWatch{}, inspectionBudget: budget.budget}
