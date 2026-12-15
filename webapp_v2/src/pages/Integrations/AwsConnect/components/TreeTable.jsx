@@ -4,7 +4,7 @@ import { AlertCircle, ChevronDown, ChevronRight } from 'lucide-react'
 import ActionIcon from '@/components/ActionIcon'
 import Tooltip from '@/components/Tooltip'
 import Checkbox from '@/components/Checkbox'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import classes from './TreeTable.module.css'
 
 const INDENT = 20
@@ -37,9 +37,9 @@ export default function TreeTable({ columns, rows, empty, selection, expanded, o
       const checked = selection ? selection.checked(row) : false
       return (
         <Fragment key={row.id}>
-          <Table.Tr bg={row.error ? 'var(--mantine-color-red-light)' : checked === true ? 'var(--mantine-primary-color-light)' : undefined}>
+          <SimpleTable.Tr bg={row.error ? 'var(--mantine-color-red-light)' : checked === true ? 'var(--mantine-primary-color-light)' : undefined}>
             {selection && (
-              <Table.Td w={40}>
+              <SimpleTable.Td w={40}>
                 {selection.selectable(row) && (
                   <Checkbox
                     aria-label={`Select ${row.name}`}
@@ -48,9 +48,9 @@ export default function TreeTable({ columns, rows, empty, selection, expanded, o
                     onChange={(e) => selection.onChange(row, e.currentTarget.checked)}
                   />
                 )}
-              </Table.Td>
+              </SimpleTable.Td>
             )}
-            <Table.Td w={40}>
+            <SimpleTable.Td w={40}>
               {(hasChildren || row.error) && (
                 <Tooltip label={`${isOpen ? 'Collapse' : 'Expand'} ${row.name}`}>
                   <ActionIcon
@@ -65,9 +65,9 @@ export default function TreeTable({ columns, rows, empty, selection, expanded, o
                   </ActionIcon>
                 </Tooltip>
               )}
-            </Table.Td>
+            </SimpleTable.Td>
             {columns.map((column, index) => (
-              <Table.Td key={column.id} w={column.width}>
+              <SimpleTable.Td key={column.id} w={column.width}>
                 {index === 0 ? (
                   <Box pl={level * INDENT} className={classes.name}>
                     {column.render ? column.render(row) : row[column.id]}
@@ -77,22 +77,22 @@ export default function TreeTable({ columns, rows, empty, selection, expanded, o
                 ) : (
                   row[column.id]
                 )}
-              </Table.Td>
+              </SimpleTable.Td>
             ))}
             {errors && (
-              <Table.Td w={40}>
+              <SimpleTable.Td w={40}>
                 {row.error && <AlertCircle size={16} color="var(--mantine-color-red-filled)" aria-label="Error" />}
-              </Table.Td>
+              </SimpleTable.Td>
             )}
-          </Table.Tr>
+          </SimpleTable.Tr>
           {row.error && isOpen && (
-            <Table.Tr>
-              <Table.Td colSpan={span}>
+            <SimpleTable.Tr>
+              <SimpleTable.Td colSpan={span}>
                 <Text size="sm" c="var(--mantine-color-red-light-color)">
                   {row.error}
                 </Text>
-              </Table.Td>
-            </Table.Tr>
+              </SimpleTable.Td>
+            </SimpleTable.Tr>
           )}
           {hasChildren && isOpen && renderRows(row.children, level + 1)}
         </Fragment>
@@ -101,11 +101,11 @@ export default function TreeTable({ columns, rows, empty, selection, expanded, o
 
   return (
     <Box w="100%">
-      <Table scrollable>
-        <Table.Thead>
-          <Table.Tr>
+      <SimpleTable legacyStandalone scrollable>
+        <SimpleTable.Thead>
+          <SimpleTable.Tr>
             {selection && (
-              <Table.Th w={40}>
+              <SimpleTable.Th w={40}>
                 <Checkbox
                   aria-label="Select all"
                   checked={selection.all === true}
@@ -113,31 +113,31 @@ export default function TreeTable({ columns, rows, empty, selection, expanded, o
                   disabled={selection.allDisabled || rows.length === 0}
                   onChange={(e) => selection.onChangeAll(e.currentTarget.checked)}
                 />
-              </Table.Th>
+              </SimpleTable.Th>
             )}
-            <Table.Th w={40} />
+            <SimpleTable.Th w={40} />
             {columns.map((column) => (
-              <Table.Th key={column.id} w={column.width}>
+              <SimpleTable.Th key={column.id} w={column.width}>
                 {column.header}
-              </Table.Th>
+              </SimpleTable.Th>
             ))}
-            {errors && <Table.Th w={40} />}
-          </Table.Tr>
-        </Table.Thead>
-        <Table.Tbody>
+            {errors && <SimpleTable.Th w={40} />}
+          </SimpleTable.Tr>
+        </SimpleTable.Thead>
+        <SimpleTable.Tbody>
           {rows.length === 0 ? (
-            <Table.Tr>
-              <Table.Td colSpan={span}>
+            <SimpleTable.Tr>
+              <SimpleTable.Td colSpan={span}>
                 <Text size="sm" c="dimmed" ta="center" py="md">
                   {empty}
                 </Text>
-              </Table.Td>
-            </Table.Tr>
+              </SimpleTable.Td>
+            </SimpleTable.Tr>
           ) : (
             renderRows(rows, 0)
           )}
-        </Table.Tbody>
-      </Table>
+        </SimpleTable.Tbody>
+      </SimpleTable>
     </Box>
   )
 }

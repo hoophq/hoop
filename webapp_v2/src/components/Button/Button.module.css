@@ -37,7 +37,7 @@
   --button-bg: var(--hoop-surface-raised);
   --button-hover: var(--hoop-surface-muted);
   --button-color: var(--mantine-color-text);
-  --button-bd: rem(1px) solid var(--mantine-color-gray-2);
+  --button-bd: rem(1px) solid var(--mantine-color-gray-4);
   font-weight: 600;
 }
 
