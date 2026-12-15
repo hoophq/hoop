@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router-dom'
-import { Box, Flex, Group, Stack, Text, Title } from '@mantine/core'
+import { Group, Stack, Text, Title } from '@mantine/core'
 import { FileCode, Info, TriangleAlert } from 'lucide-react'
 import Badge from '@/components/Badge'
 import Button from '@/components/Button'
@@ -51,32 +51,26 @@ export default function FileAnalyzerRules({ rules }) {
       </Stack>
       <List>
         {rules.map((rule) => (
-          <Box key={rule.key}>
-            <Flex p="lg" align="center" justify="space-between" gap="md">
-              <Stack gap="xs" flex={1} miw={0}>
-                <Group gap="sm">
-                  <Text fw={500} fz="lg">
-                    {rule.listenerName}
-                  </Text>
-                  <Badge tag chip variant="light" color="gray" icon={<FileCode size={12} aria-hidden="true" />}>
-                    Config file
-                  </Badge>
-                </Group>
-                <Text size="sm" c="dimmed">
-                  {`${rule.sidecarName} · ${rule.summary}`}
+          <List.Row key={rule.key}>
+            <List.Cell>
+              <Group gap="xs">
+                <Text fw={600} truncate>
+                  {rule.listenerName}
                 </Text>
-              </Stack>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() =>
-                  navigate(`/sidecars/${rule.sidecarId}`)
-                }
-              >
+                <Badge tag chip variant="light" color="gray" icon={<FileCode size={12} aria-hidden="true" />}>
+                  Config file
+                </Badge>
+              </Group>
+              <Text size="xs" c="dimmed" lineClamp={2}>
+                {`${rule.sidecarName} · ${rule.summary}`}
+              </Text>
+            </List.Cell>
+            <List.Cell>
+              <Button variant="secondary" size="sm" onClick={() => navigate(`/sidecars/${rule.sidecarId}`)}>
                 View sidecar
               </Button>
-            </Flex>
-          </Box>
+            </List.Cell>
+          </List.Row>
         ))}
       </List>
     </Stack>
