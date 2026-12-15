@@ -58,3 +58,25 @@ func SidecarsBoundToDataMaskingRule(db *gorm.DB, orgID uuid.UUID, ruleName strin
 	WHERE org_id = ? AND datamasking_rule_name = ?`, orgID, ruleName).Scan(&out).Error
 	return out, err
 }
+
+// AddDataMaskingRuleListenerTx binds one rule to one more listener, after the
+// rules that listener already runs, and touches no other target of the rule.
+func AddDataMaskingRuleListenerTx(tx *gorm.DB, orgID uuid.UUID, ruleName string, t SidecarRuleTarget) error {
+	var pos int
+	err := tx.Raw(`SELECT COALESCE(MAX(position), -1) + 1 FROM private.datamasking_rules_listeners
+	WHERE org_id = ? AND sidecar_id = ? AND listener_name = ?`, orgID, t.SidecarID, t.ListenerName).Scan(&pos).Error
+	if err != nil {
+		return err
+	}
+	return tx.Exec(`INSERT INTO private.datamasking_rules_listeners
+	(org_id, datamasking_rule_name, sidecar_id, listener_name, position)
+	VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`, orgID, ruleName, t.SidecarID, t.ListenerName, pos).Error
+}
+
+// RemoveDataMaskingRuleListenerTx unbinds one rule from one listener and
+// leaves its other targets as they are.
+func RemoveDataMaskingRuleListenerTx(tx *gorm.DB, orgID uuid.UUID, ruleName string, t SidecarRuleTarget) error {
+	return tx.Exec(`DELETE FROM private.datamasking_rules_listeners
+	WHERE org_id = ? AND datamasking_rule_name = ? AND sidecar_id = ? AND listener_name = ?`,
+		orgID, ruleName, t.SidecarID, t.ListenerName).Error
+}

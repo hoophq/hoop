@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -180,6 +181,20 @@ func ValidateOSSLimits(p RulePayload) error {
 	return nil
 }
 
+// CountedOSSRules counts the org's data masking rules the OSS limit counts:
+// not a rulepack's, not an unedited catalog default (the plane added it, not
+// the admin), and not the rule exceptID.
+func CountedOSSRules(orgID, exceptID string) (int, error) {
+	rules, err := models.ListDataMaskingRules(orgID)
+	if err != nil {
+		return 0, err
+	}
+	rules = slices.DeleteFunc(rules, func(r models.DataMaskingRule) bool {
+		return r.ID == exceptID || services.IsUnchangedDefaultMask(&r)
+	})
+	return len(rules), nil
+}
+
 // validateOssRulesLimitations enforces the OSS-license caps on the openapi-shaped
 // HTTP request. Keep in sync with ValidateOSSLimits, which mirrors these checks for
 // callers that work with model types (e.g. the MCP server).
@@ -233,13 +248,13 @@ func Post(c *gin.Context) {
 
 	licenseType := getLicenseType(ctx)
 	if licenseType == license.OSSType {
-		rules, err := models.ListDataMaskingRules(ctx.GetOrgID())
+		counted, err := CountedOSSRules(ctx.GetOrgID(), "")
 		if err != nil {
 			httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed listing data masking rules: %v", err)
 			return
 		}
 
-		if len(rules) >= 1 {
+		if counted >= 1 {
 			c.JSON(http.StatusForbidden, gin.H{"message": "data masking rules are limited to 1 rule in OSS version"})
 			return
 		}
@@ -392,6 +407,24 @@ func Put(c *gin.Context) {
 	}
 	if sidecarbind.Refuse(c, ctx.GetOrgID(), bind) {
 		return
+	}
+
+	// An edit that turns an uncounted default into the admin's own rule must
+	// fit the limit, as a new rule must.
+	if licenseType == license.OSSType && services.IsUnchangedDefaultMask(existing) &&
+		!services.IsUnchangedDefaultMask(&models.DataMaskingRule{
+			Name: req.Name, SidecarSpec: bind.EffectiveSpec(), ScoreThreshold: req.ScoreThreshold,
+			SupportedEntityTypes: supportedEntityTypes, CustomEntityTypes: customEntityTypes,
+		}) {
+		counted, err := CountedOSSRules(ctx.GetOrgID(), existing.ID)
+		if err != nil {
+			httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed listing data masking rules: %v", err)
+			return
+		}
+		if counted >= 1 {
+			c.JSON(http.StatusForbidden, gin.H{"message": "data masking rules are limited to 1 rule in OSS version"})
+			return
+		}
 	}
 
 	evt := audit.NewEvent(audit.ResourceDataMasking, audit.ActionUpdate).
@@ -594,8 +627,9 @@ func toOpenApi(obj *models.DataMaskingRule) *openapi.DataMaskingRule {
 	}
 
 	return &openapi.DataMaskingRule{
-		ID:        obj.ID,
-		ManagedBy: obj.ManagedBy,
+		ID:             obj.ID,
+		ManagedBy:      obj.ManagedBy,
+		CatalogDefault: services.IsUnchangedDefaultMask(obj),
 		DataMaskingRuleRequest: openapi.DataMaskingRuleRequest{
 			Name:                    obj.Name,
 			Description:             obj.Description,

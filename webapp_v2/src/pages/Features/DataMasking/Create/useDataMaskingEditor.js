@@ -5,6 +5,7 @@ import { maskingAgentBlockers } from '@/utils/ruleSupport'
 import { DEFAULT_KEEP_LAST, MASK_STRATEGIES, SSH_ONLY_STRATEGY } from '@/pages/sidecarRuleVocabulary'
 import { useDataMaskingStore } from '../store'
 import { normalizeEntityName, rulesToSave, scoreToPercent, targetProtocols } from '../helpers'
+import { hasMaskingAgentHalf } from '@/utils/ruleTraffic'
 
 const newKey = () => Math.random().toString(36).slice(2)
 
@@ -53,8 +54,11 @@ const agentEntities = (rules) =>
 // Whether the stored agent entity groups are what the loaded list writes.
 // They differ when the API or Terraform set the two halves apart; saving
 // then rewrites the agent half, which the form says before it does.
+// A rule with no agent half at all (the sidecar default, a gallery template)
+// runs on sidecars only: nothing was set apart, so there is nothing to say.
 function agentHalfDiffersFrom(stored, rules) {
   if (!stored?.sidecar_spec?.rules) return false
+  if (!hasMaskingAgentHalf(stored)) return false
   const have = (stored.supported_entity_types ?? []).map((e) =>
     JSON.stringify({ name: e.name, entity_types: e.entity_types ?? e.values ?? [] }),
   )

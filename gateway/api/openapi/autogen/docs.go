@@ -16597,6 +16597,11 @@ const docTemplate = `{
                         "pii"
                     ]
                 },
+                "catalog_default": {
+                    "description": "True on a catalog default mask rule the control plane bound to a new\nlistener, while its sidecar rules are unedited. The free plan does not\ncount it toward its one rule.",
+                    "type": "boolean",
+                    "readOnly": true
+                },
                 "connection_ids": {
                     "description": "The connections that this rule applies to",
                     "type": "array",

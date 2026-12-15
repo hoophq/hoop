@@ -24,6 +24,7 @@ import DataMaskingPromotion from './components/DataMaskingPromotion'
 import { RULE_DRIVEN_PROVIDERS } from './helpers'
 import Table from '@/components/Table'
 import { docsUrl } from '@/utils/docsUrl'
+import { countsTowardFreePlan } from '@/features/MaskingCatalog/catalog'
 
 const FREE_LICENSE_LIMIT_MESSAGE =
   'Your organization has reached Data Masking free usage limits. Upgrade to Enterprise to keep your sensitive data protected.'
@@ -101,7 +102,7 @@ export default function DataMasking() {
     return rules
   }, [list, matches, sidecars, target, role, attribute])
 
-  const atFreeLimit = isFreeLicense && list.length >= 1
+  const atFreeLimit = isFreeLicense && list.filter(countsTowardFreePlan).length >= 1
   const activeFilterCount =
     (role ? 1 : 0) + (attribute ? 1 : 0) + (target ? 1 : 0) + (traffic.active ? 1 : 0)
 

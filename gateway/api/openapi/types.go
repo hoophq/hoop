@@ -3105,7 +3105,11 @@ type DataMaskingRule struct {
 	// Managed By is a read only field that indicates who manages this rule.
 	// When set (e.g. "hoop" for protection profiles), the rule cannot be
 	// modified or deleted directly.
-	ManagedBy              *string `json:"managed_by" readonly:"true" example:"hoop"`
+	ManagedBy *string `json:"managed_by" readonly:"true" example:"hoop"`
+	// True on a catalog default mask rule the control plane bound to a new
+	// listener, while its sidecar rules are unedited. The free plan does not
+	// count it toward its one rule.
+	CatalogDefault         bool `json:"catalog_default,omitempty" readonly:"true"`
 	DataMaskingRuleRequest `json:",inline"`
 }
 

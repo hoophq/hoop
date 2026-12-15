@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest'
+import {
+  REGIONS,
+  TEMPLATES,
+  catalogRegions,
+  countsTowardFreePlan,
+  filterTemplates,
+  findTemplate,
+  sortTemplates,
+  templateListenerBlocked,
+  templatePayload,
+  templateToRule,
+} from '@/features/MaskingCatalog/catalog'
+import { ENTITY_TYPES } from '@/pages/sidecarRuleVocabulary'
+
+describe('data masking catalog', () => {
+  it('has the approved default, with an ssh copy that keeps the length', () => {
+    const defaults = TEMPLATES.filter((t) => t.default)
+    expect(defaults.map((t) => t.id)).toEqual(['hoop-default', 'hoop-default-ssh'])
+    const protocols = defaults.flatMap((t) => t.protocols)
+    expect(new Set(protocols).size).toBe(protocols.length)
+    expect(findTemplate('hoop-default-ssh').sidecar.rules[0].strategy).toBe('mask')
+    for (const t of defaults) {
+      expect(t.why, t.id).toBeTruthy()
+      // The entity field offers every type the default names.
+      for (const e of t.sidecar.rules[0].entities) expect(ENTITY_TYPES, e).toContain(e)
+    }
+  })
+
+  it('tags every template with a known region and one rule', () => {
+    const regions = REGIONS.map((r) => r.id)
+    for (const t of TEMPLATES) {
+      expect(regions, t.id).toContain(t.region)
+      expect(t.sidecar.rules, t.id).toHaveLength(1)
+    }
+    expect(catalogRegions(TEMPLATES)).toEqual(regions)
+  })
+
+  it('filters by region, framework and search, defaults first', () => {
+    expect(filterTemplates(TEMPLATES, { regions: ['br'] }).map((t) => t.id)).toEqual(['br-personal-ids'])
+    expect(filterTemplates(TEMPLATES, { search: 'br_cpf' }).map((t) => t.id)).toEqual(['br-personal-ids'])
+    expect(filterTemplates(TEMPLATES, { frameworks: ['pci_dss'] }).every((t) => t.default)).toBe(true)
+    const sorted = sortTemplates([...TEMPLATES].reverse())
+    expect(sorted.slice(0, 2).every((t) => t.default)).toBe(true)
+  })
+
+  it('adds a template with its sidecar half only', () => {
+    const t = findTemplate('br-personal-ids')
+    const targets = [{ sidecar_id: 's1', listener_name: 'appdb' }]
+    const payload = templatePayload(t, { targets })
+    expect(payload).toMatchObject({ name: 'br-personal-ids', sidecar_spec: t.sidecar, sidecar_targets: targets })
+    expect(payload.supported_entity_types).toEqual([])
+    expect(templateToRule(t).sidecar_spec.rules[0].entities).toContain('BR_CPF')
+  })
+
+  it('offers a listener of another protocol disabled, with the reason', () => {
+    const blocked = templateListenerBlocked(findTemplate('hoop-default-ssh'))
+    expect(blocked(null, { protocol: 'ssh' })).toBeNull()
+    expect(blocked(null, { protocol: 'postgres' })).toMatch(/runs on/)
+  })
+
+  it('does not count an unedited default toward the free plan', () => {
+    expect(countsTowardFreePlan({ name: 'hoop-default', catalog_default: true })).toBe(false)
+    expect(countsTowardFreePlan({ name: 'hoop-default' })).toBe(true)
+  })
+})
