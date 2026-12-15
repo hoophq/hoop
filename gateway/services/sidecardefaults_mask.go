@@ -383,7 +383,10 @@ func YieldMaskDefaultsTx(tx *gorm.DB, orgID string, targets []models.SidecarRule
 			}
 		}
 		// Under the lock: a sidecar edit committed after the preflight (a
-		// narrowed detector) is caught here, not at the sidecar's next start.
+		// narrowed detector, a lane moved to ssh) is caught here, not at start.
+		if err := ValidateSidecarBindingsForConfiguration(tx, sc); err != nil {
+			return fmt.Errorf("binding to sidecar %q: %w", sc.Name, err)
+		}
 		if err := CheckComposedSidecarConfiguration(tx, sc); err != nil {
 			return fmt.Errorf("binding to sidecar %q: %w", sc.Name, err)
 		}
