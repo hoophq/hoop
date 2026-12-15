@@ -369,22 +369,34 @@ func YieldMaskDefaultsTx(tx *gorm.DB, orgID string, targets []models.SidecarRule
 			return err
 		}
 		var overCap ErrSidecarConfigOverCap
-		if !errors.As(CheckSidecarConfigurationLimits(composed, licenseData), &overCap) {
-			continue
-		}
-		if yield {
-			if err := unbindMaskDefaultsTx(tx, org, sc); err != nil {
-				return err
+		if errors.As(CheckSidecarConfigurationLimits(composed, licenseData), &overCap) {
+			if yield {
+				if err := unbindMaskDefaultsTx(tx, org, sc); err != nil {
+					return err
+				}
+				if composed, err = ComposeSidecarConfiguration(tx, sc); err != nil {
+					return err
+				}
 			}
-			if composed, err = ComposeSidecarConfiguration(tx, sc); err != nil {
-				return err
+			if err := CheckSidecarConfigurationLimits(composed, licenseData); err != nil {
+				return fmt.Errorf("sidecar %q is over its mask rule limit: %w", sc.Name, err)
 			}
 		}
-		if err := CheckSidecarConfigurationLimits(composed, licenseData); err != nil {
-			return fmt.Errorf("sidecar %q is over its mask rule limit: %w", sc.Name, err)
+		// Under the lock: a sidecar edit committed after the preflight (a
+		// narrowed detector) is caught here, not at the sidecar's next start.
+		if err := CheckComposedSidecarConfiguration(tx, sc); err != nil {
+			return fmt.Errorf("binding to sidecar %q: %w", sc.Name, err)
 		}
 	}
 	return nil
+}
+
+// IsBindingRefusal reports whether err is a binding the sidecar would refuse,
+// found after the preflight: the admin's to fix, not the server's.
+func IsBindingRefusal(err error) bool {
+	var broken ErrSidecarBindingBroken
+	var overCap ErrSidecarConfigOverCap
+	return errors.As(err, &broken) || errors.As(err, &overCap)
 }
 
 // unbindMaskDefaultsTx unbinds the unchanged mask defaults from sc.

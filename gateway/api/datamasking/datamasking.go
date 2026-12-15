@@ -322,6 +322,9 @@ func Post(c *gin.Context) {
 	case attrErr != nil:
 		httputils.AbortWithErr(c, http.StatusInternalServerError, attrErr, "Failed upserting data masking rule attributes: %v", attrErr)
 		return
+	case bindErr != nil && services.IsBindingRefusal(bindErr):
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": bindErr.Error()})
+		return
 	case bindErr != nil:
 		httputils.AbortWithErr(c, http.StatusInternalServerError, bindErr, "Failed binding the rule to its sidecars: %v", bindErr)
 		return
@@ -474,6 +477,9 @@ func Put(c *gin.Context) {
 	switch {
 	case attrErr != nil:
 		httputils.AbortWithErr(c, http.StatusInternalServerError, attrErr, "Failed upserting data masking rule attributes: %v", attrErr)
+		return
+	case bindErr != nil && services.IsBindingRefusal(bindErr):
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": bindErr.Error()})
 		return
 	case bindErr != nil:
 		httputils.AbortWithErr(c, http.StatusInternalServerError, bindErr, "Failed binding the rule to its sidecars: %v", bindErr)
