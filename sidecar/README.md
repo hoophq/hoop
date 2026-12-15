@@ -1192,7 +1192,8 @@ memory limit to 90% of it, unless `GOMEMLIMIT` is set; with no limit, it sets
 none. The limit is the smallest cgroup memory limit visible between the
 process cgroup and the root of the cgroup mount that shows it. Set
 `max_conns` on every relay, grpc, spanner and ssh listener, at the sessions
-the memory limit allows.
+the memory limit allows. The grpc and spanner listeners also share an
+inspection budget: see "The inspection budget".
 
 | Load per sidecar (3 listeners) | CPU request / limit | Memory request / limit | `max_conns` per listener |
 |---|---|---|---|
@@ -4101,6 +4102,40 @@ refusal off.
   `grpc message refused: the lane cannot hold it for inspection`, with
   `method` and `direction`, `size` and `limit` for a byte-limit refusal,
   and `reason` (the message the client gets) always.
+
+**The inspection budget.** All grpc and spanner listeners of one sidecar
+share one budget: the bytes of the messages they hold at one time. A
+message takes its size from the budget before the lane reads it, and gives
+it back when the lane forwards it, or when the call ends.
+
+```yaml
+inspection_budget_bytes: 268435456   # 256 MiB; top level, not per listener
+```
+
+- Without the key, the budget is 50% of the container memory limit. With no
+  container limit, there is no budget. Zero is the same as no key. A
+  negative value is refused.
+- A message that does not fit waits for space, up to 30 seconds. The lane
+  does not read it while it waits, so HTTP/2 flow control slows the client
+  or upstream. Messages get space in the order they arrive.
+- A message that waits 30 seconds is refused like a message over the 16 MiB
+  limit: `RESOURCE_EXHAUSTED`, `x-hoop-denied: limit`, one violation under
+  rule `inspection-limit`. The message is
+  `message of N bytes waited 30s for the B-byte inspection budget`.
+- A message bigger than the whole budget is refused at once:
+  `message of N bytes exceeds the B-byte inspection budget`.
+- A call the client cancels stops its wait at once and is not recorded as a
+  violation.
+- Calls on one client connection share that connection's HTTP/2 window.
+  While some wait, a call that holds space can get its next bytes slowly,
+  and more calls can wait out the 30 seconds.
+- At start, the sidecar logs one INFO line, `grpc inspection budget`, with
+  `source` (`config`, `cgroup` or `none`), `bytes` and `wait`; from the
+  cgroup also `cgroup_limit_bytes`, `cgroup_file` and `percent`; with no
+  budget, `reason`. It logs WARN `grpc inspection budget not set` when it
+  cannot read the cgroup limit.
+- A change to the key needs a restart. A control plane serves it only to a
+  sidecar that reports `inspection_budget_bytes`.
 
 The Postgres codec is stateful because one `RowDescription` describes every
 `DataRow` after it, and those land in different TCP reads. That is why the

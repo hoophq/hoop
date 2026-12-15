@@ -616,12 +616,16 @@ func buildGRPCServer(
 		}
 	}
 
+	// Every message the lane holds, in both directions, takes from the
+	// budget all grpc and spanner lanes share.
+	budget := codecgrpc.WithBudget(ln.inspectionBudget)
+
 	if gc.Raw != nil {
 		// No schema to load: the lane renders by field number and masks
 		// only the declared paths. validate refused a duplicate method.
 		fields, _ := gc.Raw.fields()
 		maps.Copy(opts, payloadOpts)
-		srv, err := codecgrpc.NewServerRaw(opts, fields, openFor(nil), laneLog)
+		srv, err := codecgrpc.NewServerRaw(opts, fields, openFor(nil), laneLog, budget)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", ln.name, err)
 		}
@@ -652,10 +656,10 @@ func buildGRPCServer(
 				o["listen"] = listen
 			}
 			if schema == nil {
-				return codecgrpc.NewServerWithSchema(o, nil, openFor(gap), laneLog)
+				return codecgrpc.NewServerWithSchema(o, nil, openFor(gap), laneLog, budget)
 			}
 			maps.Copy(o, payloadOpts)
-			return codecgrpc.NewServerWithSchema(o, schema, openFor(nil), laneLog)
+			return codecgrpc.NewServerWithSchema(o, schema, openFor(nil), laneLog, budget)
 		}
 		// The stand-in takes every setting but the payload ones; building
 		// one now refuses a bad TLS file before the lane is reported built.
@@ -673,7 +677,7 @@ func buildGRPCServer(
 		return nil, nil, fmt.Errorf("%s: %w", ln.name, err)
 	}
 	maps.Copy(opts, payloadOpts)
-	srv, err := codecgrpc.NewServerWithSchema(opts, schema, openFor(nil), laneLog)
+	srv, err := codecgrpc.NewServerWithSchema(opts, schema, openFor(nil), laneLog, budget)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", ln.name, err)
 	}
