@@ -1,3 +1,8 @@
+export function roleKind(role) {
+  if (!role) return undefined
+  return role.subtype?.trim() || role.icon_name?.trim() || role.type
+}
+
 export function repoName(repository) {
   if (typeof repository !== 'string') return ''
   return repository.split('/').filter(Boolean).pop() || ''

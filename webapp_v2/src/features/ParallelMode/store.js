@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { connectionsService } from '@/services/connections'
 import { jiraTemplatesService } from '@/services/jiraTemplates'
 import { useAuthStore } from '@/stores/useAuthStore'
+import { clojureDispatch } from '@/utils/clojureDispatch'
 import { showSnackbar } from '@/utils/snackbar'
 import { MIN_ROLES, STATUS, isFinished, resultOf, splitByValidation, validForParallel } from './helpers'
 
@@ -18,6 +19,49 @@ const readPromotionSeen = () => {
   } catch {
     return true
   }
+}
+
+// The CLJS Terminal writes its confirmed selection here as EDN: [{:name "a"} {:name "b"}].
+export const SELECTION_KEY = 'parallel-mode-connections'
+
+const readRaw = (key) => {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+export function selectionToEdn(roles) {
+  return `[${roles.map((r) => `{:name ${JSON.stringify(r.name)}}`).join(' ')}]`
+}
+
+export function namesFromEdn(raw) {
+  const names = []
+  for (const match of String(raw || '').matchAll(/:name\s+"((?:[^"\\]|\\.)*)"/g)) {
+    try {
+      names.push(JSON.parse(`"${match[1]}"`))
+    } catch {
+      names.push(match[1])
+    }
+  }
+  return names
+}
+
+// A reload starts empty, as in CLJS: only a write made after the page loaded is adopted.
+let selectionSeen = readRaw(SELECTION_KEY)
+let syncRequestId = 0
+
+const pushToLegacy = (roles) => {
+  selectionSeen = selectionToEdn(roles)
+  try {
+    localStorage.setItem(SELECTION_KEY, selectionSeen)
+  } catch {
+    // storage off: the CLJS Terminal still gets the dispatch below
+  }
+  if (typeof window === 'undefined' || typeof window.hoopDispatch !== 'function') return
+  clojureDispatch('parallel-mode/clear-all')
+  for (const role of roles) clojureDispatch('parallel-mode/toggle-connection', role)
 }
 
 let controllers = new Map()
@@ -101,11 +145,27 @@ export const useParallelModeStore = create((set, get) => {
           : [...s.selected, connection],
       })),
 
-    clearAll: () => set({ selected: [] }),
+    clearAll: () => {
+      set({ selected: [] })
+      pushToLegacy([])
+    },
 
     confirm: () => {
       if (get().selected.length < MIN_ROLES) return
       set((s) => ({ draft: null, modal: { ...s.modal, opened: false } }))
+      pushToLegacy(get().selected)
+    },
+
+    syncFromLegacy: async () => {
+      set({ promotionSeen: readPromotionSeen() })
+      const raw = readRaw(SELECTION_KEY)
+      if (raw === selectionSeen) return
+      selectionSeen = raw
+      const requestId = ++syncRequestId
+      const names = namesFromEdn(raw)
+      const roles = await Promise.all(names.map((name) => connectionsService.getConnection(name).catch(() => null)))
+      if (requestId !== syncRequestId) return
+      set({ selected: roles.filter(Boolean) })
     },
 
     cancel: () => set((s) => ({ selected: s.draft ?? s.selected, draft: null, modal: { ...s.modal, opened: false } })),
@@ -183,6 +243,7 @@ export const useParallelModeStore = create((set, get) => {
     reset: () => {
       for (const controller of controllers.values()) controller.abort()
       controllers = new Map()
+      syncRequestId += 1
       set({ ...initial, promotionSeen: readPromotionSeen() })
     },
   }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Box, Group, Stack, Text } from '@mantine/core'
 import Button from '@/components/Button'
@@ -13,7 +13,7 @@ import {
 } from '@/features/ParallelMode'
 import FullBleed from '@/layout/FullBleed'
 import { useSessionDetailsStore } from '@/stores/useSessionDetailsStore'
-import { findRunbook } from './helpers'
+import { findRunbook, roleKind } from './helpers'
 import { useRunbooksRunnerStore } from './store'
 import { usePaneSize } from './usePaneSize'
 import { useRunFlow } from './useRunFlow'
@@ -155,13 +155,13 @@ function Runner() {
               )}
               {showCallout && <RequirementsCallout onDismiss={useRunbooksRunnerStore.getState().dismissCallout} />}
               {roleHasRule && exec.status === 'loading' && <AnalyzerThinking />}
-              {roleHasRule && blocked && (
+              {blocked && (
                 <AnalyzerBlocked key={exec.data.session_id} title={blocked.title} explanation={blocked.explanation} />
               )}
             </Box>
             <Box className={classes.handleY} aria-label="Resize output" {...output.handleProps} />
             <Box h={output.size} className={classes.pane}>
-              <OutputPanel subtype={role?.subtype} parallel={parallel} dark={dark} onDetails={openDetails} />
+              <OutputPanel subtype={roleKind(role)} parallel={parallel} dark={dark} onDetails={openDetails} />
             </Box>
           </Stack>
           {metadataOpen && (
@@ -193,5 +193,8 @@ function Runner() {
 
 export default function Runbooks() {
   const promotionSeen = useParallelModeStore((s) => s.promotionSeen)
+  useLayoutEffect(() => {
+    useParallelModeStore.getState().syncFromLegacy()
+  }, [])
   return promotionSeen ? <Runner /> : <ParallelModePromotion />
 }

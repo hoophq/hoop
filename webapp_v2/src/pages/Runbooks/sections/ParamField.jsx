@@ -26,6 +26,10 @@ export default function ParamField({ name, meta, value, error, onChange, file, o
     error,
   }
   const placeholder = meta?.placeholder || `Define a value for ${name}`
+  const lengths = {
+    minLength: Number.parseInt(meta?.minlength, 10) || undefined,
+    maxLength: Number.parseInt(meta?.maxlength, 10) || undefined,
+  }
 
   switch (meta?.type) {
     case 'select':
@@ -40,7 +44,15 @@ export default function ParamField({ name, meta, value, error, onChange, file, o
         />
       )
     case 'textarea':
-      return <Textarea {...common} placeholder={placeholder} value={value} onChange={(e) => onChange(e.currentTarget.value)} />
+      return (
+        <Textarea
+          {...common}
+          {...lengths}
+          placeholder={placeholder}
+          value={value}
+          onChange={(e) => onChange(e.currentTarget.value)}
+        />
+      )
     case 'file':
       return (
         <FileInput
@@ -70,6 +82,7 @@ export default function ParamField({ name, meta, value, error, onChange, file, o
       return (
         <TextInput
           {...common}
+          {...lengths}
           type={meta?.type || 'text'}
           placeholder={placeholder}
           value={value}

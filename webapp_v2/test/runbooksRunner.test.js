@@ -50,6 +50,13 @@ describe('library tree', () => {
     expect(helpers.ancestorPaths('hello.runbook.sh')).toEqual([])
     expect(helpers.repoName('github.com/acme/ops')).toBe('ops')
   })
+
+  it('reads the role kind as CLJS does: subtype, then icon name, then type', () => {
+    expect(helpers.roleKind({ subtype: 'postgres', type: 'database' })).toBe('postgres')
+    expect(helpers.roleKind({ subtype: '', icon_name: 'mysql', type: 'database' })).toBe('mysql')
+    expect(helpers.roleKind({ subtype: ' ', type: 'database' })).toBe('database')
+    expect(helpers.roleKind(null)).toBeUndefined()
+  })
 })
 
 describe('params', () => {

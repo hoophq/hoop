@@ -13,9 +13,15 @@ vi.mock('@/stores/useAuthStore', () => ({ useAuthStore: { subscribe: vi.fn() } }
 const showSnackbar = vi.fn()
 vi.mock('@/utils/snackbar', () => ({ showSnackbar }))
 
-const { useParallelModeStore, isParallelActive, newBatchId, PROMOTION_SEEN_KEY } = await import(
-  '@/features/ParallelMode/store'
-)
+const {
+  useParallelModeStore,
+  isParallelActive,
+  newBatchId,
+  namesFromEdn,
+  selectionToEdn,
+  PROMOTION_SEEN_KEY,
+  SELECTION_KEY,
+} = await import('@/features/ParallelMode/store')
 const { SOURCES, STATUS, validForParallel, resultOf, progress, filterItems, isSuccess, isFailure } = await import(
   '@/features/ParallelMode/helpers'
 )
@@ -180,6 +186,36 @@ describe('Parallel Mode store', () => {
     const { execution } = useParallelModeStore.getState()
     expect(execution.items.find((i) => i.name === 'slow').status).toBe(STATUS.CANCELLED)
     expect(execution.status).toBe('completed')
+  })
+
+  it('adopts a selection the CLJS Terminal wrote, and writes its own in the same format', async () => {
+    api.get.mockImplementation((url) => Promise.resolve({ data: role(decodeURIComponent(url.split('/').pop())) }))
+    storage.set(SELECTION_KEY, '[{:name "term-a"} {:name "term \\"b\\""}]')
+    await useParallelModeStore.getState().syncFromLegacy()
+    expect(useParallelModeStore.getState().selected.map((r) => r.name)).toEqual(['term-a', 'term "b"'])
+
+    api.get.mockClear()
+    await useParallelModeStore.getState().syncFromLegacy()
+    expect(api.get).not.toHaveBeenCalled()
+
+    useParallelModeStore.getState().toggle(role('c'))
+    useParallelModeStore.getState().confirm()
+    expect(storage.get(SELECTION_KEY)).toBe('[{:name "term-a"} {:name "term \\"b\\""} {:name "c"}]')
+    useParallelModeStore.getState().clearAll()
+    expect(storage.get(SELECTION_KEY)).toBe('[]')
+  })
+
+  it('round-trips the EDN names', () => {
+    const roles = [role('a'), role('with "quote"')]
+    expect(namesFromEdn(selectionToEdn(roles))).toEqual(['a', 'with "quote"'])
+    expect(namesFromEdn(null)).toEqual([])
+  })
+
+  it('reads the promotion again when the Terminal dismissed it', async () => {
+    expect(useParallelModeStore.getState().promotionSeen).toBe(false)
+    storage.set(PROMOTION_SEEN_KEY, 'true')
+    await useParallelModeStore.getState().syncFromLegacy()
+    expect(useParallelModeStore.getState().promotionSeen).toBe(true)
   })
 
   it('remembers the promotion in the key the CLJS app reads', () => {
