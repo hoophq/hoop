@@ -132,6 +132,27 @@ and gap; the illustration is unchanged) for an empty result rendered below a
 page header, callout or filter bar rather than as the whole screen.
 Optional `docsUrl` + `docsLabel` append a documentation line.
 
+### `FeatureEmptyState` (`src/layout/FeatureEmptyState/`)
+Empty state of a feature with no data yet (DES-259). It replaces the full-page
+`FeaturePromotion`: the page header stays above it, and the three points of
+the feature show as a plain list. Left aligned, no illustration.
+```jsx
+import FeatureEmptyState from '@/layout/FeatureEmptyState'
+import { ListTodo } from 'lucide-react'
+
+<FeatureEmptyState
+  title="No Approval rules yet"
+  description="Create a rule to require an approval before access."
+  points={[{ icon: ListTodo, title: 'Just-in-time access', description: '…' }]}
+  action={<Button onClick={goCreate}>Create Approval rule</Button>}
+  docsUrl={docsUrl.features.accessRequests}
+  docsLabel="Approval rules documentation"
+/>
+```
+`points` is `[{ icon, title, description }]` with `icon` a lucide component.
+`action` is an element; omit it when the user cannot create yet (no provider).
+Used by Access Requests, Access Control, Data Masking, Guardrails and Jira Templates.
+
 ### `CodeSnippet`
 Scrollable code block with copy-to-clipboard button. `variant` accepts `'black'` (default, terminal look) or `'gray'` (light surface).
 ```jsx
@@ -1013,7 +1034,7 @@ Rendered by the Guardrails, Data Masking and AI Session Analyzer rule lists.
 ---
 
 ### `FeaturePromotion`
-Split-screen promotion panel (marketing copy + feature highlights left, illustration right) shown when a feature is empty or gated. Faithful port of the CLJS generic `feature-promotion`, reused across feature migrations (Live Data Masking, Guardrails, and future Access Control / Runbooks / etc.). Wrap it in `FullBleed` to fill the screen.
+Split-screen promotion panel (marketing copy + feature highlights left, illustration right) for a gated feature (`mode="upgrade-plan"`, the Upgrade Plan page). An empty feature uses `FeatureEmptyState` instead (DES-259). Wrap it in `FullBleed` to fill the screen.
 ```jsx
 import FeaturePromotion from '@/components/FeaturePromotion'
 import { FolderLock } from 'lucide-react'

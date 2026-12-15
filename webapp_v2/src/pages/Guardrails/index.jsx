@@ -12,7 +12,6 @@ import ValueFilter from '@/components/ValueFilter'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
 import { useRuleTrafficFilter } from '@/hooks/useRuleTrafficFilter'
 import EmptyState from '@/layout/EmptyState'
-import FullBleed from '@/layout/FullBleed'
 import { useAgentsEnabled } from '@/modes/agents'
 import { boundRuleNames } from '@/pages/Sidecars/config'
 import { useSidecarStore } from '@/stores/useSidecarStore'
@@ -21,9 +20,8 @@ import { RULE_KIND_GUARDRAIL, TRAFFIC_AGENT, TRAFFIC_SIDECAR } from '@/utils/rul
 import { useGuardrailsStore } from './store'
 import { AGENT_DLP_REQUIRED } from './helpers'
 import GuardrailListItem from './components/GuardrailListItem'
-import GuardrailsPromotion from './components/GuardrailsPromotion'
+import GuardrailsEmptyState, { DLP_REQUIRED_INFO } from './sections/GuardrailsEmptyState'
 import List from '@/components/List'
-import { docsUrl } from '@/utils/docsUrl'
 import { countsTowardFreePlan } from '@/features/GuardrailCatalog/catalog'
 
 const FREE_LICENSE_LIMIT_MESSAGE =
@@ -113,24 +111,10 @@ export default function Guardrails() {
     return <PageLoader error h={300} message="Failed to load guardrails." />
   }
 
-  // Without a DLP provider agent guardrails cannot be enforced, so the
-  // requirement screen replaces the list even when guardrails already exist.
-  // It never hides sidecar rules.
-  if (!sidecarRules && !hasRedactCredentials) {
-    return (
-      <FullBleed>
-        <GuardrailsPromotion dlpAvailable={false} onCreate={goCreate} />
-      </FullBleed>
-    )
-  }
-
-  if (list.length === 0 && !mixed) {
-    return (
-      <FullBleed>
-        <GuardrailsPromotion dlpAvailable onCreate={goCreate} />
-      </FullBleed>
-    )
-  }
+  // Without a DLP provider agent guardrails cannot be enforced. With only agent
+  // rules there is nothing to create, and saved guardrails show under a notice.
+  // Sidecar rules never need a provider.
+  const canCreate = sidecarRules || hasRedactCredentials
 
   return (
     <Stack gap="xl">
@@ -141,7 +125,7 @@ export default function Guardrails() {
             Create custom rules to guide and protect usage of your Resource Roles and Sidecar listeners
           </Text>
         </Stack>
-        {list.length > 0 && (
+        {list.length > 0 && canCreate && (
           <Button pill onClick={goCreate} disabled={atFreeLimit}>
             Create new rule
           </Button>
@@ -155,6 +139,12 @@ export default function Guardrails() {
       {mixed && agentBlocked && (
         <Alert color="gray" variant="light" icon={<Info size={16} />}>
           {AGENT_DLP_REQUIRED}
+        </Alert>
+      )}
+
+      {!canCreate && list.length > 0 && (
+        <Alert color="gray" variant="light" icon={<Info size={16} />}>
+          {DLP_REQUIRED_INFO}
         </Alert>
       )}
 
@@ -199,12 +189,11 @@ export default function Guardrails() {
       )}
 
       {list.length === 0 ? (
-        <EmptyState
-          title="No Guardrails yet"
-          description="Create one for your Resource Roles or Sidecar listeners."
-          action={{ label: 'Create new rule', onClick: goCreate }}
-          docsUrl={docsUrl.features.guardrails}
-          docsLabel="Guardrails documentation"
+        <GuardrailsEmptyState
+          agentRules={agentRules}
+          sidecarRules={sidecarRules}
+          canCreate={canCreate}
+          onCreate={goCreate}
         />
       ) : filteredGuardrails.length === 0 ? (
         <EmptyState

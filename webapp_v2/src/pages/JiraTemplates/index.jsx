@@ -1,19 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Group, Stack, Text, Title } from '@mantine/core'
 import Button from '@/components/Button'
 import Tabs from '@/components/Tabs'
 import PageLoader from '@/components/PageLoader'
-import FullBleed from '@/layout/FullBleed'
 import { useUserStore } from '@/stores/useUserStore'
 import { useJiraTemplatesStore } from './store'
 import TemplatesTab from './TemplatesTab'
 import ConfigurationTab from './ConfigurationTab'
-import JiraPromotion from './sections/JiraPromotion'
-
-// Same persistence semantics as the legacy Runbooks Setup gate
-// ("runbooks-promotion-seen"): any stored value counts as seen.
-const PROMOTION_SEEN_STORAGE_KEY = 'jira-templates-promotion-seen'
 
 export default function JiraTemplates() {
   const navigate = useNavigate()
@@ -35,14 +29,6 @@ export default function JiraTemplates() {
       replace: true,
     })
 
-  const [promotionSeen, setPromotionSeen] = useState(() =>
-    Boolean(localStorage.getItem(PROMOTION_SEEN_STORAGE_KEY)),
-  )
-  const markPromotionSeen = () => {
-    localStorage.setItem(PROMOTION_SEEN_STORAGE_KEY, 'true')
-    setPromotionSeen(true)
-  }
-
   useEffect(() => {
     fetchList()
     fetchIntegration()
@@ -61,23 +47,6 @@ export default function JiraTemplates() {
 
   if (listStatus === 'error' || integrationStatus === 'error') {
     return <PageLoader error h={300} message="Failed to load Jira Templates." />
-  }
-
-  // Promotion gate: like other features, the full-page promotion replaces the
-  // tabbed page while the org has no Jira integration — but only until its
-  // primary action is clicked once, which persists a seen flag (mirroring the
-  // legacy Runbooks Setup gate) and opens the page on the Configuration tab.
-  if (!integration && !promotionSeen && tab !== 'configuration') {
-    return (
-      <FullBleed>
-        <JiraPromotion
-          onConfigure={() => {
-            markPromotionSeen()
-            setTab('configuration')
-          }}
-        />
-      </FullBleed>
-    )
   }
 
   const atFreeLimit = isFreeLicense && list.length >= 1

@@ -5,11 +5,10 @@ import { useDisclosure } from '@mantine/hooks'
 import Button from '@/components/Button'
 import Modal from '@/components/Modal'
 import FreeLicenseCallout from '@/components/FreeLicenseCallout'
-import EmptyState from '@/layout/EmptyState'
-import { docsUrl } from '@/utils/docsUrl'
 import { showSnackbar } from '@/utils/snackbar'
 import { useUserStore } from '@/stores/useUserStore'
 import { useJiraTemplatesStore } from './store'
+import JiraEmptyState from './sections/JiraEmptyState'
 import TemplateListItem from './sections/TemplateListItem'
 
 const FREE_LICENSE_INFO_MESSAGE =
@@ -49,19 +48,8 @@ export default function TemplatesTab({ onGoConfiguration }) {
     }
   }
 
-  // Reached once the promotion has been dismissed: templates cannot be
-  // created until the org-level integration exists, so point at the
-  // Configuration tab instead of the create CTA.
   if (!integration) {
-    return (
-      <EmptyState
-        title="No Jira integration yet"
-        description="Configure your Jira instance to start creating Jira Templates."
-        action={{ label: 'Configure Jira integration', onClick: onGoConfiguration }}
-        docsUrl={docsUrl.integrations.jira}
-        docsLabel="Jira Templates documentation"
-      />
-    )
+    return <JiraEmptyState integrated={false} onGoConfiguration={onGoConfiguration} />
   }
 
   if (list.length === 0) {
@@ -70,13 +58,7 @@ export default function TemplatesTab({ onGoConfiguration }) {
         {isFreeLicense && (
           <FreeLicenseCallout message={FREE_LICENSE_INFO_MESSAGE} variant="info" />
         )}
-        <EmptyState
-          title="No Jira Templates yet"
-          description="Create a template to set the fields of the Jira issues Hoop opens."
-          action={{ label: 'Create a new Jira template', onClick: goCreate }}
-          docsUrl={docsUrl.integrations.jira}
-          docsLabel="Jira Templates documentation"
-        />
+        <JiraEmptyState integrated onCreate={goCreate} />
       </Stack>
     )
   }
