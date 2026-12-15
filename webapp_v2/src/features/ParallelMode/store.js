@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { connectionsService } from '@/services/connections'
 import { jiraTemplatesService } from '@/services/jiraTemplates'
 import { useAuthStore } from '@/stores/useAuthStore'
-import { clojureDispatch } from '@/utils/clojureDispatch'
+import { CLJS_READY_EVENT, clojureDispatch } from '@/utils/clojureDispatch'
 import { showSnackbar } from '@/utils/snackbar'
 import { MIN_ROLES, STATUS, isFinished, resultOf, splitByValidation, validForParallel } from './helpers'
 
@@ -51,6 +51,24 @@ export function namesFromEdn(raw) {
 // A reload starts empty, as in CLJS: only a write made after the page loaded is adopted.
 let selectionSeen = readRaw(SELECTION_KEY)
 let syncRequestId = 0
+// CLJS keeps its selection in memory only: one made before it boots is sent on boot.
+let legacyPending = null
+
+const dispatchToLegacy = (roles) => {
+  if (typeof window === 'undefined' || typeof window.hoopDispatch !== 'function') {
+    legacyPending = roles
+    return
+  }
+  legacyPending = null
+  clojureDispatch('parallel-mode/clear-all')
+  for (const role of roles) clojureDispatch('parallel-mode/toggle-connection', role)
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(CLJS_READY_EVENT, () => {
+    if (legacyPending) dispatchToLegacy(legacyPending)
+  })
+}
 
 const pushToLegacy = (roles) => {
   selectionSeen = selectionToEdn(roles)
@@ -59,9 +77,7 @@ const pushToLegacy = (roles) => {
   } catch {
     // storage off: the CLJS Terminal still gets the dispatch below
   }
-  if (typeof window === 'undefined' || typeof window.hoopDispatch !== 'function') return
-  clojureDispatch('parallel-mode/clear-all')
-  for (const role of roles) clojureDispatch('parallel-mode/toggle-connection', role)
+  dispatchToLegacy(roles)
 }
 
 let controllers = new Map()
@@ -244,6 +260,7 @@ export const useParallelModeStore = create((set, get) => {
       for (const controller of controllers.values()) controller.abort()
       controllers = new Map()
       syncRequestId += 1
+      legacyPending = null
       set({ ...initial, promotionSeen: readPromotionSeen() })
     },
   }

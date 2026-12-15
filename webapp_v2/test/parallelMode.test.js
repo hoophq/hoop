@@ -7,6 +7,8 @@ vi.stubGlobal('localStorage', {
   removeItem: (k) => storage.delete(k),
 })
 
+vi.stubGlobal('window', new EventTarget())
+
 const api = { get: vi.fn() }
 vi.mock('@/services/api', () => ({ default: api }))
 vi.mock('@/stores/useAuthStore', () => ({ useAuthStore: { subscribe: vi.fn() } }))
@@ -22,6 +24,7 @@ const {
   PROMOTION_SEEN_KEY,
   SELECTION_KEY,
 } = await import('@/features/ParallelMode/store')
+const { CLJS_READY_EVENT } = await import('@/utils/clojureDispatch')
 const { SOURCES, STATUS, validForParallel, resultOf, progress, filterItems, isSuccess, isFailure } = await import(
   '@/features/ParallelMode/helpers'
 )
@@ -203,6 +206,24 @@ describe('Parallel Mode store', () => {
     expect(storage.get(SELECTION_KEY)).toBe('[{:name "term-a"} {:name "term \\"b\\""} {:name "c"}]')
     useParallelModeStore.getState().clearAll()
     expect(storage.get(SELECTION_KEY)).toBe('[]')
+  })
+
+  it('sends a selection made before the CLJS app boots once it boots', () => {
+    const dispatched = []
+    useParallelModeStore.getState().toggle(role('a'))
+    useParallelModeStore.getState().toggle(role('b'))
+    useParallelModeStore.getState().confirm()
+
+    window.hoopDispatch = (event) => dispatched.push([event[0], event[1]?.name])
+    window.dispatchEvent(new Event(CLJS_READY_EVENT))
+    window.dispatchEvent(new Event(CLJS_READY_EVENT))
+    delete window.hoopDispatch
+
+    expect(dispatched).toEqual([
+      ['parallel-mode/clear-all', undefined],
+      ['parallel-mode/toggle-connection', 'a'],
+      ['parallel-mode/toggle-connection', 'b'],
+    ])
   })
 
   it('round-trips the EDN names', () => {
