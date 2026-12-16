@@ -30,7 +30,8 @@ throws on anything else, and `test/buttonUsage.test.js` finds it first.
 - **Square is the main button.** Pass no shape prop.
 - **`pill` catches the eye.** Only for the add action in a page header, alone
   and away from a form, and the same action in its empty state (`EmptyState`
-  and `NewRuleButton` set it).
+  and `NewRuleButton` set it). A feature's empty state (`FeatureEmptyState`)
+  is square: its action and its docs button.
 - **Two sizes:** no size (40px) or `size="sm"` (32px) for dense places: a table
   row, a card header, a dialog. No `xs`, `lg` or `compact-*`.
 
@@ -131,6 +132,31 @@ page header once the list has items: never both.
 and gap; the illustration is unchanged) for an empty result rendered below a
 page header, callout or filter bar rather than as the whole screen.
 Optional `docsUrl` + `docsLabel` append a documentation line.
+
+### `FeatureEmptyState` (`src/layout/FeatureEmptyState/`)
+Empty state of a feature with no data yet (DES-259). It replaces the full-page
+`FeaturePromotion`: the page header stays above it, and the three points of
+the feature show as a plain list. Left aligned, no illustration.
+```jsx
+import FeatureEmptyState from '@/layout/FeatureEmptyState'
+import { ListTodo } from 'lucide-react'
+
+<FeatureEmptyState
+  title="No Approval rules yet"
+  description="Create a rule to require an approval before access."
+  points={[{ icon: ListTodo, title: 'Just-in-time access', description: '…' }]}
+  action={{ label: 'Create Approval rule', onClick: goCreate }}
+  docsUrl={docsUrl.features.accessRequests}
+  docsLabel="Approval rules documentation"
+/>
+```
+`points` is `[{ icon, title, description }]` with `icon` a lucide component.
+`action` is `{ label, onClick, disabled }`, drawn as a square primary Button,
+or an element for a create menu (`NewRuleButton pill={false}`) or an action
+with a dialog. Omit it when the user cannot create yet (no provider). Both
+buttons are square and 40px: the docs button takes `size="md"`.
+Used by Access Requests, Access Control, AI Analyzer, Data Masking, Guardrails,
+Jira Templates and Runbooks Setup.
 
 ### `CodeSnippet`
 Scrollable code block with copy-to-clipboard button. `variant` accepts `'black'` (default, terminal look) or `'gray'` (light surface).
@@ -320,7 +346,8 @@ import DocsBtnCallOut from '@/components/DocsBtnCallOut'
 
 <DocsBtnCallOut href="https://hoop.dev/docs/..." text="Learn more about gRPC" />
 ```
-Props: `href` (string), `text` (string).
+Props: `href` (string), `text` (string), `size` (`sm` by default; `md` beside a
+default-size action, as in `FeatureEmptyState`).
 
 ### `SetupDocsHint`
 Inline "Learn more about `<topic>` setup in our Docs ↗" line under a setup choice, as the CLJS wizard shows it.
@@ -1013,7 +1040,7 @@ Rendered by the Guardrails, Data Masking and AI Session Analyzer rule lists.
 ---
 
 ### `FeaturePromotion`
-Split-screen promotion panel (marketing copy + feature highlights left, illustration right) shown when a feature is empty or gated. Faithful port of the CLJS generic `feature-promotion`, reused across feature migrations (Live Data Masking, Guardrails, and future Access Control / Runbooks / etc.). Wrap it in `FullBleed` to fill the screen.
+Split-screen promotion panel (marketing copy + feature highlights left, illustration right) for a gated feature (`mode="upgrade-plan"`, the Upgrade Plan page). An empty feature uses `FeatureEmptyState` instead (DES-259). Wrap it in `FullBleed` to fill the screen.
 ```jsx
 import FeaturePromotion from '@/components/FeaturePromotion'
 import { FolderLock } from 'lucide-react'

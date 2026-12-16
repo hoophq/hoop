@@ -14,7 +14,6 @@
    [webapp.components.notification-badge :refer [notification-badge]]
    [webapp.features.ai-session-analyzer.views.ai-analyzer-card :refer [ai-analyzer-card]]
    [webapp.features.ai-session-analyzer.views.ai-block-card :refer [ai-block-card]]
-   [webapp.features.promotion :as promotion]
    [webapp.features.runbooks.runner.views.connections-dialog :as connections-dialog]
    [webapp.features.runbooks.runner.views.form :as runbook-form]
    [webapp.features.runbooks.runner.views.list :as runbooks-list]
@@ -165,7 +164,6 @@
         runbooks-connection (rf/subscribe [:runbooks/selected-connection])
         banner-dismissed? (rf/subscribe [:runbooks/execution-requirements-callout-dismissed?])
         parallel-mode-active? (rf/subscribe [:parallel-mode/is-active?])
-        parallel-mode-promotion-seen (rf/subscribe [:parallel-mode/promotion-seen])
         role-has-rule? (rf/subscribe [:ai-session-analyzer/role-has-rule?])
         runbooks-exec (rf/subscribe [:runbooks->exec])
         collapsed? (r/atom false)
@@ -196,69 +194,65 @@
                                    (not @banner-dismissed?)
                                    mandatory-metadata-fields)]
 
-        (if (not @parallel-mode-promotion-seen)
-          [:> Box {:class "bg-gray-1 h-full"}
-           [promotion/parallel-mode-promotion {:mode :empty-state}]]
+        ;; Flex column, like the web terminal: the header is intrinsic and the
+        ;; splitter takes the rest. Replaces the h-[calc(100%-4rem)] below,
+        ;; whose 4rem was the old 64px header height — the same desync that
+        ;; pushed the terminal's log-area footer off screen when its toolbar
+        ;; shrank. See webclient/components/side_panel.cljs.
+        [:> Box {:class (str "h-full bg-gray-2 overflow-hidden flex flex-col " (when @dark-mode? "dark"))}
+         [parallel-mode-modal/parallel-mode-modal]
+         [execution-summary/execution-summary-modal]
 
-          ;; Flex column, like the web terminal: the header is intrinsic and the
-          ;; splitter takes the rest. Replaces the h-[calc(100%-4rem)] below,
-          ;; whose 4rem was the old 64px header height — the same desync that
-          ;; pushed the terminal's log-area footer off screen when its toolbar
-          ;; shrank. See webclient/components/side_panel.cljs.
-          [:> Box {:class (str "h-full bg-gray-2 overflow-hidden flex flex-col " (when @dark-mode? "dark"))}
-           [parallel-mode-modal/parallel-mode-modal]
-           [execution-summary/execution-summary-modal]
-
-           [header {:dark-mode? dark-mode?
-                    :metadata-open? @metadata-open?
-                    :toggle-metadata-open #(swap! metadata-open? not)}]
-           [:> Allotment {:key "outer-allotment"
-                          :className "flex-1 min-h-0"
+         [header {:dark-mode? dark-mode?
+                  :metadata-open? @metadata-open?
+                  :toggle-metadata-open #(swap! metadata-open? not)}]
+         [:> Allotment {:key "outer-allotment"
+                        :className "flex-1 min-h-0"
+                        :horizontal true
+                        :separator false}
+          [:> Flex {:class "h-full"}
+           [:> Allotment {:key (str "main-allotment-" @collapsed?)
+                          :defaultSizes (if @collapsed? [64 950] x-panel-sizes)
+                          :onDragEnd #(.setItem js/localStorage "runbook-x-panel-sizes" (str %))
                           :horizontal true
                           :separator false}
-            [:> Flex {:class "h-full"}
-             [:> Allotment {:key (str "main-allotment-" @collapsed?)
-                            :defaultSizes (if @collapsed? [64 950] x-panel-sizes)
-                            :onDragEnd #(.setItem js/localStorage "runbook-x-panel-sizes" (str %))
-                            :horizontal true
-                            :separator false}
-              [:> (.-Pane Allotment) {:minSize (if @collapsed? 64 270)
-                                      :maxSize (if @collapsed? 64 1000)}
-               [runbooks-library {:collapsed? @collapsed? :on-toggle-collapse #(swap! collapsed? not)}]]
-              [:> Allotment {:defaultSizes y-panel-sizes
-                             :onDragEnd #(.setItem js/localStorage "runbook-y-panel-sizes" (str %))
-                             :vertical true
-                             :separator false}
-               [:> Box {:class "relative h-full flex-1"}
-                (when show-info-banner?
-                  [mandatory-metadata-callout/main
-                   {:on-dismiss #(rf/dispatch [:runbooks/dismiss-execution-requirements-callout])}])
+            [:> (.-Pane Allotment) {:minSize (if @collapsed? 64 270)
+                                    :maxSize (if @collapsed? 64 1000)}
+             [runbooks-library {:collapsed? @collapsed? :on-toggle-collapse #(swap! collapsed? not)}]]
+            [:> Allotment {:defaultSizes y-panel-sizes
+                           :onDragEnd #(.setItem js/localStorage "runbook-y-panel-sizes" (str %))
+                           :vertical true
+                           :separator false}
+             [:> Box {:class "relative h-full flex-1"}
+              (when show-info-banner?
+                [mandatory-metadata-callout/main
+                 {:on-dismiss #(rf/dispatch [:runbooks/dismiss-execution-requirements-callout])}])
 
-                [:> Box {:class "h-full"}
-                 [connections-dialog/connections-dialog]
-                 [runbook-form/main {:runbook @selected-template
-                                     :selected-connection @runbooks-connection}]]
+              [:> Box {:class "h-full"}
+               [connections-dialog/connections-dialog]
+               [runbook-form/main {:runbook @selected-template
+                                   :selected-connection @runbooks-connection}]]
 
-                (when @role-has-rule?
-                  (cond
-                    (= :loading (:status @runbooks-exec))
-                    [ai-analyzer-card]
+              (when @role-has-rule?
+                (cond
+                  (= :loading (:status @runbooks-exec))
+                  [ai-analyzer-card]
 
-                    (= "block_execution" (get-in @runbooks-exec [:data :ai_analysis :action]))
-                    [ai-block-card {:title (get-in @runbooks-exec [:data :ai_analysis :title])
-                                    :explanation (get-in @runbooks-exec [:data :ai_analysis :explanation])}]))]
-               [:> Flex {:direction "column" :justify "between" :class "h-full border-t border-gray-3"}
-                [log-area/main
-                 (discover-connection-type @runbooks-connection)
-                 @parallel-mode-active?
-                 @dark-mode?]]]]]
-            (when @metadata-open?
-              [:> (.-Pane Allotment) {:minSize 250 :maxSize 370}
-               [:> Box {:class "h-full w-full bg-gray-2 border-l border-gray-3 overflow-y-auto"}
-                [:> Flex {:justify "between"
-                          :align "center"
-                          :class "px-4 py-3 border-b border-gray-3"}
-                 [:> Text {:size "3" :weight "bold" :class "text-gray-12"} "Metadata"]]
-                [:> Box {:class "p-4"}
-                 [metadata-panel/main]]]])]])))))
+                  (= "block_execution" (get-in @runbooks-exec [:data :ai_analysis :action]))
+                  [ai-block-card {:title (get-in @runbooks-exec [:data :ai_analysis :title])
+                                  :explanation (get-in @runbooks-exec [:data :ai_analysis :explanation])}]))]
+             [:> Flex {:direction "column" :justify "between" :class "h-full border-t border-gray-3"}
+              [log-area/main
+               (discover-connection-type @runbooks-connection)
+               @parallel-mode-active?
+               @dark-mode?]]]]]
+          (when @metadata-open?
+            [:> (.-Pane Allotment) {:minSize 250 :maxSize 370}
+             [:> Box {:class "h-full w-full bg-gray-2 border-l border-gray-3 overflow-y-auto"}
+              [:> Flex {:justify "between"
+                        :align "center"
+                        :class "px-4 py-3 border-b border-gray-3"}
+               [:> Text {:size "3" :weight "bold" :class "text-gray-12"} "Metadata"]]
+              [:> Box {:class "p-4"}
+               [metadata-panel/main]]]])]]))))
 
