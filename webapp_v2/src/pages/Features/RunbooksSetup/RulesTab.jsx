@@ -13,6 +13,7 @@ import { useConnectionIconGetter } from '@/utils/connectionIcons'
 import { docsUrl } from '@/utils/docsUrl'
 import { NEW_RULE_PATH, editRulePath, rulesForConnection } from './helpers'
 import { useRunbooksSetupStore } from './store'
+import classes from './RulesTab.module.css'
 
 // DES-259: the points of the former promotion, shown in the empty state.
 const VALUE_POINTS = [
@@ -33,12 +34,14 @@ const VALUE_POINTS = [
   },
 ]
 
+// One row of the rules list: a List.Row, so List draws the border, the
+// corners and the line between rows.
 function RuleListItem({ rule, onConfigure }) {
   return (
     <List.Row>
       <List.Cell>
         <Stack gap="xs">
-          <Text fw={500} fz="lg">
+          <Text fw={500} fz="lg" className={classes.name}>
             {rule.name}
           </Text>
           {rule.description && (
