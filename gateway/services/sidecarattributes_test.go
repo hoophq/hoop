@@ -2,6 +2,7 @@ package services
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/hoophq/hoop/gateway/models"
@@ -177,17 +178,18 @@ func TestAPackMaskRuleKeepsTheConfigMasking(t *testing.T) {
 // is skipped.
 func TestAPackMaskLeavesAnEntityAnotherMaskOwns(t *testing.T) {
 	lic := json.RawMessage(licensetest.Document(t, licensetest.Enterprise()))
-	sc := attrSidecar(false, pg("appdb"), pg("other"), pg("emailonly"))
+	sc := attrSidecar(false, pg("appdb"), pg("other"), pg("emailonly"), pg("fresh"))
 	hand := models.SidecarBoundRules{Masking: []models.BoundRule{
 		{RuleName: "emails", ListenerName: "appdb", Spec: json.RawMessage(`{"rules":[{"name":"x","entities":["EMAIL_ADDRESS"],"strategy":"redact"},{"name":"c","columns":["SSN"],"strategy":"hash"}]}`)},
 		{RuleName: "emails", ListenerName: "emailonly", Spec: json.RawMessage(`{"rules":[{"name":"x","entities":["EMAIL_ADDRESS"],"strategy":"redact"}]}`)},
 	}}
 	pack := `{"rules":[{"name":"p","entities":["PHONE_NUMBER","EMAIL_ADDRESS"],"strategy":"mask"},{"name":"k","columns":["ssn","dob"],"strategy":"mask"}]}`
-	packEmail := `{"rules":[{"name":"p","entities":["EMAIL_ADDRESS"],"strategy":"mask"}]}`
+	packEmail := `{"rules":[{"name":"p","entities":["EMAIL_ADDRESS"],"columns":[],"strategy":"mask"}]}`
 	rows := []models.SidecarAttributeRuleRow{
 		row("datamasking", "appdb", "pack-mask", pack),
 		row("datamasking", "other", "pack-mask", pack),
 		row("datamasking", "emailonly", "pack-email", packEmail),
+		row("datamasking", "fresh", "pack-email", packEmail), // columns: [] masks entities
 	}
 	merged, out := ResolveSidecarAttributeRules(sc, hand, rows, lic, currentBuild)
 	if got := skipReasons(out, "pack-mask"); len(got) != 0 {
@@ -195,6 +197,11 @@ func TestAPackMaskLeavesAnEntityAnotherMaskOwns(t *testing.T) {
 	}
 	if got := skipReasons(out, "pack-email"); len(got) != 1 || got[0] != AttributeRuleMaskOverlap {
 		t.Errorf("pack-email skipped = %v, want [%s]", got, AttributeRuleMaskOverlap)
+	}
+	for _, o := range out {
+		if o.RuleName == "pack-email" && !slices.Equal(o.Listeners, []string{"fresh"}) {
+			t.Errorf("pack-email runs on %v, want [fresh]", o.Listeners)
+		}
 	}
 	specs := map[string]string{}
 	for _, b := range merged.Masking {

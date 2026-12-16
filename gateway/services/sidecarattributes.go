@@ -267,7 +267,8 @@ func withoutMaskClaims(bound []models.BoundRule, listener string, spec json.RawM
 	changed := false
 	for _, r := range rules {
 		key, taken, norm := "entities", takenEntity, func(s string) string { return s }
-		if _, ok := r["columns"]; ok {
+		// As the masker reads it: an empty columns list is an entity rule.
+		if len(list(r, "columns")) > 0 {
 			key, taken, norm = "columns", takenColumn, column
 		}
 		var left []string
