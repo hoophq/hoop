@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   REGIONS,
+  GALLERY_TEMPLATES,
   TEMPLATES,
   catalogRegions,
   countsTowardFreePlan,
@@ -47,6 +48,11 @@ describe('data masking catalog', () => {
     ])
     const sorted = sortTemplates([...TEMPLATES].reverse())
     expect(sorted[0].id).toBe('hoop-default')
+  })
+
+  it('leaves the default out of the gallery', () => {
+    expect(GALLERY_TEMPLATES.map((t) => t.id)).not.toContain('hoop-default')
+    expect(GALLERY_TEMPLATES).toHaveLength(TEMPLATES.length - 1)
   })
 
   it('adds a template with its sidecar half only', () => {

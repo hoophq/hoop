@@ -12,7 +12,7 @@ import MaskingGallery from '@/features/MaskingCatalog/MaskingGallery'
 import { AddedBadge } from '@/features/MaskingCatalog/MaskingGallery'
 import MaskingTemplateDetail from '@/features/MaskingCatalog/MaskingTemplateDetail'
 import {
-  TEMPLATES,
+  GALLERY_TEMPLATES,
   activeDefaultTargets,
   defaultYieldsOn,
   countsTowardFreePlan,
@@ -168,7 +168,7 @@ function Gallery() {
         </Button>
       </Group>
       {isFreeLicense && <FreeLicenseCallout message="The free plan includes one Data Masking rule." />}
-      <MaskingGallery templates={TEMPLATES} addedNames={addedNames} onOpen={setSelected} />
+      <MaskingGallery templates={GALLERY_TEMPLATES} addedNames={addedNames} onOpen={setSelected} />
       {selected && (
         <TemplateModal
           key={selected.id}

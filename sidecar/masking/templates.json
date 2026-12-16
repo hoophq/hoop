@@ -18,7 +18,7 @@
   "templates": [
     {
       "id": "hoop-default",
-      "title": "Hoop default",
+      "title": "Hoop",
       "summary": "Masks emails, phone numbers, cards, bank accounts and credentials",
       "description": "Default data masking for a new listener",
       "why": "These values reach almost every app database, and a leak harms a person or opens the customer's systems. Each type has an exact shape or a checksum, so ordinary business values stay visible.",
@@ -41,7 +41,7 @@
       "title": "Sensitive data in SSH",
       "summary": "Masks emails, phone numbers, cards, bank accounts and credentials with ****",
       "description": "Data masking for an SSH listener",
-      "why": "The same types as Hoop default. An SSH lane changes bytes in place, so each value becomes **** of the same length. Opt-in, because on SSH: an upload that holds a match is refused; file transfers over 64 MiB are refused; a match with non-ASCII text closes the stream; a value split across two terminal reads can pass unmasked.",
+      "why": "The same types as the Hoop template. An SSH lane changes bytes in place, so each value becomes **** of the same length. Opt-in, because on SSH: an upload that holds a match is refused; file transfers over 64 MiB are refused; a match with non-ASCII text closes the stream; a value split across two terminal reads can pass unmasked.",
       "protocols": ["ssh"],
       "region": "global",
       "compliance": ["gdpr", "pci_dss", "soc2"],

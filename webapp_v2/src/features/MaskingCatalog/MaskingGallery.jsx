@@ -21,11 +21,6 @@ export function AddedBadge() {
 export function MaskingTemplateBadges({ template }) {
   return (
     <Group gap="xs">
-      {template.default && (
-        <Badge variant="active" size="sm">
-          Default
-        </Badge>
-      )}
       {(template.compliance ?? []).map((f) => (
         <Badge key={f} color="gray" variant="light" size="sm">
           {frameworkLabel(f)}

@@ -13,6 +13,8 @@ import { MASK_STRATEGIES } from '@/pages/sidecarRuleVocabulary'
 export const FRAMEWORKS = catalog.frameworks
 export const REGIONS = catalog.regions
 export const TEMPLATES = catalog.templates
+// The gallery leaves out Hoop's default: the control plane binds it to new listeners.
+export const GALLERY_TEMPLATES = TEMPLATES.filter((t) => !t.default)
 
 export const frameworkLabel = (id) => FRAMEWORKS.find((f) => f.id === id)?.label ?? id
 export const regionLabel = (id) => REGIONS.find((r) => r.id === id)?.label ?? id
