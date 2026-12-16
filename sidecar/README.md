@@ -2937,7 +2937,8 @@ session's highest risk in `GET /api/sessions` and `GET /api/stats`. Beside it,
 `refused` is `send: refuse`; `model_refused` is the model declining to
 classify. It merges most-degraded-wins across
 evaluators, so a second analyzer that succeeded cannot hide the first one's
-outage. `metadata.ai_rule` names what produced the level — the LISTENER name
+outage. A `model_refused` wins over every other status, because it stands for
+high and the policy must see it. `metadata.ai_rule` names what produced the level — the LISTENER name
 for an analyzer block, the rule name for the deprecated rule form — and
 merges as a unit with `risk_level`, so the name always belongs to the level
 shown. All three field names are unchanged from the rule-form era, so
