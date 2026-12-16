@@ -1,7 +1,6 @@
 package analyzer
 
 import (
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,12 +62,9 @@ func mongodbPipelineCollections(out []string, db string, d mongoDoc, pipeline, d
 			}
 		}
 		if facets := d.get(stage, "$facet"); facets >= 0 && d[facets].kind == '{' {
-			last := map[string]int{}
+			// MongoDB runs every branch, also one whose name repeats.
 			for k := facets + 1; k < d[facets].end; k = d[k+1].end {
-				last[d[k].text] = k + 1
-			}
-			for _, name := range slices.Sorted(maps.Keys(last)) {
-				out = mongodbPipelineCollections(out, db, d, last[name], depth+1)
+				out = mongodbPipelineCollections(out, db, d, k+1, depth+1)
 			}
 		}
 	}

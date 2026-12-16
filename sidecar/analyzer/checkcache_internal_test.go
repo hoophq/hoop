@@ -73,21 +73,3 @@ func TestTheCheckCacheExpiresAfterItsTTL(t *testing.T) {
 		t.Fatal("an expired entry stayed in the cache")
 	}
 }
-
-func TestClickHousePrimaryKeyColumns(t *testing.T) {
-	for def, want := range map[string]string{
-		"sparse (id)":                    "id",
-		"sparse (customer, id)":          "customer|id",
-		"sparse (`my col`, Id2)":         "my col|Id2",
-		"sparse (toStartOfHour(ts), id)": "",
-		"sparse (cityHash64(a, b))":      "",
-		"sparse (`a``b`)":                "",
-		"sparse (2x)":                    "",
-		"toYYYYMM(day)":                  "",
-	} {
-		f := inspect.TableFacts{Indexes: []inspect.IndexFacts{{Name: "primary key", Definition: def}}}
-		if got := strings.Join(clickhousePrimaryKey(f), "|"); got != want {
-			t.Errorf("%s: %q, want %q", def, got, want)
-		}
-	}
-}

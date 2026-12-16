@@ -1610,6 +1610,9 @@ unindexed one.
   database, current role and table; a plan per the same scope and the
   statement's shape. A lock or timeout error is not cached. The verdict cache
   key includes the check.
+- The scope does not name the server, because a lane has one upstream. A
+  DNS name that spreads connections over servers with different data, such
+  as ClickHouse shards with local tables, mixes their facts in one cache.
 - The shape drops comments and spacing; an optimizer hint (`/*+ ... */`)
   stays. It also drops each literal whose value cannot change the plan: a
   value that `UPDATE ... SET` assigns or an `INSERT`'s own `VALUES` list
@@ -1686,8 +1689,9 @@ unindexed one.
   has no row or cost estimates. A view is named as such, without a size.
 - On mongodb, facts and plans are cached per user: the name a SCRAM, PLAIN
   or X.509 login gave, once the server accepted it. A connection without a
-  login shares one cache. Another mechanism, a second login or a `logout`
-  keeps the connection's own cache. A plan is keyed by
+  login shares one cache. Another mechanism, a login step sent with
+  `moreToCome` (the server does not answer it), a second login or a
+  `logout` keeps the connection's own cache. A plan is keyed by
   the command without its session fields, each value replaced by its type,
   except a `"$field"` path and the values of `key`, `localField`,
   `foreignField`, `connectFromField`, `connectToField`, `from`, `coll`,
@@ -1703,17 +1707,17 @@ unindexed one.
   grant.
 - On clickhouse, a select whose tables are cached gets `EXPLAIN ESTIMATE`
   instead: rows to read per table, no cost. So the first run of a statement
-  on new tables gets their facts, and its next run the plan. A select with a
-  table function that reaches outside the server (`url`, `s3`, `remote`,
-  `mysql`, `file`, ...) gets no plan.
+  on new tables gets their facts, and its next run the plan. A select gets no
+  plan when it calls a function that reaches outside the server or loads a
+  dictionary (`url`, `s3`, `remote`, `mysql`, `file`, `hive`,
+  `hasColumnInTable`, `dictGet`, ...), or when it has a subquery: EXPLAIN
+  runs those while it plans.
 - On clickhouse, the check sends no settings, because a readonly user refuses
   them. Past 500 ms the sidecar sends a Cancel packet and drains the reply.
   Facts and plans are cached per database and user; a plan by the
-  statement's exact text. A select of one table whose `WHERE` is a chain of
-  `AND` with `column = literal` for every column of a plain primary key shares
-  its plan across those literals: the estimate is the granules of one key
-  value. After `USE`, `SET ROLE` or a temporary table, the connection keeps
-  its own cache.
+  statement's exact text, because a primary key is not unique: one key value
+  can read 8K rows and another 2M. After `USE`, any `SET` or a temporary
+  table, the connection keeps its own cache.
 - On mysql and mssql nothing is cached: the database a name resolves in and
   a temporary table that hides it can change without the sidecar seeing it.
 - A statement that reads the previous result gets no check, and neither do

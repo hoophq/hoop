@@ -9,10 +9,10 @@ import (
 	"github.com/hoophq/hoop/sidecar/inspect"
 )
 
-func TestAMongoDBFacetReadsTheLastBranchOfAName(t *testing.T) {
+func TestAMongoDBFacetReadsEveryBranch(t *testing.T) {
 	text := `{"aggregate":"o","pipeline":[{"$facet":{"b":[{"$unionWith":"x"}],"a":[{"$unionWith":"y"}],"b":[{"$unionWith":"z"}]}}],"$db":"s"}`
 	got, _ := mongodbCollections(inspect.Statement{Text: text, Database: "s", Metadata: map[string]string{"mongodb.command": "aggregate"}})
-	if want := []string{"s.o", "s.y", "s.z"}; !slices.Equal(got, want) {
+	if want := []string{"s.o", "s.x", "s.y", "s.z"}; !slices.Equal(got, want) {
 		t.Fatalf("collections = %q, want %q", got, want)
 	}
 }

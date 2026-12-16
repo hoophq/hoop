@@ -167,7 +167,7 @@ func TestClickHouseResourceCheckReachesTheModel(t *testing.T) {
 		}
 	})
 
-	t.Run("a read of one primary key value shares its estimate", func(t *testing.T) {
+	t.Run("each primary key value gets its own estimate", func(t *testing.T) {
 		direct := dialClickHouse(t, addr)
 		estimates := func() uint64 {
 			if err := chRun(t, direct, "SYSTEM FLUSH LOGS", nil); err != nil {
@@ -189,8 +189,8 @@ func TestClickHouseResourceCheckReachesTheModel(t *testing.T) {
 			}
 		}
 		assertCheckRecord(t, s, "SELECT v FROM appdb.small WHERE id = 4", "cached", "", "Read on "+dbName+".small (rows 10)")
-		if n := estimates() - before; n != 1 {
-			t.Fatalf("%d estimates for two values, want 1", n)
+		if n := estimates() - before; n != 2 {
+			t.Fatalf("%d estimates for two values, want 2", n)
 		}
 	})
 

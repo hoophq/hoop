@@ -242,11 +242,18 @@ func (e *Evaluator) resourceBlock(ctx context.Context, stmt inspect.Statement, e
 	default:
 		want := inspect.CheckWant{Tables: missing, Plan: !havePlan, Params: maxParam(stmt), Timeout: CheckTimeout}
 		res, took, err := e.runCheck(ctx, rc, stmt, want, ec)
+		var refused *inspect.PlanRefusedError
+		if errors.As(err, &refused) {
+			res, err = inspect.CheckResult{PlanErr: refused.Reason}, nil
+		}
 		recRes := res
 		if havePlan {
 			recRes.PlanErr = plan.err
 		}
 		rec = ranRecord(want, recRes, err, took)
+		if refused != nil {
+			rec = skipped(joinReasons("", recRes))
+		}
 		if err == nil || errors.Is(err, policy.ErrCheckCancelled) {
 			after := rc.Scope()
 			if res.TablesErr == "" {
@@ -367,8 +374,6 @@ func planShape(stmt inspect.Statement, tables []string, facts map[string]tableEn
 	switch stmt.Protocol {
 	case inspect.MongoDB:
 		return mongodbPlanShape(stmt, tables, facts)
-	case inspect.ClickHouse:
-		return clickhousePlanShape(stmt, tables, facts)
 	}
 	if stmt.Protocol != inspect.Postgres || len(stmt.Text) > maxShapeBytes {
 		return stmt.Text, false
@@ -423,8 +428,12 @@ func (e *Evaluator) runCheck(ctx context.Context, rc policy.ResourceChecker, stm
 		Rule: e.cfg.Rule, Duration: time.Since(start), Tables: len(want.Tables), Plan: want.Plan,
 		Err: err, TablesErr: res.TablesErr, PlanErr: res.PlanErr,
 	}
+	var refused *inspect.PlanRefusedError
 	switch {
 	case errors.Is(err, policy.ErrCheckNotReady):
+		end(telemetry.OutcomeSkipped, nil)
+	case errors.As(err, &refused):
+		ev.Err, ev.PlanErr = nil, refused.Reason
 		end(telemetry.OutcomeSkipped, nil)
 	case err != nil:
 		end(telemetry.OutcomeError, err)

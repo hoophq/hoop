@@ -56,6 +56,36 @@ func TestTheTrailCarriesTheCheckAndTheProse(t *testing.T) {
 	}
 }
 
+func TestARefusedPlanIsSkippedAndCached(t *testing.T) {
+	ev := recordEvaluator(t, &stubProvider{level: analyzer.RiskLow})
+	chk := bigOrders()
+	chk.refuse = "ClickHouse estimates a SELECT only"
+	run := func(text string, op inspect.Operation) map[string]string {
+		stmt := sqlStmt(text, op, "orders")
+		stmt.Protocol = inspect.ClickHouse
+		return ev.EvaluateWith(stmt, &policy.EvalContext{ResourceCheck: chk}).Annotations
+	}
+	run("SELECT * FROM orders", inspect.OpSelect)
+	for _, want := range []struct {
+		status analyzer.CheckStatus
+		reason string
+	}{
+		{analyzer.CheckSkipped, "plan: ClickHouse estimates a SELECT only; cached facts only"},
+		{analyzer.CheckCached, "plan: ClickHouse estimates a SELECT only"},
+	} {
+		got := run("ALTER TABLE orders DELETE WHERE id = 1", inspect.OpDelete)
+		if got[analyzer.MetadataResourceCheckStatus] != string(want.status) || got[analyzer.MetadataResourceCheckReason] != want.reason {
+			t.Errorf("status %q, reason %q", got[analyzer.MetadataResourceCheckStatus], got[analyzer.MetadataResourceCheckReason])
+		}
+		if !strings.HasPrefix(got[analyzer.MetadataResourceCheck], "Table orders: about 1.2M rows") {
+			t.Errorf("check text: %q", got[analyzer.MetadataResourceCheck])
+		}
+	}
+	if n := len(chk.checks()); n != 2 {
+		t.Fatalf("%d checks, want the refusal cached", n)
+	}
+}
+
 func TestTheTrailSaysWhyTheCheckDidNotRunFully(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
