@@ -144,7 +144,7 @@ func (sub *subscription) run(ctx context.Context, client secretv3.SecretDiscover
 		}
 
 		sub.record(err)
-		log.Warn("the SDS stream ended; the last secret received stays in use", "error", err)
+		log.Warn("the SDS stream ended; "+sub.consequence(), "error", err)
 
 		if accepted {
 			wait = backoffMin
@@ -187,7 +187,7 @@ func (sub *subscription) stream(ctx context.Context, client secretv3.SecretDisco
 		if err := sub.accept(resp); err != nil {
 			// A NACK: the version stays the last accepted one.
 			sub.record(err)
-			log.Warn("an SDS secret was refused; the last secret received stays in use", "error", err)
+			log.Warn("an SDS secret was refused; "+sub.consequence(), "error", err)
 
 			req.ErrorDetail = &status.Status{Code: int32(codes.InvalidArgument), Message: err.Error()}
 		} else {
@@ -257,6 +257,19 @@ func (sub *subscription) accept(resp *discoveryv3.DiscoveryResponse) error {
 	}
 
 	return nil
+}
+
+// consequence says what a failure means for a login: the last secret stays,
+// or there is none to present yet.
+func (sub *subscription) consequence() string {
+	sub.mu.Lock()
+	defer sub.mu.Unlock()
+
+	if sub.secret == nil {
+		return "no secret was received yet, so a login that needs it is refused"
+	}
+
+	return "the last secret received stays in use"
 }
 
 func (sub *subscription) record(err error) {
