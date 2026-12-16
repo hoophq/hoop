@@ -19,6 +19,7 @@ import NativeAccessTab from '@/pages/Roles/Configure/NativeAccessTab'
 import TestConnectionModal from '@/components/TestConnectionModal'
 import SidecarMirrorView from '@/pages/Roles/Configure/sections/SidecarMirrorView'
 import { federationOutcomeSnackbar } from '@/pages/Roles/Configure/utils/federation'
+import { savedRoleSnackbar } from '@/pages/Roles/Configure/utils/mcpGateway'
 
 function DeleteConfirmationModal({ opened, onClose, onConfirm, connectionName, deleting }) {
   return (
@@ -103,11 +104,8 @@ export default function ConfigureRolePage() {
       return
     }
     try {
-      await save()
-      showSnackbar({
-        level: 'success',
-        text: `Resource Role "${connection.name}" updated.`,
-      })
+      const updated = await save()
+      showSnackbar(savedRoleSnackbar(updated, connection.name))
       navigate('/resources?tab=roles')
     } catch (err) {
       showSnackbar({

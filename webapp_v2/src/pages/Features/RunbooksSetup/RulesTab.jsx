@@ -1,35 +1,62 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Flex, Group, Stack, Text } from '@mantine/core'
-import { Rotate3d } from 'lucide-react'
+import { Group, Stack, Text } from '@mantine/core'
+import { ListCheck, Rotate3d, Settings2, ShieldCheck } from 'lucide-react'
 import AsyncValueFilter from '@/components/AsyncValueFilter'
 import Button from '@/components/Button'
 import List from '@/components/List'
 import PageLoader from '@/components/PageLoader'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
 import EmptyState from '@/layout/EmptyState'
+import FeatureEmptyState from '@/layout/FeatureEmptyState'
 import { useConnectionIconGetter } from '@/utils/connectionIcons'
 import { docsUrl } from '@/utils/docsUrl'
 import { NEW_RULE_PATH, editRulePath, rulesForConnection } from './helpers'
 import { useRunbooksSetupStore } from './store'
+import classes from './RulesTab.module.css'
 
+// DES-259: the points of the former promotion, shown in the empty state.
+const VALUE_POINTS = [
+  {
+    icon: ListCheck,
+    title: 'Automated tasks',
+    description: 'Interactive Runbooks guide users through operational procedures, step by step.',
+  },
+  {
+    icon: Settings2,
+    title: 'Version-controlled templates',
+    description: 'Runbooks come from your Git repositories, so every change has a history.',
+  },
+  {
+    icon: ShieldCheck,
+    title: 'Access by rule',
+    description: 'Choose which Runbooks each Resource Role and user group can run.',
+  },
+]
+
+// One row of the rules list: a List.Row, so List draws the border, the
+// corners and the line between rows.
 function RuleListItem({ rule, onConfigure }) {
   return (
-    <Flex p="lg" align="center" justify="space-between" gap="md">
-      <Stack gap="xs" flex={1} miw={0}>
-        <Text fw={500} fz="lg">
-          {rule.name}
-        </Text>
-        {rule.description && (
-          <Text size="sm" c="dimmed">
-            {rule.description}
+    <List.Row>
+      <List.Cell>
+        <Stack gap="xs">
+          <Text fw={500} fz="lg" className={classes.name}>
+            {rule.name}
           </Text>
-        )}
-      </Stack>
-      <Button variant="secondary" size="sm" onClick={() => onConfigure(rule.id)}>
-        Configure
-      </Button>
-    </Flex>
+          {rule.description && (
+            <Text size="sm" c="dimmed">
+              {rule.description}
+            </Text>
+          )}
+        </Stack>
+      </List.Cell>
+      <List.Cell>
+        <Button variant="secondary" size="sm" onClick={() => onConfigure(rule.id)}>
+          Configure
+        </Button>
+      </List.Cell>
+    </List.Row>
   )
 }
 
@@ -69,9 +96,10 @@ export default function RulesTab() {
 
   if (rules.length === 0) {
     return (
-      <EmptyState
+      <FeatureEmptyState
         title="No Runbooks rules yet"
         description="Create a rule to choose which Runbooks each Resource Role and user group can run."
+        points={VALUE_POINTS}
         action={{ label: 'Create new Runbooks rule', onClick: () => navigate(NEW_RULE_PATH) }}
         docsUrl={docsUrl.features.runbooks}
         docsLabel="Runbooks documentation"

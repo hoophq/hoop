@@ -95,9 +95,10 @@ function swapPass(state, method) {
 }
 
 // The values the CLJS forms write on their first render: the HTTP proxy family
-// always sends INSECURE, Claude Code the Anthropic URL, and the MCP Gateway its
-// transport and auth mode, which the agent requires.
+// and Kubernetes token always send INSECURE, Claude Code the Anthropic URL, and
+// the MCP Gateway its transport and auth mode, which the agent requires.
 function initialValues(subtype) {
+  if (subtype === 'kubernetes-token') return { [INSECURE_KEY]: 'false' }
   if (!HTTP_PROXY_SUBTYPES.has(subtype)) return {}
   const values = { [INSECURE_KEY]: 'false' }
   if (subtype === 'claude-code') values[REMOTE_URL_KEY] = 'https://api.anthropic.com'

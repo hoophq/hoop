@@ -38,6 +38,7 @@ import TextInput from '@/components/TextInput';
 import Tooltip from '@/components/Tooltip';
 import ValueFilter from '@/components/ValueFilter';
 import EmptyState from '@/layout/EmptyState';
+import FeatureEmptyState from '@/layout/FeatureEmptyState';
 import { showSnackbar } from '@/utils/snackbar';
 import ButtonPlayground from './ButtonPlayground';
 import Tables from './Tables';
@@ -55,7 +56,7 @@ function Buttons() {
   return (
     <Section
       title="Buttons"
-      description="Six variants, two sizes, two shapes. Pick one of each to see the button, the JSX that writes it and what the browser draws. Hover an option to preview it."
+      description="Seven variants, two sizes, two shapes. Pick one of each to see the button, the JSX that writes it and what the browser draws. Hover an option to preview it."
     >
       <ButtonPlayground />
 
@@ -408,6 +409,20 @@ function Structure() {
           />
         </Paper>
         <Pagination total={8} value={page} onChange={setPage} />
+      </SubSection>
+
+      <SubSection title="Feature empty state">
+        <FeatureEmptyState
+          title="No Guardrails yet"
+          description="Create one for your Resource Roles or Sidecar listeners."
+          points={[
+            { icon: ShieldCheck, title: 'Command filtering', description: 'Block dangerous commands before they run.' },
+            { icon: Search, title: 'Context-aware rules', description: 'Match on the operation, the tables or the words a command holds.' },
+          ]}
+          action={{ label: 'Create new rule', onClick: () => {} }}
+          docsUrl="https://hoop.dev/docs"
+          docsLabel="Guardrails documentation"
+        />
       </SubSection>
     </Section>
   );

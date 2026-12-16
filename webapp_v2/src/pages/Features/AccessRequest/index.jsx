@@ -9,20 +9,12 @@ import PageLoader from '@/components/PageLoader'
 import ValueFilter from '@/components/ValueFilter'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
 import EmptyState from '@/layout/EmptyState'
-import FullBleed from '@/layout/FullBleed'
 import { useUserStore } from '@/stores/useUserStore'
-import { docsUrl } from '@/utils/docsUrl'
 import { useAccessRequestStore } from './store'
 import { filterRules } from './helpers'
-import {
-  FREE_LICENSE_MESSAGE,
-  NEW_PATH,
-  PROMOTION_SEEN_STORAGE_KEY,
-  UPGRADE_PLAN_PATH,
-  EDIT_PATH,
-} from './constants'
-import AccessRequestPromotion from './components/AccessRequestPromotion'
+import { FREE_LICENSE_MESSAGE, NEW_PATH, UPGRADE_PLAN_PATH, EDIT_PATH } from './constants'
 import RuleListItem from './components/RuleListItem'
+import AccessRequestEmptyState from './sections/AccessRequestEmptyState'
 import List from '@/components/List'
 
 const CREATE_LABEL = 'Create Approval rule'
@@ -38,11 +30,6 @@ export default function AccessRequest() {
 
   const isFreeLicense = useUserStore((s) => s.isFreeLicense)
 
-  // Any stored value counts as seen. Once dismissed the admin goes straight to
-  // the empty state on later visits.
-  const [promotionSeen, setPromotionSeen] = useState(() =>
-    Boolean(localStorage.getItem(PROMOTION_SEEN_STORAGE_KEY)),
-  )
   const [selectedRole, setSelectedRole] = useState(null)
   const [selectedAttribute, setSelectedAttribute] = useState(null)
 
@@ -83,12 +70,6 @@ export default function AccessRequest() {
 
   const goCreate = () => navigate(NEW_PATH)
 
-  const dismissPromotion = () => {
-    localStorage.setItem(PROMOTION_SEEN_STORAGE_KEY, 'true')
-    setPromotionSeen(true)
-    goCreate()
-  }
-
   // A failed load leaves the list empty, which would otherwise fall through to
   // the empty state and tell an admin they have no rules configured.
   // First load only: a revisit renders the cached rules while they refresh.
@@ -98,14 +79,6 @@ export default function AccessRequest() {
 
   if (rulesStatus === 'error') {
     return <PageLoader error h={300} message="Failed to load access request rules." />
-  }
-
-  if (rules.length === 0 && !promotionSeen) {
-    return (
-      <FullBleed>
-        <AccessRequestPromotion onCreate={dismissPromotion} />
-      </FullBleed>
-    )
   }
 
   return (
@@ -134,13 +107,7 @@ export default function AccessRequest() {
       )}
 
       {rules.length === 0 ? (
-        <EmptyState
-          title="No Approval rules yet"
-          description="Create a rule to require an approval before access."
-          action={{ label: CREATE_LABEL, onClick: goCreate }}
-          docsUrl={docsUrl.features.accessRequests}
-          docsLabel="Approval rules documentation"
-        />
+        <AccessRequestEmptyState createLabel={CREATE_LABEL} onCreate={goCreate} />
       ) : (
         <>
           <Group gap="sm">
