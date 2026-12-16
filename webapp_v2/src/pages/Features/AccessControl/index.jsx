@@ -9,9 +9,7 @@ import Pagination from '@/components/Pagination'
 import TextInput from '@/components/TextInput'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
 import EmptyState from '@/layout/EmptyState'
-import FullBleed from '@/layout/FullBleed'
 import { useConnectionIconGetter } from '@/utils/connectionIcons'
-import { docsUrl } from '@/utils/docsUrl'
 import { showSnackbar } from '@/utils/snackbar'
 import { useAccessControlStore } from './store'
 import {
@@ -23,7 +21,7 @@ import {
   pageSlice,
   usersByGroup,
 } from './helpers'
-import AccessControlPromotion from './components/AccessControlPromotion'
+import AccessControlEmptyState from './sections/AccessControlEmptyState'
 import GroupListItem from './components/GroupListItem'
 import List from '@/components/List'
 
@@ -139,13 +137,7 @@ export default function AccessControl() {
 
   // The plugin gates the whole feature: until it is enabled every user reaches
   // every resource role, so there is nothing to list.
-  if (pluginStatus === 'not-installed') {
-    return (
-      <FullBleed>
-        <AccessControlPromotion onActivate={handleActivate} activating={submitting} />
-      </FullBleed>
-    )
-  }
+  const active = pluginStatus !== 'not-installed'
 
   return (
     <Stack gap="xl">
@@ -156,16 +148,15 @@ export default function AccessControl() {
             Choose which user groups can access each Resource Role.
           </Text>
         </Stack>
-        {groupNames.length > 0 && <Button pill onClick={goCreate}>Create group</Button>}
+        {active && groupNames.length > 0 && <Button pill onClick={goCreate}>Create group</Button>}
       </Group>
 
-      {groupNames.length === 0 ? (
-        <EmptyState
-          title="No Access Control groups yet"
-          description="Create a group to choose who can access each Resource Role."
-          action={{ label: 'Create group', onClick: goCreate }}
-          docsUrl={docsUrl.features.accessControl}
-          docsLabel="Access Control documentation"
+      {!active || groupNames.length === 0 ? (
+        <AccessControlEmptyState
+          active={active}
+          onActivate={handleActivate}
+          activating={submitting}
+          onCreate={goCreate}
         />
       ) : (
         <>
