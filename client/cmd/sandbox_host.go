@@ -318,8 +318,12 @@ func checkSandboxHostProfiles(path string) error {
 	if path == "" {
 		return nil
 	}
-	if err := hoopopenshell.ValidateProfiles(path, sandboxDLPProfile); err != nil {
-		return fmt.Errorf("profiles file %s: %w. Every sandbox policy sends model traffic to profile %q", path, err, sandboxDLPProfile)
+	err := hoopopenshell.ValidateProfiles(path, sandboxDLPProfile)
+	if errors.Is(err, hoopopenshell.ErrMissingProfile) {
+		return fmt.Errorf("profiles file %s does not define profile %q. Add it under profiles: every sandbox policy sends model traffic to it", path, sandboxDLPProfile)
+	}
+	if err != nil {
+		return fmt.Errorf("profiles file %s: %w", path, err)
 	}
 	return nil
 }

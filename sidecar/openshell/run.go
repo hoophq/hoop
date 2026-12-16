@@ -2,6 +2,7 @@ package openshell
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -51,6 +52,10 @@ func Validate(configPath string) (string, error) {
 	return store.DefaultProfile(), nil
 }
 
+// ErrMissingProfile is ValidateProfiles' error for a file that loads but
+// lacks a profile it must define.
+var ErrMissingProfile = errors.New("missing profile")
+
 // ValidateProfiles is Validate for a profiles file that must define each
 // profile in names, because a sandbox policy routes traffic to them by name.
 func ValidateProfiles(configPath string, names ...string) error {
@@ -66,7 +71,7 @@ func ValidateProfiles(configPath string, names ...string) error {
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("it does not define profile %s under profiles:", strings.Join(missing, ", "))
+		return fmt.Errorf("%w %s", ErrMissingProfile, strings.Join(missing, ", "))
 	}
 	return nil
 }
