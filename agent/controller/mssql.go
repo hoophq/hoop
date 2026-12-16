@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
+
 	"github.com/hoophq/libhoop"
 
 	"github.com/hoophq/hoop/common/log"
@@ -54,7 +56,8 @@ func (a *Agent) processMSSQLProtocol(pkt *pb.Packet) {
 		"password": connenv.pass,
 		"insecure": fmt.Sprintf("%v", connenv.insecure),
 	}
-	addMSSQLGuardRailsOpts(opts, connParams)
+	addMSSQLOpts(opts, connParams, a.flags.IsEnabled(mssqlNativeMaskingFlag),
+		a.flags.IsEnabled(mssqlMaskedTypedPlaceholderFlag))
 	serverWriter, err := libhoop.NewDBCore(context.Background(), streamClient, opts).MSSQL()
 	if err != nil {
 		errMsg := fmt.Sprintf("failed connecting with mssql server, err=%v", err)
@@ -81,12 +84,10 @@ func (a *Agent) processMSSQLProtocol(pkt *pb.Packet) {
 // unlike every other database proxy (DEP-89 / DEP-90 / #1615).
 //
 // The masking/GCP keys (dlp_gcp_credentials, dlp_info_types, data-masking
-// entity data, masking character) are deliberately omitted: the native MSSQL
-// proxy enforces INPUT guardrails only and never redacts output, so they are
-// inert here — and forwarding active GCP redaction config alongside guardrails
-// makes libhoop fail closed ("guardrails require MSPresidio"). Omitting them
-// keeps GCP-DLP orgs on the local guardrail engine instead of refusing the
-// session. An empty guard_rail_rules value is a plain passthrough.
+// entity data, masking character) are left out here. addMSSQLMaskingOpts adds
+// them when experimental.mssql_native_masking is on, and libhoop then builds
+// a separate masking client, so the guardrails stay on the engine above.
+// An empty guard_rail_rules value is a plain passthrough.
 func addMSSQLGuardRailsOpts(opts map[string]string, connParams *pb.AgentConnectionParams) {
 	var guardRailRules string
 	if connParams.GuardRailRules != nil {
@@ -97,4 +98,39 @@ func addMSSQLGuardRailsOpts(opts map[string]string, connParams *pb.AgentConnecti
 	opts["mspresidio_analyzer_url"] = connParams.DlpPresidioAnalyzerURL
 	opts["mspresidio_anonymizer_url"] = connParams.DlpPresidioAnonymizerURL
 	opts["guard_rail_rules"] = guardRailRules
+}
+
+// addMSSQLOpts adds the guardrail options, and the masking options when
+// masking is on. typed also masks number, date, time and GUID cells.
+func addMSSQLOpts(opts map[string]string, connParams *pb.AgentConnectionParams, masking, typed bool) {
+	addMSSQLGuardRailsOpts(opts, connParams)
+	if masking {
+		addMSSQLMaskingOpts(opts, connParams)
+		if typed {
+			opts[libhoop.OptMSSQLMaskedTypedPlaceholders] = "true"
+		}
+	}
+}
+
+// mssqlNativeMaskingFlag turns on data masking of result sets in the native
+// MSSQL proxy.
+const mssqlNativeMaskingFlag = "experimental.mssql_native_masking"
+
+// mssqlMaskedTypedPlaceholderFlag, with mssqlNativeMaskingFlag, masks
+// number, date, time and GUID cells too: a masked one gets a fixed value of
+// its type, as on Postgres (ENG-1233).
+const mssqlMaskedTypedPlaceholderFlag = "experimental.mssql_masked_typed_placeholder"
+
+// addMSSQLMaskingOpts adds the data masking options that
+// addMSSQLGuardRailsOpts leaves out, and tells libhoop to mask result sets.
+func addMSSQLMaskingOpts(opts map[string]string, connParams *pb.AgentConnectionParams) {
+	var dataMaskingEntityTypesData string
+	if connParams.DataMaskingEntityTypesData != nil {
+		dataMaskingEntityTypesData = string(connParams.DataMaskingEntityTypesData)
+	}
+	opts["dlp_gcp_credentials"] = connParams.DlpGcpRawCredentialsJSON
+	opts["dlp_info_types"] = strings.Join(connParams.DLPInfoTypes, ",")
+	opts["dlp_masking_character"] = "#"
+	opts["data_masking_entity_data"] = dataMaskingEntityTypesData
+	opts[libhoop.OptMSSQLOutputMasking] = "true"
 }

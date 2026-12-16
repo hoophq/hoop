@@ -75,7 +75,8 @@ is square. Only what a theme makes round is round: a `pill` `Button`, `ActionIco
 Buttons are square: square is the main button. A `pill` Button catches the
 eye: use it only for the add action in a page header, alone and away from a
 form, and the same action in its empty state (`EmptyState` and
-`NewRuleButton` set it). Do not draw a pill by hand on another component.
+`NewRuleButton` set it). A feature's empty state (`FeatureEmptyState`) is
+square: its action and its docs button, both 40px. Do not draw a pill by hand on another component.
 A Button takes a variant (`primary`, `secondary`, `subtle`, `outline`,
 `danger`, `danger-light`) and never a `color` or a `radius`
 (`webapp_v2/COMPONENTS.md`, "Button").
@@ -103,7 +104,8 @@ Button. Never round a field. Checkboxes are square too, from the same token.
 With square cards, fields and buttons, a `pill` Button is the one round
 action: it stands out.
 
-A link to the docs is `DocsBtnCallOut`: a `size="sm"` secondary button with
+A link to the docs is `DocsBtnCallOut`: a `size="sm"` secondary button (`md`
+beside a default-size action, as in `FeatureEmptyState`) with
 an arrow. Never a hand-made link box.
 
 A selected option (`SelectionCard`) is indigo: a light tint and an indigo
@@ -191,7 +193,9 @@ it.
   cannot be undone: `ConfirmDialog` with `danger`.
 - **Icon-only button:** `ActionIcon` in a `Tooltip` that says what it does.
 - **Plan gates:** `FreeLicenseCallout` under the header, `EnterpriseBanner`
-  on a form, `FeaturePromotion` in `FullBleed` for a feature that is off.
+  on a form. A feature with no data, or one that is off, opens on
+  `FeatureEmptyState` under its page header. `FeaturePromotion` in
+  `FullBleed` is only for Upgrade Plan.
 
 ## 5. Four states
 
