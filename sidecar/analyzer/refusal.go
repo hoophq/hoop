@@ -6,7 +6,7 @@ import (
 )
 
 // RefusalError is a provider's answer that the model declined to classify
-// the content. The evaluator counts it as Config.RefusalLevel.
+// the content. The evaluator counts it as high risk.
 type RefusalError struct {
 	Provider string
 

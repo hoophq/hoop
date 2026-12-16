@@ -340,8 +340,7 @@ func ParseResponse(provider string, resp *http.Response) (*analyzer.Result, erro
 		return nil, err
 	}
 
-	// A refusal wins over a tool call beside it, as in ParseToolCalls. The
-	// evaluator counts it as Config.RefusalLevel.
+	// A refusal wins over a tool call beside it, as in ParseToolCalls.
 	if out.StopReason == "refusal" {
 		refusal := &analyzer.RefusalError{Provider: provider}
 		if out.StopDetails != nil {

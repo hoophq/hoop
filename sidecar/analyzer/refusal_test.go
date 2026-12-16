@@ -24,12 +24,11 @@ func cyberRefusal() error {
 func refusalEvaluator(t *testing.T, action analyzer.Action, failOpen bool, edit func(*analyzer.Config)) *analyzer.Evaluator {
 	t.Helper()
 	cfg := analyzer.Config{
-		Rule:         "payments",
-		Provider:     &stubProvider{err: cyberRefusal()},
-		Trigger:      deleteTrigger(),
-		Actions:      analyzer.ActionMap{analyzer.RiskHigh: action},
-		FailOpen:     failOpen,
-		RefusalLevel: analyzer.RiskHigh,
+		Rule:     "payments",
+		Provider: &stubProvider{err: cyberRefusal()},
+		Trigger:  deleteTrigger(),
+		Actions:  analyzer.ActionMap{analyzer.RiskHigh: action},
+		FailOpen: failOpen,
 	}
 	if edit != nil {
 		edit(&cfg)
@@ -45,7 +44,7 @@ func isRefusal(err error) bool {
 // A refusal counts as high: the high action applies, the trail and the
 // finding say model_refused, and the refusal still reaches the log. It never
 // forwards what the fail mode denies today.
-func TestARefusalCountsAsTheRefusalLevel(t *testing.T) {
+func TestARefusalCountsAsHigh(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		action   analyzer.Action
@@ -134,33 +133,6 @@ func TestADeferredRefusalReachesTheDecidePhase(t *testing.T) {
 	}
 }
 
-// on_refusal: error keeps today's behavior: the fail mode decides and the
-// finding has no level. The trail and the finding still say why.
-func TestARefusalWithNoLevelIsAnError(t *testing.T) {
-	for _, failOpen := range []bool{true, false} {
-		ev := refusalEvaluator(t, analyzer.ActionBlock, failOpen, func(c *analyzer.Config) { c.RefusalLevel = "" })
-		ec := &policy.EvalContext{}
-		v := ev.EvaluateWith(deleteStatement(), ec)
-
-		if v.Denied == failOpen || !isRefusal(v.Err) {
-			t.Errorf("fail open %v: verdict = %+v", failOpen, v)
-		}
-		if v.Denied && !strings.HasPrefix(v.Message, analyzer.UnavailableMessage) {
-			t.Errorf("fail open %v: message = %q", failOpen, v.Message)
-		}
-		if got := v.Annotations[analyzer.MetadataAIStatus]; got != analyzer.StatusModelRefused {
-			t.Errorf("fail open %v: ai_status = %q", failOpen, got)
-		}
-		if _, ok := v.Annotations[analyzer.MetadataRiskLevel]; ok {
-			t.Errorf("fail open %v: a risk level with no classification", failOpen)
-		}
-		f, _ := ec.Finding(analyzer.Source)
-		if f.Status != policy.FindingError || f.Reason != analyzer.StatusModelRefused || f.Values != nil {
-			t.Errorf("fail open %v: finding = %+v", failOpen, f)
-		}
-	}
-}
-
 // A refusal is about these values: it is never cached, and an answer for the
 // same shape is not shadowed by it.
 func TestARefusalIsNeverCached(t *testing.T) {
@@ -235,7 +207,7 @@ func TestARefusalOnAHoldingLaneStaysDenied(t *testing.T) {
 // The approval agent is not asked about a refusal: the hold rejects.
 func TestARefusalIsNotSentToTheApprovalAgent(t *testing.T) {
 	p := &agentProvider{calls: []analyzer.ToolCall{call("approve", `{"reason_code":"in_scope","reason":"ok"}`)}}
-	ev := agentEvaluator(t, p, func(c *analyzer.Config) { c.RefusalLevel = analyzer.RiskHigh })
+	ev := agentEvaluator(t, p, nil)
 	p.stubProvider.err = cyberRefusal()
 	v := ev.Evaluate(deleteStatement())
 
@@ -301,12 +273,5 @@ func TestAnotherErrorIsNotARefusal(t *testing.T) {
 	v := ev.Evaluate(deleteStatement())
 	if v.Denied || v.Annotations[analyzer.MetadataAIStatus] != analyzer.StatusError {
 		t.Fatalf("verdict = %+v, want a fail-open error", v)
-	}
-}
-
-func TestNewRefusesAnUnknownRefusalLevel(t *testing.T) {
-	_, err := analyzer.New(analyzer.Config{Provider: &stubProvider{}, RefusalLevel: "critical"})
-	if err == nil || !strings.Contains(err.Error(), "refusal level") {
-		t.Fatalf("err = %v", err)
 	}
 }

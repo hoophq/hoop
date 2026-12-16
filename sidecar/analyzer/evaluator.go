@@ -299,10 +299,6 @@ type Config struct {
 	// choosing false is choosing it knowingly.
 	FailOpen bool
 
-	// RefusalLevel is the risk level a model refusal counts as. Empty keeps a
-	// refusal an error, which FailOpen decides. The sidecar defaults it to high.
-	RefusalLevel RiskLevel
-
 	// MaxInputBytes bounds the content sent per statement. Zero uses
 	// DefaultMaxInputBytes.
 	MaxInputBytes int
@@ -512,9 +508,6 @@ func New(cfg Config) (*Evaluator, error) {
 	if !cfg.ReviewMode.Valid() {
 		return nil, fmt.Errorf("sidecar/analyzer: unknown approval mode %q", cfg.ReviewMode)
 	}
-	if cfg.RefusalLevel != "" && !cfg.RefusalLevel.Valid() {
-		return nil, fmt.Errorf("sidecar/analyzer: unknown refusal level %q", cfg.RefusalLevel)
-	}
 	for i, m := range cfg.MatchIgnore {
 		if err := m.Validate(); err != nil {
 			return nil, fmt.Errorf("sidecar/analyzer: match_ignore[%d] %w", i, err)
@@ -658,12 +651,6 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 		level = res.RiskLevel
 		action = e.cfg.Actions.actionFor(level)
 	}
-	// word is what the trail and the metrics say: a refusal with no level is
-	// still an error, named model_refused.
-	word := status
-	if status == StatusError && refusalOf(c.err) != nil {
-		word = StatusModelRefused
-	}
 	if status == StatusModelRefused {
 		if e.refusalLoosens(level, action) {
 			action = ActionBlock
@@ -681,15 +668,15 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	case action == ActionHandoff:
 		// Observed below, with the action the hand-off resolved to.
 	default:
-		e.observe(word, level, action)
+		e.observe(status, level, action)
 	}
-	e.report(ec, findingStatus(status), statusReason(word), level, res.refusal)
+	e.report(ec, findingStatus(status), statusReason(status), level, res.refusal)
 	// The trail's ai_status is the folded one, not this evaluation's own.
 	// Chain merges annotations last-write-wins, so writing our own word
 	// would let a second analyzer that answered overwrite a first one's
 	// throttling or outage, leaving the record at "ok" while the policy
 	// was told "unavailable".
-	trail := trailStatus(ec, word)
+	trail := trailStatus(ec, status)
 
 	switch status {
 	case StatusRefused:
@@ -1183,9 +1170,9 @@ func (e *Evaluator) classify(
 	defer cancel()
 
 	res, err := e.call(callCtx, text)
-	if r := refusalOf(err); r != nil && e.cfg.RefusalLevel != "" {
+	if r := refusalOf(err); r != nil {
 		// Not cached: the next statement of this shape asks the model again.
-		ref := refusalResult(r, e.cfg.RefusalLevel)
+		ref := refusalResult(r, RiskHigh)
 		ref.judged = sha256.Sum256([]byte(text))
 		return classified{res: ref, text: text, status: StatusModelRefused, err: err, check: check}
 	}

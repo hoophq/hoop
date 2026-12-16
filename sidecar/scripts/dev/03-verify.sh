@@ -23,7 +23,7 @@ command -v psql >/dev/null || die "psql is not installed"
 PASS=0; FAIL=0
 
 # A model can answer with stop_reason "refusal" and no verdict. The relay
-# counts it as high risk (on_refusal: high), so an assertion on a low or
+# counts it as high risk, so an assertion on a low or
 # medium verdict fails and the cause looks like a broken guardrail. It is not:
 # the model declined. Name it, because the fix is a different model rather
 # than a different config.

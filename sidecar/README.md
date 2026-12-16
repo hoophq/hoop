@@ -1209,7 +1209,7 @@ measured.
 | `guardrails.mode` | replace when set | A lane rolling out behind an enforcing default has to be able to say observe. |
 | `opa` | replace when set | One lane has one decision endpoint. An explicitly empty `opa: {}` on a listener drops an inherited one. |
 | `mask.rules` | replace when set | A rule owns an entity or a column, and two concatenated lists leave two rewrites of one value. `mask.rules: []` is how a lane opts out of an inherited set. |
-| `analyzer` (listener block) | listener-only; fields inherit the top-level `analyzer` defaults | The trigger, risk actions and prompt are per lane; the provider, model and credential stay in the top-level section, whose `send`/`fail_open`/`on_refusal`/`timeout_sec`/`max_input_bytes`/`max_calls`/`cache` values the block overrides field by field. |
+| `analyzer` (listener block) | listener-only; fields inherit the top-level `analyzer` defaults | The trigger, risk actions and prompt are per lane; the provider, model and credential stay in the top-level section, whose `send`/`fail_open`/`timeout_sec`/`max_input_bytes`/`max_calls`/`cache` values the block overrides field by field. |
 | `pii`, `analyzer` (top level), `audit`, `admin`, `trust` | process-wide | One detector engine, one provider and one trust pool per process. |
 
 ### 3. Validate before you deploy
@@ -1479,7 +1479,6 @@ analyzer:                      # one provider serves every lane; the rest are
   # Under GKE Workload Identity there is then no credential on disk at all.
   timeout_sec: 10
   fail_open: true              # the default, and see below
-  on_refusal: high             # the default: a model refusal counts as high | error
   send: redacted               # raw | redacted | refuse
   max_input_bytes: 8192
   cache: {size: 4096, ttl_sec: 900}
@@ -1554,7 +1553,7 @@ cached from a statement with other values sends `refused by risk analysis`
 and no explanation: the model's text can quote the other statement.
 MySQL cuts the text to 511 bytes and Oracle to 242, what their clients keep.
 
-**What the block may override.** `send`, `fail_open`, `on_refusal`, `timeout_sec`,
+**What the block may override.** `send`, `fail_open`, `timeout_sec`,
 `max_input_bytes`, `max_calls`, `rate_limit` and `cache` all default to the
 top-level value and replace it when the block names them; `rate_limit` and
 `cache` merge field by field. `max_calls` and `rate_limit` on a block bound
@@ -1765,16 +1764,13 @@ A classifier that denies whenever its provider has an outage takes the
 database down with it. Set it false where the classification is a compliance
 requirement, and accept that a provider outage then stops traffic.
 
-**A model refusal counts as `high`** (`on_refusal: high`, the default). A
-model can decline to classify a statement it reads as an attack: Anthropic
+**A model refusal counts as `high`.** A model can decline to classify a statement it reads as an attack: Anthropic
 answers `stop_reason: refusal`, Gemini a block reason or a safety stop,
 OpenAI a refusal or `content_filter`. The high level's action then applies,
 and the trail records `ai_status: model_refused` with the title `Model
 refused to classify this statement (category: cyber)`. A `high: defer` lane
 hands the refusal to Rego with its category (see [Reporting instead of
-denying](#reporting-instead-of-denying)). `on_refusal: error` restores the
-earlier behavior: the refusal is a failed classification, and `fail_open`
-decides.
+denying](#reporting-instead-of-denying)).
 
 - A refusal never loosens the lane. On a lane with `fail_open: false`, or
   one that holds for approval, an `allow` or `warn` high level blocks a
@@ -2950,8 +2946,8 @@ operator tuning `max_calls`, one tuning `rate_limit` and one tuning
 `send: refuse` are chasing different things. The finding maps all three onto
 the generic `unavailable` and
 puts the word in `reason`, so a Rego author never has to learn this package's
-statuses to write a policy. A refusal counted as high is `ok` with reason
-`model_refused`; under `on_refusal: error` it is `error` with the same reason.
+statuses to write a policy. A model refusal is `ok` at high risk, with reason
+`model_refused`.
 
 **Credentials never appear in the config.** `credentials_file` is a path; the
 file must not be readable by group or other; the material is held in a type
@@ -6399,7 +6395,7 @@ the analyzer keys as `ai_analysis`. Every entry has one shape:
 - `reason` narrows a status where the producer has more to say. The
   analyzer's `unavailable` carries `budget_exhausted`, `rate_limited` or
   `refused`. Its `ok` carries `model_refused` when a model refusal stands in
-  for the level, and its `error` carries it under `on_refusal: error`.
+  for the level.
 - `values` is the producer's own: `risk_level` under `ai_analysis`, plus
   `refusal_category` (a string or `null`) when the model refused,
   `entities` under `pii`, `words` under `deny_words_list`, `procedure` under

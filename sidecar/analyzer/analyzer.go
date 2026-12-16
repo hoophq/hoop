@@ -165,7 +165,7 @@ const (
 	StatusRefused = "refused"
 
 	// StatusModelRefused means the model declined to classify. The finding is
-	// ok at Config.RefusalLevel, or StatusError without one; both name it.
+	// ok at high risk.
 	StatusModelRefused = "model_refused"
 )
 

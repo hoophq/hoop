@@ -310,9 +310,6 @@ func mergeAnalyzerBlock(base *daemon.LaneAnalyzerConfig, rule daemon.LaneAnalyze
 	if rule.FailOpen != nil {
 		out.FailOpen = rule.FailOpen
 	}
-	if rule.OnRefusal != "" {
-		out.OnRefusal = rule.OnRefusal
-	}
 	if rule.Cache != nil {
 		out.Cache = rule.Cache
 	}
