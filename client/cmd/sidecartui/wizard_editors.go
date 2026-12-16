@@ -266,7 +266,7 @@ func newDraft(id string, m machine) (*draft, error) {
 	// The default mask rule is the catalog's, the same one the control plane
 	// binds to a new listener (sidecar/masking/templates.json). grpc and
 	// spanner mask only through grpc.descriptors, which no default can
-	// supply. ssh has none: its masking is an opt-in template.
+	// supply. ssh has none and no template: an admin writes its mask rule.
 	if raw := masking.DefaultRules(d.protocol); raw != nil {
 		if err := json.Unmarshal(raw, &d.masks); err != nil {
 			return nil, fmt.Errorf("default mask rule for %s: %w", d.protocol, err)

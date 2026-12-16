@@ -16,6 +16,8 @@ and zero false positives.
    writes the same rule into the config file.
 3. Optional: Data Masking > Create. Pick a template from the gallery (filter
    by region or compliance). One click adds it; Customize opens the form.
+   The gallery leaves out the default (title "Hoop"): the plane binds it. A
+   template the org has shows "Added" beside its title.
 
 ## Defaults and why
 
@@ -87,7 +89,7 @@ None of them is bound by default. Each one fits one market.
 
 | Invariant | Held by |
 |---|---|
-| The default names exactly the seven types; SSH gets `mask`, the rest `redact`. | `sidecar/masking/catalog_test.go`, `webapp_v2/test/maskingCatalog.test.js` |
+| The default names exactly the seven types, strategy `redact`; no template runs on SSH. | `sidecar/masking/catalog_test.go`, `webapp_v2/test/maskingCatalog.test.js` |
 | Every protocol that can mask has a default, except gRPC and Spanner. | `sidecar/masking/catalog_test.go` |
 | Every template is one rule, so it fits the free plan. | `sidecar/masking/catalog_test.go` |
 | Every template compiles with no `pii.ner`; a noisy type carries a notice; the default names no noisy type. | `sidecar/pii/alcatraz/catalog_test.go` |
@@ -102,6 +104,7 @@ None of them is bound by default. Each one fits one market.
 | The admin's own mask rule on a lane replaces the default there. | `TestTheAdminsMaskRuleDisplacesTheDefault`, `TestTheAdminsRuleDisplacesTheDefault` |
 | A write is refused when a lane's rules claim one entity twice, or one the detector does not run. | `TestValidateComposedMasks` |
 | An admin rule on a free sidecar takes the default's slot. | `TestTheAdminsRuleTakesTheFreeSlotFromTheDefault` |
+| The gallery leaves out the default. | `webapp_v2/test/maskingCatalog.test.js` |
 | The gallery selects no listener for the admin. | `webapp_v2/src/pages/Features/DataMasking/Gallery/index.jsx` |
 | An unedited default does not count toward the free plan; an edit makes it count (REST and MCP). | `gateway/api/sidecar/masking_defaults_db_test.go`, `gateway/api/mcpserver/rules_sidecar_db_test.go`, `gateway/services/sidecardefaults_mask_test.go` |
 | The TUI writes the catalog default. | `client/cmd/sidecartui/wizard_test.go` |
