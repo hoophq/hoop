@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom'
 import { Box, Group, Stack } from '@mantine/core'
 import { Network, Rotate3d } from 'lucide-react'
 import AsyncValueFilter from '@/components/AsyncValueFilter'
-import Button from '@/components/Button'
 import SidecarListenerFilter from '@/components/SidecarListenerFilter'
 import ValueFilter from '@/components/ValueFilter'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
@@ -130,7 +129,7 @@ export default function RulesTab({
           traffics={newTraffics}
           title="AI Analyzer is not configured yet"
           description="Connect an AI provider, then create your first rule."
-          action={<Button onClick={onGoConfigure}>Configure AI Analyzer</Button>}
+          action={{ label: 'Configure AI Analyzer', onClick: onGoConfigure }}
         />
       )
     }
@@ -143,6 +142,7 @@ export default function RulesTab({
         action={
           mixed ? (
             <NewRuleButton
+              pill={false}
               traffics={newTraffics}
               onCreate={(kind) => navigate(newRulePath('/features/ai-session-analyzer/rules/new', kind))}
               blocked={providerConfigured ? undefined : { [TRAFFIC_AGENT]: agentBlocked }}
@@ -150,9 +150,7 @@ export default function RulesTab({
               Create new rule
             </NewRuleButton>
           ) : (
-            <Button onClick={goCreate} disabled={providerError && agentOnly}>
-              Create new rule
-            </Button>
+            { label: 'Create new rule', onClick: goCreate, disabled: providerError && agentOnly }
           )
         }
       />

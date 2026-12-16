@@ -5,6 +5,7 @@ export const BUTTON_VARIANTS = {
   secondary: { variant: 'light' },
   subtle: { variant: 'subtle' },
   outline: { variant: 'outline' },
+  'outline-gray': { variant: 'outline-gray' },
   danger: { variant: 'filled', color: 'red' },
   'danger-light': { variant: 'light', color: 'red' },
   field: { variant: 'field' },

@@ -19,6 +19,11 @@ const VARIANT_USES = {
   secondary: { label: 'Secondary', use: 'A second action, a row action.', text: 'Configure' },
   subtle: { label: 'Subtle', use: 'A quiet action, such as Cancel or a back link.', text: 'Cancel' },
   outline: { label: 'Outline', use: 'An action that needs an edge but not a fill.', text: 'Export' },
+  'outline-gray': {
+    label: 'Outline gray',
+    use: 'A neutral action beside indigo ones: white, with a gray edge and label.',
+    text: 'Export',
+  },
   danger: { label: 'Danger', use: 'A destructive action that cannot be undone.', text: 'Delete' },
   'danger-light': { label: 'Danger light', use: 'A softer destructive action: remove, revoke.', text: 'Remove' },
 };

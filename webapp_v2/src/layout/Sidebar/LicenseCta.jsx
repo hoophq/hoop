@@ -58,7 +58,8 @@ export function LicenseCta() {
         size="sm"
         fullWidth
         mt="sm"
-        variant="secondary"
+        variant="outline-gray"
+        pill
         rightSection={<ArrowRight size={14} aria-hidden="true" />}
       >
         Add your license

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { BUTTON_SIZES, BUTTON_SPACING, BUTTON_VARIANTS } from '@/components/Button/variants'
 import { theme } from '@/theme'
 
-// The button set is six variants (plus `field`), two sizes and two shapes
+// The button set is seven variants (plus `field`), two sizes and two shapes
 // (components/Button). The wrapper throws on anything else at render time;
 // this test finds it before that, in every <Button> the app and the
 // design-system pages write.
@@ -110,6 +110,26 @@ describe('Button call sites', () => {
   it('pass no color or radius', () => {
     const bad = sites.filter(({ tag }) => attr(tag, 'color') || attr(tag, 'radius'))
     expect(bad.map((s) => s.where)).toEqual([])
+  })
+})
+
+// A variant Mantine does not have (field, outline-gray) gets its colors only
+// from Button.module.css: with no rule there, the button draws unstyled.
+const MANTINE_VARIANTS = ['filled', 'light', 'outline', 'subtle']
+
+describe('Button variants', () => {
+  it('that are not from Mantine have a rule in Button.module.css', () => {
+    const css = readFileSync(join(ROOT, 'src/components/Button/Button.module.css'), 'utf8')
+    const custom = Object.values(BUTTON_VARIANTS)
+      .map(({ variant }) => variant)
+      .filter((variant) => !MANTINE_VARIANTS.includes(variant))
+    const bad = custom.filter((variant) => {
+      const rules = [...css.matchAll(new RegExp(`\\.root\\[data-variant='${variant}'\\] \\{([^}]*)\\}`, 'g'))]
+      const body = rules.map((m) => m[1]).join('')
+      return !['--button-bg:', '--button-hover:', '--button-color:', '--button-bd:'].every((v) => body.includes(v))
+    })
+    expect(custom).toContain('outline-gray')
+    expect(bad).toEqual([])
   })
 })
 

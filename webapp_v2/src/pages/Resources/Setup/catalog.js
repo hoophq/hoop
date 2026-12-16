@@ -61,6 +61,8 @@ const ROLE_FORMS = {
   'claude-code': 'claude-code',
   mcp: 'mcp',
   mcpproxy: 'mcpproxy',
+  // Add role only: no catalog entry creates this subtype.
+  'kubernetes-token': 'kubernetes-token',
 }
 
 const MCP_GATEWAY_FLAG = 'experimental.mcp_gateway'
@@ -80,7 +82,12 @@ export const REACT_SETUP_SUBTYPES = new Set([
 
 // One of the ROLE_FORMS values, or 'metadata' for the metadata-driven form.
 export function roleFormFor(subtype) {
-  return ROLE_FORMS[subtype] ?? 'metadata'
+  return Object.hasOwn(ROLE_FORMS, subtype) ? ROLE_FORMS[subtype] : 'metadata'
+}
+
+// Add role: false when neither the form nor the command reads the catalog.
+export function needsCatalog(subtype) {
+  return Boolean(subtype) && roleFormFor(subtype) !== 'kubernetes-token'
 }
 
 // { type, subtype, command } for a catalog id, or null when the id names
@@ -110,7 +117,7 @@ export function isReactSetup(config) {
 export function metadataForSubtype(connections = [], subtype) {
   return (
     connections.find((c) => c.resourceConfiguration?.subtype === subtype) ??
-    connections.find((c) => c.id === subtype) ??
+    (subtype === 'httpproxy' ? connections.find((c) => c.id === subtype) : null) ??
     null
   )
 }
