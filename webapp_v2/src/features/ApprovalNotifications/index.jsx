@@ -89,13 +89,12 @@ function DesktopAsk() {
         Get desktop alerts when this tab is in the background.
       </Text>
       <Group gap={6}>
-        <Button size="compact-xs" variant="light" onClick={() => Notification.requestPermission().then(showAll)}>
+        <Button variant="secondary" size="sm" onClick={() => Notification.requestPermission().then(showAll)}>
           Enable
         </Button>
         <Button
-          size="compact-xs"
           variant="subtle"
-          color="gray"
+          size="sm"
           onClick={() => {
             declineDesktop()
             showAll()

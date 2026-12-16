@@ -114,10 +114,10 @@ export default function TemplatesTab({ onGoConfiguration }) {
             {`This action will permanently delete the '${templateToDelete?.name ?? ''}' template and cannot be undone. Are you sure you want to proceed?`}
           </Text>
           <Group justify="flex-end" gap="sm">
-            <Button variant="subtle" color="gray" onClick={deleteModal.close}>
+            <Button variant="subtle" onClick={deleteModal.close}>
               Cancel
             </Button>
-            <Button color="red" onClick={handleDelete} loading={submitting}>
+            <Button variant="danger" onClick={handleDelete} loading={submitting}>
               Delete
             </Button>
           </Group>

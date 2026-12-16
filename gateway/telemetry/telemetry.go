@@ -105,10 +105,10 @@ type exporter struct {
 var current atomic.Pointer[exporter]
 
 // stopped is the exporter the last Shutdown took out of current, until the
-// next Start clears it. Only AuditRecord reads it: a record emitted after
-// Shutdown started reaches the stopped queue, which counts it as dropped.
-// The count reaches the collector only if the record comes before the
-// final metrics collection.
+// next Start clears it. Only AuditRecord reads it: sdk/log drops a record
+// emitted after Shutdown started, so AuditRecord counts that record as
+// dropped in the stopped exporter's counts. The count reaches the collector
+// only if the record comes before the final metrics collection.
 //
 // auditMu fences the lifecycle for AuditRecord. AuditRecord holds it for
 // reading from the load of current to the emit, so a Shutdown or a Start

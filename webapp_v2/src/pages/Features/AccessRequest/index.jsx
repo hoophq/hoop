@@ -120,7 +120,7 @@ export default function AccessRequest() {
         {rules.length > 0 && (
           // At the free-plan limit the button sells the upgrade instead of
           // opening a form the gateway would reject.
-          <Button onClick={atFreeLimit ? () => navigate(UPGRADE_PLAN_PATH) : goCreate}>
+          <Button pill onClick={atFreeLimit ? () => navigate(UPGRADE_PLAN_PATH) : goCreate}>
             {CREATE_LABEL}
           </Button>
         )}

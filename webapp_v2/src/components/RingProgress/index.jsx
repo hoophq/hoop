@@ -13,7 +13,7 @@ export default function RingProgress({
   size = 38,
   thickness = 3,
   color = 'indigo.5',
-  rootColor = 'gray.2',
+  rootColor = 'gray.4',
   label,
   ...props
 }) {

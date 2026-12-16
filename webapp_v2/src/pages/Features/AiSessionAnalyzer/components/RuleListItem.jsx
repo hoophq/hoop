@@ -24,7 +24,7 @@ export default function RuleListItem({ rule, traffic, onConfigure }) {
         {/* Hoop-managed rules (protection profiles) are immutable — the API
             rejects updates, so there is nothing to configure. */}
         {!rule.managed_by && (
-          <Button variant="default" onClick={() => onConfigure(rule.name)}>
+          <Button variant="secondary" onClick={() => onConfigure(rule.name)}>
             Configure
           </Button>
         )}

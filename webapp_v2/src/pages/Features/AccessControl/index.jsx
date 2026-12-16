@@ -156,7 +156,7 @@ export default function AccessControl() {
             Choose which user groups can access each Resource Role.
           </Text>
         </Stack>
-        {groupNames.length > 0 && <Button onClick={goCreate}>Create group</Button>}
+        {groupNames.length > 0 && <Button pill onClick={goCreate}>Create group</Button>}
       </Group>
 
       {groupNames.length === 0 ? (

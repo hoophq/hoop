@@ -56,9 +56,11 @@
                  :ns-regexp "-test$"
                  :runner-ns shadow.test.browser
                  :test-dir "target/browser-test"}
-  :karma-test {:target :karma
-               :ns-regexp "-test$"
-               :output-to "target/karma-test.js"}
+  ;; `npm test`: scripts/run-headless-tests.mjs runs this page in headless Chrome.
+  :headless-test {:target :browser-test
+                  :ns-regexp "-test$"
+                  :runner-ns webapp.headless-test-runner
+                  :test-dir "target/headless-test"}
   ;; Writes the session test vectors as JSON fixtures for webapp_v2. The
   ;; live tail namespace loads webapp.config, which reads js/location at load
   ;; time; no view runs in Node, so a fixed URL is enough.

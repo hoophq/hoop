@@ -13,7 +13,7 @@ import GlobalSettings from '../sections/GlobalSettings'
 import ListenersTable from '../sections/ListenersTable'
 import { sidecarStatus } from '../status'
 import SidecarSourceModal from '../sections/SidecarSourceModal'
-import Callout from './Callout'
+import Callout from '@/components/Callout'
 import FeatureRules from './FeatureRules'
 
 // The reason a sidecar gave is its own words, so it renders as code under the
@@ -75,7 +75,7 @@ function SourceCallout({ fromFile, configured, awaitingFile, reported, editable,
         tone="info"
         action={
           editable && (
-            <Button variant="light" size="xs" onClick={() => onSwitch(false)} flex="0 0 auto">
+            <Button variant="secondary" size="sm" onClick={() => onSwitch(false)} flex="0 0 auto">
               Manage in Hoop
             </Button>
           )

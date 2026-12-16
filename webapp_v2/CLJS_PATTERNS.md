@@ -215,7 +215,7 @@ const [opened, { open, close }] = useDisclosure(false)
 
 <Button onClick={open}>Delete</Button>
 <Modal opened={opened} onClose={close} title="Confirm deletion">
-  <Button color="red" onClick={() => { handleDelete(); close() }}>Delete</Button>
+  <Button variant="danger" onClick={() => { handleDelete(); close() }}>Delete</Button>
 </Modal>
 ```
 
@@ -280,10 +280,16 @@ translucent bar, a video stage), which says so in a comment.
 | dark terminal | `CodeSnippet` (`black`), or `--hoop-terminal-bg` / `--hoop-terminal-text` |
 | `--gray-11` text | `c="dimmed"` |
 
-The theme gray scale starts at Radix step 3, so a CLJS `--gray-N` is never the
-theme's `gray-N`. Where no component fits (rows of a custom list), use the role
+The theme's gray is its own ramp, not Radix slate: a CLJS `--gray-N` has no
+numbered twin, and its `gray-N` is a different color. Map the use, not the
+number (the table above). `gray-8` is `--mantine-color-dimmed` (slate 11).
+Where no component fits (rows of a custom list), use the role
 tokens in `src/theme.js` (`--hoop-surface-*`, `--hoop-border-*`). Modals dim the
 page at 40%, as Radix dialogs do (`components/Modal/theme.js`).
+
+To copy a token into the CLJS app by hand, read its value on the Primitives
+page (`npm run design`): it shows the hex the browser draws for each step and
+token.
 
 ---
 

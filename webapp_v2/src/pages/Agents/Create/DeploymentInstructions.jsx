@@ -3,7 +3,7 @@ import ActionIcon from '@/components/ActionIcon';
 import Tooltip from '@/components/Tooltip';
 import { CopyButton } from '@mantine/core';
 import { Copy } from 'lucide-react';
-import Table from '@/components/Table';
+import SimpleTable from '@/components/SimpleTable';
 import CodeSnippet from '@/components/CodeSnippet';
 import DocsBtnCallOut from '@/components/DocsBtnCallOut';
 import { docsUrl } from '@/utils/docsUrl';
@@ -49,34 +49,34 @@ export function DockerDeployment({ hoopKey }) {
         <Text size="sm" fw={700}>
           Environment variables
         </Text>
-        <Table>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>env-var</Table.Th>
-              <Table.Th>value</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            <Table.Tr>
-              <Table.Td>
+        <SimpleTable legacyStandalone>
+          <SimpleTable.Thead>
+            <SimpleTable.Tr>
+              <SimpleTable.Th>env-var</SimpleTable.Th>
+              <SimpleTable.Th>value</SimpleTable.Th>
+            </SimpleTable.Tr>
+          </SimpleTable.Thead>
+          <SimpleTable.Tbody>
+            <SimpleTable.Tr>
+              <SimpleTable.Td>
                 <Flex gap="sm" align="center">
                   <Text size="sm" ff="monospace">
                     HOOP_KEY
                   </Text>
                   <InlineCopy value="HOOP_KEY" />
                 </Flex>
-              </Table.Td>
-              <Table.Td>
+              </SimpleTable.Td>
+              <SimpleTable.Td>
                 <Flex gap="sm" align="center">
                   <Text size="xs" ff="monospace" className={classes.breakAll}>
                     {hoopKey}
                   </Text>
                   <InlineCopy value={hoopKey} />
                 </Flex>
-              </Table.Td>
-            </Table.Tr>
-          </Table.Tbody>
-        </Table>
+              </SimpleTable.Td>
+            </SimpleTable.Tr>
+          </SimpleTable.Tbody>
+        </SimpleTable>
       </Stack>
 
       <Stack gap="sm">

@@ -133,12 +133,12 @@
        "https://a.example/mcp but the connection points at https://b.example/mcp"))
 
 ;; ---------------------------------------------------------------------------
-;; PUT /connections/:name — the two update paths
+;; PUT /connections/:name — the update path
 ;; ---------------------------------------------------------------------------
 
-(deftest updating-a-role-reports-a-refused-oauth-login
+(deftest updating-a-connection-reports-a-refused-oauth-login
   (async done
-    (save! [:resources->update-role-connection {:name "linear-mcp"}]
+    (save! [:connections->update-connection {:name "linear-mcp"}]
            {:name "linear-mcp" :mcp_oauth_warning refusal}
            (fn []
              (testing "the save is not announced as a plain success"
@@ -146,24 +146,6 @@
              (testing "the gateway's reason reaches the admin"
                (is (= :warning (:level (warning-toast))))
                (is (str/includes? (:description (warning-toast)) "https://b.example/mcp")))
-             (done)))))
-
-(deftest updating-a-role-without-a-warning-is-a-plain-success
-  (async done
-    (save! [:resources->update-role-connection {:name "linear-mcp"}]
-           {:name "linear-mcp"}
-           (fn []
-             (is (= [:success] (levels)))
-             (is (str/includes? (:text (first @toasts)) "linear-mcp"))
-             (done)))))
-
-(deftest updating-a-connection-reports-a-refused-oauth-login
-  (async done
-    (save! [:connections->update-connection {:name "linear-mcp"}]
-           {:name "linear-mcp" :mcp_oauth_warning refusal}
-           (fn []
-             (is (not (some #{:success} (levels))))
-             (is (= :warning (:level (warning-toast))))
              (done)))))
 
 (deftest updating-a-connection-without-a-warning-is-a-plain-success

@@ -2735,6 +2735,10 @@ type GuardRailRuleResponse struct {
 	// SidecarSpec is this rule in the sidecar's own vocabulary; see the
 	// request type. Present when the rule carries one.
 	SidecarSpec json.RawMessage `json:"sidecar_spec,omitempty" swaggertype:"object"`
+	// True on a catalog default guardrail the control plane bound to a new
+	// listener, while its sidecar rules are unedited. The free plan does not
+	// count it toward its one rule.
+	CatalogDefault bool `json:"catalog_default,omitempty" readonly:"true"`
 	// The sidecar listeners this rule is bound to, and therefore distributed to
 	SidecarTargets []SidecarRuleTarget `json:"sidecar_targets,omitempty"`
 	// The time the resource was created

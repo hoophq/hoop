@@ -33,7 +33,7 @@ function Row({ label, heading = false, align = 'center', children }) {
 
 function EditButton({ onClick }) {
   return (
-    <Button variant="subtle" size="compact-sm" leftSection={<SquarePen size={14} />} onClick={onClick}>
+    <Button variant="subtle" size="sm" leftSection={<SquarePen size={14} />} onClick={onClick}>
       Edit
     </Button>
   )
@@ -45,10 +45,10 @@ function Editing({ children, onSave, onCancel, saving, error }) {
     <Stack gap={4}>
       <Group gap="xs" wrap="nowrap" align="center">
         {children}
-        <Button size="compact-sm" onClick={onSave} loading={saving}>
+        <Button size="sm" onClick={onSave} loading={saving}>
           Save
         </Button>
-        <Button size="compact-sm" variant="subtle" color="gray" onClick={onCancel} disabled={saving}>
+        <Button variant="subtle" size="sm" onClick={onCancel} disabled={saving}>
           Cancel
         </Button>
       </Group>

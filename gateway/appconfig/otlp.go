@@ -248,8 +248,8 @@ func (c *OTLPExport) checkEndpointURLs() error {
 // an OTEL_* value the SDK reads by itself cannot change them. net/url builds
 // it, so a % in the path stays escaped.
 //
-// The SDK exporters (otlp*grpc and otlp*http, metric and trace v1.44.0,
-// log v0.20.0) parse this URL in WithEndpointURL, and when url.Parse fails
+// The SDK exporters (otlp*grpc and otlp*http, metric and trace v1.47.0,
+// log v0.23.0) parse this URL in WithEndpointURL, and when url.Parse fails
 // they keep their default endpoint, localhost:4317, with no error to the
 // caller. The headers would then go there. So the URL is built here once,
 // checked with url.Parse and the host and port checks, and the exporter

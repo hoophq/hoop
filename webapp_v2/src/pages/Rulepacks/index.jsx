@@ -57,7 +57,7 @@ function RulepackRow({ rulepack, onConfigure }) {
         </Stack>
         <Group gap="xs" wrap="nowrap">
           <Button
-            variant="default"
+            variant="secondary"
             size="sm"
             onClick={() => onConfigure(rulepack.id)}
             rightSection={<ArrowRight size={16} />}

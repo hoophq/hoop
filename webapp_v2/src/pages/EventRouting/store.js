@@ -47,7 +47,8 @@ export const useEventRoutingStore = create((set, get) => ({
       },
     }))
     try {
-      const repos = await runbooksService.listForConnection(connectionName)
+      const { data } = await runbooksService.list(connectionName)
+      const repos = data?.repositories || []
       set((state) => ({
         runbooksByConnection: {
           ...state.runbooksByConnection,

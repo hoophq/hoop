@@ -90,8 +90,8 @@ function ConnectionsSection({ connections, getIconUrl, onShowConnections, onConf
                 </Text>
               </Group>
               <Button
-                variant="default"
-                size="xs"
+                variant="secondary"
+                size="sm"
                 onClick={() => onConfigureConnection(connection.name)}
               >
                 Configure
@@ -184,15 +184,14 @@ export default function GroupListItem({
         <Group align="center" gap="lg" wrap="nowrap">
           <Button
             variant="subtle"
-            color="gray"
-            size="compact-sm"
+            size="sm"
             onClick={() => setExpanded((value) => !value)}
             rightSection={expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
           >
             {`${plural(group.connections.length, 'Resource Role')} · ${usersLabel}`}
           </Button>
 
-          <Button variant="default" onClick={() => onConfigure(group.name)}>
+          <Button variant="secondary" onClick={() => onConfigure(group.name)}>
             Configure
           </Button>
         </Group>

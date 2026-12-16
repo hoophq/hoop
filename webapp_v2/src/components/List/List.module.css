@@ -14,3 +14,46 @@
 .root > * + * {
   border-top: 1px solid var(--hoop-list-border);
 }
+
+/* List.Row: a padded line of cells; the first takes the space. The gap
+   matches Table's name cell (icon, then the name), so the two line up.
+   Text is 14px, as in a Table cell (Table.module.css). */
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-sm);
+  padding: var(--mantine-spacing-md);
+  font-size: var(--mantine-font-size-sm);
+  line-height: var(--mantine-line-height-sm);
+  --text-fz: var(--mantine-font-size-sm);
+  --text-lh: var(--mantine-line-height-sm);
+}
+
+.cell {
+  min-width: 0;
+}
+
+.row > .cell:first-child,
+.row > .icon + .cell {
+  flex: 1;
+}
+
+/* Narrow: the cells after the first (the action) go to a second line, under
+   the text, so the name keeps the row's width. */
+@media (max-width: $mantine-breakpoint-sm) {
+  .row {
+    flex-wrap: wrap;
+  }
+
+  .row > .cell:first-child {
+    flex-basis: 100%;
+  }
+
+  .row > .icon + .cell {
+    flex-basis: calc(100% - var(--list-icon-size) - var(--mantine-spacing-sm));
+  }
+
+  .row > .icon + .cell ~ .cell {
+    margin-inline-start: calc(var(--list-icon-size) + var(--mantine-spacing-sm));
+  }
+}

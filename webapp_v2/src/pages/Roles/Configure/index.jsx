@@ -33,10 +33,10 @@ function DeleteConfirmationModal({ opened, onClose, onConfirm, connectionName, d
           <Text size="sm">Are you sure you want to delete this role?</Text>
         </Stack>
         <Group justify="flex-end" mt="xs">
-          <Button variant="subtle" color="gray" onClick={onClose} disabled={deleting}>
+          <Button variant="subtle" onClick={onClose} disabled={deleting}>
             Cancel
           </Button>
-          <Button color="red" onClick={onConfirm} loading={deleting}>
+          <Button variant="danger" onClick={onConfirm} loading={deleting}>
             Confirm and delete
           </Button>
         </Group>
@@ -215,7 +215,7 @@ export default function ConfigureRolePage() {
               whether Save is needed. */}
           <FormFooter
             left={
-              <Button variant="default" leftSection={<ArrowLeft size={16} />} onClick={() => navigate(-1)}>
+              <Button variant="secondary" leftSection={<ArrowLeft size={16} />} onClick={() => navigate(-1)}>
                 Back
               </Button>
             }
@@ -225,7 +225,7 @@ export default function ConfigureRolePage() {
                 Unsaved changes
               </Text>
             )}
-            <Button variant="transparent" color="red" loading={deleting} onClick={open}>
+            <Button variant="danger-light" loading={deleting} onClick={open}>
               Delete
             </Button>
             <Button loading={saving} onClick={handleSave}>

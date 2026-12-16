@@ -757,10 +757,10 @@ export default function McpProxyRenderer({
                       </Text>
                     </Group>
                     <Group gap="sm">
-                      <Button variant="light" disabled={busy} onClick={authorize}>
+                      <Button variant="secondary" disabled={busy} onClick={authorize}>
                         Re-authorize
                       </Button>
-                      <Button variant="subtle" color="red" onClick={clearAuthorization}>
+                      <Button variant="danger-light" onClick={clearAuthorization}>
                         Clear
                       </Button>
                     </Group>

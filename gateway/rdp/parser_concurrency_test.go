@@ -11,7 +11,7 @@ import (
 
 // TestParserInstancesAreIsolatedAcrossConcurrentSessions is the DEP-47
 // regression test. The WASM parser keeps per-instance mutable state (parsed
-// bitmaps, bump allocator and Fast-Path fragment reassembly); the session
+// bitmaps, the allocator's heap and Fast-Path fragment reassembly); the session
 // recorder used to share ONE global instance across every concurrent RDP
 // session, so interleaved sessions corrupted each other's state — leading to
 // out-of-bounds reads and intermittent gateway crashes.

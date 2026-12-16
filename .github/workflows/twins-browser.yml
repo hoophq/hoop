@@ -63,7 +63,8 @@ jobs:
         if: steps.ui.outputs.cache-hit != 'true'
         uses: actions/setup-node@v7
         with:
-          node-version: 20
+          # webapp needs 20.19+: css-what 8 is ESM-only (require(esm)).
+          node-version: "^20.19.0"
 
       # The token lifts the GitHub API rate limit of the connection metadata
       # download (webapp/scripts/download-connection-metadata.sh).

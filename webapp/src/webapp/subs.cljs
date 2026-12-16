@@ -165,16 +165,6 @@
    (:users->current-user db)))
 
 (re-frame/reg-sub
- :reviews-plugin->reviews
- (fn [db _]
-   (:reviews-plugin->reviews db)))
-
-(re-frame/reg-sub
- :reviews-plugin->review-details
- (fn [db _]
-   (:reviews-plugin->review-details db)))
-
-(re-frame/reg-sub
  :editor-plugin->script
  (fn [db _]
    (:editor-plugin->script db)))
@@ -200,11 +190,6 @@
  :segment->analytics
  (fn [db _]
    (:segment->analytics db)))
-
-(re-frame/reg-sub
- :organization->api-key
- (fn [db _]
-   (:organization->api-key db)))
 
 (re-frame/reg-sub
  :routes->route

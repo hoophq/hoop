@@ -42,8 +42,7 @@ export default function UpgradePlan() {
   return (
     <Stack gap="xl">
       <Button
-        variant="transparent"
-        color="gray"
+        variant="subtle"
         leftSection={<ArrowLeft size={16} />}
         onClick={() => navigate(-1)}
         px={0}

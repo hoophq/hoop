@@ -12,8 +12,7 @@ export default function SidecarMirrorView({ connection, onBack }) {
   return (
     <Stack gap="xl">
       <Button
-        variant="transparent"
-        color="gray"
+        variant="subtle"
         leftSection={<ArrowLeft size={16} />}
         onClick={onBack}
         px={0}

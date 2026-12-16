@@ -112,12 +112,12 @@ export default function SlackConnect({ onConnected }) {
       <Stack gap="xs" align="flex-start">
         <Text size="sm">1. Create the Hoop app in Slack. Its settings are filled in.</Text>
         <Button
+          variant="secondary"
+          size="sm"
           component="a"
           href={CREATE_APP_URL}
           target="_blank"
           rel="noreferrer"
-          variant="default"
-          size="sm"
           rightSection={<ExternalLink size={14} />}
         >
           Create Slack app
@@ -147,7 +147,7 @@ export default function SlackConnect({ onConnected }) {
         value={channel}
         onChange={(e) => setChannel(e.currentTarget.value)}
       />
-      <Button variant="default" w="fit-content" onClick={connect} loading={saving}>
+      <Button variant="secondary" w="fit-content" onClick={connect} loading={saving}>
         Connect Slack
       </Button>
     </Stack>

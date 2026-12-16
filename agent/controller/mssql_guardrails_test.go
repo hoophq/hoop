@@ -3,6 +3,9 @@ package controller
 import (
 	"testing"
 
+	"github.com/hoophq/libhoop"
+
+	"github.com/hoophq/hoop/common/featureflag"
 	pb "github.com/hoophq/hoop/common/proto"
 )
 
@@ -63,5 +66,82 @@ func TestAddMSSQLGuardRailsOptsNilGuardRails(t *testing.T) {
 
 	if got, ok := opts["guard_rail_rules"]; !ok || got != "" {
 		t.Errorf(`guard_rail_rules = %q (present=%v), want "" present`, got, ok)
+	}
+}
+
+// TestAddMSSQLMaskingOpts locks in the options experimental.mssql_native_masking
+// adds: the masking keys addMSSQLGuardRailsOpts leaves out, and the libhoop
+// option that turns on result-set masking.
+func TestAddMSSQLMaskingOpts(t *testing.T) {
+	connParams := &pb.AgentConnectionParams{
+		DlpGcpRawCredentialsJSON:   `{"type":"service_account"}`,
+		DLPInfoTypes:               []string{"EMAIL_ADDRESS", "PHONE_NUMBER"},
+		DataMaskingEntityTypesData: []byte(`{"foo":"bar"}`),
+	}
+	opts := map[string]string{}
+	addMSSQLGuardRailsOpts(opts, connParams)
+	addMSSQLMaskingOpts(opts, connParams)
+
+	want := map[string]string{
+		"dlp_gcp_credentials":         `{"type":"service_account"}`,
+		"dlp_info_types":              "EMAIL_ADDRESS,PHONE_NUMBER",
+		"dlp_masking_character":       "#",
+		"data_masking_entity_data":    `{"foo":"bar"}`,
+		libhoop.OptMSSQLOutputMasking: "true",
+	}
+	for k, v := range want {
+		if got := opts[k]; got != v {
+			t.Errorf("opts[%q] = %q, want %q", k, got, v)
+		}
+	}
+}
+
+// TestAddMSSQLOptsFlagGate checks the flag decides it: off sends exactly the
+// guardrail options, as before the flag existed.
+func TestAddMSSQLOptsFlagGate(t *testing.T) {
+	if _, ok := featureflag.Lookup(mssqlNativeMaskingFlag); !ok {
+		t.Fatalf("%q is not in the feature flag catalog", mssqlNativeMaskingFlag)
+	}
+	connParams := &pb.AgentConnectionParams{
+		DlpProvider:                "mspresidio",
+		DLPInfoTypes:               []string{"EMAIL_ADDRESS"},
+		DataMaskingEntityTypesData: []byte(`[{"id":"1"}]`),
+	}
+	off, guardOnly := map[string]string{}, map[string]string{}
+	addMSSQLOpts(off, connParams, false, true)
+	addMSSQLGuardRailsOpts(guardOnly, connParams)
+	if len(off) != len(guardOnly) {
+		t.Fatalf("flag off: %d options, want the %d guardrail options", len(off), len(guardOnly))
+	}
+	for k, v := range guardOnly {
+		if off[k] != v {
+			t.Errorf("flag off: opts[%q] = %q, want %q", k, off[k], v)
+		}
+	}
+	on := map[string]string{}
+	addMSSQLOpts(on, connParams, true, false)
+	if on[libhoop.OptMSSQLOutputMasking] != "true" || on["dlp_info_types"] != "EMAIL_ADDRESS" {
+		t.Errorf("flag on: masking options missing: %v", on)
+	}
+	if _, ok := on[libhoop.OptMSSQLMaskedTypedPlaceholders]; ok {
+		t.Errorf("typed flag off: %q is set", libhoop.OptMSSQLMaskedTypedPlaceholders)
+	}
+}
+
+// TestAddMSSQLOptsTypedFlag checks the typed flag adds its option only with
+// masking on.
+func TestAddMSSQLOptsTypedFlag(t *testing.T) {
+	if _, ok := featureflag.Lookup(mssqlMaskedTypedPlaceholderFlag); !ok {
+		t.Fatalf("%q is not in the feature flag catalog", mssqlMaskedTypedPlaceholderFlag)
+	}
+	for _, c := range []struct {
+		masking, typed bool
+		want           string
+	}{{true, true, "true"}, {true, false, ""}, {false, true, ""}, {false, false, ""}} {
+		opts := map[string]string{}
+		addMSSQLOpts(opts, &pb.AgentConnectionParams{}, c.masking, c.typed)
+		if got := opts[libhoop.OptMSSQLMaskedTypedPlaceholders]; got != c.want {
+			t.Errorf("masking=%v typed=%v: option = %q, want %q", c.masking, c.typed, got, c.want)
+		}
 	}
 }

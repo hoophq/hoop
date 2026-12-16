@@ -302,8 +302,7 @@ export default function EventRoutingForm() {
     <Stack gap={0}>
       <Box>
         <Button
-          variant="transparent"
-          color="gray"
+          variant="subtle"
           leftSection={<ArrowLeft size={16} />}
           onClick={() =>
             navigate(
@@ -346,7 +345,6 @@ export default function EventRoutingForm() {
         <Group gap="sm">
           <Button
             variant="subtle"
-            color="gray"
             onClick={() =>
               navigate(
                 isEdit

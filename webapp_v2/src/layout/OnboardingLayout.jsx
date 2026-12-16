@@ -13,7 +13,6 @@ export function LogoutButton() {
   return (
     <Button
       variant="subtle"
-      color="gray"
       onClick={() => {
         logout()
         navigate('/login')

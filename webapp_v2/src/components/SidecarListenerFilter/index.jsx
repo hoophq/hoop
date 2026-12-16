@@ -3,22 +3,25 @@ import { Anchor, Box, Group, Loader, Popover, Stack, Text, UnstyledButton } from
 import { Check, Container, Search, X } from 'lucide-react'
 import Button from '@/components/Button'
 import TextInput from '@/components/TextInput'
-import { usesConfigFile } from '@/pages/Sidecars/config'
+import { reportedConfiguration, usesConfigFile } from '@/pages/Sidecars/config'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import classes from './SidecarListenerFilter.module.css'
 
 const LABEL = 'Sidecar'
 
 // One node per sidecar, its named listeners under it. A nameless listener is
-// left out: a rule binds to a listener by name, so none can target it.
-function buildTree(sidecars) {
+// left out: a rule binds to a listener by name, so none can target it. With
+// `reportedListeners`, a config-file sidecar lists the listeners of its file.
+function buildTree(sidecars, reportedListeners) {
   return [...sidecars]
     .sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''))
     .map((sc) => ({
       id: sc.id,
       name: sc.name ?? '',
       configFile: usesConfigFile(sc),
-      listeners: (sc.configuration?.listeners ?? [])
+      listeners: (
+        (reportedListeners && usesConfigFile(sc) ? reportedConfiguration(sc) : sc.configuration)?.listeners ?? []
+      )
         .filter((l) => l?.name)
         .map((l) => ({ name: l.name, protocol: l.protocol ?? '' })),
     }))
@@ -79,9 +82,10 @@ function Row({ label, hint, strong, indent, selected, onClick }) {
  * loads on mount and offers only once that read answers; the caller matches
  * its rules against the same fleet with `boundRuleNames`
  * (pages/Sidecars/config.js). A fleet that fails later clears the selection
- * through `onClear`.
+ * through `onClear`. `reportedListeners` also offers the listeners in a
+ * config-file sidecar's reported file, for a page that lists its rules.
  */
-export default function SidecarListenerFilter({ selected, onSelect, onClear }) {
+export default function SidecarListenerFilter({ selected, onSelect, onClear, reportedListeners = false }) {
   const sidecars = useSidecarStore((s) => s.sidecars)
   const loading = useSidecarStore((s) => s.loading)
   const error = useSidecarStore((s) => s.error)
@@ -93,7 +97,7 @@ export default function SidecarListenerFilter({ selected, onSelect, onClear }) {
     fetchSidecars()
   }, [fetchSidecars])
 
-  const tree = useMemo(() => buildTree(sidecars), [sidecars])
+  const tree = useMemo(() => buildTree(sidecars, reportedListeners), [sidecars, reportedListeners])
   const visible = useMemo(() => filterTree(tree, search), [tree, search])
 
   const selectedNode = selected ? tree.find((n) => n.id === selected.sidecarId) : null

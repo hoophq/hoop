@@ -19,10 +19,10 @@ import SidecarListenerFilter from '@/components/SidecarListenerFilter'
 import { boundRuleNames } from '@/pages/Sidecars/config'
 import { RULE_KIND_DATAMASKING, TRAFFIC_AGENT, TRAFFIC_SIDECAR } from '@/utils/ruleTraffic'
 import { useDataMaskingStore } from './store'
-import RuleListItem from './components/RuleListItem'
+import RuleRow from './components/RuleRow'
 import DataMaskingPromotion from './components/DataMaskingPromotion'
 import { RULE_DRIVEN_PROVIDERS } from './helpers'
-import List from '@/components/List'
+import Table from '@/components/Table'
 import { docsUrl } from '@/utils/docsUrl'
 
 const FREE_LICENSE_LIMIT_MESSAGE =
@@ -30,6 +30,15 @@ const FREE_LICENSE_LIMIT_MESSAGE =
 
 const AGENT_PROVIDER_REQUIRED =
   'Masking rules for agent resources need a DLP provider. Sidecars mask without one.'
+
+// The columns of the Data Masking table. RuleRow (components/RuleRow.jsx)
+// fills them.
+const RULE_COLUMNS = [
+  { key: 'toggle', label: 'Resource Roles', width: 'max-content', labelHidden: true, control: 'toggle' },
+  { key: 'name', label: 'Name', width: 'minmax(0, 2fr)' },
+  { key: 'types', label: 'Info Types', width: 'minmax(0, 1.5fr)' },
+  { key: 'actions', label: 'Actions', width: 'max-content', align: 'end', labelHidden: true },
+]
 
 function uniqueSorted(values) {
   return [...new Set(values)].sort((a, b) => a.localeCompare(b))
@@ -133,7 +142,7 @@ export default function DataMasking() {
           </Text>
         </Stack>
         {list.length > 0 && (
-          <Button onClick={goCreate} disabled={atFreeLimit}>
+          <Button pill onClick={goCreate} disabled={atFreeLimit}>
             Create new rule
           </Button>
         )}
@@ -204,9 +213,9 @@ export default function DataMasking() {
           description={`Try clearing the ${activeFilterCount > 1 ? 'filters' : 'filter'} above.`}
         />
       ) : (
-        <List>
+        <Table columns={RULE_COLUMNS} aria-label="Data Masking rules">
           {filteredRules.map((rule) => (
-            <RuleListItem
+            <RuleRow
               key={rule.id}
               rule={rule}
               traffic={traffic.trafficOf(rule)}
@@ -218,7 +227,7 @@ export default function DataMasking() {
               }
             />
           ))}
-        </List>
+        </Table>
       )}
     </Stack>
   )

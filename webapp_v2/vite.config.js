@@ -13,6 +13,8 @@ import path from 'path';
 const CLJS_PUBLIC_DIR = path.resolve(__dirname, '../webapp/resources/public');
 // The sidecar listener schema, generated from the daemon's struct tags.
 const SIDECAR_SCHEMA = path.resolve(__dirname, '../sidecar/daemon/schema.json');
+// The guardrail catalog the sidecar, the TUI and the control plane also read.
+const GUARDRAIL_TEMPLATES = path.resolve(__dirname, '../sidecar/guardrails/templates.json');
 const CLJS_STATIC_PREFIXES = ['/images/', '/icons/', '/data/', '/rdpclient/'];
 const CONTENT_TYPES = {
   '.svg': 'image/svg+xml',
@@ -85,7 +87,8 @@ export default defineConfig(({ command, mode }) => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src'),
-        '@sidecar-schema': SIDECAR_SCHEMA
+        '@sidecar-schema': SIDECAR_SCHEMA,
+        '@guardrail-templates': GUARDRAIL_TEMPLATES
       }
     },
     build: {
@@ -95,7 +98,7 @@ export default defineConfig(({ command, mode }) => {
     },
     server: {
       fs: {
-        allow: [searchForWorkspaceRoot(process.cwd()), SIDECAR_SCHEMA]
+        allow: [searchForWorkspaceRoot(process.cwd()), SIDECAR_SCHEMA, GUARDRAIL_TEMPLATES]
       },
       proxy: {
         // API requests → gateway backend.

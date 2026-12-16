@@ -102,7 +102,7 @@ export default function SlackConnectModal() {
           <Alert icon={<AlertCircle size={16} />} color="red" title="Failed to get a code.">
             <Stack gap="xs" align="flex-start">
               {error.message && <Text size="sm">{error.message}</Text>}
-              <Button variant="default" size="sm" onClick={getCode}>
+              <Button variant="secondary" size="sm" onClick={getCode}>
                 Try again
               </Button>
             </Stack>
@@ -124,14 +124,14 @@ export default function SlackConnectModal() {
             <Text size="sm" role="status">
               The code expired.
             </Text>
-            <Button variant="default" onClick={getCode}>
+            <Button variant="secondary" onClick={getCode}>
               Get a new code
             </Button>
           </Stack>
         )}
 
         <Group justify="flex-end" gap="sm">
-          <Button variant="subtle" color="gray" onClick={closeModal}>
+          <Button variant="subtle" onClick={closeModal}>
             Close
           </Button>
           {live && !disableClipboard && (
