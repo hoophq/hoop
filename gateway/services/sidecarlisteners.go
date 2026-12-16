@@ -38,6 +38,12 @@ func SyncSidecarListenerConnectionsTx(tx *gorm.DB, sc *models.Sidecar) error {
 	if err != nil {
 		return err
 	}
+	// A pack switch holds the org row FOR UPDATE while it moves attributes.
+	// Read the attributes this sync copies under a share lock on that row,
+	// so a switch cannot run between the read and the copy.
+	if err := tx.Exec(`SELECT 1 FROM private.orgs WHERE id = ? FOR SHARE`, orgID).Error; err != nil {
+		return fmt.Errorf("failed locking the organization: %w", err)
+	}
 	before, err := models.ListSidecarAttributes(tx, orgID, sc.ID)
 	if err != nil {
 		return err

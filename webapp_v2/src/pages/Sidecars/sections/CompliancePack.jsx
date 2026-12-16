@@ -3,66 +3,131 @@ import { Group, Stack, Text } from '@mantine/core'
 import { Award } from 'lucide-react'
 import Button from '@/components/Button'
 import Callout from '@/components/Callout'
+import ConfirmDialog from '@/components/ConfirmDialog'
 import Modal from '@/components/Modal'
+import Switch from '@/components/Switch'
 import ProfileSelector from '@/features/ProtectionProfiles/ProfileSelector'
 import { MANUAL_PROFILE, fromApiProfile, profileLabel, toApiProfile } from '@/features/ProtectionProfiles/constants'
 import { protectionProfilesService } from '@/services/protectionProfiles'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import { showSnackbar } from '@/utils/snackbar'
 import { usesConfigFile } from '../config'
-import { packRuleCounts } from '../packRules'
+import { attributesKnown, packRuleCounts } from '../packRules'
 
 const errorText = (error) => error?.response?.data?.message ?? error?.message
 
-function ChoosePackModal({ opened, onClose, onApplied }) {
-  const [selected, setSelected] = useState(null)
+const ORG_SCOPE = 'It applies to every Resource and every Sidecar in your organization, not only to this Sidecar.'
+
+// Pick a pack, then confirm it: the choice changes the whole organization.
+function ChoosePackModal({ opened, current, onClose, onApplied }) {
+  const [selected, setSelected] = useState(current)
+  const [confirming, setConfirming] = useState(false)
   const [saving, setSaving] = useState(false)
+  const label = selected ? profileLabel(selected) : ''
 
   const apply = async () => {
     setSaving(true)
+    let profile
     try {
-      const { profile } = await protectionProfilesService.update({ profile: toApiProfile(selected), source: 'sidecar' })
-      await onApplied()
-      showSnackbar({ level: 'success', text: `${profileLabel(fromApiProfile(profile))} applied to your organization.` })
-      onClose()
+      ;({ profile } = await protectionProfilesService.update({ profile: toApiProfile(selected), source: 'sidecar' }))
     } catch (error) {
       showSnackbar({ level: 'error', text: 'Failed to apply the Compliance Pack.', description: errorText(error) })
-    } finally {
       setSaving(false)
+      return
     }
+    // The pack is set from here on; a failed reload is not a failed apply.
+    showSnackbar({ level: 'success', text: `${profileLabel(fromApiProfile(profile))} applies to your organization.` })
+    setSaving(false)
+    setConfirming(false)
+    onClose()
+    await onApplied()
   }
 
   return (
-    <Modal opened={opened} onClose={onClose} title="Choose a Compliance Pack" size="68rem" closeOnClickOutside={false}>
-      <Stack gap="lg">
-        <Text size="sm" c="dimmed">
-          A Compliance Pack belongs to your organization. It applies to every Sidecar and Resource; you can keep one
-          Sidecar out of it later.
-        </Text>
-        <ProfileSelector value={selected} onChange={setSelected} />
-        <Group justify="flex-end" gap="sm">
-          <Button variant="subtle" onClick={onClose} disabled={saving}>
-            Cancel
-          </Button>
-          <Button onClick={apply} loading={saving} disabled={!selected || selected === MANUAL_PROFILE}>
-            Apply pack
-          </Button>
-        </Group>
-      </Stack>
-    </Modal>
+    <>
+      <Modal
+        opened={opened && !confirming}
+        onClose={onClose}
+        title="Choose a Compliance Pack"
+        size="68rem"
+        closeOnClickOutside={false}
+      >
+        <Stack gap="lg">
+          <Text size="sm" c="dimmed">
+            {`A Compliance Pack is an organization setting. ${ORG_SCOPE}`}
+          </Text>
+          <ProfileSelector value={selected} onChange={setSelected} />
+          <Group justify="flex-end" gap="sm">
+            <Button variant="subtle" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button
+              onClick={() => setConfirming(true)}
+              disabled={!selected || selected === MANUAL_PROFILE || selected === current}
+            >
+              Apply pack
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+      <ConfirmDialog
+        opened={opened && confirming}
+        title={`Apply ${label} to your organization?`}
+        confirmLabel="Apply to organization"
+        loading={saving}
+        onConfirm={apply}
+        onClose={() => setConfirming(false)}
+      >
+        <Text size="sm">{`${label} adds its Guardrails, Data Masking and access rules to your organization. ${ORG_SCOPE}`}</Text>
+        {current && <Text size="sm">{`It replaces ${profileLabel(current)}.`}</Text>}
+        <Text size="sm">Sidecars get the rules at their next check-in.</Text>
+      </ConfirmDialog>
+    </>
   )
 }
 
+// What the switch says about this Sidecar, and whether it can change.
+function sidecarState({ sidecar, attribute, outdated }) {
+  const known = attributesKnown(sidecar)
+  const follows = known && sidecar.attributes.includes(attribute)
+  const listeners = sidecar.configuration?.listeners?.length ?? 0
+  if (usesConfigFile(sidecar)) {
+    return {
+      checked: false,
+      locked: 'This Sidecar runs its config file, which owns its rules. Select Manage in Hoop to apply the pack.',
+    }
+  }
+  if (!known)
+    return { checked: false, locked: 'Hoop could not read whether this Sidecar follows the pack. Reload the page.' }
+  if (listeners === 0) return { checked: true, locked: 'It applies to this Sidecar when you add a listener.' }
+  if (outdated) return { checked: follows, locked: 'Update the pack before you change this.' }
+  return { checked: follows, locked: null }
+}
+
+function ruleSummary(sidecar, attribute) {
+  const counts = packRuleCounts(sidecar.attribute_rules, attribute)
+  if (!counts) return null
+  return [
+    `${counts.runs} ${counts.runs === 1 ? 'rule runs' : 'rules run'} on this Sidecar.`,
+    counts.agentOnly > 0 && `${counts.agentOnly} ${counts.agentOnly === 1 ? 'runs' : 'run'} on gateway agents only.`,
+    counts.skipped > 0 && `${counts.skipped} cannot run here; the feature cards say why.`,
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
 /**
- * The organization's Compliance Pack, seen from one sidecar. The pack is an
- * organization setting; the sidecar follows it through the pack attribute on
- * its listeners, and an admin keeps one sidecar out by removing it.
+ * The organization's Compliance Pack, shown beside one Sidecar. The pack is an
+ * organization setting, so this sits outside the Sidecar's card. The Sidecar
+ * follows the pack through the pack attribute on its listeners; the switch
+ * takes this one Sidecar out of the pack, or puts it back.
  */
 export default function CompliancePack({ sidecar, editable }) {
   const saveAttributes = useSidecarStore((s) => s.saveAttributes)
   const refreshSidecar = useSidecarStore((s) => s.refreshSidecar)
   const [pack, setPack] = useState(null)
   const [choosing, setChoosing] = useState(false)
+  const [updating, setUpdating] = useState(false)
   const [saving, setSaving] = useState(false)
 
   const loadPack = () =>
@@ -77,41 +142,34 @@ export default function CompliancePack({ sidecar, editable }) {
 
   if (!pack || pack.failed) return null
 
-  const attributes = sidecar.attributes ?? []
-  const listeners = sidecar.configuration?.listeners?.length ?? 0
-  const attribute = pack.profile ? pack.attribute_name : null
-  const follows = attribute != null && attributes.includes(attribute)
-  const name = profileLabel(fromApiProfile(pack.profile))
-
-  const setFollows = async (next) => {
-    setSaving(true)
-    const list = next ? [...attributes, attribute] : attributes.filter((a) => a !== attribute)
-    const { ok, error } = await saveAttributes(sidecar.id, list)
-    setSaving(false)
-    if (!ok) {
-      showSnackbar({ level: 'error', text: 'Failed to change the Compliance Pack.', description: errorText(error) })
-      return
-    }
-    showSnackbar({
-      level: 'success',
-      text: next ? `${name} applies to "${sidecar.name}".` : `"${sidecar.name}" is out of ${name}.`,
-    })
-  }
-
-  const update = async () => {
-    setSaving(true)
+  // A reload after a write that took effect: report what could not be read
+  // again, and never repeat the write.
+  const reload = async () => {
     try {
-      await protectionProfilesService.update({ profile: pack.profile, source: 'sidecar' })
       await Promise.all([loadPack(), refreshSidecar(sidecar.id)])
-      showSnackbar({ level: 'success', text: `${name} updated.` })
     } catch (error) {
-      showSnackbar({ level: 'error', text: 'Failed to update the Compliance Pack.', description: errorText(error) })
-    } finally {
-      setSaving(false)
+      showSnackbar({
+        level: 'error',
+        text: 'Saved, but this Sidecar could not be read again.',
+        description: errorText(error),
+      })
     }
   }
 
-  const onApplied = () => Promise.all([loadPack(), refreshSidecar(sidecar.id)])
+  const current = pack.profile ? fromApiProfile(pack.profile) : null
+  const attribute = current ? pack.attribute_name : null
+  const name = current ? profileLabel(current) : ''
+
+  // Keyed by opened, so each open starts from the organization's pack.
+  const chooser = editable && (
+    <ChoosePackModal
+      key={String(choosing)}
+      opened={choosing}
+      current={current}
+      onClose={() => setChoosing(false)}
+      onApplied={reload}
+    />
+  )
 
   if (!attribute) {
     return (
@@ -127,75 +185,105 @@ export default function CompliancePack({ sidecar, editable }) {
           }
         >
           <Text size="sm" fw={600}>
-            No Compliance Pack
+            No Compliance Pack for your organization
           </Text>
           <Text size="sm" c="dimmed">
-            A pack adds Guardrails, Data Masking and access rules for HIPAA, SOC 2 or general protection to your whole
-            organization, this Sidecar included.
+            A pack adds Guardrails, Data Masking and access rules for HIPAA, SOC 2 or general protection to every
+            Resource and Sidecar in your organization.
           </Text>
         </Callout>
-        {editable && <ChoosePackModal opened={choosing} onClose={() => setChoosing(false)} onApplied={onApplied} />}
+        {chooser}
       </>
     )
   }
 
-  let detail
-  let action = null
-  if (usesConfigFile(sidecar)) {
-    detail = 'Not applied: this Sidecar runs its config file. Select Manage in Hoop to apply it.'
-  } else if (follows) {
-    const { runs, agentOnly, skipped } = packRuleCounts(sidecar.attribute_rules, attribute)
-    detail = [
-      `${runs} ${runs === 1 ? 'rule runs' : 'rules run'} on this Sidecar.`,
-      agentOnly > 0 && `${agentOnly} ${agentOnly === 1 ? 'runs' : 'run'} on gateway agents only.`,
-      skipped > 0 && `${skipped} cannot run here; the feature cards say why.`,
-    ]
-      .filter(Boolean)
-      .join(' ')
-    action = editable && (
-      <Button variant="subtle" size="sm" loading={saving} onClick={() => setFollows(false)}>
-        Do not apply to this Sidecar
-      </Button>
-    )
-  } else if (listeners === 0) {
-    detail = 'It applies when you add a listener.'
-  } else {
-    detail = 'This Sidecar is out of the pack.'
-    action = editable && (
-      <Button variant="secondary" size="sm" loading={saving} onClick={() => setFollows(true)}>
-        Apply to this Sidecar
-      </Button>
-    )
+  const state = sidecarState({ sidecar, attribute, outdated: pack.outdated })
+  const summary = state.checked && !state.locked ? ruleSummary(sidecar, attribute) : null
+
+  const setFollows = async (next) => {
+    setSaving(true)
+    const list = next ? [...sidecar.attributes, attribute] : sidecar.attributes.filter((a) => a !== attribute)
+    const { ok, error } = await saveAttributes(sidecar.id, list)
+    setSaving(false)
+    if (!ok) {
+      showSnackbar({ level: 'error', text: 'Failed to change this Sidecar.', description: errorText(error) })
+      return
+    }
+    showSnackbar({
+      level: 'success',
+      text: next ? `${name} applies to "${sidecar.name}".` : `"${sidecar.name}" is out of ${name}.`,
+    })
+  }
+
+  const update = async () => {
+    setSaving(true)
+    try {
+      await protectionProfilesService.update({ profile: pack.profile, source: 'sidecar' })
+    } catch (error) {
+      showSnackbar({ level: 'error', text: 'Failed to update the Compliance Pack.', description: errorText(error) })
+      setSaving(false)
+      return
+    }
+    showSnackbar({ level: 'success', text: `${name} updated for your organization.` })
+    setUpdating(false)
+    await reload()
+    setSaving(false)
   }
 
   return (
-    <Callout
-      icon={Award}
-      tone="info"
-      action={
-        (action || (editable && pack.outdated)) && (
-          <Group gap="xs" wrap="nowrap">
-            {editable && pack.outdated && (
-              <Button variant="secondary" size="sm" loading={saving} onClick={update}>
-                Update pack
+    <>
+      <Callout
+        icon={Award}
+        tone="info"
+        action={
+          editable && (
+            <Group gap="xs" wrap="nowrap">
+              {pack.outdated && (
+                <Button variant="secondary" size="sm" onClick={() => setUpdating(true)}>
+                  Update pack
+                </Button>
+              )}
+              <Button variant="subtle" size="sm" onClick={() => setChoosing(true)}>
+                Change pack
               </Button>
+            </Group>
+          )
+        }
+      >
+        <Stack gap="sm">
+          <Stack gap={2}>
+            <Text size="sm" fw={600}>
+              {`${name} applies to your whole organization`}
+            </Text>
+            <Text size="sm" c="dimmed">
+              Every Resource and every Sidecar follows it, this Sidecar included.
+            </Text>
+            {pack.outdated && (
+              <Text size="sm" c="dimmed">
+                {`${name} has changed since you applied it. Update it to get its current rules.`}
+              </Text>
             )}
-            {action}
-          </Group>
-        )
-      }
-    >
-      <Text size="sm" fw={600}>
-        {`${name} is set for your organization`}
-      </Text>
-      <Text size="sm" c="dimmed">
-        {detail}
-      </Text>
-      {pack.outdated && (
-        <Text size="sm" c="dimmed">
-          {`${name} has new Guardrails that also run on Sidecars. Update it to replace the rules it added before.`}
-        </Text>
-      )}
-    </Callout>
+          </Stack>
+          <Switch
+            label="Apply to this Sidecar"
+            description={state.locked ?? summary ?? (state.checked ? null : 'This Sidecar is out of the pack.')}
+            checked={state.checked}
+            disabled={!editable || saving || Boolean(state.locked)}
+            onChange={(e) => setFollows(e.currentTarget.checked)}
+          />
+        </Stack>
+      </Callout>
+      {chooser}
+      <ConfirmDialog
+        opened={updating}
+        title={`Update ${name} for your organization?`}
+        confirmLabel="Update for organization"
+        loading={saving}
+        onConfirm={update}
+        onClose={() => setUpdating(false)}
+      >
+        <Text size="sm">{`${name} gets its current rules. ${ORG_SCOPE}`}</Text>
+      </ConfirmDialog>
+    </>
   )
 }

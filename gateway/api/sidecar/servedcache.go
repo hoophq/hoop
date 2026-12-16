@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -112,4 +113,62 @@ func rememberServed(sc *models.Sidecar, fingerprint [32]byte, doc servedDocument
 		servedDocuments.m = map[string]servedEntry{}
 	}
 	servedDocuments.m[sc.ID] = servedEntry{fingerprint: fingerprint, servedDocument: doc}
+}
+
+// resolvedAttributes is the last attribute resolution of each sidecar, by
+// sidecar id, with the fingerprint of its inputs. Resolution folds the
+// document once per rule an attribute reaches, and it runs before the served
+// cache can answer (its result is part of that cache's key), so without
+// this every steady-state handshake would pay for it again. Same lifecycle
+// and bound as servedDocuments.
+var resolvedAttributes = struct {
+	sync.Mutex
+	m map[string]resolvedEntry
+}{m: map[string]resolvedEntry{}}
+
+type resolvedEntry struct {
+	fingerprint [32]byte
+	merged      models.SidecarBoundRules
+	outcomes    []services.AttributeRuleOutcome
+}
+
+// resolveAttributeRules is services.ResolveSidecarAttributeRules behind a
+// cache keyed by every input it reads.
+func resolveAttributeRules(sc *models.Sidecar, hand models.SidecarBoundRules, rows []models.SidecarAttributeRuleRow, licenseData json.RawMessage, hs daemon.Handshake) (models.SidecarBoundRules, []services.AttributeRuleOutcome) {
+	if sc.ConfigurationHash == "" {
+		return services.ResolveSidecarAttributeRules(sc, hand, rows, licenseData, hs)
+	}
+	fp := servedFingerprint(sc, hand, services.RuleLibraryRows{}, licenseData, services.SidecarLicenseState(licenseData), hs)
+	h := sha256.New()
+	h.Write(fp[:])
+	for _, r := range rows {
+		for _, s := range []string{r.Kind, r.ListenerName, r.AttributeName, r.RuleName, string(r.Spec)} {
+			var n [8]byte
+			binary.BigEndian.PutUint64(n[:], uint64(len(s)))
+			h.Write(n[:])
+			h.Write([]byte(s))
+		}
+	}
+	var key [32]byte
+	h.Sum(key[:0])
+
+	resolvedAttributes.Lock()
+	e, ok := resolvedAttributes.m[sc.ID]
+	resolvedAttributes.Unlock()
+	if ok && e.fingerprint == key {
+		// Copies, so a caller that appends cannot write into the entry.
+		return models.SidecarBoundRules{
+			Guardrails: slices.Clone(e.merged.Guardrails),
+			Masking:    slices.Clone(e.merged.Masking),
+			Analyzers:  slices.Clone(e.merged.Analyzers),
+		}, slices.Clone(e.outcomes)
+	}
+	merged, outcomes := services.ResolveSidecarAttributeRules(sc, hand, rows, licenseData, hs)
+	resolvedAttributes.Lock()
+	defer resolvedAttributes.Unlock()
+	if len(resolvedAttributes.m) >= servedDocumentsMax {
+		resolvedAttributes.m = map[string]resolvedEntry{}
+	}
+	resolvedAttributes.m[sc.ID] = resolvedEntry{fingerprint: key, merged: merged, outcomes: outcomes}
+	return merged, outcomes
 }

@@ -404,11 +404,15 @@ func Response(orgID string, s models.Sidecar) openapi.SidecarResponse {
 
 // setAttributeRules annotates one answer with the sidecar's attributes and
 // what each rule they reach does there. It resolves them as the handshake
-// does, so the page shows what the sidecar is served. A read that fails
-// leaves both out: the page then shows no attribute, as it did before.
+// does, for the build the sidecar last reported, so the page shows what the
+// sidecar is served. A read that fails sets the matching *Unavailable flag
+// and leaves the field null: an empty list would read as "no attribute",
+// and a page that saved from it would remove every attribute.
 func setAttributeRules(resp *openapi.SidecarResponse, orgID string, s models.Sidecar) {
+	resp.AttributesUnavailable, resp.AttributeRulesUnavailable = true, true
 	org, err := uuid.Parse(orgID)
 	if err != nil {
+		log.Warnf("failed parsing the organization of sidecar %s: %v", s.ID, err)
 		return
 	}
 	byListener, err := models.ListSidecarAttributes(models.DB, org, s.ID)
@@ -425,9 +429,11 @@ func setAttributeRules(resp *openapi.SidecarResponse, orgID string, s models.Sid
 		}
 	}
 	slices.Sort(resp.Attributes)
+	resp.AttributesUnavailable = false
 
 	hand, err := models.ListBoundRulesForSidecar(models.DB, org, s.ID)
 	if err != nil {
+		log.Warnf("failed reading the rules bound to sidecar %s: %v", s.ID, err)
 		return
 	}
 	rows, err := models.ListSidecarAttributeRules(models.DB, org, s.ID)
@@ -437,9 +443,10 @@ func setAttributeRules(resp *openapi.SidecarResponse, orgID string, s models.Sid
 	}
 	licenseData, err := models.GetOrgLicenseData(models.DB, orgID)
 	if err != nil {
+		log.Warnf("failed reading the license for sidecar %s: %v", s.ID, err)
 		return
 	}
-	_, outcomes := services.ResolveSidecarAttributeRules(&s, hand, rows, licenseData)
+	_, outcomes := resolveAttributeRules(&s, hand, rows, licenseData, reportedHandshake(&s))
 	resp.AttributeRules = make([]openapi.SidecarAttributeRule, 0, len(outcomes))
 	for _, o := range outcomes {
 		rule := openapi.SidecarAttributeRule{
@@ -451,6 +458,7 @@ func setAttributeRules(resp *openapi.SidecarResponse, orgID string, s models.Sid
 		}
 		resp.AttributeRules = append(resp.AttributeRules, rule)
 	}
+	resp.AttributeRulesUnavailable = false
 }
 
 // Delete Sidecar
@@ -579,10 +587,7 @@ func Put(c *gin.Context) {
 	if full, err := models.GetSidecarByNameOrID(models.DB, ctx.OrgID, item.ID); err == nil {
 		item = full
 	}
-	resp := toResponse(*item)
-	bindings, bindingsRead := bindingsBySidecar(ctx.OrgID, item.ID)
-	setBoundRules(&resp, bindings, bindingsRead)
-	c.JSON(http.StatusOK, resp)
+	c.JSON(http.StatusOK, Response(ctx.OrgID, *item))
 }
 
 // Patch Sidecar Configuration
@@ -686,9 +691,7 @@ func Patch(c *gin.Context) {
 	if full, err := models.GetSidecarByNameOrID(models.DB, ctx.OrgID, item.ID); err == nil {
 		item = full
 	}
-	resp := toResponse(*item)
-	bindings, bindingsRead := bindingsBySidecar(ctx.OrgID, item.ID)
-	setBoundRules(&resp, bindings, bindingsRead)
+	resp := Response(ctx.OrgID, *item)
 	resp.DetachedRules = detached
 	c.JSON(http.StatusOK, resp)
 }
@@ -873,12 +876,17 @@ func serveDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.Ha
 // EffectiveDocument is what the handshake serves s, built from the version and
 // capabilities it last reported. It never writes the served cache.
 func EffectiveDocument(s *models.Sidecar, licenseData json.RawMessage) (body []byte, revision string, err error) {
+	doc, _, _, err := composeDocument(s, licenseData, reportedHandshake(s))
+	return doc.body, doc.revision, err
+}
+
+// reportedHandshake is the build s last reported, as a handshake.
+func reportedHandshake(s *models.Sidecar) daemon.Handshake {
 	caps := []string(s.Capabilities)
 	if caps == nil {
 		caps = []string{}
 	}
-	doc, _, _, err := composeDocument(s, licenseData, daemon.Handshake{Version: derefOrEmpty(s.ReportedVersion), Capabilities: caps})
-	return doc.body, doc.revision, err
+	return daemon.Handshake{Version: derefOrEmpty(s.ReportedVersion), Capabilities: caps}
 }
 
 // composeDocument reports fresh when the document was not in the cache.
@@ -903,7 +911,7 @@ func composeDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.
 	if err != nil {
 		return servedDocument{}, fingerprint, false, fmt.Errorf("%w: failed loading the rules this sidecar's attributes reach: %v", services.ErrSidecarRulesUnavailable, err)
 	}
-	bound, _ = services.ResolveSidecarAttributeRules(sc, bound, attrRules, licenseData)
+	bound, _ = resolveAttributeRules(sc, bound, attrRules, licenseData, hs)
 	// The library rules the analyzer levels let the AI apply are served in
 	// rule_library. They come from the organization's guardrail and data
 	// masking rows, not from this sidecar's row or its bindings, so they are

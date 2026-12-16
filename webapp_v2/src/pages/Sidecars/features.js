@@ -310,6 +310,8 @@ export const ATTRIBUTE_SKIP_LABELS = {
   refused_on_listener: 'Not supported here',
   analyzer_conflict: 'Analyzer already set',
   over_plan_limit: 'Over plan limit',
+  mask_in_config: 'Own masking',
+  needs_upgrade: 'Needs upgrade',
 }
 
 const ATTRIBUTE_SKIP_DETAILS = {
@@ -319,6 +321,18 @@ const ATTRIBUTE_SKIP_DETAILS = {
   refused_on_listener: 'The Sidecar cannot run it on this listener',
   analyzer_conflict: 'The listener runs another analyzer rule',
   over_plan_limit: 'Your plan runs one rule of this kind per Sidecar',
+  mask_in_config: 'The listener masks with its own rules',
+  needs_upgrade: 'Upgrade the Sidecar to run it',
+}
+
+const skipDetail = (reason) => ATTRIBUTE_SKIP_DETAILS[reason] ?? reason
+
+// Each reason once, with the listeners it applies to: "Not on api: Written
+// for another protocol".
+function skippedByReason(skipped) {
+  const byReason = new Map()
+  for (const s of skipped) byReason.set(s.reason, [...(byReason.get(s.reason) ?? []), s.listener])
+  return [...byReason].map(([reason, listeners]) => `Not on ${listeners.join(', ')}: ${skipDetail(reason)}`).join('. ')
 }
 
 function attributeRows(attributeRules, listener, kind) {
@@ -331,10 +345,15 @@ function attributeRows(attributeRules, listener, kind) {
     const skipped = scope === null ? r.skipped : r.skipped.filter((s) => s.listener === scope)
     if (runs.length === 0 && skipped.length === 0) continue
     const reason = runs.length === 0 ? skipped[0].reason : null
+    const oneReason = skipped.every((s) => s.reason === skipped[0]?.reason)
+    let detail = null
+    if (scope !== null) detail = reason ? skipDetail(reason) : null
+    else if (runs.length === 0) detail = oneReason ? skipDetail(reason) : skippedByReason(skipped)
+    else detail = [`On ${runs.join(', ')}`, skipped.length > 0 && skippedByReason(skipped)].filter(Boolean).join('. ')
     rows.push({
       id: `attr-${r.attribute_name}-${r.rule_name}`,
       name: r.rule_name,
-      detail: reason ? ATTRIBUTE_SKIP_DETAILS[reason] ?? reason : scope === null ? `On ${runs.join(', ')}` : null,
+      detail,
       flag: reason ? ATTRIBUTE_SKIP_LABELS[reason] ?? reason : null,
       source: SOURCE_ATTRIBUTE,
       attribute: r.attribute_name,

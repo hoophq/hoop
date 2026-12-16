@@ -5,6 +5,7 @@ import Badge from '@/components/Badge'
 import Button from '@/components/Button'
 import { isProfileAttribute, labelForManagedAttribute } from '@/features/ProtectionProfiles/constants'
 import { usesConfigFile } from '../config'
+import { attributesKnown } from '../packRules'
 import AttributesModal from './AttributesModal'
 
 /**
@@ -14,13 +15,18 @@ import AttributesModal from './AttributesModal'
  */
 export default function AttributesRow({ sidecar, editable }) {
   const [editing, setEditing] = useState(false)
-  const attributes = sidecar.attributes ?? []
+  const known = attributesKnown(sidecar)
+  const attributes = known ? sidecar.attributes : []
   const listeners = sidecar.configuration?.listeners?.length ?? 0
   const fileMode = usesConfigFile(sidecar)
 
   return (
     <>
-      {attributes.length === 0 ? (
+      {!known && listeners > 0 ? (
+        <Text size="sm" c="dimmed">
+          Could not be read
+        </Text>
+      ) : attributes.length === 0 ? (
         <Text size="sm" c="dimmed">
           {listeners === 0 ? 'Add a listener first' : 'None'}
         </Text>
@@ -44,7 +50,7 @@ export default function AttributesRow({ sidecar, editable }) {
           Not applied: this Sidecar runs its config file.
         </Text>
       )}
-      {editable && listeners > 0 && (
+      {editable && known && listeners > 0 && (
         <Button variant="subtle" size="sm" leftSection={<SquarePen size={14} />} onClick={() => setEditing(true)}>
           Edit
         </Button>

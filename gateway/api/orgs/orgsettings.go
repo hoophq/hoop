@@ -191,7 +191,7 @@ func GetOrgProtectionProfile(c *gin.Context) {
 //	@Produce		json
 //	@Param			request	body		openapi.OrgProtectionProfileRequest	true	"The protection profile selection"
 //	@Success		200		{object}	openapi.OrgProtectionProfileResponse
-//	@Failure		400,403,404,500	{object}	openapi.HTTPError
+//	@Failure		400,403,404,409,500	{object}	openapi.HTTPError
 //	@Router			/orgs/protection-profile [put]
 func UpdateOrgProtectionProfile(c *gin.Context) {
 	ctx := storagev2.ParseContext(c)
@@ -216,12 +216,16 @@ func UpdateOrgProtectionProfile(c *gin.Context) {
 		return
 	}
 	result, err := services.ApplyOrgProtectionProfile(c.Request.Context(), orgID, req.Profile, "")
+	var conflict *services.ProfileRuleConflictError
 	switch {
 	case errors.Is(err, services.ErrInvalidProtectionProfile):
 		c.JSON(http.StatusBadRequest, gin.H{"message": "invalid profile, accepted values are 'hipaa-ready', 'soc2-type2', 'protection-permissive', 'protection-medium', 'protection-high' or null"})
 		return
 	case errors.Is(err, models.ErrNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"message": "organization not found"})
+		return
+	case errors.As(err, &conflict):
+		c.JSON(http.StatusConflict, gin.H{"message": conflict.Error()})
 		return
 	case err != nil:
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed to apply protection profile: %v", err)

@@ -141,8 +141,28 @@ describe('attribute rules (Compliance Pack)', () => {
 
   it('shows where a pack rule runs, and an agent-only one as such', () => {
     const rows = guardrails(null)
-    expect(rows.find((r) => r.name === 'sql-block-unsafe-write')).toMatchObject({ source: SOURCE_ATTRIBUTE, detail: 'On appdb', flag: null })
+    expect(rows.find((r) => r.name === 'sql-block-unsafe-write')).toMatchObject({
+      source: SOURCE_ATTRIBUTE,
+      detail: 'On appdb. Not on api: Written for another protocol',
+      flag: null,
+    })
     expect(rows.find((r) => r.name === 'redis-block-flush')).toMatchObject({ flag: 'Agent only' })
+  })
+
+  it('names every reason a rule does not run, by listener', () => {
+    const config3 = { listeners: [...config.listeners, { name: 'box', protocol: 'ssh' }] }
+    const skip = (listener, reason) => ({ listener, reason })
+    const rules = [
+      { attribute_name: 'team', kind: 'guardrail', rule_name: 'mixed', listeners: ['appdb'], skipped: [skip('api', 'not_for_protocol'), skip('box', 'needs_upgrade')] },
+      { attribute_name: 'team', kind: 'guardrail', rule_name: 'nowhere', listeners: [], skipped: [skip('api', 'not_for_protocol'), skip('box', 'over_plan_limit')] },
+    ]
+    const rows = featureList(null, config3, [], { attributeRules: rules }).find((f) => f.key === 'guardrails').rules
+    expect(rows.find((r) => r.name === 'mixed').detail).toBe(
+      'On appdb. Not on api: Written for another protocol. Not on box: Upgrade the Sidecar to run it',
+    )
+    expect(rows.find((r) => r.name === 'nowhere').detail).toBe(
+      'Not on api: Written for another protocol. Not on box: Your plan runs one rule of this kind per Sidecar',
+    )
   })
 
   it('reads one listener: runs here, or the reason it does not', () => {

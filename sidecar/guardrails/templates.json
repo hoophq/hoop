@@ -64,7 +64,7 @@
             {
               "type": "pattern_match",
               "words": [],
-              "pattern_regex": "(?i)^\\s*(UPDATE|DELETE)\\s+\\S+(?!.*\\bWHERE\\b).*"
+              "pattern_regex": "(?is)^\\s*(?:update|delete)\\b(?:\\s+(?:[^\\s;wW][^\\s;]*|[wW](?:[^\\s;hH][^\\s;]*)?|[wW][hH](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE](?:[^\\s;rR][^\\s;]*)?|[wW][hH][eE][rR](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE][rR][eE][^\\s;]+))*\\s*;?\\s*$"
             }
           ]
         },
@@ -130,6 +130,59 @@
       }
     },
     {
+      "id": "sql-block-schema-changes",
+      "title": "Block schema changes",
+      "summary": "Blocks ALTER TABLE, DROP INDEX and DROP VIEW",
+      "description": "Block table alterations and index or view drops",
+      "protocols": [
+        "postgres",
+        "mysql",
+        "mssql",
+        "oracle",
+        "clickhouse"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-alter-table",
+            "type": "pattern_match",
+            "operations": [
+              "alter"
+            ],
+            "pattern_regex": "(?i)^\\s*alter\\s+table\\b",
+            "message": "ALTER TABLE is not allowed through the sidecar"
+          },
+          {
+            "name": "no-drop-index-or-view",
+            "type": "pattern_match",
+            "operations": [
+              "drop"
+            ],
+            "pattern_regex": "(?i)^\\s*drop\\s+(index|view)\\b",
+            "message": "DROP INDEX and DROP VIEW are not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(drop\\s+(index|view)|alter\\s+table)\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
       "id": "sql-require-limit",
       "title": "Require LIMIT",
       "summary": "Blocks SELECT statements without a LIMIT clause",
@@ -150,7 +203,7 @@
             "operations": [
               "select"
             ],
-            "pattern_regex": "(?is)^\\s*select\\b(?:\\s+(?:[^\\s;lL][^\\s;]*|[lL](?:[^\\s;iI][^\\s;]*)?|[lL][iI](?:[^\\s;mM][^\\s;]*)?|[lL][iI][mM](?:[^\\s;iI][^\\s;]*)?|[lL][iI][mM][iI](?:[^\\s;tT][^\\s;]*)?|[lL][iI][mM][iI][tT][^\\s;]+))*\\s*;?\\s*$",
+            "pattern_regex": "(?is)^\\s*select\\b(?:\\s+(?:[^\\slL][^\\s]*|[lL](?:[^\\siI][^\\s]*)?|[lL][iI](?:[^\\smM][^\\s]*)?|[lL][iI][mM](?:[^\\siI][^\\s]*)?|[lL][iI][mM][iI](?:[^\\stT][^\\s]*)?|[lL][iI][mM][iI][tT][^\\s]+))*\\s*;?\\s*$",
             "message": "Add a LIMIT clause. Unbounded SELECTs are not allowed through the sidecar"
           }
         ]
@@ -284,7 +337,7 @@
             {
               "type": "pattern_match",
               "words": [],
-              "pattern_regex": "(?i)(\\bcopy\\b[^;]*\\bto\\b|into\\s+(outfile|dumpfile)|\\bpg_dump\\b|\\bmysqldump\\b)"
+              "pattern_regex": "(?i)(\\bcopy\\b[^;]*\\bto\\b|into\\s+(outfile|dumpfile)|\\bpg_dump\\b|\\bmysqldump\\b|\\bmongodump\\b|\\bmongoexport\\b|\\bbcp\\b|\\bexpdp\\b)"
             }
           ]
         },
@@ -493,7 +546,7 @@
             {
               "type": "pattern_match",
               "words": [],
-              "pattern_regex": "(?i)\\.(updateMany|deleteMany)\\s*\\(\\s*\\{\\s*\\}"
+              "pattern_regex": "(?i)\\.(updateMany|deleteMany|remove)\\s*\\(\\s*\\{\\s*\\}"
             }
           ]
         },
@@ -1009,6 +1062,8 @@
         "redis"
       ],
       "compliance": [
+        "soc2",
+        "hipaa",
         "best_practices"
       ],
       "agent": {
@@ -1126,7 +1181,7 @@
             {
               "type": "pattern_match",
               "words": [],
-              "pattern_regex": "(?i)\\b(iam\\s+(create|delete|attach|put)-(user|policy|role|access-key))\\b"
+              "pattern_regex": "(?i)\\biam\\s+((create|delete|attach|put)-(user|policy|role|access-key)|create-login-profile|attach-(user|role|group)-policy|put-(user|role|group)-policy|update-assume-role-policy)\\b"
             }
           ]
         },
@@ -1216,6 +1271,39 @@
               "type": "pattern_match",
               "words": [],
               "pattern_regex": "(?i)\\bkubectl\\s+delete\\s+(ns|namespace|all|crd|nodes?)\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "k8s-block-cluster-mutations",
+      "title": "Block cluster mutations",
+      "summary": "Blocks kubectl delete, drain, cordon and secret dumps",
+      "description": "Kubernetes: block kubectl delete, drain, cordon and secret dumps",
+      "protocols": [
+        "kubernetes",
+        "kubernetes-eks"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bkubectl\\s+(delete|drain|cordon)\\b"
+            },
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bkubectl\\s+get\\s+secrets?\\b.*(-o\\s*(yaml|json)|--output[= ](yaml|json))"
             }
           ]
         },
@@ -2122,6 +2210,86 @@
       }
     },
     {
+      "id": "ssh-block-disk-wipe",
+      "title": "Block disk wipes",
+      "summary": "Blocks mkfs, dd to a device and chmod 777 on root",
+      "description": "SSH: block commands that wipe a disk or open the root filesystem",
+      "protocols": [
+        "ssh"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-disk-wipe",
+            "type": "pattern_match",
+            "operations": [
+              "exec_line"
+            ],
+            "pattern_regex": "(?i)(\\bmkfs(\\.|\\s)|\\bdd\\s+if=\\S+\\s+of=/dev/|>\\s*/dev/sd[a-z]|\\bchmod\\s+-?R?\\s*777\\s+/(\\s|$))",
+            "message": "Disk wipes are not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)(\\bmkfs(\\.|\\s)|\\bdd\\s+if=\\S+\\s+of=/dev/|>\\s*/dev/sd[a-z]|\\bchmod\\s+-?R?\\s*777\\s+/(\\s|$))"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "ssh-block-credential-reads",
+      "title": "Block credential reads",
+      "summary": "Blocks reading AWS, SSH, .env, .netrc and .pgpass files",
+      "description": "SSH: block reads of credential files",
+      "protocols": [
+        "ssh"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-credential-reads",
+            "type": "pattern_match",
+            "operations": [
+              "exec_line"
+            ],
+            "pattern_regex": "(?i)\\b(cat|less|more|head|tail|vim?|nano|scp|base64)\\b\\s+\\S*(\\.aws/credentials|\\.env(\\s|$)|id_rsa(\\s|$|\\.)|\\.ssh/|\\.netrc|\\.pgpass)",
+            "message": "Reading credential files is not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(cat|less|more|head|tail|vim?|nano|scp|base64)\\b\\s+\\S*(\\.aws/credentials|\\.env(\\s|$)|id_rsa(\\s|$|\\.)|\\.ssh/|\\.netrc|\\.pgpass)"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
       "id": "ssh-block-priv-esc",
       "title": "Block privilege escalation",
       "summary": "Blocks privilege escalation",
@@ -2193,7 +2361,7 @@
             "operations": [
               "exec_line"
             ],
-            "pattern_regex": "(?i)\\b(curl|wget)\\b[^|]*\\|\\s*(sh|bash|zsh)\\b",
+            "pattern_regex": "(?i)\\b(curl|wget)\\b[^|]*\\|\\s*(sudo\\s+)?(ba|z|da)?sh\\b",
             "message": "Piping a download into a shell is not allowed through the sidecar"
           }
         ]
@@ -2204,7 +2372,47 @@
             {
               "type": "pattern_match",
               "words": [],
-              "pattern_regex": "(?i)\\b(curl|wget)\\b[^|]*\\|\\s*(sh|bash|zsh)\\b"
+              "pattern_regex": "(?i)\\b(curl|wget)\\b[^|]*\\|\\s*(sudo\\s+)?(ba|z|da)?sh\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "ssh-block-package-installs",
+      "title": "Block package installs",
+      "summary": "Blocks apt, yum, dnf, apk, pip and global npm installs",
+      "description": "SSH: block ad-hoc package installs",
+      "protocols": [
+        "ssh"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-package-installs",
+            "type": "pattern_match",
+            "operations": [
+              "exec_line"
+            ],
+            "pattern_regex": "(?i)\\b(apt(-get)?|yum|dnf|apk)\\s+install\\b|\\bpip3?\\s+install\\b|\\bnpm\\s+install\\s+-g\\b",
+            "message": "Package installs are not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(apt(-get)?|yum|dnf|apk)\\s+install\\b|\\bpip3?\\s+install\\b|\\bnpm\\s+install\\s+-g\\b"
             }
           ]
         },

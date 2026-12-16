@@ -9,6 +9,9 @@ import (
 	"github.com/hoophq/hoop/sidecar/license/licensetest"
 )
 
+// currentBuild is a sidecar of this release.
+var currentBuild = daemon.Handshake{Version: "1.300.0", Capabilities: daemon.SidecarCapabilities()}
+
 const (
 	unsafeWriteSpec = `{"rules":[{"name":"no-unfiltered-writes","type":"operation","operations":["update","delete"],"message":"x"}]}`
 	tableRuleSpec   = `{"rules":[{"name":"no-users","type":"table","tables":["users"],"message":"x"}]}`
@@ -62,7 +65,7 @@ func TestAttributeRulesLandOrSayWhy(t *testing.T) {
 		row("guardrail", "api", "sql-block-phi-columns", `{"rules":[{"name":"no-phi","type":"pattern_match","pattern_regex":"ssn","message":"x"}]}`),
 		row("guardrail", "box", "custom-table-rule", tableRuleSpec), // an ssh lane reads no tables
 	}
-	merged, out := ResolveSidecarAttributeRules(sc, models.SidecarBoundRules{}, rows, lic)
+	merged, out := ResolveSidecarAttributeRules(sc, models.SidecarBoundRules{}, rows, lic, currentBuild)
 
 	if len(merged.Guardrails) != 1 || merged.Guardrails[0].RuleName != "custom-unsafe-write" || merged.Guardrails[0].ListenerName != "appdb" {
 		t.Fatalf("merged guardrails = %+v, want custom-unsafe-write on appdb", merged.Guardrails)
@@ -93,7 +96,7 @@ func TestARuleBoundByHandWinsTheCap(t *testing.T) {
 		row("guardrail", "appdb", "sql-block-destructive-ddl", tableRuleSpec),
 		row("guardrail", "appdb", "custom-unsafe-write", unsafeWriteSpec),
 	}
-	merged, out := ResolveSidecarAttributeRules(sc, hand, rows, nil)
+	merged, out := ResolveSidecarAttributeRules(sc, hand, rows, nil, currentBuild)
 	if len(merged.Guardrails) != 1 {
 		t.Fatalf("merged = %+v, want the hand binding only", merged.Guardrails)
 	}
@@ -113,7 +116,7 @@ func TestASidecarOnItsFileGetsNoAttributeRule(t *testing.T) {
 	lic := json.RawMessage(licensetest.Document(t, licensetest.Enterprise()))
 	sc := attrSidecar(true, pg("appdb"))
 	merged, out := ResolveSidecarAttributeRules(sc, models.SidecarBoundRules{},
-		[]models.SidecarAttributeRuleRow{row("guardrail", "appdb", "custom-unsafe-write", unsafeWriteSpec)}, lic)
+		[]models.SidecarAttributeRuleRow{row("guardrail", "appdb", "custom-unsafe-write", unsafeWriteSpec)}, lic, currentBuild)
 	if len(merged.Guardrails) != 0 {
 		t.Fatalf("merged = %+v, want none", merged.Guardrails)
 	}
@@ -129,5 +132,68 @@ func TestSharedAttributes(t *testing.T) {
 	}
 	if got := models.SharedAttributes(map[string][]string{"a": {}, "b": {"pack"}}); len(got) != 0 {
 		t.Errorf("an opted-out listener keeps the set empty, got %v", got)
+	}
+}
+
+// A served mask block replaces the listener's own, so a pack mask rule must
+// not land on a listener that masks by its config or inherits the default.
+// A mask an admin bound by hand already replaced it; the pack rule joins it.
+func TestAPackMaskRuleKeepsTheConfigMasking(t *testing.T) {
+	lic := json.RawMessage(licensetest.Document(t, licensetest.Enterprise()))
+	const packMask = `{"rules":[{"name":"e","entities":["EMAIL_ADDRESS"],"strategy":"mask"}]}`
+	own := pg("own")
+	own.Mask = &daemon.MaskConfig{Rules: json.RawMessage(`[{"columns":["ssn"],"strategy":"hash"}]`)}
+	sc := attrSidecar(false, own, pg("plain"), pg("bound"))
+	hand := models.SidecarBoundRules{Masking: []models.BoundRule{
+		{RuleName: "ssn", ListenerName: "bound", Spec: json.RawMessage(`{"rules":[{"columns":["ssn"],"strategy":"hash"}]}`)},
+	}}
+	rows := []models.SidecarAttributeRuleRow{
+		row("datamasking", "own", "pack-mask", packMask),
+		row("datamasking", "plain", "pack-mask", packMask),
+		row("datamasking", "bound", "pack-mask", packMask),
+	}
+	merged, out := ResolveSidecarAttributeRules(sc, hand, rows, lic, currentBuild)
+	if got := skipReasons(out, "pack-mask"); len(got) != 1 || got[0] != AttributeRuleMaskInConfig {
+		t.Errorf("skipped = %v, want [%s] on own", got, AttributeRuleMaskInConfig)
+	}
+	if len(merged.Masking) != 3 {
+		t.Errorf("merged masking = %+v, want ssn on bound and pack-mask on plain and bound", merged.Masking)
+	}
+
+	// A top-level mask is inherited by every listener that sets none.
+	cfg := daemon.Config(sc.Configuration)
+	cfg.Mask = &daemon.MaskConfig{Rules: json.RawMessage(`[{"columns":["ssn"],"strategy":"hash"}]`)}
+	sc.Configuration = models.SidecarConfiguration(cfg)
+	_, out = ResolveSidecarAttributeRules(sc, models.SidecarBoundRules{}, rows[1:2], lic, currentBuild)
+	if got := skipReasons(out, "pack-mask"); len(got) != 1 || got[0] != AttributeRuleMaskInConfig {
+		t.Errorf("inherited: skipped = %v, want [%s]", got, AttributeRuleMaskInConfig)
+	}
+}
+
+// A rule an older build cannot read is skipped on that build, so the
+// sidecar still gets the rest of its document.
+func TestAnOlderSidecarSkipsWhatItCannotRead(t *testing.T) {
+	lic := json.RawMessage(licensetest.Document(t, licensetest.Enterprise()))
+	var old []string
+	for _, c := range daemon.SidecarCapabilities() {
+		if c != "rule:table" {
+			old = append(old, c)
+		}
+	}
+	older := daemon.Handshake{Version: "1.300.0", Capabilities: old}
+	sc := attrSidecar(false, pg("appdb"))
+	rows := []models.SidecarAttributeRuleRow{
+		row("guardrail", "appdb", "custom-table-rule", tableRuleSpec),
+		row("guardrail", "appdb", "custom-unsafe-write", unsafeWriteSpec),
+	}
+	merged, out := ResolveSidecarAttributeRules(sc, models.SidecarBoundRules{}, rows, lic, older)
+	if got := skipReasons(out, "custom-table-rule"); len(got) != 1 || got[0] != AttributeRuleNeedsUpgrade {
+		t.Errorf("skipped = %v, want [%s]", got, AttributeRuleNeedsUpgrade)
+	}
+	if len(merged.Guardrails) != 1 || merged.Guardrails[0].RuleName != "custom-unsafe-write" {
+		t.Errorf("merged = %+v, want custom-unsafe-write only", merged.Guardrails)
+	}
+	if _, out = ResolveSidecarAttributeRules(sc, models.SidecarBoundRules{}, rows, lic, currentBuild); len(skipReasons(out, "custom-table-rule")) != 0 {
+		t.Errorf("a current build skips the table rule: %v", skipReasons(out, "custom-table-rule"))
 	}
 }

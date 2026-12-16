@@ -2,8 +2,10 @@ package apisidecar
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -13,6 +15,9 @@ import (
 	"github.com/hoophq/hoop/gateway/storagev2"
 	"gorm.io/gorm"
 )
+
+// maxAttributeNameLength is the width of private.attributes.name.
+const maxAttributeNameLength = 255
 
 // PutAttributes Sidecar
 //
@@ -42,6 +47,11 @@ func PutAttributes(c *gin.Context) {
 		n = strings.TrimSpace(n)
 		if n == "" {
 			c.JSON(http.StatusUnprocessableEntity, gin.H{"message": "an attribute name cannot be empty"})
+			return
+		}
+		// The column is VARCHAR(255), which counts characters, not bytes.
+		if utf8.RuneCountInString(n) > maxAttributeNameLength {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"message": fmt.Sprintf("an attribute name has at most %d characters", maxAttributeNameLength)})
 			return
 		}
 		if !containsString(names, n) {

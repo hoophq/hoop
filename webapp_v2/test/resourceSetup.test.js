@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { agentTemplatesForSubtype } from '@/features/GuardrailCatalog/catalog'
 
 const fixture = (name) =>
   JSON.parse(readFileSync(new URL(`./fixtures/resourceSetup/${name}.json`, import.meta.url), 'utf8'))
@@ -1378,13 +1379,7 @@ describe('activation cards', () => {
   })
 
   it('falls back to the create page when every template is configured', () => {
-    const configured = [
-      'pg-block-unsafe-write',
-      'pg-block-destructive-ddl',
-      'pg-mask-pgcrypto-output',
-      'sql-block-grant-changes',
-      'sql-block-instance-control',
-    ]
+    const configured = agentTemplatesForSubtype('postgres').map((t) => t.name)
     const [guardrails] = cards({ lists: { ...lists, guardrails: configured.map((name) => ({ name })) } })
     expect(guardrails.cta.kind).toBe('create')
   })

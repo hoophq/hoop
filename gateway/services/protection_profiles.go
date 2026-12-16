@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/hoophq/hoop/gateway/models"
@@ -63,13 +65,124 @@ func ProtectionProfileOutdated(db *gorm.DB, orgID uuid.UUID, profile *string) (b
 	if !ok {
 		return false, nil
 	}
-	var linked []string
-	err := db.Raw(`SELECT guardrail_rule_name FROM private.guardrail_rules_attributes
-		WHERE org_id = ? AND attribute_name = ?`, orgID, spec.AttributeName).Scan(&linked).Error
+	var linked []models.GuardRailRules
+	err := db.Raw(`SELECT r.name, r.input, r.output, r.sidecar_spec
+		FROM private.guardrail_rules_attributes a
+		JOIN private.guardrail_rules r ON r.org_id = a.org_id AND r.name = a.guardrail_rule_name
+		WHERE a.org_id = ? AND a.attribute_name = ?`, orgID, spec.AttributeName).Scan(&linked).Error
 	if err != nil {
 		return false, err
 	}
-	return !sameNames(linked, spec.Guardrails), nil
+	names := make([]string, 0, len(linked))
+	for _, r := range linked {
+		names = append(names, r.Name)
+	}
+	if !sameNames(names, spec.Guardrails) {
+		return true, nil
+	}
+	// Same names, so every linked rule is a template the pack names. A rule
+	// whose content is not the template's is outdated too: a template fix
+	// reaches the org only through Update pack.
+	for _, r := range linked {
+		want, err := profileGuardrailRow(orgID, r.Name)
+		if err != nil {
+			return false, err
+		}
+		if !sameGuardrailContent(&r, want) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// ProfileRuleConflictError is returned when the org has a guardrail rule
+// with a template's name that a person wrote or changed. The pack does not
+// adopt it, since its scope would become every connection, and does not
+// overwrite it.
+type ProfileRuleConflictError struct{ Name string }
+
+func (e *ProfileRuleConflictError) Error() string {
+	return fmt.Sprintf("the guardrail rule %q is not the template of that name. "+
+		"Rename it or make it match the template, then apply the pack again", e.Name)
+}
+
+// placeProfileGuardrail creates the pack's rule, or checks the rule of that
+// name. A rule Hoop manages takes the template's content. A rule with the
+// template's content is linked as it is, which is how a protocol default the
+// org already has joins the pack. Any other rule of that name is refused.
+func placeProfileGuardrail(tx *gorm.DB, row *models.GuardRailRules) error {
+	err := tx.Table("private.guardrail_rules").Clauses(clause.OnConflict{DoNothing: true}).Create(row).Error
+	if err != nil {
+		return fmt.Errorf("failed creating guardrail rule %q: %w", row.Name, err)
+	}
+	var stored models.GuardRailRules
+	err = tx.Table("private.guardrail_rules").Where("org_id = ? AND name = ?", row.OrgID, row.Name).First(&stored).Error
+	if err != nil {
+		return fmt.Errorf("failed reading guardrail rule %q: %w", row.Name, err)
+	}
+	if stored.ID == row.ID || sameGuardrailContent(&stored, row) {
+		return nil
+	}
+	if stored.ManagedBy == nil || *stored.ManagedBy != ProtectionProfileManagedBy {
+		return &ProfileRuleConflictError{Name: row.Name}
+	}
+	err = tx.Table("private.guardrail_rules").Where("id = ?", stored.ID).Updates(map[string]any{
+		"description":  row.Description,
+		"input":        jsonText(row.Input),
+		"output":       jsonText(row.Output),
+		"sidecar_spec": nullableJSON(row.SidecarSpec),
+		"updated_at":   time.Now().UTC(),
+	}).Error
+	if err != nil {
+		return fmt.Errorf("failed updating guardrail rule %q: %w", row.Name, err)
+	}
+	return nil
+}
+
+func jsonText(v map[string]any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func nullableJSON(b json.RawMessage) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return string(b)
+}
+
+// sameGuardrailContent compares the halves a rule enforces, as JSON values,
+// so key order and number spelling do not count.
+func sameGuardrailContent(a, b *models.GuardRailRules) bool {
+	return sameJSONObject(a.Input, b.Input) && sameJSONObject(a.Output, b.Output) &&
+		sameRawJSON(a.SidecarSpec, b.SidecarSpec)
+}
+
+func sameJSONObject(a, b map[string]any) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return sameRawJSON(x, y)
+}
+
+func sameRawJSON(a, b json.RawMessage) bool {
+	var x, y any
+	if len(a) > 0 && string(a) != "null" {
+		if json.Unmarshal(a, &x) != nil {
+			return false
+		}
+	}
+	if len(b) > 0 && string(b) != "null" {
+		if json.Unmarshal(b, &y) != nil {
+			return false
+		}
+	}
+	if m, ok := x.(map[string]any); ok && len(m) == 0 {
+		x = nil
+	}
+	if m, ok := y.(map[string]any); ok && len(m) == 0 {
+		y = nil
+	}
+	return reflect.DeepEqual(x, y)
 }
 
 func sameNames(a, b []string) bool {
@@ -136,6 +249,10 @@ func ApplyOrgProtectionProfile(ctx context.Context, orgID uuid.UUID, newProfile 
 		}
 
 		spec := protectionProfileCatalog[*newProfile]
+		legacy, err := legacyProfileApplied(tx, orgID, spec)
+		if err != nil {
+			return err
+		}
 		if err := materializeProfile(tx, orgID, spec, adminGroup); err != nil {
 			return err
 		}
@@ -153,6 +270,13 @@ func ApplyOrgProtectionProfile(ctx context.Context, orgID uuid.UUID, newProfile 
 		}
 		if firstSelection || oldAttr != "" {
 			affected, err := tagConnections(tx, orgID, spec.AttributeName, oldAttr)
+			if err != nil {
+				return err
+			}
+			result.ConnectionsAffected = affected
+		}
+		if legacy && !firstSelection && oldAttr == "" {
+			affected, err := tagSidecarMirrors(tx, orgID, spec.AttributeName)
 			if err != nil {
 				return err
 			}
@@ -202,9 +326,8 @@ func materializeProfile(tx *gorm.DB, orgID uuid.UUID, spec protectionProfileSpec
 		if err != nil {
 			return err
 		}
-		err = tx.Table("private.guardrail_rules").Clauses(clause.OnConflict{DoNothing: true}).Create(row).Error
-		if err != nil {
-			return fmt.Errorf("failed creating guardrail rule %q: %w", id, err)
+		if err := placeProfileGuardrail(tx, row); err != nil {
+			return err
 		}
 		if err := linkAttr(tx, &models.GuardrailRuleAttribute{
 			OrgID: orgID, AttributeName: spec.AttributeName, GuardrailRuleName: row.Name,
@@ -381,6 +504,37 @@ func tagConnections(tx *gorm.DB, orgID uuid.UUID, newAttr, oldAttr string) (int6
 	}
 	if res.Error != nil {
 		return 0, fmt.Errorf("failed tagging connections with profile attribute: %w", res.Error)
+	}
+	return res.RowsAffected, nil
+}
+
+// legacyProfileApplied reports whether the org applied this profile before
+// its guardrails were catalog templates: those rules carry the "Hoop - "
+// names. A sidecar created then got no pack attribute, and no admin could
+// opt a sidecar out yet, so an untagged listener of that era is not an
+// opt-out.
+func legacyProfileApplied(tx *gorm.DB, orgID uuid.UUID, spec protectionProfileSpec) (bool, error) {
+	var n int64
+	err := tx.Raw(`SELECT COUNT(*) FROM private.guardrail_rules_attributes
+		WHERE org_id = ? AND attribute_name = ? AND guardrail_rule_name LIKE 'Hoop - %'`,
+		orgID, spec.AttributeName).Scan(&n).Error
+	if err != nil {
+		return false, fmt.Errorf("failed reading the profile's rules: %w", err)
+	}
+	return n > 0, nil
+}
+
+// tagSidecarMirrors tags every sidecar listener of the org: the one-time
+// move of a pack applied before sidecars could follow it.
+func tagSidecarMirrors(tx *gorm.DB, orgID uuid.UUID, attr string) (int64, error) {
+	res := tx.Exec(`
+		INSERT INTO private.connections_attributes (org_id, connection_name, attribute_name)
+		SELECT c.org_id, c.name, ?
+		FROM private.connections c
+		WHERE c.org_id = ? AND c.sidecar_id IS NOT NULL
+		ON CONFLICT DO NOTHING`, attr, orgID)
+	if res.Error != nil {
+		return 0, fmt.Errorf("failed tagging sidecar listeners with profile attribute: %w", res.Error)
 	}
 	return res.RowsAffected, nil
 }

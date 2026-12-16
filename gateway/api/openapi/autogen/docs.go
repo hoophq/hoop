@@ -6277,6 +6277,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/openapi.HTTPError"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.HTTPError"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -22541,7 +22547,7 @@ const docTemplate = `{
                     "example": "appdb"
                 },
                 "reason": {
-                    "description": "agent_only, config_file, not_for_protocol, refused_on_listener, analyzer_conflict or over_plan_limit",
+                    "description": "agent_only, config_file, not_for_protocol, refused_on_listener, analyzer_conflict, over_plan_limit, mask_in_config or needs_upgrade",
                     "type": "string",
                     "example": "agent_only"
                 }
@@ -22554,7 +22560,7 @@ const docTemplate = `{
             ],
             "properties": {
                 "attributes": {
-                    "description": "The attribute names. A name that does not exist is created.",
+                    "description": "The attribute names, 255 characters at most. A name that does not\nexist is created.",
                     "type": "array",
                     "items": {
                         "type": "string"
@@ -22589,18 +22595,26 @@ const docTemplate = `{
                     "example": "8f14e45fceea167a5a36dedd4bea2543"
                 },
                 "attribute_rules": {
-                    "description": "AttributeRules are the rules the attributes reach: where each runs,\nand where it does not and why. Only on the single-sidecar answers.",
+                    "description": "AttributeRules are the rules the attributes reach: where each runs,\nand where it does not and why. Only on the single-sidecar answers;\nnull otherwise.",
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/openapi.SidecarAttributeRule"
                     }
                 },
+                "attribute_rules_unavailable": {
+                    "description": "AttributeRulesUnavailable is true when the rules could not be resolved.",
+                    "type": "boolean"
+                },
                 "attributes": {
-                    "description": "Attributes are the attributes on this sidecar's listeners. A rule\ntagged with one runs on the sidecar where the sidecar can run it.",
+                    "description": "Attributes are the attributes on this sidecar's listeners. A rule\ntagged with one runs on the sidecar where the sidecar can run it.\nNull when not read: the list answer does not read them, and a failed\nread sets AttributesUnavailable.",
                     "type": "array",
                     "items": {
                         "type": "string"
                     }
+                },
+                "attributes_unavailable": {
+                    "description": "AttributesUnavailable is true when the attributes could not be read.\nAttributes is then unknown, not empty: a page must not save from it.",
+                    "type": "boolean"
                 },
                 "bound_rules": {
                     "description": "BoundRules names the rules the control plane distributes to this\nsidecar, and the listener each one lands on.\n\nThey are NOT inside Configuration and never will be: a bound rule is\nfolded into the SERVED document on every handshake and nothing is\nstored, so one row update reaches a fleet. That is also why this field\nhas to exist — a page reading Configuration alone shows a listener\nenforcing nothing while the sidecar enforces the rule.",
@@ -23055,18 +23069,26 @@ const docTemplate = `{
                     "example": "8f14e45fceea167a5a36dedd4bea2543"
                 },
                 "attribute_rules": {
-                    "description": "AttributeRules are the rules the attributes reach: where each runs,\nand where it does not and why. Only on the single-sidecar answers.",
+                    "description": "AttributeRules are the rules the attributes reach: where each runs,\nand where it does not and why. Only on the single-sidecar answers;\nnull otherwise.",
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/openapi.SidecarAttributeRule"
                     }
                 },
+                "attribute_rules_unavailable": {
+                    "description": "AttributeRulesUnavailable is true when the rules could not be resolved.",
+                    "type": "boolean"
+                },
                 "attributes": {
-                    "description": "Attributes are the attributes on this sidecar's listeners. A rule\ntagged with one runs on the sidecar where the sidecar can run it.",
+                    "description": "Attributes are the attributes on this sidecar's listeners. A rule\ntagged with one runs on the sidecar where the sidecar can run it.\nNull when not read: the list answer does not read them, and a failed\nread sets AttributesUnavailable.",
                     "type": "array",
                     "items": {
                         "type": "string"
                     }
+                },
+                "attributes_unavailable": {
+                    "description": "AttributesUnavailable is true when the attributes could not be read.\nAttributes is then unknown, not empty: a page must not save from it.",
+                    "type": "boolean"
                 },
                 "bound_rules": {
                     "description": "BoundRules names the rules the control plane distributes to this\nsidecar, and the listener each one lands on.\n\nThey are NOT inside Configuration and never will be: a bound rule is\nfolded into the SERVED document on every handshake and nothing is\nstored, so one row update reaches a fleet. That is also why this field\nhas to exist — a page reading Configuration alone shows a listener\nenforcing nothing while the sidecar enforces the rule.",

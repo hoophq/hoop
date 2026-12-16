@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -143,4 +144,41 @@ func TestAPackChosenLaterReachesAnExistingSidecar(t *testing.T) {
 	applyPack(t, &high)
 	_, resp = callAdmin(t, Get, http.MethodGet, sc.ID, "{}")
 	assert.Equal(t, []string{packAttr}, resp.Attributes)
+}
+
+// A name the column cannot hold is the caller's error, not the server's.
+// The column counts characters, so 255 multibyte characters fit.
+func TestAttributeNameLengthIsChecked(t *testing.T) {
+	startSwitchDB(t)
+	sc := newSidecar(t, "long-names")
+	w, _ := callAdmin(t, Put, http.MethodPut, sc.ID, appdbListener)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	w, resp := putSidecarAttributes(t, sc.ID, strings.Repeat("é", 255))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, []string{strings.Repeat("é", 255)}, resp.Attributes)
+
+	w, _ = putSidecarAttributes(t, sc.ID, strings.Repeat("a", 256))
+	assert.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+}
+
+// PUT and PATCH answer with the attributes, so the page that replaces its
+// record with the answer keeps showing the pack.
+func TestConfigWritesAnswerWithTheAttributes(t *testing.T) {
+	startSwitchDB(t)
+	sc := newSidecar(t, "answers")
+	w, _ := callAdmin(t, Put, http.MethodPut, sc.ID, appdbListener)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	w, _ = putSidecarAttributes(t, sc.ID, "team-a")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	w, resp := callAdmin(t, Put, http.MethodPut, sc.ID, appdbListener)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, []string{"team-a"}, resp.Attributes)
+	assert.NotNil(t, resp.AttributeRules)
+	assert.False(t, resp.AttributesUnavailable)
+
+	w, resp = callAdmin(t, Patch, http.MethodPatch, sc.ID, appdbListener)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, []string{"team-a"}, resp.Attributes)
 }

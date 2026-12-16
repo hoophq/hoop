@@ -437,10 +437,18 @@ type SidecarResponse struct {
 	BoundRulesUnavailable bool `json:"bound_rules_unavailable,omitempty"`
 	// Attributes are the attributes on this sidecar's listeners. A rule
 	// tagged with one runs on the sidecar where the sidecar can run it.
-	Attributes []string `json:"attributes,omitempty"`
+	// Null when not read: the list answer does not read them, and a failed
+	// read sets AttributesUnavailable.
+	Attributes []string `json:"attributes"`
+	// AttributesUnavailable is true when the attributes could not be read.
+	// Attributes is then unknown, not empty: a page must not save from it.
+	AttributesUnavailable bool `json:"attributes_unavailable,omitempty"`
 	// AttributeRules are the rules the attributes reach: where each runs,
-	// and where it does not and why. Only on the single-sidecar answers.
-	AttributeRules []SidecarAttributeRule `json:"attribute_rules,omitempty"`
+	// and where it does not and why. Only on the single-sidecar answers;
+	// null otherwise.
+	AttributeRules []SidecarAttributeRule `json:"attribute_rules"`
+	// AttributeRulesUnavailable is true when the rules could not be resolved.
+	AttributeRulesUnavailable bool `json:"attribute_rules_unavailable,omitempty"`
 	// DetachedRules names the rules an owner switch removed, on the PATCH
 	// that switched. Deleted rules came from this sidecar's file; unbound
 	// rules stay for their other targets.
@@ -2216,13 +2224,14 @@ type SidecarAttributeRule struct {
 type SidecarAttributeRuleSkip struct {
 	// The listener; every listener when the reason is agent_only or config_file
 	Listener string `json:"listener" example:"appdb"`
-	// agent_only, config_file, not_for_protocol, refused_on_listener, analyzer_conflict or over_plan_limit
+	// agent_only, config_file, not_for_protocol, refused_on_listener, analyzer_conflict, over_plan_limit, mask_in_config or needs_upgrade
 	Reason string `json:"reason" example:"agent_only"`
 }
 
 // SidecarAttributesRequest replaces the attributes on a sidecar's listeners.
 type SidecarAttributesRequest struct {
-	// The attribute names. A name that does not exist is created.
+	// The attribute names, 255 characters at most. A name that does not
+	// exist is created.
 	Attributes []string `json:"attributes" binding:"required"`
 }
 

@@ -225,6 +225,10 @@ func TestRequireLimitAllowsABoundedSelect(t *testing.T) {
 		"SELECT id FROM customers LIMIT 10":   false,
 		"select * from t where a = 1 limit 5": false,
 		"SELECT id FROM limits":               true,
+		// The codec hands the rule one statement, so a semicolon in a
+		// literal is text, not the end of the walk.
+		"SELECT id FROM t WHERE note = 'a;b'":         true,
+		"SELECT id FROM t WHERE note = 'a;b' LIMIT 5": false,
 	} {
 		if got := rules.Evaluate(inspect.Statement{Text: text, Operation: inspect.OpSelect}).Denied; got != deny {
 			t.Errorf("%q: denied = %v, want %v", text, got, deny)
@@ -267,6 +271,7 @@ func TestEveryProtocolDeniesASample(t *testing.T) {
 			"mysql":      "SELECT id FROM customers",
 			"clickhouse": "SELECT id FROM customers",
 		},
+		"sql-block-schema-changes":        sql("ALTER TABLE customers ADD COLUMN note text"),
 		"sql-block-select-star-sensitive": sql("SELECT * FROM patients"),
 		"sql-block-phi-columns":           sql("SELECT ssn FROM members WHERE id = 1"),
 		"sql-block-bulk-export": {

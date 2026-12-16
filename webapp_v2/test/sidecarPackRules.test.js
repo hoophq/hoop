@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { packRuleCounts } from '@/pages/Sidecars/packRules'
+import { attributesKnown, packRuleCounts } from '@/pages/Sidecars/packRules'
 
 describe('packRuleCounts', () => {
   const pack = 'hoop_protection_profile-protection_high'
@@ -14,7 +14,19 @@ describe('packRuleCounts', () => {
     expect(packRuleCounts(rules, pack)).toEqual({ runs: 1, agentOnly: 1, skipped: 1 })
   })
 
-  it('reads no rules as zero', () => {
-    expect(packRuleCounts(undefined, pack)).toEqual({ runs: 0, agentOnly: 0, skipped: 0 })
+  it('reads an empty list as zero, and rules not read as unknown', () => {
+    expect(packRuleCounts([], pack)).toEqual({ runs: 0, agentOnly: 0, skipped: 0 })
+    expect(packRuleCounts(undefined, pack)).toBeNull()
+    expect(packRuleCounts(null, pack)).toBeNull()
+  })
+})
+
+describe('attributesKnown', () => {
+  it('trusts only a list the gateway read', () => {
+    expect(attributesKnown({ attributes: [] })).toBe(true)
+    expect(attributesKnown({ attributes: ['team'] })).toBe(true)
+    expect(attributesKnown({ attributes: null })).toBe(false)
+    expect(attributesKnown({})).toBe(false)
+    expect(attributesKnown({ attributes: null, attributes_unavailable: true })).toBe(false)
   })
 })

@@ -91,9 +91,7 @@ function SourceCallout({ fromFile, configured, awaitingFile, reported, editable,
           <Text size="sm">The configuration below is the config file the sidecar reported at its last check-in.</Text>
         ) : (
           <Text size="sm">
-            {
-              'The sidecar has not reported its config file. A sidecar older than this Hoop release does not report it.'
-            }
+            {'The sidecar has not reported its config file. A sidecar older than this Hoop release does not report it.'}
           </Text>
         )}
         {!reported && configured && (
@@ -185,95 +183,97 @@ export default function SidecarDetails({ sidecar, editable, listenerActions, onD
 
   return (
     <>
-      <Paper withBorder p="lg">
-        <Stack gap="lg">
-          <SourceCallout
-            fromFile={fromFile}
-            configured={configured}
-            awaitingFile={sidecar.configuration?.load_from_disk === false && !configured}
-            reported={!!reported}
-            editable={editable && !saving && !asking}
-            onSwitch={ask}
-          />
+      <Stack gap="lg">
+        {/* The organization's pack sits outside the card: it is not this
+            sidecar's setting. Its switch only opts this sidecar out. */}
+        <CompliancePack sidecar={sidecar} editable={editable} />
+        <Paper withBorder p="lg">
+          <Stack gap="lg">
+            <SourceCallout
+              fromFile={fromFile}
+              configured={configured}
+              awaitingFile={sidecar.configuration?.load_from_disk === false && !configured}
+              reported={!!reported}
+              editable={editable && !saving && !asking}
+              onSwitch={ask}
+            />
 
-          <Group justify="space-between" align="center">
-            <Title order={3}>Sidecar Details</Title>
-            <Group gap="lg" align="center">
-              <SidecarStatusBadge sidecar={sidecar} />
-              {(onDelete || canUseFile) && (
-                <ActionMenu width={260}>
-                  {canUseFile && (
-                    <ActionMenu.Item disabled={saving || asking} onClick={() => ask(true)}>
-                      Use the sidecar configuration file
-                    </ActionMenu.Item>
-                  )}
-                  {onDelete && (
-                    <ActionMenu.Item danger onClick={onDelete}>
-                      Delete sidecar
-                    </ActionMenu.Item>
-                  )}
-                </ActionMenu>
-              )}
+            <Group justify="space-between" align="center">
+              <Title order={3}>Sidecar Details</Title>
+              <Group gap="lg" align="center">
+                <SidecarStatusBadge sidecar={sidecar} />
+                {(onDelete || canUseFile) && (
+                  <ActionMenu width={260}>
+                    {canUseFile && (
+                      <ActionMenu.Item disabled={saving || asking} onClick={() => ask(true)}>
+                        Use the sidecar configuration file
+                      </ActionMenu.Item>
+                    )}
+                    {onDelete && (
+                      <ActionMenu.Item danger onClick={onDelete}>
+                        Delete sidecar
+                      </ActionMenu.Item>
+                    )}
+                  </ActionMenu>
+                )}
+              </Group>
             </Group>
-          </Group>
 
-          {/* The organization's pack, and whether this sidecar follows it. */}
-          <CompliancePack sidecar={shown} editable={editable} />
+            {/* Read-only on the file's config. The key drops an open editor when that flips. */}
+            <GlobalSettings
+              key={String(editable && !fromFile)}
+              sidecar={shown}
+              editable={editable && !fromFile}
+              showOwners={showOwners}
+            />
 
-          {/* Read-only on the file's config. The key drops an open editor when that flips. */}
-          <GlobalSettings
-            key={String(editable && !fromFile)}
-            sidecar={shown}
-            editable={editable && !fromFile}
-            showOwners={showOwners}
-          />
-
-          {deprecations.length > 0 && (
-            <Callout icon={TriangleAlert} tone="warning">
-              <Text size="sm">
-                This configuration uses deprecated keys. The sidecar still accepts them; rewrite them before they
-                are removed.
-              </Text>
-              {deprecations.map((line) => (
-                <Text key={line} size="sm">
-                  {line}
+            {deprecations.length > 0 && (
+              <Callout icon={TriangleAlert} tone="warning">
+                <Text size="sm">
+                  This configuration uses deprecated keys. The sidecar still accepts them; rewrite them before they are
+                  removed.
                 </Text>
-              ))}
-            </Callout>
-          )}
+                {deprecations.map((line) => (
+                  <Text key={line} size="sm">
+                    {line}
+                  </Text>
+                ))}
+              </Callout>
+            )}
 
-          {configured ? (
-            <>
-              <Stack gap="sm">
-                <Text fw={600}>Features</Text>
-                <FeatureRules sidecar={shown} editable={editable && !fromFile} />
-              </Stack>
+            {configured ? (
+              <>
+                <Stack gap="sm">
+                  <Text fw={600}>Features</Text>
+                  <FeatureRules sidecar={shown} editable={editable && !fromFile} />
+                </Stack>
 
-              <Divider />
+                <Divider />
 
-              {/* The file owns the listeners, so an edit here would change nothing it runs. */}
-              <ListenersTable sidecar={shown} {...(fromFile ? {} : listenerActions)} />
-            </>
-          ) : fromFile ? (
-            // Nothing stored and nothing to store into: the plane sends this
-            // sidecar only its license, so an empty listener table with an Add
-            // button would offer an edit that changes nothing it runs.
-            <>
-              <Divider />
-              <EmptyState
-                compact
-                title="This sidecar runs the configuration in its own config file"
-                description="Hoop stores no listeners for it and sends only its license."
-              />
-            </>
-          ) : (
-            <>
-              <Divider />
-              <ListenersTable sidecar={sidecar} {...listenerActions} />
-            </>
-          )}
-        </Stack>
-      </Paper>
+                {/* The file owns the listeners, so an edit here would change nothing it runs. */}
+                <ListenersTable sidecar={shown} {...(fromFile ? {} : listenerActions)} />
+              </>
+            ) : fromFile ? (
+              // Nothing stored and nothing to store into: the plane sends this
+              // sidecar only its license, so an empty listener table with an Add
+              // button would offer an edit that changes nothing it runs.
+              <>
+                <Divider />
+                <EmptyState
+                  compact
+                  title="This sidecar runs the configuration in its own config file"
+                  description="Hoop stores no listeners for it and sends only its license."
+                />
+              </>
+            ) : (
+              <>
+                <Divider />
+                <ListenersTable sidecar={sidecar} {...listenerActions} />
+              </>
+            )}
+          </Stack>
+        </Paper>
+      </Stack>
 
       <SidecarSourceModal
         opened={asking}

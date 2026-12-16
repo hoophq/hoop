@@ -25,6 +25,11 @@ const (
 	AttributeRuleAnalyzerConflict = "analyzer_conflict"
 	// Adding it would put the sidecar over its license's rule cap.
 	AttributeRuleOverPlanLimit = "over_plan_limit"
+	// The listener masks by its config. A served mask block replaces that
+	// set, so a rule an attribute reaches would remove what it masks.
+	AttributeRuleMaskInConfig = "mask_in_config"
+	// The sidecar's build cannot read what the rule needs; a newer one can.
+	AttributeRuleNeedsUpgrade = "needs_upgrade"
 )
 
 // AttributeRuleSkip is one listener that does not run a rule, and why.
@@ -52,7 +57,12 @@ type AttributeRuleOutcome struct {
 // must not stop the sidecar from getting the rest: an error here would fail
 // the handshake, and the sidecar would keep its old rules. The rules bound by
 // hand and the protocol defaults are placed first and win a cap.
-func ResolveSidecarAttributeRules(sc *models.Sidecar, hand models.SidecarBoundRules, rows []models.SidecarAttributeRuleRow, licenseData json.RawMessage) (models.SidecarBoundRules, []AttributeRuleOutcome) {
+//
+// hs is the build the document is for: a rule that needs a capability the
+// build lacks is skipped, so an older sidecar still gets the rest. When the
+// rules bound by hand already need one, no rule is skipped for it: the
+// handshake refuses that document and names the upgrade, as it did before.
+func ResolveSidecarAttributeRules(sc *models.Sidecar, hand models.SidecarBoundRules, rows []models.SidecarAttributeRuleRow, licenseData json.RawMessage, hs daemon.Handshake) (models.SidecarBoundRules, []AttributeRuleOutcome) {
 	cfg := daemon.Config(sc.Configuration)
 	fileMode := cfg.LoadFromDisk != nil && *cfg.LoadFromDisk
 	lanes := map[string]daemon.ListenerConfig{}
@@ -67,6 +77,7 @@ func ResolveSidecarAttributeRules(sc *models.Sidecar, hand models.SidecarBoundRu
 	}
 	placed := map[string]bool{}
 	analyzerOn := map[string]bool{}
+	maskOn := map[string]bool{}
 	for kind, list := range map[string][]models.BoundRule{
 		"guardrail": hand.Guardrails, "datamasking": hand.Masking, "analyzer": hand.Analyzers,
 	} {
@@ -75,7 +86,18 @@ func ResolveSidecarAttributeRules(sc *models.Sidecar, hand models.SidecarBoundRu
 			if kind == "analyzer" {
 				analyzerOn[b.ListenerName] = true
 			}
+			if kind == "datamasking" {
+				maskOn[b.ListenerName] = true
+			}
 		}
+	}
+
+	servable := func(cfg daemon.Config) bool {
+		return daemon.CheckServable(daemon.ServeLevelApprovers(cfg, hs), hs) == nil
+	}
+	baseServable := false
+	if base, err := foldSidecarRules(cfg, merged.Guardrails, merged.Masking, merged.Analyzers); err == nil {
+		baseServable = servable(base)
 	}
 
 	var outcomes []AttributeRuleOutcome
@@ -132,6 +154,11 @@ func ResolveSidecarAttributeRules(sc *models.Sidecar, hand models.SidecarBoundRu
 			continue
 		}
 
+		if kind == SidecarRuleMask && !maskOn[r.ListenerName] && (lane.Mask != nil || cfg.Mask != nil) {
+			skip(AttributeRuleMaskInConfig)
+			continue
+		}
+
 		b := models.BoundRule{RuleName: r.RuleName, ListenerName: r.ListenerName, Spec: r.Spec}
 		trial := merged
 		switch kind {
@@ -147,6 +174,10 @@ func ResolveSidecarAttributeRules(sc *models.Sidecar, hand models.SidecarBoundRu
 			skip(AttributeRuleRefused)
 			continue
 		}
+		if baseServable && !servable(composed) {
+			skip(AttributeRuleNeedsUpgrade)
+			continue
+		}
 		if err := CheckSidecarConfigurationLimits(composed, licenseData); err != nil {
 			var overCap ErrSidecarConfigOverCap
 			if errors.As(err, &overCap) {
@@ -160,6 +191,9 @@ func ResolveSidecarAttributeRules(sc *models.Sidecar, hand models.SidecarBoundRu
 		placed[key] = true
 		if kind == SidecarRuleAnalyzer {
 			analyzerOn[r.ListenerName] = true
+		}
+		if kind == SidecarRuleMask {
+			maskOn[r.ListenerName] = true
 		}
 		o.Listeners = appendOnce(o.Listeners, r.ListenerName)
 	}
