@@ -73,6 +73,21 @@ func TestTheInspectionBudgetSource(t *testing.T) {
 			"a/memory.max": "lots\n", "memory.max": "1073741824\n"},
 			want: inspectionBudget{source: budgetFromCgroup, cgroup: gib, file: cgroupRoot + "/memory.max"},
 			size: gib / 100 * 50},
+		// The budget finds the limit through /proc/self/mountinfo, as
+		// applyMemoryLimit does.
+		{name: "v1 comounted from mountinfo", self: "4:cpu,memory:/kubepods/pod1\n",
+			mountinfo: mountLine("/", "/sys/fs/cgroup/cpu,memory", "cgroup", "rw,cpu,memory"),
+			files:     map[string]string{"cpu,memory/kubepods/pod1/memory.limit_in_bytes": "1073741824\n"},
+			want: inspectionBudget{source: budgetFromCgroup, cgroup: gib,
+				file: cgroupRoot + "/cpu,memory/kubepods/pod1/memory.limit_in_bytes"}, size: gib / 100 * 50},
+		{name: "v2 mount root deeper", self: "0::/kubepods/pod1/ctr\n",
+			mountinfo: mountLine("/kubepods/pod1", "/sys/fs/cgroup", "cgroup2", "rw"),
+			files:     map[string]string{"ctr/memory.max": "1073741824\n", "kubepods/pod1/ctr/memory.max": "268435456\n"},
+			want:      inspectionBudget{source: budgetFromCgroup, cgroup: gib, file: cgroupRoot + "/ctr/memory.max"},
+			size:      gib / 100 * 50},
+		{name: "no cgroup mount", self: "0::/a\n", mountinfo: mountLine("/", "/sys", "sysfs", "rw"),
+			files: map[string]string{"a/memory.max": "1073741824\n"},
+			want:  inspectionBudget{source: budgetNone, reason: noLimitFile}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

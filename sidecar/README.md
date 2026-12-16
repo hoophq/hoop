@@ -4112,7 +4112,8 @@ it back when the lane forwards it, or when the call ends.
 inspection_budget_bytes: 268435456   # 256 MiB; top level, not per listener
 ```
 
-- Without the key, the budget is 50% of the container memory limit. With no
+- Without the key, the budget is 50% of the container memory limit: the
+  cgroup limit the Go memory limit reads, found the same way. With no
   container limit, there is no budget: the lanes fail open and hold
   messages with no bound on the total, as before the budget. Zero is the
   same as no key. A negative value is refused.
