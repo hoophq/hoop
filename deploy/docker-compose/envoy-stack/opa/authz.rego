@@ -249,3 +249,20 @@ inspect_decide := {"denied": true, "rule": "parse-error", "message": msg} if {
 	count(inspect_pii_hits) > 0
 	msg := sprintf("do not put %v in a query; it lands in the database's own logs", [concat(", ", sort(inspect_pii_hits))])
 } else := {"allow": true}
+
+# ============================================================== credentials
+# hoop-inspect asks this rule which pool entry a login gets:
+# credentials.select.opa on the appdb lane of
+# credentials/config-credentials.yaml, at /v1/data/envoy/authz/credential.
+# The lane's statements reach the same rule, so the last branch allows them.
+credential_login if object.get(input, ["metadata", "phase"], "") == "login"
+
+# The lane's `context.access` names the pool entry.
+credential_access := object.get(input, ["context", "access"], "")
+
+credential := {"allow": true, "credential": credential_access} if {
+	credential_login
+	credential_access in {"ro", "rw"}
+} else := {"denied": true, "message": "no credential is mapped to this listener"} if {
+	credential_login
+} else := {"allow": true}
