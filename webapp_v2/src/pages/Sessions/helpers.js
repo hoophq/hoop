@@ -84,8 +84,12 @@ export function dayToIso(day, endOfDay) {
   return date.toISOString()
 }
 
+// Links made before ENG-939 span UTC days; they keep naming the day they filter on.
+const UTC_DAY_BOUND = /^\d{4}-\d{2}-\d{2}T(00:00:00|23:59:59)(\.\d{3})?Z$/
+
 export function isoToDay(iso) {
   if (!iso) return null
+  if (UTC_DAY_BOUND.test(iso)) return iso.slice(0, 10)
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return null
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`

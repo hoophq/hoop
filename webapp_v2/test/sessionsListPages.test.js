@@ -40,6 +40,12 @@ describe('Period (F13)', () => {
     expect(isoToDay(dayToIso('2026-12-31', true))).toBe('2026-12-31')
     expect(isoToDay('not a date')).toBeNull()
   })
+
+  it('reads an older UTC-day link as the day it filters on, in any time zone', () => {
+    expect(isoToDay('2026-10-02T00:00:00.000Z')).toBe('2026-10-02')
+    expect(isoToDay('2026-10-02T23:59:59.000Z')).toBe('2026-10-02')
+    expect(isoToDay('2026-10-02T23:59:59.999Z')).toBe('2026-10-02')
+  })
 })
 
 describe('links', () => {

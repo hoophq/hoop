@@ -233,9 +233,15 @@
                                "Review who ran what on each Resource, and open a Session to see it."]]
                              [audit/panel]]])
 
+(defn- parked-sessions-page []
+  [layout :application-hoop [:div {:class "h-full"}]])
+
+;; With the flag on React serves /sessions; a parked app must not fetch the list on Back or Forward.
 (defmethod routes/panels :sessions-panel []
   (rf/dispatch [:destroy-page-loader])
-  [sessions-page])
+  (if @(rf/subscribe [:session-details/react?])
+    [parked-sessions-page]
+    [sessions-page]))
 
 (defmethod routes/panels :session-details-panel []
   (let [pathname (.. js/window -location -pathname)
@@ -254,7 +260,7 @@
         ;; Parked behind React's /sessions/:id, Back or Forward lands here too.
         (when (shell/cljs-visible?)
           (rf/dispatch [:session-details/open {:id session-id :close-to "/sessions"}]))
-        [sessions-page])
+        [parked-sessions-page])
 
       :else
       (do
@@ -279,7 +285,9 @@
         correlation-id (safe-decode-uri-component encoded)
         loaded-id @(rf/subscribe [:workflows/correlation-id])]
     (rf/dispatch [:destroy-page-loader])
-    (when (and correlation-id (not= correlation-id loaded-id))
+    ;; With the flag on React serves this route; a parked app must not fetch on Back or Forward.
+    (when (and correlation-id (not= correlation-id loaded-id)
+               (not @(rf/subscribe [:session-details/react?])))
       (rf/dispatch [:workflows/get correlation-id]))
     [layout :application-hoop [workflows/page correlation-id]]))
 
@@ -290,7 +298,7 @@
         session-id-list (if session-ids-param
                           (cs/split session-ids-param #",")
                           [])]
-    (when (seq session-id-list)
+    (when (and (seq session-id-list) (not @(rf/subscribe [:session-details/react?])))
       (rf/dispatch [:audit->get-filtered-sessions-by-id session-id-list]))
     (rf/dispatch [:destroy-page-loader])
     [layout :application-hoop [session-filtered-by-id/main]]))

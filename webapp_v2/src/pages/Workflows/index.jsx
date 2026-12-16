@@ -24,19 +24,25 @@ export default function Workflow() {
   const error = useWorkflowStore((s) => s.error)
   const sessions = useWorkflowStore((s) => s.sessions)
   const total = useWorkflowStore((s) => s.total)
+  const firstStartedAt = useWorkflowStore((s) => s.firstStartedAt)
   const details = useWorkflowStore((s) => s.details)
   const expanded = useWorkflowStore((s) => s.expanded)
   const load = useWorkflowStore((s) => s.load)
   const setExpanded = useWorkflowStore((s) => s.setExpanded)
+  const reset = useWorkflowStore((s) => s.reset)
 
   useEffect(() => {
     if (correlationId) load(correlationId)
   }, [correlationId, load])
+  useEffect(() => reset, [reset])
 
   useSessionsChanged(useCallback(() => load(correlationId, { keep: true }), [correlationId, load]))
   useCloseSessionDetailsOnLeave()
 
-  const summary = useMemo(() => workflowSummary(sessions), [sessions])
+  const summary = useMemo(
+    () => workflowSummary(sessions, { total, firstStartedAt }),
+    [sessions, total, firstStartedAt],
+  )
 
   const openSession = (session) => useSessionDetailsStore.getState().open(session.id, { prefill: session })
 
@@ -89,7 +95,7 @@ export default function Workflow() {
           {total > sessions.length && (
             <Callout icon={TriangleAlert} tone="warning">
               <Text size="sm">
-                {`Showing the first ${sessions.length} of ${total} Sessions. Long workflows are capped to keep the timeline responsive.`}
+                {`Showing the latest ${sessions.length} of ${total} Sessions. Long workflows are capped to keep the timeline responsive.`}
               </Text>
             </Callout>
           )}

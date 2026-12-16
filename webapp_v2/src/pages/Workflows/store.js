@@ -10,8 +10,23 @@ const EMPTY = {
   error: null,
   sessions: [],
   total: 0,
+  firstStartedAt: null,
   details: {},
   expanded: [],
+}
+
+async function readFirstStart(correlationId, total) {
+  try {
+    const { data } = await sessionsService.list({
+      correlation_id: correlationId,
+      limit: 1,
+      offset: total - 1,
+      count: 'none',
+    })
+    return data?.data?.[0]?.start_date ?? null
+  } catch {
+    return null
+  }
 }
 
 export const useWorkflowStore = create((set, get) => ({
@@ -46,6 +61,9 @@ export const useWorkflowStore = create((set, get) => ({
         })
         rows = rows.concat(next?.data ?? [])
       }
+      const total = Math.max(Number(first?.total) || 0, Math.min(rows.length, WORKFLOW_CAP))
+      // The list is newest first: past the cap, the first step is the last row.
+      const firstStartedAt = total > WORKFLOW_CAP ? await readFirstStart(correlationId, total) : null
       if (!current()) return
       const sessions = sortByStart(rows.slice(0, WORKFLOW_CAP))
       const ids = sessions.map((s) => s.id)
@@ -57,7 +75,8 @@ export const useWorkflowStore = create((set, get) => ({
         status: 'ready',
         error: null,
         sessions,
-        total: Math.max(Number(first?.total) || 0, sessions.length),
+        total,
+        firstStartedAt,
         expanded,
         details: keep ? get().details : Object.fromEntries(ids.map((id) => [id, { status: 'loading' }])),
       })

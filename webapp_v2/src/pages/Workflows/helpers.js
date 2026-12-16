@@ -41,7 +41,8 @@ export function sortByStart(sessions) {
   return [...sessions].sort((a, b) => (toMs(a.start_date) ?? Infinity) - (toMs(b.start_date) ?? Infinity))
 }
 
-export function workflowSummary(sessions) {
+// `total` and `firstStartedAt` cover a capped workflow: the loaded rows are its latest steps.
+export function workflowSummary(sessions, { total = 0, firstStartedAt = null } = {}) {
   const counts = { [STEP_RUNNING]: 0, [STEP_FAILED]: 0, [STEP_SUCCESS]: 0 }
   const starts = []
   for (const session of sessions) {
@@ -49,8 +50,10 @@ export function workflowSummary(sessions) {
     const start = toMs(session.start_date)
     if (start != null) starts.push(start)
   }
+  const first = toMs(firstStartedAt)
+  if (first != null) starts.push(first)
   return {
-    count: sessions.length,
+    count: Math.max(total, sessions.length),
     succeeded: counts[STEP_SUCCESS],
     failed: counts[STEP_FAILED],
     running: counts[STEP_RUNNING],
