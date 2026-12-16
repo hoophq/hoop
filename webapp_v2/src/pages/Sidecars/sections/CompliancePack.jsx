@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Group, Stack, Text } from '@mantine/core'
-import { Award } from 'lucide-react'
+import { ArrowRight, Award } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
 import Button from '@/components/Button'
 import Callout from '@/components/Callout'
 import ConfirmDialog from '@/components/ConfirmDialog'
@@ -132,6 +133,7 @@ function ruleSummary(sidecar, attribute) {
 export default function CompliancePack({ sidecar, editable }) {
   const saveAttributes = useSidecarStore((s) => s.saveAttributes)
   const refreshSidecar = useSidecarStore((s) => s.refreshSidecar)
+  const navigate = useNavigate()
   const [pack, setPack] = useState(null)
   const [choosing, setChoosing] = useState(false)
   const [updating, setUpdating] = useState(false)
@@ -164,7 +166,9 @@ export default function CompliancePack({ sidecar, editable }) {
   const attribute = current ? pack.attribute_name : null
   const name = current ? profileLabel(current) : ''
 
-  // Keyed by opened, so each open starts from the organization's pack.
+  // The quick start for an organization with no pack. With a pack, Change
+  // pack goes to the Compliance Packs page. Keyed by opened, so each open
+  // starts clean.
   const chooser = editable && (
     <ChoosePackModal
       key={String(choosing)}
@@ -247,7 +251,12 @@ export default function CompliancePack({ sidecar, editable }) {
                   Update pack
                 </Button>
               )}
-              <Button variant="subtle" size="sm" onClick={() => setChoosing(true)}>
+              <Button
+                variant="subtle"
+                size="sm"
+                rightSection={<ArrowRight size={16} />}
+                onClick={() => navigate('/compliance-packs')}
+              >
                 Change pack
               </Button>
             </Group>
@@ -281,7 +290,6 @@ export default function CompliancePack({ sidecar, editable }) {
           />
         </Stack>
       </Callout>
-      {chooser}
       <ConfirmDialog
         opened={updating}
         title={`Update ${name} for your organization?`}
