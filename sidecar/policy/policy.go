@@ -317,10 +317,8 @@ type Finding struct {
 	// Status is one of the Finding* constants. Always set.
 	Status string `json:"status"`
 
-	// Reason narrows a Status where the producer has something useful to
-	// say: which budget, which limit, or that a model refusal stands in for
-	// an ok Status's values. Free text for a human, never load-bearing for
-	// a policy.
+	// Reason narrows a Status with a token from the producer's documented
+	// set: which budget, which limit, or model_refused. A policy may match it.
 	//
 	// NOT omitempty, deliberately. An undefined reference makes the whole
 	// Rego rule undefined, so `sprintf("...", [f.reason])` inside a

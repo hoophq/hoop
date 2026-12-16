@@ -1784,11 +1784,12 @@ denying](#reporting-instead-of-denying)).
   within `max_calls` and `rate_limit`.
 - Only a refusal the provider's API reports is detected. A model that
   declines in prose, or a 400 from a content filter, stays an `error`.
-- The category is Anthropic's `stop_details.category`: an open set (today
-  `cyber`, `bio`, `frontier_llm`, `reasoning_extraction`, `general_harms`)
-  that can be empty. Gemini and OpenAI send none.
-- Anthropic's server-side fallbacks are not used: they answer a refusal
-  with another model's verdict, and the refusal is lost.
+- The category is Anthropic's `stop_details.category`, an open set that
+  can be empty. Gemini and OpenAI send none.
+- The relay does not turn on Anthropic's server-side fallbacks, so a
+  refusal reaches the analyzer as a refusal.
+- Only a `defer` level hands the refusal to OPA. Every other high action
+  decides in the sidecar, as it does for any high verdict.
 
 **`send: redacted` rewrites every detected value as its entity class** before
 the statement leaves the process. A relay whose job is keeping taxpayer ids

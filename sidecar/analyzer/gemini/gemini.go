@@ -528,7 +528,7 @@ func ParseToolCalls(provider string, resp *http.Response) ([]analyzer.ToolCall, 
 			provider, out.PromptFeedback.BlockReason)
 	}
 	for _, cand := range out.Candidates {
-		if refusalFinish(cand.FinishReason) {
+		if refusalFinish(cand.FinishReason) || cand.FinishReason == "RECITATION" {
 			return nil, fmt.Errorf("%s: model refused to answer (finish_reason %q)",
 				provider, cand.FinishReason)
 		}
@@ -550,9 +550,10 @@ func ParseToolCalls(provider string, resp *http.Response) ([]analyzer.ToolCall, 
 }
 
 // refusalFinish reports a finishReason that means a safety stop.
+// RECITATION is a copyright stop, so it stays an error.
 func refusalFinish(finish string) bool {
 	switch finish {
-	case "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION":
+	case "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "MODEL_ARMOR":
 		return true
 	}
 	return false

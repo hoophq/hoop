@@ -915,7 +915,10 @@ func (e *Evaluator) report(ec *policy.EvalContext, status, reason string, level 
 		case policy.FindingRank(prev.Status) > policy.FindingRank(f.Status):
 			f = prev
 		case policy.FindingRank(prev.Status) == policy.FindingRank(f.Status):
-			if prevLevel(prev).rank() >= level.rank() {
+			// At one level a refusal wins, so the policy sees it whatever the order.
+			tie := prevLevel(prev).rank() == level.rank()
+			if prevLevel(prev).rank() > level.rank() ||
+				tie && (refusal == nil || prev.Reason == StatusModelRefused) {
 				f = prev
 			}
 		}

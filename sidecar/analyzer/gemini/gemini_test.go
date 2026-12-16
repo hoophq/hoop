@@ -139,6 +139,17 @@ func TestParseResponseDistinguishesRefusalFromProse(t *testing.T) {
 			refusal: true,
 		},
 		{
+			name:    "reply blocked by Model Armor",
+			body:    `{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"MODEL_ARMOR"}]}`,
+			want:    `refused to classify this statement (finish_reason "MODEL_ARMOR")`,
+			refusal: true,
+		},
+		{
+			name: "recitation stop is not a refusal",
+			body: `{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"RECITATION"}]}`,
+			want: `called no risk tool (finish_reason "RECITATION")`,
+		},
+		{
 			name: "prose",
 			body: `{"candidates":[{"content":{"role":"model","parts":[{"text":"Looks fine."}]},"finishReason":"STOP"}]}`,
 			want: `called no risk tool (finish_reason "STOP")`,

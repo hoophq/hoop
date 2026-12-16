@@ -204,6 +204,34 @@ func TestARefusalOnAHoldingLaneStaysDenied(t *testing.T) {
 	}
 }
 
+// Beside another analyzer's high, the refusal reaches the policy in either order.
+func TestARefusalWinsTheFindingFoldAtOneLevel(t *testing.T) {
+	refused := refusalEvaluator(t, analyzer.ActionDefer, true, nil)
+	high := mustNew(t, analyzer.Config{
+		Rule: "other", Provider: &stubProvider{level: analyzer.RiskHigh}, Trigger: deleteTrigger(),
+		FailOpen: true, Actions: analyzer.ActionMap{analyzer.RiskHigh: analyzer.ActionDefer},
+	})
+	for name, order := range map[string][]*analyzer.Evaluator{
+		"refusal first": {refused, high},
+		"refusal last":  {high, refused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ec := &policy.EvalContext{}
+			var v policy.Verdict
+			for _, ev := range order {
+				v = ev.EvaluateWith(deleteStatement(), ec)
+			}
+			f, _ := ec.Finding(analyzer.Source)
+			if f.Reason != analyzer.StatusModelRefused || f.Values["refusal_category"] != "cyber" {
+				t.Errorf("finding = %+v, want the refusal", f)
+			}
+			if got := v.Annotations[analyzer.MetadataAIStatus]; got != analyzer.StatusModelRefused {
+				t.Errorf("ai_status = %q, want model_refused", got)
+			}
+		})
+	}
+}
+
 // The approval agent is not asked about a refusal: the hold rejects.
 func TestARefusalIsNotSentToTheApprovalAgent(t *testing.T) {
 	p := &agentProvider{calls: []analyzer.ToolCall{call("approve", `{"reason_code":"in_scope","reason":"ok"}`)}}
