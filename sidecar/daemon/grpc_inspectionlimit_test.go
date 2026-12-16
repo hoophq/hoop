@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"context"
 	"encoding/binary"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,8 +14,11 @@ import (
 	"time"
 
 	"github.com/hoophq/hoop/sidecar/audit"
+	"github.com/hoophq/hoop/sidecar/gate"
 	"github.com/hoophq/hoop/sidecar/inspect"
 	"github.com/hoophq/hoop/sidecar/policy"
+	"github.com/hoophq/hoop/sidecar/session"
+	telem "github.com/hoophq/hoop/sidecar/telemetry"
 	codecgrpc "github.com/hoophq/libhoop/v2/codec/grpc"
 )
 
@@ -194,6 +199,46 @@ func TestAGRPCLimitRefusalIsNotJudgedAgainAndSpendsTheApprovalOnce(t *testing.T)
 				}
 			})
 		}
+	}
+}
+
+// upstreamTimes counts the upstream measurements of one RPC.
+type upstreamTimes struct {
+	telem.LaneRecorder
+	n int
+}
+
+func (u *upstreamTimes) Upstream(context.Context, time.Duration, telem.Pairing) { u.n++ }
+
+// A response over the inspection limit ends the call before libhoop calls a
+// response callback, so the refusal is the upstream's first answer and is
+// timed once. A refused request got no answer and is not timed.
+func TestAGRPCLimitRefusalTimesTheUpstreamAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		direction inspect.Direction
+		want      int
+	}{{inspect.FromServer, 1}, {inspect.FromClient, 0}} {
+		t.Run(string(tc.direction), func(t *testing.T) {
+			g, err := gate.NewStatementGate(session.New(inspect.GRPC, session.Identity{}),
+				gate.Config{Audit: audit.NewMemorySink(16)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := &upstreamTimes{}
+			r := &grpcRPCState{
+				gate: g,
+				stmts: newLaneStatements(httptest.NewRequest(http.MethodPost, "/test.v1.Echo/Say", nil),
+					"test.v1.Echo", "Say", nil, inspect.GRPC, nil),
+				log:       slog.New(slog.DiscardHandler),
+				telemetry: rec,
+			}
+			r.requestSent()
+			r.limitRefused(context.Background(), tc.direction, 1,
+				&codecgrpc.LimitError{Size: inspectionLimitTestBytes, Limit: 16 << 20})
+			if rec.n != tc.want {
+				t.Fatalf("upstream measurements = %d, want %d", rec.n, tc.want)
+			}
+		})
 	}
 }
 

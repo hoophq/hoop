@@ -948,9 +948,15 @@ func (r *grpcRPCState) refuseOverLimit(ctx context.Context, rendered string, ind
 // and the refusal is the RPC's final status: libhoop does not call
 // responseStatus after it, so a trailer rule cannot replace it or record it
 // again.
+//
+// A refused response is the upstream's answer even when it is the first:
+// libhoop calls no response callback for it, so it is timed here.
 func (r *grpcRPCState) limitRefused(cbCtx context.Context, direction inspect.Direction, index int, refusal *codecgrpc.LimitError) {
 	message := refusal.Error()
 	ctx := r.evalCtx(context.WithoutCancel(cbCtx))
+	if direction == inspect.FromServer {
+		r.firstAnswer(ctx)
+	}
 	d := r.gate.Refuse(ctx, r.stmts.message(direction, "", true, index),
 		grpcOverLimitRule, gate.SourceStream, message)
 	r.logDecisionError("inspection limit", d)
