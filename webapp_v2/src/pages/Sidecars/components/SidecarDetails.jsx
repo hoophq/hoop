@@ -100,17 +100,8 @@ function SourceCallout({ fromFile, configured, awaitingFile, reported, editable,
       </Callout>
     )
   }
-  if (configured) {
-    return (
-      <Callout icon={Lock} tone="info">
-        <Text size="sm">
-          {
-            "Hoop owns this sidecar's configuration and serves it on every check-in. Edit it here, not in the sidecar's own file."
-          }
-        </Text>
-      </Callout>
-    )
-  }
+  // Managed in Hoop: the normal state needs no notice.
+  if (configured) return null
   return (
     <Callout icon={Info} tone="neutral">
       <Text size="sm">

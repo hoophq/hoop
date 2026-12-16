@@ -257,7 +257,7 @@ export default function CompliancePack({ sidecar, editable }) {
                 rightSection={<ArrowRight size={16} />}
                 onClick={() => navigate('/compliance-packs')}
               >
-                Change pack
+                Manage compliance packs
               </Button>
             </Group>
           )
