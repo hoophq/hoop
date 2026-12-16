@@ -251,7 +251,9 @@
       @(rf/subscribe [:session-details/react?])
       (do
         (rf/dispatch [:destroy-page-loader])
-        (rf/dispatch [:session-details/open {:id session-id :close-to "/sessions"}])
+        ;; Parked behind React's /sessions/:id, Back or Forward lands here too.
+        (when (shell/cljs-visible?)
+          (rf/dispatch [:session-details/open {:id session-id :close-to "/sessions"}]))
         [sessions-page])
 
       :else

@@ -61,11 +61,12 @@
 (rf/reg-event-fx :session-details/open open-fx)
 
 ;; The list behind the React details reads its rows again, as it does after the
-;; same actions in the ClojureScript details. Other pages fetch nothing.
+;; same actions in the ClojureScript details. Other pages and a parked app fetch nothing.
 (rf/reg-event-fx
  :session-details/changed
  (fn [{:keys [db]} _]
-   (when (#{:sessions-panel :session-details-panel} (:active-panel db))
+   (when (and (shell/cljs-visible?)
+              (#{:sessions-panel :session-details-panel} (:active-panel db)))
      {:fx [[:dispatch [:audit->get-sessions]]]})))
 
 (defonce ^:private changed-listener

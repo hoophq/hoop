@@ -73,9 +73,9 @@ describe('filters', () => {
     expect(inputTooLong('é'.repeat(200))).toBe(true)
   })
 
-  it('spans whole days in UTC', () => {
-    expect(dayToIso('2026-12-01', false)).toBe('2026-12-01T00:00:00.000Z')
-    expect(dayToIso('2026-12-02', true)).toBe('2026-12-02T23:59:59.000Z')
+  it('spans whole local days', () => {
+    expect(dayToIso('2026-12-01', false)).toBe(new Date(2026, 11, 1).toISOString())
+    expect(dayToIso('2026-12-02', true)).toBe(new Date(2026, 11, 2, 23, 59, 59, 999).toISOString())
     expect(dayToIso(null, true)).toBeNull()
   })
 })

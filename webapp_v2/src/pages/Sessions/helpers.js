@@ -72,12 +72,50 @@ export function filtersFromSearch(searchParams) {
 
 export const isLiveFilter = (filters) => filters.status === 'open' && filters.verb === 'connect'
 
-// A picked day, from the start of its first day to the end of its last, in UTC
-// like the legacy list.
+const pad = (n) => String(n).padStart(2, '0')
+
+// A picked day spans the viewer's local day, the time zone the rows show.
 export function dayToIso(day, endOfDay) {
   if (!day) return null
-  const date = typeof day === 'string' ? day.slice(0, 10) : day.toISOString().slice(0, 10)
-  return new Date(`${date}T${endOfDay ? '23:59:59.000' : '00:00:00.000'}Z`).toISOString()
+  const text = typeof day === 'string' ? day : `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`
+  const [y, m, d] = text.slice(0, 10).split('-').map(Number)
+  if (!y || !m || !d) return null
+  const date = endOfDay ? new Date(y, m - 1, d, 23, 59, 59, 999) : new Date(y, m - 1, d)
+  return date.toISOString()
 }
 
-export const isoToDay = (iso) => (iso ? iso.slice(0, 10) : null)
+export function isoToDay(iso) {
+  if (!iso) return null
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return null
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+export const sessionPath = (id, search = '') =>
+  `/sessions/${encodeURIComponent(id)}${search ? `?${search}` : ''}`
+
+export const workflowPath = (correlationId) => `/workflows/${encodeURIComponent(correlationId)}`
+
+export const shortCorrelationId = (id) => (id.length > 18 ? `${id.slice(0, 16)}…` : id)
+
+export const MAX_SESSION_IDS = 50
+
+export function parseSessionIds(text) {
+  const ids = [
+    ...new Set(
+      (text ?? '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean),
+    ),
+  ]
+  return { ids: ids.slice(0, MAX_SESSION_IDS), truncated: ids.length > MAX_SESSION_IDS }
+}
+
+export function matchesSearch(session, term) {
+  const q = term.trim().toLowerCase()
+  if (!q) return true
+  return [session.connection, session.type, session.id, session.user_name].some((value) =>
+    (value ?? '').toLowerCase().includes(q),
+  )
+}

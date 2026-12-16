@@ -75,6 +75,8 @@ import AwsConnectSetup from '@/pages/Integrations/AwsConnect/Setup'
 import ComplianceReport from '@/pages/ComplianceReport'
 import Reviews from '@/pages/Reviews'
 import Sessions from '@/pages/Sessions'
+import SessionsFiltered from '@/pages/Sessions/Filtered'
+import Workflow from '@/pages/Workflows'
 import BySessionsFlag from '@/modes/BySessionsFlag'
 import Sidecars from '@/pages/Sidecars'
 import SidecarSetup from '@/pages/Sidecars/Setup'
@@ -185,14 +187,41 @@ function Router() {
           link resolves to one approval. Every signed-in user reaches it: an
           approver's groups come from the identity provider, not from a role. */}
       <Route path="/approvals" element={<Page><Reviews /></Page>} />
-      {/* /sessions/:id and /sessions/filtered stay CLJS. */}
+      {/* /sessions/:sessionId is the list with that Session's details open:
+          the shape of every gateway link (Slack, approvals, MCP). */}
       <Route
-        path="/sessions"
+        path="/sessions/:sessionId?"
         element={
           <BySessionsFlag
             react={
               <Page>
                 <Sessions />
+              </Page>
+            }
+            cljs={CatchAll}
+          />
+        }
+      />
+      <Route
+        path="/sessions/filtered"
+        element={
+          <BySessionsFlag
+            react={
+              <Page>
+                <SessionsFiltered />
+              </Page>
+            }
+            cljs={CatchAll}
+          />
+        }
+      />
+      <Route
+        path="/workflows/:correlationId"
+        element={
+          <BySessionsFlag
+            react={
+              <Page>
+                <Workflow />
               </Page>
             }
             cljs={CatchAll}

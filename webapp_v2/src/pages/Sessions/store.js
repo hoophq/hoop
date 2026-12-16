@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { sessionsService } from '@/services/sessions'
 import { usersService } from '@/services/users'
 import { useAuthStore } from '@/stores/useAuthStore'
+import { fetchSessionsByIds, readWindow } from './fetch'
 import { isLiveFilter } from './helpers'
 
 export const PAGE_SIZE = 20
@@ -16,6 +17,8 @@ const EMPTY = {
   error: null,
   loadingMore: false,
   filters: {},
+  // { ids, status: 'loading' | 'success', sessions, failed }; replaces the list.
+  idSearch: null,
 }
 
 export const useSessionsListStore = create((set, get) => ({
@@ -26,6 +29,7 @@ export const useSessionsListStore = create((set, get) => ({
   // The same for the User filter, so a late answer cannot bring back the
   // previous account's emails after a logout.
   usersRequestId: 0,
+  idsRequestId: 0,
 
   reset: () =>
     set((state) => ({
@@ -33,6 +37,7 @@ export const useSessionsListStore = create((set, get) => ({
       users: [],
       requestId: state.requestId + 1,
       usersRequestId: state.usersRequestId + 1,
+      idsRequestId: state.idsRequestId + 1,
     })),
 
   // hasNextPage goes false at once: Load more never pages the previous filters.
@@ -81,6 +86,46 @@ export const useSessionsListStore = create((set, get) => ({
       if (current()) set({ users: [] })
     }
   },
+
+  refresh: async () => {
+    const { filters, sessions, status } = get()
+    if (status !== 'success') return
+    const requestId = get().requestId + 1
+    set({ requestId, loadingMore: false })
+    const live = isLiveFilter(filters)
+    try {
+      const page = await readWindow(filters, Math.max(sessions.length, PAGE_SIZE), {
+        count: live ? 'exact' : 'none',
+      })
+      set((state) =>
+        state.requestId === requestId
+          ? { sessions: page.sessions, hasNextPage: page.hasNextPage, liveTotal: live ? page.total : null }
+          : {},
+      )
+    } catch {
+      // The rows stay on screen.
+    }
+  },
+
+  searchIds: async (ids) => {
+    const idsRequestId = get().idsRequestId + 1
+    if (ids.length === 0) {
+      set({ idsRequestId, idSearch: null })
+      return []
+    }
+    set({ idsRequestId, idSearch: { ids, status: 'loading', sessions: [], failed: [] } })
+    const { sessions, failed } = await fetchSessionsByIds(ids)
+    if (get().idsRequestId !== idsRequestId) return []
+    set({ idSearch: { ids, status: 'success', sessions, failed } })
+    return failed
+  },
+
+  refreshIds: async () => {
+    const { idSearch } = get()
+    if (idSearch?.status === 'success') await get().searchIds(idSearch.ids)
+  },
+
+  clearIdSearch: () => set((state) => ({ idsRequestId: state.idsRequestId + 1, idSearch: null })),
 
   // Returns false when the page failed, so the page can say so. It pages only
   // a loaded first page, and a new fetchSessions or a reset drops its answer.
