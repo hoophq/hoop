@@ -62,17 +62,24 @@ func makeEnterprise(t *testing.T, orgID string) {
 // seatsSidecar is a token sidecar of orgID with one postgres listener per name.
 func seatsSidecar(t *testing.T, orgID, name string, listeners ...string) *models.Sidecar {
 	t.Helper()
-	var lanes []map[string]string
+	cfg, err := ParseSidecarConfiguration(listenersJSON(t, listeners...))
+	require.NoError(t, err)
+	return &models.Sidecar{OrgID: orgID, Name: name, KeyHash: models.HashAPIKey(uuid.NewString()),
+		Configuration: models.SidecarConfiguration(cfg), CreatedBy: "seats-test"}
+}
+
+// listenersJSON is a configuration document with one postgres listener per
+// name.
+func listenersJSON(t *testing.T, listeners ...string) json.RawMessage {
+	t.Helper()
+	lanes := []map[string]string{}
 	for i, l := range listeners {
 		lanes = append(lanes, map[string]string{"name": l, "protocol": "postgres",
 			"listen": fmt.Sprintf(":%d", 15432+i), "upstream": "db:5432"})
 	}
 	raw, err := json.Marshal(map[string]any{"listeners": lanes})
 	require.NoError(t, err)
-	cfg, err := ParseSidecarConfiguration(raw)
-	require.NoError(t, err)
-	return &models.Sidecar{OrgID: orgID, Name: name, KeyHash: models.HashAPIKey(uuid.NewString()),
-		Configuration: models.SidecarConfiguration(cfg), CreatedBy: "seats-test"}
+	return raw
 }
 
 func createWithinSeats(sc *models.Sidecar) error {
@@ -89,6 +96,37 @@ func postSidecarTx(t *testing.T, tx *gorm.DB, sc *models.Sidecar) error {
 		return err
 	}
 	return BindDefaultGuardrailsTx(tx, sc, nil, licenseData)
+}
+
+// updateSidecarTx runs in tx what PUT, or PATCH when patch is set,
+// /sidecars/:nameOrID runs on the rows: the locked read, the write of the
+// listeners, the defaults of the new ones, then the mirrors.
+func updateSidecarTx(t *testing.T, tx *gorm.DB, orgID, id string, patch bool, listeners ...string) error {
+	t.Helper()
+	licenseData, err := models.GetOrgLicenseData(tx, orgID)
+	require.NoError(t, err)
+	current, err := models.GetSidecarByNameOrIDForUpdate(tx, orgID, id)
+	if err != nil {
+		return err
+	}
+	raw := listenersJSON(t, listeners...)
+	var sc *models.Sidecar
+	if patch {
+		merge, removeLoadFromDisk, perr := ParseSidecarConfigurationPatch(raw)
+		require.NoError(t, perr)
+		sc, err = models.PatchSidecarConfiguration(tx, orgID, id, merge, removeLoadFromDisk)
+	} else {
+		cfg, perr := ParseSidecarConfiguration(raw)
+		require.NoError(t, perr)
+		sc, err = models.UpdateSidecarConfiguration(tx, orgID, id, models.SidecarConfiguration(cfg))
+	}
+	if err != nil {
+		return err
+	}
+	if err := BindDefaultGuardrailsTx(tx, sc, ListenerProtocols(current.Configuration), licenseData); err != nil {
+		return err
+	}
+	return SyncSidecarListenerConnectionsTx(tx, sc)
 }
 
 // advisoryLocksHeld counts the advisory locks the session of tx holds. The
@@ -199,6 +237,63 @@ func TestPostSidecarLocksADefaultOnlyToCreateIt(t *testing.T) {
 				want = append(want, first.ID+"/appdb")
 			}
 			assert.ElementsMatch(t, want, defaultTargets(t, orgID), "each new listener gets the default")
+		})
+	}
+}
+
+// What PUT and PATCH /sidecars/:nameOrID run take the lock of a default only
+// to create the default's rule, as a creation does. In an org that has every
+// default rule, a listener they add gets its default with no advisory lock.
+// The rule caps read the test license as the free tier, one guardrail rule
+// per sidecar, so one listener at a time has the default.
+func TestUpdateSidecarLocksADefaultOnlyToCreateIt(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		patch bool
+	}{
+		{name: "put"},
+		{name: "patch", patch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			orgID := startSeatsDB(t)
+			makeEnterprise(t, orgID)
+			sc := seatsSidecar(t, orgID, "edge-1")
+			require.NoError(t, models.DB.Transaction(func(tx *gorm.DB) error { return postSidecarTx(t, tx, sc) }))
+			// The org has every default rule.
+			require.NoError(t, models.DB.Transaction(func(tx *gorm.DB) error {
+				for _, tpl := range guardrails.Defaults() {
+					_, exists, err := defaultRulesTx(tx, orgID, tpl)
+					if err != nil {
+						return err
+					}
+					if exists {
+						continue
+					}
+					if err := createDefaultRuleTx(tx, orgID, tpl); err != nil {
+						return err
+					}
+				}
+				return nil
+			}))
+			update := func(wantLocks int64, listeners ...string) {
+				t.Helper()
+				require.NoError(t, models.DB.Transaction(func(tx *gorm.DB) error {
+					require.NoError(t, updateSidecarTx(t, tx, orgID, sc.ID, tc.patch, listeners...))
+					assert.Equal(t, wantLocks, advisoryLocksHeld(t, tx))
+					return nil
+				}))
+			}
+
+			update(0, "appdb")
+			assert.ElementsMatch(t, []string{sc.ID + "/appdb"}, defaultTargets(t, orgID),
+				"the new listener gets the default")
+
+			// Without the rule, the next new listener creates it under its lock.
+			tpl, _ := guardrails.Default("postgres")
+			require.NoError(t, models.DB.Exec(`DELETE FROM private.guardrail_rules WHERE org_id = ? AND name = ?`,
+				orgID, tpl.ID).Error)
+			update(1, "appdb", "reports")
+			assert.ElementsMatch(t, []string{sc.ID + "/reports"}, defaultTargets(t, orgID))
 		})
 	}
 }

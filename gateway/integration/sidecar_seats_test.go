@@ -18,8 +18,9 @@ import (
 	"gorm.io/gorm"
 )
 
-// The sidecar creation path of POST /sidecars, with real sessions. See
-// ENG-1398: Enterprise creations must not wait on each other.
+// The sidecar creation and update paths of POST, PUT and PATCH /sidecars,
+// with real sessions. See ENG-1398: Enterprise writes must not wait on each
+// other.
 
 // postSidecarTx runs in tx what POST /sidecars runs: the creation, then the
 // default guardrails of its new listeners.
@@ -32,6 +33,65 @@ func postSidecarTx(tx *gorm.DB, sc *models.Sidecar, licenseData json.RawMessage)
 
 func postSidecar(sc *models.Sidecar, licenseData json.RawMessage) error {
 	return models.DB.Transaction(func(tx *gorm.DB) error { return postSidecarTx(tx, sc, licenseData) })
+}
+
+// putSidecar runs in one transaction what PUT /sidecars/:nameOrID runs on
+// the rows: the locked read, the replace, the defaults of the new listeners,
+// then the mirrors.
+func putSidecar(orgID, id string, licenseData json.RawMessage, lanes ...daemon.ListenerConfig) error {
+	return models.DB.Transaction(func(tx *gorm.DB) error {
+		current, err := models.GetSidecarByNameOrIDForUpdate(tx, orgID, id)
+		if err != nil {
+			return err
+		}
+		sc, err := models.UpdateSidecarConfiguration(tx, orgID, id,
+			models.SidecarConfiguration(daemon.Config{Listeners: lanes}))
+		if err != nil {
+			return err
+		}
+		before := services.ListenerProtocols(current.Configuration)
+		if err := services.BindDefaultGuardrailsTx(tx, sc, before, licenseData); err != nil {
+			return err
+		}
+		return services.SyncSidecarListenerConnectionsTx(tx, sc)
+	})
+}
+
+// emptySidecars creates n sidecars of orgID with no listener, one after the
+// other. The rule caps read the test license as the free tier, one guardrail
+// rule per sidecar, so an update has room for one default.
+func emptySidecars(t *testing.T, orgID string, licenseData json.RawMessage, n int) []*models.Sidecar {
+	t.Helper()
+	out := make([]*models.Sidecar, n)
+	for i := range n {
+		out[i] = seatsSidecar(orgID, fmt.Sprintf("edge-%02d", i))
+		if err := postSidecar(out[i], licenseData); err != nil {
+			t.Fatalf("creating sidecar %d: %v", i, err)
+		}
+	}
+	return out
+}
+
+// updateAll adds lanes to every sidecar at once, each in its own
+// transaction, and fails when one does not finish within 20s.
+func updateAll(t *testing.T, orgID string, licenseData json.RawMessage, sidecars []*models.Sidecar, release func(), lanes ...daemon.ListenerConfig) {
+	t.Helper()
+	results := make(chan error, len(sidecars))
+	for _, sc := range sidecars {
+		go func() { results <- putSidecar(orgID, sc.ID, licenseData, lanes...) }()
+	}
+	deadline := time.After(20 * time.Second)
+	for range sidecars {
+		select {
+		case err := <-results:
+			if err != nil {
+				t.Errorf("update: %v", err)
+			}
+		case <-deadline:
+			release()
+			t.Fatal("a sidecar update waits on a per-org lock another session holds")
+		}
+	}
 }
 
 // requireConcurrentSessions skips on the embedded backend: its pool has one
@@ -199,8 +259,8 @@ func TestParallelSidecarCreationsHoldTheFreeSeatLimit(t *testing.T) {
 }
 
 // Enterprise creations run while another session holds every per-org lock a
-// sidecar write takes: the seat count's, and the defaults' that a sidecar
-// update holds. None of them waits on it.
+// sidecar write takes: the seat count's, and every default's, which a write
+// holds to create a missing default rule. None of them waits on it.
 func TestParallelEnterpriseSidecarCreationsWaitOnNoOrgLock(t *testing.T) {
 	requireConcurrentSessions(t)
 	orgID, licenseData := newSeatsOrg(t, true)
@@ -217,9 +277,8 @@ func TestParallelEnterpriseSidecarCreationsWaitOnNoOrgLock(t *testing.T) {
 	if err := models.LockOrgSidecars(holder, orgID); err != nil {
 		t.Fatalf("locking the org's sidecars: %v", err)
 	}
-	before := services.ListenerProtocols(warm.Configuration)
-	if err := services.BindDefaultGuardrailsTx(holder, warm, before, licenseData); err != nil {
-		t.Fatalf("updating the first sidecar: %v", err)
+	for _, tpl := range guardrails.Defaults() {
+		lockDefault(t, holder, orgID, tpl)
 	}
 	if got, want := advisoryLocksHeld(t, holder), 1+len(guardrails.Defaults()); got != want {
 		t.Fatalf("the holder session holds %d advisory locks, want %d", got, want)
@@ -300,6 +359,83 @@ func TestParallelFirstSidecarsCreateTheDefaultOnce(t *testing.T) {
 	for _, sc := range created {
 		if !targets[sc.ID+"/appdb"] {
 			t.Errorf("sidecar %s: listener appdb has no default", sc.Name)
+		}
+	}
+}
+
+// Sidecar updates of one Enterprise org run while another session holds
+// every per-org lock a sidecar write takes. A listener they add gets the
+// default rule the org has, and none of them waits.
+func TestParallelSidecarUpdatesWaitOnNoOrgLock(t *testing.T) {
+	requireConcurrentSessions(t)
+	orgID, licenseData := newSeatsOrg(t, true)
+	// The org's first sidecar creates its default rule.
+	if err := postSidecar(seatsSidecar(orgID, "warm", lane("appdb", "postgres")), licenseData); err != nil {
+		t.Fatalf("creating the first sidecar: %v", err)
+	}
+	sidecars := emptySidecars(t, orgID, licenseData, 20)
+
+	holder := models.DB.Begin()
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { holder.Rollback() }) }
+	defer release()
+	if err := models.LockOrgSidecars(holder, orgID); err != nil {
+		t.Fatalf("locking the org's sidecars: %v", err)
+	}
+	for _, tpl := range guardrails.Defaults() {
+		lockDefault(t, holder, orgID, tpl)
+	}
+
+	updateAll(t, orgID, licenseData, sidecars, release, lane("appdb", "postgres"))
+	release()
+
+	targets := pgDefaultTargets(t, orgID)
+	for _, sc := range sidecars {
+		if !targets[sc.ID+"/appdb"] {
+			t.Errorf("sidecar %s: listener appdb has no default", sc.Name)
+		}
+	}
+}
+
+// Sidecar updates of one org, run at once, add a listener whose default
+// rule the org does not have yet. They create it once, all get it, and they
+// lock only that default: another session holds the lock of one they do
+// not use.
+func TestParallelSidecarUpdatesCreateTheDefaultOnce(t *testing.T) {
+	requireConcurrentSessions(t)
+	orgID, licenseData := newSeatsOrg(t, true)
+	sidecars := emptySidecars(t, orgID, licenseData, 20)
+	httpTpl, _ := guardrails.Default("http")
+	mongoTpl, _ := guardrails.Default("mongodb")
+
+	holder := models.DB.Begin()
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { holder.Rollback() }) }
+	defer release()
+	lockDefault(t, holder, orgID, mongoTpl)
+
+	updateAll(t, orgID, licenseData, sidecars, release, lane("api", "http"))
+	release()
+
+	var rules int
+	if err := models.DB.Raw(`SELECT count(*) FROM private.guardrail_rules WHERE org_id = ? AND name = ?`,
+		orgID, httpTpl.ID).Scan(&rules).Error; err != nil {
+		t.Fatalf("reading rules: %v", err)
+	}
+	if rules != 1 {
+		t.Errorf("%d rules named %q, want 1", rules, httpTpl.ID)
+	}
+	targets, err := models.ListGuardrailRuleTargets(models.DB, uuid.MustParse(orgID), httpTpl.ID)
+	if err != nil {
+		t.Fatalf("reading default targets: %v", err)
+	}
+	bound := map[string]bool{}
+	for _, tg := range targets {
+		bound[tg.SidecarID+"/"+tg.ListenerName] = true
+	}
+	for _, sc := range sidecars {
+		if !bound[sc.ID+"/api"] {
+			t.Errorf("sidecar %s: listener api has no default", sc.Name)
 		}
 	}
 }

@@ -45,15 +45,6 @@ func BindDefaultGuardrailsTx(tx *gorm.DB, sc *models.Sidecar, before map[string]
 	if err != nil {
 		return err
 	}
-	if before != nil {
-		// An update keeps the locks it took before ENG-1398: every default's,
-		// in catalog order.
-		for _, tpl := range guardrails.Defaults() {
-			if err := lockDefaultTx(tx, sc.OrgID, tpl); err != nil {
-				return err
-			}
-		}
-	}
 	if err := pruneRemovedDefaultsTx(tx, org, sc, before); err != nil {
 		return err
 	}
@@ -61,9 +52,9 @@ func BindDefaultGuardrailsTx(tx *gorm.DB, sc *models.Sidecar, before map[string]
 	if len(lanes) == 0 {
 		return nil
 	}
-	// A creation locks the defaults only to create a rule the org does not
-	// have yet, so parallel creations do not wait on each other.
-	locks := &defaultLocks{orgID: sc.OrgID, lanes: lanes, held: before != nil}
+	// A write, creation or update, locks the defaults only to create a rule
+	// the org does not have yet, so parallel writes do not wait on each other.
+	locks := &defaultLocks{orgID: sc.OrgID, lanes: lanes}
 	if err := locks.takeIfMissing(tx); err != nil {
 		return err
 	}
@@ -156,8 +147,10 @@ func newDefaultLanes(sc *models.Sidecar, before map[string]string) []defaultLane
 // lockDefaultTx serializes the writes that create the template's rule in one
 // org, until the transaction ends. Two sidecars of one org saved at once lock
 // different sidecar rows, and without it both can insert the same default
-// rule: the unique key then rolls back one of the writes. Taking it again in
-// the same transaction returns at once.
+// rule: the unique key then rolls back one of the writes. A write, creation
+// or update, takes it only to create the rule. Binding and unbinding a rule
+// change one sidecar's rows, which its row lock or its new row already
+// serializes. Taking it again in the same transaction returns at once.
 func lockDefaultTx(tx *gorm.DB, orgID string, tpl guardrails.Template) error {
 	err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))`,
 		"private.guardrail_rules:"+orgID, tpl.ID).Error
@@ -168,9 +161,9 @@ func lockDefaultTx(tx *gorm.DB, orgID string, tpl guardrails.Template) error {
 }
 
 // defaultLocks are the locks of the defaults the lanes use. take locks all
-// of them at once, in catalog order, as an update does, and only once per
-// write. A writer never locks a default after it holds a later one, so two
-// writers cannot deadlock on them.
+// of them at once, in catalog order, and only once per write. A writer never
+// locks a default after it holds a later one, so two writers cannot deadlock
+// on them.
 type defaultLocks struct {
 	orgID string
 	lanes []defaultLane
