@@ -1298,12 +1298,12 @@
             {
               "type": "pattern_match",
               "words": [],
-              "pattern_regex": "(?i)\\bkubectl(?:\\s+--?[a-z][\\w-]*(?:=\\S*|\\s+[^\\s-]\\S*)?)*\\s+(delete|drain|cordon)\\b"
+              "pattern_regex": "(?i)\\bkubectl(?:\\s+(?:--?[a-z][\\w-]*=\\S*|--(?:insecure-skip-tls-verify|match-server-version|warnings-as-errors)\\b|--?[a-z][\\w-]*\\s+[^\\s-]\\S*|-[a-z][^\\s=-]\\S*))*\\s+(delete|drain|cordon)\\b"
             },
             {
               "type": "pattern_match",
               "words": [],
-              "pattern_regex": "(?i)\\bkubectl(?:\\s+--?[a-z][\\w-]*(?:=\\S*|\\s+[^\\s-]\\S*)?)*\\s+get\\s+secrets?\\b.*(?:-o\\s*=?\\s*|--output[= ]\\s*)(?:yaml|json|jsonpath|go-template)|\\bkubectl(?:\\s+--?[a-z][\\w-]*(?:=\\S*|\\s+[^\\s-]\\S*)?)*\\s+(?:-o\\s*=?\\s*|--output[= ]\\s*)(?:yaml|json|jsonpath|go-template)\\S*(?:\\s+--?[a-z][\\w-]*(?:=\\S*|\\s+[^\\s-]\\S*)?)*\\s+get\\s+secrets?\\b"
+              "pattern_regex": "(?i)\\bkubectl(?:\\s+(?:--?[a-z][\\w-]*=\\S*|--(?:insecure-skip-tls-verify|match-server-version|warnings-as-errors)\\b|--?[a-z][\\w-]*\\s+[^\\s-]\\S*|-[a-z][^\\s=-]\\S*))*\\s+get\\s+secrets?\\b.*(?:-o\\s*=?\\s*|--output[= ]\\s*)(?:yaml|json)\\b|\\bkubectl(?:\\s+(?:--?[a-z][\\w-]*=\\S*|--(?:insecure-skip-tls-verify|match-server-version|warnings-as-errors)\\b|--?[a-z][\\w-]*\\s+[^\\s-]\\S*|-[a-z][^\\s=-]\\S*))*\\s+(?:-o\\s*=?\\s*|--output[= ]\\s*)(?:yaml|json)\\b(?:\\s+(?:--?[a-z][\\w-]*=\\S*|--(?:insecure-skip-tls-verify|match-server-version|warnings-as-errors)\\b|--?[a-z][\\w-]*\\s+[^\\s-]\\S*|-[a-z][^\\s=-]\\S*))*\\s+get\\s+secrets?\\b"
             }
           ]
         },
@@ -2401,7 +2401,7 @@
             "operations": [
               "exec_line"
             ],
-            "pattern_regex": "(?i)\\b(apt(-get)?|yum|dnf|pip3?)(?:\\s+-\\S+)*\\s+install\\b|\\bapk(?:\\s+-\\S+)*\\s+add\\b|\\bnpm(?:\\s+-\\S+)*\\s+(install|i|add)\\b.*\\s(-g|--global)\\b|\\bnpm(?:\\s+-\\S+)*\\s+(-g|--global)\\b.*\\s(install|i|add)\\b",
+            "pattern_regex": "(?i)\\b(apt(-get)?|yum|dnf|pip3?)(?:\\s+(?:-(?:y|q|qq|yq|qy|U)\\b|--(?:yes|assume-yes|quiet|no-cache-dir|no-cache|update|no-input|disable-pip-version-check|no-install-recommends|global|location=global)\\b|(?:-o|-t|-c|--option|--cache-dir|--target-release|--default-release|--config-file|--log|--proxy|--python|--root|--prefix)(?:=\\S*|\\s+\\S+)|--[\\w-]+=\\S*))*\\s+install\\b|\\bapk(?:\\s+(?:-(?:y|q|qq|yq|qy|U)\\b|--(?:yes|assume-yes|quiet|no-cache-dir|no-cache|update|no-input|disable-pip-version-check|no-install-recommends|global|location=global)\\b|(?:-o|-t|-c|--option|--cache-dir|--target-release|--default-release|--config-file|--log|--proxy|--python|--root|--prefix)(?:=\\S*|\\s+\\S+)|--[\\w-]+=\\S*))*\\s+add\\b|\\bnpm(?:\\s+(?:-(?:y|q|qq|yq|qy|U)\\b|--(?:yes|assume-yes|quiet|no-cache-dir|no-cache|update|no-input|disable-pip-version-check|no-install-recommends|global|location=global)\\b|(?:-o|-t|-c|--option|--cache-dir|--target-release|--default-release|--config-file|--log|--proxy|--python|--root|--prefix)(?:=\\S*|\\s+\\S+)|--[\\w-]+=\\S*))*\\s+(install|i|add)\\b.*\\s(-g|--global)\\b|\\bnpm(?:\\s+(?:-(?:y|q|qq|yq|qy|U)\\b|--(?:yes|assume-yes|quiet|no-cache-dir|no-cache|update|no-input|disable-pip-version-check|no-install-recommends|global|location=global)\\b|(?:-o|-t|-c|--option|--cache-dir|--target-release|--default-release|--config-file|--log|--proxy|--python|--root|--prefix)(?:=\\S*|\\s+\\S+)|--[\\w-]+=\\S*))*\\s+(-g|--global)\\b.*\\s(install|i|add)\\b",
             "message": "Package installs are not allowed through the sidecar"
           }
         ]
@@ -2412,7 +2412,7 @@
             {
               "type": "pattern_match",
               "words": [],
-              "pattern_regex": "(?i)\\b(apt(-get)?|yum|dnf|pip3?)(?:\\s+-\\S+)*\\s+install\\b|\\bapk(?:\\s+-\\S+)*\\s+add\\b|\\bnpm(?:\\s+-\\S+)*\\s+(install|i|add)\\b.*\\s(-g|--global)\\b|\\bnpm(?:\\s+-\\S+)*\\s+(-g|--global)\\b.*\\s(install|i|add)\\b"
+              "pattern_regex": "(?i)\\b(apt(-get)?|yum|dnf|pip3?)(?:\\s+(?:-(?:y|q|qq|yq|qy|U)\\b|--(?:yes|assume-yes|quiet|no-cache-dir|no-cache|update|no-input|disable-pip-version-check|no-install-recommends|global|location=global)\\b|(?:-o|-t|-c|--option|--cache-dir|--target-release|--default-release|--config-file|--log|--proxy|--python|--root|--prefix)(?:=\\S*|\\s+\\S+)|--[\\w-]+=\\S*))*\\s+install\\b|\\bapk(?:\\s+(?:-(?:y|q|qq|yq|qy|U)\\b|--(?:yes|assume-yes|quiet|no-cache-dir|no-cache|update|no-input|disable-pip-version-check|no-install-recommends|global|location=global)\\b|(?:-o|-t|-c|--option|--cache-dir|--target-release|--default-release|--config-file|--log|--proxy|--python|--root|--prefix)(?:=\\S*|\\s+\\S+)|--[\\w-]+=\\S*))*\\s+add\\b|\\bnpm(?:\\s+(?:-(?:y|q|qq|yq|qy|U)\\b|--(?:yes|assume-yes|quiet|no-cache-dir|no-cache|update|no-input|disable-pip-version-check|no-install-recommends|global|location=global)\\b|(?:-o|-t|-c|--option|--cache-dir|--target-release|--default-release|--config-file|--log|--proxy|--python|--root|--prefix)(?:=\\S*|\\s+\\S+)|--[\\w-]+=\\S*))*\\s+(install|i|add)\\b.*\\s(-g|--global)\\b|\\bnpm(?:\\s+(?:-(?:y|q|qq|yq|qy|U)\\b|--(?:yes|assume-yes|quiet|no-cache-dir|no-cache|update|no-input|disable-pip-version-check|no-install-recommends|global|location=global)\\b|(?:-o|-t|-c|--option|--cache-dir|--target-release|--default-release|--config-file|--log|--proxy|--python|--root|--prefix)(?:=\\S*|\\s+\\S+)|--[\\w-]+=\\S*))*\\s+(-g|--global)\\b.*\\s(install|i|add)\\b"
             }
           ]
         },
