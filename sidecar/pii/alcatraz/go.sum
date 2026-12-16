@@ -68,8 +68,8 @@ github.com/hoophq/alcatraz v0.23.0 h1:KsFXDo8jDd4Ah328rrT0jgoqeSrtgjc10/bEM+6F4A
 github.com/hoophq/alcatraz v0.23.0/go.mod h1:B5ZNcwna5qCRZpVN6MMjmUbzEDpk5Q04jnKxqfZucdM=
 github.com/hoophq/alcatraz/ner v0.23.0 h1:6JVKEQALt0Ww5f7bkgOZF/mChRqsveOoAMeB6EK8m+U=
 github.com/hoophq/alcatraz/ner v0.23.0/go.mod h1:5Tg+Umlanahu9LIHSRTP4g7Jx4ESCv6oq2Z8o8I78ZA=
-github.com/hoophq/libhoop v0.0.0-20261216183241-11dc288aa90b h1:SwjFGs0FBTF3aGTt60dYCkxcyBWmtrr2zFpjQjGDXcA=
-github.com/hoophq/libhoop v0.0.0-20261216183241-11dc288aa90b/go.mod h1:nbH3BtmBrnxgSukNOFCauyjeBCDQ9ZwceTU7wfxrxjQ=
+github.com/hoophq/libhoop v0.0.0-20261216192151-875a1354372b h1:K/3DQBV6yJUpHCC9d9mEJnAAfjsv+FE+u3q2d0YgwmI=
+github.com/hoophq/libhoop v0.0.0-20261216192151-875a1354372b/go.mod h1:nbH3BtmBrnxgSukNOFCauyjeBCDQ9ZwceTU7wfxrxjQ=
 github.com/janpfeifer/go-benchmarks v0.1.1 h1:gLLy07/JrOKSnMWeUxSnjTdhkglgmrNR2IBDnR4kRqw=
 github.com/janpfeifer/go-benchmarks v0.1.1/go.mod h1:5AagXCOUzevvmYFQalcgoa4oWPyH1IkZNckolGWfiSM=
 github.com/klauspost/compress v1.20.2 h1:v5tiZvm1KGLyg5d5oXdXe3lsSPrbEUiKoXGia//I7Qo=

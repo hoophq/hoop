@@ -188,7 +188,7 @@ func TestClickHouseResourceCheckReachesTheModel(t *testing.T) {
 				t.Fatal("the small table was blocked")
 			}
 		}
-		assertCheckRecord(t, s, "SELECT v FROM appdb.small WHERE id = 4", "cached", "", "Read on "+dbName+".small (rows 10)")
+		assertCheckRecord(t, s, "SELECT v FROM appdb.small WHERE id = 4", "ran", "", "Read on "+dbName+".small (rows 10)")
 		if n := estimates() - before; n != 2 {
 			t.Fatalf("%d estimates for two values, want 2", n)
 		}
