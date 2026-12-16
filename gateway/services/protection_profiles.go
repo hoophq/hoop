@@ -2,10 +2,12 @@ package services
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -92,7 +94,60 @@ func ProtectionProfileOutdated(db *gorm.DB, orgID uuid.UUID, profile *string) (b
 			return true, nil
 		}
 	}
+	// A managed mask or analyzer rule without the catalog's sidecar half
+	// was applied before the pack reached sidecars.
+	want := map[string]json.RawMessage{}
+	for _, name := range spec.Masking {
+		b, err := profileMaskSidecarSpec(protectionMaskingCatalog[name])
+		if err != nil {
+			return false, err
+		}
+		want["m/"+name] = b
+	}
+	for _, name := range spec.Analyzers {
+		want["a/"+name] = json.RawMessage(protectionAnalyzerCatalog[name].SidecarSpecJSON)
+	}
+	var halves []struct {
+		Key         string
+		SidecarSpec json.RawMessage
+	}
+	err = db.Raw(`SELECT 'm/' || r.name AS key, r.sidecar_spec
+		FROM private.datamasking_rules_attributes a
+		JOIN private.datamasking_rules r ON r.org_id = a.org_id AND r.name = a.datamasking_rule_name
+		WHERE a.org_id = @org AND a.attribute_name = @attr AND r.managed_by = @hoop
+		UNION ALL
+		SELECT 'a/' || r.name, r.sidecar_spec
+		FROM private.ai_session_analyzer_rules_attributes a
+		JOIN private.ai_session_analyzer_rules r ON r.org_id = a.org_id AND r.name = a.analyzer_rule_name
+		WHERE a.org_id = @org AND a.attribute_name = @attr AND r.managed_by = @hoop`,
+		sql.Named("org", orgID), sql.Named("attr", spec.AttributeName),
+		sql.Named("hoop", ProtectionProfileManagedBy)).Scan(&halves).Error
+	if err != nil {
+		return false, err
+	}
+	for _, h := range halves {
+		if w, ok := want[h.Key]; ok && !sameRawJSON(h.SidecarSpec, w) {
+			return true, nil
+		}
+	}
 	return false, nil
+}
+
+// profileMaskSidecarSpec is the sidecar half of a pack mask: its entities,
+// masked in place. mask is the one strategy every protocol takes, ssh
+// included, so one half reaches every listener.
+func profileMaskSidecarSpec(dm protectionMaskingSpec) (json.RawMessage, error) {
+	if len(dm.SidecarEntities) == 0 {
+		return nil, nil
+	}
+	name := strings.ToLower(strings.ReplaceAll(strings.TrimPrefix(dm.Name, "Hoop - "), " ", "-"))
+	b, err := json.Marshal(map[string]any{"rules": []map[string]any{
+		{"name": name, "entities": dm.SidecarEntities, "strategy": "mask"},
+	}})
+	if err != nil {
+		return nil, fmt.Errorf("mask catalog %q: %w", dm.Name, err)
+	}
+	return b, nil
 }
 
 // ProfileRuleConflictError is returned when the org has a guardrail rule
@@ -347,7 +402,11 @@ func materializeProfile(tx *gorm.DB, orgID uuid.UUID, spec protectionProfileSpec
 			return fmt.Errorf("malformed masking catalog custom types %q: %w", name, err)
 		}
 		threshold := dm.ScoreThreshold
-		err := tx.Table("private.datamasking_rules").Clauses(clause.OnConflict{DoNothing: true}).
+		sidecar, err := profileMaskSidecarSpec(dm)
+		if err != nil {
+			return err
+		}
+		err = tx.Table("private.datamasking_rules").Clauses(clause.OnConflict{DoNothing: true}).
 			Create(&models.DataMaskingRule{
 				ID:                   uuid.NewString(),
 				OrgID:                orgID.String(),
@@ -356,10 +415,18 @@ func materializeProfile(tx *gorm.DB, orgID uuid.UUID, spec protectionProfileSpec
 				SupportedEntityTypes: supported,
 				CustomEntityTypes:    custom,
 				ScoreThreshold:       &threshold,
+				SidecarSpec:          sidecar,
 				ManagedBy:            &managed,
 			}).Error
 		if err != nil {
 			return fmt.Errorf("failed creating data masking rule %q: %w", name, err)
+		}
+		// A rule Hoop manages takes the catalog's sidecar half, so a pack
+		// applied before it had one gets it on Update pack.
+		err = tx.Exec(`UPDATE private.datamasking_rules SET sidecar_spec = ?
+			WHERE org_id = ? AND name = ? AND managed_by = ?`, nullableJSON(sidecar), orgID, dm.Name, managed).Error
+		if err != nil {
+			return fmt.Errorf("failed updating data masking rule %q: %w", name, err)
 		}
 		if err := linkAttr(tx, &models.DatamaskingRuleAttribute{
 			OrgID: orgID, AttributeName: spec.AttributeName, DatamaskingRuleName: dm.Name,
@@ -403,6 +470,7 @@ func materializeProfile(tx *gorm.DB, orgID uuid.UUID, spec protectionProfileSpec
 		if err := json.Unmarshal([]byte(an.RiskEvaluationJSON), &risk); err != nil {
 			return fmt.Errorf("malformed analyzer catalog risk evaluation %q: %w", name, err)
 		}
+		sidecar := json.RawMessage(an.SidecarSpecJSON)
 		err := tx.Omit("RuleAttributes").Clauses(clause.OnConflict{DoNothing: true}).
 			Create(&models.AISessionAnalyzerRules{
 				ID:              uuid.New(),
@@ -411,10 +479,16 @@ func materializeProfile(tx *gorm.DB, orgID uuid.UUID, spec protectionProfileSpec
 				Description:     &an.Description,
 				ConnectionNames: pq.StringArray{},
 				RiskEvaluation:  risk,
+				SidecarSpec:     sidecar,
 				ManagedBy:       &managed,
 			}).Error
 		if err != nil {
 			return fmt.Errorf("failed creating analyzer rule %q: %w", name, err)
+		}
+		err = tx.Exec(`UPDATE private.ai_session_analyzer_rules SET sidecar_spec = ?
+			WHERE org_id = ? AND name = ? AND managed_by = ?`, nullableJSON(sidecar), orgID, an.Name, managed).Error
+		if err != nil {
+			return fmt.Errorf("failed updating analyzer rule %q: %w", name, err)
 		}
 		if err := linkAttr(tx, &models.AISessionAnalyzerRuleAttribute{
 			OrgID: orgID, AttributeName: spec.AttributeName, AnalyzerRuleName: an.Name,

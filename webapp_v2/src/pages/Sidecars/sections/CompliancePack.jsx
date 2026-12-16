@@ -117,7 +117,10 @@ function ruleSummary(sidecar, attribute) {
   if (!counts) return null
   return [
     `${counts.runs} ${counts.runs === 1 ? 'rule runs' : 'rules run'} on this Sidecar.`,
-    counts.agentOnly > 0 && `${counts.agentOnly} ${counts.agentOnly === 1 ? 'runs' : 'run'} on gateway agents only.`,
+    counts.otherProtocol > 0 &&
+      `${counts.otherProtocol} ${counts.otherProtocol === 1 ? 'is' : 'are'} for protocols this Sidecar does not serve.`,
+    counts.gatewayOnly > 0 &&
+      `${counts.gatewayOnly} ${counts.gatewayOnly === 1 ? 'applies' : 'apply'} to gateway connections only.`,
     counts.skipped > 0 && `${counts.skipped} cannot run here; the feature cards say why.`,
   ]
     .filter(Boolean)

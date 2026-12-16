@@ -44,13 +44,21 @@ organization, not one per sidecar.
 | Org that applied a pack before the templates | `outdated`; Update pack swaps the rules and tags every sidecar listener once | Existing orgs move when an admin asks, not on deploy. Sidecars created then were never tagged, and no opt-out existed. | DES-270 |
 | Opt-out while the pack is outdated | Not offered; Update pack first | The one-time tagging above cannot tell an opt-out made then from an untagged sidecar. | DES-270 |
 
-Skip reasons: `agent_only` (no sidecar half: Redis, Kubernetes, AWS, masking,
-access and analyzer rules of the pack), `config_file`, `not_for_protocol`
-(template written for other protocols), `refused_on_listener` (the sidecar's
-own checks), `analyzer_conflict` (one analyzer rule per lane),
-`over_plan_limit`, `mask_in_config` (the listener masks by its config; a
-served mask block would replace it), `needs_upgrade` (the sidecar's build
-cannot read the rule).
+What a pack runs on a sidecar: its guardrails for the listener's protocol
+(SQL, MongoDB, SSH, HTTP, MCP, gRPC), its Data Masking rule (masked in place,
+with the entity types every sidecar detects without the NER model), and its
+AI Analyzer rule where the sidecar has an AI model (held levels file under the
+pack's command approval rule). Access rules (JIT, command approval) set
+gateway access and stay `agent_only`.
+
+Skip reasons: `not_for_protocol` (template written for other protocols,
+checked first; the feature cards leave these out and the pack panel counts
+them), `agent_only` (no sidecar half: access rules, and templates only a
+gateway agent runs), `config_file`, `refused_on_listener` (the sidecar's own
+checks), `analyzer_conflict` (one analyzer rule per lane), `no_ai_model` (the
+sidecar names no AI model), `over_plan_limit`, `mask_in_config` (the listener
+masks by its config; a served mask block would replace it), `needs_upgrade`
+(the sidecar's build cannot read the rule).
 
 ## Must stay true
 
@@ -61,6 +69,8 @@ cannot read the rule).
 | A custom rule of a template's name is refused; a stale managed rule is outdated, then rewritten. | `gateway/api/sidecar/compliancepack_db_test.go` |
 | Update pack on a pre-template pack tags the sidecars created then; a later opt-out stays. | `gateway/api/sidecar/compliancepack_db_test.go` |
 | A pack mask rule does not replace a listener's own masking; an older build gets the rest of its rules. | `gateway/services/sidecarattributes_test.go` |
+| Every pack mask and analyzer rule has a sidecar half the sidecar accepts; masks name only `pii.NoModelEntities`. | `gateway/services/protection_profiles_test.go`, `sidecar/pii/alcatraz/nomodel_test.go` |
+| A pack runs its HTTP guardrail and mask on an HTTP sidecar; a pack applied before the sidecar halves is outdated, then fixed. | `gateway/api/sidecar/compliancepack_db_test.go` |
 | A pack keeps the protocol default for new listeners. | `gateway/api/sidecar/compliancepack_db_test.go` |
 | A pack applied before the templates reads outdated; applying it again fixes it. | `gateway/api/sidecar/compliancepack_db_test.go` |
 | Each skip reason, and hand bindings winning the cap. | `gateway/services/sidecarattributes_test.go` |
@@ -83,8 +93,10 @@ cannot read the rule).
 ## Gaps and open questions
 
 - The CLI and the TUI do not show the pack yet.
-- Pack masking, access and analyzer rules have no sidecar half. A sidecar
-  masks only with the rules bound to it.
+- A pack mask on a sidecar has no custom regexes (MRN, API key formats) and
+  no PERSON or LOCATION: those need a detector a sidecar may not load.
+- The pack analyzer classifies every statement on a sidecar with an AI model,
+  which costs a model call per statement up to the sidecar's call limit.
 
 ## Where it lives in code
 

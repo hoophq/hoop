@@ -60,7 +60,8 @@ func TestAttributeRulesLandOrSayWhy(t *testing.T) {
 		daemon.ListenerConfig{Name: "box", Protocol: "ssh", Listen: "127.0.0.1:12222", Upstream: "box:22"})
 	rows := []models.SidecarAttributeRuleRow{
 		row("guardrail", "appdb", "custom-unsafe-write", unsafeWriteSpec),
-		row("guardrail", "appdb", "redis-block-flush", ""),     // agent only
+		row("guardrail", "appdb", "redis-block-flush", ""),     // another protocol before agent only
+		row("guardrail", "appdb", "custom-agent-rule", ""),     // agent only
 		row("access_request", "appdb", "Hoop-JIT_2_hours", ""), // never a sidecar's
 		row("guardrail", "api", "sql-block-phi-columns", `{"rules":[{"name":"no-phi","type":"pattern_match","pattern_regex":"ssn","message":"x"}]}`),
 		row("guardrail", "box", "custom-table-rule", tableRuleSpec), // an ssh lane reads no tables
@@ -71,7 +72,8 @@ func TestAttributeRulesLandOrSayWhy(t *testing.T) {
 		t.Fatalf("merged guardrails = %+v, want custom-unsafe-write on appdb", merged.Guardrails)
 	}
 	for rule, want := range map[string]string{
-		"redis-block-flush":     AttributeRuleAgentOnly,
+		"redis-block-flush":     AttributeRuleNotForProtocol,
+		"custom-agent-rule":     AttributeRuleAgentOnly,
 		"Hoop-JIT_2_hours":      AttributeRuleAgentOnly,
 		"sql-block-phi-columns": AttributeRuleNotForProtocol,
 		"custom-table-rule":     AttributeRuleRefused,

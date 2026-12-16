@@ -138,3 +138,39 @@ func TestUpdatePackTagsSidecarsOfALegacyPack(t *testing.T) {
 	applyPack(t, &medium)
 	assert.Empty(t, attrs())
 }
+
+// A pack reaches an HTTP sidecar: its HTTP guardrail and its mask run there,
+// and its analyzer says it needs the sidecar's AI model. A pack applied
+// before its mask had a sidecar half is outdated, and Update pack adds it.
+func TestAPackRunsOnAnHTTPSidecar(t *testing.T) {
+	startSwitchDB(t)
+	org := uuid.MustParse(switchOrgID)
+	soc2 := services.ProtectionProfileSoc2Type2
+	applyPack(t, &soc2)
+
+	sc := newSidecar(t, "pack-http")
+	w, resp := callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[{"name":"api","protocol":"http","listen":"127.0.0.1:18080","upstream":"api:80"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	got := map[string]string{}
+	for _, r := range resp.AttributeRules {
+		if len(r.Listeners) > 0 {
+			got[r.RuleName] = "runs"
+		} else if len(r.Skipped) > 0 {
+			got[r.RuleName] = r.Skipped[0].Reason
+		}
+	}
+	assert.Equal(t, "runs", got["http-block-destructive-verbs"])
+	assert.Equal(t, "runs", got["Hoop - Confidential data"])
+	assert.Equal(t, services.AttributeRuleNoAIModel, got["Hoop - Review high risk"])
+	assert.Equal(t, services.AttributeRuleNotForProtocol, got["redis-block-flush"])
+
+	require.NoError(t, models.DB.Exec(`UPDATE private.datamasking_rules SET sidecar_spec = NULL
+		WHERE org_id = ? AND managed_by = 'hoop'`, switchOrgID).Error)
+	outdated, err := services.ProtectionProfileOutdated(models.DB, org, &soc2)
+	require.NoError(t, err)
+	assert.True(t, outdated)
+	applyPack(t, &soc2)
+	outdated, err = services.ProtectionProfileOutdated(models.DB, org, &soc2)
+	require.NoError(t, err)
+	assert.False(t, outdated)
+}

@@ -134,19 +134,21 @@ describe('attribute rules (Compliance Pack)', () => {
   const config = { listeners: [{ name: 'appdb', protocol: 'postgres' }, { name: 'api', protocol: 'http' }] }
   const attributeRules = [
     { attribute_name: 'hoop_protection_profile-protection_high', kind: 'guardrail', rule_name: 'sql-block-unsafe-write', listeners: ['appdb'], skipped: [{ listener: 'api', reason: 'not_for_protocol' }] },
-    { attribute_name: 'hoop_protection_profile-protection_high', kind: 'guardrail', rule_name: 'redis-block-flush', listeners: [], skipped: [{ listener: 'appdb', reason: 'agent_only' }, { listener: 'api', reason: 'agent_only' }] },
+    { attribute_name: 'hoop_protection_profile-protection_high', kind: 'guardrail', rule_name: 'mongo-block-unfiltered-write', listeners: [], skipped: [{ listener: 'appdb', reason: 'agent_only' }] },
+    { attribute_name: 'hoop_protection_profile-protection_high', kind: 'guardrail', rule_name: 'redis-block-flush', listeners: [], skipped: [{ listener: 'appdb', reason: 'not_for_protocol' }, { listener: 'api', reason: 'not_for_protocol' }] },
   ]
   const guardrails = (listener) =>
     featureList(listener, config, [], { attributeRules }).find((f) => f.key === 'guardrails').rules
 
-  it('shows where a pack rule runs, and an agent-only one as such', () => {
+  it('shows where a pack rule runs, a gateway-only one as such, and leaves out other protocols', () => {
     const rows = guardrails(null)
     expect(rows.find((r) => r.name === 'sql-block-unsafe-write')).toMatchObject({
       source: SOURCE_ATTRIBUTE,
-      detail: 'On appdb. Not on api: Written for another protocol',
+      detail: 'On appdb',
       flag: null,
     })
-    expect(rows.find((r) => r.name === 'redis-block-flush')).toMatchObject({ flag: 'Agent only' })
+    expect(rows.find((r) => r.name === 'mongo-block-unfiltered-write')).toMatchObject({ flag: 'Gateway only' })
+    expect(rows.some((r) => r.name === 'redis-block-flush')).toBe(false)
   })
 
   it('names every reason a rule does not run, by listener', () => {
@@ -158,16 +160,14 @@ describe('attribute rules (Compliance Pack)', () => {
     ]
     const rows = featureList(null, config3, [], { attributeRules: rules }).find((f) => f.key === 'guardrails').rules
     expect(rows.find((r) => r.name === 'mixed').detail).toBe(
-      'On appdb. Not on api: Written for another protocol. Not on box: Upgrade the Sidecar to run it',
+      'On appdb. Not on box: Upgrade the Sidecar to run it',
     )
-    expect(rows.find((r) => r.name === 'nowhere').detail).toBe(
-      'Not on api: Written for another protocol. Not on box: Your plan runs one rule of this kind per Sidecar',
-    )
+    expect(rows.find((r) => r.name === 'nowhere').detail).toBe('Your plan runs one rule of this kind per Sidecar')
   })
 
   it('reads one listener: runs here, or the reason it does not', () => {
     expect(guardrails(config.listeners[0]).find((r) => r.name === 'sql-block-unsafe-write').flag).toBeNull()
-    expect(guardrails(config.listeners[1]).find((r) => r.name === 'sql-block-unsafe-write').flag).toBe('Other protocol')
+    expect(guardrails(config.listeners[1]).some((r) => r.name === 'sql-block-unsafe-write')).toBe(false)
   })
 
   it('leaves them out of what a new listener inherits', () => {

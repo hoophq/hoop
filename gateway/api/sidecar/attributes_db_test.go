@@ -89,12 +89,12 @@ func TestAPackReachesANewSidecarAndAnAdminOptsItOut(t *testing.T) {
 		if r.RuleName == "sql-block-unsafe-write" && len(r.Listeners) == 1 {
 			runs = true
 		}
-		if r.RuleName == "redis-block-flush" && len(r.Skipped) == 1 && r.Skipped[0].Reason == services.AttributeRuleAgentOnly {
+		if r.RuleName == "Hoop-JIT_2_hours" && len(r.Skipped) == 1 && r.Skipped[0].Reason == services.AttributeRuleAgentOnly {
 			agentOnly = true
 		}
 	}
 	assert.True(t, runs, "the pack's SQL guardrail runs on appdb: %+v", resp.AttributeRules)
-	assert.True(t, agentOnly, "an agent-only rule says so: %+v", resp.AttributeRules)
+	assert.True(t, agentOnly, "a gateway access rule says it is agent only: %+v", resp.AttributeRules)
 	served := servedGuardrails(t, sc.ID)
 	assert.Contains(t, served, "no-unfiltered-writes", "the served document carries the pack rule")
 

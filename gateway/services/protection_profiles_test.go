@@ -1,6 +1,7 @@
 package services
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -8,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/hoophq/hoop/gateway/models"
+	"github.com/hoophq/hoop/sidecar/pii"
 )
 
 // The enterprise split is a product contract: compliance profiles and the
@@ -177,6 +180,61 @@ func TestPacksKeepTheirLegacyCoverage(t *testing.T) {
 				if match(s) {
 					t.Errorf("%s denies %q", id, s)
 				}
+			}
+		}
+	}
+}
+
+// TestPackRulesRunOnSidecars holds every pack mask and analyzer rule to a
+// sidecar half the sidecar accepts. A mask names only types a sidecar detects
+// with no NER model, and every such type the agent half masks.
+func TestPackRulesRunOnSidecars(t *testing.T) {
+	known := map[string]bool{}
+	for _, e := range pii.NoModelEntities {
+		known[e] = true
+	}
+	for name, dm := range protectionMaskingCatalog {
+		spec, err := profileMaskSidecarSpec(dm)
+		if err != nil || spec == nil {
+			t.Fatalf("%s: no sidecar half (%v)", name, err)
+		}
+		if err := ValidateSidecarRuleSpec(SidecarRuleMask, name, spec); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		for _, e := range dm.SidecarEntities {
+			if !known[e] {
+				t.Errorf("%s: %s needs a model or is unknown to the sidecar", name, e)
+			}
+		}
+		var groups models.SupportedEntityTypesList
+		if err := json.Unmarshal([]byte(dm.SupportedEntityTypes), &groups); err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range groups {
+			for _, e := range g.EntityTypes {
+				if known[e] && !slices.Contains(dm.SidecarEntities, e) {
+					t.Errorf("%s: the agent masks %s, the sidecar half does not", name, e)
+				}
+			}
+		}
+	}
+	for name, an := range protectionAnalyzerCatalog {
+		if err := ValidateSidecarRuleSpec(SidecarRuleAnalyzer, name, json.RawMessage(an.SidecarSpecJSON)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// A held level files under the pack's approval rule, so a pack with an
+	// analyzer creates that rule.
+	for id, spec := range protectionProfileCatalog {
+		for _, a := range spec.Analyzers {
+			var block struct {
+				ApprovalRule string `json:"approval_rule"`
+			}
+			if err := json.Unmarshal([]byte(protectionAnalyzerCatalog[a].SidecarSpecJSON), &block); err != nil {
+				t.Fatal(err)
+			}
+			if block.ApprovalRule != "" && !slices.Contains(spec.AccessRules, block.ApprovalRule) {
+				t.Errorf("profile %q: analyzer %q files under %q, which the pack does not create", id, a, block.ApprovalRule)
 			}
 		}
 	}

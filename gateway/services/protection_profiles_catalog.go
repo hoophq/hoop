@@ -19,6 +19,10 @@ type protectionMaskingSpec struct {
 	ScoreThreshold       float64
 	SupportedEntityTypes string // JSON array, models.SupportedEntityTypesList shape
 	CustomEntityTypes    string // JSON array, models.CustomEntityTypesList shape
+	// SidecarEntities is the sidecar half: the agent's types a sidecar
+	// detects with no NER model (pii.NoModelEntities), plus the secrets it
+	// detects in place of the agent's custom regexes.
+	SidecarEntities []string
 }
 
 type protectionAccessRuleSpec struct {
@@ -33,6 +37,9 @@ type protectionAnalyzerSpec struct {
 	Name               string
 	Description        string
 	RiskEvaluationJSON string // models.AISessionAnalyzerRiskEvaluation shape
+	// SidecarSpecJSON is the sidecar half, a listener's analyzer block. Its
+	// held levels file under the pack's command approval rule.
+	SidecarSpecJSON string
 }
 
 type protectionProfileSpec struct {
@@ -55,6 +62,7 @@ var protectionMaskingCatalog = map[string]protectionMaskingSpec{
 		ScoreThreshold:       0.4,
 		SupportedEntityTypes: "[{\"name\": \"PII\",\"entity_types\": [\"PERSON\",\"EMAIL_ADDRESS\",\"PHONE_NUMBER\",\"LOCATION\",\"DATE_TIME\",\"IP_ADDRESS\",\"URL\"]},{\"name\": \"GOVERNMENT_ID\",\"entity_types\": [\"US_SSN\",\"US_PASSPORT\",\"US_DRIVER_LICENSE\",\"US_ITIN\"]},{\"name\": \"FINANCIAL\",\"entity_types\": [\"CREDIT_CARD\",\"US_BANK_NUMBER\",\"IBAN_CODE\",\"CRYPTO\"]},{\"name\": \"HEALTH\",\"entity_types\": [\"MEDICAL_LICENSE\"]}]",
 		CustomEntityTypes:    "[{\"name\": \"MEDICAL_RECORD_NUMBER\",\"regex\": \"\\\\bMRN[-:\\\\s]?\\\\d{5,10}\\\\b\",\"score\": 0.7},{\"name\": \"HEALTH_PLAN_ID\",\"regex\": \"\\\\bHPL[-:\\\\s]?\\\\d{4,10}\\\\b\",\"score\": 0.7},{\"name\": \"ICD10_CODE\",\"regex\": \"\\\\b[A-TV-Z][0-9][0-9AB]\\\\.?[0-9A-TV-Z]{0,4}\\\\b\",\"score\": 0.3},{\"name\": \"NPI_NUMBER\",\"regex\": \"\\\\b\\\\d{10}\\\\b\",\"score\": 0.2}]",
+		SidecarEntities:      []string{"EMAIL_ADDRESS", "PHONE_NUMBER", "DATE_TIME", "IP_ADDRESS", "URL", "US_SSN", "US_PASSPORT", "US_DRIVER_LICENSE", "US_ITIN", "CREDIT_CARD", "US_BANK_NUMBER", "IBAN_CODE", "CRYPTO", "MEDICAL_LICENSE"},
 	},
 	"Hoop - Confidential data": {
 		Name:                 "Hoop - Confidential data",
@@ -62,6 +70,7 @@ var protectionMaskingCatalog = map[string]protectionMaskingSpec{
 		ScoreThreshold:       0.6,
 		SupportedEntityTypes: "[{\"name\": \"PII\",\"entity_types\": [\"PERSON\",\"EMAIL_ADDRESS\",\"PHONE_NUMBER\",\"LOCATION\",\"IP_ADDRESS\"]},{\"name\": \"GOVERNMENT_ID\",\"entity_types\": [\"US_SSN\",\"US_PASSPORT\",\"US_DRIVER_LICENSE\"]},{\"name\": \"FINANCIAL\",\"entity_types\": [\"CREDIT_CARD\",\"US_BANK_NUMBER\",\"IBAN_CODE\"]}]",
 		CustomEntityTypes:    "[{\"name\": \"API_KEY\",\"regex\": \"\\\\b(sk|pk|rk)_(live|test|prod)_[A-Za-z0-9]{16,}\\\\b\",\"score\": 0.8},{\"name\": \"AWS_ACCESS_KEY\",\"regex\": \"\\\\b(AKIA|ASIA)[A-Z0-9]{16}\\\\b\",\"score\": 0.9},{\"name\": \"BEARER_TOKEN\",\"regex\": \"(?i)bearer\\\\s+[A-Za-z0-9\\\\-_\\\\.=]{20,}\",\"score\": 0.7}]",
+		SidecarEntities:      []string{"EMAIL_ADDRESS", "PHONE_NUMBER", "IP_ADDRESS", "US_SSN", "US_PASSPORT", "US_DRIVER_LICENSE", "CREDIT_CARD", "US_BANK_NUMBER", "IBAN_CODE", "AWS_ACCESS_KEY", "JWT", "PRIVATE_KEY"},
 	},
 	"Hoop - Full masking": {
 		Name:                 "Hoop - Full masking",
@@ -69,6 +78,7 @@ var protectionMaskingCatalog = map[string]protectionMaskingSpec{
 		ScoreThreshold:       0.5,
 		SupportedEntityTypes: "[{\"name\": \"PII\",\"entity_types\": [\"PERSON\",\"EMAIL_ADDRESS\",\"PHONE_NUMBER\",\"LOCATION\",\"DATE_TIME\",\"IP_ADDRESS\",\"URL\"]},{\"name\": \"GOVERNMENT_ID\",\"entity_types\": [\"US_SSN\",\"US_PASSPORT\",\"US_DRIVER_LICENSE\",\"US_ITIN\"]},{\"name\": \"FINANCIAL\",\"entity_types\": [\"CREDIT_CARD\",\"US_BANK_NUMBER\",\"IBAN_CODE\",\"CRYPTO\"]}]",
 		CustomEntityTypes:    "[{\"name\": \"API_KEY\",\"regex\": \"\\\\b(sk|pk|rk)_(live|test|prod)_[A-Za-z0-9]{16,}\\\\b\",\"score\": 0.8},{\"name\": \"AWS_ACCESS_KEY\",\"regex\": \"\\\\b(AKIA|ASIA)[A-Z0-9]{16}\\\\b\",\"score\": 0.9},{\"name\": \"BEARER_TOKEN\",\"regex\": \"(?i)bearer\\\\s+[A-Za-z0-9\\\\-_\\\\.=]{20,}\",\"score\": 0.7}]",
+		SidecarEntities:      []string{"EMAIL_ADDRESS", "PHONE_NUMBER", "DATE_TIME", "IP_ADDRESS", "URL", "US_SSN", "US_PASSPORT", "US_DRIVER_LICENSE", "US_ITIN", "CREDIT_CARD", "US_BANK_NUMBER", "IBAN_CODE", "CRYPTO", "AWS_ACCESS_KEY", "JWT", "PRIVATE_KEY"},
 	},
 	"Hoop - API Keys": {
 		Name:                 "Hoop - API Keys",
@@ -76,6 +86,7 @@ var protectionMaskingCatalog = map[string]protectionMaskingSpec{
 		ScoreThreshold:       0.85,
 		SupportedEntityTypes: "[]",
 		CustomEntityTypes:    "[{\"name\": \"API_KEY\",\"regex\": \"\\\\b(sk|pk|rk)_(live|test|prod)_[A-Za-z0-9]{16,}\\\\b\",\"score\": 0.9}]",
+		SidecarEntities:      []string{"AWS_ACCESS_KEY", "JWT", "PRIVATE_KEY"},
 	},
 	"Hoop - Credentials only": {
 		Name:                 "Hoop - Credentials only",
@@ -83,6 +94,7 @@ var protectionMaskingCatalog = map[string]protectionMaskingSpec{
 		ScoreThreshold:       0.85,
 		SupportedEntityTypes: "[]",
 		CustomEntityTypes:    "[{\"name\": \"API_KEY\",\"regex\": \"\\\\b(sk|pk|rk)_(live|test|prod)_[A-Za-z0-9]{16,}\\\\b\",\"score\": 0.9},{\"name\": \"AWS_ACCESS_KEY\",\"regex\": \"\\\\b(AKIA|ASIA)[A-Z0-9]{16}\\\\b\",\"score\": 0.9}]",
+		SidecarEntities:      []string{"AWS_ACCESS_KEY", "JWT", "PRIVATE_KEY"},
 	},
 }
 
@@ -122,16 +134,19 @@ var protectionAnalyzerCatalog = map[string]protectionAnalyzerSpec{
 		Name:               "Hoop - Block high risk PHI",
 		Description:        "Blocks high-risk sessions, routes medium-risk to approval. PHI access is treated as high risk.",
 		RiskEvaluationJSON: "{\"low_risk\": {\"action\": \"allow_execution\"},\"medium_risk\": {\"action\": \"require_access_request\",\"access_request_rule_name\": \"Hoop-Command_approval\"},\"high_risk\": {\"action\": \"block_execution\"}}",
+		SidecarSpecJSON:    `{"high": "block", "medium": "require_approval", "approval_rule": "Hoop-Command_approval"}`,
 	},
 	"Hoop - Block high risk": {
 		Name:               "Hoop - Block high risk",
 		Description:        "Blocks high-risk sessions, routes medium-risk sessions to approval.",
 		RiskEvaluationJSON: "{\"low_risk\": {\"action\": \"allow_execution\"},\"medium_risk\": {\"action\": \"require_access_request\",\"access_request_rule_name\": \"Hoop-Command_approval\"},\"high_risk\": {\"action\": \"block_execution\"}}",
+		SidecarSpecJSON:    `{"high": "block", "medium": "require_approval", "approval_rule": "Hoop-Command_approval"}`,
 	},
 	"Hoop - Review high risk": {
 		Name:               "Hoop - Review high risk",
 		Description:        "Routes high-risk sessions to approval.",
 		RiskEvaluationJSON: "{\"low_risk\": {\"action\": \"allow_execution\"},\"medium_risk\": {\"action\": \"allow_execution\"},\"high_risk\": {\"action\": \"require_access_request\",\"access_request_rule_name\": \"Hoop-Command_approval\"}}",
+		SidecarSpecJSON:    `{"high": "require_approval", "approval_rule": "Hoop-Command_approval"}`,
 	},
 }
 
@@ -143,7 +158,7 @@ var protectionProfileCatalog = map[string]protectionProfileSpec{
 		DisplayName:    "HIPAA Ready",
 		AttributeName:  "hoop_protection_profile-hipaa_ready",
 		EnterpriseOnly: true,
-		Guardrails:     []string{"sql-block-unsafe-write", "sql-block-destructive-ddl", "sql-block-schema-changes", "sql-block-select-star-sensitive", "sql-block-phi-columns", "sql-block-bulk-export", "redis-block-flush", "redis-block-config", "redis-block-keys-scan-all", "mongo-block-drop", "mongo-block-unfiltered-write", "ssh-block-rm-rf", "ssh-block-disk-wipe", "ssh-block-credential-reads", "k8s-block-cluster-mutations", "ssh-block-pipe-to-shell", "ssh-block-package-installs", "aws-block-iam-mutations", "pii-block-national-ids"},
+		Guardrails:     []string{"sql-block-unsafe-write", "sql-block-destructive-ddl", "sql-block-schema-changes", "sql-block-select-star-sensitive", "sql-block-phi-columns", "sql-block-bulk-export", "redis-block-flush", "redis-block-config", "redis-block-keys-scan-all", "mongo-block-drop", "mongo-block-unfiltered-write", "ssh-block-rm-rf", "ssh-block-disk-wipe", "ssh-block-credential-reads", "k8s-block-cluster-mutations", "ssh-block-pipe-to-shell", "ssh-block-package-installs", "aws-block-iam-mutations", "pii-block-national-ids", "http-block-destructive-verbs", "http-block-admin-paths", "mcp-block-delete-tools", "mcp-block-drop-tools", "mcp-block-shell-tools"},
 		Masking:        []string{"Hoop - PHI strict"},
 		AccessRules:    []string{"Hoop-JIT_4_hours", "Hoop-Command_approval"},
 		Analyzers:      []string{"Hoop - Block high risk PHI"},
@@ -153,7 +168,7 @@ var protectionProfileCatalog = map[string]protectionProfileSpec{
 		DisplayName:    "SOC 2 Type II",
 		AttributeName:  "hoop_protection_profile-soc2_type2",
 		EnterpriseOnly: true,
-		Guardrails:     []string{"sql-block-unsafe-write", "sql-block-destructive-ddl", "sql-block-schema-changes", "sql-block-bulk-export", "redis-block-flush", "redis-block-config", "redis-block-keys-scan-all", "mongo-block-drop", "mongo-block-unfiltered-write", "ssh-block-rm-rf", "ssh-block-disk-wipe", "ssh-block-credential-reads", "k8s-block-cluster-mutations", "ssh-block-pipe-to-shell", "ssh-block-package-installs", "aws-block-iam-mutations"},
+		Guardrails:     []string{"sql-block-unsafe-write", "sql-block-destructive-ddl", "sql-block-schema-changes", "sql-block-bulk-export", "redis-block-flush", "redis-block-config", "redis-block-keys-scan-all", "mongo-block-drop", "mongo-block-unfiltered-write", "ssh-block-rm-rf", "ssh-block-disk-wipe", "ssh-block-credential-reads", "k8s-block-cluster-mutations", "ssh-block-pipe-to-shell", "ssh-block-package-installs", "aws-block-iam-mutations", "http-block-destructive-verbs", "http-block-admin-paths", "mcp-block-delete-tools", "mcp-block-drop-tools", "mcp-block-shell-tools", "pii-block-secrets"},
 		Masking:        []string{"Hoop - Confidential data"},
 		AccessRules:    []string{"Hoop-JIT_8_hours", "Hoop-Command_approval"},
 		Analyzers:      []string{"Hoop - Review high risk"},
@@ -162,7 +177,7 @@ var protectionProfileCatalog = map[string]protectionProfileSpec{
 		ID:            "protection-permissive",
 		DisplayName:   "Essential Guardrails",
 		AttributeName: "hoop_protection_profile-protection_permissive",
-		Guardrails:    []string{"sql-block-unsafe-write"},
+		Guardrails:    []string{"sql-block-unsafe-write", "http-block-destructive-verbs", "mcp-block-delete-tools"},
 		Masking:       []string{"Hoop - API Keys"},
 		AccessRules:   []string{},
 		Analyzers:     []string{},
@@ -172,7 +187,7 @@ var protectionProfileCatalog = map[string]protectionProfileSpec{
 		DisplayName:    "Balanced",
 		AttributeName:  "hoop_protection_profile-protection_medium",
 		EnterpriseOnly: true,
-		Guardrails:     []string{"sql-block-unsafe-write", "sql-block-destructive-ddl", "sql-block-schema-changes", "sql-block-select-star-sensitive", "sql-block-bulk-export", "redis-block-flush", "redis-block-config", "redis-block-keys-scan-all", "mongo-block-drop", "mongo-block-unfiltered-write", "ssh-block-rm-rf", "ssh-block-disk-wipe", "ssh-block-credential-reads"},
+		Guardrails:     []string{"sql-block-unsafe-write", "sql-block-destructive-ddl", "sql-block-schema-changes", "sql-block-select-star-sensitive", "sql-block-bulk-export", "redis-block-flush", "redis-block-config", "redis-block-keys-scan-all", "mongo-block-drop", "mongo-block-unfiltered-write", "ssh-block-rm-rf", "ssh-block-disk-wipe", "ssh-block-credential-reads", "http-block-destructive-verbs", "http-block-admin-paths", "mcp-block-delete-tools", "mcp-block-drop-tools"},
 		Masking:        []string{"Hoop - Confidential data"},
 		AccessRules:    []string{"Hoop-JIT_8_hours", "Hoop-Command_approval"},
 		Analyzers:      []string{"Hoop - Review high risk"},
@@ -182,7 +197,7 @@ var protectionProfileCatalog = map[string]protectionProfileSpec{
 		DisplayName:    "Maximum",
 		AttributeName:  "hoop_protection_profile-protection_high",
 		EnterpriseOnly: true,
-		Guardrails:     []string{"sql-block-unsafe-write", "sql-block-destructive-ddl", "sql-block-schema-changes", "sql-require-limit", "sql-block-select-star-sensitive", "sql-block-bulk-export", "redis-block-flush", "redis-block-config", "redis-block-keys-scan-all", "mongo-block-drop", "mongo-block-unfiltered-write", "ssh-block-rm-rf", "ssh-block-disk-wipe", "ssh-block-credential-reads", "k8s-block-cluster-mutations", "ssh-block-pipe-to-shell", "ssh-block-package-installs", "aws-block-iam-mutations", "pii-block-national-ids"},
+		Guardrails:     []string{"sql-block-unsafe-write", "sql-block-destructive-ddl", "sql-block-schema-changes", "sql-require-limit", "sql-block-select-star-sensitive", "sql-block-bulk-export", "redis-block-flush", "redis-block-config", "redis-block-keys-scan-all", "mongo-block-drop", "mongo-block-unfiltered-write", "ssh-block-rm-rf", "ssh-block-disk-wipe", "ssh-block-credential-reads", "k8s-block-cluster-mutations", "ssh-block-pipe-to-shell", "ssh-block-package-installs", "aws-block-iam-mutations", "pii-block-national-ids", "http-block-destructive-verbs", "http-block-admin-paths", "http-hide-server-errors", "mcp-block-delete-tools", "mcp-block-drop-tools", "mcp-block-shell-tools", "pii-block-secrets", "grpc-block-reflection", "grpc-hide-internal-errors"},
 		Masking:        []string{"Hoop - Full masking"},
 		AccessRules:    []string{"Hoop-JIT_2_hours", "Hoop-Command_approval"},
 		Analyzers:      []string{"Hoop - Block high risk"},

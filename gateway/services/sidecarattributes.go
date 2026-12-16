@@ -30,6 +30,8 @@ const (
 	AttributeRuleMaskInConfig = "mask_in_config"
 	// The sidecar's build cannot read what the rule needs; a newer one can.
 	AttributeRuleNeedsUpgrade = "needs_upgrade"
+	// The sidecar's configuration names no AI model to classify with.
+	AttributeRuleNoAIModel = "no_ai_model"
 )
 
 // AttributeRuleSkip is one listener that does not run a rule, and why.
@@ -120,6 +122,15 @@ func ResolveSidecarAttributeRules(sc *models.Sidecar, hand models.SidecarBoundRu
 		skip := func(reason string) {
 			o.Skipped = append(o.Skipped, AttributeRuleSkip{Listener: r.ListenerName, Reason: reason})
 		}
+		lane, inLanes := lanes[r.ListenerName]
+		// A template for another protocol says so first, agent-only or not:
+		// a Redis rule on an HTTP listener is not a gap in the sidecar.
+		if r.Kind == "guardrail" && inLanes {
+			if tpl, ok := guardrailTemplate(r.RuleName); ok && !slices.Contains(tpl.Protocols, lane.Protocol) {
+				skip(AttributeRuleNotForProtocol)
+				continue
+			}
+		}
 		kind, ok := sidecarRuleKinds[r.Kind]
 		switch {
 		case !ok || len(r.Spec) == 0 || string(r.Spec) == "null":
@@ -129,8 +140,7 @@ func ResolveSidecarAttributeRules(sc *models.Sidecar, hand models.SidecarBoundRu
 			skip(AttributeRuleConfigFile)
 			continue
 		}
-		lane, ok := lanes[r.ListenerName]
-		if !ok {
+		if !inLanes {
 			continue // a mirror of a listener this write removed
 		}
 		key := r.Kind + "/" + r.RuleName + "/" + r.ListenerName
@@ -138,11 +148,9 @@ func ResolveSidecarAttributeRules(sc *models.Sidecar, hand models.SidecarBoundRu
 			o.Listeners = appendOnce(o.Listeners, r.ListenerName)
 			continue
 		}
-		if kind == SidecarRuleGuardrail {
-			if tpl, ok := guardrailTemplate(r.RuleName); ok && !slices.Contains(tpl.Protocols, lane.Protocol) {
-				skip(AttributeRuleNotForProtocol)
-				continue
-			}
+		if kind == SidecarRuleAnalyzer && cfg.Analyzer == nil && lane.Analyzer == nil {
+			skip(AttributeRuleNoAIModel)
+			continue
 		}
 		if ValidateSidecarRuleSpec(kind, r.RuleName, r.Spec) != nil ||
 			validateSpecForLane(kind, r.RuleName, r.Spec, sc.Name, lane, cfg.Analyzer != nil) != nil {

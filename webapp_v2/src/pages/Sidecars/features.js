@@ -304,7 +304,7 @@ function laneRows(key, config) {
 export const SOURCE_ATTRIBUTE = 'attribute'
 
 export const ATTRIBUTE_SKIP_LABELS = {
-  agent_only: 'Agent only',
+  agent_only: 'Gateway only',
   config_file: 'Config file',
   not_for_protocol: 'Other protocol',
   refused_on_listener: 'Not supported here',
@@ -312,10 +312,11 @@ export const ATTRIBUTE_SKIP_LABELS = {
   over_plan_limit: 'Over plan limit',
   mask_in_config: 'Own masking',
   needs_upgrade: 'Needs upgrade',
+  no_ai_model: 'Needs AI model',
 }
 
 const ATTRIBUTE_SKIP_DETAILS = {
-  agent_only: 'Runs on gateway agents; a Sidecar cannot run it',
+  agent_only: 'Runs on gateway connections only',
   config_file: 'This Sidecar runs its config file',
   not_for_protocol: 'Written for another protocol',
   refused_on_listener: 'The Sidecar cannot run it on this listener',
@@ -323,6 +324,7 @@ const ATTRIBUTE_SKIP_DETAILS = {
   over_plan_limit: 'Your plan runs one rule of this kind per Sidecar',
   mask_in_config: 'The listener masks with its own rules',
   needs_upgrade: 'Upgrade the Sidecar to run it',
+  no_ai_model: 'Add an AI model to this Sidecar to run it',
 }
 
 const skipDetail = (reason) => ATTRIBUTE_SKIP_DETAILS[reason] ?? reason
@@ -342,7 +344,11 @@ function attributeRows(attributeRules, listener, kind) {
   for (const r of attributeRules ?? []) {
     if (r.kind !== kind) continue
     const runs = scope === null ? r.listeners : r.listeners.filter((l) => l === scope)
-    const skipped = scope === null ? r.skipped : r.skipped.filter((s) => s.listener === scope)
+    // A rule for another protocol does not concern that listener, so it is
+    // left out, not flagged: the pack panel counts these.
+    const skipped = (scope === null ? r.skipped : r.skipped.filter((s) => s.listener === scope)).filter(
+      (s) => s.reason !== 'not_for_protocol',
+    )
     if (runs.length === 0 && skipped.length === 0) continue
     const reason = runs.length === 0 ? skipped[0].reason : null
     const oneReason = skipped.every((s) => s.reason === skipped[0]?.reason)
@@ -354,7 +360,7 @@ function attributeRows(attributeRules, listener, kind) {
       id: `attr-${r.attribute_name}-${r.rule_name}`,
       name: r.rule_name,
       detail,
-      flag: reason ? ATTRIBUTE_SKIP_LABELS[reason] ?? reason : null,
+      flag: reason ? (ATTRIBUTE_SKIP_LABELS[reason] ?? reason) : null,
       source: SOURCE_ATTRIBUTE,
       attribute: r.attribute_name,
     })
