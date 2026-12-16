@@ -22,8 +22,7 @@
      "/provisioning" :provisioning
      "/resource-catalog" :resource-catalog
      "/resources" [["" :resources]
-                   [["/configure/" :resource-id] :configure-resource]
-                   [["/" :resource-id "/add-role"] :add-role-to-resource]]
+                   [["/configure/" :resource-id] :configure-resource]]
      ["/roles/" :connection-name "/configure"] :configure-role
      "/client" :editor-plugin
      "/runbooks" :runbooks

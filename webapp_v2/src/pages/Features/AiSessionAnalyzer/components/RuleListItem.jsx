@@ -1,4 +1,4 @@
-import { Group, Text } from '@mantine/core'
+import { Group, Stack, Text } from '@mantine/core'
 import Button from '@/components/Button'
 import List from '@/components/List'
 import RuleTrafficBadge from '@/components/RuleTrafficBadge'
@@ -8,22 +8,24 @@ import RuleTrafficBadge from '@/components/RuleTrafficBadge'
 export default function RuleListItem({ rule, traffic, onConfigure }) {
   return (
     <List.Row>
+      {/* The name and description show in full, at their earlier sizes
+          (design call, DES-272). */}
       <List.Cell>
-        <Group gap="xs">
-          <Text fw={600} truncate>
-            {rule.name || 'Unnamed Rule'}
-          </Text>
-          {traffic && <RuleTrafficBadge traffic={traffic} />}
-        </Group>
-        {/* A managed rule has no Configure action, so its full description
-            shows here. */}
-        {rule.description && (
-          <Text size="xs" c="dimmed" lineClamp={rule.managed_by ? undefined : 2}>
-            {rule.description}
-          </Text>
-        )}
+        <Stack gap="xs">
+          <Group gap="sm">
+            <Text fw={500} fz="lg">
+              {rule.name || 'Unnamed Rule'}
+            </Text>
+            {traffic && <RuleTrafficBadge traffic={traffic} />}
+          </Group>
+          {rule.description && (
+            <Text size="sm" c="dimmed">
+              {rule.description}
+            </Text>
+          )}
+        </Stack>
       </List.Cell>
-      {/* Hoop-managed rules (protection profiles) are immutable — the API
+      {/* Hoop-managed rules (protection profiles) are immutable: the API
           rejects updates, so there is nothing to configure. */}
       {!rule.managed_by && (
         <List.Cell>

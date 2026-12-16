@@ -148,7 +148,7 @@ export const useResourceSetupStore = create((set, get) => {
     ...initialState,
     run: 0,
     requests: {},
-    // Add role: GET /resources/:name, read by the route switch and the page.
+    // Add role: GET /resources/:name.
     // status: 'idle', 'loading', 'ready', 'not-found', 'error'.
     target: NO_TARGET,
 

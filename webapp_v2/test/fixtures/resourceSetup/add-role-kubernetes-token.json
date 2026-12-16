@@ -1,0 +1,23 @@
+[
+  {
+    "resource_name": "ar-k8s",
+    "name": "ar-k8s-ops",
+    "access_mode_runbooks": "enabled",
+    "command": [],
+    "type": "custom",
+    "secret": {
+      "envvar:INSECURE": "ZmFsc2U=",
+      "envvar:REMOTE_URL": "aHR0cHM6Ly9rOHMuaW50ZXJuYWw6NjQ0Mw==",
+      "envvar:HEADER_AUTHORIZATION": "QmVhcmVyIHRvaw=="
+    },
+    "access_mode_connect": "enabled",
+    "redact_types": [],
+    "access_mode_exec": "enabled",
+    "redact_enabled": false,
+    "agent_id": "b09d0134-4125-5c2f-83b8-e85300706509",
+    "access_schema": "enabled",
+    "attributes": [],
+    "reviewers": [],
+    "subtype": "kubernetes-token"
+  }
+]
