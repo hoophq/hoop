@@ -113,6 +113,26 @@ describe('Button call sites', () => {
   })
 })
 
+// A variant Mantine does not have (field, outline-gray) gets its colors only
+// from Button.module.css: with no rule there, the button draws unstyled.
+const MANTINE_VARIANTS = ['filled', 'light', 'outline', 'subtle']
+
+describe('Button variants', () => {
+  it('that are not from Mantine have a rule in Button.module.css', () => {
+    const css = readFileSync(join(ROOT, 'src/components/Button/Button.module.css'), 'utf8')
+    const custom = Object.values(BUTTON_VARIANTS)
+      .map(({ variant }) => variant)
+      .filter((variant) => !MANTINE_VARIANTS.includes(variant))
+    const bad = custom.filter((variant) => {
+      const rules = [...css.matchAll(new RegExp(`\\.root\\[data-variant='${variant}'\\] \\{([^}]*)\\}`, 'g'))]
+      const body = rules.map((m) => m[1]).join('')
+      return !['--button-bg:', '--button-hover:', '--button-color:', '--button-bd:'].every((v) => body.includes(v))
+    })
+    expect(custom).toContain('outline-gray')
+    expect(bad).toEqual([])
+  })
+})
+
 // A theme spacing value in px: rem(12) gives calc(0.75rem * var(--mantine-scale)).
 function spacingPx(key) {
   const value = theme.spacing[key]

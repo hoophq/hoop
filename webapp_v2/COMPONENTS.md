@@ -32,7 +32,8 @@ throws on anything else, and `test/buttonUsage.test.js` finds it first.
 - **`pill` catches the eye.** Only for the add action in a page header, alone
   and away from a form, and the same action in its empty state (`EmptyState`
   and `NewRuleButton` set it). One exception: the sidebar license card
-  (`layout/Sidebar/LicenseCta.jsx`).
+  (`layout/Sidebar/LicenseCta.jsx`). It is not a precedent: a button in any
+  other card or in the sidebar is square.
 - **Two sizes:** no size (40px) or `size="sm"` (32px) for dense places: a table
   row, a card header, a dialog. No `xs`, `lg` or `compact-*`.
 

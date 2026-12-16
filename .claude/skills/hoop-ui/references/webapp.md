@@ -76,7 +76,8 @@ Buttons are square: square is the main button. A `pill` Button catches the
 eye: use it only for the add action in a page header, alone and away from a
 form, and the same action in its empty state (`EmptyState` and
 `NewRuleButton` set it). One exception: the sidebar license card
-(`LicenseCta`), an `outline-gray` pill. Do not draw a pill by hand on another component.
+(`LicenseCta`), an `outline-gray` pill. It is not a precedent: a button in any
+other card or in the sidebar is square. Do not draw a pill by hand on another component.
 A Button takes a variant (`primary`, `secondary`, `subtle`, `outline`,
 `outline-gray`, `danger`, `danger-light`) and never a `color` or a `radius`
 (`webapp_v2/COMPONENTS.md`, "Button").

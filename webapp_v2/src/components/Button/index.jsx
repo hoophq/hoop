@@ -15,7 +15,8 @@ import { BUTTON_SIZES, BUTTON_VARIANTS } from './variants'
 //
 // Square is the main shape. `pill` is for an action that must catch the eye:
 // the add action in a page header, alone and away from a form, and the same
-// action in its empty state. The sidebar license card is the one exception.
+// action in its empty state. The sidebar license card is the one exception,
+// not a precedent for other cards.
 export default function Button({ variant = 'primary', size = 'md', pill = false, mod, ...props }) {
   const mapped = BUTTON_VARIANTS[variant]
   if (!mapped) throw new Error(`Button: unknown variant "${variant}". Use one of: ${Object.keys(BUTTON_VARIANTS).join(', ')}.`)
