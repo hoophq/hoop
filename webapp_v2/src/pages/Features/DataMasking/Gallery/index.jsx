@@ -9,6 +9,7 @@ import Modal from '@/components/Modal'
 import PageLoader from '@/components/PageLoader'
 import SidecarTargetPicker from '@/components/SidecarTargetPicker'
 import MaskingGallery from '@/features/MaskingCatalog/MaskingGallery'
+import { AddedBadge } from '@/features/MaskingCatalog/MaskingGallery'
 import MaskingTemplateDetail from '@/features/MaskingCatalog/MaskingTemplateDetail'
 import {
   TEMPLATES,
@@ -59,9 +60,20 @@ function TemplateModal({ template, onClose, existing, atFreeLimit, freePlan, def
   }
 
   return (
-    <Modal opened onClose={onClose} title={template.title} size="lg" scrollAreaComponent={ScrollArea.Autosize}>
+    <Modal
+      opened
+      onClose={onClose}
+      title={
+        <Group gap="xs">
+          {template.title}
+          {existing && <AddedBadge />}
+        </Group>
+      }
+      size="lg"
+      scrollAreaComponent={ScrollArea.Autosize}
+    >
       <Stack gap="xl">
-        <MaskingTemplateDetail template={template} added={Boolean(existing)} />
+        <MaskingTemplateDetail template={template} />
         {!existing && (
           <SidecarTargetPicker
             value={targets}

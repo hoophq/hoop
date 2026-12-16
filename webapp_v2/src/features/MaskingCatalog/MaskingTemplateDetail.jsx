@@ -15,11 +15,11 @@ function strategyExample(rule) {
 
 // What a template masks and why, in words. The actions that apply it are the
 // caller's.
-export default function MaskingTemplateDetail({ template, added }) {
+export default function MaskingTemplateDetail({ template }) {
   const rule = template.sidecar.rules[0]
   return (
     <Stack gap="lg">
-      <MaskingTemplateBadges template={template} added={added} />
+      <MaskingTemplateBadges template={template} />
       <Text size="sm">{template.why}</Text>
       {template.notice && (
         <Paper variant="warning" p="md" data-callout>

@@ -8,18 +8,22 @@ import EmptyState from '@/layout/EmptyState'
 import classes from '@/features/GuardrailCatalog/GuardrailCatalog.module.css'
 import { FRAMEWORKS, catalogRegions, filterTemplates, frameworkLabel, regionLabel, sortTemplates } from './catalog'
 
+// Beside a template's title, on its card and in its modal, once the org has it.
+export function AddedBadge() {
+  return (
+    <Badge color="indigo" variant="light" size="sm">
+      Added
+    </Badge>
+  )
+}
+
 // The badges a template shows on its card and in its detail.
-export function MaskingTemplateBadges({ template, added }) {
+export function MaskingTemplateBadges({ template }) {
   return (
     <Group gap="xs">
       {template.default && (
         <Badge variant="active" size="sm">
           Default
-        </Badge>
-      )}
-      {added && (
-        <Badge color="indigo" variant="light" size="sm">
-          Added
         </Badge>
       )}
       {(template.compliance ?? []).map((f) => (
@@ -37,9 +41,12 @@ function TemplateCard({ template, added, onOpen }) {
       <Paper withBorder p="md" h="100%" className={classes.surface}>
         <Stack gap="sm" h="100%" justify="space-between">
           <Stack gap={4}>
-            <Text size="sm" fw={600}>
-              {template.title}
-            </Text>
+            <Group gap="xs" justify="space-between" wrap="nowrap" align="flex-start">
+              <Text size="sm" fw={600}>
+                {template.title}
+              </Text>
+              {added && <AddedBadge />}
+            </Group>
             <Text size="sm" c="dimmed" lineClamp={2}>
               {template.summary}
             </Text>
@@ -48,7 +55,7 @@ function TemplateCard({ template, added, onOpen }) {
             <Text size="xs" c="dimmed">
               {regionLabel(template.region)}
             </Text>
-            <MaskingTemplateBadges template={template} added={added} />
+            <MaskingTemplateBadges template={template} />
           </Stack>
         </Stack>
       </Paper>
