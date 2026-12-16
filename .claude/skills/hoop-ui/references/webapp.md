@@ -75,9 +75,10 @@ is square. Only what a theme makes round is round: a `pill` `Button`, `ActionIco
 Buttons are square: square is the main button. A `pill` Button catches the
 eye: use it only for the add action in a page header, alone and away from a
 form, and the same action in its empty state (`EmptyState` and
-`NewRuleButton` set it). Do not draw a pill by hand on another component.
+`NewRuleButton` set it). One exception: the sidebar license card
+(`LicenseCta`), an `outline-gray` pill. Do not draw a pill by hand on another component.
 A Button takes a variant (`primary`, `secondary`, `subtle`, `outline`,
-`danger`, `danger-light`) and never a `color` or a `radius`
+`outline-gray`, `danger`, `danger-light`) and never a `color` or a `radius`
 (`webapp_v2/COMPONENTS.md`, "Button").
 
 A button next to a field is square. In a filter bar, a search or any row

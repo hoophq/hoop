@@ -13,7 +13,7 @@ To see every component and token as it renders, run `npm run design`
 
 ## Button
 
-Six variants, two sizes, two shapes (`src/components/Button`). A call site
+Seven variants, two sizes, two shapes (`src/components/Button`). A call site
 names a variant, never a Mantine variant, a `color` or a `radius`: the wrapper
 throws on anything else, and `test/buttonUsage.test.js` finds it first.
 
@@ -23,6 +23,7 @@ throws on anything else, and `test/buttonUsage.test.js` finds it first.
 | `secondary` | A second action, a row action ("Configure"). |
 | `subtle` | A quiet action: Cancel, a back link. |
 | `outline` | An action that needs an edge but not a fill. |
+| `outline-gray` | A neutral action beside indigo ones: white, with a gray edge and label. |
 | `danger` | A destructive action that cannot be undone. |
 | `danger-light` | A softer destructive action: remove, revoke. |
 | `field` | Not a look: the filter trigger beside a field (`ValueFilter`, `FilterPopover`). |
@@ -30,7 +31,8 @@ throws on anything else, and `test/buttonUsage.test.js` finds it first.
 - **Square is the main button.** Pass no shape prop.
 - **`pill` catches the eye.** Only for the add action in a page header, alone
   and away from a form, and the same action in its empty state (`EmptyState`
-  and `NewRuleButton` set it).
+  and `NewRuleButton` set it). One exception: the sidebar license card
+  (`layout/Sidebar/LicenseCta.jsx`).
 - **Two sizes:** no size (40px) or `size="sm"` (32px) for dense places: a table
   row, a card header, a dialog. No `xs`, `lg` or `compact-*`.
 
