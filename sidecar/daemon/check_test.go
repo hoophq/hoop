@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -13,7 +16,11 @@ import (
 func TestCheckConfigBytesSkipsOnlyWhatTheHostAnswers(t *testing.T) {
 	missingFiles := `{"trust":{"ca_file":"/nope/egress-ca.pem"},"listeners":[
 		{"name":"jump","protocol":"ssh","listen":":2222",
-		 "ssh":{"host_key":"/nope/host_key","trusted_ca":"/nope/ca.pub"}},
+		 "ssh":{"host_key":"/nope/host_key","trusted_ca":"/nope/ca.pub",
+		        "relay":{"known_hosts":"/nope/known_hosts","identities":"/nope/identities",
+		                 "targets":{"db-01.prod":{"private_key":"/nope/relay_key"},
+		                            "db-02.prod":{"private_key":"/nope/relay_key",
+		                                          "known_hosts":"/nope/db-02_known_hosts"}}}}},
 		{"name":"pg","protocol":"postgres","listen":":5432","upstream":"db:5432",
 		 "downstream_tls":{"cert_file":"/nope/tls.crt","key_file":"/nope/tls.key"}},
 		{"name":"my","protocol":"mysql","listen":":3306","upstream":"db:3306",
@@ -21,8 +28,17 @@ func TestCheckConfigBytesSkipsOnlyWhatTheHostAnswers(t *testing.T) {
 	if err := CheckConfigBytes([]byte(missingFiles)); err != nil {
 		t.Fatalf("files on the sidecar host must not be checked: %v", err)
 	}
-	if _, err := LoadConfigBytes([]byte(missingFiles)); err == nil || !strings.Contains(err.Error(), "trust.ca_file") {
-		t.Fatalf("the sidecar itself must still refuse the missing files: %v", err)
+	_, loadErr := LoadConfigBytes([]byte(missingFiles))
+	for _, want := range []string{
+		"trust.ca_file",
+		"ssh.relay.known_hosts: ",
+		"ssh.relay.identities: ",
+		`ssh.relay.targets["db-01.prod"]: private_key /nope/relay_key`,
+		`ssh.relay.targets["db-02.prod"]: known_hosts /nope/db-02_known_hosts`,
+	} {
+		if loadErr == nil || !strings.Contains(loadErr.Error(), want) {
+			t.Errorf("the sidecar itself must still refuse %s: %v", want, loadErr)
+		}
 	}
 	if err := CheckConfigBytes([]byte(`{}`)); err != nil {
 		t.Fatalf("a control-plane document may have no listener yet: %v", err)
@@ -34,7 +50,7 @@ func TestCheckConfigBytesSkipsOnlyWhatTheHostAnswers(t *testing.T) {
 	if err := CheckConfigBytes([]byte(unlinked)); err != nil {
 		t.Fatalf("what the sidecar binary links must not be checked: %v", err)
 	}
-	_, loadErr := LoadConfigBytes([]byte(unlinked))
+	_, loadErr = LoadConfigBytes([]byte(unlinked))
 	for _, want := range []string{`provider "definitely-not-linked" is not linked`, `uses scheme "nolink"`} {
 		if loadErr == nil || !strings.Contains(loadErr.Error(), want) {
 			t.Errorf("the sidecar itself must still refuse %s: %v", want, loadErr)
@@ -71,5 +87,45 @@ func TestCheckConfigBytesSkipsOnlyWhatTheHostAnswers(t *testing.T) {
 	}
 	if !strings.HasPrefix(problems[0], "newdb: ") {
 		t.Errorf("a problem must start with its listener: %q", problems[0])
+	}
+}
+
+// accept_new proves known_hosts is writable by replacing it. On the control
+// plane that would replace a file the plane holds, not the sidecar's.
+func TestCheckConfigBytesLeavesKnownHostsAlone(t *testing.T) {
+	dir := t.TempDir()
+	knownHosts := writeKnownHosts(t, dir, "db-01.prod:22")
+	if err := os.Chmod(knownHosts, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pin := filepath.Join(dir, "pin")
+	if err := os.Link(knownHosts, pin); err != nil {
+		t.Fatal(err)
+	}
+
+	// A real key, so the document passes on any build and only the file
+	// identity tells a replacing check apart.
+	key := writeRelayKey(t, dir, "relay_key")
+	doc := fmt.Sprintf(`{"listeners":[{"name":"jump","protocol":"ssh","listen":":2222",
+		"ssh":{"host_key":"/nope/host_key","trusted_ca":"/nope/ca.pub",
+		       "relay":{"known_hosts":%q,"host_key_check":"accept_new",
+		                "targets":{"db-01.prod":{"private_key":%q}}}}}]}`, knownHosts, key)
+	if err := CheckConfigBytes([]byte(doc)); err != nil {
+		t.Fatalf("check refused the document: %v", err)
+	}
+
+	now, err := os.Stat(knownHosts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	was, err := os.Stat(pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(now, was) {
+		t.Error("the check replaced known_hosts")
+	}
+	if now.Mode().Perm() != 0o644 {
+		t.Errorf("the check changed the known_hosts mode to %04o", now.Mode().Perm())
 	}
 }

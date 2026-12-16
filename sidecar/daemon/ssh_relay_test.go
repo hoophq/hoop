@@ -127,7 +127,7 @@ func capsOf(names ...string) *Capabilities {
 // problemsFor runs validation and joins the result, so a test can assert on
 // the sentence an operator actually reads.
 func problemsFor(sc *SSHConfig) string {
-	return strings.Join(sc.Relay.validate("prod-bastion", sc.resolveCapabilities()), "\n")
+	return strings.Join(sc.Relay.validate("prod-bastion", sc.resolveCapabilities(), true), "\n")
 }
 
 func TestRelayConfigRequiresKnownHostsAndTargets(t *testing.T) {
@@ -138,6 +138,24 @@ func TestRelayConfigRequiresKnownHostsAndTargets(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("problems %q do not mention %q", got, want)
 		}
+	}
+}
+
+// A target that inherits the lane's known_hosts and mode repeats the lane's
+// check, and under accept_new each check replaces the file. One check, one
+// problem.
+func TestRelayKnownHostsIsCheckedOncePerMode(t *testing.T) {
+	f := newRelayFixture(t)
+	rc := f.config(map[string]*SSHRelayTarget{
+		"db-01.prod": {PrivateKey: f.key},
+		"db-02.prod": {PrivateKey: f.key},
+		"db-03.prod": {PrivateKey: f.key, HostKeyCheck: "off"},
+	})
+	rc.KnownHosts = filepath.Join(f.dir, "missing")
+
+	got := problemsFor(laneWith(f, rc, nil))
+	if n := strings.Count(got, "no such file"); n != 2 {
+		t.Fatalf("want one problem for the lane's mode and one for off, got %d:\n%s", n, got)
 	}
 }
 
