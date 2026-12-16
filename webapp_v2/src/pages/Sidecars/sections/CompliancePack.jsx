@@ -91,10 +91,12 @@ function sidecarState({ sidecar, attribute, outdated }) {
   const known = attributesKnown(sidecar)
   const follows = known && sidecar.attributes.includes(attribute)
   const listeners = sidecar.configuration?.listeners?.length ?? 0
+  // A Sidecar on its config file carries the pack once Hoop holds its
+  // listeners: each new listener gets the organization's pack.
   if (usesConfigFile(sidecar)) {
     return {
-      checked: false,
-      locked: 'This Sidecar runs its config file, which owns its rules. Select Manage in Hoop to apply the pack.',
+      checked: known && listeners > 0 ? follows : true,
+      locked: 'This Sidecar runs its config file. The pack applies when you select Manage in Hoop.',
     }
   }
   if (!known)
@@ -130,14 +132,11 @@ export default function CompliancePack({ sidecar, editable }) {
   const [updating, setUpdating] = useState(false)
   const [saving, setSaving] = useState(false)
 
-  const loadPack = () =>
-    protectionProfilesService
-      .get()
-      .then(setPack)
-      .catch(() => setPack({ failed: true }))
+  // Throws on a failed read, so a reload keeps the last pack it read.
+  const loadPack = () => protectionProfilesService.get().then(setPack)
 
   useEffect(() => {
-    loadPack()
+    loadPack().catch(() => setPack((last) => last ?? { failed: true }))
   }, [])
 
   if (!pack || pack.failed) return null
@@ -150,7 +149,7 @@ export default function CompliancePack({ sidecar, editable }) {
     } catch (error) {
       showSnackbar({
         level: 'error',
-        text: 'Saved, but this Sidecar could not be read again.',
+        text: 'Saved, but the page could not be read again. Reload the page.',
         description: errorText(error),
       })
     }
@@ -256,7 +255,9 @@ export default function CompliancePack({ sidecar, editable }) {
               {`${name} applies to your whole organization`}
             </Text>
             <Text size="sm" c="dimmed">
-              Every Resource and every Sidecar follows it, this Sidecar included.
+              {state.checked
+                ? 'Every Resource and every Sidecar follows it, this Sidecar included.'
+                : 'Every Resource and every Sidecar follows it, except this Sidecar.'}
             </Text>
             {pack.outdated && (
               <Text size="sm" c="dimmed">

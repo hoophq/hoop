@@ -53,7 +53,7 @@
               "update",
               "delete"
             ],
-            "pattern_regex": "(?is)^\\s*(?:update|delete)\\b(?:\\s+(?:[^\\s;wW][^\\s;]*|[wW](?:[^\\s;hH][^\\s;]*)?|[wW][hH](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE](?:[^\\s;rR][^\\s;]*)?|[wW][hH][eE][rR](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE][rR][eE][^\\s;]+))*\\s*;?\\s*$",
+            "pattern_regex": "(?is)^\\s*(?:update|delete)\\b(?:\\s+(?:[^\\s;wW][^\\s;]*|[wW](?:[^\\s;hH][^\\s;]*)?|[wW][hH](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE](?:[^\\s;rR][^\\s;]*)?|[wW][hH][eE][rR](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE][rR][eE][\\w$][^\\s;]*))*\\s*;?\\s*$",
             "message": "UPDATE and DELETE need a WHERE clause"
           }
         ]
@@ -64,7 +64,7 @@
             {
               "type": "pattern_match",
               "words": [],
-              "pattern_regex": "(?is)^\\s*(?:update|delete)\\b(?:\\s+(?:[^\\s;wW][^\\s;]*|[wW](?:[^\\s;hH][^\\s;]*)?|[wW][hH](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE](?:[^\\s;rR][^\\s;]*)?|[wW][hH][eE][rR](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE][rR][eE][^\\s;]+))*\\s*;?\\s*$"
+              "pattern_regex": "(?is)^\\s*(?:update|delete)\\b(?:\\s+(?:[^\\s;wW][^\\s;]*|[wW](?:[^\\s;hH][^\\s;]*)?|[wW][hH](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE](?:[^\\s;rR][^\\s;]*)?|[wW][hH][eE][rR](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE][rR][eE][\\w$][^\\s;]*))*\\s*;?\\s*$"
             }
           ]
         },
@@ -1298,12 +1298,12 @@
             {
               "type": "pattern_match",
               "words": [],
-              "pattern_regex": "(?i)\\bkubectl\\s+(delete|drain|cordon)\\b"
+              "pattern_regex": "(?i)\\bkubectl(?:\\s+--?[a-z][\\w-]*(?:=\\S*|\\s+[^\\s-]\\S*)?)*\\s+(delete|drain|cordon)\\b"
             },
             {
               "type": "pattern_match",
               "words": [],
-              "pattern_regex": "(?i)\\bkubectl\\s+get\\s+secrets?\\b.*(-o\\s*(yaml|json)|--output[= ](yaml|json))"
+              "pattern_regex": "(?i)\\bkubectl(?:\\s+--?[a-z][\\w-]*(?:=\\S*|\\s+[^\\s-]\\S*)?)*\\s+get\\s+secrets?\\b.*(?:-o\\s*=?\\s*|--output[= ]\\s*)(?:yaml|json|jsonpath|go-template)|\\bkubectl(?:\\s+--?[a-z][\\w-]*(?:=\\S*|\\s+[^\\s-]\\S*)?)*\\s+(?:-o\\s*=?\\s*|--output[= ]\\s*)(?:yaml|json|jsonpath|go-template)\\S*(?:\\s+--?[a-z][\\w-]*(?:=\\S*|\\s+[^\\s-]\\S*)?)*\\s+get\\s+secrets?\\b"
             }
           ]
         },
@@ -2401,7 +2401,7 @@
             "operations": [
               "exec_line"
             ],
-            "pattern_regex": "(?i)\\b(apt(-get)?|yum|dnf|apk)\\s+install\\b|\\bpip3?\\s+install\\b|\\bnpm\\s+install\\s+-g\\b",
+            "pattern_regex": "(?i)\\b(apt(-get)?|yum|dnf|pip3?)(?:\\s+-\\S+)*\\s+install\\b|\\bapk(?:\\s+-\\S+)*\\s+add\\b|\\bnpm(?:\\s+-\\S+)*\\s+(install|i|add)\\b.*\\s(-g|--global)\\b|\\bnpm(?:\\s+-\\S+)*\\s+(-g|--global)\\b.*\\s(install|i|add)\\b",
             "message": "Package installs are not allowed through the sidecar"
           }
         ]
@@ -2412,7 +2412,7 @@
             {
               "type": "pattern_match",
               "words": [],
-              "pattern_regex": "(?i)\\b(apt(-get)?|yum|dnf|apk)\\s+install\\b|\\bpip3?\\s+install\\b|\\bnpm\\s+install\\s+-g\\b"
+              "pattern_regex": "(?i)\\b(apt(-get)?|yum|dnf|pip3?)(?:\\s+-\\S+)*\\s+install\\b|\\bapk(?:\\s+-\\S+)*\\s+add\\b|\\bnpm(?:\\s+-\\S+)*\\s+(install|i|add)\\b.*\\s(-g|--global)\\b|\\bnpm(?:\\s+-\\S+)*\\s+(-g|--global)\\b.*\\s(install|i|add)\\b"
             }
           ]
         },
