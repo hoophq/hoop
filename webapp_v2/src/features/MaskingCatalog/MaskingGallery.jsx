@@ -18,7 +18,7 @@ export function MaskingTemplateBadges({ template, added }) {
         </Badge>
       )}
       {added && (
-        <Badge variant="inactive" size="sm">
+        <Badge color="indigo" variant="light" size="sm">
           Added
         </Badge>
       )}
