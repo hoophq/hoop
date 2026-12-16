@@ -52,6 +52,8 @@ describe('data masking catalog', () => {
   it('leaves the default out of the gallery', () => {
     expect(GALLERY_TEMPLATES.map((t) => t.id)).not.toContain('hoop-default')
     expect(GALLERY_TEMPLATES).toHaveLength(TEMPLATES.length - 1)
+    // Each example in the gallery's search placeholder finds a template there.
+    for (const search of ['CPF', 'SSN', 'GDPR']) expect(filterTemplates(GALLERY_TEMPLATES, { search }), search).not.toEqual([])
   })
 
   it('adds a template with its sidecar half only', () => {

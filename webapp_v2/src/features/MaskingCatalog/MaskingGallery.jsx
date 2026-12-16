@@ -79,7 +79,7 @@ export default function MaskingGallery({ templates, addedNames, onOpen }) {
       <Stack component="aside" aria-label="Filters" w={{ base: '100%', md: 260 }} gap="xlAlt">
         <TextInput
           label="Search"
-          placeholder="CPF, credit card, GDPR"
+          placeholder="CPF, SSN, GDPR"
           leftSection={<Search size={16} />}
           value={search}
           onChange={(e) => setSearch(e.currentTarget.value)}
