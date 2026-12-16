@@ -13,8 +13,8 @@ organization, not one per sidecar.
 1. Pick a pack at Compliance Packs, or on a sidecar page (Choose a pack, in
    the organization panel above the Sidecar card, while the organization has
    no pack). On the sidecar page a dialog asks to confirm that the pack
-   applies to the whole organization. With a pack set, Manage compliance
-   packs opens Compliance Packs.
+   applies to the whole organization. With a pack set, Manage Compliance
+   Packs opens Compliance Packs.
 2. Hoop creates the pack's rules from the guardrail templates, tags them with
    the pack attribute, and tags every Resource and every sidecar listener.
 3. The sidecar gets the rules at its next check-in. Its page shows
