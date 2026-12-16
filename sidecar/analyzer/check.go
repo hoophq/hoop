@@ -449,7 +449,9 @@ var checkDialects = map[inspect.Protocol]lexer.Dialect{
 }
 
 // checkTables keeps a quoted name's case, which stmt.Tables folds for policy
-// rules: "Orders" and orders are two relations.
+// rules: "Orders" and orders are two relations. ClickHouse keeps a bare word's
+// case and the lexer does not, so a name with a lowercase part goes all folded:
+// the check then reads the largest case variant.
 func checkTables(stmt inspect.Statement) []string {
 	in := stmt.Tables
 	if stmt.Protocol == inspect.MongoDB {
@@ -460,6 +462,9 @@ func checkTables(stmt inspect.Statement) []string {
 			in = make([]string, len(a.Relations))
 			for i, r := range a.Relations {
 				in[i] = r.Name
+				if d == lexer.ClickHouse && slices.ContainsFunc(strings.Split(r.Name, "."), func(p string) bool { return p == strings.ToLower(p) }) {
+					in[i] = strings.ToLower(r.Name)
+				}
 			}
 		}
 	}

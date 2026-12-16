@@ -26,6 +26,11 @@ func checkClickHouse(t *testing.T) string {
 	if addr := os.Getenv("SIDECAR_E2E_CLICKHOUSE"); addr != "" {
 		return addr
 	}
+	return startClickHouse(t)
+}
+
+func startClickHouse(t *testing.T) string {
+	t.Helper()
 	ctx := context.Background()
 	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
@@ -209,7 +214,8 @@ func TestClickHouseResourceCheckReachesTheModel(t *testing.T) {
 
 func TestClickHouseResourceCheckWithARealModel(t *testing.T) {
 	analyzer := realAnalyzer(t)
-	addr := checkClickHouse(t)
+	// Never SIDECAR_E2E_CLICKHOUSE: the test grows big to 10M rows.
+	addr := startClickHouse(t)
 	seedClickHouseCheck(t, addr)
 	const grow = "INSERT INTO big SELECT number, concat('v', toString(number)) FROM numbers(200000, 9800000)"
 	if err := chRun(t, dialClickHouse(t, addr), grow, nil); err != nil {
