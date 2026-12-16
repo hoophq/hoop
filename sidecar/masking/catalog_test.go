@@ -155,9 +155,9 @@ func TestDefaults(t *testing.T) {
 	}
 }
 
-// SSH masking is opt-in: a template, not a default, with the one strategy an
-// SSH lane accepts.
-func TestSSHMaskingIsATemplate(t *testing.T) {
+// SSH masking is opt-in and written by hand: no default and no template runs
+// on an SSH lane.
+func TestSSHHasNoDefaultOrTemplate(t *testing.T) {
 	if _, ok := masking.Default("ssh"); ok {
 		t.Fatal("ssh has a default")
 	}
@@ -166,12 +166,10 @@ func TestSSHMaskingIsATemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tpl := range c.Templates {
-		if tpl.ID == "ssh-sensitive-data" {
-			if tpl.Default || tpl.Sidecar.Rules[0].Strategy != "mask" {
-				t.Errorf("ssh template = default %v, strategy %q", tpl.Default, tpl.Sidecar.Rules[0].Strategy)
+		for _, p := range tpl.Protocols {
+			if p == "ssh" {
+				t.Errorf("template %s runs on ssh", tpl.ID)
 			}
-			return
 		}
 	}
-	t.Error("no ssh-sensitive-data template")
 }

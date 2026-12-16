@@ -40,7 +40,7 @@ one mask rule per sidecar, and a rule can name many types.
 | Protocol | Default | Why |
 |---|---|---|
 | Postgres, MySQL, SQL Server, Oracle, ClickHouse, MongoDB, HTTP | `hoop-default`, strategy `redact` | The agent sees `[REDACTED:CREDIT_CARD]`, so it knows what was there and can explain it. It also fails towards showing less. |
-| SSH | None. The gallery offers `ssh-sensitive-data` (strategy `mask`) | SSH masking refuses an upload that holds a match and transfers over 64 MiB, closes the stream on a match with non-ASCII text, and can miss a value split across terminal reads. An admin opts in knowing that. |
+| SSH | None, and no template. An admin writes an SSH mask rule (strategy `mask`) | SSH masking refuses an upload that holds a match and transfers over 64 MiB, closes the stream on a match with non-ASCII text, and can miss a value split across terminal reads. An admin opts in knowing that. |
 | gRPC, Spanner | None | They mask only through `grpc.descriptors`, which no default can supply. |
 | MCP, ICA | None | They do not mask. |
 
@@ -115,7 +115,7 @@ None of them is bound by default. Each one fits one market.
   masked column as a number gets text. The admin can change the strategy.
 - No country id by default. A Brazilian customer adds the Brazil template.
 - SSH gets no default. Its masking can refuse ordinary transfers, so a new
-  SSH listener is not masked until an admin adds `ssh-sensitive-data`.
+  SSH listener is not masked until an admin writes an SSH mask rule.
 
 ## Gaps and open questions
 
