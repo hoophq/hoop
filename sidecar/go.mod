@@ -21,7 +21,7 @@ module github.com/hoophq/hoop/sidecar
 
 go 1.26.12
 
-require github.com/hoophq/libhoop v0.0.0-20261215200824-4557048d62cc
+require github.com/hoophq/libhoop v0.0.0-20261216151357-2c914a336e43
 
 require (
 	github.com/ClickHouse/ch-go v0.71.0 // indirect
