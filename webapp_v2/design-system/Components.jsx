@@ -56,7 +56,7 @@ function Buttons() {
   return (
     <Section
       title="Buttons"
-      description="Six variants, two sizes, two shapes. Pick one of each to see the button, the JSX that writes it and what the browser draws. Hover an option to preview it."
+      description="Seven variants, two sizes, two shapes. Pick one of each to see the button, the JSX that writes it and what the browser draws. Hover an option to preview it."
     >
       <ButtonPlayground />
 
