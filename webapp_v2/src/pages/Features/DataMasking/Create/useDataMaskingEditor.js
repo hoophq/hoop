@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react'
 import { useSidecarStore } from '@/stores/useSidecarStore'
+import { useUserStore } from '@/stores/useUserStore'
 import { showSnackbar } from '@/utils/snackbar'
 import { maskingAgentBlockers } from '@/utils/ruleSupport'
 import { DEFAULT_KEEP_LAST, MASK_STRATEGIES, SSH_ONLY_STRATEGY } from '@/pages/sidecarRuleVocabulary'
 import { useDataMaskingStore } from '../store'
 import { normalizeEntityName, rulesToSave, scoreToPercent, targetProtocols } from '../helpers'
+import { hasMaskingAgentHalf } from '@/utils/ruleTraffic'
 
 const newKey = () => Math.random().toString(36).slice(2)
 
@@ -53,8 +55,11 @@ const agentEntities = (rules) =>
 // Whether the stored agent entity groups are what the loaded list writes.
 // They differ when the API or Terraform set the two halves apart; saving
 // then rewrites the agent half, which the form says before it does.
+// A rule with no agent half at all (the sidecar default, a gallery template)
+// runs on sidecars only: nothing was set apart, so there is nothing to say.
 function agentHalfDiffersFrom(stored, rules) {
   if (!stored?.sidecar_spec?.rules) return false
+  if (!hasMaskingAgentHalf(stored)) return false
   const have = (stored.supported_entity_types ?? []).map((e) =>
     JSON.stringify({ name: e.name, entity_types: e.entity_types ?? e.values ?? [] }),
   )
@@ -82,6 +87,13 @@ function rulesToSpec(rules, sshBound) {
   return { rules: out }
 }
 
+// The free plan's one-entity limit is the agent half's. A rule that started
+// sidecar-only writes one only because agents were bound to it.
+export const entityLimitHint = (sidecarOnly) =>
+  sidecarOnly
+    ? 'With agent connections or attributes bound, the free plan takes one entity type per rule. Keep one type, or remove those bindings to keep it sidecar-only.'
+    : 'The free plan takes one entity type per rule. Keep one type.'
+
 // Shared by the rule page and the sidecar dialog. `targets` seeds a new rule's listeners.
 export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed = [], onSaved, onDeleted }) {
   const submitting = useDataMaskingStore((s) => s.submitting)
@@ -96,13 +108,24 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
   const [attributes, setAttributes] = useState(stored?.attributes ?? [])
   const [targets, setTargets] = useState(stored?.sidecar_targets ?? seed)
   const [rules, setRules] = useState(() => loadRules(stored))
-  const [agentHalfDiffers] = useState(() => agentHalfDiffersFrom(stored, rules))
+  const [storedDiffers] = useState(() => agentHalfDiffersFrom(stored, rules))
+  // A rule with a sidecar half and no agent half (the default, a gallery
+  // template) is sidecar-only: saving it writes no agent half until the admin
+  // binds a connection or an attribute, so the free plan's one-entity limit,
+  // which is the agent half's, does not apply to it.
+  const [sidecarOnly] = useState(() => stored?.sidecar_spec != null && !hasMaskingAgentHalf(stored))
   const [customEntities, setCustomEntities] = useState(
     () => stored?.custom_entity_types?.map((c) => ({ key: newKey(), name: c.name, regex: c.regex })) ?? [],
   )
   // Percent, '' = unset. A new rule starts at 85, also without agents: an agent bound
   // later reads an unset value as 0.5. A stored or template rule keeps its own value.
-  const [scoreThreshold, setScoreThreshold] = useState(() => (stored ? scoreToPercent(stored.score_threshold) : 85))
+  const [scoreThreshold, setThresholdValue] = useState(() => (stored ? scoreToPercent(stored.score_threshold) : 85))
+  // A field the admin cleared stays clear: blank means no confidence filter.
+  const [thresholdTouched, setThresholdTouched] = useState(false)
+  const setScoreThreshold = (v) => {
+    setThresholdTouched(true)
+    setThresholdValue(v)
+  }
 
   const protocols = useMemo(() => targetProtocols(targets, sidecars), [targets, sidecars])
   // An ssh lane masks bytes in place, so only the length-preserving strategy is offered.
@@ -114,12 +137,27 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
   // Rules the agent cannot run. One of them empties the agent's entity list.
   const agentBlocked = useMemo(() => rules.filter((r) => maskingAgentBlockers(r).length > 0), [rules])
   const agentBound = connectionIds.length > 0 || attributes.length > 0
+  const writesAgentHalf = !sidecarOnly || agentBound
+  // A sidecar-only rule that gains an agent half shows, and saves, the
+  // new-rule 85 until the admin edits the field.
+  const effectiveThreshold =
+    scoreThreshold === '' && !thresholdTouched && sidecarOnly && writesAgentHalf ? 85 : scoreThreshold
+  const isFreeLicense = useUserStore((s) => s.isFreeLicense)
+  // The free plan's agent half takes one entity type per rule.
+  const maxEntities = isFreeLicense && writesAgentHalf ? 1 : undefined
+  // Saving a sidecar-only rule bound to agents adds the agent half: say so.
+  const agentHalfDiffers = storedDiffers || (sidecarOnly && agentBound)
 
   const canSubmit = name.trim() !== '' && !submitting
 
   const save = async () => {
     if (!canSubmit) return false
     const checked = rulesToSave(rules, customEntities)
+    const over = maxEntities ? rules.findIndex((r) => r.match !== 'columns' && r.entities.length > maxEntities) : -1
+    if (over !== -1) {
+      showSnackbar({ level: 'error', text: `Rule ${over + 1}: ${entityLimitHint(sidecarOnly)}` })
+      return false
+    }
     if (checked.error) {
       showSnackbar({ level: 'error', text: checked.error })
       return false
@@ -132,7 +170,7 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
       description,
       connection_ids: connectionIds,
       attributes,
-      supported_entity_types: agentEntities(named),
+      supported_entity_types: writesAgentHalf ? agentEntities(named) : [],
       custom_entity_types: custom.map((c) => ({
         name: normalizeEntityName(c.name),
         regex: c.regex.trim(),
@@ -141,7 +179,9 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
       sidecar_spec: spec,
       sidecar_targets: targets,
     }
-    if (scoreThreshold !== '') payload.score_threshold = Number(scoreThreshold) / 100
+    if (effectiveThreshold !== '') payload.score_threshold = Number(effectiveThreshold) / 100
+    // Cleared by the admin: no cutoff. An absent value reads as 0.5 on the agent.
+    else if (thresholdTouched && writesAgentHalf) payload.score_threshold = 0
     const { ok, error } = isEdit ? await updateRule(id, payload) : await createRule(payload)
     if (ok) {
       showSnackbar({ level: 'success', text: isEdit ? 'Rule updated.' : 'Rule created.' })
@@ -179,7 +219,7 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
     setRules,
     customEntities,
     setCustomEntities,
-    scoreThreshold,
+    scoreThreshold: effectiveThreshold,
     setScoreThreshold,
     strategies,
     sshBound,
@@ -187,6 +227,9 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
     agentBlocked,
     agentBound,
     agentHalfDiffers,
+    writesAgentHalf,
+    sidecarOnly,
+    maxEntities,
     canSubmit,
     submitting,
     save,

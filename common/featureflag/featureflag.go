@@ -145,6 +145,13 @@ var catalog = map[string]Flag{
 		Stability:   StabilityExperimental,
 		Components:  []Component{ComponentGateway},
 	},
+	"experimental.sidecar_default_masking": {
+		Name:        "experimental.sidecar_default_masking",
+		Description: "Bind Hoop's default data masking rule (emails, phone numbers, cards, bank accounts and credentials) to each new sidecar listener. When off, new listeners get no mask rule; listeners that already have the default keep it.",
+		Default:     true,
+		Stability:   StabilityExperimental,
+		Components:  []Component{ComponentGateway},
+	},
 	"experimental.sidecar_stream_chunks": {
 		Name:        "experimental.sidecar_stream_chunks",
 		Description: "Write each batch of sidecar session events as a new row instead of rewriting the whole session stream, so a batch takes the same time at the end of a long session as at its start. When off, new sessions rewrite the stream on each batch; a session that already has rows keeps writing rows, so its entries stay in order. Session pages and downloads read both layouts.",

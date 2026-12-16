@@ -16597,6 +16597,11 @@ const docTemplate = `{
                         "pii"
                     ]
                 },
+                "catalog_default": {
+                    "description": "True on a catalog default mask rule the control plane bound to a new\nlistener, while its sidecar rules are unedited. The free plan does not\ncount it toward its one rule.",
+                    "type": "boolean",
+                    "readOnly": true
+                },
                 "connection_ids": {
                     "description": "The connections that this rule applies to",
                     "type": "array",
@@ -16641,6 +16646,11 @@ const docTemplate = `{
                     "description": "The minimal detection score threshold for the entities to be masked.",
                     "type": "number",
                     "example": 0.6
+                },
+                "sidecar_default": {
+                    "description": "True when the sidecar half is the catalog default's, unedited. Another\nmask rule bound to the same listener displaces it there.",
+                    "type": "boolean",
+                    "readOnly": true
                 },
                 "sidecar_spec": {
                     "description": "SidecarSpec is this rule in the SIDECAR's own vocabulary, which the\ngateway's fields above do not share: entities OR column names, a strategy (redact, mask,\npartial, hash) and a keep_last. It holds the mask block the listener\nreceives: {\"rules\": [...]}.\n\nOmitted on a rule no sidecar runs.",

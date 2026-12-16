@@ -166,11 +166,11 @@ func datamaskingCreateHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 	}
 
 	if sc.GetLicenseType() == license.OSSType {
-		rules, err := models.ListDataMaskingRules(sc.GetOrgID())
+		counted, err := apigdatamasking.CountedOSSRules(sc.GetOrgID(), "")
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed listing data masking rules: %w", err)
 		}
-		if len(rules) >= 1 {
+		if counted >= 1 {
 			return errResult("data masking rules are limited to 1 rule in the OSS version"), nil, nil
 		}
 		if err := apigdatamasking.ValidateOSSLimits(payload); err != nil {
@@ -250,6 +250,20 @@ func datamaskingUpdateHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 	if sc.GetLicenseType() == license.OSSType {
 		if err := apigdatamasking.ValidateOSSLimits(payload); err != nil {
 			return errResult(err.Error()), nil, nil
+		}
+		// An edit that turns an uncounted default into the admin's own rule
+		// must fit the limit, as a new rule must (the REST Put holds the same).
+		if services.IsUnchangedDefaultMask(existing) && !services.IsUnchangedDefaultMask(&models.DataMaskingRule{
+			Name: existing.Name, SidecarSpec: existing.SidecarSpec, ScoreThreshold: args.ScoreThreshold,
+			SupportedEntityTypes: supported, CustomEntityTypes: custom,
+		}) {
+			counted, err := apigdatamasking.CountedOSSRules(sc.GetOrgID(), existing.ID)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed listing data masking rules: %w", err)
+			}
+			if counted >= 1 {
+				return errResult("data masking rules are limited to 1 rule in the OSS version"), nil, nil
+			}
 		}
 	}
 	attributes := []string(existing.Attributes)

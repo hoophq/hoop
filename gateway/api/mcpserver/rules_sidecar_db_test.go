@@ -10,6 +10,7 @@ import (
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/services"
 	"github.com/hoophq/hoop/sidecar/daemon"
+	"github.com/hoophq/hoop/sidecar/masking"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 )
@@ -216,4 +217,37 @@ func must(res *mcp.CallToolResult, _ any, err error) *mcp.CallToolResult {
 		panic(err)
 	}
 	return res
+}
+
+// On the free plan an unedited default does not count, and an edit through
+// MCP that makes it the admin's own rule must fit the limit, as REST Put.
+func TestDataMaskingUpdateCountsAnEditedDefaultOnTheFreePlan(t *testing.T) {
+	ctx := withStorageContext(context.Background(), startMirrorsDB(t))
+	tpl, ok := masking.Default("postgres")
+	require.True(t, ok)
+	spec, err := json.Marshal(tpl.Sidecar)
+	require.NoError(t, err)
+	def, err := models.CreateDataMaskingRule(&models.DataMaskingRule{
+		ID: uuid.NewString(), OrgID: mirrorsTestOrgID, Name: tpl.ID, SidecarSpec: spec,
+	})
+	require.NoError(t, err)
+	require.True(t, services.IsUnchangedDefaultMask(def))
+
+	// The default alone: the edit fits the one rule the free plan allows.
+	res, _, err := datamaskingUpdateHandler(ctx, nil, datamaskingUpdateInput{ID: def.ID, Description: "kept"})
+	require.NoError(t, err)
+	require.False(t, res.IsError, resultText(t, res))
+
+	_, err = models.CreateDataMaskingRule(&models.DataMaskingRule{
+		ID: uuid.NewString(), OrgID: mirrorsTestOrgID, Name: "own", SidecarSpec: json.RawMessage(maskSpec),
+	})
+	require.NoError(t, err)
+
+	res, _, err = datamaskingUpdateHandler(ctx, nil, datamaskingUpdateInput{
+		ID:                   def.ID,
+		SupportedEntityTypes: []supportedEntityTypesEntry{{Name: "PII", EntityTypes: []string{"EMAIL_ADDRESS"}}},
+	})
+	require.NoError(t, err)
+	require.True(t, res.IsError, "an edited default counts next to the admin's own rule")
+	require.Contains(t, resultText(t, res), "limited to 1 rule")
 }

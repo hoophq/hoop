@@ -19,6 +19,7 @@ import (
 	"github.com/hoophq/hoop/sidecar/daemon"
 	"github.com/hoophq/hoop/sidecar/guardrails"
 	"github.com/hoophq/hoop/sidecar/inspect"
+	"github.com/hoophq/hoop/sidecar/masking"
 	"github.com/hoophq/hoop/sidecar/pii/alcatraz"
 	"github.com/hoophq/hoop/sidecar/policy"
 )
@@ -262,16 +263,14 @@ func newDraft(id string, m machine) (*draft, error) {
 	// binds to a new listener (sidecar/guardrails/templates.json). grpc has
 	// none: its methods are the service's own, so no rule fits every one.
 	d.rules = guardrails.DefaultRules(d.protocol)
-	// grpc and spanner mask only through grpc.descriptors, which no
-	// default can supply. An mcp lane does not mask yet.
-	switch d.protocol {
-	case "grpc", "spanner", "mcp":
-	case "ssh":
-		// An ssh lane rewrites bytes in place, so the replacement must be
-		// as long as the value: mask is the one strategy it carries.
-		d.masks = []alcatraz.Rule{{Name: "emails", Entities: []string{"EMAIL_ADDRESS"}, Strategy: alcatraz.StrategyMask}}
-	default:
-		d.masks = []alcatraz.Rule{{Name: "emails", Entities: []string{"EMAIL_ADDRESS"}, Strategy: alcatraz.StrategyRedact}}
+	// The default mask rule is the catalog's, the same one the control plane
+	// binds to a new listener (sidecar/masking/templates.json). grpc and
+	// spanner mask only through grpc.descriptors, which no default can
+	// supply. ssh has none and no template: an admin writes its mask rule.
+	if raw := masking.DefaultRules(d.protocol); raw != nil {
+		if err := json.Unmarshal(raw, &d.masks); err != nil {
+			return nil, fmt.Errorf("default mask rule for %s: %w", d.protocol, err)
+		}
 	}
 
 	provider := m.provider
@@ -592,6 +591,9 @@ func (d *draft) masksSummary() string {
 	}
 	r := d.masks[0]
 	what := strings.Join(r.Entities, ", ")
+	if len(r.Entities) > 3 {
+		what = fmt.Sprintf("%s +%d", strings.Join(r.Entities[:3], ", "), len(r.Entities)-3)
+	}
 	if len(r.Columns) > 0 {
 		what = "columns " + strings.Join(r.Columns, ", ")
 	}
