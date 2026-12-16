@@ -45,6 +45,21 @@ func ComposeSidecarConfigurationFrom(sc *models.Sidecar, bound models.SidecarBou
 	return foldSidecarRules(daemon.Config(sc.Configuration), bound.Guardrails, bound.Masking, bound.Analyzers)
 }
 
+// ComposeSidecarConfigurationWith is ComposeSidecarConfiguration over rules
+// the caller resolved: the bound ones and those the sidecar's attributes
+// reach, as the handshake serves them.
+func ComposeSidecarConfigurationWith(db *gorm.DB, sc *models.Sidecar, bound models.SidecarBoundRules) (daemon.Config, error) {
+	orgID, err := uuid.Parse(sc.OrgID)
+	if err != nil {
+		return daemon.Config(sc.Configuration), fmt.Errorf("failed parsing the sidecar organization id: %w", err)
+	}
+	composed, err := foldSidecarRules(daemon.Config(sc.Configuration), bound.Guardrails, bound.Masking, bound.Analyzers)
+	if err != nil {
+		return composed, err
+	}
+	return composeRuleLibrary(db, orgID, composed)
+}
+
 // ErrSidecarRulesUnavailable marks a composition that could not be ATTEMPTED,
 // as opposed to one the rules make impossible.
 //

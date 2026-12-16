@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/sidecar/daemon"
@@ -32,6 +33,9 @@ const (
 	AttributeRuleNeedsUpgrade = "needs_upgrade"
 	// The sidecar's configuration names no AI model to classify with.
 	AttributeRuleNoAIModel = "no_ai_model"
+	// Another mask rule on the listener masks an entity or column this one
+	// names. The sidecar refuses two rules for one, so the first one wins.
+	AttributeRuleMaskOverlap = "mask_overlap"
 )
 
 // AttributeRuleSkip is one listener that does not run a rule, and why.
@@ -167,6 +171,11 @@ func ResolveSidecarAttributeRules(sc *models.Sidecar, hand models.SidecarBoundRu
 			continue
 		}
 
+		if kind == SidecarRuleMask && maskOverlaps(merged.Masking, r.ListenerName, r.Spec) {
+			skip(AttributeRuleMaskOverlap)
+			continue
+		}
+
 		b := models.BoundRule{RuleName: r.RuleName, ListenerName: r.ListenerName, Spec: r.Spec}
 		trial := merged
 		switch kind {
@@ -206,6 +215,53 @@ func ResolveSidecarAttributeRules(sc *models.Sidecar, hand models.SidecarBoundRu
 		o.Listeners = appendOnce(o.Listeners, r.ListenerName)
 	}
 	return merged, outcomes
+}
+
+// maskOverlaps reports whether spec names an entity or a column that a mask
+// rule already bound to the listener names. The sidecar's masker refuses a
+// set where two rules claim one, and a refused set masks nothing.
+func maskOverlaps(bound []models.BoundRule, listener string, spec json.RawMessage) bool {
+	claims := func(raw json.RawMessage) []string {
+		var block struct {
+			Rules []struct {
+				Entity   string   `json:"entity"`
+				Entities []string `json:"entities"`
+				Columns  []string `json:"columns"`
+			} `json:"rules"`
+		}
+		if json.Unmarshal(raw, &block) != nil {
+			return nil
+		}
+		var out []string
+		for _, r := range block.Rules {
+			if len(r.Columns) > 0 {
+				for _, c := range r.Columns {
+					out = append(out, "c/"+strings.ToLower(strings.TrimSpace(c)))
+				}
+				continue
+			}
+			for _, e := range append(r.Entities, r.Entity) {
+				if e != "" {
+					out = append(out, "e/"+e)
+				}
+			}
+		}
+		return out
+	}
+	taken := map[string]bool{}
+	for _, b := range bound {
+		if b.ListenerName == listener {
+			for _, c := range claims(b.Spec) {
+				taken[c] = true
+			}
+		}
+	}
+	for _, c := range claims(spec) {
+		if taken[c] {
+			return true
+		}
+	}
+	return false
 }
 
 // sidecarRuleKinds maps the kind a rule row carries to the binding kind. An

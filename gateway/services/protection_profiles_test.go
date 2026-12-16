@@ -236,6 +236,10 @@ func TestPackRulesRunOnSidecars(t *testing.T) {
 			if block.ApprovalRule != "" && !slices.Contains(spec.AccessRules, block.ApprovalRule) {
 				t.Errorf("profile %q: analyzer %q files under %q, which the pack does not create", id, a, block.ApprovalRule)
 			}
+			// The sidecar review endpoint takes only a sidecar rule.
+			if got := protectionAccessRuleCatalog[block.ApprovalRule].AccessType; got != models.AccessTypeSidecar {
+				t.Errorf("profile %q: analyzer %q files under a %q rule, want sidecar", id, a, got)
+			}
 		}
 	}
 }

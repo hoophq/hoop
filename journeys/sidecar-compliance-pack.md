@@ -47,9 +47,10 @@ organization, not one per sidecar.
 What a pack runs on a sidecar: its guardrails for the listener's protocol
 (SQL, MongoDB, SSH, HTTP, MCP, gRPC), its Data Masking rule (masked in place,
 with the entity types every sidecar detects without the NER model), and its
-AI Analyzer rule where the sidecar has an AI model (held levels file under the
-pack's command approval rule). Access rules (JIT, command approval) set
-gateway access and stay `agent_only`.
+AI Analyzer rule where the sidecar has an AI model (a held statement files
+under `Hoop-Sidecar_approval`, a sidecar rule: admins, one approval). Access
+rules (JIT, command approval) set gateway access and stay `agent_only`; the
+sidecar approval rule ties to no attribute, so it is not listed.
 
 Skip reasons: `not_for_protocol` (template written for other protocols,
 checked first; the feature cards leave these out and the pack panel counts
@@ -57,7 +58,9 @@ them), `agent_only` (no sidecar half: access rules, and templates only a
 gateway agent runs), `config_file`, `refused_on_listener` (the sidecar's own
 checks), `analyzer_conflict` (one analyzer rule per lane), `no_ai_model` (the
 sidecar names no AI model), `over_plan_limit`, `mask_in_config` (the listener
-masks by its config; a served mask block would replace it), `needs_upgrade`
+masks by its config; a served mask block would replace it), `mask_overlap`
+(another mask on the listener claims one of its entities or columns; the
+sidecar refuses two), `needs_upgrade`
 (the sidecar's build cannot read the rule).
 
 ## Must stay true
@@ -70,6 +73,8 @@ masks by its config; a served mask block would replace it), `needs_upgrade`
 | Update pack on a pre-template pack tags the sidecars created then; a later opt-out stays. | `gateway/api/sidecar/compliancepack_db_test.go` |
 | A pack mask rule does not replace a listener's own masking; an older build gets the rest of its rules. | `gateway/services/sidecarattributes_test.go` |
 | Every pack mask and analyzer rule has a sidecar half the sidecar accepts; masks name only `pii.NoModelEntities`. | `gateway/services/protection_profiles_test.go`, `sidecar/pii/alcatraz/nomodel_test.go` |
+| A pack analyzer's hold files under a sidecar approval rule, checked against the served document; a missing pack rule or link reads outdated. | `gateway/api/sidecar/compliancepack_db_test.go` |
+| A pack mask never claims an entity or column another mask on the listener claims. | `gateway/services/sidecarattributes_test.go` |
 | A pack runs its HTTP guardrail and mask on an HTTP sidecar; a pack applied before the sidecar halves is outdated, then fixed. | `gateway/api/sidecar/compliancepack_db_test.go` |
 | A pack keeps the protocol default for new listeners. | `gateway/api/sidecar/compliancepack_db_test.go` |
 | A pack applied before the templates reads outdated; applying it again fixes it. | `gateway/api/sidecar/compliancepack_db_test.go` |

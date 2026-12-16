@@ -172,6 +172,31 @@ func TestAPackMaskRuleKeepsTheConfigMasking(t *testing.T) {
 	}
 }
 
+// The sidecar refuses two mask rules for one entity, so a pack mask that
+// claims an entity a bound mask claims is skipped: the bound one keeps it.
+func TestAPackMaskSkipsAnEntityAnotherMaskOwns(t *testing.T) {
+	lic := json.RawMessage(licensetest.Document(t, licensetest.Enterprise()))
+	sc := attrSidecar(false, pg("appdb"), pg("other"))
+	hand := models.SidecarBoundRules{Masking: []models.BoundRule{
+		{RuleName: "emails", ListenerName: "appdb", Spec: json.RawMessage(`{"rules":[{"name":"x","entities":["EMAIL_ADDRESS"],"strategy":"redact"}]}`)},
+	}}
+	pack := `{"rules":[{"name":"p","entities":["PHONE_NUMBER","EMAIL_ADDRESS"],"strategy":"mask"}]}`
+	rows := []models.SidecarAttributeRuleRow{
+		row("datamasking", "appdb", "pack-mask", pack),
+		row("datamasking", "other", "pack-mask", pack),
+	}
+	merged, out := ResolveSidecarAttributeRules(sc, hand, rows, lic, currentBuild)
+	if got := skipReasons(out, "pack-mask"); len(got) != 1 || got[0] != AttributeRuleMaskOverlap {
+		t.Errorf("skipped = %v, want [%s] on appdb", got, AttributeRuleMaskOverlap)
+	}
+	if len(merged.Masking) != 2 || merged.Masking[1].ListenerName != "other" {
+		t.Errorf("merged masking = %+v, want emails on appdb and pack-mask on other", merged.Masking)
+	}
+	if _, err := foldSidecarRules(daemon.Config(sc.Configuration), nil, merged.Masking, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A rule an older build cannot read is skipped on that build, so the
 // sidecar still gets the rest of its document.
 func TestAnOlderSidecarSkipsWhatItCannotRead(t *testing.T) {

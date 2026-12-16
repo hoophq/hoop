@@ -2224,7 +2224,7 @@ type SidecarAttributeRule struct {
 type SidecarAttributeRuleSkip struct {
 	// The listener; every listener when the reason is agent_only or config_file
 	Listener string `json:"listener" example:"appdb"`
-	// agent_only, config_file, not_for_protocol, refused_on_listener, analyzer_conflict, over_plan_limit, mask_in_config, needs_upgrade or no_ai_model
+	// agent_only, config_file, not_for_protocol, refused_on_listener, analyzer_conflict, over_plan_limit, mask_in_config, needs_upgrade, no_ai_model or mask_overlap
 	Reason string `json:"reason" example:"agent_only"`
 }
 

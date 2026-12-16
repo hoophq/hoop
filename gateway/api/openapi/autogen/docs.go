@@ -22547,7 +22547,7 @@ const docTemplate = `{
                     "example": "appdb"
                 },
                 "reason": {
-                    "description": "agent_only, config_file, not_for_protocol, refused_on_listener, analyzer_conflict, over_plan_limit, mask_in_config, needs_upgrade or no_ai_model",
+                    "description": "agent_only, config_file, not_for_protocol, refused_on_listener, analyzer_conflict, over_plan_limit, mask_in_config, needs_upgrade, no_ai_model or mask_overlap",
                     "type": "string",
                     "example": "agent_only"
                 }

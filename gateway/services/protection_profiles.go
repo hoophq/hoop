@@ -107,6 +107,18 @@ func ProtectionProfileOutdated(db *gorm.DB, orgID uuid.UUID, profile *string) (b
 	for _, name := range spec.Analyzers {
 		want["a/"+name] = json.RawMessage(protectionAnalyzerCatalog[name].SidecarSpecJSON)
 	}
+	// The pack's sidecar approval rule must exist as a sidecar rule, or a
+	// held statement is refused.
+	var sidecarRules []string
+	for _, name := range spec.AccessRules {
+		if protectionAccessRuleCatalog[name].AccessType == models.AccessTypeSidecar {
+			sidecarRules = append(sidecarRules, name)
+			want["r/"+name] = nil
+		}
+	}
+	if len(sidecarRules) == 0 {
+		sidecarRules = []string{""}
+	}
 	var halves []struct {
 		Key         string
 		SidecarSpec json.RawMessage
@@ -119,18 +131,30 @@ func ProtectionProfileOutdated(db *gorm.DB, orgID uuid.UUID, profile *string) (b
 		SELECT 'a/' || r.name, r.sidecar_spec
 		FROM private.ai_session_analyzer_rules_attributes a
 		JOIN private.ai_session_analyzer_rules r ON r.org_id = a.org_id AND r.name = a.analyzer_rule_name
-		WHERE a.org_id = @org AND a.attribute_name = @attr AND r.managed_by = @hoop`,
+		WHERE a.org_id = @org AND a.attribute_name = @attr AND r.managed_by = @hoop
+		UNION ALL
+		SELECT 'r/' || r.name, NULL
+		FROM private.access_request_rules r
+		WHERE r.org_id = @org AND r.name IN @rules AND r.access_type = @sidecar`,
 		sql.Named("org", orgID), sql.Named("attr", spec.AttributeName),
-		sql.Named("hoop", ProtectionProfileManagedBy)).Scan(&halves).Error
+		sql.Named("hoop", ProtectionProfileManagedBy), sql.Named("rules", sidecarRules),
+		sql.Named("sidecar", models.AccessTypeSidecar)).Scan(&halves).Error
 	if err != nil {
 		return false, err
 	}
+	// A rule or link the pack needs and the org lacks is outdated too.
+	seen := map[string]bool{}
 	for _, h := range halves {
-		if w, ok := want[h.Key]; ok && !sameRawJSON(h.SidecarSpec, w) {
+		w, ok := want[h.Key]
+		if !ok {
+			continue
+		}
+		seen[h.Key] = true
+		if !strings.HasPrefix(h.Key, "r/") && !sameRawJSON(h.SidecarSpec, w) {
 			return true, nil
 		}
 	}
-	return false, nil
+	return len(seen) < len(want), nil
 }
 
 // profileMaskSidecarSpec is the sidecar half of a pack mask: its entities,
@@ -456,6 +480,11 @@ func materializeProfile(tx *gorm.DB, orgID uuid.UUID, spec protectionProfileSpec
 		err := tx.Omit("RuleAttributes").Clauses(clause.OnConflict{DoNothing: true}).Create(rule).Error
 		if err != nil {
 			return fmt.Errorf("failed creating access request rule %q: %w", name, err)
+		}
+		// A sidecar rule targets no connection: the pack analyzer names it.
+		// Tied to the attribute it would read as a rule of every Resource.
+		if ar.AccessType == models.AccessTypeSidecar {
+			continue
 		}
 		if err := linkAttr(tx, &models.AccessRequestRuleAttribute{
 			OrgID: orgID, AttributeName: spec.AttributeName, AccessRuleName: ar.Name,

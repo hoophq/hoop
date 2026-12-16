@@ -313,6 +313,7 @@ export const ATTRIBUTE_SKIP_LABELS = {
   mask_in_config: 'Own masking',
   needs_upgrade: 'Needs upgrade',
   no_ai_model: 'Needs AI model',
+  mask_overlap: 'Already masked',
 }
 
 const ATTRIBUTE_SKIP_DETAILS = {
@@ -325,6 +326,7 @@ const ATTRIBUTE_SKIP_DETAILS = {
   mask_in_config: 'The listener masks with its own rules',
   needs_upgrade: 'Upgrade the Sidecar to run it',
   no_ai_model: 'Add an AI model to this Sidecar to run it',
+  mask_overlap: 'Another masking rule on the listener masks the same data',
 }
 
 const skipDetail = (reason) => ATTRIBUTE_SKIP_DETAILS[reason] ?? reason

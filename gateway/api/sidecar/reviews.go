@@ -1118,9 +1118,9 @@ func authorizedOPADecideLevel(db *gorm.DB, sidecar *models.Sidecar, listenerName
 	if db == nil {
 		cfg = daemon.Config(sidecar.Configuration)
 	} else {
-		composed, err := services.ComposeSidecarConfiguration(db, sidecar)
+		composed, err := servedConfiguration(db, sidecar)
 		if err != nil {
-			return nil, "", "", fmt.Errorf("failed composing the sidecar configuration: %w", err)
+			return nil, "", "", err
 		}
 		cfg = composed
 	}
@@ -1204,11 +1204,39 @@ func composedListeners(db *gorm.DB, sidecar *models.Sidecar) ([]daemon.ListenerC
 	if db == nil {
 		return sidecar.Configuration.Listeners, nil
 	}
-	composed, err := services.ComposeSidecarConfiguration(db, sidecar)
+	composed, err := servedConfiguration(db, sidecar)
 	if err != nil {
-		return nil, fmt.Errorf("failed composing the sidecar configuration: %w", err)
+		return nil, err
 	}
 	return composed.Listeners, nil
+}
+
+// servedConfiguration is the document served to this sidecar, with the rules
+// its attributes reach (a Compliance Pack analyzer) as the handshake folds
+// them. Without them a hold the pack's analyzer makes would be refused.
+func servedConfiguration(db *gorm.DB, sidecar *models.Sidecar) (daemon.Config, error) {
+	orgID, err := uuid.Parse(sidecar.OrgID)
+	if err != nil {
+		return daemon.Config{}, fmt.Errorf("failed parsing the sidecar organization id: %w", err)
+	}
+	bound, err := models.ListBoundRulesForSidecar(db, orgID, sidecar.ID)
+	if err != nil {
+		return daemon.Config{}, fmt.Errorf("failed loading the rules bound to this sidecar: %w", err)
+	}
+	rows, err := models.ListSidecarAttributeRules(db, orgID, sidecar.ID)
+	if err != nil {
+		return daemon.Config{}, fmt.Errorf("failed loading the rules this sidecar's attributes reach: %w", err)
+	}
+	licenseData, err := models.GetOrgLicenseData(db, sidecar.OrgID)
+	if err != nil {
+		return daemon.Config{}, fmt.Errorf("failed reading the license: %w", err)
+	}
+	bound, _ = resolveAttributeRules(sidecar, bound, rows, licenseData, reportedHandshake(sidecar))
+	composed, err := services.ComposeSidecarConfigurationWith(db, sidecar, bound)
+	if err != nil {
+		return daemon.Config{}, fmt.Errorf("failed composing the sidecar configuration: %w", err)
+	}
+	return composed, nil
 }
 
 // listenerHoldsForHuman returns the listener's analyzer block when it holds

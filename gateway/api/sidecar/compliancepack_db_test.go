@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/services"
+	"github.com/hoophq/hoop/sidecar/analyzer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -173,4 +174,56 @@ func TestAPackRunsOnAnHTTPSidecar(t *testing.T) {
 	outdated, err = services.ProtectionProfileOutdated(models.DB, org, &soc2)
 	require.NoError(t, err)
 	assert.False(t, outdated)
+}
+
+// A sidecar with an AI model runs the pack analyzer, and a held statement
+// files under the pack's approval rule, a sidecar rule.
+func TestAPackAnalyzerHoldsForTheSidecarApprovalRule(t *testing.T) {
+	startSwitchDB(t)
+	soc2 := services.ProtectionProfileSoc2Type2
+	applyPack(t, &soc2)
+
+	sc := newSidecar(t, "pack-analyzer")
+	w, resp := callAdmin(t, Put, http.MethodPut, sc.ID, `{"analyzer":{"provider":"anthropic","model":"m"},`+
+		`"listeners":[{"name":"api","protocol":"http","listen":"127.0.0.1:18080","upstream":"api:80"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var runs bool
+	for _, r := range resp.AttributeRules {
+		if r.RuleName == "Hoop - Review high risk" {
+			runs = len(r.Listeners) == 1
+		}
+		assert.NotEqual(t, "Hoop-Sidecar_approval", r.RuleName, "the sidecar rule targets no Resource")
+	}
+	require.True(t, runs, "the pack analyzer runs on api: %+v", resp.AttributeRules)
+
+	row, err := models.GetSidecarByNameOrID(models.DB, switchOrgID, sc.ID)
+	require.NoError(t, err)
+	rule, err := authorizedApprovalRule(models.DB, row, "api", "Hoop-Sidecar_approval")
+	require.NoError(t, err)
+	assert.Equal(t, models.AccessTypeSidecar, rule.AccessType)
+	// The pack names no level approvers, so no build files by risk level:
+	// every one files under approval_rule, and gets that rule's policy.
+	_, _, _, err = authorizedRiskLevel(models.DB, row, "api", analyzer.RiskHigh, false)
+	assert.Error(t, err)
+}
+
+// A pack missing one of its rules, or a rule's link, is outdated.
+func TestAPackMissingARuleIsOutdated(t *testing.T) {
+	startSwitchDB(t)
+	org := uuid.MustParse(switchOrgID)
+	soc2 := services.ProtectionProfileSoc2Type2
+	for _, q := range []string{
+		`DELETE FROM private.datamasking_rules_attributes WHERE org_id = ?`,
+		`DELETE FROM private.ai_session_analyzer_rules WHERE org_id = ? AND managed_by = 'hoop'`,
+		`DELETE FROM private.access_request_rules WHERE org_id = ? AND access_type = 'sidecar'`,
+	} {
+		applyPack(t, &soc2)
+		outdated, err := services.ProtectionProfileOutdated(models.DB, org, &soc2)
+		require.NoError(t, err)
+		require.False(t, outdated)
+		require.NoError(t, models.DB.Exec(q, switchOrgID).Error)
+		outdated, err = services.ProtectionProfileOutdated(models.DB, org, &soc2)
+		require.NoError(t, err)
+		assert.True(t, outdated, q)
+	}
 }
