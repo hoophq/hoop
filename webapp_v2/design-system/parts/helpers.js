@@ -44,3 +44,24 @@ export function slugify(text) {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
 }
+
+// The WCAG contrast ratio of two computed colors (rgb() or color(srgb ...)).
+// Alpha is ignored: pass opaque colors.
+export function contrast(a, b) {
+  const channels = (color) => {
+    const rgb = color.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+    if (rgb) return rgb.slice(1, 4).map((n) => Number(n) / 255);
+    const srgb = color.match(/^color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)/);
+    return srgb ? srgb.slice(1, 4).map(Number) : null;
+  };
+  const luminance = (color) => {
+    const c = channels(color);
+    if (!c) return null;
+    const [r, g, b] = c.map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const x = luminance(a);
+  const y = luminance(b);
+  if (x === null || y === null) return null;
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}

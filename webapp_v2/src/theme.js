@@ -61,8 +61,9 @@ export const TOKEN_GROUPS = {
 
 // Role tokens: a page names what a value is for, and its value is set here
 // once. `note` says when to use it; the design-system pages show it. Add a
-// token here, never in a CSS Module. The gray scale starts at Radix step 3,
-// so a CLJS `--gray-N` is not the theme's `gray-N` (CLJS_PATTERNS.md).
+// token here, never in a CSS Module. The theme's gray-N is Radix slate N+3
+// for steps 0 to 6 (gray-8 is slate 11), so a CLJS `--gray-N` is the
+// theme's gray-(N-3), not its gray-N (CLJS_PATTERNS.md).
 export const HOOP_TOKENS = {
   '--brand-navy': {
     group: 'brand',
@@ -88,17 +89,17 @@ export const HOOP_TOKENS = {
   '--hoop-surface-strong': {
     group: 'surface',
     value: 'var(--mantine-color-gray-1)',
-    note: 'A chip or a notice that sits on a subtle surface.',
+    note: 'A chip or a notice that sits on a subtle surface, or a fill stacked on a muted one (a selected row).',
   },
   '--hoop-list-radius': {
     group: 'radius',
     value: '0',
-    note: 'A list: a block of rows (components/List) or a Table. Square (brand).',
+    note: 'A Table, a SimpleTable or a List (a block of rows). Square (brand).',
   },
   '--hoop-list-border': {
     group: 'border',
     value: 'var(--mantine-color-default-border)',
-    note: 'The edge and the rows of a list (components/List) or a Table: one color.',
+    note: 'The frame of a Table, a SimpleTable or a List, and the line under a Table header.',
   },
   '--hoop-card-radius': {
     group: 'radius',
@@ -152,18 +153,18 @@ export const HOOP_TOKENS = {
   },
   '--hoop-border-subtle': {
     group: 'border',
-    value: 'var(--mantine-color-gray-1)',
+    value: 'var(--mantine-color-gray-2)',
     note: 'The outline of a card, a viewer or a bar.',
   },
   '--hoop-border-divider': {
     group: 'border',
-    value: 'var(--mantine-color-gray-0)',
+    value: 'var(--mantine-color-gray-1)',
     note: 'A line between rows of a list.',
   },
   '--hoop-text-faint': {
     group: 'text',
-    value: 'var(--mantine-color-gray-5)',
-    note: 'Tertiary text, a step lighter than dimmed: table headers, an inactive tab, a done step.',
+    value: 'var(--mantine-color-gray-7)',
+    note: 'Tertiary text, a step lighter than dimmed (4.5:1 on the page): table headers, an inactive tab, a done step.',
   },
   '--hoop-text-accent': {
     group: 'text',
@@ -192,7 +193,7 @@ export const HOOP_TOKENS = {
   },
   '--hoop-border-strong': {
     group: 'border',
-    value: 'var(--mantine-color-gray-2)',
+    value: 'var(--mantine-color-gray-4)',
     note: 'A border that must stand out: a hovered card, a waiting frame, a form panel.',
   },
   '--hoop-border-selected': {
@@ -203,7 +204,7 @@ export const HOOP_TOKENS = {
   '--hoop-surface-strong-hover': {
     group: 'surface',
     value: 'var(--mantine-color-gray-2)',
-    note: 'The hover of a strong surface (the header gray pill).',
+    note: 'The hover of a strong surface (the header gray pill): one step past it, not a jump.',
   },
   '--hoop-overlay-faint': {
     group: 'overlay',
@@ -247,7 +248,7 @@ export const HOOP_TOKENS = {
   },
   '--hoop-terminal-text': {
     group: 'terminal',
-    value: 'var(--mantine-color-gray-2)',
+    value: 'var(--mantine-color-gray-4)',
     note: 'Text on the terminal surface.',
   },
   '--hoop-terminal-border': {
@@ -267,12 +268,12 @@ export const HOOP_TOKENS = {
   },
   '--hoop-terminal-soft': {
     group: 'terminal',
-    value: 'var(--mantine-color-gray-3)',
+    value: 'var(--mantine-color-gray-5)',
     note: 'Soft terminal text.',
   },
   '--hoop-terminal-strong': {
     group: 'terminal',
-    value: 'var(--mantine-color-gray-1)',
+    value: 'var(--mantine-color-gray-2)',
     note: 'Bright terminal text.',
   },
   '--hoop-terminal-hover': {
@@ -383,11 +384,13 @@ export const HOOP_TOKENS = {
 // on white. These match the CLJS app's Radix soft text (step 11). Yellow has no
 // readable step, so its text is amber's (lead, 2026-11-03, ENG-994).
 const STATUS_TEXT = 'Readable status text: the filled shade fails WCAG AA on white.';
+const GRAY_INK =
+  'Ink of color="gray" (an icon button, an outline or light badge, a filled control): gray-7, 4.5:1 on white. The primary shade, gray-5, is a dot.';
 export const LIGHT_TOKENS = {
   '--mantine-color-body': {
     group: 'surface',
-    value: '#fcfcfd',
-    note: 'The page background: near-white (gray-0 #f0f0f3 is too tinted).',
+    value: '#fbfcfd',
+    note: 'The page background: near-white, on the gray hue (gray-0 is a hover fill, too tinted for a page).',
   },
   '--mantine-color-text': {
     group: 'text',
@@ -401,13 +404,13 @@ export const LIGHT_TOKENS = {
   },
   '--mantine-color-default-border': {
     group: 'border',
-    value: (theme) => theme.colors.gray[2],
-    note: 'The default border of Mantine components.',
+    value: (theme) => theme.colors.gray[4],
+    note: 'The default border of Mantine components, a field, a card and a list (gray-4).',
   },
   '--mantine-color-placeholder': {
     group: 'text',
-    value: '#807f8f',
-    note: 'Placeholder text in a field (gray-5).',
+    value: 'var(--mantine-color-gray-7)',
+    note: 'Placeholder text in a field (gray-7, 4.5:1 on the page).',
   },
   '--mantine-color-green-text': { group: 'text', value: 'var(--mantine-color-green-7)', note: STATUS_TEXT },
   '--mantine-color-green-light-color': { group: 'text', value: 'var(--mantine-color-green-7)', note: STATUS_TEXT },
@@ -430,6 +433,17 @@ export const LIGHT_TOKENS = {
   '--mantine-color-orange-text': { group: 'text', value: 'var(--mantine-color-orange-9)', note: STATUS_TEXT },
   '--mantine-color-orange-light-color': { group: 'text', value: 'var(--mantine-color-orange-9)', note: STATUS_TEXT },
   '--mantine-color-indigo-text': { group: 'text', value: 'var(--mantine-color-indigo-7)', note: STATUS_TEXT },
+  // Mantine draws an unshaded gray (color="gray") with gray-5, the primary
+  // shade: on this ramp a dot, about 2:1 on white. Its ink takes gray-7.
+  '--mantine-color-gray-text': { group: 'text', value: 'var(--mantine-color-gray-7)', note: GRAY_INK },
+  '--mantine-color-gray-light-color': { group: 'text', value: 'var(--mantine-color-gray-7)', note: GRAY_INK },
+  '--mantine-color-gray-outline': { group: 'text', value: 'var(--mantine-color-gray-7)', note: GRAY_INK },
+  '--mantine-color-gray-filled': { group: 'text', value: 'var(--mantine-color-gray-7)', note: GRAY_INK },
+  '--mantine-color-gray-filled-hover': {
+    group: 'text',
+    value: 'var(--mantine-color-gray-8)',
+    note: 'A filled gray control on hover: one ink step darker than gray-filled.',
+  },
 };
 
 function tokenValues(tokens, theme) {
@@ -490,8 +504,10 @@ export const theme = createTheme({
   },
 
   fontFamily: "'Inter Variable', Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', system-ui, sans-serif",
-  fontFamilyMonospace: "Menlo, Consolas, 'Bitstream Vera Sans Mono', monospace",
-  white: "#FCFCFD",
+  // JetBrains Mono, bundled in themeStyles.js; the rest is the fallback while
+  // it loads.
+  fontFamilyMonospace: "'JetBrains Mono Variable', 'JetBrains Mono', Menlo, Consolas, monospace",
+  white: "#FBFCFD",
   black: "#212529",
 
   colors: {
@@ -509,23 +525,31 @@ export const theme = createTheme({
       '#02359c'
     ],
 
-    // Slate-tinted neutral ramp (light mode), anchored on the Figma hoop/colors
-    // gray tokens (gray/0 #f0f0f3 … gray/9 #4d4d60). The Radix Slate text steps
-    // are not in this array — they are wired as semantic tokens in
-    // cssVariablesResolver:
-    //   --mantine-color-dimmed → slate11 #60646c (secondary text, icons)
-    //   --mantine-color-text   → slate12 #1c2024 (body text, headings)
+    // Slate-tinted neutral ramp (light mode): one hue (OKLCH 258, the hue of
+    // the dimmed text), chroma 0.003 to 0.013, so every step reads gray with
+    // a little blue. Two families:
+    //   0-4 fills and lines. Lightness falls 0.02 to 0.04 a step, so a fill
+    //       can stack on the one before it: 0 hover, 1 a stacked fill or the
+    //       line between rows, 2 a pressed fill or a light outline, 3 a strong
+    //       fill, 4 the border of a field, a button, a card and a list.
+    //   5-9 ink. 5 a dot or a disabled icon, 6 a quiet icon, 7 faint text and
+    //       placeholders (4.5:1 on the page), 8 = --mantine-color-dimmed,
+    //       9 strong secondary text.
+    // The steps follow the roles Mantine's own components give gray 0-6
+    // (default hover 0, menu hover 1, divider 3, checkbox border 4), so a
+    // Mantine default looks the way Mantine meant it. Body text is
+    // --mantine-color-text (#212529), off this ramp.
     gray: [
-      '#f0f0f3',
-      '#e5e5e5',
-      '#c8c8cb',
-      '#aaaab2',
-      '#90909c',
-      '#807f8f',
-      '#77778a',
-      '#666577',
-      '#5a5a6c',
-      '#4d4d60'
+      '#f2f4f6',
+      '#ebedf0',
+      '#e4e6ea',
+      '#dadde1',
+      '#cdd1d6',
+      '#afb3b9',
+      '#8f949c',
+      '#6f747b',
+      '#60646c',
+      '#4d5158'
     ],
 
     // Radix Green — success / positive feedback

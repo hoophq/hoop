@@ -115,6 +115,8 @@ with `<ByRuleTraffic>`. See `CLAUDE.md`, "Routing, gates and roles".
 | `/ai-agents-identities/new` | React | Done |
 | `/ai-agents-identities/created` | React | Done |
 | `/ai-agents-identities/:id/configure` | React | Done |
+| `/features/runbooks/setup` | React | Done (ENG-1312). `?tab=configurations` opens the Configurations tab (the CLJS runner links to it). A saved Git secret never fills an input |
+| `/features/runbooks/rules/new`, `/features/runbooks/rules/edit/:ruleId` | React | Done (ENG-1312) |
 | `/jira-templates` | React | Done |
 | `/jira-templates/new` | React | Done |
 | `/jira-templates/edit/:id` | React | Done |
@@ -160,7 +162,6 @@ with `<ByRuleTraffic>`. See `CLAUDE.md`, "Routing, gates and roles".
 /resources/:id/add-role (subtypes outside REACT_SETUP_SUBTYPES, until ENG-1427)
 /provisioning
 /features/machine-identities/*   (decision gate vs React /ai-agents-identities)
-/features/runbooks/setup, /features/runbooks/rules/*
 /integrations/authentication
 /client (SQL editor)
 /runbooks (runner)
@@ -282,7 +283,7 @@ blocks"); full props in `COMPONENTS.md`.
 - Agents page (list + create wizard)
 - Configure Role page (`/roles/:connectionName/configure`) — write-only credentials, four tabs (Details, Credentials, Terminal Access, Native Access). Backward-compat Review section deliberately omitted. Carries the CLJS features added after the migration started: `application/ssh-local` (proxy/local Connection Type radio in the SSH renderer, PR #1576), the Google Vertex AI provider for `httpproxy/claude-code` (PR #1560, gated by `experimental.claude_code_vertex`) and IAM federation for `custom/bigquery` (ENG-910).
 - Settings pages — Infrastructure, License, API Keys, Attributes, Protection Rules, Audit Logs, Experimental
-- Organization Users, Rulepacks (flag-gated), Event Routing, Data Masking, AI Agents Identities, Jira Templates (incl. the Jira integration Configuration tab)
+- Organization Users, Rulepacks (flag-gated), Event Routing, Data Masking, AI Agents Identities, Jira Templates (incl. the Jira integration Configuration tab), Runbooks Setup (rules and Git repositories; the CLJS panels stay until ENG-1320)
 - Onboarding (`/onboarding/*`): the entry check, Protection Rules, the Agent check, the catalog with the demo, the resource wizard, the providers and the AWS Connect wizard
 - AWS Connect (`/integrations/aws-connect`, `/integrations/aws-connect/setup`)
 - Toast/snackbar parity — `utils/snackbar.jsx` + `Toast.jsx` (same sonner library as CLJS)

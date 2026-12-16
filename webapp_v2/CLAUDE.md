@@ -187,6 +187,11 @@ and avoids the cycle a call from `useAuthStore` would create. Live examples:
 
 When something in `pages/[Page]/components/` starts getting reused outside the page, graduate it to `src/components/` (and update `COMPONENTS.md`).
 
+### Tables — one `Table`
+- **Every list or table of items is a `Table` or a `List`.** Never build rows by hand (a `.map` of `Paper`, `Flex`, `Group` or `Box` with borders, a hand-made header row). Two tests hold what they can see: `test/simpleTable.test.js` (no `SimpleTable` of its own) and `test/listRows.test.js` (a `List`'s rows are `List.Row`). Rows built with no `List` at all pass them, so check that yourself.
+- **`Table`** (`@/components/Table`) is the table of every page: `<Table columns>` with `Table.Row` and `Table.Cell column="…"`. A row that opens the item (`onClick`), selection (`selected`) and expandable rows (`Table.Panel`, right after its row) are its variations, not other components.
+- **`SimpleTable`** (`@/components/SimpleTable`) shows plain values only inside a `Table` (an item's facts in its panel). Outside one it throws; never pass `legacyStandalone` in a new file (`test/simpleTable.test.js`). **`List`** is a block of rows with no columns (a name, a description, one action), its rows `List.Row` (`icon` for the item's icon). Full rule: `COMPONENTS.md`, "Tables: which one".
+
 ### Layout
 - `src/layout/` = App shell infrastructure (Layout, Header, Sidebar, PageLayout, EmptyState)
 - These are not generic reusable components, but structural elements that define the app shell
@@ -439,8 +444,9 @@ var(--mantine-spacing-xs | sm | md | lg | xl)
 /* Colors come from the theme. A surface is a component (Paper variant,
    Divider, Alert, CodeSnippet) whose theme sets its color; a CSS Module names
    no color unless it draws a one-off effect. Where no component fits, use the
-   role tokens below, never gray-N (the gray scale starts at Radix step 3;
-   CLJS_PATTERNS.md has the mapping). */
+   role tokens below, never gray-N (the theme's gray is its own ramp, not
+   Radix slate, so a CLJS --gray-N has no gray-N twin; CLJS_PATTERNS.md maps
+   CLJS uses to components and tokens). */
 var(--hoop-surface-subtle | muted | strong | raised)
 var(--hoop-border-subtle | divider | strong | selected)
 var(--hoop-tint-pink | violet | indigo | green)

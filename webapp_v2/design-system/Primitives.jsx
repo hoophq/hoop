@@ -3,6 +3,7 @@ import Badge from '@/components/Badge';
 import Code from '@/components/Code';
 import Table from '@/components/Table';
 import { theme as ownTheme, HOOP_TOKENS, LIGHT_TOKENS, TOKEN_GROUPS } from '@/theme';
+import GrayScale from './GrayScale';
 import { Section, SubSection, Swatch } from './parts';
 import { useComputed } from './parts/helpers';
 import classes from './design-system.module.css';
@@ -53,8 +54,10 @@ function Colors() {
         </SimpleGrid>
       </SubSection>
 
+      <GrayScale />
+
       {own
-        .filter((name) => name !== theme.primaryColor)
+        .filter((name) => name !== theme.primaryColor && name !== 'gray')
         .map((name) => (
           <SubSection key={name} title={name}>
             <SimpleGrid cols={{ base: 5, sm: 10 }} spacing="sm">
@@ -145,37 +148,41 @@ function RoleTokens() {
   );
 }
 
+const SPACING_COLUMNS = [
+  { key: 'name', label: 'Name', width: 'minmax(0, 1fr)' },
+  { key: 'size', label: 'Size', width: 'minmax(0, 1fr)' },
+  { key: 'variable', label: 'CSS variable', width: 'minmax(0, 2fr)' },
+  { key: 'sample', label: 'Sample', width: 'minmax(0, 3fr)' },
+];
+
+// A type sample: the prop, the text, and what the browser draws.
+const TYPE_COLUMNS = [
+  { key: 'prop', label: 'Prop', width: '140px' },
+  { key: 'sample', label: 'Sample', width: 'minmax(0, 1fr)' },
+  { key: 'measure', label: 'Measure', width: '220px' },
+];
+
 function SpacingScale({ keys }) {
   return (
-    <Table>
-      <Table.Thead>
-        <Table.Tr>
-          <Table.Th>Name</Table.Th>
-          <Table.Th>Size</Table.Th>
-          <Table.Th>CSS variable</Table.Th>
-          <Table.Th w="50%">Sample</Table.Th>
-        </Table.Tr>
-      </Table.Thead>
-      <Table.Tbody>
-        {keys.map((key) => (
-          <Measured key={key} property="width">
-            {(ref, px) => (
-              <Table.Tr>
-                <Table.Td>
-                  <Code>{key}</Code>
-                </Table.Td>
-                <Table.Td>{px}</Table.Td>
-                <Table.Td>
-                  <Code>{`--mantine-spacing-${key}`}</Code>
-                </Table.Td>
-                <Table.Td>
-                  <Box ref={ref} className={classes.bar} __vars={{ '--sample-size': `var(--mantine-spacing-${key})` }} />
-                </Table.Td>
-              </Table.Tr>
-            )}
-          </Measured>
-        ))}
-      </Table.Tbody>
+    <Table columns={SPACING_COLUMNS} aria-label="Spacing scale">
+      {keys.map((key) => (
+        <Measured key={key} property="width">
+          {(ref, px) => (
+            <Table.Row>
+              <Table.Cell column="name">
+                <Code>{key}</Code>
+              </Table.Cell>
+              <Table.Cell column="size">{px}</Table.Cell>
+              <Table.Cell column="variable">
+                <Code>{`--mantine-spacing-${key}`}</Code>
+              </Table.Cell>
+              <Table.Cell column="sample">
+                <Box ref={ref} className={classes.bar} __vars={{ '--sample-size': `var(--mantine-spacing-${key})` }} />
+              </Table.Cell>
+            </Table.Row>
+          )}
+        </Measured>
+      ))}
     </Table>
   );
 }
@@ -225,55 +232,51 @@ function Typography() {
       </SimpleGrid>
 
       <SubSection title="Headings" description="Title order={1} is the page title, order={2} a section, order={3} a part of one.">
-        <Table>
-          <Table.Tbody>
-            {Object.entries(theme.headings.sizes).map(([tag, h], i) => (
-              <Table.Tr key={tag}>
-                <Table.Td w={140}>
-                  <Code>{`order={${i + 1}}`}</Code>
-                </Table.Td>
-                <Table.Td>
-                  <Title order={i + 1}>Session details</Title>
-                </Table.Td>
-                <Table.Td w={220}>
-                  <Text size="xs" ff="monospace" c="dimmed">
-                    {`${tag} · weight ${h.fontWeight} · line ${h.lineHeight}`}
-                  </Text>
-                </Table.Td>
-              </Table.Tr>
-            ))}
-          </Table.Tbody>
+        <Table columns={TYPE_COLUMNS} header={false} aria-label="Headings">
+          {Object.entries(theme.headings.sizes).map(([tag, h], i) => (
+            <Table.Row key={tag}>
+              <Table.Cell column="prop">
+                <Code>{`order={${i + 1}}`}</Code>
+              </Table.Cell>
+              <Table.Cell column="sample">
+                <Title order={i + 1}>Session details</Title>
+              </Table.Cell>
+              <Table.Cell column="measure">
+                <Text size="xs" ff="monospace" c="dimmed">
+                  {`${tag} · weight ${h.fontWeight} · line ${h.lineHeight}`}
+                </Text>
+              </Table.Cell>
+            </Table.Row>
+          ))}
         </Table>
       </SubSection>
 
       <SubSection title="Text sizes" description={'Text size="…". md is the body default. c="dimmed" is secondary text.'}>
-        <Table>
-          <Table.Tbody>
-            {Object.keys(theme.fontSizes).map((size) => (
-              <Measured key={size} property="fontSize">
-                {(ref, px) => (
-                  <Table.Tr>
-                    <Table.Td w={140}>
-                      <Code>{`size="${size}"`}</Code>
-                    </Table.Td>
-                    <Table.Td>
-                      <Text ref={ref} size={size}>
-                        Grant access to pg-prod
-                      </Text>
-                      <Text size={size} c="dimmed">
-                        Secondary text in the same size
-                      </Text>
-                    </Table.Td>
-                    <Table.Td w={220}>
-                      <Text size="xs" ff="monospace" c="dimmed">
-                        {`${px} · line ${theme.lineHeights[size]}`}
-                      </Text>
-                    </Table.Td>
-                  </Table.Tr>
-                )}
-              </Measured>
-            ))}
-          </Table.Tbody>
+        <Table columns={TYPE_COLUMNS} header={false} aria-label="Text sizes">
+          {Object.keys(theme.fontSizes).map((size) => (
+            <Measured key={size} property="fontSize">
+              {(ref, px) => (
+                <Table.Row>
+                  <Table.Cell column="prop">
+                    <Code>{`size="${size}"`}</Code>
+                  </Table.Cell>
+                  <Table.Cell column="sample">
+                    <Text ref={ref} size={size}>
+                      Grant access to pg-prod
+                    </Text>
+                    <Text size={size} c="dimmed">
+                      Secondary text in the same size
+                    </Text>
+                  </Table.Cell>
+                  <Table.Cell column="measure">
+                    <Text size="xs" ff="monospace" c="dimmed">
+                      {`${px} · line ${theme.lineHeights[size]}`}
+                    </Text>
+                  </Table.Cell>
+                </Table.Row>
+              )}
+            </Measured>
+          ))}
         </Table>
       </SubSection>
     </Section>

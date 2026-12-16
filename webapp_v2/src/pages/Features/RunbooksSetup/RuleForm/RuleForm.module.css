@@ -1,0 +1,10 @@
+/* The header grows a separator once it detaches from the sentinel above it.
+   Transparent up front so it never shifts by a pixel. */
+.stickyHeader {
+  z-index: 10;
+  border-bottom: 1px solid transparent;
+}
+
+.stickyHeader[data-scrolled] {
+  border-bottom-color: var(--mantine-color-default-border);
+}

@@ -13,7 +13,7 @@ export function FileAnalyzerRulesError({ onRetry }) {
       icon={TriangleAlert}
       tone="warning"
       action={
-        <Button variant="light" size="xs" flex="0 0 auto" onClick={onRetry}>
+        <Button variant="secondary" size="sm" flex="0 0 auto" onClick={onRetry}>
           Try again
         </Button>
       }
@@ -67,7 +67,7 @@ export default function FileAnalyzerRules({ rules }) {
                 </Text>
               </Stack>
               <Button
-                variant="default"
+                variant="secondary"
                 size="sm"
                 onClick={() =>
                   navigate(`/sidecars/${rule.sidecarId}`)

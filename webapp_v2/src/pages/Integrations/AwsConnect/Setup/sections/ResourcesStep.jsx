@@ -5,7 +5,7 @@ import Alert from '@/components/Alert'
 import Badge from '@/components/Badge'
 import Button from '@/components/Button'
 import FreeLicenseCallout from '@/components/FreeLicenseCallout'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import TextInput from '@/components/TextInput'
 import { useUserStore } from '@/stores/useUserStore'
 import TreeTable from '../../components/TreeTable'
@@ -78,24 +78,24 @@ function SkippedResources({ connected }) {
         </Button>
       </Stack>
       {shown && (
-        <Table>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th w="50%">Resources</Table.Th>
-              <Table.Th w="50%">Status</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
+        <SimpleTable legacyStandalone>
+          <SimpleTable.Thead>
+            <SimpleTable.Tr>
+              <SimpleTable.Th w="50%">Resources</SimpleTable.Th>
+              <SimpleTable.Th w="50%">Status</SimpleTable.Th>
+            </SimpleTable.Tr>
+          </SimpleTable.Thead>
+          <SimpleTable.Tbody>
             {connected.map((instance) => (
-              <Table.Tr key={instance.arn}>
-                <Table.Td>{instance.name}</Table.Td>
-                <Table.Td>
+              <SimpleTable.Tr key={instance.arn}>
+                <SimpleTable.Td>{instance.name}</SimpleTable.Td>
+                <SimpleTable.Td>
                   <ResourceStatusBadge status={instance.status} />
-                </Table.Td>
-              </Table.Tr>
+                </SimpleTable.Td>
+              </SimpleTable.Tr>
             ))}
-          </Table.Tbody>
-        </Table>
+          </SimpleTable.Tbody>
+        </SimpleTable>
       )}
     </Stack>
   )

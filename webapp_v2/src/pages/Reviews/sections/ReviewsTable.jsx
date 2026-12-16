@@ -1,35 +1,35 @@
 import { Stack, Text } from '@mantine/core'
 import Badge from '@/components/Badge'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import { formatRelativeTime } from '@/utils/datetime'
 import { STATUS, reviewSource, ruleLabel, statusLabel } from '../helpers'
 import classes from './ReviewsTable.module.css'
 
 export default function ReviewsTable({ reviews, sidecarsById, selectedId, onSelect }) {
   return (
-    <Table>
-      <Table.Thead>
-        <Table.Tr>
-          <Table.Th>Resource</Table.Th>
-          <Table.Th>Rule</Table.Th>
-          <Table.Th>Status</Table.Th>
-          <Table.Th>Filed</Table.Th>
-        </Table.Tr>
-      </Table.Thead>
-      <Table.Tbody>
+    <SimpleTable legacyStandalone>
+      <SimpleTable.Thead>
+        <SimpleTable.Tr>
+          <SimpleTable.Th>Resource</SimpleTable.Th>
+          <SimpleTable.Th>Rule</SimpleTable.Th>
+          <SimpleTable.Th>Status</SimpleTable.Th>
+          <SimpleTable.Th>Filed</SimpleTable.Th>
+        </SimpleTable.Tr>
+      </SimpleTable.Thead>
+      <SimpleTable.Tbody>
         {reviews.map((review) => {
           const source = reviewSource(review, sidecarsById)
           const status = statusLabel(review)
           const rule = ruleLabel(review)
           const live = review.status === STATUS.PENDING || review.status === STATUS.APPROVED
           return (
-            <Table.Tr
+            <SimpleTable.Tr
               key={review.id}
               onClick={() => onSelect(review)}
               className={classes.row}
               data-selected={review.id === selectedId || undefined}
             >
-              <Table.Td miw={190}>
+              <SimpleTable.Td miw={190}>
                 <Stack gap={0}>
                   <Text size="sm" fw={600}>
                     {source.resource}
@@ -40,13 +40,13 @@ export default function ReviewsTable({ reviews, sidecarsById, selectedId, onSele
                     </Text>
                   )}
                 </Stack>
-              </Table.Td>
-              <Table.Td miw={160}>
+              </SimpleTable.Td>
+              <SimpleTable.Td miw={160}>
                 <Text size="sm" c={rule ? undefined : 'dimmed'}>
                   {rule ?? '—'}
                 </Text>
-              </Table.Td>
-              <Table.Td miw={120}>
+              </SimpleTable.Td>
+              <SimpleTable.Td miw={120}>
                 <Stack gap={0} align="flex-start">
                   <Badge variant="light" color={status.color} fullLabel>
                     {status.label}
@@ -57,16 +57,16 @@ export default function ReviewsTable({ reviews, sidecarsById, selectedId, onSele
                     </Text>
                   )}
                 </Stack>
-              </Table.Td>
-              <Table.Td miw={120}>
+              </SimpleTable.Td>
+              <SimpleTable.Td miw={120}>
                 <Text size="sm" c="dimmed">
                   {formatRelativeTime(review.created_at)}
                 </Text>
-              </Table.Td>
-            </Table.Tr>
+              </SimpleTable.Td>
+            </SimpleTable.Tr>
           )
         })}
-      </Table.Tbody>
-    </Table>
+      </SimpleTable.Tbody>
+    </SimpleTable>
   )
 }

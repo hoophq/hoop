@@ -6,7 +6,7 @@ import { showSnackbar } from '@/utils/snackbar'
 import { KeyRound, Unplug } from 'lucide-react'
 import PageLoader from '@/components/PageLoader'
 import EmptyState from '@/layout/EmptyState'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import ActionMenu from '@/components/ActionMenu'
 import Modal from '@/components/Modal'
 import Tooltip from '@/components/Tooltip'
@@ -98,23 +98,23 @@ export default function AiAgentsIdentities() {
           docsLabel="AI Agent Identities documentation"
         />
       ) : (
-        <Table>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Key</Table.Th>
-              <Table.Th>Name</Table.Th>
-              <Table.Th>Created at</Table.Th>
-              <Table.Th>Created by</Table.Th>
-              <Table.Th>Last used at</Table.Th>
-              <Table.Th w={40} />
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
+        <SimpleTable legacyStandalone>
+          <SimpleTable.Thead>
+            <SimpleTable.Tr>
+              <SimpleTable.Th>Key</SimpleTable.Th>
+              <SimpleTable.Th>Name</SimpleTable.Th>
+              <SimpleTable.Th>Created at</SimpleTable.Th>
+              <SimpleTable.Th>Created by</SimpleTable.Th>
+              <SimpleTable.Th>Last used at</SimpleTable.Th>
+              <SimpleTable.Th w={40} />
+            </SimpleTable.Tr>
+          </SimpleTable.Thead>
+          <SimpleTable.Tbody>
             {agents.map((agent) => {
               const isRevoked = agent.status === 'revoked'
               return (
-                <Table.Tr key={agent.id}>
-                  <Table.Td>
+                <SimpleTable.Tr key={agent.id}>
+                  <SimpleTable.Td>
                     {isRevoked ? (
                       <Tooltip label="Deactivated key" position="top">
                         <Group gap="xs" wrap="nowrap">
@@ -132,12 +132,12 @@ export default function AiAgentsIdentities() {
                         </Text>
                       </Group>
                     )}
-                  </Table.Td>
-                  <Table.Td>{agent.name ?? '—'}</Table.Td>
-                  <Table.Td>{formatDate(agent.created_at)}</Table.Td>
-                  <Table.Td>{agent.created_by ?? '—'}</Table.Td>
-                  <Table.Td>{formatDate(agent.last_used_at)}</Table.Td>
-                  <Table.Td>
+                  </SimpleTable.Td>
+                  <SimpleTable.Td>{agent.name ?? '—'}</SimpleTable.Td>
+                  <SimpleTable.Td>{formatDate(agent.created_at)}</SimpleTable.Td>
+                  <SimpleTable.Td>{agent.created_by ?? '—'}</SimpleTable.Td>
+                  <SimpleTable.Td>{formatDate(agent.last_used_at)}</SimpleTable.Td>
+                  <SimpleTable.Td>
                     <ActionMenu>
                       <ActionMenu.Item onClick={() => navigate(`${LIST_PATH}/${agent.id}/configure`)}>
                         Configure
@@ -152,12 +152,12 @@ export default function AiAgentsIdentities() {
                         </ActionMenu.Item>
                       )}
                     </ActionMenu>
-                  </Table.Td>
-                </Table.Tr>
+                  </SimpleTable.Td>
+                </SimpleTable.Tr>
               )
             })}
-          </Table.Tbody>
-        </Table>
+          </SimpleTable.Tbody>
+        </SimpleTable>
       )}
 
       <Modal
