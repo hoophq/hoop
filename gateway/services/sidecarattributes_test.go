@@ -172,25 +172,42 @@ func TestAPackMaskRuleKeepsTheConfigMasking(t *testing.T) {
 	}
 }
 
-// The sidecar refuses two mask rules for one entity, so a pack mask that
-// claims an entity a bound mask claims is skipped: the bound one keeps it.
-func TestAPackMaskSkipsAnEntityAnotherMaskOwns(t *testing.T) {
+// The sidecar refuses two mask rules for one entity, so a pack mask drops
+// what a bound mask already claims and masks the rest; with nothing left it
+// is skipped.
+func TestAPackMaskLeavesAnEntityAnotherMaskOwns(t *testing.T) {
 	lic := json.RawMessage(licensetest.Document(t, licensetest.Enterprise()))
-	sc := attrSidecar(false, pg("appdb"), pg("other"))
+	sc := attrSidecar(false, pg("appdb"), pg("other"), pg("emailonly"))
 	hand := models.SidecarBoundRules{Masking: []models.BoundRule{
-		{RuleName: "emails", ListenerName: "appdb", Spec: json.RawMessage(`{"rules":[{"name":"x","entities":["EMAIL_ADDRESS"],"strategy":"redact"}]}`)},
+		{RuleName: "emails", ListenerName: "appdb", Spec: json.RawMessage(`{"rules":[{"name":"x","entities":["EMAIL_ADDRESS"],"strategy":"redact"},{"name":"c","columns":["SSN"],"strategy":"hash"}]}`)},
+		{RuleName: "emails", ListenerName: "emailonly", Spec: json.RawMessage(`{"rules":[{"name":"x","entities":["EMAIL_ADDRESS"],"strategy":"redact"}]}`)},
 	}}
-	pack := `{"rules":[{"name":"p","entities":["PHONE_NUMBER","EMAIL_ADDRESS"],"strategy":"mask"}]}`
+	pack := `{"rules":[{"name":"p","entities":["PHONE_NUMBER","EMAIL_ADDRESS"],"strategy":"mask"},{"name":"k","columns":["ssn","dob"],"strategy":"mask"}]}`
+	packEmail := `{"rules":[{"name":"p","entities":["EMAIL_ADDRESS"],"strategy":"mask"}]}`
 	rows := []models.SidecarAttributeRuleRow{
 		row("datamasking", "appdb", "pack-mask", pack),
 		row("datamasking", "other", "pack-mask", pack),
+		row("datamasking", "emailonly", "pack-email", packEmail),
 	}
 	merged, out := ResolveSidecarAttributeRules(sc, hand, rows, lic, currentBuild)
-	if got := skipReasons(out, "pack-mask"); len(got) != 1 || got[0] != AttributeRuleMaskOverlap {
-		t.Errorf("skipped = %v, want [%s] on appdb", got, AttributeRuleMaskOverlap)
+	if got := skipReasons(out, "pack-mask"); len(got) != 0 {
+		t.Errorf("pack-mask skipped = %v, want it on appdb and other", got)
 	}
-	if len(merged.Masking) != 2 || merged.Masking[1].ListenerName != "other" {
-		t.Errorf("merged masking = %+v, want emails on appdb and pack-mask on other", merged.Masking)
+	if got := skipReasons(out, "pack-email"); len(got) != 1 || got[0] != AttributeRuleMaskOverlap {
+		t.Errorf("pack-email skipped = %v, want [%s]", got, AttributeRuleMaskOverlap)
+	}
+	specs := map[string]string{}
+	for _, b := range merged.Masking {
+		if b.RuleName == "pack-mask" {
+			specs[b.ListenerName] = string(b.Spec)
+		}
+	}
+	want := `{"rules":[{"entities":["PHONE_NUMBER"],"name":"p","strategy":"mask"},{"columns":["dob"],"name":"k","strategy":"mask"}]}`
+	if specs["appdb"] != want {
+		t.Errorf("appdb pack-mask = %s, want %s", specs["appdb"], want)
+	}
+	if specs["other"] != pack {
+		t.Errorf("other pack-mask = %s, want it whole", specs["other"])
 	}
 	if _, err := foldSidecarRules(daemon.Config(sc.Configuration), nil, merged.Masking, nil); err != nil {
 		t.Fatal(err)

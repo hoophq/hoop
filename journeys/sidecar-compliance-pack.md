@@ -59,8 +59,8 @@ gateway agent runs), `config_file`, `refused_on_listener` (the sidecar's own
 checks), `analyzer_conflict` (one analyzer rule per lane), `no_ai_model` (the
 sidecar names no AI model), `over_plan_limit`, `mask_in_config` (the listener
 masks by its config; a served mask block would replace it), `mask_overlap`
-(another mask on the listener claims one of its entities or columns; the
-sidecar refuses two), `needs_upgrade`
+(other masks on the listener claim all its entities and columns; the sidecar
+refuses two claims, so a partial overlap serves the rest), `needs_upgrade`
 (the sidecar's build cannot read the rule).
 
 ## Must stay true
@@ -74,7 +74,7 @@ sidecar refuses two), `needs_upgrade`
 | A pack mask rule does not replace a listener's own masking; an older build gets the rest of its rules. | `gateway/services/sidecarattributes_test.go` |
 | Every pack mask and analyzer rule has a sidecar half the sidecar accepts; masks name only `pii.NoModelEntities`. | `gateway/services/protection_profiles_test.go`, `sidecar/pii/alcatraz/nomodel_test.go` |
 | A pack analyzer's hold files under a sidecar approval rule, checked against the served document; a missing pack rule or link reads outdated. | `gateway/api/sidecar/compliancepack_db_test.go` |
-| A pack mask never claims an entity or column another mask on the listener claims. | `gateway/services/sidecarattributes_test.go` |
+| A pack mask drops the entities and columns another mask on the listener claims, and masks the rest. | `gateway/services/sidecarattributes_test.go` |
 | A pack runs its HTTP guardrail and mask on an HTTP sidecar; a pack applied before the sidecar halves is outdated, then fixed. | `gateway/api/sidecar/compliancepack_db_test.go` |
 | A pack keeps the protocol default for new listeners. | `gateway/api/sidecar/compliancepack_db_test.go` |
 | A pack applied before the templates reads outdated; applying it again fixes it. | `gateway/api/sidecar/compliancepack_db_test.go` |

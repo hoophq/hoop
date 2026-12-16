@@ -326,7 +326,7 @@ const ATTRIBUTE_SKIP_DETAILS = {
   mask_in_config: 'The listener masks with its own rules',
   needs_upgrade: 'Upgrade the Sidecar to run it',
   no_ai_model: 'Add an AI model to this Sidecar to run it',
-  mask_overlap: 'Another masking rule on the listener masks the same data',
+  mask_overlap: 'Other masking rules on the listener already mask this data',
 }
 
 const skipDetail = (reason) => ATTRIBUTE_SKIP_DETAILS[reason] ?? reason

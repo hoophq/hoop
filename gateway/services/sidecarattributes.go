@@ -33,8 +33,8 @@ const (
 	AttributeRuleNeedsUpgrade = "needs_upgrade"
 	// The sidecar's configuration names no AI model to classify with.
 	AttributeRuleNoAIModel = "no_ai_model"
-	// Another mask rule on the listener masks an entity or column this one
-	// names. The sidecar refuses two rules for one, so the first one wins.
+	// Other mask rules on the listener already mask every entity and column
+	// this one names. A partial overlap runs the rest.
 	AttributeRuleMaskOverlap = "mask_overlap"
 )
 
@@ -171,12 +171,17 @@ func ResolveSidecarAttributeRules(sc *models.Sidecar, hand models.SidecarBoundRu
 			continue
 		}
 
-		if kind == SidecarRuleMask && maskOverlaps(merged.Masking, r.ListenerName, r.Spec) {
-			skip(AttributeRuleMaskOverlap)
-			continue
+		spec := r.Spec
+		if kind == SidecarRuleMask {
+			trimmed, left := withoutMaskClaims(merged.Masking, r.ListenerName, spec)
+			if !left {
+				skip(AttributeRuleMaskOverlap)
+				continue
+			}
+			spec = trimmed
 		}
 
-		b := models.BoundRule{RuleName: r.RuleName, ListenerName: r.ListenerName, Spec: r.Spec}
+		b := models.BoundRule{RuleName: r.RuleName, ListenerName: r.ListenerName, Spec: spec}
 		trial := merged
 		switch kind {
 		case SidecarRuleGuardrail:
@@ -217,51 +222,96 @@ func ResolveSidecarAttributeRules(sc *models.Sidecar, hand models.SidecarBoundRu
 	return merged, outcomes
 }
 
-// maskOverlaps reports whether spec names an entity or a column that a mask
-// rule already bound to the listener names. The sidecar's masker refuses a
-// set where two rules claim one, and a refused set masks nothing.
-func maskOverlaps(bound []models.BoundRule, listener string, spec json.RawMessage) bool {
-	claims := func(raw json.RawMessage) []string {
+// withoutMaskClaims removes from spec every entity and column that a mask
+// rule already bound to the listener names, and reports whether any claim is
+// left. The sidecar's masker refuses a set where two rules claim one, so the
+// rule bound first keeps it, and the rest of spec still masks.
+func withoutMaskClaims(bound []models.BoundRule, listener string, spec json.RawMessage) (json.RawMessage, bool) {
+	type maskRule = map[string]json.RawMessage
+	decode := func(raw json.RawMessage) []maskRule {
 		var block struct {
-			Rules []struct {
-				Entity   string   `json:"entity"`
-				Entities []string `json:"entities"`
-				Columns  []string `json:"columns"`
-			} `json:"rules"`
+			Rules []maskRule `json:"rules"`
 		}
 		if json.Unmarshal(raw, &block) != nil {
 			return nil
 		}
+		return block.Rules
+	}
+	list := func(r maskRule, key string) []string {
 		var out []string
-		for _, r := range block.Rules {
-			if len(r.Columns) > 0 {
-				for _, c := range r.Columns {
-					out = append(out, "c/"+strings.ToLower(strings.TrimSpace(c)))
+		_ = json.Unmarshal(r[key], &out)
+		return out
+	}
+	column := func(c string) string { return strings.ToLower(strings.TrimSpace(c)) }
+	takenEntity, takenColumn := map[string]bool{}, map[string]bool{}
+	for _, b := range bound {
+		if b.ListenerName != listener {
+			continue
+		}
+		for _, r := range decode(b.Spec) {
+			if cols := list(r, "columns"); len(cols) > 0 {
+				for _, c := range cols {
+					takenColumn[column(c)] = true
 				}
 				continue
 			}
-			for _, e := range append(r.Entities, r.Entity) {
-				if e != "" {
-					out = append(out, "e/"+e)
-				}
-			}
-		}
-		return out
-	}
-	taken := map[string]bool{}
-	for _, b := range bound {
-		if b.ListenerName == listener {
-			for _, c := range claims(b.Spec) {
-				taken[c] = true
+			var one string
+			_ = json.Unmarshal(r["entity"], &one)
+			for _, e := range append(list(r, "entities"), one) {
+				takenEntity[e] = true
 			}
 		}
 	}
-	for _, c := range claims(spec) {
-		if taken[c] {
-			return true
+	rules := decode(spec)
+	kept := make([]maskRule, 0, len(rules))
+	changed := false
+	for _, r := range rules {
+		key, taken, norm := "entities", takenEntity, func(s string) string { return s }
+		if _, ok := r["columns"]; ok {
+			key, taken, norm = "columns", takenColumn, column
 		}
+		var left []string
+		for _, v := range list(r, key) {
+			if !taken[norm(v)] {
+				left = append(left, v)
+			}
+		}
+		var one string
+		_ = json.Unmarshal(r["entity"], &one)
+		if key == "entities" && one != "" {
+			// The deprecated singular, as the masker reads it.
+			if taken[one] {
+				changed = true
+				continue
+			}
+			kept = append(kept, r)
+			continue
+		}
+		if len(left) == 0 {
+			changed = true
+			continue
+		}
+		if len(left) < len(list(r, key)) {
+			b, err := json.Marshal(left)
+			if err != nil {
+				return nil, false
+			}
+			r[key] = b
+			changed = true
+		}
+		kept = append(kept, r)
 	}
-	return false
+	if len(kept) == 0 {
+		return nil, false
+	}
+	if !changed {
+		return spec, true
+	}
+	out, err := json.Marshal(map[string]any{"rules": kept})
+	if err != nil {
+		return nil, false
+	}
+	return out, true
 }
 
 // sidecarRuleKinds maps the kind a rule row carries to the binding kind. An
