@@ -177,11 +177,13 @@ func TestCreateAnswersWithTheDefaultAndAnUntouchedConfiguration(t *testing.T) {
 
 	var resp openapi.SidecarCreateResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	require.Len(t, resp.BoundRules, 1, "the answer names the default it bound")
-	assert.Equal(t, pgDefault, resp.BoundRules[0].RuleName)
+	require.Len(t, resp.BoundRules, 2, "the answer names the defaults it bound")
+	names := []string{resp.BoundRules[0].RuleName, resp.BoundRules[1].RuleName}
+	assert.ElementsMatch(t, []string{pgDefault, maskDefault}, names)
 	cfg, err := json.Marshal(resp.Configuration)
 	require.NoError(t, err)
 	assert.NotContains(t, string(cfg), "guardrails", "the cap probe must not write into the stored listener")
+	assert.NotContains(t, string(cfg), "mask", "the cap probe must not write into the stored listener")
 }
 
 // A save that leaves a listener as it was keeps every binding on it, also a
