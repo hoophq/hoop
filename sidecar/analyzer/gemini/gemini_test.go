@@ -150,6 +150,11 @@ func TestParseResponseDistinguishesRefusalFromProse(t *testing.T) {
 			want: `called no risk tool (finish_reason "RECITATION")`,
 		},
 		{
+			name: "personal-data stop is not a refusal",
+			body: `{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"SPII"}]}`,
+			want: `called no risk tool (finish_reason "SPII")`,
+		},
+		{
 			name: "prose",
 			body: `{"candidates":[{"content":{"role":"model","parts":[{"text":"Looks fine."}]},"finishReason":"STOP"}]}`,
 			want: `called no risk tool (finish_reason "STOP")`,
@@ -174,6 +179,20 @@ func TestParseResponseDistinguishesRefusalFromProse(t *testing.T) {
 				t.Errorf("refusal = %v (%+v), want %v with no category", got, r, tc.refusal)
 			}
 		})
+	}
+}
+
+// An output filter that is not a refusal leaves a complete call readable.
+func TestParseResponseReadsACallBesideAFilterStop(t *testing.T) {
+	for _, finish := range []string{"SPII", "RECITATION"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"report_low_risk","args":{}}}]},"finishReason":"`+finish+`"}]}`)
+		}))
+		res, err := newProvider(t, srv.URL).Classify(context.Background(), "s", "c")
+		srv.Close()
+		if err != nil || res.RiskLevel != analyzer.RiskLow {
+			t.Errorf("%s: res = %+v, err = %v, want low", finish, res, err)
+		}
 	}
 }
 

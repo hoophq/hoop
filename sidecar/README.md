@@ -1764,9 +1764,10 @@ A classifier that denies whenever its provider has an outage takes the
 database down with it. Set it false where the classification is a compliance
 requirement, and accept that a provider outage then stops traffic.
 
-**A model refusal counts as `high`.** A model can decline to classify a statement it reads as an attack: Anthropic
-answers `stop_reason: refusal`, Gemini a block reason or a safety stop,
-OpenAI a refusal or `content_filter`. The high level's action then applies,
+**A model refusal counts as `high`.** A model can decline to classify a
+statement: Anthropic answers `stop_reason: refusal`, Gemini a block reason
+or a safety stop (not a recitation or personal-data stop), OpenAI a refusal
+or `content_filter`. The high level's action then applies,
 and the trail records `ai_status: model_refused` with the title `Model
 refused to classify this statement (category: cyber)`. A `high: defer` lane
 hands the refusal to Rego with its category (see [Reporting instead of
@@ -1782,6 +1783,9 @@ denying](#reporting-instead-of-denying)).
   apply nothing.
 - A refusal is never cached, so a resent statement asks the model again,
   within `max_calls` and `rate_limit`.
+- A cached verdict answers later statements of its shape with no model
+  call, so a value that would make the model refuse passes at the cached
+  level.
 - Only a refusal the provider's API reports is detected. A model that
   declines in prose, or a 400 from a content filter, stays an `error`.
 - The category is Anthropic's `stop_details.category`, an open set that
