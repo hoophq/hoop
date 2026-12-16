@@ -16,6 +16,8 @@ import { useWorkflowStore } from './store'
 import WorkflowSteps from './sections/WorkflowSteps'
 import WorkflowSummary from './sections/WorkflowSummary'
 
+const openSession = (session) => useSessionDetailsStore.getState().open(session.id, { prefill: session })
+
 export default function Workflow() {
   const { correlationId } = useParams()
   const navigate = useNavigate()
@@ -28,7 +30,7 @@ export default function Workflow() {
   const details = useWorkflowStore((s) => s.details)
   const expanded = useWorkflowStore((s) => s.expanded)
   const load = useWorkflowStore((s) => s.load)
-  const setExpanded = useWorkflowStore((s) => s.setExpanded)
+  const toggleExpanded = useWorkflowStore((s) => s.toggleExpanded)
   const reset = useWorkflowStore((s) => s.reset)
 
   useEffect(() => {
@@ -43,8 +45,6 @@ export default function Workflow() {
     () => workflowSummary(sessions, { total, firstStartedAt }),
     [sessions, total, firstStartedAt],
   )
-
-  const openSession = (session) => useSessionDetailsStore.getState().open(session.id, { prefill: session })
 
   let body
   if (status === 'error') {
@@ -95,7 +95,7 @@ export default function Workflow() {
           {total > sessions.length && (
             <Callout icon={TriangleAlert} tone="warning">
               <Text size="sm">
-                {`Showing the latest ${sessions.length} of ${total} Sessions. Long workflows are capped to keep the timeline responsive.`}
+                {`Showing the latest ${sessions.length} of ${total} Sessions. Succeeded, Errors and In flight count only these.`}
               </Text>
             </Callout>
           )}
@@ -103,7 +103,7 @@ export default function Workflow() {
             sessions={sessions}
             details={details}
             expanded={expanded}
-            onExpandedChange={setExpanded}
+            onToggle={toggleExpanded}
             onOpenSession={openSession}
           />
         </Stack>

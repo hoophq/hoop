@@ -1,3 +1,4 @@
+import { memo, useMemo } from 'react'
 import { Group, Image, Stack, Text } from '@mantine/core'
 import { ArrowUpRight, ChevronDown, ChevronRight, Clock2, ShieldAlert } from 'lucide-react'
 import ActionIcon from '@/components/ActionIcon'
@@ -100,74 +101,74 @@ function StepDetails({ id, session, detail, onOpenSession }) {
   )
 }
 
-export default function WorkflowSteps({ sessions, details, expanded, onExpandedChange, onOpenSession }) {
+// Memoized: a details write re-renders only the steps it changed.
+const StepRow = memo(function StepRow({ session, icon, open, detail, onToggle, onOpenSession }) {
+  const panelId = `workflow-step-${session.id}`
+  const name = session.connection || session.role_name || '—'
+  const badge = STATUS_BADGES[stepStatus(session)]
+  const toggle = () => onToggle(session.id)
+  return (
+    <>
+      <Table.Row onClick={toggle}>
+        <Table.Cell column="toggle">
+          <Tooltip label={open ? 'Hide details' : 'Show details'}>
+            <ActionIcon
+              variant="subtle"
+              aria-label={`${open ? 'Hide' : 'Show'} the details of ${name}`}
+              aria-expanded={open}
+              aria-controls={panelId}
+              onClick={toggle}
+            >
+              {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+            </ActionIcon>
+          </Tooltip>
+        </Table.Cell>
+        <Table.Cell column="step">
+          <Group gap="sm" wrap="nowrap" miw={0}>
+            <Image src={icon} w={20} h={20} fit="contain" alt="" />
+            <Text fw={600} truncate>
+              {name}
+            </Text>
+            {session.connection_subtype && (
+              <Badge tag variant="light" color="gray">
+                {session.connection_subtype}
+              </Badge>
+            )}
+          </Group>
+        </Table.Cell>
+        <Table.Cell column="duration">
+          <Text size="sm" c="dimmed" ff="monospace">
+            {formatDuration(stepDurationMs(session))}
+          </Text>
+        </Table.Cell>
+        <Table.Cell column="status">
+          <Badge variant={badge.variant} icon={badge.icon}>
+            {badge.label}
+          </Badge>
+        </Table.Cell>
+      </Table.Row>
+      {open && <StepDetails id={panelId} session={session} detail={detail} onOpenSession={onOpenSession} />}
+    </>
+  )
+})
+
+export default function WorkflowSteps({ sessions, details, expanded, onToggle, onOpenSession }) {
   const getIcon = useConnectionIconGetter()
-  const toggle = (id) =>
-    onExpandedChange(expanded.includes(id) ? expanded.filter((x) => x !== id) : [...expanded, id])
+  const open = useMemo(() => new Set(expanded), [expanded])
 
   return (
     <Table columns={COLUMNS} aria-label="Workflow Sessions">
-      {sessions.map((session) => {
-        const open = expanded.includes(session.id)
-        const panelId = `workflow-step-${session.id}`
-        const name = session.connection || session.role_name || '—'
-        const badge = STATUS_BADGES[stepStatus(session)]
-        return [
-          <Table.Row key={session.id} onClick={() => toggle(session.id)}>
-            <Table.Cell column="toggle">
-              <Tooltip label={open ? 'Hide details' : 'Show details'}>
-                <ActionIcon
-                  variant="subtle"
-                  aria-label={`${open ? 'Hide' : 'Show'} the details of ${name}`}
-                  aria-expanded={open}
-                  aria-controls={panelId}
-                  onClick={() => toggle(session.id)}
-                >
-                  {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                </ActionIcon>
-              </Tooltip>
-            </Table.Cell>
-            <Table.Cell column="step">
-              <Group gap="sm" wrap="nowrap" miw={0}>
-                <Image
-                  src={getIcon({ subtype: session.connection_subtype, type: session.type })}
-                  w={20}
-                  h={20}
-                  fit="contain"
-                  alt=""
-                />
-                <Text fw={600} truncate>
-                  {name}
-                </Text>
-                {session.connection_subtype && (
-                  <Badge tag variant="light" color="gray">
-                    {session.connection_subtype}
-                  </Badge>
-                )}
-              </Group>
-            </Table.Cell>
-            <Table.Cell column="duration">
-              <Text size="sm" c="dimmed" ff="monospace">
-                {formatDuration(stepDurationMs(session))}
-              </Text>
-            </Table.Cell>
-            <Table.Cell column="status">
-              <Badge variant={badge.variant} icon={badge.icon}>
-                {badge.label}
-              </Badge>
-            </Table.Cell>
-          </Table.Row>,
-          open && (
-            <StepDetails
-              key={panelId}
-              id={panelId}
-              session={session}
-              detail={details[session.id]}
-              onOpenSession={onOpenSession}
-            />
-          ),
-        ]
-      })}
+      {sessions.map((session) => (
+        <StepRow
+          key={session.id}
+          session={session}
+          icon={getIcon({ subtype: session.connection_subtype, type: session.type })}
+          open={open.has(session.id)}
+          detail={details[session.id]}
+          onToggle={onToggle}
+          onOpenSession={onOpenSession}
+        />
+      ))}
     </Table>
   )
 }

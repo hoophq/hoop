@@ -79,6 +79,18 @@ describe('loading (W02, W10, W13)', () => {
     expect(summary.startedAt).toBe(oldest.start_date)
   })
 
+  it('writes the step details in batches, not one write per step', async () => {
+    list.mockResolvedValueOnce(page(many(30), false, 30))
+    let writes = 0
+    const stop = useWorkflowStore.subscribe((s, prev) => {
+      if (s.details !== prev.details) writes += 1
+    })
+    await useWorkflowStore.getState().load('run-1')
+    await vi.waitFor(() => expect(Object.values(useWorkflowStore.getState().details).every((d) => d.status === 'ready')).toBe(true))
+    stop()
+    expect(writes).toBeLessThanOrEqual(3)
+  })
+
   it('stops the step reads when the user leaves the page', async () => {
     list.mockResolvedValueOnce(page(many(30), false, 30))
     let release
@@ -147,7 +159,7 @@ describe('loading (W02, W10, W13)', () => {
   it('reads again in place after the details change a session (L15)', async () => {
     list.mockResolvedValueOnce(page([step('a', 1), step('b', 2)]))
     await useWorkflowStore.getState().load('run-1')
-    useWorkflowStore.getState().setExpanded(['b'])
+    useWorkflowStore.getState().toggleExpanded('a')
     list.mockResolvedValueOnce(page([step('a', 1), step('b', 2), step('c', 3)]))
     const reading = useWorkflowStore.getState().load('run-1', { keep: true })
     expect(useWorkflowStore.getState().status).toBe('ready')

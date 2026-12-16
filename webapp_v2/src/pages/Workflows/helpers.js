@@ -1,6 +1,7 @@
 // Two gateway pages of 100.
 export const WORKFLOW_CAP = 200
 export const DETAIL_CONCURRENCY = 6
+export const DETAIL_FLUSH_MS = 150
 
 export const STEP_RUNNING = 'running'
 export const STEP_FAILED = 'failed'

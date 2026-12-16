@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { sessionsService } from '@/services/sessions'
 import { useAuthStore } from '@/stores/useAuthStore'
 import { MAX_PAGE_SIZE, eachLimited } from '@/pages/Sessions/fetch'
-import { DETAIL_CONCURRENCY, WORKFLOW_CAP, sortByStart } from './helpers'
+import { DETAIL_CONCURRENCY, DETAIL_FLUSH_MS, WORKFLOW_CAP, sortByStart } from './helpers'
 
 const EMPTY = {
   correlationId: null,
@@ -35,7 +35,10 @@ export const useWorkflowStore = create((set, get) => ({
 
   reset: () => set((state) => ({ ...EMPTY, requestId: state.requestId + 1 })),
 
-  setExpanded: (expanded) => set({ expanded }),
+  toggleExpanded: (id) =>
+    set((state) => ({
+      expanded: state.expanded.includes(id) ? state.expanded.filter((x) => x !== id) : [...state.expanded, id],
+    })),
 
   // `keep`: no loader, the open steps stay open, a failure keeps the rows.
   load: async (correlationId, { keep = false } = {}) => {
@@ -86,9 +89,22 @@ export const useWorkflowStore = create((set, get) => ({
     }
   },
 
+  // One write per DETAIL_FLUSH_MS: a write per step re-renders the page faster than a navigation can commit.
   loadDetails: async (ids, requestId) => {
     const current = () => get().requestId === requestId
-    const put = (id, detail) => set((state) => ({ details: { ...state.details, [id]: detail } }))
+    let pending = {}
+    let timer = null
+    const flush = () => {
+      clearTimeout(timer)
+      timer = null
+      const batch = pending
+      pending = {}
+      if (current() && Object.keys(batch).length > 0) set((state) => ({ details: { ...state.details, ...batch } }))
+    }
+    const put = (id, detail) => {
+      pending[id] = detail
+      timer ??= setTimeout(flush, DETAIL_FLUSH_MS)
+    }
     await eachLimited(ids, DETAIL_CONCURRENCY, async (id) => {
       if (!current()) return
       try {
@@ -98,6 +114,7 @@ export const useWorkflowStore = create((set, get) => ({
         if (current()) put(id, { status: 'error' })
       }
     })
+    flush()
   },
 }))
 
