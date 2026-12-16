@@ -258,6 +258,44 @@ func TestParallelSidecarCreationsHoldTheFreeSeatLimit(t *testing.T) {
 	}
 }
 
+// A free organization at its seat limit gets an Enterprise license while a
+// creation waits on its seat lock. The creation counts no seat: it reads the
+// license again under the lock.
+func TestALicenseUpgradeDuringTheSeatWaitLetsTheCreationIn(t *testing.T) {
+	requireConcurrentSessions(t)
+	orgID, licenseData := newSeatsOrg(t, false)
+	if err := postSidecar(seatsSidecar(orgID, "first", lane("appdb", "postgres")), licenseData); err != nil {
+		t.Fatalf("creating the first sidecar: %v", err)
+	}
+	doc := fmt.Sprintf(`{"payload":{"type":"enterprise","description":%q}}`, orgID)
+	t.Cleanup(services.TrustEnterpriseLicenseForTest([]byte(doc)))
+
+	upgrade := models.DB.Begin()
+	defer upgrade.Rollback()
+	if err := models.LockOrgSidecars(upgrade, orgID); err != nil {
+		t.Fatalf("locking the org's sidecars: %v", err)
+	}
+	if err := upgrade.Exec(`UPDATE private.orgs SET license_data = ?::json WHERE id = ?`, doc, orgID).Error; err != nil {
+		t.Fatalf("storing license: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- postSidecar(seatsSidecar(orgID, "second", lane("appdb", "postgres")), licenseData) }()
+	// The creation read the free license, and waits on the seat lock.
+	waitForAnAdvisoryLockWait(t)
+	if err := upgrade.Commit().Error; err != nil {
+		t.Fatalf("committing the license: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("creation after the upgrade: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the creation did not finish")
+	}
+}
+
 // Enterprise creations run while another session holds every per-org lock a
 // sidecar write takes: the seat count's, and every default's, which a write
 // holds to create a missing default rule. None of them waits on it.

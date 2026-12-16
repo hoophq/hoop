@@ -69,9 +69,18 @@ func CreateSidecarWithinSeats(tx *gorm.DB, sidecar *models.Sidecar) error {
 // committed or rolled back, and its own row is in the count. Two concurrent
 // creations therefore cannot both fit. The count must read what committed
 // before it, so LockOrgSidecars refuses a tx that is not READ COMMITTED.
+// For the same reason the license is read again under the lock: a license
+// that became Enterprise while the creation waited has no seat to count.
 func checkNewSidecarSeat(tx *gorm.DB, orgID string) error {
 	if err := models.LockOrgSidecars(tx, orgID); err != nil {
 		return err
+	}
+	licenseData, err := models.GetOrgLicenseData(tx, orgID)
+	if err != nil {
+		return err
+	}
+	if OrgHasEnterpriseSidecars(licenseData) {
+		return nil
 	}
 	n, err := models.CountSidecars(tx, orgID)
 	if err != nil {
