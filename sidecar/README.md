@@ -1777,7 +1777,9 @@ denying](#reporting-instead-of-denying)).
   one that holds for approval, an `allow` or `warn` high level blocks a
   refused statement. `defer` forwards only what Rego allows, and
   `require_approval` only what a person approves.
-- `require_approval` files the refusal for a person, who sees the title. The
+- `require_approval` files the refusal for a person. The terminal reviewer
+  sees the title; a Control Plane approval request shows the risk level and
+  the statement, not the title. The
   approval agent and the hand-off agent are not asked: the agent rejects,
   and the hand-off applies its most restrictive allowed action. AI rules
   apply nothing.
@@ -1792,8 +1794,9 @@ denying](#reporting-instead-of-denying)).
   can be empty. Gemini and OpenAI send none.
 - The relay does not turn on Anthropic's server-side fallbacks, so a
   refusal reaches the analyzer as a refusal.
-- Only a `defer` level hands the refusal to OPA. Every other high action
-  decides in the sidecar, as it does for any high verdict.
+- A `block` decides in the sidecar, as it does for any high verdict. A level
+  that defers or forwards reaches the decide-phase OPA where the lane has
+  one.
 
 **`send: redacted` rewrites every detected value as its entity class** before
 the statement leaves the process. A relay whose job is keeping taxpayer ids
