@@ -110,6 +110,9 @@ type sandboxStackSpec struct {
 	// ServerNames are extra DNS names or IP addresses that remote clients use
 	// to reach the gateway; each must be in the server certificate.
 	ServerNames []string
+	// Profiles pins the middleware's profiles file: "" is the built-in
+	// default. nil leaves the choice to HOOP_OPENSHELL_CONFIG.
+	Profiles *string
 }
 
 var localSandboxStack = sandboxStackSpec{GatewayName: sandboxLocalGatewayName, Dir: "local", BindAddress: "127.0.0.1"}
@@ -138,6 +141,7 @@ type localSandboxPaths struct {
 	GatewayLog    string
 	AuditLog      string
 	MiddlewarePID string
+	MiddlewareCfg string
 	GatewayPID    string
 	SidecarPID    string
 	SidecarLog    string
@@ -187,6 +191,7 @@ func resolveSandboxStackPaths(stack sandboxStackSpec) (localSandboxPaths, error)
 		GatewayLog:    filepath.Join(logsDir, "gateway.log"),
 		AuditLog:      filepath.Join(logsDir, "audit.jsonl"),
 		MiddlewarePID: filepath.Join(localDir, "middleware.pid"),
+		MiddlewareCfg: filepath.Join(localDir, "middleware.profiles"),
 		GatewayPID:    filepath.Join(localDir, "gateway.pid"),
 		SidecarPID:    filepath.Join(localDir, "sidecar.pid"),
 		SidecarLog:    filepath.Join(logsDir, "sidecar.log"),
@@ -818,11 +823,20 @@ func ensureSandboxStack(ctx context.Context, out io.Writer, stack sandboxStackSp
 		return err
 	}
 
-	if !pkiChanged && !tomlChanged && localMiddlewareHealthy(ctx) && localGatewayHealthy(ctx, paths.Stack.GatewayName) {
+	// The middleware reloads a changed profiles file on its own; a different
+	// file needs a restart.
+	profilesChanged := false
+	if stack.Profiles != nil {
+		if profilesChanged, err = writeFileAtomicIfChanged(paths.MiddlewareCfg, []byte(*stack.Profiles+"\n"), 0o600); err != nil {
+			return err
+		}
+	}
+
+	if !pkiChanged && !tomlChanged && !profilesChanged && localMiddlewareHealthy(ctx) && localGatewayHealthy(ctx, paths.Stack.GatewayName) {
 		return nil
 	}
 
-	if pkiChanged || !localMiddlewareHealthy(ctx) {
+	if pkiChanged || profilesChanged || !localMiddlewareHealthy(ctx) {
 		if pid, ok := readLocalPID(paths.MiddlewarePID); ok {
 			outcome, err := stopLocalProcess(pid, "start openshell", 3*time.Second)
 			if err != nil || outcome == localStopFailed {
@@ -856,6 +870,25 @@ func ensureSandboxStack(ctx context.Context, out io.Writer, stack sandboxStackSp
 	return nil
 }
 
+// sandboxMiddlewareArgs are the `hoop` arguments that start the middleware.
+func sandboxMiddlewareArgs(paths localSandboxPaths) []string {
+	args := []string{
+		"start", "openshell",
+		"--listen", fmt.Sprintf("127.0.0.1:%d", sandboxLocalMiddlewarePort),
+		"--admin-listen", fmt.Sprintf("127.0.0.1:%d", sandboxLocalAdminPort),
+		"--tls-cert", paths.ServerCert,
+		"--tls-key", paths.ServerKey,
+		"--gateway-id", paths.Stack.GatewayName,
+		"--pubkey-file", paths.JWTPublicKey,
+		"--audit-log", paths.AuditLog,
+		"--audit-redact-statements",
+	}
+	if p := paths.Stack.Profiles; p != nil {
+		args = append(args, "--config="+*p)
+	}
+	return args
+}
+
 func startLocalMiddlewareProcess(ctx context.Context, paths localSandboxPaths) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -867,17 +900,7 @@ func startLocalMiddlewareProcess(ctx context.Context, paths localSandboxPaths) e
 	}
 	defer logFile.Close()
 
-	cmd := exec.Command(exe,
-		"start", "openshell",
-		"--listen", fmt.Sprintf("127.0.0.1:%d", sandboxLocalMiddlewarePort),
-		"--admin-listen", fmt.Sprintf("127.0.0.1:%d", sandboxLocalAdminPort),
-		"--tls-cert", paths.ServerCert,
-		"--tls-key", paths.ServerKey,
-		"--gateway-id", paths.Stack.GatewayName,
-		"--pubkey-file", paths.JWTPublicKey,
-		"--audit-log", paths.AuditLog,
-		"--audit-redact-statements",
-	)
+	cmd := exec.Command(exe, sandboxMiddlewareArgs(paths)...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.Stdin = nil
@@ -1188,7 +1211,7 @@ func runSandboxStackStatus(cmd *cobra.Command, stack sandboxStackSpec, output st
 	if format == "json" {
 		enc := json.NewEncoder(cmd.OutOrStdout())
 		enc.SetEscapeHTML(false)
-		return enc.Encode(map[string]any{
+		status := map[string]any{
 			"gateway_name":     stack.GatewayName,
 			"gateway_endpoint": fmt.Sprintf("https://127.0.0.1:%d", sandboxLocalGatewayPort),
 			"binary_installed": binInstalled,
@@ -1196,7 +1219,11 @@ func runSandboxStackStatus(cmd *cobra.Command, stack sandboxStackSpec, output st
 			"middleware":       map[string]any{"healthy": mwHealthy, "pid": mwPID},
 			"gateway":          map[string]any{"healthy": gwHealthy, "pid": gwPID},
 			"audit_log":        paths.AuditLog,
-		})
+		}
+		if stack.Profiles != nil {
+			status["profiles"] = sandboxProfilesLabel(*stack.Profiles)
+		}
+		return enc.Encode(status)
 	}
 
 	statusLabel := func(healthy bool) string {
@@ -1215,8 +1242,15 @@ func runSandboxStackStatus(cmd *cobra.Command, stack sandboxStackSpec, output st
 		{"openshell-gateway", statusLabel(gwHealthy), fmt.Sprintf("https://127.0.0.1:%d", sandboxLocalGatewayPort)},
 		{"audit log", "-", paths.AuditLog},
 	}
+	if stack.Profiles != nil {
+		rows = append(rows, []string{"middleware profiles", "-", sandboxProfilesLabel(*stack.Profiles)})
+	}
 	fmt.Fprintln(cmd.OutOrStdout(), styles.RenderTable([]string{"COMPONENT", "STATUS", "DETAIL"}, rows))
 	return nil
+}
+
+func sandboxProfilesLabel(p string) string {
+	return firstNonEmpty(p, "built-in default")
 }
 
 func runSandboxLocalStop(cmd *cobra.Command, _ []string) error {

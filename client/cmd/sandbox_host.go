@@ -31,6 +31,7 @@ import (
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 	configyaml "github.com/hoophq/hoop/sidecar/config/yaml"
 	"github.com/hoophq/hoop/sidecar/daemon"
+	hoopopenshell "github.com/hoophq/hoop/sidecar/openshell"
 	"github.com/spf13/cobra"
 )
 
@@ -52,15 +53,19 @@ const (
 type sandboxHostConfig struct {
 	Addresses     []string `json:"addresses"`
 	SidecarConfig string   `json:"sidecar_config,omitempty"`
+	// Profiles replaces the middleware's built-in profiles when set.
+	Profiles string `json:"profiles,omitempty"`
 }
 
-func hostSandboxStack(addresses []string) sandboxStackSpec {
-	return sandboxStackSpec{GatewayName: sandboxHostGatewayName, Dir: "host", BindAddress: "0.0.0.0", ServerNames: addresses}
+func hostSandboxStack(cfg sandboxHostConfig) sandboxStackSpec {
+	profiles := cfg.Profiles
+	return sandboxStackSpec{GatewayName: sandboxHostGatewayName, Dir: "host", BindAddress: "0.0.0.0", ServerNames: cfg.Addresses, Profiles: &profiles}
 }
 
 var sandboxHostFlags = struct {
 	Addresses     []string
 	SidecarConfig string
+	Profiles      string
 	Output        string
 	Image         string
 	Request       string
@@ -92,13 +97,18 @@ Safe to re-run: it reuses the PKI and the saved flags. Re-run it after a reboot.
 
 --sidecar-config names a Hoop Sidecar config. Each listener must listen on
 127.0.0.1; it becomes a resource that every sandbox on this host can reach
-through OpenShell, from the client binary of its protocol only.`,
+through OpenShell, from the client binary of its protocol only.
+
+--profiles names a middleware profiles file that replaces the built-in
+masking of model traffic. It must define the profile ` + sandboxDLPProfile + `. Pass
+--profiles "" to go back to the built-in default.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE:         runSandboxHostInit,
 	}
 	initCmd.Flags().StringSliceVar(&sandboxHostFlags.Addresses, "address", nil, "DNS name or IP address developers use to reach this host (repeatable)")
 	initCmd.Flags().StringVar(&sandboxHostFlags.SidecarConfig, "sidecar-config", "", "Hoop Sidecar config with the resources sandboxes may use")
+	initCmd.Flags().StringVar(&sandboxHostFlags.Profiles, "profiles", "", "Middleware profiles file that replaces the built-in masking of model traffic")
 
 	githubCmd := &cobra.Command{
 		Use:   "github",
@@ -136,7 +146,7 @@ The certificate names the developer and expires in one year.`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, _ := loadSandboxHostConfig()
-			return runSandboxStackStatus(cmd, hostSandboxStack(cfg.Addresses), sandboxHostFlags.Output)
+			return runSandboxStackStatus(cmd, hostSandboxStack(cfg), sandboxHostFlags.Output)
 		},
 	}
 	statusCmd.Flags().StringVarP(&sandboxHostFlags.Output, "output", "o", "table", "Output format. One of: (table|json)")
@@ -149,7 +159,7 @@ The certificate names the developer and expires in one year.`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, _ := loadSandboxHostConfig()
-			return runSandboxStackStop(cmd, hostSandboxStack(cfg.Addresses))
+			return runSandboxStackStop(cmd, hostSandboxStack(cfg))
 		},
 	}
 	host.AddCommand(initCmd, githubCmd, enrollCmd, statusCmd, stopCmd)
@@ -157,7 +167,7 @@ The certificate names the developer and expires in one year.`,
 }
 
 func sandboxHostConfigPath() (string, error) {
-	paths, err := resolveSandboxStackPaths(hostSandboxStack(nil))
+	paths, err := resolveSandboxStackPaths(hostSandboxStack(sandboxHostConfig{}))
 	if err != nil {
 		return "", err
 	}
@@ -214,6 +224,19 @@ func runSandboxHostInit(cmd *cobra.Command, _ []string) error {
 		}
 	}
 
+	if cmd.Flags().Changed("profiles") {
+		cfg.Profiles = strings.TrimSpace(sandboxHostFlags.Profiles)
+		if cfg.Profiles != "" {
+			if abs, err := filepath.Abs(cfg.Profiles); err == nil {
+				cfg.Profiles = abs
+			}
+		}
+	}
+	// Check the saved file too: it may have changed since the last run.
+	if err := checkSandboxHostProfiles(cfg.Profiles); err != nil {
+		return err
+	}
+
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	out := cmd.OutOrStdout()
@@ -228,7 +251,7 @@ func runSandboxHostInit(cmd *cobra.Command, _ []string) error {
 		}
 	}
 
-	stack := hostSandboxStack(cfg.Addresses)
+	stack := hostSandboxStack(cfg)
 	if err := ensureSandboxStack(ctx, out, stack); err != nil {
 		return err
 	}
@@ -271,6 +294,8 @@ func runSandboxHostInit(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintf(out, "Resource %s published to sandboxes.\n", n)
 	}
 
+	fmt.Fprintf(out, "Model traffic masking: %s.\n", sandboxProfilesLabel(cfg.Profiles))
+
 	endpoint := fmt.Sprintf("https://%s:%d", cfg.Addresses[0], sandboxLocalGatewayPort)
 	fmt.Fprintf(out, `
 Sandbox host ready at %s.
@@ -284,6 +309,18 @@ Next steps on this host:
 
 Open TCP port %d to developers. Re-run this command after a reboot.
 `, endpoint, sandboxHostGatewayName, sandboxLocalGatewayPort)
+	return nil
+}
+
+// checkSandboxHostProfiles refuses a profiles file the middleware cannot
+// load, or one without the profile every sandbox policy names.
+func checkSandboxHostProfiles(path string) error {
+	if path == "" {
+		return nil
+	}
+	if err := hoopopenshell.ValidateProfiles(path, sandboxDLPProfile); err != nil {
+		return fmt.Errorf("profiles file %s: %w. Every sandbox policy sends model traffic to profile %q", path, err, sandboxDLPProfile)
+	}
 	return nil
 }
 
@@ -553,7 +590,7 @@ func runSandboxHostEnroll(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("read the host config: %w. Run `hoop sandbox host init` first", err)
 	}
-	paths, err := resolveSandboxStackPaths(hostSandboxStack(cfg.Addresses))
+	paths, err := resolveSandboxStackPaths(hostSandboxStack(cfg))
 	if err != nil {
 		return err
 	}

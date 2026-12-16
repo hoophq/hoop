@@ -393,3 +393,45 @@ func TestCollectSandboxLocalState(t *testing.T) {
 		t.Fatal("fingerprint ignores a tracked change")
 	}
 }
+
+func TestSandboxHostProfiles(t *testing.T) {
+	t.Setenv("HOOP_OPENSHELL_CONFIG", "/from/env.yaml")
+	argConfig := func(cfg sandboxHostConfig) string {
+		paths, err := resolveSandboxStackPaths(hostSandboxStack(cfg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range sandboxMiddlewareArgs(paths) {
+			if strings.HasPrefix(a, "--config") {
+				return a
+			}
+		}
+		return "<none>"
+	}
+	// The host pins the file so the admin's environment cannot change it.
+	if got := argConfig(sandboxHostConfig{}); got != "--config=" {
+		t.Fatalf("built-in default: got %q", got)
+	}
+	if got := argConfig(sandboxHostConfig{Profiles: "/etc/hoop/profiles.yaml"}); got != "--config=/etc/hoop/profiles.yaml" {
+		t.Fatalf("admin file: got %q", got)
+	}
+
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.yaml")
+	if err := os.WriteFile(bad, []byte("profiles:\n  other:\n    request_pii_action: allow\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSandboxHostProfiles(bad); err == nil || !strings.Contains(err.Error(), `"llm-dlp"`) {
+		t.Fatalf("want an error naming llm-dlp, got %v", err)
+	}
+	good := filepath.Join(dir, "good.yaml")
+	if err := os.WriteFile(good, []byte("profiles:\n  llm-dlp:\n    request_pii_action: allow\n    response_pii_action: allow\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSandboxHostProfiles(good); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSandboxHostProfiles(""); err != nil {
+		t.Fatal(err)
+	}
+}

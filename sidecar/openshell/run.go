@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,6 +49,26 @@ func Validate(configPath string) (string, error) {
 	}
 	defer store.Close()
 	return store.DefaultProfile(), nil
+}
+
+// ValidateProfiles is Validate for a profiles file that must define each
+// profile in names, because a sandbox policy routes traffic to them by name.
+func ValidateProfiles(configPath string, names ...string) error {
+	store, err := NewYAMLProfileStore(configPath, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	var missing []string
+	for _, n := range names {
+		if _, err := store.resolve(n); err != nil {
+			missing = append(missing, strconv.Quote(n))
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("it does not define profile %s under profiles:", strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 // PrintConfig prints ready-to-paste OpenShell gateway.toml and sandbox-policy

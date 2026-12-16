@@ -92,6 +92,10 @@ func decodeSandboxPolicy(agent sandboxAgentSpec, r io.Reader) (*openshell.Sandbo
 	return policy, nil
 }
 
+// sandboxDLPProfile is the middleware profile every agent policy sends model
+// traffic to. A host profiles file must define it.
+const sandboxDLPProfile = "llm-dlp"
+
 func checkSandboxPolicyBase(agent sandboxAgentSpec, policy *openshell.SandboxPolicy, effective bool) error {
 	if policy == nil || policy.Version != 1 || policy.Process != nil || policy.CedarPolicy != nil ||
 		len(policy.EndpointSettings) != 0 || len(policy.ProviderCredentialRules) != 0 {
@@ -111,7 +115,7 @@ func checkSandboxPolicyBase(agent sandboxAgentSpec, policy *openshell.SandboxPol
 	}
 	mw := policy.NetworkMiddlewares["hoop-dlp"]
 	if len(policy.NetworkMiddlewares) != 1 || mw.Middleware != "hoop-guard" || mw.OnError != "fail_closed" ||
-		len(mw.Config) != 1 || mw.Config["profile"] != "llm-dlp" || mw.Endpoints == nil || len(mw.Endpoints.Exclude) != 0 ||
+		len(mw.Config) != 1 || mw.Config["profile"] != sandboxDLPProfile || mw.Endpoints == nil || len(mw.Endpoints.Exclude) != 0 ||
 		!sandboxPolicyPathsEqual(mw.Endpoints.Include, agent.AllowedHosts) {
 		return fmt.Errorf("policy does not require Hoop inspection for all %s model providers", agent.DisplayName)
 	}

@@ -60,10 +60,10 @@ Every step runs over `ssh <host> '<command>'` without a terminal, except steps 6
 5. Start the host services. Give the address developers use: a DNS name or an IP address.
 
    ```sh
-   hoop sandbox host init --address <address> [--sidecar-config /etc/hoop-sandbox/sidecar.yaml]
+   hoop sandbox host init --address <address> [--sidecar-config /etc/hoop-sandbox/sidecar.yaml] [--profiles /etc/hoop-sandbox/profiles.yaml]
    ```
 
-   Run it again after a reboot. It keeps the PKI, the saved flags and every enrollment.
+   Run it again after a reboot. It keeps the PKI, the saved flags and every enrollment. `--profiles` changes the masking of model traffic; see [Masking of model traffic](#masking-of-model-traffic).
 
 6. Model credential, in a terminal (`ssh -t`):
 
@@ -117,6 +117,39 @@ What a new sandbox gets from your folder:
 | `~/.claude/CLAUDE.md`, skills, agents, commands | Secret-looking files in those folders |
 
 hoop lists what it did not copy. A submodule with uncommitted changes stops the run.
+
+## Masking of model traffic
+
+The host masks sensitive values in model traffic by default, in both directions: the request the model reads and the response Claude Code reads. The default masks these entities:
+
+`EMAIL_ADDRESS`, `CREDIT_CARD`, `BR_CPF`, `BR_CNPJ`, `IBAN_CODE`, `AWS_ACCESS_KEY`, `JWT`, `PRIVATE_KEY`
+
+Masking replaces the text on the wire with a label. For example, Claude Code's commit instructions hold `noreply@anthropic.com`, so the model reads `[REDACTED:EMAIL_ADDRESS]` and writes that label into a `Co-Authored-By` trailer. Emails in `git log`, `gh` or `psql` output reach the model the same way. The git author of a commit is not affected: hoop sets it outside model traffic.
+
+Each masked exchange adds a `masked` row to `~/.hoop/sandbox/host/logs/audit.jsonl`.
+
+To change it, write a profiles file with the profile `llm-dlp` and start the host with it:
+
+```yaml
+# /etc/hoop-sandbox/profiles.yaml
+profiles:
+  llm-dlp:
+    request_pii_action: redact    # allow, redact or deny
+    response_pii_action: redact
+    pii:
+      entities: [CREDIT_CARD, AWS_ACCESS_KEY, JWT, PRIVATE_KEY]
+```
+
+To turn masking off, set both actions to `allow`.
+
+```sh
+hoop sandbox host init --profiles /etc/hoop-sandbox/profiles.yaml
+```
+
+- `host init` refuses a file without `llm-dlp`, and saves the path for the next run.
+- Edits to the file apply within 5 seconds, without a restart. An edit that removes `llm-dlp` stops model traffic until you put it back.
+- `hoop sandbox host status` shows the file in use.
+- `--profiles ""` goes back to the default.
 
 ## Security model
 
