@@ -24,13 +24,13 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// cgroupTree writes files, keyed by path under the cgroup root, into a
-// test directory and returns it as the root applyMemoryLimit reads.
+// cgroupTree writes files, keyed by path under cgroupRoot, into a test
+// directory and returns it as the "/" applyMemoryLimit reads.
 func cgroupTree(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	for name, body := range files {
-		path := filepath.Join(dir, name)
+		path := filepath.Join(dir, filepath.FromSlash(cgroupRoot), name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -41,9 +41,9 @@ func cgroupTree(t *testing.T, files map[string]string) string {
 	return dir
 }
 
-// selfCgroup stands in for /proc/self/cgroup. A non-nil err fails the open;
-// an empty body is a missing file.
-func selfCgroup(body string, err error) func() (io.ReadCloser, error) {
+// procFile stands in for /proc/self/cgroup or /proc/self/mountinfo. A
+// non-nil err fails the open; an empty body is a missing file.
+func procFile(body string, err error) func() (io.ReadCloser, error) {
 	return func() (io.ReadCloser, error) {
 		if err != nil {
 			return nil, err
@@ -53,6 +53,12 @@ func selfCgroup(body string, err error) func() (io.ReadCloser, error) {
 		}
 		return io.NopCloser(strings.NewReader(body)), nil
 	}
+}
+
+// mountLine is one /proc/self/mountinfo line.
+func mountLine(root, point, fstype, super string) string {
+	return "30 23 0:26 " + root + " " + point + " rw,nosuid,nodev,noexec,relatime shared:4 - " +
+		fstype + " " + fstype + " " + super + "\n"
 }
 
 // recorder is a debug.SetMemoryLimit stand-in. current is what the runtime
@@ -77,15 +83,16 @@ func TestApplyMemoryLimitFromCgroup(t *testing.T) {
 	const gib = 1 << 30
 	v1Unlimited := "9223372036854771712\n"
 	cases := []struct {
-		name    string
-		self    string // /proc/self/cgroup; empty: missing
-		selfErr error  // the open of /proc/self/cgroup fails
-		files   map[string]string
-		cgroup  int64  // the limit applied; zero: none
-		file    string // where cgroup comes from, under the root
-		reason  string // why none applies, unless the case fails
-		fails   bool
-		skipped int // limit files skipped as unreadable
+		name      string
+		self      string // /proc/self/cgroup; empty: missing
+		selfErr   error  // the open of /proc/self/cgroup fails
+		mountinfo string // /proc/self/mountinfo; empty: missing
+		files     map[string]string
+		cgroup    int64  // the limit applied; zero: none
+		file      string // where cgroup comes from, under cgroupRoot
+		reason    string // why none applies, unless the case fails
+		fails     bool
+		skipped   int // limit files skipped as unreadable
 	}{
 		{name: "v2 number", files: map[string]string{"memory.max": "1073741824\n"},
 			cgroup: gib, file: "memory.max"},
@@ -173,12 +180,76 @@ func TestApplyMemoryLimitFromCgroup(t *testing.T) {
 			reason: noLimitConfigured, skipped: 1},
 		{name: "v2 every file bad", self: "0::/a\n", files: map[string]string{
 			"a/memory.max": "lots\n", "memory.max": "0\n"}, fails: true},
+
+		// The mounts, from /proc/self/mountinfo.
+		{name: "v1 comounted", self: "4:cpu,memory:/kubepods/pod1\n",
+			mountinfo: mountLine("/", "/sys/fs/cgroup", "tmpfs", "rw,mode=755") +
+				mountLine("/", "/sys/fs/cgroup/cpu,memory", "cgroup", "rw,cpu,memory"),
+			files: map[string]string{
+				"cpu,memory/kubepods/pod1/memory.limit_in_bytes": "1073741824\n",
+				"cpu,memory/memory.limit_in_bytes":               v1Unlimited},
+			cgroup: gib, file: "cpu,memory/kubepods/pod1/memory.limit_in_bytes"},
+		{name: "v1 at the cgroup root", self: "9:memory:/a\n",
+			mountinfo: mountLine("/", "/sys/fs/cgroup", "cgroup", "rw,memory"),
+			files:     map[string]string{"a/memory.limit_in_bytes": "1073741824\n"},
+			cgroup:    gib, file: "a/memory.limit_in_bytes"},
+		{name: "v1 mount point escaped", self: "9:memory:/a\n",
+			mountinfo: mountLine("/", `/sys/fs/cgroup/mem\040ory`, "cgroup", "rw,memory"),
+			files:     map[string]string{"mem ory/a/memory.limit_in_bytes": "1073741824\n"},
+			cgroup:    gib, file: "mem ory/a/memory.limit_in_bytes"},
+		// The mount point shows the cgroup of the pod; its parents are not
+		// visible, and its path is not under the mount point.
+		{name: "v2 mount root deeper", self: "0::/kubepods/pod1/ctr\n",
+			mountinfo: mountLine("/kubepods/pod1", "/sys/fs/cgroup", "cgroup2", "rw"),
+			files: map[string]string{
+				"ctr/memory.max": "536870912\n", "memory.max": "1073741824\n",
+				"kubepods/pod1/ctr/memory.max": "268435456\n"},
+			cgroup: gib / 2, file: "ctr/memory.max"},
+		// The mount point shows the parent of the namespace root: the limit
+		// there is not the limit of the process.
+		{name: "v2 mount root above the namespace", self: "0::/\n",
+			mountinfo: mountLine("/..", "/sys/fs/cgroup", "cgroup2", "rw"),
+			files:     map[string]string{"memory.max": "1073741824\n"},
+			reason:    noLimitPathUnusable},
+		{name: "v2 mount root beside the path", self: "0::/a\n",
+			mountinfo: mountLine("/b", "/sys/fs/cgroup", "cgroup2", "rw"),
+			files:     map[string]string{"memory.max": "1073741824\n", "a/memory.max": "536870912\n"},
+			reason:    noLimitPathUnusable},
+		// Of two mounts that show the path, the one that shows more of its
+		// ancestors wins.
+		{name: "v2 two mounts", self: "0::/a/b\n",
+			mountinfo: mountLine("/a/b", "/sys/fs/cgroup/inner", "cgroup2", "rw") +
+				mountLine("/", "/sys/fs/cgroup", "cgroup2", "rw"),
+			files: map[string]string{
+				"inner/memory.max": "2147483648\n", "a/b/memory.max": "2147483648\n",
+				"a/memory.max": "1073741824\n"},
+			cgroup: gib, file: "a/memory.max"},
+		{name: "hybrid from mountinfo", self: "9:memory:/a\n0::/a\n",
+			mountinfo: mountLine("/", "/sys/fs/cgroup/unified", "cgroup2", "rw") +
+				mountLine("/", "/sys/fs/cgroup/memory", "cgroup", "rw,memory"),
+			files: map[string]string{
+				"unified/a/cgroup.procs": "1\n", "memory/a/memory.limit_in_bytes": "1073741824\n"},
+			cgroup: gib, file: "memory/a/memory.limit_in_bytes"},
+		{name: "no cgroup mount", self: "0::/a\n",
+			mountinfo: mountLine("/", "/sys", "sysfs", "rw"),
+			files:     map[string]string{"a/memory.max": "1073741824\n"},
+			reason:    noLimitFile},
+		{name: "self not permitted, v1 comounted", selfErr: fs.ErrPermission,
+			mountinfo: mountLine("/", "/sys/fs/cgroup/cpu,memory", "cgroup", "rw,cpu,memory"),
+			files:     map[string]string{"cpu,memory/memory.limit_in_bytes": "1073741824\n"},
+			cgroup:    gib, file: "cpu,memory/memory.limit_in_bytes"},
+		// A cut list can miss the cgroup mounts: the usual mount points apply.
+		{name: "mountinfo too long", self: "0::/a\n",
+			mountinfo: strings.Repeat("#", mountinfoMax+1),
+			files:     map[string]string{"a/memory.max": "1073741824\n"},
+			cgroup:    gib, file: "a/memory.max"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &recorder{current: math.MaxInt64}
 			root := os.DirFS(cgroupTree(t, tc.files))
-			got, err := applyMemoryLimit(root, selfCgroup(tc.self, tc.selfErr), noEnv, rec.setMemoryLimit)
+			got, err := applyMemoryLimit(root, procFile(tc.self, tc.selfErr), procFile(tc.mountinfo, nil),
+				noEnv, rec.setMemoryLimit)
 			if tc.fails != (err != nil) {
 				t.Fatalf("error = %v, want error %v", err, tc.fails)
 			}
@@ -217,7 +288,7 @@ func TestApplyMemoryLimitGOMEMLIMITWins(t *testing.T) {
 		return ""
 	}
 	rec := &recorder{current: 512 << 20}
-	got, err := applyMemoryLimit(root, selfCgroup("0::/\n", nil), env, rec.setMemoryLimit)
+	got, err := applyMemoryLimit(root, procFile("0::/\n", nil), procFile("", nil), env, rec.setMemoryLimit)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1190,8 +1190,9 @@ the limit, because the Go heap grows past its live size between
 collections. When the container has a memory limit, the sidecar sets its Go
 memory limit to 90% of it, unless `GOMEMLIMIT` is set; with no limit, it sets
 none. The limit is the smallest cgroup memory limit visible between the
-process and its cgroup namespace root. Set `max_conns` on every relay, grpc,
-spanner and ssh listener, at the sessions the memory limit allows.
+process cgroup and the root of the cgroup mount that shows it. Set
+`max_conns` on every relay, grpc, spanner and ssh listener, at the sessions
+the memory limit allows.
 
 | Load per sidecar (3 listeners) | CPU request / limit | Memory request / limit | `max_conns` per listener |
 |---|---|---|---|
