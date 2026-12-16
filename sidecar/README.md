@@ -4040,9 +4040,8 @@ upstream unseen by any rule. OPA can refuse such a message on
 - On a stream, the messages before it reach the upstream. It and the
   messages after it do not.
 - On a bidirectional stream where the upstream already answered, the client
-  gets the same status. This needs the libhoop pin with ENG-1238; a build
-  before it answers `INTERNAL` without `x-hoop-denied`. The refused message
-  never reaches the upstream in either case.
+  gets the same status. The refused message never reaches the upstream in
+  either case.
 - It measures only the messages the lane renders. A message forwarded
   before the schema loads (`discover.fail_open`), on a method the
   descriptors do not define, or that the descriptors cannot decode (lenient
@@ -4078,7 +4077,7 @@ refusal off.
   Trailers-Only and `x-hoop-denied` is in its one HEADERS frame; after, it
   is a trailer. A gRPC client reads both as trailing metadata.
 - On a bidirectional stream where the upstream already answered, the client
-  gets the same status. This needs the libhoop pin with ENG-1238.
+  gets the same status.
 - No rule judges the message, or the status that ends the call: a rule on
   the response trailers cannot replace the refusal. The audit trail
   records one violation under rule `inspection-limit`, with the same
