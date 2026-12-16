@@ -1773,10 +1773,19 @@ refused to classify this statement (category: cyber)`. A `high: defer` lane
 hands the refusal to Rego with its category (see [Reporting instead of
 denying](#reporting-instead-of-denying)).
 
-- A refusal never loosens the lane. On a lane with `fail_open: false`, or
-  one that holds for approval, an `allow` or `warn` high level blocks a
-  refused statement. `defer` forwards only what Rego allows, and
-  `require_approval` only what a person approves.
+- On a lane with `fail_open: false`, or one that holds for approval, a
+  refused statement passes only on an explicit decision. An `allow` or
+  `warn` high level blocks it. `defer` forwards it only when Rego allows
+  it: an OPA error, an undefined decision or a decision the gate phase
+  skipped denies it, whatever OPA's `fail_open` says. `require_approval`
+  forwards it only when a person approves.
+- Upgrading changes two outcomes, because a refusal used to be an `error`.
+  On a `fail_open: true` lane, `high: block` now blocks a refusal it used
+  to allow. On a `fail_open: false` lane, `high: defer` now forwards a
+  refusal that Rego explicitly allows, where it used to deny.
+- OPA records the refusal only when its decision logging is on.
+- Beside other `ai_analysis` rules on the lane, the policy reads the
+  refusal and the trail records it, whatever the other rules answered.
 - `require_approval` files the refusal for a person. The terminal reviewer
   sees the title; a Control Plane approval request shows the risk level and
   the statement, not the title. The

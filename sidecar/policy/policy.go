@@ -238,6 +238,11 @@ type EvalContext struct {
 	// nothing itself, it is measured from outside.
 	Telemetry telemetry.StageRecorder
 
+	// DecisionRequired names a producer that deferred a statement its own
+	// lane denies on failure. The decide phase then forwards it only on an
+	// explicit decision, whatever its fail_open says.
+	DecisionRequired string
+
 	// ResourceCheck is nil when the lane's codec has no check.
 	ResourceCheck ResourceChecker
 

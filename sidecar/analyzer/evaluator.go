@@ -651,9 +651,13 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 		level = res.RiskLevel
 		action = e.cfg.Actions.actionFor(level)
 	}
+	owns := ownsTrail(ec, level, status == StatusModelRefused)
 	if status == StatusModelRefused {
 		if e.refusalLoosens(level, action) {
 			action = ActionBlock
+		}
+		if action == ActionDefer && e.failsClosed() && ec != nil {
+			ec.DecisionRequired = Source
 		}
 		// The proxy logs the refusal, as it did when it was an error.
 		defer func() {
@@ -677,6 +681,16 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	// throttling or outage, leaving the record at "ok" while the policy
 	// was told "unavailable".
 	trail := trailStatus(ec, status)
+	if !owns && trail == StatusModelRefused {
+		// The trail names the analyzer that refused, as its title and level do.
+		if rule, ok := ec.Annotations[MetadataAIRule]; ok {
+			defer func() {
+				if out.Annotations != nil {
+					out.Annotations[MetadataAIRule] = rule
+				}
+			}()
+		}
+	}
 
 	switch status {
 	case StatusRefused:
@@ -735,12 +749,18 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	// Title and explanation are model prose that can quote the statement: a
 	// sink that redacts statements drops the explanation (audit.SinkOptions).
 	notes := e.notes(trail, string(level), string(action))
-	if keepsLevel(ec, level) {
+	if owns {
 		var prior map[string]string
 		if ec != nil {
 			prior = ec.Annotations
 		}
 		e.record(notes, c, prior)
+		if ec != nil && level.rank() == RiskLevel(prior[MetadataRiskLevel]).rank() {
+			// A refusal at the level another analyzer set: the merge keeps
+			// the incumbent's action on a tie, so this clears it.
+			delete(ec.Annotations, MetadataRiskLevel)
+			delete(ec.Annotations, MetadataAction)
+		}
 	}
 
 	if action == ActionHandoff {
@@ -892,7 +912,9 @@ func connContext(ec *policy.EvalContext) context.Context {
 // record still shows the high while the policy is told that this source
 // could not finish.
 //
-// A level a model refusal stands in for carries refusal_category beside it.
+// A model refusal wins over every other finding, in either order, and carries
+// refusal_category beside its level. It stands for high, so the policy reads
+// the strictest answer; a skipped or degraded rule must not hide it.
 func (e *Evaluator) report(ec *policy.EvalContext, status, reason string, level RiskLevel, refusal *RefusalError) {
 	if ec == nil {
 		return
@@ -912,15 +934,14 @@ func (e *Evaluator) report(ec *policy.EvalContext, status, reason string, level 
 
 	if prev, ok := ec.Finding(Source); ok {
 		switch {
+		case prev.Reason == StatusModelRefused:
+			f = prev
+		case reason == StatusModelRefused:
 		case policy.FindingRank(prev.Status) > policy.FindingRank(f.Status):
 			f = prev
-		case policy.FindingRank(prev.Status) == policy.FindingRank(f.Status):
-			// At one level a refusal wins, so the policy sees it whatever the order.
-			tie := prevLevel(prev).rank() == level.rank()
-			if prevLevel(prev).rank() > level.rank() ||
-				tie && (refusal == nil || prev.Reason == StatusModelRefused) {
-				f = prev
-			}
+		case policy.FindingRank(prev.Status) == policy.FindingRank(f.Status) &&
+			prevLevel(prev).rank() >= level.rank():
+			f = prev
 		}
 		if !f.Answered() {
 			f.Values = nil
@@ -1015,14 +1036,16 @@ func (e *Evaluator) record(notes map[string]string, c classified, prior map[stri
 	}
 }
 
-// keepsLevel reports whether level replaces the risk level already on the
-// statement, by the rule of policy.mergeAnnotations, so the title and check
-// in the trail belong to the level beside them.
-func keepsLevel(ec *policy.EvalContext, level RiskLevel) bool {
+// ownsTrail reports whether this evaluation's title, rule and action describe
+// the statement: its level replaces the one on it, by the rule of
+// policy.mergeAnnotations, or it is a refusal at a level no refusal set.
+func ownsTrail(ec *policy.EvalContext, level RiskLevel, refused bool) bool {
 	if ec == nil {
 		return true
 	}
-	return level.rank() > RiskLevel(ec.Annotations[MetadataRiskLevel]).rank()
+	prior := RiskLevel(ec.Annotations[MetadataRiskLevel]).rank()
+	return level.rank() > prior ||
+		refused && level.rank() == prior && ec.Annotations[MetadataAIStatus] != StatusModelRefused
 }
 
 // wanted reports whether this statement should be classified.

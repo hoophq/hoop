@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/hoophq/hoop/sidecar/analyzer"
+	"github.com/hoophq/hoop/sidecar/inspect"
 	"github.com/hoophq/hoop/sidecar/policy"
 )
 
@@ -204,31 +205,142 @@ func TestARefusalOnAHoldingLaneStaysDenied(t *testing.T) {
 	}
 }
 
-// Beside another analyzer's high, the refusal reaches the policy in either order.
-func TestARefusalWinsTheFindingFoldAtOneLevel(t *testing.T) {
-	refused := refusalEvaluator(t, analyzer.ActionDefer, true, nil)
-	high := mustNew(t, analyzer.Config{
-		Rule: "other", Provider: &stubProvider{level: analyzer.RiskHigh}, Trigger: deleteTrigger(),
-		FailOpen: true, Actions: analyzer.ActionMap{analyzer.RiskHigh: analyzer.ActionDefer},
-	})
-	for name, order := range map[string][]*analyzer.Evaluator{
-		"refusal first": {refused, high},
-		"refusal last":  {high, refused},
+// opaStub answers every decision with result and keeps the last input.
+func opaStub(t *testing.T, result string) (string, *map[string]any) {
+	t.Helper()
+	var input map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Input map[string]any `json:"input"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		input = body.Input
+		_, _ = w.Write([]byte(result))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &input
+}
+
+// On a lane that fails closed, a deferred refusal passes only on an explicit
+// policy allow. An OPA error, an undefined decision or a skipped decision
+// denies, whatever OPA's fail_open says.
+func TestADeferredRefusalOnAClosedLaneNeedsAnExplicitDecision(t *testing.T) {
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	for _, tc := range []struct {
+		name     string
+		result   string
+		url      string
+		skip     bool
+		failOpen bool
+		denied   bool
+		message  string
+	}{
+		{name: "endpoint unavailable", url: down.URL, denied: true, message: "policy engine unavailable; denying"},
+		{name: "undefined decision", result: `{}`, denied: true, message: "no policy decision matched this statement"},
+		{name: "decision skipped by the gate", result: `{"result":{"allow":true}}`, skip: true, denied: true,
+			message: "the policy skipped a statement that needs a decision"},
+		{name: "explicit allow", result: `{"result":{"allow":true}}`},
+		{name: "explicit deny", result: `{"result":{"denied":true,"message":"refused by policy"}}`,
+			denied: true, message: "refused by policy"},
+		{name: "fail-open lane keeps OPA's fail_open", result: `{}`, failOpen: true},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
+			url, _ := opaStub(t, tc.result)
+			if tc.url != "" {
+				url = tc.url
+			}
+			chain := policy.Chain{
+				refusalEvaluator(t, analyzer.ActionDefer, tc.failOpen, nil),
+				&policy.OPAClient{URL: url, Phase: policy.PhaseDecide, FailOpen: true},
+			}
 			ec := &policy.EvalContext{}
-			var v policy.Verdict
-			for _, ev := range order {
-				v = ev.EvaluateWith(deleteStatement(), ec)
+			if tc.skip {
+				ec.Requested = map[string]bool{policy.SourceOPA: false}
 			}
-			f, _ := ec.Finding(analyzer.Source)
-			if f.Reason != analyzer.StatusModelRefused || f.Values["refusal_category"] != "cyber" {
-				t.Errorf("finding = %+v, want the refusal", f)
+			v := chain.EvaluateWith(deleteStatement(), ec)
+			if v.Denied != tc.denied || tc.denied && v.Message != tc.message {
+				t.Fatalf("verdict = %+v, want denied %v with %q", v, tc.denied, tc.message)
 			}
-			if got := v.Annotations[analyzer.MetadataAIStatus]; got != analyzer.StatusModelRefused {
-				t.Errorf("ai_status = %q, want model_refused", got)
+			if !isRefusal(v.Err) {
+				t.Errorf("err = %v, want the refusal for the log", v.Err)
 			}
 		})
+	}
+}
+
+// A refusal wins the finding fold over another analyzer's answer, skip or
+// failure, in either order: the policy reads the refusal and denies on it,
+// and the trail names the refusing analyzer's rule, title and action.
+func TestARefusalWinsTheFindingFoldInEitherOrder(t *testing.T) {
+	other := func(t *testing.T, edit func(*analyzer.Config)) *analyzer.Evaluator {
+		cfg := analyzer.Config{
+			Rule: "other", Provider: &stubProvider{level: analyzer.RiskHigh}, Trigger: deleteTrigger(),
+			FailOpen: true, Actions: analyzer.ActionMap{analyzer.RiskHigh: analyzer.ActionWarn},
+			RecordRedact: func(s string) string { return s },
+		}
+		edit(&cfg)
+		return mustNew(t, cfg)
+	}
+	for _, tc := range []struct {
+		name  string
+		build func(t *testing.T) *analyzer.Evaluator
+	}{
+		{"high", func(t *testing.T) *analyzer.Evaluator {
+			return other(t, func(*analyzer.Config) {})
+		}},
+		{"skipped", func(t *testing.T) *analyzer.Evaluator {
+			return other(t, func(c *analyzer.Config) {
+				c.Trigger = analyzer.Trigger{Operations: []inspect.Operation{inspect.OpInsert}}
+			})
+		}},
+		{"unavailable", func(t *testing.T) *analyzer.Evaluator {
+			ev := other(t, func(c *analyzer.Config) { c.MaxCalls = 1 })
+			ev.Evaluate(sqlStmt("DELETE FROM a WHERE x = 'p'", inspect.OpDelete, "a"))
+			return ev
+		}},
+		{"fail-open error", func(t *testing.T) *analyzer.Evaluator {
+			return other(t, func(c *analyzer.Config) { c.Provider = &stubProvider{err: errors.New("provider down")} })
+		}},
+	} {
+		for _, refusalFirst := range []bool{true, false} {
+			name := tc.name + "/refusal last"
+			if refusalFirst {
+				name = tc.name + "/refusal first"
+			}
+			t.Run(name, func(t *testing.T) {
+				url, input := opaStub(t, `{"result":{"denied":true,"message":"refused by policy"}}`)
+				refused := refusalEvaluator(t, analyzer.ActionDefer, false, nil)
+				chain := policy.Chain{tc.build(t), refused}
+				if refusalFirst {
+					chain = policy.Chain{refused, tc.build(t)}
+				}
+				chain = append(chain, &policy.OPAClient{URL: url, Phase: policy.PhaseDecide})
+				v := chain.EvaluateWith(deleteStatement(), &policy.EvalContext{})
+
+				if !v.Denied || v.Message != "refused by policy" {
+					t.Fatalf("verdict = %+v, want the policy's denial", v)
+				}
+				findings, _ := (*input)["findings"].(map[string]any)
+				ai, _ := findings[analyzer.Source].(map[string]any)
+				values, _ := ai["values"].(map[string]any)
+				if ai["status"] != "ok" || ai["reason"] != "model_refused" ||
+					values["risk_level"] != "high" || values["refusal_category"] != "cyber" {
+					t.Errorf("input.findings.ai_analysis = %v", ai)
+				}
+				for key, want := range map[string]string{
+					analyzer.MetadataAIStatus:  analyzer.StatusModelRefused,
+					analyzer.MetadataAIRule:    "payments",
+					analyzer.MetadataAITitle:   refusalTitle,
+					analyzer.MetadataRiskLevel: "high",
+					analyzer.MetadataAction:    string(analyzer.ActionDefer),
+				} {
+					if got := v.Annotations[key]; got != want {
+						t.Errorf("%s = %q, want %q", key, got, want)
+					}
+				}
+			})
+		}
 	}
 }
 
