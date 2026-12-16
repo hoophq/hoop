@@ -100,7 +100,22 @@ var openshellLocalAssets = map[string][]openshellBinaryAsset{
 	},
 }
 
+// sandboxStackSpec separates the developer's local stack from a shared
+// remote host stack: both run the same processes, with different names,
+// state directories and listen addresses.
+type sandboxStackSpec struct {
+	GatewayName string
+	Dir         string
+	BindAddress string
+	// ServerNames are extra DNS names or IP addresses that remote clients use
+	// to reach the gateway; each must be in the server certificate.
+	ServerNames []string
+}
+
+var localSandboxStack = sandboxStackSpec{GatewayName: sandboxLocalGatewayName, Dir: "local", BindAddress: "127.0.0.1"}
+
 type localSandboxPaths struct {
+	Stack         sandboxStackSpec
 	SandboxDir    string
 	BinDir        string
 	BinPath       string
@@ -124,11 +139,17 @@ type localSandboxPaths struct {
 	AuditLog      string
 	MiddlewarePID string
 	GatewayPID    string
+	SidecarPID    string
+	SidecarLog    string
 	OpenShellDir  string
 	GatewayBundle string
 }
 
 func resolveLocalSandboxPaths() (localSandboxPaths, error) {
+	return resolveSandboxStackPaths(localSandboxStack)
+}
+
+func resolveSandboxStackPaths(stack sandboxStackSpec) (localSandboxPaths, error) {
 	layout, err := upgrade.DefaultLayout()
 	if err != nil {
 		return localSandboxPaths{}, err
@@ -138,11 +159,12 @@ func resolveLocalSandboxPaths() (localSandboxPaths, error) {
 		return localSandboxPaths{}, err
 	}
 	sandboxDir := filepath.Join(layout.Home, "sandbox")
-	localDir := filepath.Join(sandboxDir, "local")
+	localDir := filepath.Join(sandboxDir, stack.Dir)
 	pkiDir := filepath.Join(localDir, "pki")
 	logsDir := filepath.Join(localDir, "logs")
 	binDir := filepath.Join(sandboxDir, "bin", sandboxOpenShellVersion)
 	return localSandboxPaths{
+		Stack:         stack,
 		SandboxDir:    sandboxDir,
 		BinDir:        binDir,
 		BinPath:       filepath.Join(binDir, "openshell-gateway"),
@@ -166,8 +188,10 @@ func resolveLocalSandboxPaths() (localSandboxPaths, error) {
 		AuditLog:      filepath.Join(logsDir, "audit.jsonl"),
 		MiddlewarePID: filepath.Join(localDir, "middleware.pid"),
 		GatewayPID:    filepath.Join(localDir, "gateway.pid"),
+		SidecarPID:    filepath.Join(localDir, "sidecar.pid"),
+		SidecarLog:    filepath.Join(logsDir, "sidecar.log"),
 		OpenShellDir:  openshellDir,
-		GatewayBundle: filepath.Join(openshellDir, "gateways", sandboxLocalGatewayName),
+		GatewayBundle: filepath.Join(openshellDir, "gateways", stack.GatewayName),
 	}, nil
 }
 
@@ -461,15 +485,8 @@ func ensureLocalSandboxPKI(paths localSandboxPaths) (bool, error) {
 		NotAfter:    expiry,
 		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames: []string{
-			"localhost",
-			"openshell",
-			"openshell.localhost",
-			"host.docker.internal",
-			"host.containers.internal",
-			"host.openshell.internal",
-		},
-		IPAddresses: []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
+		DNSNames:    sandboxServerDNSNames(paths.Stack),
+		IPAddresses: sandboxServerIPs(paths.Stack),
 	})
 	if err != nil {
 		return false, fmt.Errorf("create server certificate: %w", err)
@@ -698,7 +715,7 @@ bindings = ["http_request_pre_credentials", "http_response_pre_return", "websock
 		paths.JWTSigningKey,
 		paths.JWTPublicKey,
 		paths.JWTKid,
-		sandboxLocalGatewayName,
+		paths.Stack.GatewayName,
 		docker.SocketPath,
 		netMode,
 		mwEndpoint,
@@ -712,7 +729,7 @@ func ensureLocalOpenShellClientBundle(paths localSandboxPaths) (bool, error) {
 		return false, fmt.Errorf("create OpenShell gateway directory %s: %w", mtlsDir, err)
 	}
 	meta := map[string]any{
-		"name":             sandboxLocalGatewayName,
+		"name":             paths.Stack.GatewayName,
 		"gateway_endpoint": fmt.Sprintf("https://127.0.0.1:%d", sandboxLocalGatewayPort),
 		"is_remote":        false,
 		"gateway_port":     sandboxLocalGatewayPort,
@@ -755,7 +772,7 @@ func ensureLocalOpenShellClientBundle(paths localSandboxPaths) (bool, error) {
 	// Only set active_gateway if none is configured yet so existing OpenShell users keep their active gateway.
 	activePath := filepath.Join(paths.OpenShellDir, "active_gateway")
 	if _, err := os.Stat(activePath); errors.Is(err, os.ErrNotExist) {
-		if _, err := writeFileAtomicIfChanged(activePath, []byte(sandboxLocalGatewayName+"\n"), 0o644); err != nil {
+		if _, err := writeFileAtomicIfChanged(activePath, []byte(paths.Stack.GatewayName+"\n"), 0o644); err != nil {
 			return false, err
 		}
 	}
@@ -763,7 +780,11 @@ func ensureLocalOpenShellClientBundle(paths localSandboxPaths) (bool, error) {
 }
 
 func ensureLocalSandboxStack(ctx context.Context, out io.Writer) error {
-	paths, err := resolveLocalSandboxPaths()
+	return ensureSandboxStack(ctx, out, localSandboxStack)
+}
+
+func ensureSandboxStack(ctx context.Context, out io.Writer, stack sandboxStackSpec) error {
+	paths, err := resolveSandboxStackPaths(stack)
 	if err != nil {
 		return err
 	}
@@ -784,6 +805,11 @@ func ensureLocalSandboxStack(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	sansChanged, err := ensureSandboxServerCertNames(paths)
+	if err != nil {
+		return err
+	}
+	pkiChanged = pkiChanged || sansChanged
 	tomlChanged, err := writeFileAtomicIfChanged(paths.GatewayTOML, []byte(renderLocalGatewayTOML(paths, dockerEnv)), 0o600)
 	if err != nil {
 		return err
@@ -792,7 +818,7 @@ func ensureLocalSandboxStack(ctx context.Context, out io.Writer) error {
 		return err
 	}
 
-	if !pkiChanged && !tomlChanged && localMiddlewareHealthy(ctx) && localGatewayHealthy(ctx) {
+	if !pkiChanged && !tomlChanged && localMiddlewareHealthy(ctx) && localGatewayHealthy(ctx, paths.Stack.GatewayName) {
 		return nil
 	}
 
@@ -805,14 +831,14 @@ func ensureLocalSandboxStack(ctx context.Context, out io.Writer) error {
 			removeLocalPIDIfMatches(paths.MiddlewarePID, pid)
 		}
 		if out != nil {
-			fmt.Fprintln(out, "Starting local Hoop OpenShell middleware...")
+			fmt.Fprintln(out, "Starting the Hoop OpenShell middleware...")
 		}
 		if err := startLocalMiddlewareProcess(ctx, paths); err != nil {
 			return err
 		}
 	}
 
-	if pkiChanged || tomlChanged || !localGatewayHealthy(ctx) {
+	if pkiChanged || tomlChanged || !localGatewayHealthy(ctx, paths.Stack.GatewayName) {
 		if pid, ok := readLocalPID(paths.GatewayPID); ok {
 			outcome, err := stopLocalProcess(pid, "openshell-gateway", 3*time.Second)
 			if err != nil || outcome == localStopFailed {
@@ -821,7 +847,7 @@ func ensureLocalSandboxStack(ctx context.Context, out io.Writer) error {
 			removeLocalPIDIfMatches(paths.GatewayPID, pid)
 		}
 		if out != nil {
-			fmt.Fprintln(out, "Starting local OpenShell gateway...")
+			fmt.Fprintln(out, "Starting the OpenShell gateway...")
 		}
 		if err := startLocalGatewayProcess(ctx, paths); err != nil {
 			return err
@@ -847,7 +873,7 @@ func startLocalMiddlewareProcess(ctx context.Context, paths localSandboxPaths) e
 		"--admin-listen", fmt.Sprintf("127.0.0.1:%d", sandboxLocalAdminPort),
 		"--tls-cert", paths.ServerCert,
 		"--tls-key", paths.ServerKey,
-		"--gateway-id", sandboxLocalGatewayName,
+		"--gateway-id", paths.Stack.GatewayName,
 		"--pubkey-file", paths.JWTPublicKey,
 		"--audit-log", paths.AuditLog,
 		"--audit-redact-statements",
@@ -909,8 +935,8 @@ func startLocalGatewayProcess(ctx context.Context, paths localSandboxPaths) erro
 
 	cmd := exec.Command(paths.BinPath,
 		"--config", paths.GatewayTOML,
-		"--name", sandboxLocalGatewayName,
-		"--bind-address", "127.0.0.1",
+		"--name", paths.Stack.GatewayName,
+		"--bind-address", paths.Stack.BindAddress,
 		"--port", strconv.Itoa(sandboxLocalGatewayPort),
 		"--db-url", dbURL,
 		"--tls-cert", paths.ServerCert,
@@ -948,7 +974,7 @@ func startLocalGatewayProcess(ctx context.Context, paths localSandboxPaths) erro
 
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
-		if localGatewayHealthy(ctx) {
+		if localGatewayHealthy(ctx, paths.Stack.GatewayName) {
 			ready = true
 			return nil
 		}
@@ -1026,8 +1052,8 @@ func localMiddlewareHealthy(ctx context.Context) bool {
 	return resp.StatusCode == http.StatusOK
 }
 
-func localGatewayHealthy(ctx context.Context) bool {
-	client, err := newSandboxClient(sandboxLocalGatewayName)
+func localGatewayHealthy(ctx context.Context, gatewayName string) bool {
+	client, err := newSandboxClient(gatewayName)
 	if err != nil {
 		return false
 	}
@@ -1132,11 +1158,16 @@ func newSandboxLocalCmd() *cobra.Command {
 }
 
 func runSandboxLocalStatus(cmd *cobra.Command, _ []string) error {
+	return runSandboxStackStatus(cmd, localSandboxStack, sandboxLocalStatusOutput)
+}
+
+func runSandboxStackStatus(cmd *cobra.Command, stack sandboxStackSpec, output string) error {
+	sandboxLocalStatusOutput := output
 	format := strings.ToLower(strings.TrimSpace(sandboxLocalStatusOutput))
 	if format != "table" && format != "json" {
 		return fmt.Errorf("--output must be table or json, got %q", sandboxLocalStatusOutput)
 	}
-	paths, err := resolveLocalSandboxPaths()
+	paths, err := resolveSandboxStackPaths(stack)
 	if err != nil {
 		return err
 	}
@@ -1150,7 +1181,7 @@ func runSandboxLocalStatus(cmd *cobra.Command, _ []string) error {
 		}
 	}
 	mwHealthy := localMiddlewareHealthy(ctx)
-	gwHealthy := localGatewayHealthy(ctx)
+	gwHealthy := localGatewayHealthy(ctx, paths.Stack.GatewayName)
 	mwPID, _ := readLocalPID(paths.MiddlewarePID)
 	gwPID, _ := readLocalPID(paths.GatewayPID)
 
@@ -1158,7 +1189,7 @@ func runSandboxLocalStatus(cmd *cobra.Command, _ []string) error {
 		enc := json.NewEncoder(cmd.OutOrStdout())
 		enc.SetEscapeHTML(false)
 		return enc.Encode(map[string]any{
-			"gateway_name":     sandboxLocalGatewayName,
+			"gateway_name":     stack.GatewayName,
 			"gateway_endpoint": fmt.Sprintf("https://127.0.0.1:%d", sandboxLocalGatewayPort),
 			"binary_installed": binInstalled,
 			"binary_path":      paths.BinPath,
@@ -1189,7 +1220,11 @@ func runSandboxLocalStatus(cmd *cobra.Command, _ []string) error {
 }
 
 func runSandboxLocalStop(cmd *cobra.Command, _ []string) error {
-	paths, err := resolveLocalSandboxPaths()
+	return runSandboxStackStop(cmd, localSandboxStack)
+}
+
+func runSandboxStackStop(cmd *cobra.Command, stack sandboxStackSpec) error {
+	paths, err := resolveSandboxStackPaths(stack)
 	if err != nil {
 		return err
 	}
@@ -1202,6 +1237,7 @@ func runSandboxLocalStop(cmd *cobra.Command, _ []string) error {
 	}{
 		{"OpenShell gateway", paths.GatewayPID, "openshell-gateway"},
 		{"Hoop middleware", paths.MiddlewarePID, "start openshell"},
+		{"Hoop sidecar", paths.SidecarPID, "start sidecar"},
 	} {
 		if pid, ok := readLocalPID(proc.pidPath); ok {
 			outcome, err := stopLocalProcess(pid, proc.expectedSubstr, 5*time.Second)

@@ -31,6 +31,9 @@ type sandboxLaunchProfile struct {
 	Providers     []string `json:"providers,omitempty"`
 	SidecarConfig string   `json:"sidecar_config,omitempty"`
 	SidecarHost   string   `json:"sidecar_host,omitempty"`
+	// User names the developer on a shared remote host; sandbox names and
+	// list filters use it. Empty on a local gateway.
+	User string `json:"user,omitempty"`
 }
 
 var sandboxRunFlags = struct {
@@ -38,6 +41,7 @@ var sandboxRunFlags = struct {
 	SidecarToken   string
 	SidecarLicense string
 	SidecarHost    string
+	Empty          bool
 }{}
 
 type sandboxExitError struct {
@@ -58,9 +62,14 @@ func init() {
 	run := &cobra.Command{
 		Use:   "run <agent>",
 		Short: "Run a coding agent in an OpenShell sandbox",
-		Long: `Run Claude Code (claude) or Oh My Pi (omp) with a local Hoop sandbox profile.
-The sandbox starts with an empty workspace and is deleted after the session.
-No OpenShell CLI installation is required.
+		Long: `Run Claude Code (claude) or Oh My Pi (omp) in an OpenShell sandbox.
+
+In a GitHub repository, the sandbox clones the repository at the current
+commit, adds your unpushed commits and uncommitted changes (never files git
+ignores), and keeps running after you detach. Run the command again in the
+same repository and branch to re-attach. Detach with Ctrl-D, or Ctrl-P then
+Ctrl-Q. With --empty, or outside a repository, the sandbox starts empty and
+is deleted after the session.
 
 Configure ~/.hoop/sandbox/<agent>.json with gateway, workspace, image, and
 provider (or providers for multi-provider agents such as omp: Anthropic,
@@ -80,11 +89,17 @@ to run an embedded Hoop Sidecar for database, API, and OpenShell inspection.`,
 	run.Flags().StringVar(&sandboxRunFlags.SidecarToken, "sidecar-token", "", "Control plane token for the embedded Hoop Sidecar")
 	run.Flags().StringVar(&sandboxRunFlags.SidecarLicense, "sidecar-license", "", "License path or document for the embedded Hoop Sidecar")
 	run.Flags().StringVar(&sandboxRunFlags.SidecarHost, "sidecar-host", "", "DNS hostname the sandbox uses to reach Sidecar listeners")
+	run.Flags().BoolVar(&sandboxRunFlags.Empty, "empty", false, "Start an empty, temporary sandbox instead of one for the current git repository")
 	sandbox.AddCommand(newSandboxInitCmd())
 	sandbox.AddCommand(run)
 	sandbox.AddCommand(newSandboxListCmd())
+	sandbox.AddCommand(newSandboxStopCmd())
+	sandbox.AddCommand(newSandboxSSHConfigCmd())
+	sandbox.AddCommand(newSandboxSSHProxyCmd())
 	sandbox.AddCommand(newSandboxDeleteCmd())
 	sandbox.AddCommand(newSandboxLocalCmd())
+	sandbox.AddCommand(newSandboxHostCmd())
+	sandbox.AddCommand(newSandboxEnrollCmd())
 	rootCmd.AddCommand(sandbox)
 }
 
@@ -106,6 +121,17 @@ func runSandboxAgent(cmd *cobra.Command, args []string) error {
 	policy, err := loadSandboxPolicy(agent, policyPath)
 	if err != nil {
 		return fmt.Errorf("load %s sandbox policy at %s: %w.\nSee `hoop sandbox run --help`", agent.DisplayName, policyPath, err)
+	}
+
+	var repo *sandboxRepo
+	if !sandboxRunFlags.Empty {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		if repo, err = detectSandboxRepo(cwd); err != nil {
+			return fmt.Errorf("%w.\nPass --empty for an empty sandbox", err)
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
@@ -149,6 +175,11 @@ func runSandboxAgent(cmd *cobra.Command, args []string) error {
 	defer client.Close()
 	if err := checkSandboxGateway(ctx, client); err != nil {
 		return err
+	}
+	if repo != nil {
+		return runSandboxRepoSession(ctx, cmd, client, sandboxRunTarget{
+			agent: agent, profile: profile, providers: providers, policy: policy, routes: routes, repo: repo,
+		})
 	}
 	name := agent.SandboxPrefix + strings.ToLower(rand.Text()[:12])
 	return runSandboxSession(ctx, cmd, agent, client, name, profile, providers, policy, routes)

@@ -27,9 +27,9 @@ jobs:
         include:
           - agent: claude
             image: hoophq/sandbox-claude
-            version: '2.1.114'
+            version: '2.1.345'
             context: deploy/sandbox/claude
-            smoke: 'test "$(id -u)" = 1000 && claude --version | grep -F 2.1.114 && psql --version'
+            smoke: 'test "$(id -u)" = 1000 && claude --version | grep -F 2.1.345 && psql --version && gh --version && git config --system --get credential.https://github.com.helper'
           - agent: omp
             image: hoophq/sandbox-omp
             version: '19.4.4'

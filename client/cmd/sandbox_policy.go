@@ -126,38 +126,67 @@ func sandboxPolicyPathsEqual(got, want []string) bool {
 	return slices.Equal(gotCopy, wantCopy)
 }
 
+// sandboxPolicyExpectation lists what a sandbox policy may hold beyond the
+// agent's base policy. Anything else in the effective policy refuses the
+// start.
+type sandboxPolicyExpectation struct {
+	ModelProviders int
+	Routes         []sandboxListenerRoute
+	GitHub         bool
+	Resources      int
+	Repo           *sandboxRepo
+}
+
 func checkSandboxPolicy(agent sandboxAgentSpec, config *openshell.SandboxConfig, applied uint32, expectedProviders int, routes []sandboxListenerRoute) error {
+	return checkSandboxPolicyWith(agent, config, applied, sandboxPolicyExpectation{ModelProviders: expectedProviders, Routes: routes})
+}
+
+func checkSandboxPolicyWith(agent sandboxAgentSpec, config *openshell.SandboxConfig, applied uint32, want sandboxPolicyExpectation) error {
 	if config == nil || config.PolicySource != openshell.PolicySourceSandbox || applied == 0 || config.PolicyVersion != applied {
 		return errors.New("OpenShell did not report the applied sandbox policy")
 	}
-	if expectedProviders < 1 || expectedProviders > agent.MaxProviders {
+	if want.ModelProviders < 1 || want.ModelProviders > agent.MaxProviders {
 		return fmt.Errorf("expected between 1 and %d provider rules for %s", agent.MaxProviders, agent.DisplayName)
 	}
 	if err := checkSandboxPolicyBase(agent, config.Policy, true); err != nil {
 		return err
 	}
-	if len(config.Policy.NetworkPolicies) != expectedProviders+len(routes) {
-		return fmt.Errorf("unexpected network policy rules in the effective %s policy", agent.DisplayName)
-	}
-	expectedRoutes := make(map[string]sandboxListenerRoute, len(routes))
-	for _, r := range routes {
+	expectedRoutes := make(map[string]sandboxListenerRoute, len(want.Routes))
+	for _, r := range want.Routes {
 		expectedRoutes[r.RuleName] = r
 	}
-	providerCount := 0
-	matchedRoutes := 0
+	pushRules := 0
+	if want.GitHub && want.Repo != nil {
+		pushRules = 1
+	}
+	providerCount, githubCount, resourceCount, matchedRoutes, pushCount := 0, 0, 0, 0, 0
 	seenHosts := make(map[string]bool, len(agent.AllowedHosts))
 	for key, rule := range config.Policy.NetworkPolicies {
 		if strings.HasPrefix(key, "_provider_") {
-			providerCount++
 			if len(rule.Endpoints) == 0 {
 				return fmt.Errorf("provider rule %q has no endpoints", key)
 			}
-			for _, ep := range rule.Endpoints {
-				if !slices.Contains(agent.AllowedHosts, ep.Host) || !isInspectedProviderEndpoint(ep) {
-					return fmt.Errorf("unexpected %s provider endpoint policy for %q", agent.DisplayName, ep.Host)
+			switch {
+			case want.GitHub && isGitHubProviderRule(rule):
+				githubCount++
+			case want.Resources > 0 && isSandboxResourceRule(rule):
+				resourceCount++
+			default:
+				for _, ep := range rule.Endpoints {
+					if !slices.Contains(agent.AllowedHosts, ep.Host) || !isInspectedProviderEndpoint(ep) {
+						return fmt.Errorf("unexpected %s provider endpoint policy for %q", agent.DisplayName, ep.Host)
+					}
+					seenHosts[ep.Host] = true
 				}
-				seenHosts[ep.Host] = true
+				providerCount++
 			}
+			continue
+		}
+		if key == sandboxPushRuleName && pushRules == 1 {
+			if !sandboxPushRuleMatches(rule, sandboxRepoPushRule(want.Repo)) {
+				return errors.New("effective policy for git push does not match the repository")
+			}
+			pushCount++
 			continue
 		}
 		route, ok := expectedRoutes[key]
@@ -169,16 +198,80 @@ func checkSandboxPolicy(agent sandboxAgentSpec, config *openshell.SandboxConfig,
 		}
 		matchedRoutes++
 	}
-	if providerCount != expectedProviders {
-		return fmt.Errorf("expected %d provider network rule(s) for %s, got %d", expectedProviders, agent.DisplayName, providerCount)
+	if providerCount != want.ModelProviders {
+		return fmt.Errorf("expected %d provider network rule(s) for %s, got %d", want.ModelProviders, agent.DisplayName, providerCount)
+	}
+	if want.GitHub && githubCount != 1 {
+		return errors.New("effective policy has no GitHub provider rule")
+	}
+	if resourceCount != want.Resources {
+		return fmt.Errorf("expected %d resource rule(s), got %d", want.Resources, resourceCount)
+	}
+	if pushCount != pushRules {
+		return errors.New("effective policy has no git push rule for the repository")
 	}
 	if agent.RequireAllHosts && len(seenHosts) != len(agent.AllowedHosts) {
 		return fmt.Errorf("effective policy does not cover all required %s provider endpoints", agent.DisplayName)
 	}
-	if matchedRoutes != len(routes) {
+	if matchedRoutes != len(want.Routes) {
 		return errors.New("not all Sidecar listener routes were applied in the effective policy")
 	}
 	return nil
+}
+
+func isGitHubProviderRule(rule types.NetworkPolicyRule) bool {
+	for _, ep := range rule.Endpoints {
+		if (ep.Host != "github.com" && ep.Host != "api.github.com") || ep.Port != 443 || ep.Protocol != "rest" || len(ep.AllowedIPs) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// isSandboxResourceRule accepts a sidecar listener published by
+// `hoop sandbox host init`: plain TCP to the host's loopback only.
+func isSandboxResourceRule(rule types.NetworkPolicyRule) bool {
+	if len(rule.Endpoints) != 1 || len(rule.Binaries) == 0 {
+		return false
+	}
+	ep := rule.Endpoints[0]
+	if ep.Host != sandboxResourceHost || ep.Protocol != "tcp" || len(ep.AllowedIPs) == 0 || len(ep.Rules) != 0 {
+		return false
+	}
+	for _, cidr := range ep.AllowedIPs {
+		if cidr != "127.0.0.1/32" {
+			return false
+		}
+	}
+	return true
+}
+
+func sandboxPushRuleMatches(got, want types.NetworkPolicyRule) bool {
+	bins := func(r types.NetworkPolicyRule) []string {
+		var out []string
+		for _, b := range r.Binaries {
+			out = append(out, b.Path)
+		}
+		slices.Sort(out)
+		return out
+	}
+	eps := func(r types.NetworkPolicyRule) []string {
+		var out []string
+		for _, ep := range r.Endpoints {
+			if len(ep.AllowedIPs) != 0 || len(ep.DenyRules) != 0 {
+				return []string{"unexpected"}
+			}
+			for _, rule := range ep.Rules {
+				if rule.Allow == nil {
+					return []string{"unexpected"}
+				}
+				out = append(out, fmt.Sprintf("%s:%d/%s %s %s", ep.Host, ep.Port, ep.Protocol, rule.Allow.Method, rule.Allow.Path))
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	return slices.Equal(bins(got), bins(want)) && slices.Equal(eps(got), eps(want))
 }
 
 func isExpectedSidecarListenerRule(rule types.NetworkPolicyRule, route sandboxListenerRoute) bool {

@@ -1,0 +1,395 @@
+package cmd
+
+import (
+	"archive/tar"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ai-openshell/sdk-go/openshell/v1/types"
+	"github.com/hoophq/hoop/sidecar/daemon"
+)
+
+func TestParseGitHubRemote(t *testing.T) {
+	for _, tt := range []struct {
+		url, owner, name string
+		ok               bool
+	}{
+		{"https://github.com/hoophq/hoop.git", "hoophq", "hoop", true},
+		{"https://github.com/hoophq/hoop", "hoophq", "hoop", true},
+		{"https://user@github.com/hoophq/hoop.git\n", "hoophq", "hoop", true},
+		{"git@github.com:hoophq/hoop.git", "hoophq", "hoop", true},
+		{"ssh://git@github.com/hoophq/my.repo.git", "hoophq", "my.repo", true},
+		{"https://gitlab.com/hoophq/hoop.git", "", "", false},
+		{"https://github.com/hoophq", "", "", false},
+		{"https://github.com.evil.example/hoophq/hoop", "", "", false},
+	} {
+		owner, name, ok := parseGitHubRemote(tt.url)
+		if owner != tt.owner || name != tt.name || ok != tt.ok {
+			t.Errorf("parseGitHubRemote(%q) = %q, %q, %v; want %q, %q, %v", tt.url, owner, name, ok, tt.owner, tt.name, tt.ok)
+		}
+	}
+}
+
+func TestSandboxRepoNames(t *testing.T) {
+	r := &sandboxRepo{Owner: "HoopHQ", Name: "hoop", Branch: "main", Head: "0123456789abcdef"}
+	name := r.SandboxName("hoop-c-", "alice")
+	// OpenShell 0.1.11 refuses names longer than 19 characters.
+	if len(name) != 19 || !strings.HasPrefix(name, "hoop-c-") {
+		t.Fatalf("SandboxName = %q, want hoop-c- plus 12 characters", name)
+	}
+	if name != r.SandboxName("hoop-c-", "alice") {
+		t.Fatal("SandboxName is not stable")
+	}
+	if name == r.SandboxName("hoop-c-", "bob") {
+		t.Fatal("two developers get the same sandbox")
+	}
+	lower := &sandboxRepo{Owner: "hoophq", Name: "hoop", Branch: "main", Head: r.Head}
+	if r.Key() != lower.Key() {
+		t.Fatal("Key must ignore the case of the repository slug")
+	}
+	other := &sandboxRepo{Owner: "hoophq", Name: "hoop", Branch: "dev", Head: r.Head}
+	if r.Key() == other.Key() {
+		t.Fatal("two branches get the same key")
+	}
+	detached := &sandboxRepo{Owner: "hoophq", Name: "hoop", Head: r.Head}
+	if got := detached.BranchLabel(); got != "detached-0123456" {
+		t.Fatalf("BranchLabel = %q", got)
+	}
+	if got := r.Workdir(); got != "/workspace/hoop" {
+		t.Fatalf("Workdir = %q", got)
+	}
+}
+
+func TestExitMarkerFilter(t *testing.T) {
+	var seen []string
+	m := &exitMarker{seen: func(g string) { seen = append(seen, g) }}
+	in := "before\x1b]6973;hoop-exit;3\x07after"
+	var out []byte
+	// Feed one byte at a time: the marker may arrive split across reads.
+	for i := range len(in) {
+		out = append(out, m.filter([]byte{in[i]})...)
+	}
+	if string(out) != "beforeafter" {
+		t.Fatalf("filtered output = %q", out)
+	}
+	if !slices.Equal(seen, []string{"3"}) {
+		t.Fatalf("seen = %v", seen)
+	}
+	if got := string(m.filter([]byte("\x1b]0;title\x07"))); got != "\x1b]0;title\x07" {
+		t.Fatalf("other OSC sequences must pass, got %q", got)
+	}
+}
+
+func TestParseSandboxAgentState(t *testing.T) {
+	gen, waiting, ready := parseSandboxAgentState("waiting 2\nready\n")
+	if gen != 2 || !waiting || !ready {
+		t.Fatalf("got %d %v %v", gen, waiting, ready)
+	}
+	gen, waiting, ready = parseSandboxAgentState("running 1\n")
+	if gen != 1 || waiting || ready {
+		t.Fatalf("got %d %v %v", gen, waiting, ready)
+	}
+}
+
+func TestSandboxGitStatus(t *testing.T) {
+	branch, head, ahead, dirty, ok := parseSandboxGitStatus("feat abc1234 -1 3\n")
+	if !ok || branch != "feat" || head != "abc1234" || ahead != -1 || dirty != 3 {
+		t.Fatalf("got %q %q %d %d %v", branch, head, ahead, dirty, ok)
+	}
+	if _, _, _, _, ok := parseSandboxGitStatus("garbage"); ok {
+		t.Fatal("garbage parsed")
+	}
+	if got := sandboxPendingWork(-1, 3); got != "never pushed, 3 files not committed" {
+		t.Fatalf("pending = %q", got)
+	}
+	if got := sandboxPendingWork(0, 0); got != "" {
+		t.Fatalf("pending = %q", got)
+	}
+}
+
+func TestClaudeLoginFilter(t *testing.T) {
+	var screen strings.Builder
+	f := &claudeLoginFilter{out: &screen}
+	if f.input([]byte("\r")) {
+		t.Fatal("Enter before the sign-in link must not hide output")
+	}
+	_, _ = f.Write([]byte("Use the URL below\r\n\x1b[1mhttps://claude.ai/oauth/authorize?code=true\x1b[0m\r\nPaste code here > "))
+	if !f.input([]byte("abc#def\r")) {
+		t.Fatal("Enter after the link must hide output")
+	}
+	token := "sk-ant-oat01-" + strings.Repeat("Ab3_-", 20)
+	_, _ = f.Write([]byte("Your token:\r\n\x1b[32m" + token + "\x1b[39m\r\nStore it securely"))
+	if strings.Contains(screen.String(), "sk-ant-oat01") {
+		t.Fatal("the token reached the terminal")
+	}
+	if !strings.Contains(screen.String(), "oauth/authorize") {
+		t.Fatal("the sign-in link did not reach the terminal")
+	}
+	if got := f.token(); got != token {
+		t.Fatalf("token = %q", got)
+	}
+	if tail := f.tail(5); strings.Contains(tail, "oat01") || !strings.Contains(tail, "sk-ant-(hidden)") {
+		t.Fatalf("tail must hide the token: %q", tail)
+	}
+}
+
+func TestSandboxEnrollRequest(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "x"}}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := sandboxEnrollRequestPrefix + base64.RawURLEncoding.EncodeToString(der)
+	pub, err := decodeSandboxEnrollRequest(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pub.Equal(&key.PublicKey) {
+		t.Fatal("decoded a different public key")
+	}
+	if _, err := decodeSandboxEnrollRequest("hoopsbx1." + base64.RawURLEncoding.EncodeToString(der)); err == nil {
+		t.Fatal("accepted a line with the wrong prefix")
+	}
+	broken := slices.Clone(der)
+	broken[len(broken)-5] ^= 0xff
+	if _, err := decodeSandboxEnrollRequest(sandboxEnrollRequestPrefix + base64.RawURLEncoding.EncodeToString(broken)); err == nil {
+		t.Fatal("accepted a request with a bad signature")
+	}
+}
+
+func TestDecodeSandboxEnrollmentHoldsNoKey(t *testing.T) {
+	raw, _ := json.Marshal(map[string]any{"v": 1, "user": "alice", "endpoint": "https://h:17671", "cert": "x", "key": "y", "image": "i", "providers": []string{"p"}})
+	if _, err := decodeSandboxEnrollment(sandboxEnrollPrefix + base64.RawURLEncoding.EncodeToString(raw)); err == nil {
+		t.Fatal("accepted an enrollment line without a valid certificate")
+	}
+	if strings.Contains(string(mustJSON(t, sandboxEnrollment{})), `"key"`) {
+		t.Fatal("the enrollment line must not carry a private key field")
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestSandboxEndpointWithHost(t *testing.T) {
+	got, err := sandboxEndpointWithHost("https://192.0.2.1:17671", "203.0.113.7")
+	if err != nil || got != "https://203.0.113.7:17671" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	for _, bad := range []string{"", "https://x", "x:1", "a b"} {
+		if _, err := sandboxEndpointWithHost("https://192.0.2.1:17671", bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestUpsertSandboxSSHFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ssh_config")
+	if err := os.WriteFile(path, []byte("Host other\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, block := range []string{"Host a\n  User x\n", "Host a\n  User y\n"} {
+		if err := upsertSandboxSSHFile(path, "a", block); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, _ := os.ReadFile(path)
+	want := "Host other\n# hoop sandbox a begin\nHost a\n  User y\n# hoop sandbox a end\n"
+	if string(raw) != want {
+		t.Fatalf("file = %q", raw)
+	}
+}
+
+func TestSandboxRepoPushRuleMatchesItsCheck(t *testing.T) {
+	r := &sandboxRepo{Owner: "hoophq", Name: "hoop", Branch: "main", Head: "0123456789"}
+	rule := sandboxRepoPushRule(r)
+	if !sandboxPushRuleMatches(rule, sandboxRepoPushRule(r)) {
+		t.Fatal("the push rule does not pass its own check")
+	}
+	other := sandboxRepoPushRule(&sandboxRepo{Owner: "hoophq", Name: "other", Branch: "main", Head: "0123456789"})
+	if sandboxPushRuleMatches(other, rule) {
+		t.Fatal("a push rule for another repository passed the check")
+	}
+	for _, ep := range rule.Endpoints {
+		for _, l7 := range ep.Rules {
+			if ep.Host == "github.com" && !strings.HasPrefix(l7.Allow.Path, "/hoophq/hoop.git/") {
+				t.Fatalf("github.com rule outside the repository: %s", l7.Allow.Path)
+			}
+		}
+	}
+}
+
+func TestSandboxResourceProfile(t *testing.T) {
+	p, err := sandboxResourceProfile(daemon.ListenerConfig{Name: "App DB", Listen: "127.0.0.1:15432", Protocol: "postgres"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ID != "hoop-resource-app-db" {
+		t.Fatalf("ID = %q", p.ID)
+	}
+	if len(p.Credentials) != 0 {
+		t.Fatal("a resource profile must hold no credential")
+	}
+	ep := p.Endpoints[0]
+	if ep.Host != sandboxResourceHost || ep.Port != 15432 || ep.Protocol != "tcp" || !slices.Equal(ep.AllowedIPs, []string{"127.0.0.1/32"}) {
+		t.Fatalf("endpoint = %+v", ep)
+	}
+	if !isSandboxResourceRule(types.NetworkPolicyRule{
+		Endpoints: []types.PolicyNetworkEndpoint{{Host: ep.Host, Port: ep.Port, Protocol: "tcp", AllowedIPs: ep.AllowedIPs}},
+		Binaries:  []types.PolicyNetworkBinary{{Path: p.Binaries[0].Path}},
+	}) {
+		t.Fatal("the policy check refuses the rule this profile makes")
+	}
+	if !strings.Contains(p.Description, "psql") {
+		t.Fatalf("hint = %q", p.Description)
+	}
+}
+
+func TestCollectSandboxDevConfigFiltersSecrets(t *testing.T) {
+	src := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", src)
+	write := func(rel, data string) {
+		t.Helper()
+		p := filepath.Join(src, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("settings.json", `{"model":"opus","apiKeyHelper":"/bin/key","hooks":{"Stop":[]},"env":{"FOO":"bar","GITHUB_TOKEN":"x","MY_API_KEY":"y"}}`)
+	write("CLAUDE.md", "# mine\n")
+	write("skills/demo/SKILL.md", "demo")
+	write("skills/demo/.env", "SECRET=1")
+	write(".credentials.json", `{"token":"x"}`)
+
+	dst := filepath.Join(t.TempDir(), "claude")
+	res, err := collectSandboxDevConfig(dst, "/workspace/r", "# notes\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings map[string]any
+	raw, err := os.ReadFile(filepath.Join(dst, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		t.Fatal(err)
+	}
+	if settings["model"] != "opus" || settings["apiKeyHelper"] != nil || settings["hooks"] != nil {
+		t.Fatalf("settings = %v", settings)
+	}
+	env, _ := settings["env"].(map[string]any)
+	if env["FOO"] != "bar" || env["GITHUB_TOKEN"] != nil || env["MY_API_KEY"] != nil {
+		t.Fatalf("env = %v", env)
+	}
+	md, _ := os.ReadFile(filepath.Join(dst, "CLAUDE.md"))
+	if !strings.Contains(string(md), "# mine") || !strings.Contains(string(md), "# notes") {
+		t.Fatalf("CLAUDE.md = %q", md)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "skills", "demo", "SKILL.md")); err != nil {
+		t.Fatal("skill not copied")
+	}
+	for _, leaked := range []string{"skills/demo/.env", ".credentials.json"} {
+		if _, err := os.Stat(filepath.Join(dst, leaked)); err == nil {
+			t.Fatalf("%s copied", leaked)
+		}
+	}
+	if len(res.Skipped) == 0 {
+		t.Fatal("skipped items are not reported")
+	}
+}
+
+func TestCollectSandboxLocalState(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if _, err := runGit(root, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(rel, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, rel), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q", "-b", "main")
+	git("config", "user.email", "t@example.com")
+	git("config", "user.name", "T")
+	git("config", "commit.gpgsign", "false")
+	write("README", "one\n")
+	write(".gitignore", ".env\n")
+	git("add", ".")
+	git("commit", "-qm", "first")
+	git("remote", "add", "origin", "https://github.com/hoophq/example.git")
+	write("README", "two\n")
+	write("new.txt", "untracked\n")
+	write(".env", "SECRET=1\n")
+
+	r, err := detectSandboxRepo(root)
+	if err != nil || r == nil {
+		t.Fatalf("detectSandboxRepo: %v", err)
+	}
+	if r.Slug() != "hoophq/example" || r.Branch != "main" {
+		t.Fatalf("repo = %+v", r)
+	}
+	dir := t.TempDir()
+	state, err := collectSandboxLocalState(r, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Unpushed != 1 || state.ChangedFiles != 1 || !slices.Equal(state.Untracked, []string{"new.txt"}) || state.IgnoredCount != 1 {
+		t.Fatalf("state = %+v", state)
+	}
+	f, err := os.Open(filepath.Join(dir, "untracked.tar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	tr := tar.NewReader(f)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hdr.Name == ".env" {
+			t.Fatal("an ignored file reached the sandbox payload")
+		}
+	}
+	if fp := sandboxLocalFingerprint(r); fp != sandboxLocalFingerprint(r) {
+		t.Fatal("fingerprint is not stable")
+	}
+	before := sandboxLocalFingerprint(r)
+	write("README", "three\n")
+	if sandboxLocalFingerprint(r) == before {
+		t.Fatal("fingerprint ignores a tracked change")
+	}
+}

@@ -42,7 +42,7 @@ func TestSandboxAuthMethodsMatchProfiles(t *testing.T) {
 					if m.refresh() != (cred.Refresh != nil) {
 						t.Errorf("method %s: refresh=%v, profile credential %q refresh=%v", m.Key, m.refresh(), cred.Name, cred.Refresh != nil)
 					}
-					if !m.refresh() && !slices.Contains(m.HostEnvVars, key) {
+					if !m.refresh() && !m.Login && !slices.Contains(m.HostEnvVars, key) {
 						t.Errorf("method %s: host env vars %v do not include credential key %s", m.Key, m.HostEnvVars, key)
 					}
 					if cred.Required && len(preset.AuthMethods) > 1 {
@@ -868,14 +868,14 @@ func TestResolveSandboxInitAuth(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := resolveSandboxInitAuth(cmd, presets, tt.requested, tt.skip)
+			_, err := resolveSandboxInitAuth(cmd, presets, tt.requested, tt.skip, "")
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
 			}
 		})
 	}
 
-	auths, err := resolveSandboxInitAuth(cmd, presets, map[string]string{" Anthropic ": " OAuth "}, false)
+	auths, err := resolveSandboxInitAuth(cmd, presets, map[string]string{" Anthropic ": " OAuth "}, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -901,7 +901,7 @@ func TestCheckSandboxInitProvider(t *testing.T) {
 	}
 
 	for name, tt := range map[string]struct{ got, want string }{
-		"two methods with env vars": {missing(sandboxPreset(t, "claude", "anthropic")), `provider "hoop-claude" is not configured in OpenShell: set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_OAUTH_TOKEN, pass --auth anthropic=<method> (api-key, oauth), or pass --skip-credentials`},
+		"two methods with env vars": {missing(sandboxPreset(t, "claude", "anthropic")), `provider "hoop-claude" is not configured in OpenShell: set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_OAUTH_TOKEN, pass --auth anthropic=<method> (api-key, oauth, login), or pass --skip-credentials`},
 		"one method":                {missing(sandboxPreset(t, "omp", "openai")), `provider "omp-openai" is not configured in OpenShell: set OPENAI_API_KEY or pass --skip-credentials`},
 		"refresh methods":           {missing(vertex), `provider "omp-vertex" is not configured in OpenShell: set GOOGLE_CLOUD_API_KEY, pass --auth vertex=<method> (api-key, gcloud-adc, service-account), or pass --skip-credentials`},
 		"no env vars":               {missing(refreshOnly), `provider "omp-vertex" is not configured in OpenShell: pass --auth vertex=<method> (gcloud-adc, service-account) or pass --skip-credentials`},

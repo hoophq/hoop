@@ -1,0 +1,125 @@
+# Remote sandbox for coding agents
+
+`hoop sandbox run claude`, run in a GitHub repository on a developer's machine, starts Claude Code in an OpenShell sandbox on a remote Linux host. The repository, Claude Code and every tool call run on the host. The developer's machine holds only a client certificate.
+
+All sandbox traffic leaves through OpenShell policy. The model credential, the GitHub token and database credentials stay on the host. The sandbox gets placeholders, which OpenShell swaps for the real value on the allowed hosts only.
+
+## Host requirements
+
+- Ubuntu 24.04, amd64 or arm64, kernel 6.2 or later (Landlock ABI 3).
+- 2 vCPU and 8 GB run one developer with two sandboxes. A build inside each sandbox needs more.
+- 50 GB disk.
+- Inbound: TCP 17671 from developers. SSH from the admin.
+- Outbound TCP 443: `api.anthropic.com`, `platform.claude.com`, `claude.ai`, `github.com`, `api.github.com`, `codeload.github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`, Docker Hub, `quay.io`, Ubuntu mirrors, and the databases the sidecar reaches.
+
+## Set up the host
+
+Every step runs over `ssh <host> '<command>'` without a terminal, except steps 6 and 7.
+
+1. Install Docker and git, and let your user run Docker. Open a new SSH session after it.
+
+   ```sh
+   sudo apt-get update && sudo apt-get install -y docker.io git
+   sudo usermod -aG docker "$USER"
+   ```
+
+2. Install hoop from its image. Use the tag of a release, or `<PR>.0.0-g<sha>` for a pull request build.
+
+   ```sh
+   TAG=<tag>
+   docker pull hoophq/hoop:$TAG && docker image inspect --format '{{index .RepoDigests 0}}' hoophq/hoop:$TAG
+   docker create --name hoopbin hoophq/hoop:$TAG && docker cp hoopbin:/app/hoop /tmp/hoop && docker rm hoopbin
+   sudo install -m 755 /tmp/hoop /usr/local/bin/hoop
+   ```
+
+   Compare the printed digest with the one the release or the pull request lists.
+
+3. Pull the sandbox image: `docker pull hoophq/sandbox-claude:<tag>`. A pull request build is `pr-<PR>`.
+
+4. Optional: give sandboxes a database through a Hoop Sidecar that holds its credential. Each listener must listen on `127.0.0.1`.
+
+   ```yaml
+   # /etc/hoop-sandbox/sidecar.yaml
+   credentials:
+     secret_files: {dir: /etc/hoop-sandbox/creds}
+   listeners:
+     - name: appdb
+       protocol: postgres
+       listen: 127.0.0.1:15432
+       upstream: db.internal:5432
+       credentials:
+         pool:
+           - {name: rw, source: secret_files, user_file: appdb/user, password_file: appdb/password}
+         select:
+           rules:
+             - {credential: rw}
+   ```
+
+   Put the user name and password in `/etc/hoop-sandbox/creds/appdb/{user,password}`, mode 0600, owned by the user that runs hoop.
+
+5. Start the host services. Give the address developers use: a DNS name or an IP address.
+
+   ```sh
+   hoop sandbox host init --address <address> [--sidecar-config /etc/hoop-sandbox/sidecar.yaml]
+   ```
+
+   Run it again after a reboot. It keeps the PKI, the saved flags and every enrollment.
+
+6. Model credential, in a terminal (`ssh -t`):
+
+   ```sh
+   hoop sandbox init claude --gateway hoop-host --image hoophq/sandbox-claude:<tag> --auth anthropic=login
+   ```
+
+   It runs `claude setup-token` in the image and prints a link. Open the link in any browser, sign in with the Claude account, and paste the code back. After the code, hoop shows no more output: the token goes to OpenShell and is never drawn on the terminal. For an Anthropic API key, use `--auth anthropic=api-key`; it asks for the key with hidden input.
+
+7. GitHub token, in a terminal: `hoop sandbox host github` asks for the token with hidden input.
+
+   - Use a fine-grained personal access token, limited to the repositories developers work on, with Contents and Pull requests set to read and write.
+   - For repositories of an organization, set the organization as the token's resource owner. If the organization requires approval, the token reads only public repositories until an organization owner approves it. The organization must allow fine-grained tokens.
+   - Any fine-grained token also reads public repositories.
+   - All developers on the host share this token. Commits carry each developer's own git name and email.
+
+8. Enroll each developer. Nothing secret is printed or pasted: the developer's machine makes the private key and keeps it.
+
+   ```sh
+   # developer's machine
+   hoop sandbox enroll --request
+   # host: paste the line it printed, with the developer's name
+   hoop sandbox host enroll alice --request hoopreq1....
+   # developer's machine: paste the line the host printed
+   hoop sandbox enroll hoopsbx1....
+   ```
+
+If the host address changes, run `hoop sandbox host init --address <new>` on the host and `hoop sandbox enroll --address <new>` on each developer's machine.
+
+## Use it
+
+```sh
+cd my-repo
+hoop sandbox run claude
+```
+
+- The first run makes a sandbox for the repository and branch, clones it at the current commit, and opens Claude Code in it. The next run in the same repository and branch re-attaches.
+- Detach with Ctrl-D, or Ctrl-P then Ctrl-Q. Claude Code keeps running. Closing the terminal or sleeping the machine has the same effect.
+- After a detach, hoop prints the branch and the command that brings it to your machine. The agent pushes a branch; nothing syncs back.
+- `hoop sandbox list` shows your sandboxes. `hoop sandbox stop` and `hoop sandbox delete` act on the sandbox of the current repository and branch; `delete` asks first when the sandbox holds work that is not pushed.
+- `hoop sandbox ssh-config` writes an SSH host entry. Add `Include ~/.hoop/sandbox/ssh_config` to `~/.ssh/config` once. Then connect VS Code or Cursor with Remote-SSH, or forward a port with `ssh -N -L 3000:localhost:3000 <host name>`.
+
+What a new sandbox gets from your folder:
+
+| Copied | Not copied |
+|---|---|
+| Unpushed commits | Files git ignores, such as `.env` |
+| Staged and unstaged changes | Stashes |
+| Untracked files, up to 200 MiB | Git LFS objects (they arrive as pointers) |
+| `~/.claude/settings.json` without hooks, helpers, plugins and secret-looking env keys | Credential files and tokens |
+| `~/.claude/CLAUDE.md`, skills, agents, commands | Secret-looking files in those folders |
+
+hoop lists what it did not copy. A submodule with uncommitted changes stops the run.
+
+## Security model
+
+- Push: each sandbox gets a rule that allows `git push` and the `gh` REST API for its own repository only. GraphQL cannot be limited by path, so the token's own repository list bounds it.
+- Databases: the sidecar listens on loopback. A sandbox reaches a listener only through the OpenShell rule that hoop adds when it creates the sandbox, from the protocol's client binary only (for example `psql`). The agent cannot change its own policy. Every enrolled developer's sandbox reaches every listener; per-sandbox limits need client identity.
+- Developer access: a client certificate per developer, valid one year. There is no revocation yet.

@@ -39,6 +39,9 @@ type sandboxAuthMethod struct {
 	// LoadMaterial reads refresh material from the host. It returns every
 	// material item the profile marks as required.
 	LoadMaterial func(getenv func(string) string, prompt sandboxPrompter) (map[string]string, error)
+	// Login gets the static secret from a sign-in in the browser, run in the
+	// sandbox image on this machine, instead of from an env var.
+	Login bool
 }
 
 func (m sandboxAuthMethod) refresh() bool { return m.LoadMaterial != nil }
@@ -82,6 +85,23 @@ func sandboxAnthropicAuthMethods() []sandboxAuthMethod {
 			},
 		},
 	}
+}
+
+// sandboxClaudeAuthMethods adds, for the Claude Code image only, a Claude
+// account sign-in that runs `claude setup-token` in that image.
+func sandboxClaudeAuthMethods() []sandboxAuthMethod {
+	return append(sandboxAnthropicAuthMethods(), sandboxAuthMethod{
+		Key:         "login",
+		DisplayName: "Claude account sign-in in the browser",
+		Credential:  "oauth_token",
+		Login:       true,
+		Validate: func(secret string) error {
+			if !strings.HasPrefix(secret, anthropicOAuthTokenPrefix) {
+				return errors.New("it is not a Claude account OAuth token")
+			}
+			return nil
+		},
+	})
 }
 
 // sandboxVertexAuthMethods covers a Vertex AI Express API key, gcloud
@@ -217,6 +237,10 @@ func resolveSandboxProviderAuth(preset sandboxProviderPreset, requested string, 
 			return sandboxProviderAuth{}, fmt.Errorf("read %s for %s: %w", method.DisplayName, preset.DisplayName, err)
 		}
 		return sandboxProviderAuth{Method: method, Material: material}, nil
+	}
+	if method.Login {
+		// resolveSandboxInitAuth runs the sign-in: it needs the image.
+		return sandboxProviderAuth{Method: method}, nil
 	}
 
 	secret, source := sandboxHostSecret(*method, getenv)

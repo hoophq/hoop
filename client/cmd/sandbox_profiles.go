@@ -232,9 +232,14 @@ func upsertSandboxProviderProfile(ctx context.Context, profiles openshell.Profil
 	if err != nil {
 		return types.ProviderProfile{}, false, err
 	}
+	return upsertSandboxProfile(ctx, profiles, workspace, profile, preset.SourceName)
+}
+
+// upsertSandboxProfile imports profile, or updates it when it differs.
+func upsertSandboxProfile(ctx context.Context, profiles openshell.ProfileInterface, workspace string, profile types.ProviderProfile, source string) (types.ProviderProfile, bool, error) {
 	item := openshell.ProfileImportItem{
 		Profile: profile,
-		Source:  preset.SourceName,
+		Source:  source,
 	}
 
 	const maxAttempts = 3

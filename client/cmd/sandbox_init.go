@@ -33,7 +33,7 @@ var sandboxInitFlags = struct {
 }{}
 
 func newSandboxInitCmd() *cobra.Command {
-	const example = "  hoop sandbox init claude --local\n  hoop sandbox init claude --local --auth anthropic=oauth\n  hoop sandbox init omp --local --providers anthropic,openai,vertex\n  hoop sandbox init omp --providers vertex --auth vertex=gcloud-adc\n  hoop sandbox init claude --gateway dev"
+	const example = "  hoop sandbox init claude --local\n  hoop sandbox init claude --local --auth anthropic=oauth\n  hoop sandbox init claude --gateway hoop-host --auth anthropic=login\n  hoop sandbox init omp --local --providers anthropic,openai,vertex\n  hoop sandbox init omp --providers vertex --auth vertex=gcloud-adc\n  hoop sandbox init claude --gateway dev"
 	cmd := &cobra.Command{
 		Use:   "init <agent>",
 		Short: "Initialize an OpenShell sandbox profile",
@@ -49,6 +49,9 @@ Sign-in methods, chosen with --auth <provider>=<method>:
   anthropic  api-key          ANTHROPIC_API_KEY
              oauth            CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_OAUTH_TOKEN,
                               a Claude account token from ` + "`claude setup-token`" + `
+             login            claude only: runs ` + "`claude setup-token`" + ` in the image
+                              with Docker on this machine; you open its link in
+                              any browser and paste the code back
   openai     api-key          OPENAI_API_KEY
   vertex     api-key          GOOGLE_CLOUD_API_KEY
              gcloud-adc       gcloud Application Default Credentials, from
@@ -69,7 +72,7 @@ OpenShell keeps the refresh material and refreshes the access token.`,
 	cmd.Flags().StringVar(&sandboxInitFlags.Workspace, "workspace", "default", "OpenShell workspace name")
 	cmd.Flags().StringVar(&sandboxInitFlags.Image, "image", "", "Sandbox OCI image reference (defaults to Hoop's published image)")
 	cmd.Flags().StringSliceVar(&sandboxInitFlags.Providers, "providers", nil, "Model providers to configure (for omp: anthropic, openai, vertex)")
-	cmd.Flags().StringToStringVar(&sandboxInitFlags.Auth, "auth", nil, "Sign-in method per provider, as provider=method. One of: api-key, oauth (anthropic), gcloud-adc, service-account (vertex)")
+	cmd.Flags().StringToStringVar(&sandboxInitFlags.Auth, "auth", nil, "Sign-in method per provider, as provider=method. One of: api-key, oauth (anthropic), login (claude), gcloud-adc, service-account (vertex)")
 	cmd.Flags().StringVar(&sandboxInitFlags.SidecarConfig, "sidecar-config", "", "Optional Hoop Sidecar config path to record in the profile")
 	cmd.Flags().StringVar(&sandboxInitFlags.SidecarHost, "sidecar-host", "", "Optional DNS hostname for Sidecar listeners")
 	cmd.Flags().BoolVar(&sandboxInitFlags.SkipCredentials, "skip-credentials", false, "Import profiles and write config without modifying provider keys")
@@ -107,7 +110,7 @@ func runSandboxInit(cmd *cobra.Command, args []string) error {
 
 	// Read secrets and key files before any gateway work, so a missing file
 	// fails early and a prompt does not run on the gateway timeout.
-	auths, err := resolveSandboxInitAuth(cmd, presets, sandboxInitFlags.Auth, sandboxInitFlags.SkipCredentials)
+	auths, err := resolveSandboxInitAuth(cmd, presets, sandboxInitFlags.Auth, sandboxInitFlags.SkipCredentials, image)
 	if err != nil {
 		return err
 	}
@@ -234,7 +237,7 @@ func selectSandboxProviderPresets(agent sandboxAgentSpec, requested []string) ([
 
 // resolveSandboxInitAuth resolves the sign-in of each preset, in order.
 // requested maps a provider key to an --auth method.
-func resolveSandboxInitAuth(cmd *cobra.Command, presets []sandboxProviderPreset, requested map[string]string, skipCredentials bool) ([]sandboxProviderAuth, error) {
+func resolveSandboxInitAuth(cmd *cobra.Command, presets []sandboxProviderPreset, requested map[string]string, skipCredentials bool, image string) ([]sandboxProviderAuth, error) {
 	if skipCredentials {
 		if len(requested) > 0 {
 			return nil, errors.New("pass either --auth or --skip-credentials, not both")
@@ -274,6 +277,17 @@ func resolveSandboxInitAuth(cmd *cobra.Command, presets []sandboxProviderPreset,
 		auth, err := resolveSandboxProviderAuth(p, methods[p.Key], os.Getenv, prompt)
 		if err != nil {
 			return nil, err
+		}
+		if auth.Method != nil && auth.Method.Login {
+			if prompt == nil {
+				return nil, fmt.Errorf("--auth %s=%s signs in through a browser: run it in a terminal", p.Key, auth.Method.Key)
+			}
+			if auth.Secret, err = runSandboxClaudeLogin(cmd.Context(), image, cmd.InOrStdin(), cmd.ErrOrStderr()); err != nil {
+				return nil, err
+			}
+			if err := auth.Method.Validate(auth.Secret); err != nil {
+				return nil, fmt.Errorf("%s rejected: %w", auth.Method.DisplayName, err)
+			}
 		}
 		auths[i] = auth
 	}

@@ -30,14 +30,17 @@ fi
 exec "$0" "$@"`
 
 type sandboxAgentSpec struct {
-	ID              string
-	DisplayName     string
-	ProfileFile     string
-	PolicyFile      string
-	DefaultPolicy   string
-	SandboxPrefix   string
-	ExampleImage    string
-	Command         []string
+	ID            string
+	DisplayName   string
+	ProfileFile   string
+	PolicyFile    string
+	DefaultPolicy string
+	SandboxPrefix string
+	ExampleImage  string
+	Command       []string
+	// ResumeFlag continues the last conversation when the agent restarts in
+	// a kept sandbox. Empty when the agent has none.
+	ResumeFlag      string
 	DefaultEnv      map[string]string
 	AgentBinaries   []string
 	AllowedHosts    []string
@@ -54,8 +57,12 @@ var sandboxAgents = map[string]sandboxAgentSpec{
 		PolicyFile:    "claude-policy.yaml",
 		DefaultPolicy: defaultClaudeSandboxPolicy,
 		SandboxPrefix: "hoop-c-",
-		ExampleImage:  "hoophq/sandbox-claude:2.1.114",
+		ExampleImage:  "hoophq/sandbox-claude:2.1.345",
 		Command:       []string{"/bin/sh", "-c", claudeLaunchScript, "/usr/local/bin/claude"},
+		ResumeFlag:    "--continue",
+		// Exec sessions do not inherit the image's ENV; the setup step and
+		// the agent must agree on where Claude Code keeps its config.
+		DefaultEnv: map[string]string{"CLAUDE_CONFIG_DIR": "/tmp/claude"},
 		AgentBinaries: []string{
 			"/usr/local/bin/claude",
 			"/usr/local/bin/node",
@@ -68,7 +75,7 @@ var sandboxAgents = map[string]sandboxAgentSpec{
 			Key:                 "anthropic",
 			DisplayName:         "Anthropic",
 			DefaultProviderName: "hoop-claude",
-			AuthMethods:         sandboxAnthropicAuthMethods(),
+			AuthMethods:         sandboxClaudeAuthMethods(),
 			ProfileYAML:         embeddedClaudeProviderProfile,
 			SourceName:          "embedded:claude.yaml",
 		}},
