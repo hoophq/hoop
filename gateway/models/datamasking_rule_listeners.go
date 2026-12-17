@@ -52,6 +52,25 @@ func ListDataMaskingRuleTargets(db *gorm.DB, orgID uuid.UUID, ruleName string) (
 	return out, err
 }
 
+// DataMaskingRuleTarget is one listener a named rule is bound to.
+type DataMaskingRuleTarget struct {
+	RuleName     string `gorm:"column:datamasking_rule_name"`
+	SidecarID    string `gorm:"column:sidecar_id"`
+	ListenerName string `gorm:"column:listener_name"`
+}
+
+// ListSidecarDataMaskingRuleTargets returns where the named rules are bound
+// on one sidecar. Index idx_datamasking_rules_listeners_sidecar.
+func ListSidecarDataMaskingRuleTargets(db *gorm.DB, orgID uuid.UUID, sidecarID string, ruleNames []string) ([]DataMaskingRuleTarget, error) {
+	var out []DataMaskingRuleTarget
+	err := db.Raw(`
+	SELECT datamasking_rule_name, sidecar_id, listener_name
+	FROM private.datamasking_rules_listeners
+	WHERE org_id = ? AND sidecar_id = ? AND datamasking_rule_name IN ?
+	ORDER BY datamasking_rule_name, listener_name`, orgID, sidecarID, ruleNames).Scan(&out).Error
+	return out, err
+}
+
 func SidecarsBoundToDataMaskingRule(db *gorm.DB, orgID uuid.UUID, ruleName string) ([]string, error) {
 	var out []string
 	err := db.Raw(`SELECT DISTINCT sidecar_id FROM private.datamasking_rules_listeners

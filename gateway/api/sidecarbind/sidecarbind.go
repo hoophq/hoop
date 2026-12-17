@@ -157,6 +157,20 @@ func bindingName(req Request) string {
 	return req.Name
 }
 
+// LockTargetsTx locks the rows of the sidecars targets binds, in the caller's
+// transaction, before it takes the mask lock. An absent list binds nothing
+// new. See models.LockSidecarsForBindingTx.
+func LockTargetsTx(tx *gorm.DB, orgID string, targets *[]openapi.SidecarRuleTarget) error {
+	if targets == nil {
+		return nil
+	}
+	ids := make([]string, len(*targets))
+	for i, t := range *targets {
+		ids[i] = t.SidecarID
+	}
+	return models.LockSidecarsForBindingTx(tx, orgID, ids)
+}
+
 // PersistTx replaces the rule's target set inside the caller's transaction,
 // after the rule row is written in that same transaction so the junction's
 // foreign key has something to point at.

@@ -292,7 +292,11 @@ func Post(c *gin.Context) {
 	// serving the NEW spec, which is the pairing sidecarbind.Refuse rejects.
 	var attrErr, bindErr error
 	err := models.DB.Transaction(func(tx *gorm.DB) error {
-		// The mask lock first, before any row: one order for every writer.
+		// The bound sidecars' rows, then the mask lock: the order every
+		// writer takes them in (services.LockMaskDefaultsTx).
+		if err := sidecarbind.LockTargetsTx(tx, ctx.GetOrgID(), req.SidecarTargets); err != nil {
+			return err
+		}
 		if err := services.LockMaskDefaultsTx(tx, ctx.GetOrgID()); err != nil {
 			return err
 		}
@@ -460,7 +464,11 @@ func Put(c *gin.Context) {
 	}
 	var attrErr, bindErr error
 	err = models.DB.Transaction(func(tx *gorm.DB) error {
-		// The mask lock first, before any row: one order for every writer.
+		// The bound sidecars' rows, then the mask lock: the order every
+		// writer takes them in (services.LockMaskDefaultsTx).
+		if err := sidecarbind.LockTargetsTx(tx, ctx.GetOrgID(), req.SidecarTargets); err != nil {
+			return err
+		}
 		if err := services.LockMaskDefaultsTx(tx, ctx.GetOrgID()); err != nil {
 			return err
 		}
