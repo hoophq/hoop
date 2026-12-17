@@ -173,3 +173,30 @@ export function timeElapsed(ms) {
   const minutes = totalMinutes % 60
   return unit(hours, 'hour') + (minutes >= 1 ? ` and ${unit(minutes, 'minute')}` : '')
 }
+
+// One run is prepared at a time. release() frees Run when the person cancels
+// before the run's requests end; that run's own end then leaves the newer one alone.
+export function createRunGuard(onBusy) {
+  let busy = 0
+  let seq = 0
+  const release = () => {
+    busy = 0
+    onBusy(false)
+  }
+  return {
+    isBusy: () => busy !== 0,
+    release,
+    run: async (work) => {
+      if (busy) return false
+      const token = ++seq
+      busy = token
+      onBusy(true)
+      try {
+        await work()
+      } finally {
+        if (busy === token) release()
+      }
+      return true
+    },
+  }
+}

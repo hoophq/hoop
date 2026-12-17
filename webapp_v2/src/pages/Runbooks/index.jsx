@@ -139,7 +139,7 @@ function Runner() {
           hasMetadata={hasMetadata}
           onToggleMetadata={() => setMetadataOpen((o) => !o)}
           canRun={canRun}
-          running={exec.status === 'loading'}
+          running={exec.status === 'loading' || flow.checking}
         />
         <Group gap={0} flex={1} mih={0} wrap="nowrap" align="stretch">
           <Box w={collapsed ? COLLAPSED_WIDTH : library.size} className={classes.pane}>
@@ -182,7 +182,7 @@ function Runner() {
           <Text size="sm">{flow.dialog?.text}</Text>
           <Group justify="flex-end">
             <Button variant="secondary" size="sm" onClick={flow.closeDialog}>
-              Close
+              Cancel
             </Button>
           </Group>
         </Stack>

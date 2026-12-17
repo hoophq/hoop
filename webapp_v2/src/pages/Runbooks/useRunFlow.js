@@ -3,7 +3,7 @@ import { isParallelActive, useParallelModeStore } from '@/features/ParallelMode'
 import { runbooksService } from '@/services/runbooks'
 import { useJiraPromptStore } from '@/stores/useJiraPromptStore'
 import { showSnackbar } from '@/utils/snackbar'
-import { EXEC_HEADERS, execPayload } from './helpers'
+import { EXEC_HEADERS, createRunGuard, execPayload } from './helpers'
 import { SELECTED_DATABASE_KEY, useRunbooksRunnerStore } from './store'
 
 const readSelectedDatabase = () => {
@@ -19,6 +19,9 @@ export function useRunFlow() {
   const [jiraOpen, setJiraOpen] = useState(false)
   const [pending, setPending] = useState(null)
   const [dialog, setDialog] = useState(null)
+  const [checking, setChecking] = useState(false)
+  const [runGuard] = useState(() => createRunGuard(setChecking))
+  const guard = runGuard.run
 
   const runParallel = async (params) => {
     const runner = useRunbooksRunnerStore.getState()
@@ -28,8 +31,8 @@ export function useRunFlow() {
     if (!batch) return
     if (!batch.toExecute.length) {
       setDialog({
-        title: 'Cannot run in Parallel Mode',
-        text: 'Every selected resource role has a Jira Template or required metadata, which Parallel Mode cannot ask for.',
+        title: 'Cannot Execute in Parallel Mode',
+        text: 'All selected roles have restrictions (Jira Templates or Required Metadata) that prevent parallel execution.',
       })
       return
     }
@@ -49,10 +52,15 @@ export function useRunFlow() {
 
   const runWithJira = async (params, requiredMetadata) => {
     const role = useRunbooksRunnerStore.getState().role
+    // As in CLJS, a role with a template shows the gate's loading modal while it loads.
+    setPending({ params, requiredMetadata })
+    if (role.jira_issue_template_id?.trim()) setJiraOpen(true)
     let result
     try {
       result = await useJiraPromptStore.getState().load(role.name)
     } catch (err) {
+      setJiraOpen(false)
+      setPending(null)
       showSnackbar({
         level: 'error',
         text: 'Failed to load the Jira template',
@@ -62,16 +70,18 @@ export function useRunFlow() {
     }
     if (!result) return
     if (result.needed) {
-      setPending({ params, requiredMetadata })
       setJiraOpen(true)
       return
     }
+    setJiraOpen(false)
+    setPending(null)
     useRunbooksRunnerStore.getState().run({ params, requiredMetadata, extra: result.fields })
   }
 
   const start = (params) => {
+    if (runGuard.isBusy()) return
     if (isParallelActive(useParallelModeStore.getState())) {
-      runParallel(params)
+      guard(() => runParallel(params))
       return
     }
     const role = useRunbooksRunnerStore.getState().role
@@ -87,11 +97,12 @@ export function useRunFlow() {
       setMetadataFields(role.mandatory_metadata_fields)
       return
     }
-    runWithJira(params, {})
+    guard(() => runWithJira(params, {}))
   }
 
   return {
     start,
+    checking,
     dialog,
     closeDialog: () => setDialog(null),
     metadata: {
@@ -102,7 +113,7 @@ export function useRunFlow() {
       },
       onSubmit: (values) => {
         setMetadataFields(null)
-        runWithJira(pending.params, values)
+        guard(() => runWithJira(pending.params, values))
       },
     },
     jira: {
@@ -110,6 +121,7 @@ export function useRunFlow() {
       onCancel: () => {
         setJiraOpen(false)
         setPending(null)
+        runGuard.release()
       },
       onSubmit: (fields) => {
         setJiraOpen(false)

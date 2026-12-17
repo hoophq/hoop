@@ -120,6 +120,51 @@ describe('exec payload', () => {
   })
 })
 
+// R83: Run is busy while the Jira template loads, so a second click does not load it again.
+describe('run guard', () => {
+  const deferred = () => {
+    let resolve
+    const promise = new Promise((r) => (resolve = r))
+    return { promise, resolve }
+  }
+
+  it('ignores a run while one is preparing, and reports busy', async () => {
+    const onBusy = vi.fn()
+    const guard = helpers.createRunGuard(onBusy)
+    const load = deferred()
+    const first = guard.run(() => load.promise)
+    const second = vi.fn()
+    expect(await guard.run(second)).toBe(false)
+    expect(second).not.toHaveBeenCalled()
+    expect(guard.isBusy()).toBe(true)
+    load.resolve()
+    expect(await first).toBe(true)
+    expect(guard.isBusy()).toBe(false)
+    expect(onBusy.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('frees Run on cancel, and the cancelled run does not free the next one', async () => {
+    const guard = helpers.createRunGuard(() => {})
+    const cancelled = deferred()
+    const first = guard.run(() => cancelled.promise)
+    guard.release()
+    const next = deferred()
+    const second = guard.run(() => next.promise)
+    cancelled.resolve()
+    await first
+    expect(guard.isBusy()).toBe(true)
+    next.resolve()
+    await second
+    expect(guard.isBusy()).toBe(false)
+  })
+
+  it('frees Run when the preparation fails', async () => {
+    const guard = helpers.createRunGuard(() => {})
+    await expect(guard.run(() => Promise.reject(new Error('x')))).rejects.toThrow('x')
+    expect(guard.isBusy()).toBe(false)
+  })
+})
+
 describe('run result', () => {
   it('names review, still running, failure and success', () => {
     expect(helpers.execSnackbar({ has_review: true }, 'x').text).toBe('Runbook sent for approval')
