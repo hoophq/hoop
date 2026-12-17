@@ -587,6 +587,7 @@ func (d *draft) renderOptions(l daemon.ListenerConfig) configyaml.RenderOptions 
 // analyzerHint is the analyzer, commented out, for a config written with it
 // off: one uncomment away once its key exists.
 func analyzerHint(a analyzerDraft, listener string) []string {
+	var handoffs, approvers []string
 	out := []string{"AI analyzer, off. A model rates each statement's risk and catches what no",
 		"rule can express, like a DELETE with no WHERE clause. To turn it on:", ""}
 	if env, ok := keyEnv[a.provider]; ok {
@@ -604,6 +605,20 @@ func analyzerHint(a analyzerDraft, listener string) []string {
 	}
 	out = append(out, "", "    analyzer:", "      trigger: {operations: ["+strings.Join(a.trigger, ", ")+"]}",
 		"      high: "+a.high, "      medium: "+a.medium, "      low: "+a.low)
+	// A hand-off needs its own settings, or the uncommented block asks a
+	// person where the AI agent should decide.
+	for _, l := range []struct{ name, action string }{{"high", a.high}, {"medium", a.medium}, {"low", a.low}} {
+		if l.action == string(analyzer.ActionHandoff) {
+			handoffs = append(handoffs, l.name+": {allowed_actions: ["+strings.Join(handoffActions, ", ")+"]}")
+			approvers = append(approvers, l.name+": {type: "+string(analyzer.ApproverAIAgent)+"}")
+		}
+	}
+	if len(handoffs) > 0 {
+		out = append(out, "      approvers: {"+strings.Join(approvers, ", ")+"}", "      handoffs: {"+strings.Join(handoffs, ", ")+"}")
+	}
+	if a.message != "" {
+		out = append(out, fmt.Sprintf("      message: %q", a.message))
+	}
 	return out
 }
 

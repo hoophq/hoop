@@ -1,6 +1,7 @@
 package sidecartui
 
 import (
+	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
@@ -9,7 +10,9 @@ import (
 
 	"github.com/hoophq/hoop/client/cmd/sidecardemo"
 	"github.com/hoophq/hoop/sidecar/analyzer"
+	"github.com/hoophq/hoop/sidecar/daemon"
 	"github.com/hoophq/hoop/sidecar/guardrails"
+	"gopkg.in/yaml.v3"
 )
 
 // DES-271: both demos run on the defaults of a new sidecar. The guardrail and
@@ -104,5 +107,49 @@ func TestTheAnalyzerFormKeepsTheHandoff(t *testing.T) {
 	}
 	if err := validateDraft(t, d); err != nil {
 		t.Errorf("the demo does not validate with medium on warn: %v", err)
+	}
+}
+
+// A config written with the analyzer off holds it commented out. Uncommented,
+// the lane block is the one the analyzer on would have written: a hand-off
+// keeps its allowed actions and its AI approver.
+func TestTheAnalyzerHintKeepsTheHandoff(t *testing.T) {
+	handoff, hold := string(analyzer.ActionHandoff), string(analyzer.ActionRequireApproval)
+	for name, set := range map[string]func(*analyzerDraft){
+		"defaults":    func(*analyzerDraft) {},
+		"medium":      func(a *analyzerDraft) { a.medium = handoff },
+		"every level": func(a *analyzerDraft) { a.high, a.medium, a.low = handoff, handoff, handoff },
+		"no hand-off": func(a *analyzerDraft) { a.high, a.medium = hold, "warn" },
+	} {
+		for _, id := range []string{demoPGID, "postgres"} {
+			d, err := newDraft(id, noMachine())
+			if err != nil {
+				t.Fatal(err)
+			}
+			set(&d.an)
+			want := &daemon.LaneAnalyzerConfig{HighRisk: d.an.high, MediumRisk: d.an.medium, LowRisk: d.an.low, Message: d.an.message}
+			setHandoffs(want)
+			hint := strings.Join(analyzerHint(d.an, "pg"), "\n")
+			_, block, ok := strings.Cut(hint, "\n    analyzer:\n")
+			if !ok {
+				t.Fatalf("%s, %s: no lane block in:\n%s", name, id, hint)
+			}
+			var m map[string]any
+			if err := yaml.Unmarshal([]byte(block), &m); err != nil {
+				t.Fatalf("%s, %s: %v in:\n%s", name, id, err, block)
+			}
+			delete(m, "trigger")
+			b, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := &daemon.LaneAnalyzerConfig{}
+			if err := json.Unmarshal(b, got); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s, %s: the hint gives %s, want %+v", name, id, b, want)
+			}
+		}
 	}
 }
