@@ -53,6 +53,9 @@ function TemplateModal({ template, onClose, existing, atFreeLimit }) {
   const [picked, setTargets] = useState(null)
   const [connectionIds, setConnectionIds] = useState([])
   const targets = picked ?? matchingTargets(sidecars, template)
+  // Only a Resource Role can run an agent-only template: without one the
+  // Guardrail protects nothing and still takes the free plan's slot.
+  const missingRole = !template.sidecar && connectionIds.length === 0
   // A listener of another protocol would make the gateway refuse the save.
   const listenerBlocked = useMemo(() => templateListenerBlocked(template), [template])
   const customize = () => navigate(`/guardrails/new?${templateFormParams(template, { targets, connectionIds })}`)
@@ -74,6 +77,13 @@ function TemplateModal({ template, onClose, existing, atFreeLimit }) {
     navigate('/guardrails')
   }
 
+  let rolesDescription = AGENT_DLP_REQUIRED
+  if (hasRedactCredentials) {
+    rolesDescription = template.sidecar
+      ? 'Agent traffic. The Resource Roles where this Guardrail applies.'
+      : 'Agent traffic. Pick at least one Resource Role to add this Guardrail.'
+  }
+
   let actions
   if (existing) {
     actions = <Button onClick={() => navigate(`/guardrails/edit/${existing.id}`)}>Open Guardrail</Button>
@@ -83,7 +93,11 @@ function TemplateModal({ template, onClose, existing, atFreeLimit }) {
         <Button variant="secondary" onClick={customize}>
           Customize
         </Button>
-        <Button onClick={add} loading={submitting} disabled={atFreeLimit || (Boolean(template.sidecar) && sidecarsLoading)}>
+        <Button
+          onClick={add}
+          loading={submitting}
+          disabled={atFreeLimit || missingRole || (Boolean(template.sidecar) && sidecarsLoading)}
+        >
           Add Guardrail
         </Button>
       </>
@@ -99,11 +113,7 @@ function TemplateModal({ template, onClose, existing, atFreeLimit }) {
             value={connectionIds}
             onChange={setConnectionIds}
             disabled={!hasRedactCredentials}
-            description={
-              hasRedactCredentials
-                ? 'Agent traffic. The Resource Roles where this Guardrail applies.'
-                : AGENT_DLP_REQUIRED
-            }
+            description={rolesDescription}
           />
         )}
         {template.sidecar && !existing && (
