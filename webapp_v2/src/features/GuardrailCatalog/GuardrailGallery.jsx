@@ -7,28 +7,29 @@ import TextInput from '@/components/TextInput'
 import EmptyState from '@/layout/EmptyState'
 import {
   FRAMEWORKS,
+  PURPOSES,
   catalogProtocolLabel,
   catalogProtocols,
   filterTemplates,
   frameworkLabel,
+  purposeLabel,
   sortTemplates,
 } from './catalog'
 import classes from './GuardrailCatalog.module.css'
 
-// The badges a template shows on its card and in its detail.
+// The badges a template shows on its card and in its detail: what it protects
+// against, then the compliance frameworks it serves.
 export function TemplateBadges({ template, added }) {
   return (
     <Group gap="xs">
-      {template.default && (
-        <Badge variant="active" size="sm">
-          Default
-        </Badge>
-      )}
       {added && (
-        <Badge variant="inactive" size="sm">
+        <Badge color="indigo" variant="light" size="sm">
           Added
         </Badge>
       )}
+      <Badge variant="inactive" size="sm">
+        {purposeLabel(template.purpose)}
+      </Badge>
       {(template.compliance ?? []).map((f) => (
         <Badge key={f} color="gray" variant="light" size="sm">
           {frameworkLabel(f)}
@@ -107,6 +108,7 @@ export default function GuardrailGallery({
 }) {
   const [search, setSearch] = useState('')
   const [protocols, setProtocols] = useState([])
+  const [purposes, setPurposes] = useState([])
   const [frameworks, setFrameworks] = useState([])
 
   const scoped = useMemo(
@@ -114,10 +116,11 @@ export default function GuardrailGallery({
     [templates, lockedProtocols],
   )
   const protocolOptions = useMemo(() => catalogProtocols(scoped), [scoped])
+  const purposeOptions = PURPOSES.map((p) => p.id).filter((id) => scoped.some((t) => t.purpose === id))
   const frameworkOptions = FRAMEWORKS.map((f) => f.id).filter((id) =>
     scoped.some((t) => (t.compliance ?? []).includes(id)),
   )
-  const visible = sortTemplates(filterTemplates(scoped, { search, protocols, frameworks }), preferredProtocols)
+  const visible = sortTemplates(filterTemplates(scoped, { search, protocols, purposes, frameworks }), preferredProtocols)
   const dialog = layout === 'dialog'
 
   const filters = (
@@ -129,6 +132,22 @@ export default function GuardrailGallery({
         value={search}
         onChange={(e) => setSearch(e.currentTarget.value)}
       />
+      <ChipGroup
+        label="Protects against"
+        options={purposeOptions}
+        value={purposes}
+        onToggle={(p) => setPurposes((cur) => toggled(cur, p))}
+        labelOf={purposeLabel}
+      />
+      {frameworkOptions.length > 0 && (
+        <ChipGroup
+          label="Compliance"
+          options={frameworkOptions}
+          value={frameworks}
+          onToggle={(f) => setFrameworks((cur) => toggled(cur, f))}
+          labelOf={frameworkLabel}
+        />
+      )}
       {!lockedProtocols && dialog && (
         <ChipGroup
           label="Protocol"
@@ -151,15 +170,6 @@ export default function GuardrailGallery({
             ))}
           </Stack>
         </Checkbox.Group>
-      )}
-      {frameworkOptions.length > 0 && (
-        <ChipGroup
-          label="Compliance"
-          options={frameworkOptions}
-          value={frameworks}
-          onToggle={(f) => setFrameworks((cur) => toggled(cur, f))}
-          labelOf={frameworkLabel}
-        />
       )}
     </Stack>
   )

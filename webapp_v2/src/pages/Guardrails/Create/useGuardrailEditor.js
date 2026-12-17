@@ -147,10 +147,14 @@ export function useGuardrailEditor({ guardrail, template, id, isEdit, targets: s
   const operations = useMemo(() => operationsFor(protocols[0]), [protocols])
   const typeFields = (t) => types.find((x) => x.value === t)?.fields ?? []
 
+  // Saved as they are, a template's statement rules keep the template's own agent half.
+  const keepsSeededInput = Boolean(seeded.input) && statementsOf(rules) === seeded.statements
+
   // Statement rules the agent cannot run. The agent half carries the others.
   const agentBlocked = useMemo(
-    () => rules.filter((r) => r.direction === 'input' && guardrailAgentBlockers(r).length > 0),
-    [rules],
+    () =>
+      keepsSeededInput ? [] : rules.filter((r) => r.direction === 'input' && guardrailAgentBlockers(r).length > 0),
+    [rules, keepsSeededInput],
   )
   const agentBound = connectionIds.length > 0 || attributes.length > 0
 
@@ -192,7 +196,7 @@ export function useGuardrailEditor({ guardrail, template, id, isEdit, targets: s
       description,
       connection_ids: connectionIds,
       attributes,
-      input: seeded.input && statementsOf(rules) === seeded.statements ? seeded.input : { rules: agentInput(inputRules) },
+      input: keepsSeededInput ? seeded.input : { rules: agentInput(inputRules) },
       output: { rules: outputRules.map(agentRule) },
       sidecar_spec: spec.rules.length > 0 ? spec : null,
       sidecar_targets: targets,

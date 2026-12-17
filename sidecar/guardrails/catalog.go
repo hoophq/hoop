@@ -33,6 +33,12 @@ type Framework struct {
 	Label string `json:"label"`
 }
 
+// Purpose is what a template protects against, in words a person filters by.
+type Purpose struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
 // Spec is the sidecar half of a template: the guardrails block a listener
 // receives, in the shape a guardrail rule's sidecar_spec stores.
 type Spec struct {
@@ -59,6 +65,9 @@ type Template struct {
 	// (daemon.Protocols) or, for an agent-only template, the gateway
 	// connection kind.
 	Protocols []string `json:"protocols"`
+	// Purpose is the ID of what the template protects against. Required:
+	// not every template maps to a compliance framework.
+	Purpose string `json:"purpose"`
 	// Default marks the template every new listener of its protocol gets.
 	Default    bool     `json:"default,omitempty"`
 	Compliance []string `json:"compliance,omitempty"`
@@ -72,6 +81,7 @@ type Template struct {
 // Catalog is the whole file.
 type Catalog struct {
 	Frameworks []Framework `json:"frameworks"`
+	Purposes   []Purpose   `json:"purposes"`
 	Templates  []Template  `json:"templates"`
 }
 
