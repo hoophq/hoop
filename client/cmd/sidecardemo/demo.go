@@ -88,6 +88,9 @@ type Step struct {
 	// Approval marks the step the AI analyzer holds for the person at the
 	// terminal: it waits for their decision, not for a quick answer.
 	Approval bool
+	// Agent marks the step the analyzer hands to an AI agent, which decides
+	// without asking the person. The tour shows its decision and reason.
+	Agent bool
 }
 
 // Command is the step as a shell command to paste into another terminal: curl
@@ -141,6 +144,12 @@ var Steps = []Step{
 		SeenKind: "statement", SeenOp: "get", SeenRisk: "high",
 	},
 	{
+		Title: "Let the AI decide", Method: "GET", Path: "/users/1/billing", Agent: true,
+		Expect:   "An AI agent decides whether this medium risk request runs. You are not asked.",
+		Why:      "The AI analyzer rated the request medium risk and handed it to an AI agent, which can allow it, allow it with a warning, block it or ask for approval.",
+		SeenKind: "statement", SeenOp: "get", SeenRisk: "medium",
+	},
+	{
 		Title: "Write through it", Method: "POST", Path: "/users",
 		Body:     `{"name":"Ada Lovelace","email":"ada@example.com"}`,
 		Expect:   "201 with the new user, its email masked on the way back.",
@@ -172,6 +181,18 @@ type user struct {
 	Phone string `json:"phone,omitempty"`
 	Card  string `json:"card,omitempty"`
 	Plan  string `json:"plan"`
+}
+
+// billing is what a user pays, invented like the user.
+type billing struct {
+	UserID     int    `json:"user_id"`
+	Name       string `json:"name"`
+	Plan       string `json:"plan"`
+	MonthlyUSD int    `json:"monthly_usd"`
+}
+
+func billingOf(u user) billing {
+	return billing{u.ID, u.Name, u.Plan, map[string]int{"enterprise": 900, "team": 120}[u.Plan]}
 }
 
 func seed() []user {
@@ -256,6 +277,15 @@ func (s *Server) Handler() http.Handler {
 		defer s.mu.Unlock()
 		if i := s.find(r.PathValue("id")); i >= 0 {
 			writeJSON(w, http.StatusOK, s.users[i])
+			return
+		}
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such user"})
+	})
+	mux.HandleFunc("GET /users/{id}/billing", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if i := s.find(r.PathValue("id")); i >= 0 {
+			writeJSON(w, http.StatusOK, billingOf(s.users[i]))
 			return
 		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such user"})

@@ -74,13 +74,19 @@ type tour struct {
 	// the AI step's, or any other the analyzer held. sawHold is true once
 	// the running step saw one.
 	held, sawHold bool
+	// agent is what the AI agent decided on the Agent step's last run, from
+	// the audit trail. Nil until it decides.
+	agent *agentDecision
 	// listeners are the demo's lanes (DemoOptions.Listeners).
 	listeners []string
 }
 
-// stepTimeout is the time a step may take: quick for most, and for the AI
-// step as long as the demo API waits for a held request
-// (sidecardemo.HeaderWait).
+// agentDecision is the action the AI agent selected, and its reason.
+type agentDecision struct{ action, reason string }
+
+// stepTimeout is the time a step may take: quick for most, quickWait for the
+// one the AI agent decides, and for the one a person approves as long as the
+// demo API waits for a held request (sidecardemo.HeaderWait).
 //
 // quickWait outlasts the demo analyzer's own timeout (sidecardemo.AnalyzerTimeout):
 // with the model unreachable the analyzer gives up and the demo lane refuses
@@ -89,13 +95,16 @@ type tour struct {
 // handed to, and the AI approver of a hold that agent selects.
 const quickWait = 3*sidecardemo.AnalyzerTimeout + 6*time.Second
 
-// httpQuickWait is the HTTP demo's wait for a step that is not the AI step,
-// as before it: only the export goes to the model (AnalyzerScope).
+// httpQuickWait is the HTTP demo's wait for a step that is not an AI step:
+// those never go to the model (AnalyzerScope).
 const httpQuickWait = 5 * time.Second
 
 func stepTimeout(s sidecardemo.Step, quick time.Duration) time.Duration {
 	if s.Approval {
 		return sidecardemo.HeaderWait
+	}
+	if s.Agent {
+		return quickWait
 	}
 	return quick
 }
@@ -150,21 +159,33 @@ func (t *tour) see(ev audit.Event) {
 	if stmt == "" {
 		stmt = t.lastStmt[string(ev.SessionID)]
 	}
-	// A high verdict keeps the AI step's reply off the other steps. Another
+	// An AI step's verdict keeps its reply off the other steps. Another
 	// statement the model rated high and the person approved (the masking
 	// query, say) still ticks its own step. Without the statement, the
 	// verdict alone decides.
-	aiReply := strings.EqualFold(risk, "high") && (stmt == "" || t.aiStatement(stmt))
+	ai := t.aiStep(stmt)
+	aiReply := slices.ContainsFunc(t.steps, func(s sidecardemo.Step) bool {
+		return s.SeenRisk != "" && strings.EqualFold(risk, s.SeenRisk)
+	}) && (stmt == "" || ai >= 0)
 	for i, s := range t.steps {
 		if s.SeenRisk == "" && aiReply {
 			continue
 		}
-		// Only the AI step's own statement ticks it: another high-risk
+		// Only an AI step's own statement ticks it: another high-risk
 		// read the person approved (the masking query) does not.
-		if s.Approval && stmt != "" && !t.aiStatement(stmt) {
+		if s.SeenRisk != "" && stmt != "" && ai != i {
 			continue
 		}
-		// The AI step is done whichever way the person decided: approved,
+		// The Agent step is done once the AI agent decided, whatever it
+		// decided: a block is a violation.
+		if s.Agent {
+			if d := ev.Metadata[analyzer.MetadataHandoffDecision]; d != "" {
+				t.agent = &agentDecision{d, ev.Metadata[analyzer.MetadataHandoffReason]}
+				t.done[i] = true
+			}
+			continue
+		}
+		// The approval step is done whichever way the person decided: approved,
 		// it is a statement; rejected, a violation with the same verdict,
 		// the review's id and the rejection. A block has no review, and an
 		// expired approval was not decided: neither is done.
@@ -185,25 +206,27 @@ func (t *tour) see(ev audit.Event) {
 	}
 }
 
-// aiStatement reports a statement that is the AI step's: its SQL, or a
-// request for its path.
-func (t *tour) aiStatement(stmt string) bool {
+// aiStep is the AI step a statement belongs to, by its SQL or its path, or -1.
+func (t *tour) aiStep(stmt string) int {
 	norm := func(s string) string { return strings.TrimSuffix(strings.TrimSpace(s), ";") }
-	for _, s := range t.steps {
+	for i, s := range t.steps {
 		switch {
-		case !s.Approval:
+		case s.SeenRisk == "":
 		case s.SQL != "" && strings.EqualFold(norm(stmt), norm(s.SQL)):
-			return true
+			return i
 		case s.Path != "" && strings.Contains(stmt, s.Path):
-			return true
+			return i
 		}
 	}
-	return false
+	return -1
 }
 
 // run sends step i's request off the UI goroutine, over the demo's protocol.
 func (t *tour) run(i int) tea.Cmd {
 	t.running, t.flash, t.sawHold = i, "", false
+	if t.steps[i].Agent {
+		t.agent = nil
+	}
 	if t.pg() {
 		return t.runPG(i)
 	}
@@ -270,7 +293,7 @@ func (t *tour) apply(r tourResult) {
 	case strings.Contains(r.body, analyzer.UnavailableMessage):
 		// The demo lane holds for approval, so a read the model could
 		// not rate is refused. Say why, not the step's usual answer.
-		what := "the users export"
+		what := "the users export and billing"
 		if t.pg() {
 			what = "customer reads"
 		}
@@ -288,7 +311,9 @@ func (t *tour) apply(r tourResult) {
 		r.err = errNoHold
 	}
 	t.result = &r
-	if r.err == nil {
+	// The answer alone does not show that the AI agent decided: see ticks
+	// the Agent step.
+	if r.err == nil && !t.steps[r.step].Agent {
 		t.done[r.step] = true
 	}
 }
@@ -460,6 +485,9 @@ func (t *tour) view(w, h int, now time.Time) string {
 		}
 		lines = append(lines, st.Render(fmt.Sprintf("%d %s", r.status, t.statusText(r.status)))+
 			stFaint.Render("  ·  "+short(r.dur)))
+		if s.Agent {
+			lines = append(lines, t.agentLines(text)...)
+		}
 		lines = append(lines, text.Inherit(stFaint).Render(s.Why))
 		lines = append(lines, t.next(), "")
 		room := max(h-len(lines)-1, 3)
@@ -478,6 +506,32 @@ func (t *tour) view(w, h int, now time.Time) string {
 		lines = lines[:h]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// agentLabel says in words what each AI agent decision did.
+var agentLabel = map[string]string{
+	"allow":            "allow it",
+	"warn":             "allow it with a warning",
+	"block":            "block it",
+	"require_approval": "ask for approval",
+}
+
+// agentLines is what the AI agent decided and why. With no decision, it says
+// so: the answer came without the agent.
+func (t *tour) agentLines(text lipgloss.Style) []string {
+	if t.agent == nil {
+		return []string{text.Inherit(stDanger).Render("No AI agent decided this one: the model did not rate it medium risk, " +
+			"or Medium risk is not set to hand off. See Logs (6)")}
+	}
+	label := agentLabel[t.agent.action]
+	if label == "" {
+		label = t.agent.action
+	}
+	lines := []string{stStrong.Render("The AI agent decided: ") + stPrimary.Bold(true).Render(label)}
+	if t.agent.reason != "" {
+		lines = append(lines, text.Inherit(stText).Render("Its reason: "+t.agent.reason))
+	}
+	return lines
 }
 
 // next points at the first step not done yet, or at Wire once all are.

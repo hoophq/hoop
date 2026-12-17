@@ -49,6 +49,27 @@ func TestEachDemoHasOneAIStep(t *testing.T) {
 	}
 }
 
+// Each demo has one step the AI agent decides, right after the one a person
+// does. Both guidances name its data medium risk.
+func TestEachDemoHasOneAgentStep(t *testing.T) {
+	for kind, steps := range map[Kind][]Step{KindHTTP: Steps, KindPostgres: PGSteps} {
+		for i, s := range steps {
+			if s.Agent != (i == 3) {
+				t.Errorf("%s: step %d: Agent = %v, want the fourth step only", kind, i+1, s.Agent)
+			}
+		}
+		if s := steps[3]; s.Direct || s.Approval || s.SeenRisk != "medium" {
+			t.Errorf("%s: agent step %+v, want through the sidecar, medium, and no person asked", kind, s)
+		}
+	}
+	if !strings.Contains(PGSteps[3].SQL, "income") || !strings.Contains(AnalyzerPrompt(KindPostgres), "income FROM customers LIMIT 10 is MEDIUM") {
+		t.Error("the Postgres guidance does not rate the agent step's column medium")
+	}
+	if !strings.Contains(Steps[3].Path, "billing") || !strings.Contains(AnalyzerPrompt(KindHTTP), "MEDIUM: a request whose path reads the billing data") {
+		t.Error("the HTTP guidance does not rate the agent step's path medium")
+	}
+}
+
 // The guidance names what is high risk in each demo's own data, and the
 // trigger sends only the reads to the model. The AI step is a read.
 func TestDemoAnalyzerGuidanceAndTrigger(t *testing.T) {
@@ -64,13 +85,13 @@ func TestDemoAnalyzerGuidanceAndTrigger(t *testing.T) {
 	if got := AnalyzerTrigger(KindHTTP); !slices.Equal(got, []string{"get"}) {
 		t.Errorf("HTTP trigger = %v", got)
 	}
-	// The scope reaches the AI step, and in HTTP nothing else: with the model
+	// The scope reaches the AI steps, and in HTTP nothing else: with the model
 	// down the lane refuses what it scopes.
 	if tables, _ := AnalyzerScope(KindPostgres); !slices.Equal(tables, []string{"customers"}) || !strings.Contains(PGSteps[2].SQL, "FROM customers") {
 		t.Errorf("Postgres scope %v does not reach the AI step", tables)
 	}
-	if _, res := AnalyzerScope(KindHTTP); !slices.Equal(res, []string{Steps[2].Path}) {
-		t.Errorf("HTTP scope %v, want only the AI step's path", res)
+	if _, res := AnalyzerScope(KindHTTP); !slices.Equal(res, []string{Steps[2].Path, strings.Replace(Steps[3].Path, "/1/", "/*/", 1)}) {
+		t.Errorf("HTTP scope %v, want only the AI steps' paths", res)
 	}
 	if AnalyzerTimeout >= analyzer.DefaultTimeout {
 		t.Errorf("AnalyzerTimeout %v is not shorter than the analyzer default %v", AnalyzerTimeout, analyzer.DefaultTimeout)

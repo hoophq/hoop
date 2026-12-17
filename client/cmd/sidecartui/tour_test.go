@@ -36,13 +36,15 @@ func TestTourTicksStepsFromTheAuditTrail(t *testing.T) {
 		t.Fatal("a low-risk GET ticked Ask for approval")
 	}
 	tr.see(audit.Event{Kind: audit.KindStatement, Operation: "get", SessionID: "s5", Metadata: map[string]string{"risk_level": "high"}})
+	tr.see(audit.Event{Kind: audit.KindStatement, Operation: "get", Statement: "GET /users/1/billing", SessionID: "s7",
+		Metadata: map[string]string{"risk_level": "medium", "handoff_decision": "warn"}})
 	tr.see(audit.Event{Kind: audit.KindStatement, Operation: "post", SessionID: "s6"})
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 5; i++ {
 		if !tr.done[i] {
 			t.Errorf("step %d (%s) not ticked", i+1, tr.steps[i].Title)
 		}
 	}
-	if tr.done[4] {
+	if tr.done[5] {
 		t.Error("the direct request was ticked: the sidecar never sees it")
 	}
 
@@ -63,7 +65,7 @@ func TestTourShowsTheAnswerAndWhatTheSidecarDid(t *testing.T) {
 	tr.apply(tourResult{step: 0, status: 200, dur: 3 * time.Millisecond,
 		body: "[\n  {\"email\": \"[REDACTED:EMAIL_ADDRESS]\"}\n]"})
 	out := ansi.Strip(tr.view(90, 40, time.Now()))
-	for _, want := range []string{"200 OK", tr.steps[0].Why, "[REDACTED:EMAIL_ADDRESS]", "1 of 5 done", tr.steps[0].Curl(sidecardemo.DefaultPorts)} {
+	for _, want := range []string{"200 OK", tr.steps[0].Why, "[REDACTED:EMAIL_ADDRESS]", "1 of 6 done", tr.steps[0].Curl(sidecardemo.DefaultPorts)} {
 		if !strings.Contains(strings.Join(strings.Fields(out), " "), strings.Join(strings.Fields(want), " ")) {
 			t.Errorf("the view lacks %q:\n%s", want, out)
 		}

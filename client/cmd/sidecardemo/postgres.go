@@ -137,6 +137,13 @@ var PGSteps = []Step{
 		SeenKind: "statement", SeenOp: "select", SeenRisk: "high",
 	},
 	{
+		Title: "Let the AI decide", Agent: true,
+		SQL:      "SELECT customerid, firstname, lastname, income FROM customers LIMIT 10;",
+		Expect:   "An AI agent decides whether this medium risk query runs. You are not asked.",
+		Why:      "The AI analyzer rated the query medium risk and handed it to an AI agent, which can allow it, allow it with a warning, block it or ask for approval.",
+		SeenKind: "statement", SeenOp: "select", SeenRisk: "medium",
+	},
+	{
 		Title: "Run a safe query", SQL: "SELECT title, price FROM products ORDER BY price DESC LIMIT 5;",
 		Expect:   "The products as they are: nothing in them is sensitive.",
 		Why:      "The query matched no guardrail and no mask rule, so it passed through and was recorded in the audit trail like every statement.",

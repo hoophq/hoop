@@ -60,6 +60,7 @@ section, so step 3 cannot bind yet on them.
 | The gateway never sends the Hoop provider to an agent. | `gateway/transport/aianalyzer_hoop_test.go` |
 | Gateway calls to the Hoop model are signed. | `gateway/aianalyzer/provider_test.go` |
 | The CLI demo runs on the same levels and denial message; high risk asks the person at the terminal. | `client/cmd/sidecartui/demodefaults_test.go` |
+| The CLI demo shows a medium risk request, what the AI agent decided and its reason. | `client/cmd/sidecartui/tour_agent_test.go` |
 | A sidecar rule with no listener is listed as Sidecar. | `webapp_v2/test/ruleTraffic.test.js` |
 | "Explore AI Analyzer" completes with a rule and no saved provider. | `gateway/models/org_onboarding_test.go` |
 | Wherever the Hoop model is used, the admin is told that statement text goes to Hoop. | Not tested. Configure tab, agent rule form, sidecar page notice, sidecar log. |

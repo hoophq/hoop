@@ -196,13 +196,15 @@ func TestPostgresTourTicksStepsFromTheAuditTrail(t *testing.T) {
 	// The AI step reads customers too: the analyzer's high verdict tells it apart.
 	tr.see(audit.Event{Kind: audit.KindStatement, Operation: "select", Tables: []string{"customers"}, SessionID: "s4", Direction: inspect.FromClient,
 		Metadata: map[string]string{"risk_level": "high"}})
+	tr.see(audit.Event{Kind: audit.KindStatement, Operation: "select", Tables: []string{"customers"}, SessionID: "s5", Direction: inspect.FromClient,
+		Statement: tr.steps[3].SQL, Metadata: map[string]string{"risk_level": "medium", "handoff_decision": "allow"}})
 	tr.see(audit.Event{Kind: audit.KindStatement, Operation: "select", Tables: []string{"products"}, SessionID: "s3", Direction: inspect.FromClient})
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 5; i++ {
 		if !tr.done[i] {
 			t.Errorf("step %d (%s) not ticked", i+1, tr.steps[i].Title)
 		}
 	}
-	if tr.done[4] {
+	if tr.done[5] {
 		t.Error("the direct query was ticked: the sidecar never sees it")
 	}
 }
