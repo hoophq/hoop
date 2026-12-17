@@ -81,12 +81,19 @@ type tour struct {
 	listeners []string
 }
 
-// agentDecision is the action the AI agent selected, and its reason.
-type agentDecision struct{ action, reason string }
+// agentDecision is the action the AI agent selected, and its reason. On
+// require_approval a second AI agent approves or rejects: approval is its
+// decision, and approvalReason why.
+type agentDecision struct{ action, reason, approval, approvalReason string }
 
-// stepTimeout is the time a step may take: quick for most, quickWait for the
-// one the AI agent decides, and for the one a person approves as long as the
-// demo API waits for a held request (sidecardemo.HeaderWait).
+// undecided reports that the agent gave no valid answer: the action is the
+// sidecar's fail-safe.
+func (d *agentDecision) undecided() bool { return d.reason == analyzer.HandoffUndecided }
+
+// stepTimeout is the time a step may take: quick for most, and for the AI
+// steps as long as the demo API waits for a held request
+// (sidecardemo.HeaderWait). The AI agent's step is not meant to be held, but
+// the person gets the time to decide if the model rates it high.
 //
 // quickWait outlasts the demo analyzer's own timeout (sidecardemo.AnalyzerTimeout):
 // with the model unreachable the analyzer gives up and the demo lane refuses
@@ -100,11 +107,8 @@ const quickWait = 3*sidecardemo.AnalyzerTimeout + 6*time.Second
 const httpQuickWait = 5 * time.Second
 
 func stepTimeout(s sidecardemo.Step, quick time.Duration) time.Duration {
-	if s.Approval {
+	if s.Approval || s.Agent {
 		return sidecardemo.HeaderWait
-	}
-	if s.Agent {
-		return quickWait
 	}
 	return quick
 }
@@ -180,8 +184,11 @@ func (t *tour) see(ev audit.Event) {
 		// decided: a block is a violation.
 		if s.Agent {
 			if d := ev.Metadata[analyzer.MetadataHandoffDecision]; d != "" {
-				t.agent = &agentDecision{d, ev.Metadata[analyzer.MetadataHandoffReason]}
-				t.done[i] = true
+				t.agent = &agentDecision{d, ev.Metadata[analyzer.MetadataHandoffReason],
+					ev.Metadata[analyzer.MetadataApprovalDecision], ev.Metadata[analyzer.MetadataApprovalReason]}
+				if !t.agent.undecided() {
+					t.done[i] = true
+				}
 			}
 			continue
 		}
@@ -330,7 +337,7 @@ func (t *tour) setHeld(held bool) {
 var errBlocked = errors.New("refused without asking you: High risk is set to block, not hold " +
 	"for approval, an AI agent refused a medium risk, or a rule refused it. See Wire (1)")
 
-var errNoHold = errors.New("the AI analyzer did not hold it: the model rated it below high risk. See Logs (6)")
+var errNoHold = errors.New("the AI analyzer did not hold it: the model rated it below high risk. See Wire (1)")
 
 // summary is the one-line "what runs" for a step: the HTTP method and path, or
 // the SQL statement.
@@ -412,6 +419,9 @@ func (t *tour) hints() []keyHint {
 	return append(keys, keyHint{"c", copyLabel}, keyHint{"1", "see it in Wire"}, keyHint{"q", "quit"})
 }
 
+// introHeight is the least height that shows the introduction.
+const introHeight = 26
+
 func (t *tour) view(w, h int, now time.Time) string {
 	done := 0
 	for _, d := range t.done {
@@ -429,9 +439,12 @@ func (t *tour) view(w, h int, now time.Time) string {
 	}
 	lines := []string{
 		stStrong.Render("Try the demo") + stFaint.Render(fmt.Sprintf("   %d of %d done", done, len(t.steps))),
-		text.Inherit(stText).Render(intro),
-		"",
 	}
+	// In a small terminal the answer matters more than the introduction.
+	if h >= introHeight {
+		lines = append(lines, text.Inherit(stText).Render(intro))
+	}
+	lines = append(lines, "")
 	titleW := 0
 	for _, s := range t.steps {
 		titleW = max(titleW, ansi.StringWidth(s.Title))
@@ -488,7 +501,10 @@ func (t *tour) view(w, h int, now time.Time) string {
 		if s.Agent {
 			lines = append(lines, t.agentLines(text)...)
 		}
-		lines = append(lines, text.Inherit(stFaint).Render(s.Why))
+		// Why says the AI agent was asked, which is not true with no decision.
+		if !s.Agent || t.agent != nil {
+			lines = append(lines, text.Inherit(stFaint).Render(s.Why))
+		}
 		lines = append(lines, t.next(), "")
 		room := max(h-len(lines)-1, 3)
 		body := strings.Split(strings.TrimRight(r.body, "\n"), "\n")
@@ -516,12 +532,17 @@ var agentLabel = map[string]string{
 	"require_approval": "ask for approval",
 }
 
-// agentLines is what the AI agent decided and why. With no decision, it says
-// so: the answer came without the agent.
+// agentLines is what the AI agent decided and why, and what a second AI agent
+// decided when the first asked for approval. With no decision, it says so.
 func (t *tour) agentLines(text lipgloss.Style) []string {
 	if t.agent == nil {
 		return []string{text.Inherit(stDanger).Render("No AI agent decided this one: the model did not rate it medium risk, " +
-			"or Medium risk is not set to hand off. See Logs (6)")}
+			"or this config does not hand medium risk off. See Wire (1). A demo config from an older version " +
+			"does not have this step: set the demo up again to see it.")}
+	}
+	if t.agent.undecided() {
+		return []string{text.Inherit(stDanger).Render("The AI agent did not answer, so the sidecar took the safe action: " +
+			agentLabel[t.agent.action] + ". Run the step again.")}
 	}
 	label := agentLabel[t.agent.action]
 	if label == "" {
@@ -530,6 +551,12 @@ func (t *tour) agentLines(text lipgloss.Style) []string {
 	lines := []string{stStrong.Render("The AI agent decided: ") + stPrimary.Bold(true).Render(label)}
 	if t.agent.reason != "" {
 		lines = append(lines, text.Inherit(stText).Render("Its reason: "+t.agent.reason))
+	}
+	if t.agent.approval != "" {
+		lines = append(lines, stStrong.Render("A second AI agent decided: ")+stPrimary.Bold(true).Render(t.agent.approval))
+		if t.agent.approvalReason != "" {
+			lines = append(lines, text.Inherit(stText).Render("Its reason: "+t.agent.approvalReason))
+		}
 	}
 	return lines
 }

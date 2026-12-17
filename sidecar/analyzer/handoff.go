@@ -67,9 +67,10 @@ func BuildHandoffPrompt(prompt string) string {
 	return prompt + "\n\n" + handoffContract
 }
 
-// handoffUndecided is the reason recorded when the hand-off agent did not
-// reach a valid decision.
-const handoffUndecided = "the hand-off agent did not decide"
+// HandoffUndecided is the MetadataHandoffReason recorded when the hand-off
+// agent did not reach a valid decision. MetadataHandoffDecision is then the
+// fail-safe action, not one the agent selected.
+const HandoffUndecided = "the hand-off agent did not decide"
 
 // handoffOrder lists the actions an agent may select, most restrictive
 // first. A fail-safe applies the first one the level allows.
@@ -266,7 +267,7 @@ func (e *Evaluator) handoff(ctx context.Context, stmt inspect.Statement, ec *pol
 	rl := e.ruleLevels[level]
 	if h == nil {
 		// New refuses this; kept so a broken invariant still denies.
-		return handoffDecision{action: ActionBlock, reason: handoffUndecided,
+		return handoffDecision{action: ActionBlock, reason: HandoffUndecided,
 			cause: fmt.Errorf("risk %q has no hand-off configuration", level)}
 	}
 	failSafe := func(reason string, cause error) handoffDecision {
@@ -305,10 +306,10 @@ func (e *Evaluator) handoff(ctx context.Context, stmt inspect.Statement, ec *pol
 	}
 	caller, ok := e.cfg.Provider.(ToolCaller)
 	if !ok {
-		return failSafe(handoffUndecided, fmt.Errorf("provider %q cannot run the hand-off agent", e.cfg.Provider.Name()))
+		return failSafe(HandoffUndecided, fmt.Errorf("provider %q cannot run the hand-off agent", e.cfg.Provider.Name()))
 	}
 	if err := e.takeCall(); err != nil {
-		return failSafe(handoffUndecided, err)
+		return failSafe(HandoffUndecided, err)
 	}
 	prompt, tools := h.prompt, h.tools
 	if rl != nil {
@@ -342,7 +343,7 @@ func (e *Evaluator) handoff(ctx context.Context, stmt inspect.Statement, ec *pol
 		return nil
 	})
 	if err != nil {
-		return failSafe(handoffUndecided, err)
+		return failSafe(HandoffUndecided, err)
 	}
 	// A turn whose rule part failed is not cached: the next statement
 	// asks again rather than repeating a failure.

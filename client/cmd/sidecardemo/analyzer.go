@@ -2,12 +2,13 @@ package sidecardemo
 
 import "time"
 
-// The demo's AI steps: the model Hoop hosts (DEP-161) rates each read. The one
-// the guidance below calls high risk is held until the person at the terminal
-// approves it, and the one it calls medium goes to an AI agent that decides. A small model at temperature 0 still needs the risk
-// named for it: with the built-in guidance alone it rates a full export of
-// the card numbers low. The guidance names the data, not the step, so a
-// statement typed by hand is rated by the same rules.
+// The demo's AI steps: the model Hoop hosts (DEP-161) rates each read. The
+// one the guidance below calls high risk is held until the person at the
+// terminal approves it, and the one it calls medium goes to an AI agent that
+// decides. A small model at temperature 0 still needs the risk named for it:
+// with the built-in guidance alone it rates a full export of the card numbers
+// low. The guidance names the data, not the step, so a statement typed by
+// hand is rated by the same rules.
 
 // AnalyzerTimeout bounds one classification in the demo. With the model
 // unreachable, each read AnalyzerScope names waits this long, then the demo
