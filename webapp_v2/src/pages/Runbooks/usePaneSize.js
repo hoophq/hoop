@@ -20,15 +20,31 @@ export function usePaneSize({ storageKey, index, fallback, min, max, axis }) {
     current.current = size
   }, [size])
 
+  const containerSize = useCallback(
+    (handle) => (axis === 'x' ? handle.parentElement.clientWidth : handle.parentElement.clientHeight),
+    [axis],
+  )
+
+  const save = useCallback(
+    (value, total) => {
+      const other = Math.max(total - value, 0)
+      try {
+        localStorage.setItem(storageKey, index === 0 ? `${value},${other}` : `${other},${value}`)
+      } catch {
+        // storage off: the size lasts for this page only
+      }
+    },
+    [storageKey, index],
+  )
+
   const onPointerDown = useCallback(
     (event) => {
       event.preventDefault()
-      const container = event.currentTarget.parentElement
-      const total = axis === 'x' ? container.clientWidth : container.clientHeight
+      const total = containerSize(event.currentTarget)
       drag.current = { start: axis === 'x' ? event.clientX : event.clientY, size, total }
       event.currentTarget.setPointerCapture(event.pointerId)
     },
-    [axis, size],
+    [axis, size, containerSize],
   )
 
   const onPointerMove = useCallback(
@@ -47,15 +63,9 @@ export function usePaneSize({ storageKey, index, fallback, min, max, axis }) {
       const { total } = drag.current
       drag.current = null
       event.currentTarget.releasePointerCapture(event.pointerId)
-      const value = current.current
-      const other = Math.max(total - value, 0)
-      try {
-        localStorage.setItem(storageKey, index === 0 ? `${value},${other}` : `${other},${value}`)
-      } catch {
-        // storage off: the size lasts for this page only
-      }
+      save(current.current, total)
     },
-    [storageKey, index],
+    [save],
   )
 
   const onKeyDown = useCallback(
@@ -64,9 +74,12 @@ export function usePaneSize({ storageKey, index, fallback, min, max, axis }) {
       const shrink = axis === 'x' ? 'ArrowLeft' : 'ArrowDown'
       if (event.key !== grow && event.key !== shrink) return
       event.preventDefault()
-      setSize((s) => Math.min(Math.max(s + (event.key === grow ? 16 : -16), min), max))
+      const next = Math.min(Math.max(current.current + (event.key === grow ? 16 : -16), min), max)
+      current.current = next
+      setSize(next)
+      save(next, containerSize(event.currentTarget))
     },
-    [axis, min, max],
+    [axis, min, max, save, containerSize],
   )
 
   return {
