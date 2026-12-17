@@ -855,6 +855,15 @@ const isFreeLicense = useUserStore((s) => s.isFreeLicense)
 ```
 Props (all optional): `title` (default `"Unlock all protection controls"`), `subtitle` (default `"Unlock unlimited Guardrails, Masking Rules, AI Analyzer, and more."`), `badgeLabel` (default `"Enterprise"`), `primary` and `secondary` (`{ label, onClick }`; `primary` replaces Talk to Sales), `flat` (square corners, for a banner glued to another surface). Always gate the render on `useUserStore.isFreeLicense` at the call site. Use `FreeLicenseCallout` for inline informational/limit callouts; use this for the pinned dark upsell surface.
 
+### `DarkScope`
+Draws its children in the dark scheme while the app stays light: the runbooks runner's theme toggle (CLJS `.dark` on the runner). Values come from `DARK_TOKENS` and Mantine's dark scheme (`darkScopeVariables` in `theme.js`). A portal (Modal, Select dropdown) renders outside the scope and stays light.
+```jsx
+import DarkScope from '@/components/DarkScope'
+
+<DarkScope dark={dark} h="100%" className={classes.runner}>…</DarkScope>
+```
+Props: `dark` (off renders a plain Box), plus any Box prop.
+
 ### `ValueFilter`
 Popover-backed single-value filter dropdown — icon trigger, search input, and a scrollable list. Used for filtering tables by a single column value (resource, type, attribute, tag, …).
 ```jsx

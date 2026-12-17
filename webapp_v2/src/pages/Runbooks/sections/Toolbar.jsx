@@ -63,7 +63,7 @@ export default function Toolbar({
             variant="subtle"
             color="gray"
             size="sm"
-            aria-label={dark ? 'Use the light output' : 'Use the dark output'}
+            aria-label={dark ? 'Use the light theme' : 'Use the dark theme'}
             aria-pressed={dark}
             onClick={onToggleDark}
           >

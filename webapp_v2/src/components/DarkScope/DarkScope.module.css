@@ -1,0 +1,5 @@
+/* color is computed on body, so the scope sets it again to inherit the dark text. */
+.root[data-mantine-color-scheme='dark'] {
+  color-scheme: dark;
+  color: var(--mantine-color-text);
+}

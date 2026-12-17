@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Box, Group, Stack, Text } from '@mantine/core'
 import Button from '@/components/Button'
+import DarkScope from '@/components/DarkScope'
 import Modal from '@/components/Modal'
 import JiraPromptGate from '@/features/JiraPromptGate'
 import {
@@ -127,7 +128,7 @@ function Runner() {
 
   return (
     <FullBleed>
-      <Stack gap={0} h="100%" className={classes.runner}>
+      <DarkScope dark={dark} h="100%" className={classes.runner}>
         <Toolbar
           role={role}
           onPickRole={() => setPicking(true)}
@@ -170,7 +171,7 @@ function Runner() {
             </Box>
           )}
         </Group>
-      </Stack>
+      </DarkScope>
 
       <RolePicker opened={picking} onClose={() => setPicking(false)} selectedName={role?.name} onSelect={pickRole} />
       <RequiredMetadataModal {...flow.metadata} />

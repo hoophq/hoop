@@ -1,4 +1,6 @@
 .runner {
+  display: flex;
+  flex-direction: column;
   background: var(--hoop-surface-raised);
 }
 

@@ -1,4 +1,4 @@
-import { createTheme, Menu, Popover, rem } from '@mantine/core';
+import { createTheme, defaultCssVariablesResolver, Menu, Popover, rem } from '@mantine/core';
 import { SpotlightTheme } from '@/components/Spotlight/theme';
 import { AppShellTheme } from '@/components/AppShell/theme';
 import { BadgeTheme } from '@/components/Badge/theme';
@@ -444,6 +444,81 @@ export const LIGHT_TOKENS = {
     value: 'var(--mantine-color-gray-8)',
     note: 'A filled gray control on hover: one ink step darker than gray-filled.',
   },
+  '--hoop-on-tint-indigo': {
+    group: 'text',
+    value: 'var(--mantine-color-indigo-6)',
+    note: 'Indigo text of a light, subtle or outline button: 5.04:1 on the hover tint (the filled shade is 4.32).',
+  },
+  '--hoop-on-tint-red': {
+    group: 'text',
+    value: 'var(--mantine-color-red-8)',
+    note: 'Red text of a light, subtle or outline button: 5.08:1 on the hover tint (the filled shade is 4.20).',
+  },
+};
+
+// The dark scheme of a DarkScope (components/DarkScope): the runbooks runner's
+// theme toggle, as the CLJS `.dark` runner. The app itself stays light.
+export const DARK_TOKENS = {
+  '--mantine-color-text': {
+    group: 'text',
+    value: 'var(--mantine-color-gray-1)',
+    note: 'Body text in a dark scope.',
+  },
+  '--mantine-color-dimmed': {
+    group: 'text',
+    value: 'var(--mantine-color-dark-1)',
+    note: 'Secondary text in a dark scope (6.9:1 on the raised surface; dark-2 fails AA).',
+  },
+  '--hoop-surface-raised': {
+    group: 'surface',
+    value: 'var(--mantine-color-dark-6)',
+    note: 'A form and a field in a dark scope.',
+  },
+  '--hoop-surface-subtle': {
+    group: 'surface',
+    value: 'var(--mantine-color-dark-8)',
+    note: 'A side panel in a dark scope.',
+  },
+  '--hoop-surface-muted': {
+    group: 'surface',
+    value: 'var(--mantine-color-dark-7)',
+    note: 'A toolbar and a row hover in a dark scope.',
+  },
+  '--hoop-surface-strong': {
+    group: 'surface',
+    value: 'var(--mantine-color-dark-5)',
+    note: 'A filled control in a dark scope.',
+  },
+  '--hoop-surface-strong-hover': {
+    group: 'surface',
+    value: 'var(--mantine-color-dark-4)',
+    note: 'A filled control on hover in a dark scope.',
+  },
+  '--hoop-border-subtle': {
+    group: 'border',
+    value: 'var(--mantine-color-dark-5)',
+    note: 'Pane and bar borders in a dark scope.',
+  },
+  '--hoop-border-divider': {
+    group: 'border',
+    value: 'var(--mantine-color-dark-6)',
+    note: 'A divider between rows in a dark scope.',
+  },
+  '--hoop-border-strong': {
+    group: 'border',
+    value: 'var(--mantine-color-dark-4)',
+    note: 'A strong border in a dark scope.',
+  },
+  '--hoop-on-tint-indigo': {
+    group: 'text',
+    value: 'var(--mantine-color-indigo-2)',
+    note: 'Indigo text of a tinted button in a dark scope.',
+  },
+  '--hoop-on-tint-red': {
+    group: 'text',
+    value: 'var(--mantine-color-red-2)',
+    note: 'Red text of a tinted button in a dark scope.',
+  },
 };
 
 function tokenValues(tokens, theme) {
@@ -460,8 +535,18 @@ export function cssVariablesResolver(theme) {
   return {
     variables: tokenValues(HOOP_TOKENS, theme),
     light: tokenValues(LIGHT_TOKENS, theme),
-    dark: {},
+    dark: tokenValues(DARK_TOKENS, theme),
   };
+}
+
+// Mantine declares the scheme on :root only. A DarkScope takes Mantine's dark
+// values and re-declares every root variable that reads them, so each resolves
+// inside the scope.
+export function darkScopeVariables(theme) {
+  const base = defaultCssVariablesResolver(theme);
+  const own = cssVariablesResolver(theme);
+  const readsVariables = (vars) => Object.fromEntries(Object.entries(vars).filter(([, v]) => String(v).includes('var(')));
+  return { ...readsVariables(base.variables), ...readsVariables(own.variables), ...base.dark, ...own.dark };
 }
 
 export const theme = createTheme({
