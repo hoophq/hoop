@@ -23,11 +23,11 @@ export function TemplateBadges({ template, added }) {
   return (
     <Group gap="xs">
       {added && (
-        <Badge color="indigo" variant="light" size="sm">
+        <Badge color="green" variant="light" size="sm">
           Added
         </Badge>
       )}
-      <Badge variant="inactive" size="sm">
+      <Badge color="gray" variant="light" size="sm">
         {purposeLabel(template.purpose)}
       </Badge>
       {(template.compliance ?? []).map((f) => (

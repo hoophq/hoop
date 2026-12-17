@@ -29,9 +29,11 @@ import { useUserStore } from '@/stores/useUserStore'
 import { templateFormParams } from '@/utils/ruleTargets'
 import { showSnackbar } from '@/utils/snackbar'
 import DataMaskingForm from '../Create/DataMaskingForm'
-import { entityLimitHint } from '../Create/useDataMaskingEditor'
 import { AGENT_PROVIDER_REQUIRED, RULE_DRIVEN_PROVIDERS } from '../helpers'
 import { useDataMaskingStore } from '../store'
+
+const FREE_ROLES_LIMIT =
+  'On Resource Roles, the free plan masks one type per rule, and this template has more. Remove the Resource Roles, or choose Customize to keep one type.'
 
 // What the Resource Roles field says: how to use it, or why it is off.
 function rolesDescription(template, provider) {
@@ -99,11 +101,11 @@ function TemplateModal({ template, onClose, existing, atFreeLimit, freePlan, def
             onChange={setConnectionIds}
             disabled={!rolesReady}
             description={rolesDescription(template, redactProvider)}
-            error={overLimit ? entityLimitHint(true) : undefined}
+            error={overLimit ? FREE_ROLES_LIMIT : undefined}
           />
         )}
         {undetected.length > 0 && (
-          <Alert color="yellow" title="Some types stay unmasked on Resource Roles">
+          <Alert color="amber" title="Some types stay unmasked on Resource Roles">
             {`Your DLP provider, Microsoft Presidio, does not detect ${undetected.join(', ')}. Sidecars mask them.`}
           </Alert>
         )}
@@ -117,7 +119,7 @@ function TemplateModal({ template, onClose, existing, atFreeLimit, freePlan, def
           />
         )}
         {!existing && targets.length > 0 && (
-          <Alert color="yellow" title="This rule can replace masking on these listeners">
+          <Alert color="amber" title="This rule can replace masking on these listeners">
             On each listener you picked, this rule replaces the listener&apos;s own or inherited mask block
             {replacesDefault
               ? " and Hoop's default (email, phone, cards, bank accounts and credentials), which it runs now"

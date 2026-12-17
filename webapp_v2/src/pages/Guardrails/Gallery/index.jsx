@@ -23,7 +23,7 @@ import { useUserStore } from '@/stores/useUserStore'
 import { templateFormParams } from '@/utils/ruleTargets'
 import { showSnackbar } from '@/utils/snackbar'
 import GuardrailForm from '../Create/GuardrailForm'
-import { AGENT_DLP_REQUIRED } from '../helpers'
+import { AGENT_DLP_REQUIRED, AGENT_ONLY_DLP_REQUIRED } from '../helpers'
 import { useGuardrailsStore } from '../store'
 
 // Every listener in the fleet that runs one of the template's protocols: what
@@ -77,7 +77,7 @@ function TemplateModal({ template, onClose, existing, atFreeLimit }) {
     navigate('/guardrails')
   }
 
-  let rolesDescription = AGENT_DLP_REQUIRED
+  let rolesDescription = template.sidecar ? AGENT_DLP_REQUIRED : AGENT_ONLY_DLP_REQUIRED
   if (hasRedactCredentials) {
     rolesDescription = template.sidecar
       ? 'Agent traffic. The Resource Roles where this Guardrail applies.'
@@ -112,6 +112,7 @@ function TemplateModal({ template, onClose, existing, atFreeLimit }) {
           <ConnectionsMultiSelect
             value={connectionIds}
             onChange={setConnectionIds}
+            required={!template.sidecar}
             disabled={!hasRedactCredentials}
             description={rolesDescription}
           />
