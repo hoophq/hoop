@@ -39,7 +39,7 @@
                                [:> hero-solid-icon/PlusIcon {:class "h-6 w-6 text-white"
                                                              :aria-hidden "true"}]
                                [:span "Add database"]]
-                        :on-click #(rf/dispatch [:navigate :create-connection {:type "database"}])}]]
+                        :on-click #(rf/dispatch [:navigate :resource-catalog])}]]
         [:div {:class "h-64 w-full bg-black bg-opacity-10 border border-dashed border-gray-700 rounded-xl flex flex-col items-center"}
          [:div {:class "flex flex-col items-center gap-2 py-6"}
           [:> hero-outline-icon/SquaresPlusIcon {:class "h-12 w-12 shrink-0 text-gray-300"
@@ -54,7 +54,7 @@
                                [:> hero-solid-icon/PlusIcon {:class "h-6 w-6 text-white"
                                                              :aria-hidden "true"}]
                                [:span "Add service"]]
-                        :on-click #(rf/dispatch [:navigate :create-connection {:type "application"}])}]]]]
+                        :on-click #(rf/dispatch [:navigate :resource-catalog])}]]]]
       [:div {:class "h-full bg-editor flex flex-col items-center justify-center gap-6 py-12 px-28"}
        [:div {:class "h-64 w-full max-w-3xl bg-black bg-opacity-10 border border-dashed border-gray-700 rounded-xl p-10"}
         [:> Theme {:appearance "dark"

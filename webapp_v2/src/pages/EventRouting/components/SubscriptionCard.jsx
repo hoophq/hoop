@@ -42,8 +42,7 @@ export default function SubscriptionCard({ sub }) {
             )}
           </Stack>
           <Button
-            variant="light"
-            color="gray"
+            variant="secondary"
             size="sm"
             onClick={() => navigate(`/features/event-routing/${sub.id}`)}
           >

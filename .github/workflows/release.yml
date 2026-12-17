@@ -33,7 +33,7 @@ jobs:
     environment: production
     strategy:
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
 
     steps:
       - name: Checkout Hoop
@@ -335,7 +335,8 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v7
         with:
-          node-version: 20
+          # webapp needs 20.19+: css-what 8 is ESM-only (require(esm)).
+          node-version: "^20.19.0"
           cache: "npm"
           cache-dependency-path: webapp/package-lock.json
       - name: Build

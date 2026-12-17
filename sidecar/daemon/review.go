@@ -17,6 +17,8 @@ import (
 
 	"github.com/hoophq/hoop/sidecar/analyzer"
 	"github.com/hoophq/hoop/sidecar/gate"
+	"github.com/hoophq/hoop/sidecar/inspect"
+	"github.com/hoophq/hoop/sidecar/policy"
 )
 
 // controlPlaneReviewsPath files a statement for human approval.
@@ -294,6 +296,7 @@ type reviewFiling struct {
 	level                     analyzer.RiskLevel
 	handoff                   bool
 	principal                 string
+	opaApproval               *policy.OPAApproval
 }
 
 // fileReview runs one POST /api/sidecars/reviews.
@@ -333,6 +336,9 @@ func (cp *controlPlane) fileReview(ctx context.Context, f reviewFiling) (analyze
 			req["principal"] = f.principal
 		}
 	}
+	if f.opaApproval != nil {
+		req["opa_approval"] = f.opaApproval
+	}
 	// Only when set, so a lane that does not reserve sends the body it
 	// always sent.
 	if f.reserve {
@@ -360,6 +366,99 @@ func (cp *controlPlane) fileReview(ctx context.Context, f reviewFiling) (analyze
 			"under %s: %s", cp.url, f.listener, under, controlPlaneMessage(raw))
 	}
 	return cp.reviewAnswer(resp, raw)
+}
+
+// buildOPAHoldHandler resolves an OPA decide-phase `hold: true` verdict by
+// filing an approval request carrying the OPA-selected approvers, notify, and
+// escalation policy. Respects the lane's return vs wait mode and fails closed
+// on any filing or polling error.
+func buildOPAHoldHandler(lane string, la *LaneAnalyzerConfig, ac *analyzerDeps) func(context.Context, inspect.Statement, *policy.EvalContext, policy.OPAApproval) policy.Verdict {
+	return func(ctx context.Context, stmt inspect.Statement, ec *policy.EvalContext, ap policy.OPAApproval) policy.Verdict {
+		level := analyzer.RiskHigh
+		if ec != nil {
+			if f, ok := ec.Findings[analyzer.Source]; ok {
+				if raw, ok := f.Values["risk_level"].(string); ok && analyzer.RiskLevel(raw).Valid() {
+					level = analyzer.RiskLevel(raw)
+				}
+			}
+		}
+		returnMode := la != nil && (la.ApprovalMode == analyzer.ReviewReturn || la.ReviewMode == analyzer.ReviewReturn)
+		reserve := la != nil && la.SpendApprovalOn == "accepted"
+		mode := string(analyzer.ReviewHold)
+		if returnMode {
+			mode = string(analyzer.ReviewReturn)
+		}
+
+		resolve := func() policy.Verdict {
+			if ac == nil || ac.cp == nil {
+				return policy.Verdict{Denied: true, Message: "statement held by policy; no approval backend configured", Rule: "opa", Source: policy.SourceOPA}
+			}
+			if err := ctx.Err(); err != nil {
+				return policy.Verdict{Denied: true, Message: "the connection ended before the approval request was filed", Rule: "opa", Source: policy.SourceOPA}
+			}
+			res, err := ac.cp.fileReview(ctx, reviewFiling{
+				listener:    lane,
+				statement:   stmt.Text,
+				level:       level,
+				reserve:     reserve,
+				opaApproval: &ap,
+			})
+			if err != nil {
+				return policy.Verdict{Denied: true, Message: "statement held for human approval: " + err.Error(), Rule: "opa", Source: policy.SourceOPA, Err: err}
+			}
+			release := func(res analyzer.ReviewResult) policy.Verdict {
+				reserved := res.Status == "PROCESSING"
+				if ctx.Err() != nil {
+					if reserved && res.ID != "" {
+						_, _ = ac.cp.settleReview(context.Background(), res.ID, false)
+					}
+					return policy.Verdict{Denied: true, Message: "connection closed while waiting for approval", Rule: "opa", Source: policy.SourceOPA}
+				}
+				return policy.Verdict{Review: &policy.Review{ID: res.ID, Status: res.Status, Reserved: reserved}}
+			}
+			if res.Forward {
+				return release(res)
+			}
+			msg := ap.Reason
+			if msg == "" {
+				msg = "statement held for human approval"
+			}
+			if res.ID != "" {
+				msg = fmt.Sprintf("%s (approval %s)", msg, res.ID)
+			}
+			if returnMode || res.Status != "PENDING" {
+				return policy.Verdict{Denied: true, Message: msg, Rule: "opa", Source: policy.SourceOPA}
+			}
+			deadline := time.NewTimer(30 * time.Minute)
+			defer deadline.Stop()
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return policy.Verdict{Denied: true, Message: "connection closed while waiting for approval", Rule: "opa", Source: policy.SourceOPA}
+				case <-deadline.C:
+					return policy.Verdict{Denied: true, Message: msg + ": timed out waiting for approval", Rule: "opa", Source: policy.SourceOPA}
+				case <-ticker.C:
+					claim, cerr := ac.cp.claimReview(ctx, res.ID, reserve)
+					if cerr != nil {
+						return policy.Verdict{Denied: true, Message: "failed checking approval status: " + cerr.Error(), Rule: "opa", Source: policy.SourceOPA, Err: cerr}
+					}
+					if claim.Forward {
+						return release(claim)
+					}
+					if claim.Status != "PENDING" {
+						return policy.Verdict{Denied: true, Message: fmt.Sprintf("approval %s %s", res.ID, strings.ToLower(claim.Status)), Rule: "opa", Source: policy.SourceOPA}
+					}
+				}
+			}
+		}
+
+		if ec.RequestReview(policy.ReviewRequest{Mode: mode, ModeSource: "opa", Resolve: resolve}) {
+			return policy.Allow()
+		}
+		return resolve()
+	}
 }
 
 // claimReview runs one POST /api/sidecars/reviews/<id>/claim: what a waiting

@@ -146,8 +146,7 @@ export default function SidecarSetup({ mode = 'connect' }) {
   return (
     <Stack gap="xl">
       <Button
-        variant="transparent"
-        color="gray"
+        variant="subtle"
         leftSection={<ArrowLeft size={16} />}
         onClick={() => navigate(LIST_PATH)}
         px={0}
@@ -171,7 +170,7 @@ export default function SidecarSetup({ mode = 'connect' }) {
           </Stepper>
         </Stack>
         <Button
-          variant={step === 0 && !sidecar ? 'default' : undefined}
+          variant={step === 0 && !sidecar ? 'secondary' : 'primary'}
           onClick={action.onClick}
           disabled={action.disabled} loading={action.loading} flex="0 0 auto">
           {action.label}

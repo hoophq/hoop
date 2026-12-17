@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,16 +32,16 @@ import (
 // none. Read/list/delete stay available so existing rules remain visible and
 // removable.
 func requireRedactProvider(c *gin.Context, req *openapi.DataMaskingRuleRequest, spec json.RawMessage) bool {
-	if err := redactProviderError(req, spec); err != nil {
+	if err := RedactProviderError(spec, req.ConnectionIDs, req.Attributes); err != nil {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": err.Error()})
 		return false
 	}
 	return true
 }
 
-func redactProviderError(req *openapi.DataMaskingRuleRequest, spec json.RawMessage) error {
+func RedactProviderError(spec json.RawMessage, connectionIDs, attributes []string) error {
 	sidecarOnly := len(spec) > 0 && string(spec) != "null" &&
-		len(req.ConnectionIDs) == 0 && len(req.Attributes) == 0
+		len(connectionIDs) == 0 && len(attributes) == 0
 	if sidecarOnly {
 		return nil
 	}
@@ -180,6 +181,20 @@ func ValidateOSSLimits(p RulePayload) error {
 	return nil
 }
 
+// CountedOSSRules counts the org's data masking rules the OSS limit counts:
+// not a rulepack's, not an unedited catalog default (the plane added it, not
+// the admin), and not the rule exceptID.
+func CountedOSSRules(orgID, exceptID string) (int, error) {
+	rules, err := models.ListDataMaskingRules(orgID)
+	if err != nil {
+		return 0, err
+	}
+	rules = slices.DeleteFunc(rules, func(r models.DataMaskingRule) bool {
+		return r.ID == exceptID || services.IsUnchangedDefaultMask(&r)
+	})
+	return len(rules), nil
+}
+
 // validateOssRulesLimitations enforces the OSS-license caps on the openapi-shaped
 // HTTP request. Keep in sync with ValidateOSSLimits, which mirrors these checks for
 // callers that work with model types (e.g. the MCP server).
@@ -233,13 +248,13 @@ func Post(c *gin.Context) {
 
 	licenseType := getLicenseType(ctx)
 	if licenseType == license.OSSType {
-		rules, err := models.ListDataMaskingRules(ctx.GetOrgID())
+		counted, err := CountedOSSRules(ctx.GetOrgID(), "")
 		if err != nil {
 			httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed listing data masking rules: %v", err)
 			return
 		}
 
-		if len(rules) >= 1 {
+		if counted >= 1 {
 			c.JSON(http.StatusForbidden, gin.H{"message": "data masking rules are limited to 1 rule in OSS version"})
 			return
 		}
@@ -277,6 +292,10 @@ func Post(c *gin.Context) {
 	// serving the NEW spec, which is the pairing sidecarbind.Refuse rejects.
 	var attrErr, bindErr error
 	err := models.DB.Transaction(func(tx *gorm.DB) error {
+		// The mask lock first, before any row: one order for every writer.
+		if err := services.LockMaskDefaultsTx(tx, ctx.GetOrgID()); err != nil {
+			return err
+		}
 		if err := models.CreateDataMaskingRuleTx(tx, rule); err != nil {
 			return err
 		}
@@ -302,6 +321,9 @@ func Post(c *gin.Context) {
 	switch {
 	case attrErr != nil:
 		httputils.AbortWithErr(c, http.StatusInternalServerError, attrErr, "Failed upserting data masking rule attributes: %v", attrErr)
+		return
+	case bindErr != nil && services.IsBindingRefusal(bindErr):
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": bindErr.Error()})
 		return
 	case bindErr != nil:
 		httputils.AbortWithErr(c, http.StatusInternalServerError, bindErr, "Failed binding the rule to its sidecars: %v", bindErr)
@@ -394,6 +416,24 @@ func Put(c *gin.Context) {
 		return
 	}
 
+	// An edit that turns an uncounted default into the admin's own rule must
+	// fit the limit, as a new rule must.
+	if licenseType == license.OSSType && services.IsUnchangedDefaultMask(existing) &&
+		!services.IsUnchangedDefaultMask(&models.DataMaskingRule{
+			Name: req.Name, SidecarSpec: bind.EffectiveSpec(), ScoreThreshold: req.ScoreThreshold,
+			SupportedEntityTypes: supportedEntityTypes, CustomEntityTypes: customEntityTypes,
+		}) {
+		counted, err := CountedOSSRules(ctx.GetOrgID(), existing.ID)
+		if err != nil {
+			httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed listing data masking rules: %v", err)
+			return
+		}
+		if counted >= 1 {
+			c.JSON(http.StatusForbidden, gin.H{"message": "data masking rules are limited to 1 rule in OSS version"})
+			return
+		}
+	}
+
 	evt := audit.NewEvent(audit.ResourceDataMasking, audit.ActionUpdate).
 		Resource(ruleID, req.Name).
 		Set("name", req.Name).
@@ -414,11 +454,16 @@ func Put(c *gin.Context) {
 		CustomEntityTypes:    customEntityTypes,
 		ScoreThreshold:       req.ScoreThreshold,
 		SidecarSpec:          bind.EffectiveSpec(),
+		RulepackID:           existing.RulepackID,
 		ConnectionIDs:        req.ConnectionIDs,
 		UpdatedAt:            time.Now().UTC(),
 	}
 	var attrErr, bindErr error
 	err = models.DB.Transaction(func(tx *gorm.DB) error {
+		// The mask lock first, before any row: one order for every writer.
+		if err := services.LockMaskDefaultsTx(tx, ctx.GetOrgID()); err != nil {
+			return err
+		}
 		if err := models.UpdateDataMaskingRuleTx(tx, rule); err != nil {
 			return err
 		}
@@ -432,6 +477,9 @@ func Put(c *gin.Context) {
 	switch {
 	case attrErr != nil:
 		httputils.AbortWithErr(c, http.StatusInternalServerError, attrErr, "Failed upserting data masking rule attributes: %v", attrErr)
+		return
+	case bindErr != nil && services.IsBindingRefusal(bindErr):
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": bindErr.Error()})
 		return
 	case bindErr != nil:
 		httputils.AbortWithErr(c, http.StatusInternalServerError, bindErr, "Failed binding the rule to its sidecars: %v", bindErr)
@@ -593,8 +641,10 @@ func toOpenApi(obj *models.DataMaskingRule) *openapi.DataMaskingRule {
 	}
 
 	return &openapi.DataMaskingRule{
-		ID:        obj.ID,
-		ManagedBy: obj.ManagedBy,
+		ID:             obj.ID,
+		ManagedBy:      obj.ManagedBy,
+		CatalogDefault: services.IsUnchangedDefaultMask(obj),
+		SidecarDefault: services.IsUnchangedDefaultSidecar(obj),
 		DataMaskingRuleRequest: openapi.DataMaskingRuleRequest{
 			Name:                    obj.Name,
 			Description:             obj.Description,

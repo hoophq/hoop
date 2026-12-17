@@ -54,7 +54,7 @@ export default function Sidecars() {
             </Text>
           </Stack>
           {count > 0 && (
-            <Button onClick={openAdd} disabled={atFreeLimit}>
+            <Button pill onClick={openAdd} disabled={atFreeLimit}>
               Add new Sidecar
             </Button>
           )}

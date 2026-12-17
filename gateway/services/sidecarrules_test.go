@@ -81,6 +81,54 @@ func TestValidateSidecarRuleSpec(t *testing.T) {
 			spec: `{"rules":[]}`,
 			want: "enforce nothing",
 		},
+		{
+			// A "*" stands for one whole segment, and a gRPC service name is
+			// one segment: the rule would load and deny nothing.
+			name: "an http_resource pattern that matches no gRPC call",
+			kind: SidecarRuleGuardrail,
+			spec: `{"rules":[{"name":"r","type":"http_resource","resources":["/repro.v1.*/Upload"]}]}`,
+			want: `resource "/repro.v1.*/Upload" matches no request as written`,
+		},
+		{
+			name: "an http_resource pattern that matches no HTTP request",
+			kind: SidecarRuleGuardrail,
+			spec: `{"rules":[{"name":"r","type":"http_resource","resources":["/api/v1*/users"]}]}`,
+			want: `resource "/api/v1*/users" matches no request as written`,
+		},
+		{
+			name: "an http_resource pattern for a gRPC service",
+			kind: SidecarRuleGuardrail,
+			spec: `{"rules":[{"name":"r","type":"http_resource","resources":["/repro.v1.Alpha/*"]}]}`,
+		},
+		{
+			name: "an http_resource pattern for an HTTP subtree",
+			kind: SidecarRuleGuardrail,
+			spec: `{"rules":[{"name":"r","type":"http_resource","resources":["/api/v1/**"]}]}`,
+		},
+		{
+			// The HTTP codec turns /reports/12345.pdf into /reports/*.pdf.
+			name: "an http_resource pattern naming a normalized file name",
+			kind: SidecarRuleGuardrail,
+			spec: `{"rules":[{"name":"r","type":"http_resource","resources":["/reports/*.pdf"]}]}`,
+		},
+		{
+			// A rule also matches the resource before its dot segments resolve.
+			name: "an http_resource pattern with a dot segment",
+			kind: SidecarRuleGuardrail,
+			spec: `{"rules":[{"name":"r","type":"http_resource","resources":["/admin/../public"]}]}`,
+		},
+		{
+			// A resolved resource never holds one.
+			name: "an http_resource pattern with an empty segment",
+			kind: SidecarRuleGuardrail,
+			spec: `{"rules":[{"name":"r","type":"http_resource","resources":["/api//users"]}]}`,
+			want: `resource "/api//users" matches no request as written: it has an empty segment`,
+		},
+		{
+			name: "an http_status rule, which reads no resources",
+			kind: SidecarRuleGuardrail,
+			spec: `{"rules":[{"name":"r","type":"http_status","statuses":["5xx"],"resources":["/api/v1*/users"]}]}`,
+		},
 
 		// ---- masking: the sidecar's vocabulary, not the gateway's ---------
 		{
@@ -140,6 +188,30 @@ func TestValidateSidecarRuleSpec(t *testing.T) {
 			kind: SidecarRuleAnalyzer,
 			spec: `{"trigger":{"operations":["update"]}}`,
 			want: "names no action",
+		},
+		{
+			name: "a trigger resource that matches no gRPC call",
+			kind: SidecarRuleAnalyzer,
+			spec: `{"trigger":{"resources":["/repro.v1.*/Upload"]},"high":"block"}`,
+			want: `trigger.resources "/repro.v1.*/Upload" matches no request as written`,
+		},
+		{
+			name: "a trigger item resource that matches no HTTP request",
+			kind: SidecarRuleAnalyzer,
+			spec: `{"trigger":{"any":[{"resources":["/api/v1*/users"]}]},"high":"block"}`,
+			want: `trigger.any[0].resources "/api/v1*/users" matches no request as written`,
+		},
+		{
+			// A trigger reads only the resolved resource.
+			name: "a trigger resource with a dot segment",
+			kind: SidecarRuleAnalyzer,
+			spec: `{"trigger":{"resources":["/admin/../public"]},"high":"block"}`,
+			want: `trigger.resources "/admin/../public" matches no request as written: segment ".."`,
+		},
+		{
+			name: "trigger resources that can match",
+			kind: SidecarRuleAnalyzer,
+			spec: `{"trigger":{"resources":["/repro.v1.Alpha/*"],"any":[{"resources":["/api/v1/**"]}]},"high":"block"}`,
 		},
 		// ---- hand-off levels: the sidecar's own refusals, at save --------
 		{
@@ -277,6 +349,8 @@ func TestValidateSpecForLane(t *testing.T) {
 		SSH:      &daemon.SSHConfig{CapabilitiesAllowed: &noShell},
 		Analyzer: &daemon.LaneAnalyzerConfig{MaxCalls: 40}}
 
+	grpcLane := daemon.ListenerConfig{Name: "ledger", Protocol: "grpc"}
+	httpLane := daemon.ListenerConfig{Name: "api", Protocol: "http"}
 	for _, tt := range []struct {
 		name string
 		kind SidecarRuleKind
@@ -406,6 +480,21 @@ func TestValidateSpecForLane(t *testing.T) {
 			kind: SidecarRuleAnalyzer,
 			lane: analyzed,
 			spec: `{"high":"require_review","approval_rule":"payments-review"}`,
+		},
+		{
+			// A grpc lane keeps the method path as sent; only the HTTP
+			// codec writes "*.ext".
+			name: "a *.ext pattern on a grpc lane",
+			kind: SidecarRuleGuardrail,
+			lane: grpcLane,
+			spec: `{"rules":[{"name":"r","type":"http_resource","resources":["/*.Alpha/Upload"]}]}`,
+			want: `r: resource "/*.Alpha/Upload" matches no request as written: segment "*.Alpha"`,
+		},
+		{
+			name: "the same pattern on an http lane",
+			kind: SidecarRuleGuardrail,
+			lane: httpLane,
+			spec: `{"rules":[{"name":"r","type":"http_resource","resources":["/*.Alpha/Upload"]}]}`,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

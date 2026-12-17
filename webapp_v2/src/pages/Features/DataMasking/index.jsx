@@ -7,7 +7,6 @@ import { useUserStore } from '@/stores/useUserStore'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
 import { useRuleTrafficFilter } from '@/hooks/useRuleTrafficFilter'
 import EmptyState from '@/layout/EmptyState'
-import FullBleed from '@/layout/FullBleed'
 import { useAgentsEnabled } from '@/modes/agents'
 import Alert from '@/components/Alert'
 import PageLoader from '@/components/PageLoader'
@@ -19,17 +18,26 @@ import SidecarListenerFilter from '@/components/SidecarListenerFilter'
 import { boundRuleNames } from '@/pages/Sidecars/config'
 import { RULE_KIND_DATAMASKING, TRAFFIC_AGENT, TRAFFIC_SIDECAR } from '@/utils/ruleTraffic'
 import { useDataMaskingStore } from './store'
-import RuleListItem from './components/RuleListItem'
-import DataMaskingPromotion from './components/DataMaskingPromotion'
+import RuleRow from './components/RuleRow'
+import DataMaskingEmptyState from './sections/DataMaskingEmptyState'
 import { RULE_DRIVEN_PROVIDERS } from './helpers'
-import List from '@/components/List'
-import { docsUrl } from '@/utils/docsUrl'
+import Table from '@/components/Table'
+import { countsTowardFreePlan } from '@/features/MaskingCatalog/catalog'
 
 const FREE_LICENSE_LIMIT_MESSAGE =
   'Your organization has reached Data Masking free usage limits. Upgrade to Enterprise to keep your sensitive data protected.'
 
 const AGENT_PROVIDER_REQUIRED =
   'Masking rules for agent resources need a DLP provider. Sidecars mask without one.'
+
+// The columns of the Data Masking table. RuleRow (components/RuleRow.jsx)
+// fills them.
+const RULE_COLUMNS = [
+  { key: 'toggle', label: 'Resource Roles', width: 'max-content', labelHidden: true, control: 'toggle' },
+  { key: 'name', label: 'Name', width: 'minmax(0, 2fr)' },
+  { key: 'types', label: 'Info Types', width: 'minmax(0, 1.5fr)' },
+  { key: 'actions', label: 'Actions', width: 'max-content', align: 'end', labelHidden: true },
+]
 
 function uniqueSorted(values) {
   return [...new Set(values)].sort((a, b) => a.localeCompare(b))
@@ -92,7 +100,7 @@ export default function DataMasking() {
     return rules
   }, [list, matches, sidecars, target, role, attribute])
 
-  const atFreeLimit = isFreeLicense && list.length >= 1
+  const atFreeLimit = isFreeLicense && list.filter(countsTowardFreePlan).length >= 1
   const activeFilterCount =
     (role ? 1 : 0) + (attribute ? 1 : 0) + (target ? 1 : 0) + (traffic.active ? 1 : 0)
 
@@ -111,18 +119,6 @@ export default function DataMasking() {
     )
   }
 
-  if (list.length === 0 && !mixed) {
-    return (
-      <FullBleed>
-        <DataMaskingPromotion
-          redactProvider={redactProvider}
-          providerRequired={!sidecarRules}
-          onConfigure={goCreate}
-        />
-      </FullBleed>
-    )
-  }
-
   return (
     <Stack gap="xl">
       <Group justify="space-between" align="flex-start">
@@ -133,7 +129,7 @@ export default function DataMasking() {
           </Text>
         </Stack>
         {list.length > 0 && (
-          <Button onClick={goCreate} disabled={atFreeLimit}>
+          <Button pill onClick={goCreate} disabled={atFreeLimit}>
             Create new rule
           </Button>
         )}
@@ -190,12 +186,11 @@ export default function DataMasking() {
       )}
 
       {list.length === 0 ? (
-        <EmptyState
-          title="No Data Masking rules yet"
-          description="Create one for your Resource Roles or Sidecar listeners."
-          action={{ label: 'Create new rule', onClick: goCreate }}
-          docsUrl={docsUrl.sidecar.dataMasking}
-          docsLabel="Data Masking documentation"
+        <DataMaskingEmptyState
+          agentRules={agentsEnabled && agentRules}
+          sidecarRules={sidecarRules}
+          redactProvider={redactProvider}
+          onCreate={goCreate}
         />
       ) : filteredRules.length === 0 ? (
         <EmptyState
@@ -204,9 +199,9 @@ export default function DataMasking() {
           description={`Try clearing the ${activeFilterCount > 1 ? 'filters' : 'filter'} above.`}
         />
       ) : (
-        <List>
+        <Table columns={RULE_COLUMNS} aria-label="Data Masking rules">
           {filteredRules.map((rule) => (
-            <RuleListItem
+            <RuleRow
               key={rule.id}
               rule={rule}
               traffic={traffic.trafficOf(rule)}
@@ -218,7 +213,7 @@ export default function DataMasking() {
               }
             />
           ))}
-        </List>
+        </Table>
       )}
     </Stack>
   )

@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -233,7 +234,21 @@ type reloader struct {
 	// its listener failed to start, so a retry does not build it again.
 	stagedPII json.RawMessage
 	stagedDet Plugin
+	// warnedDoc is the SHA-256 of the last document whose pattern notes
+	// were logged (lane.patternNotes). A retry of the same document, which
+	// once runs again while startFailed is set, does not log them again.
+	warnedDoc [sha256.Size]byte
 	gen       int
+	// served reports that the running document is one the control plane
+	// served (Config.served), as against a config file. Set at boot and at
+	// the commit of each applied document, so a handover to or from the
+	// file moves it. onServed, when an OpenShell profiles file subscribed
+	// (watchServed), hears each change from the commit itself. servedMu
+	// orders the two, so a subscriber never misses a change or sees one
+	// out of order.
+	servedMu sync.Mutex
+	served   bool
+	onServed func(bool)
 	// planeOwned reports a control plane owns the running config. The
 	// heartbeat is then the goroutine that owns this struct, and watchFile
 	// touches nothing but this flag.
@@ -371,7 +386,41 @@ func newReloader(cfg *Config, lanes []lane, servers map[string]ruleSwapper,
 		}
 	}
 	r.seedLicenseFile()
+	r.served = cfg.served
 	return r, nil
+}
+
+// servedNow reports whether the running document is one the control plane
+// served. Safe from any goroutine.
+func (r *reloader) servedNow() bool {
+	r.servedMu.Lock()
+	defer r.servedMu.Unlock()
+	return r.served
+}
+
+// watchServed is OpenShellDeps.WatchServed: set hears the current answer
+// now, and each change at the commit that makes it. Safe from any goroutine.
+func (r *reloader) watchServed(set func(bool)) {
+	r.servedMu.Lock()
+	defer r.servedMu.Unlock()
+	r.onServed = set
+	set(r.served)
+}
+
+// setServed records the provenance of the document just committed and
+// tells the subscriber when it changed. The subscriber (the OpenShell
+// profile store) waits for a load that is running, so that load completes
+// under the mode it started with.
+func (r *reloader) setServed(served bool) {
+	r.servedMu.Lock()
+	defer r.servedMu.Unlock()
+	if served == r.served {
+		return
+	}
+	r.served = served
+	if r.onServed != nil {
+		r.onServed(served)
+	}
 }
 
 // handle is the heartbeat's entry: it drops documents already handled and
@@ -748,7 +797,11 @@ func (r *reloader) applyOwned(log *slog.Logger, raw []byte, fromPlane bool) relo
 	// again only if a listener fails to start again.
 	failedBefore, stagedPII, stagedDet := r.startFailed, r.stagedPII, r.stagedDet
 	r.startFailed, r.stagedPII, r.stagedDet = "", nil, nil
-	newCfg, err := LoadConfigBytes(raw)
+	load := LoadConfigBytes
+	if fromPlane {
+		load = loadServedConfigBytes
+	}
+	newCfg, err := load(raw)
 	if err != nil {
 		log.Warn("the "+from+" sent a config this build refuses; keeping the running rules",
 			"error", err)
@@ -927,6 +980,15 @@ func (r *reloader) applyOwned(log *slog.Logger, raw []byte, fromPlane bool) relo
 			"error", err)
 		return r.keep(reloadRefused, fmt.Sprintf("the %s sent a config the rules or the caps refuse: %v", from, err))
 	}
+	// Said once per document, retries of it included.
+	if sum := sha256.Sum256(raw); sum != r.warnedDoc {
+		r.warnedDoc = sum
+		for _, ln := range lanes {
+			for _, n := range ln.patternNotes {
+				log.Warn(n, "listener", ln.name)
+			}
+		}
+	}
 
 	// Pre-pass: render every lane's rule document BEFORE anything swaps.
 	// Two reasons. An endpoint lane (grpc, spanner, ssh) fixes masking on
@@ -1024,6 +1086,12 @@ func (r *reloader) applyOwned(log *slog.Logger, raw []byte, fromPlane bool) relo
 				"listen", rl.addr().String(), "upstream", ln.cfg.Upstream,
 				"enforcing", ln.policy != nil && !ln.observing, "rules", len(ln.rules),
 				"masking", ln.masker != nil)
+			// Startup logs it with the lane's notes. A change to max_conns
+			// on a running lane is restart-bound (diffTopology), so an added
+			// lane is the only reload that brings one.
+			if n := maxConnsNote(ln.cfg); n != "" {
+				log.Warn(n, "listener", ln.name)
+			}
 			continue
 		}
 		if !detChanged && !ownerMoved && bytes.Equal(doc, r.laneDocs[ln.name]) {
@@ -1085,6 +1153,7 @@ func (r *reloader) applyOwned(log *slog.Logger, raw []byte, fromPlane bool) relo
 	r.det = det
 	r.piiRaw = newCfg.PII
 	r.running = newCfg
+	r.setServed(newCfg.served)
 	if licRotated || r.licClaimed {
 		r.lic.set(newCfg.lic)
 		log.Info(newCfg.lic.Line())

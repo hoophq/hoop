@@ -136,6 +136,18 @@ export function getPresetValues(presetKey) {
   return PRESET_DEFINITIONS[presetKey]?.values ?? []
 }
 
+// Without agents, only what the sidecar detector loads. An entity the rule
+// already has stays listed, so it can still be removed.
+export const entityOptionsFor = (agents, selected = []) =>
+  agents ? ENTITY_OPTIONS : [...new Set([...ENTITY_TYPES, ...selected])].sort()
+
+// Without agents, only the presets the sidecar detector can fill whole: a
+// partial fill would read as no preset, and an empty one would clear the rule.
+export const presetOptionsFor = (agents) =>
+  agents
+    ? PRESET_OPTIONS
+    : PRESET_OPTIONS.filter((o) => getPresetValues(o.value).every((v) => ENTITY_TYPES.includes(v)))
+
 // The preset whose entities are exactly `entities`, for the quick-fill select.
 export function presetFor(entities) {
   const set = new Set(entities)

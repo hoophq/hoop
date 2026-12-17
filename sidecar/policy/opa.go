@@ -106,6 +106,11 @@ type OPAClient struct {
 	// no round trip. For a lane whose policy is written against requests,
 	// where a response message costs a call that can only ever say yes.
 	SkipResponses bool
+
+	// OnHold, when set on a PhaseDecide client, resolves a policy decision
+	// that returned `hold: true` by filing an approval request with the
+	// returned approver policy. When nil, `hold: true` fails closed (denies).
+	OnHold func(ctx context.Context, stmt inspect.Statement, ec *EvalContext, ap OPAApproval) Verdict
 }
 
 // Phase names which of a two-phase lane's OPA calls this is. It reaches Rego
@@ -188,11 +193,51 @@ type opaResponse struct {
 	Result json.RawMessage `json:"result"`
 }
 
+// OPAApproval is the approval policy an OPA decide-phase rule may return
+// alongside `hold: true`.
+type OPAApproval struct {
+	Hold                 bool         `json:"hold,omitempty"`
+	Owners               bool         `json:"owners,omitempty"`
+	Groups               []string     `json:"groups,omitempty"`
+	AllGroupsMustApprove bool         `json:"all_groups_must_approve,omitempty"`
+	MinApprovals         int          `json:"min_approvals,omitempty"`
+	DistinctApprovers    bool         `json:"distinct_approvers,omitempty"`
+	ForceGroups          []string     `json:"force_groups,omitempty"`
+	Notify               *OPANotify   `json:"notify,omitempty"`
+	Escalate             *OPAEscalate `json:"escalate,omitempty"`
+	Reason               string       `json:"reason,omitempty"`
+}
+
+// OPANotify is an optional notification override returned by OPA.
+type OPANotify struct {
+	Delivery string   `json:"delivery,omitempty"`
+	Channels []string `json:"channels,omitempty"`
+}
+
+// OPAEscalate is an optional escalation override returned by OPA.
+type OPAEscalate struct {
+	AfterSec int      `json:"after_sec,omitempty"`
+	Groups   []string `json:"groups,omitempty"`
+}
+
 type opaResultObject struct {
 	Allow   *bool  `json:"allow"`
 	Denied  *bool  `json:"denied"`
 	Message string `json:"message"`
 	Rule    string `json:"rule"`
+
+	// Hold asks the sidecar to file an approval request on PhaseDecide using
+	// the sibling approver policy fields.
+	Hold                 *bool        `json:"hold"`
+	Owners               bool         `json:"owners"`
+	Groups               []string     `json:"groups"`
+	AllGroupsMustApprove bool         `json:"all_groups_must_approve"`
+	MinApprovals         int          `json:"min_approvals"`
+	DistinctApprovers    bool         `json:"distinct_approvers"`
+	ForceGroups          []string     `json:"force_groups"`
+	Notify               *OPANotify   `json:"notify"`
+	Escalate             *OPAEscalate `json:"escalate"`
+	Reason               string       `json:"reason"`
 
 	// Request asks for producers to run, keyed by source. Read only on the
 	// gate phase: true runs one its own configuration would have skipped,
@@ -313,6 +358,9 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 		return c.skipped()
 	}
 	if want, stated := ec.WantsRun(SourceOPA); stated && !want {
+		if c.mustDecide(ec) {
+			return c.deny("the policy skipped a statement that needs a decision", "")
+		}
 		return c.skipped()
 	}
 	body, err := json.Marshal(opaRequest{Input: opaInput{
@@ -332,19 +380,19 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 		Review:    c.reviewFor(ec),
 	}})
 	if err != nil {
-		return c.failure(fmt.Errorf("policy/opa: encoding input: %w", err))
+		return c.failure(ec, fmt.Errorf("policy/opa: encoding input: %w", err))
 	}
 
 	timeout := c.Timeout
 	if timeout <= 0 {
 		timeout = 2 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.URL, bytes.NewReader(body))
 	if err != nil {
-		return c.failure(fmt.Errorf("policy/opa: building request: %w", err))
+		return c.failure(ec, fmt.Errorf("policy/opa: building request: %w", err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 
@@ -355,17 +403,17 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return c.failure(fmt.Errorf("policy/opa: request failed: %w", err))
+		return c.failure(ec, fmt.Errorf("policy/opa: request failed: %w", err))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return c.failure(fmt.Errorf("policy/opa: unexpected status %d", resp.StatusCode))
+		return c.failure(ec, fmt.Errorf("policy/opa: unexpected status %d", resp.StatusCode))
 	}
 
 	var out opaResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return c.failure(fmt.Errorf("policy/opa: decoding response: %w", err))
+		return c.failure(ec, fmt.Errorf("policy/opa: decoding response: %w", err))
 	}
 
 	// An undefined decision (no matching rule) comes back with result absent.
@@ -379,7 +427,7 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 	// for. Undefined there means "no opinion": allow, request nothing, and
 	// let the decide phase and the analyzer's own trigger carry on.
 	if len(out.Result) == 0 || string(out.Result) == "null" {
-		if c.FailOpen || c.Phase == PhaseGate {
+		if c.failsOpen(ec) || c.Phase == PhaseGate {
 			return Allow()
 		}
 		return c.deny("no policy decision matched this statement", "")
@@ -396,7 +444,7 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 
 	var obj opaResultObject
 	if err := json.Unmarshal(out.Result, &obj); err != nil {
-		return c.failure(fmt.Errorf("policy/opa: unrecognized result shape: %s", out.Result))
+		return c.failure(ec, fmt.Errorf("policy/opa: unrecognized result shape: %s", out.Result))
 	}
 
 	// The gate's answer to "is this worth running" travels back through the
@@ -428,6 +476,27 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 	switch {
 	case obj.Denied != nil && *obj.Denied:
 		return c.deny(messageOr(obj.Message, "denied by policy"), obj.Rule)
+	case c.Phase == PhaseDecide && obj.Hold != nil && *obj.Hold:
+		ap := OPAApproval{
+			Hold:                 true,
+			Owners:               obj.Owners,
+			Groups:               obj.Groups,
+			AllGroupsMustApprove: obj.AllGroupsMustApprove,
+			MinApprovals:         obj.MinApprovals,
+			DistinctApprovers:    obj.DistinctApprovers,
+			ForceGroups:          obj.ForceGroups,
+			Notify:               obj.Notify,
+			Escalate:             obj.Escalate,
+			Reason:               messageOr(obj.Reason, obj.Message),
+		}
+		if c.OnHold == nil {
+			return c.deny(messageOr(ap.Reason, "statement held by policy; no approval backend configured"), obj.Rule)
+		}
+		holdCtx := ctx
+		if ec != nil && ec.ConnCtx != nil {
+			holdCtx = ec.ConnCtx
+		}
+		return c.OnHold(holdCtx, stmt, ec, ap)
 	case obj.Denied != nil && !*obj.Denied:
 		return Allow()
 	case obj.Allow != nil && *obj.Allow:
@@ -436,7 +505,7 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 		return c.deny(messageOr(obj.Message, "denied by policy"), obj.Rule)
 	}
 
-	return c.failure(fmt.Errorf("policy/opa: result carried neither allow nor denied: %s", out.Result))
+	return c.failure(ec, fmt.Errorf("policy/opa: result carried neither allow nor denied: %s", out.Result))
 }
 
 // skipped is the verdict for a statement OPA was not asked about. An allow,
@@ -451,9 +520,20 @@ func (c *OPAClient) deny(msg, rule string) Verdict {
 	return Verdict{Denied: true, Message: msg, Rule: ruleOr(rule), Source: SourceOPA}
 }
 
+// failsOpen reports whether an error or an undefined decision allows.
+func (c *OPAClient) failsOpen(ec *EvalContext) bool {
+	return c.FailOpen && !c.mustDecide(ec)
+}
+
+// mustDecide reports that a producer deferred a statement its lane denies on
+// failure, so only an explicit decision forwards it.
+func (c *OPAClient) mustDecide(ec *EvalContext) bool {
+	return c.Phase == PhaseDecide && ec != nil && ec.DecisionRequired != ""
+}
+
 // failure applies the fail-open/fail-closed choice to an evaluation error.
-func (c *OPAClient) failure(err error) Verdict {
-	if c.FailOpen {
+func (c *OPAClient) failure(ec *EvalContext, err error) Verdict {
+	if c.failsOpen(ec) {
 		return Verdict{Err: err}
 	}
 	return Verdict{

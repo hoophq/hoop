@@ -13,6 +13,23 @@ details: `README.md`.
 - Lint: `npm run lint`
 - Test: `npm test` (vitest; the session fixtures in `test/fixtures/sessions` come from `npm --prefix ../webapp run fixtures:sessions`)
 - Preview production: `npm run preview`
+- Design system: `npm run design` opens `/design-system/` on the dev server
+
+## Design system pages
+
+`design-system/` (outside `src/`) renders two pages from `src/theme.js` and
+`src/components`: **Primitives** (palettes, role tokens with their notes,
+spacing, type, radius, shadows) and **Components** (each wrapper in its
+variants, and composed). They are not in `vite build`; `test/designSystem.test.js`
+holds that.
+
+- A value lives in `src/theme.js`. A role token goes in `HOOP_TOKENS` (or
+  `LIGHT_TOKENS` for a scheme override) with a `group` and a one-line `note`;
+  the page shows both, and `test/themeTokens.test.js` fails without them.
+- A change to the CSS variables the theme emits updates
+  `test/__snapshots__/themeTokens.test.js.snap` (`npx vitest run -u`). Review
+  that diff: it changes every page.
+- A new wrapper in `src/components` gets an example on the Components page.
 
 ## Project Structure
 
@@ -170,6 +187,11 @@ and avoids the cycle a call from `useAuthStore` would create. Live examples:
 
 When something in `pages/[Page]/components/` starts getting reused outside the page, graduate it to `src/components/` (and update `COMPONENTS.md`).
 
+### Tables — one `Table`
+- **Every list or table of items is a `Table` or a `List`.** Never build rows by hand (a `.map` of `Paper`, `Flex`, `Group` or `Box` with borders, a hand-made header row). Two tests hold what they can see: `test/simpleTable.test.js` (no `SimpleTable` of its own) and `test/listRows.test.js` (a `List`'s rows are `List.Row`). Rows built with no `List` at all pass them, so check that yourself.
+- **`Table`** (`@/components/Table`) is the table of every page: `<Table columns>` with `Table.Row` and `Table.Cell column="…"`. A row that opens the item (`onClick`), selection (`selected`) and expandable rows (`Table.Panel`, right after its row) are its variations, not other components.
+- **`SimpleTable`** (`@/components/SimpleTable`) shows plain values only inside a `Table` (an item's facts in its panel). Outside one it throws; never pass `legacyStandalone` in a new file (`test/simpleTable.test.js`). **`List`** is a block of rows with no columns (a name, a description, one action), its rows `List.Row` (`icon` for the item's icon). Full rule: `COMPONENTS.md`, "Tables: which one".
+
 ### Layout
 - `src/layout/` = App shell infrastructure (Layout, Header, Sidebar, PageLayout, EmptyState)
 - These are not generic reusable components, but structural elements that define the app shell
@@ -237,8 +259,9 @@ useLiveEvent(LIVE_EVENTS.SIDECAR_CHECKED_IN, (event) => {
 - A page that must not miss an event keeps a slow poll: the stream is
   best effort (one replica, no replay, reconnects after 3-8s).
 - Users: the sidecar setup wizard (`pages/Sidecars/Setup`), approval
-  notifications (`features/ApprovalNotifications`) and the sidebar pending
-  approvals count (`layout/Sidebar/usePendingApprovalsCount`).
+  notifications (`features/ApprovalNotifications`), the sidebar pending
+  approvals count (`layout/Sidebar/usePendingApprovalsCount`) and the
+  "Connect Slack" modal (`features/SlackConnect`).
 
 ## Snackbars / Toasts — use `showSnackbar`, never Mantine notifications
 
@@ -283,10 +306,9 @@ Authentication follows the same logic as the original webapp (ClojureScript):
 - `services/api.js` - Axios interceptor for auth header and 401 handling
 - `components/ProtectedRoute.jsx` - Route protection wrapper; `GatewayProtectedRoute.jsx` adds the agents swap
 - `pages/Auth/Login/` - Login page (detects auth method from gateway)
-- `pages/Auth/Register/` - Local auth signup form
-- `pages/Auth/Signup/` - IDP org setup (post-OAuth)
-- `pages/Auth/Callback/` - OAuth login callback
-- `pages/Auth/SignupCallback/` - OAuth signup callback → redirects to `/signup`
+- `pages/Auth/Setup/` - First admin of a single-tenant instance (`isSetupPending` in `services/auth.js`); every other visitor goes to `/login`
+- `pages/Auth/Callback/` - OAuth login callback, also served at `/signup/callback`
+- `/signup` and `/register` redirect to `/setup`. A multi-tenant org is made at the IdP callback, not on a page
 
 ### Auth Flow
 1. **Check token**: If no token in localStorage, redirect to `/login` (saves current URL)
@@ -294,10 +316,10 @@ Authentication follows the same logic as the original webapp (ClojureScript):
 3. **Validate user**: If user data is empty/invalid, clear token and redirect to login
 4. **401 Handling**: On any API 401 response, save URL, clear token, redirect to login
 5. **OAuth Callback**: On `/auth/callback`, extract token from cookie/query, save to localStorage, redirect to saved URL or home
-6. **OAuth Signup**: On `/signup/callback`, extract token, redirect to `/signup` for org setup
+6. **First admin**: `/login` sends a single-tenant instance with no user to `/setup`
 
 ### Environment Variables
-Env vars (`VITE_API_URL`, `SEGMENT_WRITE_KEY`, `API_URL`, `VITE_CLJS_URL`): see the table in `README.md` (Environment Variables).
+Env vars (`VITE_API_URL`, `SEGMENT_WRITE_KEY`, `SENTRY_DSN`, `SENTRY_SAMPLE_RATE`, `API_URL`, `VITE_CLJS_URL`): see the table in `README.md` (Environment Variables).
 
 ## Re-frame Interop (CLJS ↔ React)
 
@@ -410,9 +432,9 @@ CSS Modules are allowed **only** for complex selectors that Mantine props cannot
 Available Mantine CSS variables (set by the theme in `src/theme.js`):
 
 ```css
-/* Spacing. The theme's own scale carries an `Alt` suffix; Mantine's five
-   defaults stay alongside it, so both spellings resolve and they are NOT the
-   same size. There is no --mantine-spacing-xxl: that one silently resolves to
+/* Spacing. Two scales, both in theme.js `spacing`: the `Alt` steps and
+   Mantine's five (copied in with Mantine's values). Both spellings resolve
+   and they are NOT the same size. There is no --mantine-spacing-xxl: that one silently resolves to
    nothing and the rule using it is dropped.
    theme:   xsAlt=4px smAlt=8px mdAlt=16px lgAlt=24px xlAlt=32px xxlAlt=48px xxxlAlt=64px
    Mantine: xs=10px sm=12px md=16px lg=20px xl=32px */
@@ -422,8 +444,9 @@ var(--mantine-spacing-xs | sm | md | lg | xl)
 /* Colors come from the theme. A surface is a component (Paper variant,
    Divider, Alert, CodeSnippet) whose theme sets its color; a CSS Module names
    no color unless it draws a one-off effect. Where no component fits, use the
-   role tokens below, never gray-N (the gray scale starts at Radix step 3;
-   CLJS_PATTERNS.md has the mapping). */
+   role tokens below, never gray-N (the theme's gray is its own ramp, not
+   Radix slate, so a CLJS --gray-N has no gray-N twin; CLJS_PATTERNS.md maps
+   CLJS uses to components and tokens). */
 var(--hoop-surface-subtle | muted | strong | raised)
 var(--hoop-border-subtle | divider | strong | selected)
 var(--hoop-tint-pink | violet | indigo | green)
@@ -460,7 +483,7 @@ var(--mantine-color-text | dimmed | body)
 ## Text color — use Mantine tokens, not raw names
 
 - For secondary text use `c="dimmed"`. The `--mantine-color-dimmed` variable is set in `theme.js` `cssVariablesResolver()` to Radix slate11 (`#60646c`, ~5.7:1 on white — passes WCAG AA). Body text is `--mantine-color-text` = slate12 (`#1c2024`).
-- Never use raw names like `c="dark"` or `c="light"` — those palettes are not defined in `theme.js` and silently fall back to Mantine defaults. For near-black text simply omit the prop to inherit `var(--mantine-color-text)`; `gray.9` is `#4d4d60` (a mid slate), not near-black.
+- Never use raw names like `c="dark"` or `c="light"`: `dark` is in `theme.js` only for the terminal surfaces, and `light` is not a palette. For near-black text simply omit the prop to inherit `var(--mantine-color-text)`; `gray.9` is `#4d4d60` (a mid slate), not near-black.
 - On dark navy surfaces (`--brand-navy`), never color text with the gray scale — it is calibrated for light backgrounds. Use the `--hoop-on-navy-*` tokens (`theme.js`); `EnterpriseBanner` and `SelectionCard` keep their own tones inside `src/components`.
 - When adding a new palette or changing `primaryColor`, re-verify `c="dimmed"` contrast in DevTools.
 

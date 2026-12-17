@@ -230,7 +230,7 @@ function Form({ sidecar, onClose }) {
         </Text>
       )}
       <Group justify="flex-end" gap="sm">
-        <Button variant="default" onClick={onClose} disabled={saving}>
+        <Button variant="secondary" onClick={onClose} disabled={saving}>
           Cancel
         </Button>
         <Button onClick={save} loading={saving}>

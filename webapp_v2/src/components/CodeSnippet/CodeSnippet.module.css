@@ -12,7 +12,7 @@
 
 .scroll {
   overflow-x: auto;
-  padding-right: calc(var(--mantine-spacing-xxxlAlt) + var(--mantine-spacing-smAlt));
+  padding-right: calc(var(--mantine-spacing-xxxlAlt) + var(--mantine-spacing-xlAlt));
 }
 
 .pre {
@@ -32,13 +32,13 @@
   color: var(--mantine-color-text);
 }
 
-/* The copy button: an icon and the word Copy, always shown. The gray
-   disappears on the dark ground: paint it like the code text. */
-.root[data-variant='black'] .copyBtn:not([data-copied]) {
+/* The copy button: an icon and the word Copy (Copied after a click), always
+   shown. The indigo disappears on the dark ground: paint it like the code text. */
+.root[data-variant='black'] .copyBtn {
   color: var(--mantine-color-gray-2);
 }
 
 /* On the gray ground, the copy button reads like secondary text. */
-.root[data-variant='gray'] .copyBtn:not([data-copied]) {
+.root[data-variant='gray'] .copyBtn {
   color: var(--mantine-color-dimmed);
 }

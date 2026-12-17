@@ -809,6 +809,21 @@ func TestAHandoffDecisionIsKeyedOnWhatTheAgentRead(t *testing.T) {
 	}
 }
 
+func TestTheHandoffAgentReadsNoTitleWrittenForOtherValues(t *testing.T) {
+	p := &handoffProvider{replies: []decideReply{pick("block", "too wide")}}
+	p.title = "deletes customer 41"
+	ev := handoffEvaluator(t, p, analyzer.Handoff{Allowed: allFour}, withCache)
+	ev.EvaluateWith(sqlStmt("DELETE FROM customers WHERE id = 41", inspect.OpDelete, "customers"), withUser("ana@corp"))
+	v := ev.EvaluateWith(sqlStmt("DELETE FROM customers WHERE id = 42", inspect.OpDelete, "customers"), withUser("ana@corp"))
+	asks := p.asks()
+	if len(asks) != 2 || !strings.Contains(asks[0].content, "deletes customer 41") {
+		t.Fatalf("asks = %d, first content %q", len(asks), asks[0].content)
+	}
+	if strings.Contains(asks[1].content, "customer 41") || strings.Contains(v.Message, "customer 41") {
+		t.Errorf("other values read the title of id 41: content %q, message %q", asks[1].content, v.Message)
+	}
+}
+
 // The shape key turns a quoted identifier into "?", so two deletes that
 // filter on different columns share a classification. The hand-off decision
 // for one must not reach the other.

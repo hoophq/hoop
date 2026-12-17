@@ -8,11 +8,12 @@ import { RULE_KIND_ANALYZER } from '@/utils/ruleTraffic'
 
 // Auth pages
 import Login from '@/pages/Auth/Login'
-import Signup from '@/pages/Auth/Signup'
 import Setup from '@/pages/Auth/Setup'
-import Register from '@/pages/Auth/Register'
 import AuthCallback from '@/pages/Auth/Callback'
-import SignupCallback from '@/pages/Auth/SignupCallback'
+import Logout from '@/pages/Auth/Logout'
+import UpgradePlan from '@/pages/UpgradePlan'
+import SlackNewUser from '@/pages/Slack/NewUser'
+import SlackNewOrganization from '@/pages/Slack/NewOrganization'
 
 // React pages (migrated from ClojureScript, or born here)
 import Agents from '@/pages/Agents'
@@ -21,6 +22,9 @@ import ConfigureRolePage from '@/pages/Roles/Configure'
 import Resources from '@/pages/Resources'
 import ConfigureResource from '@/pages/Resources/Configure'
 import ResourceSetup from '@/pages/Resources/Setup'
+import ResourceAddRole from '@/pages/Resources/Setup/AddRole'
+import ResourceUnsupported from '@/pages/Resources/Setup/UnsupportedResource'
+import ResourceCatalog from '@/pages/Resources/Catalog'
 import SettingsInfrastructure from '@/pages/Settings/Infrastructure'
 import SettingsLicense from '@/pages/Settings/License'
 import SettingsApiKeys from '@/pages/Settings/ApiKeys'
@@ -29,7 +33,12 @@ import SettingsApiKeysCreated from '@/pages/Settings/ApiKeys/Created'
 import SettingsAttributes from '@/pages/Settings/Attributes'
 import SettingsAttributesForm from '@/pages/Settings/Attributes/Form'
 import SettingsProtectionRules from '@/pages/Settings/ProtectionRules'
+import OnboardingStart from '@/pages/Onboarding'
 import OnboardingProtectionRules from '@/pages/Onboarding/ProtectionRules'
+import OnboardingResourceProviders from '@/pages/Onboarding/ResourceProviders'
+import OnboardingSetup from '@/pages/Onboarding/Setup'
+import OnboardingUnsupportedResource from '@/pages/Onboarding/Setup/UnsupportedResource'
+import OnboardingLayout from '@/layout/OnboardingLayout'
 import SettingsAuditLogs from '@/pages/Settings/AuditLogs'
 import SettingsServerLogs from '@/pages/Settings/ServerLogs'
 import Users from '@/pages/Organization/Users'
@@ -41,6 +50,7 @@ import EventRoutingForm from '@/pages/EventRouting/Form'
 import EventRoutingDetail from '@/pages/EventRouting/Detail'
 import DataMasking from '@/pages/Features/DataMasking'
 import DataMaskingForm from '@/pages/Features/DataMasking/Create/DataMaskingForm'
+import DataMaskingNew from '@/pages/Features/DataMasking/Gallery'
 import AccessControl from '@/pages/Features/AccessControl'
 import AccessControlForm from '@/pages/Features/AccessControl/Create'
 import AccessRequest from '@/pages/Features/AccessRequest'
@@ -51,9 +61,12 @@ import SidecarAiAnalyzerForm from '@/pages/Features/AiSessionAnalyzer/Create/Sid
 import GatewayAiAnalyzerConfigureTab from '@/pages/Features/AiSessionAnalyzer/GatewayConfigureTab'
 import Guardrails from '@/pages/Guardrails'
 import GuardrailForm from '@/pages/Guardrails/Create/GuardrailForm'
+import GuardrailNew from '@/pages/Guardrails/Gallery'
 import AiAgentsIdentities from '@/pages/AiAgentsIdentities'
 import AiAgentsIdentitiesForm from '@/pages/AiAgentsIdentities/Form'
 import AiAgentsIdentitiesCreated from '@/pages/AiAgentsIdentities/Created'
+import RunbooksSetup from '@/pages/Features/RunbooksSetup'
+import RunbooksRuleForm from '@/pages/Features/RunbooksSetup/RuleForm'
 import JiraTemplates from '@/pages/JiraTemplates'
 import JiraTemplateForm from '@/pages/JiraTemplates/Form'
 import GatewaySlack from '@/pages/Integrations/Slack/GatewaySlack'
@@ -62,6 +75,8 @@ import AwsConnect from '@/pages/Integrations/AwsConnect'
 import AwsConnectSetup from '@/pages/Integrations/AwsConnect/Setup'
 import ComplianceReport from '@/pages/ComplianceReport'
 import Reviews from '@/pages/Reviews'
+import Sessions from '@/pages/Sessions'
+import BySessionsFlag from '@/modes/BySessionsFlag'
 import Sidecars from '@/pages/Sidecars'
 import SidecarSetup from '@/pages/Sidecars/Setup'
 import SidecarLogin from '@/pages/Sidecars/Login'
@@ -80,7 +95,7 @@ function ReviewsRedirect() {
  * The route table (the wrappers come from src/modes/gateway.jsx):
  *   - `Page`: the shell a React page renders in (ProtectedRoute + Layout).
  *   - `Guard`: a React route without the shell (onboarding).
- *   - `Home`, `Onboarding`, `CatchAll`: the ClojureScript leaves.
+ *   - `Home`: '/' goes to the terminal. `CatchAll`: the ClojureScript leaf.
  *
  * The analyzer form is chosen per rule with <ByRuleTraffic>, since one org can
  * have both agent and sidecar traffic. Guardrails and masking have one form each.
@@ -91,16 +106,20 @@ function ReviewsRedirect() {
  *   3. Delete the corresponding panel from app.cljs
  */
 function Router() {
-  const { Page, Guard, Home, Onboarding, CatchAll } = gateway
+  const { Page, Guard, Home, CatchAll } = gateway
   return (
     <Routes>
       {/* Public Auth Routes — no Layout, no auth required */}
       <Route path="/login" element={<Login />} />
-      <Route path="/signup" element={<Signup />} />
       <Route path="/setup" element={<Setup />} />
-      <Route path="/register" element={<Register />} />
       <Route path="/auth/callback" element={<AuthCallback />} />
-      <Route path="/signup/callback" element={<SignupCallback />} />
+      {/* Old sign-up paths. Setup sends an instance that has users to /login,
+          and a multi-tenant login creates the org at the IdP callback. */}
+      <Route path="/signup" element={<Navigate to="/setup" replace />} />
+      <Route path="/register" element={<Navigate to="/setup" replace />} />
+      <Route path="/signup/callback" element={<AuthCallback />} />
+      <Route path="/logout" element={<Logout />} />
+      <Route path="/idplogin" element={<Login promptLogin />} />
 
       <Route path="/" element={Home} />
 
@@ -167,6 +186,20 @@ function Router() {
           link resolves to one approval. Every signed-in user reaches it: an
           approver's groups come from the identity provider, not from a role. */}
       <Route path="/approvals" element={<Page><Reviews /></Page>} />
+      {/* /sessions/:id and /sessions/filtered stay CLJS. */}
+      <Route
+        path="/sessions"
+        element={
+          <BySessionsFlag
+            react={
+              <Page>
+                <Sessions />
+              </Page>
+            }
+            cljs={CatchAll}
+          />
+        }
+      />
       <Route path="/approvals/:sessionId" element={<Page><Reviews /></Page>} />
       <Route path="/reviews" element={<ReviewsRedirect />} />
       <Route path="/reviews/:sessionId" element={<ReviewsRedirect />} />
@@ -208,8 +241,6 @@ function Router() {
         }
       />
 
-      {/* The CLJS :resources and :configure-resource panels stay until ENG-922,
-          so a rollback is reverting these routes. */}
       <Route
         path="/resources"
         element={
@@ -218,7 +249,14 @@ function Router() {
           </Page>
         }
       />
-      {/* Families not ported yet keep the CLJS :resource-setup-new panel. */}
+      <Route
+        path="/resource-catalog"
+        element={
+          <Page>
+            <ResourceCatalog />
+          </Page>
+        }
+      />
       <Route
         path="/resources/new"
         element={
@@ -228,8 +266,20 @@ function Router() {
                 <ResourceSetup />
               </Page>
             }
-            cljs={CatchAll}
+            unsupported={
+              <Page adminOnly>
+                <ResourceUnsupported />
+              </Page>
+            }
           />
+        }
+      />
+      <Route
+        path="/resources/:resourceName/add-role"
+        element={
+          <Page adminOnly>
+            <ResourceAddRole />
+          </Page>
         }
       />
 
@@ -436,7 +486,7 @@ function Router() {
         path="/features/data-masking/new"
         element={
           <Page adminOnly licenseFeature="data-masking">
-            <DataMaskingForm />
+            <DataMaskingNew />
           </Page>
         }
       />
@@ -559,7 +609,7 @@ function Router() {
         path="/guardrails/new"
         element={
           <Page adminOnly licenseFeature="guardrails">
-            <GuardrailForm />
+            <GuardrailNew />
           </Page>
         }
       />
@@ -602,6 +652,31 @@ function Router() {
         element={
           <Page adminOnly licenseFeature="ai-agents">
             <AiAgentsIdentitiesForm />
+          </Page>
+        }
+      />
+
+      <Route
+        path="/features/runbooks/setup"
+        element={
+          <Page adminOnly licenseFeature="runbooks">
+            <RunbooksSetup />
+          </Page>
+        }
+      />
+      <Route
+        path="/features/runbooks/rules/new"
+        element={
+          <Page adminOnly licenseFeature="runbooks">
+            <RunbooksRuleForm />
+          </Page>
+        }
+      />
+      <Route
+        path="/features/runbooks/rules/edit/:ruleId"
+        element={
+          <Page adminOnly licenseFeature="runbooks">
+            <RunbooksRuleForm />
           </Page>
         }
       />
@@ -669,8 +744,6 @@ function Router() {
           </Page>
         }
       />
-      {/* The CLJS AWS Connect panels stay until ENG-922, so a rollback is
-          reverting these routes. */}
       <Route
         path="/integrations/aws-connect"
         element={
@@ -688,8 +761,59 @@ function Router() {
         }
       />
 
-      {/* Onboarding — no shell (mirrors :auth layout in the legacy app). The rest
-          of the onboarding is ClojureScript. */}
+      {/* Onboarding: no shell (the :auth layout in the legacy app). */}
+      <Route
+        path="/onboarding"
+        element={
+          <Guard>
+            <OnboardingStart />
+          </Guard>
+        }
+      />
+      <Route
+        path="/onboarding/setup"
+        element={
+          <Guard adminOnly>
+            <OnboardingSetup />
+          </Guard>
+        }
+      />
+      <Route
+        path="/onboarding/setup/agent"
+        element={
+          <Guard adminOnly>
+            <OnboardingLayout>
+              <AgentsCreate onboarding />
+            </OnboardingLayout>
+          </Guard>
+        }
+      />
+      <Route
+        path="/onboarding/setup/resource"
+        element={
+          <ByResourceSetup
+            catalogPath="/onboarding/setup"
+            react={
+              <Guard adminOnly>
+                <ResourceSetup onboarding />
+              </Guard>
+            }
+            unsupported={
+              <Guard adminOnly>
+                <OnboardingUnsupportedResource />
+              </Guard>
+            }
+          />
+        }
+      />
+      <Route
+        path="/onboarding/resource-providers"
+        element={
+          <Guard adminOnly>
+            <OnboardingResourceProviders />
+          </Guard>
+        }
+      />
       <Route
         path="/onboarding/protection-rules"
         element={
@@ -706,7 +830,33 @@ function Router() {
           </Guard>
         }
       />
-      <Route path="/onboarding/*" element={Onboarding} />
+      <Route path="/onboarding/*" element={<Navigate to="/onboarding" replace />} />
+
+      <Route
+        path="/upgrade-plan"
+        element={
+          <Page>
+            <UpgradePlan />
+          </Page>
+        }
+      />
+      {/* The Slack app opens these after it links a user or a workspace. */}
+      <Route
+        path="/slack/user/new/:slackId"
+        element={
+          <Page>
+            <SlackNewUser />
+          </Page>
+        }
+      />
+      <Route
+        path="/slack/organization/new"
+        element={
+          <Page>
+            <SlackNewOrganization />
+          </Page>
+        }
+      />
 
       {/* Everything else: ClojureScript */}
       <Route path="/*" element={CatchAll} />

@@ -271,6 +271,7 @@ func (a *Api) AuditMiddleware() gin.HandlerFunc {
 		auditCtx := storagev2.ParseContext(c)
 		httpMethod := c.Request.Method
 		httpPath := c.Request.URL.Path
+		httpRoute := c.FullPath()
 		clientIP := c.ClientIP()
 		httpStatus := arw.Status()
 		var errorMessage string
@@ -301,6 +302,7 @@ func (a *Api) AuditMiddleware() gin.HandlerFunc {
 				httpMethod,
 				httpStatus,
 				httpPath,
+				httpRoute,
 				clientIP,
 				audit.ResourceType(resourceType),
 				audit.Action(action),

@@ -115,7 +115,7 @@ export default function FederationTestModal({ opened, onClose, agentId }) {
             <Button onClick={close}>Done</Button>
           ) : (
             <>
-              <Button variant="default" onClick={close} disabled={loading}>Cancel</Button>
+              <Button variant="secondary" onClick={close} disabled={loading}>Cancel</Button>
               <Button
                 onClick={() => runFederationTest(email, agentId)}
                 disabled={!EMAIL_RE.test(email) || loading}

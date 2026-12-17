@@ -461,33 +461,65 @@ func sidecarCredentialGiven() bool {
 	return sidecarTokenGiven() || os.Getenv(daemon.SidecarIdentityTypeEnv) != ""
 }
 
+// setupByToken is whether a token run with no file sets up here: at a
+// terminal, on a plane with no config, and not a --validate check.
+func setupByToken(interactive bool, setupErr error) bool {
+	return interactive && !sidecarValidateFlag && sidecarTokenGiven() &&
+		sidecarConfigFlag == "" && errors.Is(setupErr, daemon.ErrPlaneHasNoConfig)
+}
+
+// tokenSidecarLogin is the login of a token run. The handshake does not
+// name the sidecar, so its page is the plane's sidecar list.
+func tokenSidecarLogin() *savedSidecarLogin {
+	url := os.Getenv(daemon.ControlPlaneURLEnv)
+	return &savedSidecarLogin{URL: url, Token: sidecarToken(), Page: sidecarListPage(url)}
+}
+
+// sidecarListPage is where the web app lists sidecars on every hosted plane.
+func sidecarListPage(planeURL string) string {
+	return normalizePlaneURL(planeURL) + "/sidecars"
+}
+
 func sidecarTokenGiven() bool {
-	return sidecarTokenFlag != "" || os.Getenv(daemon.SidecarTokenEnv) != ""
+	return sidecarToken() != ""
+}
+
+// sidecarToken is this run's token: --token, which outranks its env var.
+func sidecarToken() string {
+	if sidecarTokenFlag != "" {
+		return sidecarTokenFlag
+	}
+	return os.Getenv(daemon.SidecarTokenEnv)
 }
 
 // waitForPlaneConfig runs setup until the plane holds a listener for this
 // sidecar. A sidecar that just logged in is empty, and with no config file
 // to import there is nothing to serve until someone adds a listener in the
 // web app; waiting beats exiting with a 412 the person has to rerun past.
-func waitForPlaneConfig(ctx context.Context, out io.Writer, login *savedSidecarLogin, setup func() error) error {
-	err := setup()
+// setup gets ctx, so a signal also ends a boot retry inside it.
+func waitForPlaneConfig(ctx context.Context, out io.Writer, login *savedSidecarLogin, setup func(context.Context) error) error {
+	err := setup(ctx)
 	if !errors.Is(err, daemon.ErrPlaneHasNoConfig) {
 		return err
 	}
 	// A plane older than the page link answers without one; its sidecar
 	// list is where the web app is served on every hosted plane.
-	page, name := login.Page, login.Name
+	page, who := login.Page, "This sidecar"
 	if page == "" {
-		page = normalizePlaneURL(login.URL) + "/sidecars"
+		page = sidecarListPage(login.URL)
 	}
-	fmt.Fprintf(out, "\nSidecar %q has no listeners yet. Add one in the web app:\n\n  %s\n\nWaiting for its configuration...\n", name, page)
+	// A token run does not know its name: the handshake does not say it.
+	if login.Name != "" {
+		who = fmt.Sprintf("Sidecar %q", login.Name)
+	}
+	fmt.Fprintf(out, "\n%s has no listeners yet. Add one in the web app:\n\n  %s\n\nWaiting for its configuration...\n", who, page)
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(5 * time.Second):
 		}
-		if err = setup(); !errors.Is(err, daemon.ErrPlaneHasNoConfig) {
+		if err = setup(ctx); !errors.Is(err, daemon.ErrPlaneHasNoConfig) {
 			return err
 		}
 	}

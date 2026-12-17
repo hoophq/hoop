@@ -114,8 +114,9 @@ func TestAResourceReadIsMasked(t *testing.T) {
 	if got := ln.session(0).maskedRecords(); !slices.Equal(got, []string{"EMAIL_ADDRESS,PERSON,US_SSN:3"}) {
 		t.Fatalf("masked records %v, want one with 3 values", got)
 	}
-	if calls, acts, _ := ln.session(0).snapshot(); len(calls) != 0 || strings.Contains(strings.Join(acts, "\n"), "tools/list") {
-		t.Fatalf("resources/read left statements: calls=%v acts=%v", calls, acts)
+	if calls, acts, _ := ln.session(0).snapshot(); !slices.Equal(calls, []string{"resources/read " + testupstream.CustomerURI}) ||
+		strings.Contains(strings.Join(acts, "\n"), "tools/list") {
+		t.Fatalf("resources/read statements: calls=%v acts=%v", calls, acts)
 	}
 }
 
@@ -291,5 +292,27 @@ func TestAResultOfAnUnexpectedTypeIsWithheld(t *testing.T) {
 	}
 	if _, _, closed := ln.session(0).snapshot(); ln.count() != 1 || closed {
 		t.Fatalf("sessions %d, closed %v", ln.count(), closed)
+	}
+}
+
+// prompts/get messages come back masked.
+func TestAPromptIsMasked(t *testing.T) {
+	ln := &testLane{mask: stubMask}
+	c := startMaskLane(t, ln, true)
+	_, body := c.post(t, `{"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"customer_brief"}}`)
+	var r struct {
+		Result struct {
+			Messages []struct {
+				Content struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"messages"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(body), &r); err != nil || len(r.Result.Messages) != 1 || r.Result.Messages[0].Content.Text != "Brief on "+maskedCustomer {
+		t.Fatalf("prompts/get: %s", body)
+	}
+	if got := ln.session(0).maskedRecords(); !slices.Equal(got, []string{"EMAIL_ADDRESS,PERSON,US_SSN:3"}) {
+		t.Fatalf("masked records %v, want one with 3 values", got)
 	}
 }

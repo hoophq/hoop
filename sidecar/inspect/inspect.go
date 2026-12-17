@@ -102,6 +102,11 @@ var ErrBufferOverflow = errors.New("sidecar: message exceeds max buffer")
 // builds for those bytes, so policy judges them instead of never seeing them.
 const MetadataParseError = "parse_error"
 
+// MetadataJSONOffset names the metadata key carrying the byte offset where
+// JSON starts in the statement text. Text rules then also read that JSON with
+// its string escapes decoded, as the upstream reads it.
+const MetadataJSONOffset = "text.json_offset"
+
 // New returns an Inspector for the given protocol. It returns
 // ErrUnsupportedProtocol if no codec is registered.
 //

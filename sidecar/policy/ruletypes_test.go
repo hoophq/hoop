@@ -10,12 +10,12 @@ import (
 // to serve to a build that decodes it.
 func TestRuleTypesMatchNewRules(t *testing.T) {
 	for _, mt := range RuleTypes() {
-		_, err := newRules([]Rule{{Name: "r", Type: mt}}, true)
+		_, err := newRules([]Rule{{Name: "r", Type: mt}}, true, true)
 		if err != nil && strings.Contains(err.Error(), "unknown rule type") {
 			t.Errorf("%s is listed in RuleTypes but newRules does not construct it", mt)
 		}
 	}
-	_, err := newRules([]Rule{{Name: "r", Type: "future"}}, true)
+	_, err := newRules([]Rule{{Name: "r", Type: "future"}}, true, true)
 	if err == nil || !strings.Contains(err.Error(), "unknown rule type") {
 		t.Errorf("an unlisted type was not refused: %v", err)
 	}

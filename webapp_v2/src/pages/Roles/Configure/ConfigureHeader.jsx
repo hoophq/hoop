@@ -28,7 +28,7 @@ export default function ConfigureHeader({ connection, testing, onTest }) {
       </Stack>
 
       {canTest && (
-        <Button variant="default" loading={testing} onClick={onTest}>
+        <Button variant="secondary" loading={testing} onClick={onTest}>
           Test connection
         </Button>
       )}

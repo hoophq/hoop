@@ -7,7 +7,7 @@ const { connections } = fixture('metadata')
 
 const agentsService = { list: vi.fn(), create: vi.fn() }
 const resourcesService = { get: vi.fn(), create: vi.fn(), remove: vi.fn() }
-const connectionsService = { list: vi.fn(), deleteConnection: vi.fn() }
+const connectionsService = { list: vi.fn(), create: vi.fn(), deleteConnection: vi.fn() }
 const federationService = { save: vi.fn(), test: vi.fn() }
 const showSnackbar = vi.fn()
 
@@ -28,9 +28,15 @@ vi.mock('@/services/aiSessionAnalyzer', () => ({
 }))
 vi.mock('@/utils/snackbar', () => ({ showSnackbar }))
 
-const { setupConfigFor, isReactSetup, metadataForSubtype, hiddenByFlags } = await import(
-  '@/pages/Resources/Setup/catalog'
-)
+const {
+  setupConfigFor,
+  setupConfigForResource,
+  isReactSetup,
+  metadataForSubtype,
+  hiddenByFlags,
+  roleFormFor,
+  needsCatalog,
+} = await import('@/pages/Resources/Setup/catalog')
 const { defaultAuthMode } = await import('@/pages/Roles/Configure/utils/mcpGateway')
 const { useResourceSetupStore } = await import('@/pages/Resources/Setup/store')
 const { buildCreatePayload } = await import('@/pages/Resources/Setup/payload')
@@ -116,8 +122,8 @@ describe('setupConfigFor', () => {
     ['kubernetes-token', { type: 'custom', subtype: 'kubernetes', command: ['bash'] }],
     ['python-scripts', { type: 'custom', subtype: 'python', command: ['python3', '-'] }],
     ['linux-vm', { type: 'custom', subtype: 'linux-vm', command: ['bash'] }],
-    ['oracle', { type: 'database', subtype: 'oracledb', command: null }],
-    ['tcp', { type: 'application', subtype: 'tcp', command: null }],
+    ['webapps-and-apis', { type: 'application', subtype: 'tcp', command: null }],
+    ['httpproxy', { type: 'httpproxy', subtype: 'httpproxy', command: null }],
   ])('resolves %s', (id, config) => {
     expect(setupConfigFor(id, connections)).toEqual(config)
   })
@@ -128,9 +134,24 @@ describe('setupConfigFor', () => {
     expect(setupConfigFor('not-a-catalog-id', connections)).toBeNull()
   })
 
+  it('has no keys for ids the catalog does not list (Q23)', () => {
+    expect(setupConfigFor('oracle', connections)).toBeNull()
+    expect(setupConfigFor('tcp', connections)).toBeNull()
+  })
+
   it('resolves a mapped id before the metadata loads', () => {
     expect(setupConfigFor('linux-vm', undefined)).toEqual({ type: 'custom', subtype: 'linux-vm', command: ['bash'] })
     expect(setupConfigFor('aws-ssm-script', undefined)).toBeNull()
+  })
+})
+
+describe('every catalog id', () => {
+  // Every id of the real connections-metadata.json, type and subtype only.
+  const catalog = fixture('catalog-ids').connections
+  const ids = [...catalog.map((c) => c.id), 'linux-vm']
+
+  it.each(ids)('%s renders the React wizard', (id) => {
+    expect(isReactSetup(setupConfigFor(id, catalog))).toBe(true)
   })
 })
 
@@ -154,6 +175,42 @@ describe('isReactSetup', () => {
     ['bigquery', true],
   ])('%s renders React: %s', (id, react) => {
     expect(isReactSetup(setupConfigFor(id, connections))).toBe(react)
+  })
+})
+
+describe('metadataForSubtype', () => {
+  it('finds httpproxy by its catalog id: its metadata says web-application (Q22)', () => {
+    expect(metadataForSubtype(connections, 'httpproxy')?.id).toBe('httpproxy')
+  })
+
+  it('finds kubernetes-token, with its token fields, by subtype (Q23)', () => {
+    const entry = metadataForSubtype(connections, setupConfigFor('kubernetes-token', connections).subtype)
+    expect(entry?.id).toBe('kubernetes-token')
+    expect(entry.resourceConfiguration.credentials.length).toBeGreaterThan(0)
+  })
+
+  it('answers null for a subtype with no metadata', () => {
+    expect(metadataForSubtype(connections, 'linux-vm')).toBeNull()
+  })
+
+  it('does not take the kubernetes-token catalog entry for the kubernetes-token subtype', () => {
+    expect(metadataForSubtype(connections, 'kubernetes-token')).toBeNull()
+  })
+})
+
+describe('roleFormFor', () => {
+  it('gives an Object.prototype name the metadata form', () => {
+    expect(roleFormFor('constructor')).toBe('metadata')
+    expect(roleFormFor('toString')).toBe('metadata')
+  })
+})
+
+describe('needsCatalog', () => {
+  it('is false only for no subtype and kubernetes-token', () => {
+    expect(needsCatalog('')).toBe(false)
+    expect(needsCatalog('kubernetes-token')).toBe(false)
+    expect(needsCatalog('custom')).toBe(true)
+    expect(needsCatalog('postgres')).toBe(true)
   })
 })
 
@@ -795,12 +852,302 @@ describe('BigQuery create: federation save and rollback', () => {
     expect(showSnackbar).not.toHaveBeenCalled()
   })
 
+  it('saves the federation config as submitted, even if the form changes during the POST', async () => {
+    threeRoles()
+    let release
+    resourcesService.create.mockImplementation(() => new Promise((resolve) => (release = () => resolve({ data: {} }))))
+    const submitting = store().submit(connections)
+    role(0).credentials.getState().setFederationProjectId('edited')
+    release()
+    await submitting
+    expect(federationService.save.mock.calls[0][1].extra_config).toEqual({ project_id: 'p1' })
+  })
+
   it('a resource with no federation role sends no PUT', async () => {
     begin('bigquery', { name: 'bq-plain', agentId: 'a1', profile: null })
     useResourceSetupStore.setState({ roleOptions: 'ready' })
     await store().submit(connections)
     expect(federationService.save).not.toHaveBeenCalled()
     expect(store().step).toBe('success')
+  })
+})
+
+// Fixtures recorded from the CLJS add-role page on origin/main for the same input.
+describe('/resources/:name/add-role', () => {
+  const agentId = 'b09d0134-4125-5c2f-83b8-e85300706509'
+  const resource = (name, type, subtype) => ({ name, type, subtype, agent_id: agentId })
+  const PG = resource('ar-pg', 'database', 'postgres')
+  const BQ = resource('ar-bq', 'custom', 'bigquery')
+  const SA = '{"type":"service_account","client_email":"admin@p1.iam.gserviceaccount.com"}'
+  const reader = { HOST: 'pg.internal', USER: 'reader', PASS: 'pw', PORT: '5432', DB: 'app' }
+  const calls = []
+
+  function startOn(target) {
+    store().startAddRole(target)
+    useResourceSetupStore.setState({ roleOptions: 'ready', profile: null })
+  }
+  const fill = (index, values) => Object.entries(values).forEach(([env, value]) => type(index, env, value))
+  const posted = () => connectionsService.create.mock.calls.map(([body]) => body)
+  const gatewayError = (message) => ({ response: { data: { message } } })
+
+  beforeEach(() => {
+    calls.length = 0
+    connectionsService.create.mockImplementation(async (body) => {
+      calls.push(`POST ${body.name}`)
+      return { name: body.name }
+    })
+    federationService.save.mockImplementation(async (name) => {
+      calls.push(`PUT ${name}`)
+      return { data: {} }
+    })
+    connectionsService.deleteConnection.mockImplementation(async (name) => {
+      calls.push(`DELETE ${name}`)
+    })
+  })
+
+  it('creates roles of the resource type; Linux VM keeps its command', () => {
+    expect(setupConfigForResource(PG)).toEqual({ type: 'database', subtype: 'postgres', command: null })
+    expect(setupConfigForResource(resource('vm', 'custom', 'linux-vm'))).toEqual({
+      type: 'custom',
+      subtype: 'linux-vm',
+      command: ['bash'],
+    })
+  })
+
+  it('custom with no subtype (created from the CLI): no credentials, no command', async () => {
+    startOn(resource('bash', 'custom', ''))
+    store().setRoleName(role(0).id, 'bash-shell')
+    await store().addRoles(connections)
+    expect(posted()).toEqual(fixture('add-role-custom-empty'))
+  })
+
+  it('a subtype the metadata does not list: no credentials, no command', async () => {
+    startOn(resource('ar-bash', 'custom', 'custom'))
+    store().setRoleName(role(0).id, 'ar-bash-shell')
+    await store().addRoles(connections)
+    expect(posted()).toEqual(fixture('add-role-custom-unknown'))
+  })
+
+  it('kubernetes-token: cluster URL, bearer token and INSECURE, no command', async () => {
+    startOn(resource('ar-k8s', 'custom', 'kubernetes-token'))
+    store().setRoleName(role(0).id, 'ar-k8s-ops')
+    typeKey(0, 'envvar:REMOTE_URL', 'https://k8s.internal:6443')
+    typeKey(0, 'envvar:HEADER_AUTHORIZATION', 'Bearer tok')
+    await store().addRoles(connections)
+    expect(posted()).toEqual(fixture('add-role-kubernetes-token'))
+  })
+
+  it('no subtype and kubernetes-token save the same body without the catalog', async () => {
+    startOn(resource('bash', 'custom', ''))
+    store().setRoleName(role(0).id, 'bash-shell')
+    await store().addRoles([])
+    startOn(resource('ar-k8s', 'custom', 'kubernetes-token'))
+    store().setRoleName(role(0).id, 'ar-k8s-ops')
+    typeKey(0, 'envvar:REMOTE_URL', 'https://k8s.internal:6443')
+    typeKey(0, 'envvar:HEADER_AUTHORIZATION', 'Bearer tok')
+    await store().addRoles([])
+    expect(posted()).toEqual([...fixture('add-role-custom-empty'), ...fixture('add-role-kubernetes-token')])
+  })
+
+  it('a subtype the metadata lists but React has no form for uses its metadata fields', async () => {
+    startOn(resource('ar-web', 'httpproxy', 'web-application'))
+    store().setRoleName(role(0).id, 'ar-web-app')
+    fill(0, { REMOTE_URL: 'http://app.internal' })
+    await store().addRoles(connections)
+    expect(posted()).toEqual(fixture('add-role-web-application'))
+  })
+
+  it('starts on the roles step with the resource name, its agent and one role', () => {
+    store().startAddRole(PG)
+    expect(store()).toMatchObject({ step: 'roles', name: 'ar-pg', agentId, resource: PG })
+    expect(store().roles).toHaveLength(1)
+    expect(role(0).name).toMatch(/^ar-pg-role-\d{4}$/)
+  })
+
+  it('postgres, two roles: one POST /connections each, with resource_name', async () => {
+    startOn(PG)
+    store().addRole()
+    store().setRoleName(role(0).id, 'ar-pg-read')
+    store().setRoleName(role(1).id, 'ar-pg-write')
+    fill(0, reader)
+    fill(1, { ...reader, USER: 'writer' })
+    await store().addRoles(connections)
+    expect(posted()).toEqual(fixture('add-role-postgres-two'))
+    expect(store().step).toBe('success')
+    expect(store().createdRoles.map((r) => r.name)).toEqual(['ar-pg-read', 'ar-pg-write'])
+    expect(showSnackbar).toHaveBeenCalledWith({ level: 'success', text: '2 role(s) created' })
+  })
+
+  it('ssh, password', async () => {
+    startOn(resource('ar-ssh', 'application', 'ssh'))
+    store().setRoleName(role(0).id, 'ar-ssh-ops')
+    typeKey(0, 'envvar:HOST', 'ssh.internal')
+    typeKey(0, 'envvar:PORT', '2222')
+    typeKey(0, 'envvar:USER', 'ubuntu')
+    typeKey(0, 'envvar:PASS', 'pw')
+    await store().addRoles(connections)
+    expect(posted()).toEqual(fixture('add-role-ssh-password'))
+  })
+
+  it('bigquery, Manual', async () => {
+    startOn(BQ)
+    store().setRoleName(role(0).id, 'ar-bq-manual')
+    fill(0, { GOOGLE_APPLICATION_CREDENTIALS: SA, CLOUDSDK_CORE_PROJECT: 'p1' })
+    await store().addRoles(connections)
+    expect(posted()).toEqual(fixture('add-role-bigquery-manual'))
+    expect(federationService.save).not.toHaveBeenCalled()
+  })
+
+  it('a federation role sends the fallback secret, then saves its config (Q12)', async () => {
+    startOn(BQ)
+    store().setRoleName(role(0).id, 'ar-bq-fed')
+    federate(0, { json: SA, project: 'p1' })
+    await store().addRoles(connections)
+    expect(calls).toEqual(['POST ar-bq-fed', 'PUT ar-bq-fed'])
+    expect(decoded(posted()[0].secret)).toEqual({
+      'envvar:CLOUDSDK_CORE_PROJECT': 'p1',
+      'filesystem:GOOGLE_APPLICATION_CREDENTIALS': SA,
+    })
+    expect(federationService.save.mock.calls[0][1]).toMatchObject({
+      builtin_provider: 'gcp_iam',
+      admin_credentials_json: SA,
+      extra_config: { project_id: 'p1' },
+    })
+    expect(store().step).toBe('success')
+  })
+
+  it('the federation PUT carries the values the POST was built from (Q12)', async () => {
+    startOn(BQ)
+    store().setRoleName(role(0).id, 'ar-bq-fed')
+    federate(0, { json: SA, project: 'p1' })
+    let release
+    connectionsService.create.mockImplementation(
+      (body) => new Promise((resolve) => (release = () => resolve({ name: body.name }))),
+    )
+    const adding = store().addRoles(connections)
+    role(0).credentials.getState().setFederationProjectId('edited')
+    release()
+    await adding
+    expect(decoded(posted()[0].secret)['envvar:CLOUDSDK_CORE_PROJECT']).toBe('p1')
+    expect(federationService.save.mock.calls[0][1].extra_config).toEqual({ project_id: 'p1' })
+  })
+
+  it('a failed federation save deletes that role only and names it (Q12, Q13)', async () => {
+    startOn(BQ)
+    store().addRole()
+    store().setRoleName(role(0).id, 'ar-bq-fed')
+    store().setRoleName(role(1).id, 'ar-bq-manual')
+    federate(0, { json: SA, project: 'p1' })
+    fill(1, { CLOUDSDK_CORE_PROJECT: 'p2' })
+    federationService.save.mockRejectedValueOnce(gatewayError('bad template'))
+    await store().addRoles(connections)
+    expect(calls).toEqual(['POST ar-bq-fed', 'POST ar-bq-manual', 'DELETE ar-bq-fed'])
+    expect(resourcesService.remove).not.toHaveBeenCalled()
+    expect(store()).toMatchObject({
+      step: 'success',
+      failedRoles: [{ name: 'ar-bq-fed', error: 'IAM Federation setup failed: bad template' }],
+    })
+    expect(store().createdRoles.map((r) => r.name)).toEqual(['ar-bq-manual'])
+    expect(showSnackbar).toHaveBeenCalledWith({
+      level: 'error',
+      text: 'Failed to create role: ar-bq-fed',
+      description: 'IAM Federation setup failed: bad template',
+    })
+    expect(showSnackbar).toHaveBeenCalledWith({ level: 'warning', text: '1 role(s) created, 1 failed' })
+  })
+
+  it('two roles with one name: only the one the gateway took counts as created (Q13)', async () => {
+    startOn(PG)
+    store().addRole()
+    store().setRoleName(role(0).id, 'ar-pg-dup')
+    store().setRoleName(role(1).id, 'ar-pg-dup')
+    fill(0, reader)
+    fill(1, reader)
+    connectionsService.create
+      .mockResolvedValueOnce({ name: 'ar-pg-dup' })
+      .mockRejectedValueOnce(gatewayError('already exists'))
+    await store().addRoles(connections)
+    expect(store().createdRoles).toHaveLength(1)
+    expect(store().failedRoles).toEqual([{ id: role(1).id, name: 'ar-pg-dup', error: 'already exists' }])
+    expect(showSnackbar).toHaveBeenCalledWith({ level: 'warning', text: '1 role(s) created, 1 failed' })
+  })
+
+  it('says so when the role it could not configure is still there', async () => {
+    startOn(BQ)
+    store().setRoleName(role(0).id, 'ar-bq-fed')
+    federate(0, { json: SA, project: 'p1' })
+    federationService.save.mockRejectedValueOnce(gatewayError('bad template'))
+    connectionsService.deleteConnection.mockRejectedValueOnce(new Error('offline'))
+    await store().addRoles(connections)
+    expect(showSnackbar).toHaveBeenCalledWith({
+      level: 'error',
+      text: 'Failed to create role: ar-bq-fed',
+      description:
+        'IAM Federation setup failed: bad template Could not delete the role: delete it before you try again.',
+    })
+  })
+
+  it('stays on the roles step when no role was created (Q13)', async () => {
+    startOn(PG)
+    store().setRoleName(role(0).id, 'ar-pg-read')
+    fill(0, reader)
+    connectionsService.create.mockRejectedValueOnce(gatewayError('connection already exists'))
+    await store().addRoles(connections)
+    expect(store()).toMatchObject({ step: 'roles', submitting: false, createdRoles: [] })
+    expect(showSnackbar).toHaveBeenCalledWith({
+      level: 'error',
+      text: 'Failed to create role: ar-pg-read',
+      description: 'connection already exists',
+    })
+    expect(showSnackbar).toHaveBeenCalledWith({ level: 'warning', text: '0 role(s) created, 1 failed' })
+  })
+
+  it('warns about an MCP OAuth login the gateway did not attach', async () => {
+    startOn(PG)
+    store().setRoleName(role(0).id, 'ar-pg-read')
+    connectionsService.create.mockResolvedValueOnce({ name: 'ar-pg-read', mcp_oauth_warning: 'flow expired' })
+    await store().addRoles(connections)
+    expect(showSnackbar).toHaveBeenCalledWith({
+      level: 'warning',
+      text: 'MCP OAuth login not attached to ar-pg-read',
+      description: 'flow expired',
+    })
+  })
+
+  it('drops a save that answers after a new run started', async () => {
+    let answer
+    connectionsService.create.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+    startOn(PG)
+    const saving = store().addRoles(connections)
+    startOn(BQ)
+    answer({ name: 'x' })
+    await saving
+    expect(store()).toMatchObject({ name: 'ar-bq', step: 'roles', createdRoles: [] })
+    expect(showSnackbar).not.toHaveBeenCalled()
+  })
+
+  it('reads the resource: found, not found (Q8), or an error', async () => {
+    resourcesService.get.mockResolvedValueOnce({ data: PG })
+    await store().loadTarget('ar-pg')
+    expect(store().target).toMatchObject({ name: 'ar-pg', status: 'ready', resource: PG })
+
+    resourcesService.get.mockRejectedValueOnce({ response: { status: 404 } })
+    await store().loadTarget('nope')
+    expect(store().target).toMatchObject({ name: 'nope', status: 'not-found', resource: null })
+
+    resourcesService.get.mockRejectedValueOnce({ response: { status: 500, data: { message: 'boom' } } })
+    await store().loadTarget('ar-pg')
+    expect(store().target).toMatchObject({ status: 'error', error: 'boom' })
+  })
+
+  it('drops a resource read once the page is left', async () => {
+    let answer
+    resourcesService.get.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+    const loading = store().loadTarget('ar-pg')
+    store().clearTarget()
+    answer({ data: PG })
+    await loading
+    expect(store().target.status).toBe('idle')
   })
 })
 
@@ -1087,18 +1434,24 @@ describe('activation cards', () => {
 
   it('offers the next template not configured yet on enterprise', () => {
     const [guardrails] = cards({ lists: { ...lists, guardrails: [{ name: 'pg-block-unsafe-write' }] } })
-    expect(guardrails.cta).toMatchObject({ kind: 'create-with-template', templateId: 'pg-block-destructive-ddl' })
+    expect(guardrails.cta).toMatchObject({ kind: 'create-with-template', templateId: 'sql-block-destructive-ddl' })
   })
 
   it('falls back to the create page when every template is configured', () => {
-    const configured = ['pg-block-unsafe-write', 'pg-block-destructive-ddl', 'pg-mask-pgcrypto-output']
+    const configured = [
+      'pg-block-unsafe-write',
+      'pg-block-destructive-ddl',
+      'pg-mask-pgcrypto-output',
+      'sql-block-grant-changes',
+      'sql-block-instance-control',
+    ]
     const [guardrails] = cards({ lists: { ...lists, guardrails: configured.map((name) => ({ name })) } })
     expect(guardrails.cta.kind).toBe('create')
   })
 
   it('links the template with role ids, or names for the analyzer', () => {
     const [guardrails, , analyzer] = cards()
-    expect(ctaPath(guardrails, roles)).toBe('/guardrails/new?template=pg-block-unsafe-write&connections=c1')
+    expect(ctaPath(guardrails, roles)).toBe('/guardrails/new?template=sql-block-unsafe-write&connections=c1')
     expect(ctaPath(analyzer, roles)).toBe(
       '/features/ai-session-analyzer/rules/new?template=postgres-block-destructive-ddl&connections=pg-ro',
     )

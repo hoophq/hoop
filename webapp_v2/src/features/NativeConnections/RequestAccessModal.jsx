@@ -59,7 +59,7 @@ function RequestAccessForm({ connectionName, connection, onCancel }) {
       )}
 
       <Group justify="flex-end" gap="sm">
-        <Button variant="default" onClick={onCancel} disabled={isRequesting}>
+        <Button variant="secondary" onClick={onCancel} disabled={isRequesting}>
           Cancel
         </Button>
         <Button onClick={submit} loading={isRequesting}>

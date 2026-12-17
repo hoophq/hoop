@@ -30,8 +30,7 @@ function ConnectionFilter({ value, onChange, connections }) {
     >
       <Popover.Target>
         <Button
-          variant={value ? 'light' : 'outline'}
-          color="gray"
+          variant={value ? 'secondary' : 'outline'}
           leftSection={<Rotate3d size={14} />}
           rightSection={
             value ? (
@@ -54,7 +53,6 @@ function ConnectionFilter({ value, onChange, connections }) {
           {value && (
             <Button
               variant="subtle"
-              color="gray"
               fullWidth
               onClick={() => { onChange(null); setOpened(false) }}
             >
@@ -75,8 +73,7 @@ function ConnectionFilter({ value, onChange, connections }) {
                 {filtered.map((conn) => (
                   <Button
                     key={conn.name}
-                    variant={conn.name === value ? 'light' : 'subtle'}
-                    color="gray"
+                    variant={conn.name === value ? 'secondary' : 'subtle'}
                     fullWidth
                     justify="flex-start"
                     onClick={() => { onChange(conn.name === value ? null : conn.name); setOpened(false) }}
@@ -151,7 +148,7 @@ export default function Attributes() {
           </Text>
         </Stack>
         {attributes.length > 0 && (
-          <Button onClick={() => navigate('/settings/attributes/new')}>Create a new Attribute</Button>
+          <Button pill onClick={() => navigate('/settings/attributes/new')}>Create a new Attribute</Button>
         )}
       </Group>
 
@@ -193,7 +190,6 @@ export default function Attributes() {
                     </Stack>
                     <Button
                       variant="outline"
-                      color="gray"
                       onClick={() => navigate(`/settings/attributes/edit/${attr.name}`)}
                     >
                       Configure

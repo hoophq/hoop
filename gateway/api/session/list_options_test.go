@@ -58,6 +58,27 @@ func TestParseSessionListOptions(t *testing.T) {
 			},
 		},
 		{
+			msg: "it accepts a tag selector and a connection pattern",
+			qs:  "tag_selector=env%3Dprd%2Cteam!%3Ddata&connection=%25-prd-%25",
+			want: func(o models.SessionOption) models.SessionOption {
+				o.TagSelector, o.ConnectionName = "env=prd,team!=data", "%-prd-%"
+				return o
+			},
+		},
+		{
+			msg: "blank segments do not count toward the condition cap",
+			qs:  "tag_selector=" + strings.Repeat("a%3D1%2C", 16),
+			want: func(o models.SessionOption) models.SessionOption {
+				o.TagSelector = strings.Repeat("a=1,", 16)
+				return o
+			},
+		},
+		{
+			msg:  "a blank tag selector is unset",
+			qs:   "tag_selector=",
+			want: func(o models.SessionOption) models.SessionOption { return o },
+		},
+		{
 			msg:  "a blank status, verb or input is unset",
 			qs:   "status=&verb=&input=",
 			want: func(o models.SessionOption) models.SessionOption { return o },
@@ -104,6 +125,24 @@ func TestParseSessionListOptions(t *testing.T) {
 			},
 		},
 		{
+			msg: "a date with an offset is compared in UTC",
+			qs:  "start_date=2026-01-01T00:00:00-03:00&end_date=2026-01-01T12:00:00-03:00",
+			want: func(o models.SessionOption) models.SessionOption {
+				o.StartDate.String, o.StartDate.Valid = "2026-01-01T03:00:00Z", true
+				o.EndDate.String, o.EndDate.Valid = "2026-01-01T15:00:00Z", true
+				return o
+			},
+		},
+		{
+			msg: "a start_date defaults to the epoch when only end_date is given",
+			qs:  "end_date=2026-01-02T00:00:00Z",
+			want: func(o models.SessionOption) models.SessionOption {
+				o.StartDate.String, o.StartDate.Valid = "1970-01-01T00:00:00Z", true
+				o.EndDate.String, o.EndDate.Valid = "2026-01-02T00:00:00Z", true
+				return o
+			},
+		},
+		{
 			msg: "an unset review status keeps the wildcard sentinel",
 			qs:  "user=alice",
 			want: func(o models.SessionOption) models.SessionOption {
@@ -135,6 +174,11 @@ func TestParseSessionListOptions(t *testing.T) {
 		{msg: "an unknown verb is rejected", qs: "verb=plain-exec", wantErr: `invalid "verb" option: "plain-exec" is not one of connect, exec`},
 		// The scan cost grows with the pattern length; Postgres rejects NUL and
 		// invalid UTF-8 with an error the handler would turn into a 500.
+		{msg: "a tag selector without an operator is rejected", qs: "tag_selector=env", wantErr: `invalid "tag_selector" option: invalid tag selector "env"`},
+		{msg: "a tag selector without a key is rejected", qs: "tag_selector=%3Dprd", wantErr: `invalid "tag_selector" option: invalid tag selector "=prd", the key must not be empty`},
+		{msg: "a tag selector with a NUL byte is rejected", qs: "tag_selector=env%3D%00", wantErr: `invalid "tag_selector" option: must be valid UTF-8 without NUL bytes`},
+		{msg: "a tag selector over the length cap is rejected", qs: "tag_selector=env%3D" + strings.Repeat("a", 1021), wantErr: `invalid "tag_selector" option: must be at most 1024 bytes, got 1025`},
+		{msg: "a tag selector over the condition cap is rejected", qs: "tag_selector=" + strings.Repeat("a%3D1%2C", 16) + "a%3D1", wantErr: `invalid "tag_selector" option: must have at most 16 conditions, got 17`},
 		{msg: "an input over the cap is rejected", qs: "input=" + strings.Repeat("a", 257), wantErr: `invalid "input" option: must be at most 256 bytes, got 257`},
 		{msg: "an input with a NUL byte is rejected", qs: "input=%00", wantErr: `invalid "input" option: must be valid UTF-8 without NUL bytes`},
 		{msg: "an input that is not UTF-8 is rejected", qs: "input=%FF", wantErr: `invalid "input" option: must be valid UTF-8 without NUL bytes`},
@@ -152,7 +196,7 @@ func TestParseSessionListOptions(t *testing.T) {
 			require.NoError(t, err)
 
 			want := tt.want(models.NewSessionOption())
-			if want.StartDate.Valid {
+			if want.StartDate.Valid && !want.EndDate.Valid {
 				assert.True(t, got.EndDate.Valid, "end_date must default to now when start_date is set")
 				want.EndDate = got.EndDate
 			}
@@ -181,6 +225,7 @@ func TestParseSessionListOptionsCoversEveryAdvertisedOption(t *testing.T) {
 		openapi.SessionOptionStatus:              "open",
 		openapi.SessionOptionVerb:                "connect",
 		openapi.SessionOptionInput:               "delete",
+		openapi.SessionOptionTagSelector:         "env=prd",
 	}
 
 	baseline := models.NewSessionOption()

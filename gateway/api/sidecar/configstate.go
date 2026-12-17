@@ -19,6 +19,36 @@ const (
 	configStateUnknown    = "unknown"
 )
 
+// StatusWaiting and StatusConnected complete the config states into the
+// Sidecars page badge (webapp_v2/src/pages/Sidecars/status.js).
+const (
+	StatusWaiting   = "waiting"
+	StatusConnected = "connected"
+)
+
+// Statuses lists every value Status returns.
+var Statuses = []string{
+	configStateApplied, configStateApplying, configStateNotApplied, configStateRefused,
+	configStateNotServed, configStateRestart, configStateUnknown, StatusWaiting, StatusConnected,
+}
+
+// Status is the Sidecars page badge, in the page's order.
+func Status(s models.Sidecar, now time.Time) string {
+	state := configState(s, now)
+	switch {
+	case state == configStateRefused || state == configStateNotServed:
+		return state
+	case s.LastSeenAt == nil:
+		return StatusWaiting
+	case state == "":
+		return StatusConnected
+	}
+	return state
+}
+
+// UsesConfigFile reports a sidecar that runs its own config file.
+func UsesConfigFile(s models.Sidecar) bool { return usesConfigFile(s.Configuration) }
+
 // applyGrace is how long a served revision may go unreported before the
 // sidecar is read as not having applied it: one heartbeat to take the
 // document, one to report it, and slack for a slow tick.

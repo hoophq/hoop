@@ -2,13 +2,17 @@ package analyzer
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/hoophq/hoop/sidecar/inspect"
 	"github.com/hoophq/hoop/sidecar/policy"
@@ -257,9 +261,9 @@ type Config struct {
 	// expensive.
 	Trigger Trigger
 
-	// Message overrides the model's Title in the denial the user reads.
-	// Empty uses the Title, which is the more useful default: it tells the
-	// developer what the classifier objected to.
+	// Message overrides the model's Title and Explanation in the denial the
+	// user reads. Empty uses them, which is the more useful default: it
+	// tells the developer what the classifier objected to.
 	Message string
 
 	// Guidance replaces the default risk guidance in the system prompt.
@@ -385,10 +389,16 @@ type Config struct {
 	// a level needs a Provider that is a ToolCaller.
 	Rules map[RiskLevel]LevelRules
 
-	// CompileGuardrail compiles one guardrail, existing or AI-created, the
-	// way the lane compiles a config rule. Nil uses policy.NewRules, which
-	// refuses a pii rule.
+	// CompileGuardrail compiles one guardrail the AI creates, the way the
+	// lane compiles a config rule. Nil uses policy.NewRules, which refuses
+	// a pii rule.
 	CompileGuardrail func(policy.Rule) (policy.Evaluator, error)
+
+	// CompileLibraryGuardrail compiles one existing guardrail a level
+	// offers. Nil uses CompileGuardrail. Apart because a library rule is
+	// not new authoring: the lane may compile it as it always has, while a
+	// created rule gets every check a rule written today gets.
+	CompileLibraryGuardrail func(policy.Rule) (policy.Evaluator, error)
 
 	// CompileMask compiles one data masking rule, existing or AI-created,
 	// the way the lane compiles a config rule. Required when a level has
@@ -471,7 +481,7 @@ type Evaluator struct {
 	budgetLogged sync.Once
 	onBudget     func()
 
-	facts *ttlCache[inspect.TableFacts]
+	facts *ttlCache[tableEntry]
 	plans *ttlCache[planEntry]
 }
 
@@ -585,7 +595,7 @@ func New(cfg Config) (*Evaluator, error) {
 		reviewPoll:   reviewPoll,
 		retryBase:    retryBase,
 		retryCap:     retryCap,
-		facts:        newTTLCache[inspect.TableFacts](checkCacheSize, checkTTL),
+		facts:        newTTLCache[tableEntry](checkCacheSize, checkTTL),
 		plans:        newTTLCache[planEntry](checkCacheSize, checkTTL),
 	}, nil
 }
@@ -617,7 +627,7 @@ func (e *Evaluator) TelemetryStage() (telemetry.Stage, string) {
 // The facts it establishes travel the other way, as a policy.Finding the
 // Chain carries to whatever decides next. That hop is the entire connection
 // between the model and OPA: neither has any idea the other exists.
-func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext) policy.Verdict {
+func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext) (out policy.Verdict) {
 	// The provider call runs under ConnCtx's VALUES and not its
 	// cancellation: the stage span rides to the model endpoint as a
 	// traceparent, while the deadline stays the configured timeout, as
@@ -637,9 +647,24 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	}
 
 	level, action := RiskLevel(""), Action("")
-	if status == StatusOK || status == StatusCached {
+	if status == StatusOK || status == StatusCached || status == StatusModelRefused {
 		level = res.RiskLevel
 		action = e.cfg.Actions.actionFor(level)
+	}
+	owns := ownsTrail(ec, level, status == StatusModelRefused)
+	if status == StatusModelRefused {
+		if e.refusalLoosens(level, action) {
+			action = ActionBlock
+		}
+		if action == ActionDefer && e.failsClosed() && ec != nil {
+			ec.DecisionRequired = Source
+		}
+		// The proxy logs the refusal, as it did when it was an error.
+		defer func() {
+			if refusalOf(out.Err) == nil {
+				out.Err = errors.Join(out.Err, c.err)
+			}
+		}()
 	}
 	switch {
 	case status == StatusRefused:
@@ -649,13 +674,23 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	default:
 		e.observe(status, level, action)
 	}
-	e.report(ec, status, level)
+	e.report(ec, findingStatus(status), statusReason(status), level, res.refusal)
 	// The trail's ai_status is the folded one, not this evaluation's own.
 	// Chain merges annotations last-write-wins, so writing our own word
 	// would let a second analyzer that answered overwrite a first one's
 	// throttling or outage, leaving the record at "ok" while the policy
 	// was told "unavailable".
 	trail := trailStatus(ec, status)
+	if !owns && trail == StatusModelRefused {
+		// The trail names the analyzer that refused, as its title and level do.
+		if rule, ok := ec.Annotations[MetadataAIRule]; ok {
+			defer func() {
+				if out.Annotations != nil {
+					out.Annotations[MetadataAIRule] = rule
+				}
+			}()
+		}
+	}
 
 	switch status {
 	case StatusRefused:
@@ -711,10 +746,22 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	// verdict, and a session whose risk only ever showed up on denials
 	// would report clean right up until something got blocked.
 	//
-	// Title and explanation stay OUT of the trail: they are model prose,
-	// audit redaction does not reach Metadata, and a model that quotes the
-	// statement back would write the value into the record verbatim.
+	// Title and explanation are model prose that can quote the statement: a
+	// sink that redacts statements drops the explanation (audit.SinkOptions).
 	notes := e.notes(trail, string(level), string(action))
+	if owns {
+		var prior map[string]string
+		if ec != nil {
+			prior = ec.Annotations
+		}
+		e.record(notes, c, prior)
+		if ec != nil && level.rank() == RiskLevel(prior[MetadataRiskLevel]).rank() {
+			// A refusal at the level another analyzer set: the merge keeps
+			// the incumbent's action on a tie, so this clears it.
+			delete(ec.Annotations, MetadataRiskLevel)
+			delete(ec.Annotations, MetadataAction)
+		}
+	}
 
 	if action == ActionHandoff {
 		// risk_action stays ai-handoff; the decision and its reason ride
@@ -759,17 +806,56 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	}
 
 	e.denied.Add(1)
-	msg := e.cfg.Message
-	if msg == "" {
-		msg = res.Title
-	}
-	if msg == "" {
-		msg = "refused by risk analysis"
-	}
-	v := policy.Deny(e.cfg.Rule, msg)
+	v := policy.Deny(e.cfg.Rule, e.denyMessage(c))
 	v.Source = policy.SourceAnalyzer
 	v.Annotations = notes
+	v.Detail = e.blockDetail(c)
 	return v
+}
+
+// denyMessage is the lane's message, else the model's title for the content
+// it read, else fixed text: a verdict cached from other values can quote them.
+func (e *Evaluator) denyMessage(c classified) string {
+	switch {
+	case e.cfg.Message != "":
+		return e.cfg.Message
+	case c.judgedTitle() != "":
+		return c.judgedTitle()
+	}
+	return "refused by risk analysis"
+}
+
+// judgedTitle is the model's title for the content it read. A verdict cached
+// from other values has none, so no agent or client reads their values.
+func (c classified) judgedTitle() string {
+	if c.res.Title == "" || !c.judgedHere() {
+		return ""
+	}
+	return c.res.Title
+}
+
+const maxDetailBytes = 1024
+
+// blockDetail is the explanation a block sends to the client: one line, no
+// control or format characters (bidi, zero width). Empty when the lane sets
+// its own message, or when the verdict is cached from content with other
+// values.
+func (e *Evaluator) blockDetail(c classified) string {
+	if e.cfg.Message != "" || !c.judgedHere() {
+		return ""
+	}
+	s := strings.Join(strings.FieldsFunc(c.res.Explanation, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	}), " ")
+	if len(s) <= maxDetailBytes {
+		return s
+	}
+	const cutMark = "..."
+	cut := maxDetailBytes - len(cutMark)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + cutMark
 }
 
 // requestApproval holds a statement under its approver: the approval agent
@@ -789,7 +875,9 @@ func (e *Evaluator) requestApproval(stmt inspect.Statement, ec *policy.EvalConte
 	}
 	switch approver {
 	case ApproverAIAgent:
-		return e.requestAgentApproval(ctx, stmt, ec, notes, level, c.res, c.text, agentPrompt)
+		res := c.res
+		res.Title = c.judgedTitle()
+		return e.requestAgentApproval(ctx, stmt, ec, notes, level, res, c.text, agentPrompt)
 	case ApproverHuman:
 		ctx = withFiledPrincipal(withFiledLevel(ctx, level), principal(ec))
 	}
@@ -823,28 +911,37 @@ func connContext(ec *policy.EvalContext) context.Context {
 // ANNOTATION is a separate channel that keeps the highest seen; the audit
 // record still shows the high while the policy is told that this source
 // could not finish.
-func (e *Evaluator) report(ec *policy.EvalContext, status string, level RiskLevel) {
+//
+// A model refusal wins over every other finding, in either order, and carries
+// refusal_category beside its level. It stands for high, so the policy reads
+// the strictest answer; a skipped or degraded rule must not hide it.
+func (e *Evaluator) report(ec *policy.EvalContext, status, reason string, level RiskLevel, refusal *RefusalError) {
 	if ec == nil {
 		return
 	}
 	f := policy.Finding{
 		Source: Source,
 		Rule:   e.cfg.Rule,
-		Status: findingStatus(status),
-		Reason: statusReason(status),
+		Status: status,
+		Reason: reason,
 	}
 	if level != "" {
 		f.Values = map[string]any{"risk_level": string(level)}
+		if refusal != nil {
+			f.Values["refusal_category"] = refusal.categoryValue()
+		}
 	}
 
 	if prev, ok := ec.Finding(Source); ok {
 		switch {
+		case prev.Reason == StatusModelRefused:
+			f = prev
+		case reason == StatusModelRefused:
 		case policy.FindingRank(prev.Status) > policy.FindingRank(f.Status):
 			f = prev
-		case policy.FindingRank(prev.Status) == policy.FindingRank(f.Status):
-			if prevLevel(prev).rank() >= level.rank() {
-				f = prev
-			}
+		case policy.FindingRank(prev.Status) == policy.FindingRank(f.Status) &&
+			prevLevel(prev).rank() >= level.rank():
+			f = prev
 		}
 		if !f.Answered() {
 			f.Values = nil
@@ -894,6 +991,63 @@ func (e *Evaluator) notes(status, level, action string) map[string]string {
 	return notes
 }
 
+const maxTitleBytes = 256
+
+var recordKeys = []string{
+	MetadataAITitle, MetadataAIExplanation,
+	MetadataResourceCheck, MetadataResourceCheckStatus, MetadataResourceCheckMS, MetadataResourceCheckReason,
+}
+
+// recordProse redacts the model's title and reasoning for the trail with
+// Config.RecordRedact, as the agents' prose. Without it the trail keeps neither.
+func (e *Evaluator) recordProse(res *Result) {
+	redact := e.cfg.RecordRedact
+	if redact == nil {
+		return
+	}
+	if res.Title != "" {
+		res.recordTitle = Truncate(redact(res.Title), maxTitleBytes)
+	}
+	if res.Explanation != "" {
+		res.recordExplanation = Truncate(redact(res.Explanation), maxAgentReasonBytes)
+	}
+}
+
+// record adds the model's title and reasoning and the resource check. A key
+// that an earlier analyzer wrote and this one does not is blanked, so the
+// trail holds one decision.
+func (e *Evaluator) record(notes map[string]string, c classified, prior map[string]string) {
+	vals := make(map[string]string, len(recordKeys))
+	if (c.res.recordTitle != "" || c.res.recordExplanation != "") && c.judgedHere() {
+		if c.res.recordTitle != "" {
+			vals[MetadataAITitle] = c.res.recordTitle
+		}
+		if c.res.recordExplanation != "" {
+			vals[MetadataAIExplanation] = c.res.recordExplanation
+		}
+	}
+	c.check.write(vals)
+	for _, k := range recordKeys {
+		if v, ok := vals[k]; ok {
+			notes[k] = v
+		} else if _, ok := prior[k]; ok {
+			notes[k] = ""
+		}
+	}
+}
+
+// ownsTrail reports whether this evaluation's title, rule and action describe
+// the statement: its level replaces the one on it, by the rule of
+// policy.mergeAnnotations, or it is a refusal at a level no refusal set.
+func ownsTrail(ec *policy.EvalContext, level RiskLevel, refused bool) bool {
+	if ec == nil {
+		return true
+	}
+	prior := RiskLevel(ec.Annotations[MetadataRiskLevel]).rank()
+	return level.rank() > prior ||
+		refused && level.rank() == prior && ec.Annotations[MetadataAIStatus] != StatusModelRefused
+}
+
 // wanted reports whether this statement should be classified.
 //
 // A gate-phase policy that named this source overrides the configured trigger
@@ -921,6 +1075,19 @@ type classified struct {
 	// key is the cache key of an ok or cached classification. The
 	// hand-off decisions live on its entry.
 	key string
+
+	check checkRecord
+
+	// memo is the connection's prepared-statement memo, nil for other
+	// statements. It keys on the database and the exact text, not the shape.
+	memo    *cache
+	textKey string
+}
+
+// judgedHere reports that the model read this content, not other values
+// that share its cache entry.
+func (c classified) judgedHere() bool {
+	return c.res.judged == sha256.Sum256([]byte(c.text))
 }
 
 // classify runs the trigger, cache, budget and provider for one statement.
@@ -943,6 +1110,13 @@ func (e *Evaluator) classify(
 	}
 	builder, ok := BuilderFor(stmt.Protocol)
 	if !ok {
+		return classified{}
+	}
+	switch stmt.Metadata[inspect.MetadataPrepared] {
+	case inspect.PreparedRelease:
+		preparedMemo(e, stmt, ec).unpin(preparedKey(e.promptKey, stmt))
+		return classified{}
+	case inspect.PreparedReset:
 		return classified{}
 	}
 
@@ -974,12 +1148,22 @@ func (e *Evaluator) classify(
 	}
 
 	cacheKey := e.promptKey + ":" + content.CacheKey
-	if block := e.resourceBlock(ctx, stmt, ec); block != "" {
+	memo, textKey := preparedMemo(e, stmt, ec), preparedKey(e.promptKey, stmt)
+	block, check := e.resourceBlock(ctx, stmt, ec)
+	if block != "" {
 		text += "\n\n" + block
 		cacheKey += ":" + fingerprint(block)
+		memo = nil
+	}
+	if stmt.Metadata[inspect.MetadataPrepared] == inspect.PreparedPrepare {
+		memo.pin(textKey)
+	}
+	if res, hit := memo.get(textKey); hit {
+		return classified{res: res, text: text, status: StatusCached, key: cacheKey, memo: memo, textKey: textKey, check: check}
 	}
 	if cached, hit := e.cache.get(cacheKey); hit {
-		return classified{res: cached, text: text, status: StatusCached, key: cacheKey}
+		memo.put(textKey, cached)
+		return classified{res: cached, text: text, status: StatusCached, key: cacheKey, memo: memo, textKey: textKey, check: check}
 	}
 	// Reserve a slot atomically, against max_calls and the rate together.
 	//
@@ -1012,13 +1196,23 @@ func (e *Evaluator) classify(
 	defer cancel()
 
 	res, err := e.call(callCtx, text)
+	if r := refusalOf(err); r != nil {
+		// Not cached: the next statement of this shape asks the model again.
+		ref := refusalResult(r, RiskHigh)
+		ref.judged = sha256.Sum256([]byte(text))
+		return classified{res: ref, text: text, status: StatusModelRefused, err: err, check: check}
+	}
 	if err != nil {
 		e.errs.Add(1)
 		return classified{status: StatusError, err: err}
 	}
 
-	e.cache.put(cacheKey, *res)
-	return classified{res: *res, text: text, status: StatusOK, key: cacheKey}
+	r := *res
+	r.judged = sha256.Sum256([]byte(text))
+	e.recordProse(&r)
+	e.cache.put(cacheKey, r)
+	memo.put(textKey, r)
+	return classified{res: r, text: text, status: StatusOK, key: cacheKey, memo: memo, textKey: textKey, check: check}
 }
 
 // failure renders a classification error according to the fail mode.
@@ -1036,7 +1230,7 @@ func (e *Evaluator) classify(
 // UnavailableMessage starts every such denial, so a client (the CLI demo's
 // tour) can tell it from a rule's.
 func (e *Evaluator) failure(err error) policy.Verdict {
-	if e.cfg.FailOpen && !e.holds {
+	if !e.failsClosed() {
 		return policy.Verdict{Err: err}
 	}
 	msg := UnavailableMessage + "; denying"
@@ -1051,6 +1245,20 @@ func (e *Evaluator) failure(err error) policy.Verdict {
 		Source:  policy.SourceAnalyzer,
 		Err:     err,
 	}
+}
+
+// failsClosed reports that failure denies.
+func (e *Evaluator) failsClosed() bool {
+	return !e.cfg.FailOpen || e.holds
+}
+
+// refusalLoosens reports that a refusal under action would forward what
+// failure denies. A hand-off reads as its fail-safe: no agent is asked.
+func (e *Evaluator) refusalLoosens(level RiskLevel, action Action) bool {
+	if h := e.handoffs[level]; action == ActionHandoff && h != nil {
+		action = h.failSafe()
+	}
+	return (action == ActionAllow || action == ActionWarn) && e.failsClosed()
 }
 
 // denyUnclassified refuses a statement no level could be established for, on

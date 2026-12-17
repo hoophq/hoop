@@ -59,25 +59,24 @@ Gateway backend (port 8009)
 ### Routes and gates
 
 One product: the gateway. `src/modes/gateway.jsx` holds the shell a page renders in and the
-three CLJS leaves `/`, `/onboarding/*`, `/*`. The per-org `experimental.agents` flag gates
+CLJS leaf `/*`. The per-org `experimental.agents` flag gates
 the agent pages. Rule forms come in an agent and a sidecar variant, chosen in `Router.jsx`
 with `<ByRuleTraffic>`. See `CLAUDE.md`, "Routing, gates and roles".
 
 ### Routing Split (Router.jsx)
 
-The three product leaves `/`, `/onboarding/*` and `/*` are CLJS.
+`/*` is the CLJS leaf. `/` goes to `/client`; an unknown `/onboarding/*` path goes to `/onboarding`.
 
 | Route | Handler | Status |
 |-------|---------|--------|
 | `/sidecars`, `/sidecars/connect`, `/sidecars/new`, `/sidecars/:id` | React | Done — control plane fleet on `/api/sidecars` (list, connect/create wizard with the one-time token, details) |
 | `/reviews`, `/reviews/:sessionId` | React | Placeholder (control plane page; `NotImplemented`) |
 | `/organization/users` | React | Done — with free-form groups |
+| `/sessions` | React (`experimental.sessions_react`, on by default; off → CLJS) | Done (DES-261) — source and verdict per row, filters in the URL. No ID search or Workflow filter yet |
 | `/login` | React | Done |
-| `/register` | React | Done (local auth signup) |
-| `/signup` | React | Done (IDP org setup) |
-| `/setup` | React | Done |
-| `/auth/callback` | React | Done |
-| `/signup/callback` | React | Done (IDP signup callback) |
+| `/register`, `/signup` | React | Redirect to `/setup` |
+| `/setup` | React | Done (first admin; `/login` once the instance has a user) |
+| `/auth/callback`, `/signup/callback` | React | Done |
 | `/agents` | React | Done |
 | `/agents/new` | React | Done |
 | `/settings/infrastructure` | React | Done |
@@ -90,19 +89,22 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS.
 | `/settings/attributes/new` | React | Done |
 | `/settings/attributes/edit/:name` | React | Done |
 | `/compliance-packs` | React | Done (`/settings/protection-rules` redirects here) |
-| `/onboarding/protection-rules` | React | Done (chrome-less, above the `/onboarding/*` splat) |
-| `/onboarding/aws-connect` | React | Done (ENG-920). The AWS discovery wizard, chrome-less, above the `/onboarding/*` splat |
-| `/integrations/aws-connect`, `/integrations/aws-connect/setup` | React | Done (ENG-920). Jobs page and the wizard. The CLJS panels stay until ENG-922 |
+| `/onboarding` | React | Done (ENG-919). Sends an admin of an org with no connection to the protection rules or the setup, everyone else to `/client` |
+| `/onboarding/protection-rules` | React | Done (chrome-less) |
+| `/onboarding/setup`, `/onboarding/setup/agent`, `/onboarding/setup/resource`, `/onboarding/resource-providers` | React | Done (ENG-919). The Agent check, the catalog with the demo, the wizard with its steps on the left |
+| `/onboarding/aws-connect` | React | Done (ENG-920). The AWS discovery wizard, chrome-less |
+| `/integrations/aws-connect`, `/integrations/aws-connect/setup` | React | Done (ENG-920). Jobs page and the wizard |
 | `/settings/audit-logs` | React | Done |
 | `/settings/experimental` | React | Done |
-| `/organization/users` | React | Done |
 | `/features/data-masking` | React | Done |
 | `/features/data-masking/new` | React | Done |
 | `/features/data-masking/edit/:id` | React | Done |
 | `/roles/:connectionName/configure` | React | Done |
-| `/resources` | React | Done (ENG-911). The CLJS `:resources` panel stays until ENG-922, so a rollback reverts the route |
-| `/resources/new?type=<catalog id>` | React per family | ENG-913: metadata-driven types and dev envs; ENG-914: SSH, TCP, Linux VM, HTTP proxy; ENG-915: Claude Code, MCP, MCP Gateway (`REACT_SETUP_SUBTYPES` in `pages/Resources/Setup/catalog.js`). `modes/ByResourceSetup` renders the CLJS wizard for every other type, and a stable page for the MCP OAuth popup return (`?mcp_oauth=`) |
-| `/resources/configure/:resourceName` | React | Done (ENG-912). The CLJS `:configure-resource` panel stays until ENG-922 |
+| `/resources` | React | Done (ENG-911) |
+| `/resources/new?type=<catalog id>` | React per family | ENG-913: metadata-driven types and dev envs; ENG-914: SSH, TCP, Linux VM, HTTP proxy; ENG-915: Claude Code, MCP, MCP Gateway (`REACT_SETUP_SUBTYPES` in `pages/Resources/Setup/catalog.js`). `modes/ByResourceSetup` renders a message for every other type, and a stable page for the MCP OAuth popup return (`?mcp_oauth=`) |
+| `/resources/:resourceName/add-role` | React | Done (ENG-917, ENG-1427). A subtype with no form of its own gets the metadata form, or no credentials |
+| `/resources/configure/:resourceName` | React | Done (ENG-912) |
+| `/resource-catalog` | React | Done (ENG-918) |
 | `/rulepacks` | React | Done (gated by `experimental.rulepacks`) |
 | `/rulepacks/:id` | React | Done (gated by `experimental.rulepacks`) |
 | `/features/event-routing` | React | Done |
@@ -113,11 +115,16 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS.
 | `/ai-agents-identities/new` | React | Done |
 | `/ai-agents-identities/created` | React | Done |
 | `/ai-agents-identities/:id/configure` | React | Done |
+| `/features/runbooks/setup` | React | Done (ENG-1312). `?tab=configurations` opens the Configurations tab (the CLJS runner links to it). A saved Git secret never fills an input |
+| `/features/runbooks/rules/new`, `/features/runbooks/rules/edit/:ruleId` | React | Done (ENG-1312) |
 | `/jira-templates` | React | Done |
 | `/jira-templates/new` | React | Done |
 | `/jira-templates/edit/:id` | React | Done |
 | `/settings/jira` | React | Done — absorbed into `/jira-templates?tab=configuration` |
 | `/integrations/slack` | React | Done — `GatewaySlack` |
+| `/slack/user/new/:slackId`, `/slack/organization/new` | React | Done (ENG-1315). The Slack app opens them after it links a user or a workspace |
+| `/upgrade-plan` | React | Done (ENG-1315) |
+| `/logout`, `/idplogin` | React | Done (ENG-1315). Public routes. `useAuthStore.signOut()` is the CLJS `:auth->logout`; the `:logout-hoop` bidi entry stays: CLJS navigates to it |
 | `/integrations/webhooks` | React | Done |
 | `/guardrails` | React | Done |
 | `/guardrails/new` | React | Done |
@@ -134,7 +141,7 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS.
 | `/plugins/manage/jira` | React (redirect) | Done — legacy URL → `/jira-templates?tab=configuration` |
 | `/plugins/manage/slack` | React (redirect) | Done — legacy URL → `/integrations/slack` |
 | `/plugins/manage/webhooks` | React (redirect) | Done — legacy URL → `/integrations/webhooks` |
-| `/`, `/onboarding/*`, `/*` (catch-all) | Product leaves (`modes/`) | ClojureApp (CLJS), ongoing — see `MIGRATION_ROADMAP.md` for the wave plan |
+| `/*` (catch-all) | Product leaf (`modes/`) | ClojureApp (CLJS), ongoing — see the Linear project "Retire the ClojureScript webapp" |
 
 ---
 
@@ -150,33 +157,24 @@ The three product leaves `/`, `/onboarding/*` and `/*` are CLJS.
 ### All CLJS Routes (what still lives in the old app)
 
 ```
-/                             home (redirects to onboarding)
-/onboarding/*                 first-run setup (except /onboarding/protection-rules and /onboarding/aws-connect → React)
-/sessions, /sessions/filtered, /sessions/:id
+/sessions (with experimental.sessions_react off), /sessions/filtered, /sessions/:id
 /workflows/:correlation-id
-/resources/new (types outside REACT_SETUP_SUBTYPES), /resources/:id/add-role
-/resource-catalog
 /provisioning
 /features/machine-identities/*   (decision gate vs React /ai-agents-identities)
-/features/runbooks/setup, /features/runbooks/rules/*
-/plugins/*  (jira manage + review details only — slack/webhooks moved to React at /integrations/*)
 /integrations/authentication
 /client (SQL editor)
 /runbooks (runner)
-/slack/user/new/:id, /slack/organization/new
-/upgrade-plan
-/idplogin, /logout
 ```
 
-Dead bidi entries (route exists, panel deleted — cleanup planned in
-`MIGRATION_ROADMAP.md` Track A): `/404`, `/hoop-app`, `/plugins/manage/jira`
-(hangs on an infinite spinner today), `/plugins/reviews/:review-id`,
-`/features/runbooks/edit/:connection-id`.
+`scripts/dev/check-cljs-routes.py` fails when CLJS names a bidi route that
+`routes.cljs` does not define: bidi returns `nil` for it, so the link or
+navigation fails silently. CI does not run it: run it after you delete a bidi
+entry or a CLJS namespace.
 
-Shadowed bidi entries (route + panel both alive but React matching first):
-`:resources` and `:configure-resource`, kept until ENG-922. ENG-910 deleted
-the `:configure-role` panel with `resources/configure_role/`; its bidi entry
-stays because those two shadowed panels still name it.
+The Resources, Onboarding and AWS Connect panels are deleted. Their bidi entries `:resources`,
+`:configure-resource`, `:configure-role`, `:resource-catalog`,
+`:integrations-aws-connect`, `:onboarding` and `:onboarding-setup` stay because
+CLJS still names them.
 
 `/guardrails/*` lost its CLJS pages in EVL-147; `/features/access-control/*`
 and `/features/access-request/*` lost theirs in EVL-184;
@@ -209,7 +207,9 @@ cleaned up differently, and the difference matters:
   reads from `services/accessRequests.js`.
 
 Kept bidi entries whose panel was deleted because CLJS code still navigates to
-them: `/guardrails` (`:guardrails`), `/guardrails/new` (`:create-guardrail`),
+them: `/` (`:home`: the default panel and the CLJS sidebar), `/login`
+(`:login-hoop`) and `/logout` (`:logout-hoop`: `:auth->logout` and the 401
+handler in `http/request.cljs`), `/guardrails` (`:guardrails`), `/guardrails/new` (`:create-guardrail`),
 `/features/ai-session-analyzer` (`:ai-session-analyzer`) and
 `/features/ai-session-analyzer/rules/new`
 (`:create-ai-session-analyzer-rule`). React renders all four, but
@@ -231,9 +231,9 @@ sub, which resource setup/configure and the activation journey still consume.
 | Confirmation Dialog | `components/dialog.cljs` | 🔶 Partial — `components/ConfirmDialog` exists (ENG-911); older pages still build ad-hoc confirmations |
 | Page loader | Re-frame `:page-loader-status` | ✅ Yes — `components/PageLoader` |
 | Native client access + draggable card | `connections/native_client_access/`, `components/draggable_card.cljs` | ✅ Yes — `features/NativeConnections/` drawer + `stores/useNativeAccessStore`. The draggable card is replaced by the drawer plus an active-session badge on the header button. CLJS stands down via `react-shell?`; the namespaces are deleted in a follow-up once the drawer has baked |
-| org-migration dialog | `features/users/views/org_migration_dialog.cljs` | ❌ Not yet (roadmap Wave 3) |
-| Sentry / Clarity / Segment `track()` | `events/tracking.cljs`, `events/clarity.cljs`, `events/segment.cljs` | ❌ CLJS-only today — React has Segment `identify()` + Intercom only (roadmap Parity track) |
-| Clipboard copy/cut blocking | `events/clipboard.cljs` | 🔶 Partial — React hides copy buttons but has no document-level listeners (roadmap Parity track) |
+| org-migration dialog | `features/users/views/org_migration_dialog.cljs` | ✅ Yes — `features/OrgInvitationDialog`, mounted in `GatewayLayout` (ENG-1317). CLJS under the shell no longer renders its copy |
+| Sentry / Clarity / Segment `track()` | `events/tracking.cljs`, `events/clarity.cljs`, `events/segment.cljs` | ✅ Yes — `services/sentry.js` and `services/clarity.js`, started by `useUserStore.initMonitoring` (ENG-1317); `track()` in `services/analytics.js`. CLJS under the shell starts no Sentry client |
+| Clipboard copy/cut blocking | `events/clipboard.cljs` | ✅ Yes — `hooks/useClipboardBlock`, mounted in `App.jsx` (ENG-1317). CLJS under the shell adds no listeners |
 
 ---
 
@@ -271,18 +271,18 @@ blocks"); full props in `COMPONENTS.md`.
   Native Connections button with an active-session badge, and the user menu that moved
   out of the sidebar footer. `AppShell` runs `layout="alt"`; the header renders on React
   routes and on the ClojureApp catch-all alike
-- Native Connections drawer (EVL-171 / roadmap B4.0) — `features/NativeConnections/`,
+- Native Connections drawer (EVL-171) — `features/NativeConnections/`,
   the single surface for native access. Lists every natively-connectable role, runs the
   duration → credentials → countdown → disconnect flow inline, and reads live sessions
   from `GET /connection-credentials` instead of localStorage
 - CommandPalette (cmd+k / Spotlight) — fully functional with search and connection actions
 - Sidebar — collapsible, persists state, synced with CLJS sidebar hiding via `window.__hoopReactShellPresent`
-- Auth pages — Login, Register (local), Signup (IDP org setup), Setup, Callback, SignupCallback
+- Auth pages — Login, Setup, Callback
 - Agents page (list + create wizard)
 - Configure Role page (`/roles/:connectionName/configure`) — write-only credentials, four tabs (Details, Credentials, Terminal Access, Native Access). Backward-compat Review section deliberately omitted. Carries the CLJS features added after the migration started: `application/ssh-local` (proxy/local Connection Type radio in the SSH renderer, PR #1576), the Google Vertex AI provider for `httpproxy/claude-code` (PR #1560, gated by `experimental.claude_code_vertex`) and IAM federation for `custom/bigquery` (ENG-910).
 - Settings pages — Infrastructure, License, API Keys, Attributes, Protection Rules, Audit Logs, Experimental
-- Organization Users, Rulepacks (flag-gated), Event Routing, Data Masking, AI Agents Identities, Jira Templates (incl. the Jira integration Configuration tab)
-- Onboarding Protection Rules (`/onboarding/protection-rules`) and the AWS Connect wizard (`/onboarding/aws-connect`); the rest of `/onboarding/*` is still CLJS
+- Organization Users, Rulepacks (flag-gated), Event Routing, Data Masking, AI Agents Identities, Jira Templates (incl. the Jira integration Configuration tab), Runbooks Setup (rules and Git repositories; the CLJS panels stay until ENG-1320)
+- Onboarding (`/onboarding/*`): the entry check, Protection Rules, the Agent check, the catalog with the demo, the resource wizard, the providers and the AWS Connect wizard
 - AWS Connect (`/integrations/aws-connect`, `/integrations/aws-connect/setup`)
 - Toast/snackbar parity — `utils/snackbar.jsx` + `Toast.jsx` (same sonner library as CLJS)
 - Page loaders (`PageLoader`, `AuthPageLoader`)
@@ -294,13 +294,11 @@ blocks"); full props in `COMPONENTS.md`.
 
 ### In Progress / Known Gaps 🔄
 - Older pages build ad-hoc confirmations instead of `components/ConfirmDialog`
-- Sentry, MS Clarity, Segment `track()`, document-level clipboard blocking and the org-migration dialog exist only in CLJS
 
 ### Migration order
 
-The full wave plan (remaining pages, dead-CLJS cleanup batches, parity items,
-bundle-removal endgame) lives in **`MIGRATION_ROADMAP.md`**. Update that file — not
-this section — when scheduling migration work.
+The remaining work, in order, is the Linear project "Retire the ClojureScript webapp". Schedule migration work
+there, not in this file.
 
 ---
 

@@ -1,0 +1,4 @@
+/* A row opens the Session details, as in the legacy list. */
+.row {
+  cursor: pointer;
+}

@@ -5,9 +5,11 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/hoophq/hoop/common/log"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/storagev2"
+	"github.com/hoophq/hoop/gateway/telemetry"
 )
 
 // ResourceType identifies the kind of resource being audited.
@@ -141,6 +143,7 @@ func (e *Event) Log(c *gin.Context) {
 
 	ctx := storagev2.ParseContext(c)
 	row := &models.SecurityAuditLog{
+		ID:                     uuid.New(),
 		OrgID:                  ctx.OrgID,
 		ActorSubject:           ctx.UserID,
 		ActorEmail:             ctx.UserEmail,
@@ -158,16 +161,38 @@ func (e *Event) Log(c *gin.Context) {
 	}
 	if err := models.CreateSecurityAuditLog(row); err != nil {
 		log.Errorf("security audit log write failed: %v", err)
+		return
 	}
+	exportRow(row, c.FullPath())
+}
+
+// exportRow copies a written row to the OTLP collector, when audit log
+// records are on. route is the request's route template. The row's email,
+// name, client IP, raw path, payload and error text stay here.
+func exportRow(row *models.SecurityAuditLog, route string) {
+	telemetry.AuditRecord(telemetry.AuditEntry{
+		ID:           row.ID.String(),
+		Time:         row.CreatedAt,
+		OrgID:        row.OrgID,
+		ActorSubject: row.ActorSubject,
+		ResourceType: row.ResourceType,
+		Action:       row.Action,
+		Method:       row.HttpMethod,
+		Route:        route,
+		Status:       row.HttpStatus,
+		Success:      row.Outcome,
+	})
 }
 
 // LogFromMiddleware is the new API for recording audit logs from the middleware.
 // It captures HTTP request/response details automatically and writes the audit log asynchronously.
+// httpRoute is the route template (gin's FullPath), for the OTLP copy only.
 func LogFromMiddleware(
 	ctx *storagev2.Context,
 	httpMethod string,
 	httpStatus int,
 	httpPath string,
+	httpRoute string,
 	clientIP string,
 	resourceType ResourceType,
 	action Action,
@@ -194,6 +219,7 @@ func LogFromMiddleware(
 
 	// Create audit log entry
 	row := &models.SecurityAuditLog{
+		ID:                     uuid.New(),
 		OrgID:                  ctx.OrgID,
 		ActorSubject:           ctx.UserID,
 		ActorEmail:             ctx.UserEmail,
@@ -214,6 +240,8 @@ func LogFromMiddleware(
 	go func() {
 		if err := models.CreateSecurityAuditLog(row); err != nil {
 			log.Errorf("security audit log write failed: %v", err)
+			return
 		}
+		exportRow(row, httpRoute)
 	}()
 }

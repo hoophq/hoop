@@ -48,6 +48,10 @@ type Verdict struct {
 	// leaking rule internals.
 	Message string
 
+	// Detail reaches the end user after Message when Denied. The audit
+	// trail never records it.
+	Detail string
+
 	// Rule identifies which rule produced a denial, for audit correlation.
 	// Empty on allow.
 	Rule string
@@ -130,6 +134,18 @@ func Deny(rule, msg string) Verdict {
 // DenyRule is Deny for a local rule: the rule's type is the source.
 func DenyRule(rule Rule, msg string) Verdict {
 	return Verdict{Denied: true, Message: msg, Rule: rule.Name, Source: string(rule.Type)}
+}
+
+// DenialText is a denial's message and detail on one line, for an error
+// frame with one text field.
+func DenialText(message, detail string) string {
+	switch {
+	case detail == "":
+		return message
+	case message == "":
+		return detail
+	}
+	return message + ": " + detail
 }
 
 // Evaluator produces a verdict for a statement. Rules and OPAClient both
@@ -222,8 +238,17 @@ type EvalContext struct {
 	// nothing itself, it is measured from outside.
 	Telemetry telemetry.StageRecorder
 
+	// DecisionRequired names a producer that deferred a statement its own
+	// lane denies on failure. The decide phase then forwards it only on an
+	// explicit decision, whatever its fail_open says.
+	DecisionRequired string
+
 	// ResourceCheck is nil when the lane's codec has no check.
 	ResourceCheck ResourceChecker
+
+	// Conn is what evaluators keep for the connection between its
+	// statements. Nil keeps nothing.
+	Conn *ConnState
 
 	// review is the hold a producer asked for, run by the outermost Chain
 	// after every evaluator allowed (ADR-0030). depth is how many Chains
@@ -297,9 +322,8 @@ type Finding struct {
 	// Status is one of the Finding* constants. Always set.
 	Status string `json:"status"`
 
-	// Reason narrows a non-ok Status where the producer has something
-	// useful to say: which budget, which limit. Free text for a human,
-	// never load-bearing for a policy.
+	// Reason narrows a Status with a token from the producer's documented
+	// set: which budget, which limit, or model_refused. A policy may match it.
 	//
 	// NOT omitempty, deliberately. An undefined reference makes the whole
 	// Rego rule undefined, so `sprintf("...", [f.reason])` inside a
@@ -522,6 +546,7 @@ func RuleTypes() []MatchType {
 		MatchDenyWords, MatchPattern, MatchOperation, MatchTable, MatchPII,
 		MatchAIAnalysis, MatchHTTPResource, MatchHTTPStatus, MatchHTTPHeader,
 		MatchGRPCStatus, MatchMetadata, MatchProcedure, MatchMCPTool,
+		MatchMCPResource, MatchMCPPrompt,
 	}
 }
 
@@ -749,7 +774,30 @@ type Rules struct {
 // NewRules compiles a rule set. It returns an error listing every rule that
 // failed to compile, so a bad config surfaces at startup rather than on the
 // first request that happens to hit it.
-func NewRules(rules []Rule) (*Rules, error) { return newRules(rules, false) }
+func NewRules(rules []Rule) (*Rules, error) { return newRules(rules, false, true) }
+
+// CompileRules builds a rule set as NewRulesWithScanner does, without
+// refusing a resource pattern no request can reach (ValidRulePattern). A nil
+// Scanner behaves as NewRules.
+//
+// It is for a rule set that must run as the release before that check: a
+// document a control plane served, which the plane may have stored before
+// it checked. Such a pattern matches what it matched then: nothing, or a
+// request whose path holds that literal text. The caller warns about it.
+func CompileRules(rules []Rule, s Scanner) (*Rules, error) {
+	out, err := newRules(rules, s != nil, false)
+	if err != nil {
+		return nil, err
+	}
+	out.scanner = s
+	return out, nil
+}
+
+// CheckCompile reports what CompileRules would refuse, without building.
+func CheckCompile(rules []Rule, hasScanner bool) error {
+	_, err := newRules(rules, hasScanner, false)
+	return err
+}
 
 // ValidateRules reports what this build would refuse about a rule set, without
 // building one.
@@ -764,14 +812,15 @@ func NewRules(rules []Rule) (*Rules, error) { return newRules(rules, false) }
 // a pii rule. A real sidecar links one; pass false to validate for a build
 // that does not.
 func ValidateRules(rules []Rule, hasScanner bool) error {
-	_, err := newRules(rules, hasScanner)
+	_, err := newRules(rules, hasScanner, true)
 	return err
 }
 
 // newRules is the shared constructor. hasScanner tells PII validation whether
 // a Scanner will be attached, so a PII rule without one fails at startup
-// instead of quietly allowing every statement.
-func newRules(rules []Rule, hasScanner bool) (*Rules, error) {
+// instead of quietly allowing every statement. checkResources refuses a
+// resource pattern no request can reach.
+func newRules(rules []Rule, hasScanner, checkResources bool) (*Rules, error) {
 	var problems []string
 	out := make([]Rule, 0, len(rules))
 
@@ -838,7 +887,7 @@ func newRules(rules []Rule, hasScanner bool) (*Rules, error) {
 			problems = append(problems, r.Name+
 				": ai_analysis rules are evaluated by the analyzer, not by the local rule set")
 		case MatchHTTPResource, MatchHTTPStatus, MatchHTTPHeader:
-			if err := r.validateHTTP(); err != nil {
+			if err := r.validateHTTP(checkResources); err != nil {
 				problems = append(problems, err.Error())
 			}
 		case MatchGRPCStatus:
@@ -855,8 +904,8 @@ func newRules(rules []Rule, hasScanner bool) (*Rules, error) {
 				problems = append(problems, err.Error())
 			}
 			r.procedures = parts
-		case MatchMCPTool:
-			if err := r.validateMCPTool(); err != nil {
+		case MatchMCPTool, MatchMCPResource, MatchMCPPrompt:
+			if err := r.validateMCP(); err != nil {
 				problems = append(problems, err.Error())
 			}
 		default:
@@ -928,12 +977,32 @@ func (r *Rules) EvaluateWith(stmt inspect.Statement, ec *EvalContext) Verdict {
 		return called
 	}
 
+	var (
+		decoded     *inspect.Statement
+		decodeErr   error
+		decodedRead bool
+	)
+	decodedStmt := func() (*inspect.Statement, error) {
+		if !decodedRead {
+			decodedRead = true
+			text, changed, err := decodedText(stmt)
+			decodeErr = err
+			if changed {
+				d := stmt
+				d.Text = text
+				decoded = &d
+			}
+		}
+		return decoded, decodeErr
+	}
+
 	for _, rule := range r.rules {
+		deferring := rule.Action == ActionDefer && !r.DenyDeferred
 		if rule.Type == MatchProcedure {
 			if !rule.inScope(stmt) || !rule.matchesProcedure(procedures()) {
 				continue
 			}
-			if rule.Action == ActionDefer && !r.DenyDeferred {
+			if deferring {
 				// The normalized name, not the client's spelling: a
 				// policy compares against one form, and the raw name is
 				// already in input.statement or input.metadata.
@@ -946,6 +1015,18 @@ func (r *Rules) EvaluateWith(stmt inspect.Statement, ec *EvalContext) Verdict {
 		// inside Rule.matches.
 		if rule.Type == MatchPII {
 			hit, entities := rule.matchesPII(stmt, r.scanner)
+			if !hit || deferring {
+				d, err := decodedStmt()
+				if err != nil {
+					return decodeDenial(rule, err)
+				}
+				if d != nil {
+					if h, more := rule.matchesPII(*d, r.scanner); h {
+						hit, entities = true, appendUnique(entities, more...)
+						slices.Sort(entities)
+					}
+				}
+			}
 			if !hit {
 				continue
 			}
@@ -954,7 +1035,7 @@ func (r *Rules) EvaluateWith(stmt inspect.Statement, ec *EvalContext) Verdict {
 			// keeps the deferred flush above running, so whatever
 			// EARLIER deferring rules recorded still reaches the
 			// context.
-			if rule.Action == ActionDefer && !r.DenyDeferred {
+			if deferring {
 				deferred = recordMatch(deferred, rule, map[string]any{
 					"entities": entities,
 				})
@@ -964,6 +1045,19 @@ func (r *Rules) EvaluateWith(stmt inspect.Statement, ec *EvalContext) Verdict {
 		}
 
 		matched, err := rule.matches(stmt)
+		var alt *inspect.Statement
+		if err == nil && (!matched || deferring) && rule.readsText() && rule.inScope(stmt) {
+			d, derr := decodedStmt()
+			if derr != nil {
+				return decodeDenial(rule, derr)
+			}
+			if d != nil {
+				var m bool
+				if m, err = rule.matches(*d); m {
+					matched, alt = true, d
+				}
+			}
+		}
 		if err != nil {
 			if r.FailOpen {
 				return Verdict{Err: err}
@@ -979,13 +1073,34 @@ func (r *Rules) EvaluateWith(stmt inspect.Statement, ec *EvalContext) Verdict {
 		if !matched {
 			continue
 		}
-		if rule.Action == ActionDefer && !r.DenyDeferred {
+		if deferring {
 			deferred = recordMatch(deferred, rule, rule.findingValues(stmt))
+			if alt != nil {
+				deferred = recordMatch(deferred, rule, rule.findingValues(*alt))
+			}
 			continue
 		}
 		return DenyRule(rule, rule.messageOr(stmt))
 	}
 	return Allow()
+}
+
+// readsText reports whether the rule matches Statement.Text, so it also reads
+// the text with its JSON escapes decoded.
+func (r Rule) readsText() bool {
+	return r.Type == MatchDenyWords || r.Type == MatchPattern
+}
+
+// decodeDenial denies also under FailOpen: the lane marked text as JSON that
+// does not decode, which is a lane defect, not a rule outage.
+func decodeDenial(rule Rule, err error) Verdict {
+	return Verdict{
+		Denied:  true,
+		Message: "statement JSON could not be decoded; denying",
+		Rule:    rule.Name,
+		Source:  string(rule.Type),
+		Err:     err,
+	}
 }
 
 // recordMatch folds one matching rule into its type's finding.
@@ -1120,7 +1235,7 @@ func (r Rule) matches(stmt inspect.Statement) (bool, error) {
 	if matched, ok := r.matchesMetadata(stmt); ok {
 		return matched, nil
 	}
-	if matched, ok := r.matchesMCPTool(stmt); ok {
+	if matched, ok := r.matchesMCP(stmt); ok {
 		return matched, nil
 	}
 	switch r.Type {
@@ -1147,8 +1262,8 @@ func (r Rule) matches(stmt inspect.Statement) (bool, error) {
 
 	case MatchTable:
 		if len(stmt.Relations) == 0 && len(stmt.Tables) == 0 {
-			// An MCP statement without a tool is the catalog: there is no
-			// relation to determine.
+			// An MCP statement without a tool is a catalog, a resource or a
+			// prompt: there is no relation to determine.
 			if stmt.Protocol == inspect.MCP && stmt.Metadata[inspect.MetadataMCPTool] == "" {
 				return false, nil
 			}

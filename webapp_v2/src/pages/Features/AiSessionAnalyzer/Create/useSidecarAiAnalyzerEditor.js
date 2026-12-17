@@ -8,6 +8,7 @@ import {
   AI_RULE_FEATURES,
   APPROVER_AI,
   APPROVER_HUMAN,
+  HANDOFF_ACTION,
   HANDOFF_CHOICES,
   HANDOFF_HOLD,
   REVIEW_ACTION,
@@ -26,6 +27,7 @@ import {
   ROUTING_STATIC,
   emptyRouting,
   isRoutingMode,
+  notifyToSpec,
   readRouting,
   routingToSpec,
 } from './approvalRouting'
@@ -40,14 +42,42 @@ export const APPROVER_RULE = 'approval_rule'
 // Who approves one level's hold. A new hold uses the AI agent. A hand-off
 // level keeps here the approver of its "Hold for approval" choice. `routing`
 // is a human level's "How approval is done" (ENG-663): a new hold lets the
-// AI decide. `groupsChosen` marks `groups` as a By groups selection, stored or
-// made, so an empty one means the administrators and is not seeded again.
+// AI decide. Its `notify` is also the one of a By groups level
+// (`approvers.<level>.notify`). `groupsChosen` marks `groups` as a By groups
+// selection, stored or made, so an empty one means the administrators and is
+// not seeded again.
+const emptyEscalate = () => ({ on: false, afterMinutes: 15, groups: [] })
+
+const readEscalate = (raw) => {
+  if (!raw || typeof raw !== 'object') return emptyEscalate()
+  const sec = Number(raw.after_sec)
+  return {
+    on: true,
+    afterMinutes: sec > 0 ? Math.max(1, Math.round(sec / 60)) : 15,
+    groups: Array.isArray(raw.groups) ? raw.groups.filter((g) => typeof g === 'string' && g !== '') : [],
+  }
+}
+
+const escalateToSpec = (esc) => {
+  if (!esc?.on) return null
+  const afterSec = Math.round(Number(esc.afterMinutes) * 60)
+  const groups = (esc.groups ?? []).map((g) => g.trim()).filter(Boolean)
+  if (afterSec < 60 || groups.length === 0) return null
+  return { after_sec: afterSec, groups }
+}
+
 const emptyApproval = () => ({
   approver: APPROVER_AI,
   groups: [],
+  owners: false,
+  allGroupsMustApprove: false,
+  minApprovals: '',
+  distinctApprovers: false,
+  forceGroups: [],
   groupsChosen: false,
   prompt: '',
   routing: emptyRouting(),
+  escalate: emptyEscalate(),
 })
 const emptyApprovals = () => Object.fromEntries(LEVEL_KEYS.map((level) => [level, emptyApproval()]))
 
@@ -56,6 +86,7 @@ const emptyApprovals = () => Object.fromEntries(LEVEL_KEYS.map((level) => [level
 const unseededStatic = (approval) =>
   approval.approver === APPROVER_HUMAN &&
   approval.routing.mode === ROUTING_STATIC &&
+  !approval.owners &&
   approval.groups.length === 0 &&
   !approval.groupsChosen
 
@@ -157,8 +188,15 @@ export function specToForm(spec, ruleName, reviewers) {
       // Only a person's entry has a way to approve; an AI agent's one turns
       // into a person with no mode yet, like a new hold.
       const human = read.approver === APPROVER_HUMAN
-      const routing = human ? readRouting(read.routing) : emptyRouting()
-      form.approval[level] = { ...emptyApproval(), ...read, routing, groupsChosen: human && routing.mode === ROUTING_STATIC }
+      const { notify, escalate, ...approver } = read
+      const routing = human ? readRouting(read.routing, notify) : emptyRouting()
+      form.approval[level] = {
+        ...emptyApproval(),
+        ...approver,
+        routing,
+        escalate: human ? readEscalate(escalate) : emptyEscalate(),
+        groupsChosen: human && routing.mode === ROUTING_STATIC,
+      }
     } else if (imported) {
       form.approval[level] = { ...emptyApproval(), approver: APPROVER_RULE }
     } else {
@@ -173,6 +211,36 @@ export function specToForm(spec, ruleName, reviewers) {
   }
   return form
 }
+
+// The recommended setup of a new rule (DES-269). Low risk runs. Medium risk
+// goes to an AI agent that allows, warns, blocks or holds; a second AI agent
+// decides a hold. High risk waits for a person: the AI selects the approvers
+// from every group and notifies them in Slack, in a channel and by direct
+// message. Slack notifies only once it is set up, so it is safe to save before.
+// Why each default: journeys/sidecar-with-ai-analyzer.md.
+const RECOMMENDED_ACTIONS = { low: 'allow', medium: HANDOFF_ACTION, high: REVIEW_ACTION }
+const RECOMMENDED_HANDOFF_ALLOWED = ['allow', 'warn', 'block', HANDOFF_HOLD]
+const RECOMMENDED_SLACK_DELIVERY = 'both'
+
+const recommendedApproval = () => {
+  const routing = emptyRouting(ROUTING_AI)
+  routing.notify.slack = { ...routing.notify.slack, on: true, delivery: RECOMMENDED_SLACK_DELIVERY }
+  return { ...emptyApproval(), approver: APPROVER_HUMAN, routing }
+}
+
+// The recommended part of a form: the level actions, the hand-off and the
+// approvers.
+const recommendedLevels = () => ({
+  ...RECOMMENDED_ACTIONS,
+  handoff: { ...emptyHandoffs(), medium: { prompt: '', allowed: [...RECOMMENDED_HANDOFF_ALLOWED] } },
+  approval: { ...emptyApprovals(), medium: { ...emptyApproval(), approver: APPROVER_AI }, high: recommendedApproval() },
+})
+
+// The denial a new rule starts with. Without a period: on a hold the sidecar
+// appends ": <reason>" to it.
+const RECOMMENDED_MESSAGE = 'Refused by risk analysis'
+
+export const recommendedForm = () => ({ ...specToForm(null), ...recommendedLevels(), message: RECOMMENDED_MESSAGE })
 
 // A level can hold: its action is a hold, or a hand-off that allows one.
 function canHold(f, level) {
@@ -195,13 +263,42 @@ export const humanLevelsWithoutMode = (f) =>
 
 // approvers.<level> (ENG-680). A level an imported approval rule decides has
 // no entry: it files under that rule. An AI-routed human level writes its
-// routing and no groups: the sidecar refuses both. A human level with no mode
-// is refused by `save` before this runs (humanLevelsWithoutMode).
+// routing and no groups: the sidecar refuses both. A By groups level writes
+// its own notify, never beside routing, and none when no integration is on.
+// A human level with no mode is refused by `save` before this runs
+// (humanLevelsWithoutMode).
 function approverToSpec(approval) {
   if (approval.approver === APPROVER_HUMAN) {
-    if (approval.routing.mode === ROUTING_AI) return { type: APPROVER_HUMAN, routing: routingToSpec(approval.routing) }
+    const escalate = escalateToSpec(approval.escalate)
+    const applyCount = (entry) => {
+      const multi = approval.allGroupsMustApprove || Number(approval.minApprovals) > 1
+      if (approval.allGroupsMustApprove) {
+        entry.all_groups_must_approve = true
+      } else if (Number(approval.minApprovals) > 1) {
+        entry.min_approvals = Math.round(Number(approval.minApprovals))
+      }
+      if (multi && approval.distinctApprovers) {
+        entry.distinct_approvers = true
+      }
+      const forceGroups = (approval.forceGroups ?? []).map((g) => g.trim()).filter(Boolean)
+      if (forceGroups.length > 0) {
+        entry.force_groups = forceGroups
+      }
+      if (escalate) entry.escalate = escalate
+      return entry
+    }
+    if (approval.routing.mode === ROUTING_AI) {
+      const entry = { type: APPROVER_HUMAN, routing: routingToSpec(approval.routing) }
+      if (escalate) entry.escalate = escalate
+      return entry
+    }
     if (approval.routing.mode !== ROUTING_STATIC) return null
-    return approval.groups.length > 0 ? { type: APPROVER_HUMAN, groups: approval.groups } : { type: APPROVER_HUMAN }
+    const entry = { type: APPROVER_HUMAN }
+    if (approval.owners) entry.owners = true
+    if (approval.groups.length > 0) entry.groups = approval.groups
+    const notify = notifyToSpec(approval.routing, true)
+    if (notify) entry.notify = notify
+    return applyCount(entry)
   }
   if (approval.approver === APPROVER_AI) {
     const prompt = approval.prompt.trim()
@@ -290,8 +387,9 @@ export function useSidecarAiAnalyzerEditor({ rule: stored, ruleName, isEdit, tar
   const [description, setDescription] = useState(stored?.description ?? '')
   const [targets, setTargets] = useState(stored?.sidecar_targets ?? seed)
   // Groups of the rule's own approval rule: an older spec's bare hold reads them.
+  // A new rule starts from the recommended setup.
   const [form, setForm] = useState(() =>
-    specToForm(stored?.sidecar_spec, stored?.name, stored?.reviewers_groups ?? []),
+    stored ? specToForm(stored.sidecar_spec, stored.name, stored.reviewers_groups ?? []) : recommendedForm(),
   )
   const set = (patch) => setForm((f) => ({ ...f, ...patch }))
   // A level that starts to hold or hand off gets the default approver, not a

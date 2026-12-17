@@ -1,0 +1,28 @@
+.card {
+  display: block;
+  height: 100%;
+  border-radius: var(--hoop-card-radius);
+}
+
+.card:hover .surface {
+  background-color: var(--hoop-surface-strong);
+}
+
+.toggle {
+  cursor: pointer;
+  user-select: none;
+}
+
+/* Touch: a filter chip grows an invisible hit area to the touch target, as
+   components/Button does, so its look and the layout stay the same. */
+@media (pointer: coarse) {
+  .toggle {
+    position: relative;
+  }
+
+  .toggle::after {
+    content: '';
+    position: absolute;
+    inset: min(0px, calc((var(--badge-height) - var(--hoop-touch-target)) / 2)) 0;
+  }
+}

@@ -17,7 +17,9 @@ import (
 	"github.com/hoophq/hoop/sidecar/analyzer/hoop"
 	configyaml "github.com/hoophq/hoop/sidecar/config/yaml"
 	"github.com/hoophq/hoop/sidecar/daemon"
+	"github.com/hoophq/hoop/sidecar/guardrails"
 	"github.com/hoophq/hoop/sidecar/inspect"
+	"github.com/hoophq/hoop/sidecar/masking"
 	"github.com/hoophq/hoop/sidecar/pii/alcatraz"
 	"github.com/hoophq/hoop/sidecar/policy"
 )
@@ -107,6 +109,10 @@ func opsFor(protocol string) []string {
 			if ssh {
 				out = append(out, s)
 			}
+		case "mcp":
+			if op == inspect.OpGet || (!http && !ssh && op != inspect.OpUnknown) {
+				out = append(out, s)
+			}
 		default:
 			if !http && !ssh && op != inspect.OpUnknown {
 				out = append(out, s)
@@ -129,6 +135,8 @@ var ruleTypeLabel = map[string]string{
 	string(policy.MatchGRPCStatus):   "gRPC status",
 	string(policy.MatchMetadata):     "Statement metadata",
 	string(policy.MatchMCPTool):      "MCP tools",
+	string(policy.MatchMCPResource):  "MCP resources",
+	string(policy.MatchMCPPrompt):    "MCP prompts",
 }
 
 // ruleTypesFor lists the rule types a lane of protocol can evaluate, in
@@ -159,7 +167,7 @@ func ruleTypesFor(protocol string, captures bool) []string {
 			if protocol != "grpc" && protocol != "spanner" {
 				continue
 			}
-		case policy.MatchMCPTool:
+		case policy.MatchMCPTool, policy.MatchMCPResource, policy.MatchMCPPrompt:
 			if protocol != "mcp" {
 				continue
 			}
@@ -251,39 +259,18 @@ func newDraft(id string, m machine) (*draft, error) {
 		}
 		d.listener = lf
 	}
-	switch d.protocol {
-	case "http":
-		d.rules = []policy.Rule{{Name: "no-deletes", Type: policy.MatchOperation, Operations: ops("delete"),
-			Message: "DELETE is not allowed through the sidecar"}}
-	case "mongodb":
-		d.rules = []policy.Rule{{Name: "no-drops", Type: policy.MatchOperation, Operations: ops("drop"),
-			Message: "dropping a collection is not allowed through the sidecar"}}
-	case "ssh":
-		d.rules = []policy.Rule{{Name: "no-file-removal", Type: policy.MatchOperation, Operations: ops("sftp_remove", "sftp_rmdir"),
-			Message: "removing files is not allowed through the sidecar"}}
-	case "grpc", "spanner":
-		// A gRPC lane reads operations, tables and data only from decoded
-		// payloads, which need descriptors no default can name; the person
-		// adds a rule once the listener captures them.
-	case "mcp":
-		r := policy.Rule{Name: "no-delete-tools", Type: policy.MatchMCPTool,
-			Message: "delete tools are not allowed through the sidecar"}
-		r.Tools = []string{"*delete*"}
-		d.rules = []policy.Rule{r}
-	default:
-		d.rules = []policy.Rule{{Name: "no-destructive-statements", Type: policy.MatchOperation, Operations: ops("drop", "truncate"),
-			Message: "DROP and TRUNCATE are not allowed through the sidecar"}}
-	}
-	// grpc and spanner mask only through grpc.descriptors, which no
-	// default can supply. An mcp lane does not mask yet.
-	switch d.protocol {
-	case "grpc", "spanner", "mcp":
-	case "ssh":
-		// An ssh lane rewrites bytes in place, so the replacement must be
-		// as long as the value: mask is the one strategy it carries.
-		d.masks = []alcatraz.Rule{{Name: "emails", Entities: []string{"EMAIL_ADDRESS"}, Strategy: alcatraz.StrategyMask}}
-	default:
-		d.masks = []alcatraz.Rule{{Name: "emails", Entities: []string{"EMAIL_ADDRESS"}, Strategy: alcatraz.StrategyRedact}}
+	// The default guardrail is the catalog's, the same one the control plane
+	// binds to a new listener (sidecar/guardrails/templates.json). grpc has
+	// none: its methods are the service's own, so no rule fits every one.
+	d.rules = guardrails.DefaultRules(d.protocol)
+	// The default mask rule is the catalog's, the same one the control plane
+	// binds to a new listener (sidecar/masking/templates.json). grpc and
+	// spanner mask only through grpc.descriptors, which no default can
+	// supply. ssh has none and no template: an admin writes its mask rule.
+	if raw := masking.DefaultRules(d.protocol); raw != nil {
+		if err := json.Unmarshal(raw, &d.masks); err != nil {
+			return nil, fmt.Errorf("default mask rule for %s: %w", d.protocol, err)
+		}
 	}
 
 	provider := m.provider
@@ -604,6 +591,9 @@ func (d *draft) masksSummary() string {
 	}
 	r := d.masks[0]
 	what := strings.Join(r.Entities, ", ")
+	if len(r.Entities) > 3 {
+		what = fmt.Sprintf("%s +%d", strings.Join(r.Entities[:3], ", "), len(r.Entities)-3)
+	}
 	if len(r.Columns) > 0 {
 		what = "columns " + strings.Join(r.Columns, ", ")
 	}
@@ -672,11 +662,11 @@ func ruleDetail(r policy.Rule) string {
 		return headerText(r.Headers)
 	case policy.MatchMetadata:
 		return headerText(r.Metadata)
-	case policy.MatchMCPTool:
+	case policy.MatchMCPTool, policy.MatchMCPResource, policy.MatchMCPPrompt:
 		if len(r.Allow) > 0 {
 			return "only " + strings.Join(r.Allow, ", ")
 		}
-		return strings.Join(r.Tools, ", ")
+		return strings.Join(slices.Concat(r.Tools, r.Resources, r.Prompts), ", ")
 	}
 	return ""
 }
@@ -754,10 +744,15 @@ func ruleForm(r policy.Rule, protocol string, captures, isNew bool) *form {
 		{id: "metadata", label: "Metadata", kind: fText, text: headerText(r.Metadata), placeholder: "grpc.method=DeleteUser|DropTable",
 			help:   "Match when every key has one of its values; keys come from the codec (grpc.*, mongodb.command, <plug-in>.verb). key=v1|v2, comma-separated.",
 			hidden: is(policy.MatchMetadata)},
-		{id: "tools", label: "Deny tools", kind: fText, text: strings.Join(r.Tools, ", "), placeholder: "*delete*, run_query",
-			help: "Tools the rule denies and hides from tools/list. * matches anything; comma-separated.", hidden: is(policy.MatchMCPTool)},
-		{id: "allow", label: "Allow only", kind: fText, text: strings.Join(r.Allow, ", "), placeholder: "get_*, list_*",
-			help: "The only tools the rule lets through. Set this or Deny tools, not both.", hidden: is(policy.MatchMCPTool)},
+		{id: "tools", label: "Deny tools", kind: fText, text: mcpText(r.Tools), placeholder: "*delete*, run_query",
+			help: "Tools the rule denies; when it refuses, they also leave tools/list. * matches anything; comma-separated.", hidden: is(policy.MatchMCPTool)},
+		{id: "uris", label: "Deny resources", kind: fText, text: mcpText(r.Resources), placeholder: "file:///etc/*, secret://*",
+			help: "Resource URIs the rule denies; when it refuses, they also leave resources/list. * matches anything; comma-separated, \x5c, for a comma.", hidden: is(policy.MatchMCPResource)},
+		{id: "prompts", label: "Deny prompts", kind: fText, text: mcpText(r.Prompts), placeholder: "*secret*, dump_*",
+			help: "Prompts the rule denies; when it refuses, they also leave prompts/list. * matches anything; comma-separated.", hidden: is(policy.MatchMCPPrompt)},
+		{id: "allow", label: "Allow only", kind: fText, text: mcpText(r.Allow), placeholder: "get_*, file:///srv/public/*",
+			help:   "The only tools, resource URIs or prompts the rule lets through. Set this or the deny list, not both. \x5c, for a comma.",
+			hidden: is(policy.MatchMCPTool, policy.MatchMCPResource, policy.MatchMCPPrompt)},
 		{id: "message", label: "Message", kind: fText, text: r.Message, placeholder: "not allowed through the sidecar",
 			help: "What the client is told when the rule refuses a statement."},
 		{id: "action", label: "On match", kind: fEnum, options: []string{"", "defer"}, text: r.Action,
@@ -868,13 +863,24 @@ func ruleFromForm(f *form) (policy.Rule, error) {
 		if len(r.Metadata) == 0 {
 			empty = "Metadata"
 		}
-	case policy.MatchMCPTool:
-		r.Tools, r.Allow = g("tools").list(), g("allow").list()
-		if len(r.Tools) > 0 && len(r.Allow) > 0 {
-			return r, errors.New("set Deny tools or Allow only, not both")
+	case policy.MatchMCPTool, policy.MatchMCPResource, policy.MatchMCPPrompt:
+		label, denied := "Deny tools", &r.Tools
+		switch r.Type {
+		case policy.MatchMCPResource:
+			label, denied = "Deny resources", &r.Resources
+			*denied = g("uris").mcpList()
+		case policy.MatchMCPPrompt:
+			label, denied = "Deny prompts", &r.Prompts
+			*denied = g("prompts").mcpList()
+		default:
+			*denied = g("tools").mcpList()
 		}
-		if len(r.Tools) == 0 && len(r.Allow) == 0 {
-			empty = "Deny tools"
+		r.Allow = g("allow").mcpList()
+		if len(*denied) > 0 && len(r.Allow) > 0 {
+			return r, fmt.Errorf("set %s or Allow only, not both", label)
+		}
+		if len(*denied) == 0 && len(r.Allow) == 0 {
+			empty = label
 		}
 	}
 	if empty != "" {

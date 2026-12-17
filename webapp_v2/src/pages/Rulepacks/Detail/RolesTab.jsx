@@ -4,7 +4,7 @@ import Checkbox from '@/components/Checkbox'
 import { ListVideo, Rotate3d, Search, Shapes } from 'lucide-react'
 import Button from '@/components/Button'
 import PageLoader from '@/components/PageLoader'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import TextInput from '@/components/TextInput'
 import ValueFilter from '@/components/ValueFilter'
 import { showSnackbar } from '@/utils/snackbar'
@@ -165,18 +165,18 @@ export default function RolesTab() {
             </Text>
           </Box>
         ) : (
-          <Table>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Role name</Table.Th>
-                <Table.Th>Type</Table.Th>
-                <Table.Th>Resource</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
+          <SimpleTable legacyStandalone>
+            <SimpleTable.Thead>
+              <SimpleTable.Tr>
+                <SimpleTable.Th>Role name</SimpleTable.Th>
+                <SimpleTable.Th>Type</SimpleTable.Th>
+                <SimpleTable.Th>Resource</SimpleTable.Th>
+              </SimpleTable.Tr>
+            </SimpleTable.Thead>
+            <SimpleTable.Tbody>
               {visible.map((connection) => (
-                <Table.Tr key={connection.id ?? connection.name}>
-                  <Table.Td>
+                <SimpleTable.Tr key={connection.id ?? connection.name}>
+                  <SimpleTable.Td>
                     <Group gap="xs" align="center">
                       <Checkbox
                         checked={selectedConnections.has(connection.name)}
@@ -184,26 +184,26 @@ export default function RolesTab() {
                       />
                       <Text size="sm">{connection.name}</Text>
                     </Group>
-                  </Table.Td>
-                  <Table.Td>
+                  </SimpleTable.Td>
+                  <SimpleTable.Td>
                     <Text size="sm">
                       {connection.subtype || connection.type || ''}
                     </Text>
-                  </Table.Td>
-                  <Table.Td>
+                  </SimpleTable.Td>
+                  <SimpleTable.Td>
                     <Text size="sm">{connection.resource_name || ''}</Text>
-                  </Table.Td>
-                </Table.Tr>
+                  </SimpleTable.Td>
+                </SimpleTable.Tr>
               ))}
-            </Table.Tbody>
-          </Table>
+            </SimpleTable.Tbody>
+          </SimpleTable>
         )}
       </Card>
 
       {pending && (
         <Group justify="flex-end" gap="xs">
           <Button
-            variant="default"
+            variant="secondary"
             disabled={applying}
             onClick={resetSelectedConnections}
           >

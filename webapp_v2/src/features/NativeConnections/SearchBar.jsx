@@ -58,8 +58,8 @@ export function SearchBar({ query, onQueryChange, onClearQuery, total, matched, 
           // radius was a one-off that sat outside that scale. The `light`
           // variant keeps the soft indigo it always had.
           <Button
-            variant="light"
-            size="xs"
+            variant="secondary"
+            size="sm"
             leftSection={<CircleX size={12} aria-hidden="true" />}
             onClick={clear}
           >

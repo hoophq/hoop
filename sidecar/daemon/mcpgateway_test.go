@@ -218,6 +218,35 @@ func TestMCPLaneSessionRecordsOneStatementPerCall(t *testing.T) {
 	}
 }
 
+// A text rule reads tools/call arguments as the server does, and the audit
+// keeps them as the client sent them.
+func TestMCPLaneTextRulesReadEscapedArguments(t *testing.T) {
+	ln := mcpTestLane(t, `{"guardrails":{"rules":[{"name":"no-passwd","type":"deny_words_list","words":["/etc/passwd"]}]},"listeners":[`+mcpLane+`]}`)
+	sink := audit.NewMemorySink(16)
+	ctx := context.Background()
+	ls, err := openMCPLaneSession(ctx, ln, newLiveRules(ln), sink, true, MCPCaller{Subject: "alice"}, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := `{"path":"\/etc\/passwd"}`
+	if v := ls.ToolCall(ctx, "read_file", []byte(args)); v.Allowed || v.Rule != "no-passwd" {
+		t.Fatalf("escaped call: %+v", v)
+	}
+	if v := ls.ToolCall(ctx, "read_file", []byte(`{"path":"\/tmp\/notes"}`)); !v.Allowed {
+		t.Fatalf("escaped call no rule names: %+v", v)
+	}
+	ls.Close(ctx)
+	var denied *audit.Event
+	for _, r := range sink.Events() {
+		if r.Kind == audit.KindViolation {
+			denied = &r
+		}
+	}
+	if denied == nil || denied.Statement != "read_file\n"+args || denied.Metadata[inspect.MetadataJSONOffset] != "10" {
+		t.Fatalf("denied row: %+v", denied)
+	}
+}
+
 // A rule swap ends the open MCP sessions.
 func TestMCPLaneRuleSwapEndsSessions(t *testing.T) {
 	ln := mcpTestLane(t, `{"listeners":[`+mcpLane+`]}`)
@@ -521,7 +550,7 @@ func TestMCPLaneConsultsOPA(t *testing.T) {
 			if in["protocol"] != "mcp" || in["operation"] != "call" || fmt.Sprint(in["tables"]) != "[get_file_contents]" ||
 				in["statement"] != "get_file_contents\n{\"path\":\"README.md\"}" ||
 				meta["mcp.tool"] != "get_file_contents" || meta["mcp.method"] != "tools/call" || meta["mcp.session"] != "m1" ||
-				sctx["connection"] != "github" {
+				meta["text.json_offset"] != "18" || sctx["connection"] != "github" {
 				t.Fatalf("tools/call input: %v", in)
 			}
 			if len(inputs) == 3 {

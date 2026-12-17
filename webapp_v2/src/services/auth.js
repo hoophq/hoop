@@ -5,7 +5,6 @@ const AUTH_ENDPOINTS = {
   LOCAL_REGISTER: '/localauth/register',
   IDPS_LOGIN: '/login',
   SAML_LOGIN: '/saml/login',
-  SIGNUP: '/signup',
   USER: '/userinfo',
   SERVER_INFO: '/serverinfo',
   PUBLIC_SERVER_INFO: '/publicserverinfo'
@@ -80,18 +79,6 @@ export const authService = {
     return response.data.login_url;
   },
 
-  // Get signup URL
-  async getSignupUrl(callbackUrl) {
-    const params = new URLSearchParams({
-      prompt: 'login',
-      screen_hint: 'signup',
-      redirect: callbackUrl
-    });
-
-    const response = await api.get(`${AUTH_ENDPOINTS.IDPS_LOGIN}?${params.toString()}`);
-    return response.data.login_url;
-  },
-
   // Get current user
   async getCurrentUser() {
     const response = await api.get(AUTH_ENDPOINTS.USER);
@@ -117,16 +104,14 @@ export const authService = {
   async getServerInfo() {
     const response = await api.get(AUTH_ENDPOINTS.SERVER_INFO);
     return response.data;
-  },
-
-  // Signup (organization setup after OAuth)
-  async signup(orgName, profileName) {
-    const response = await api.post(AUTH_ENDPOINTS.SIGNUP, {
-      org_name: orgName,
-      profile_name: profileName
-    });
-    return response.data;
   }
 };
 
 export default authService;
+
+// True while a single-tenant instance has no user yet: /setup creates the
+// first admin. An OIDC instance makes its first user at the IdP callback.
+export function isSetupPending(serverInfo) {
+  const method = serverInfo?.auth_method || 'local';
+  return Boolean(serverInfo?.setup_required) && method !== 'oidc';
+}

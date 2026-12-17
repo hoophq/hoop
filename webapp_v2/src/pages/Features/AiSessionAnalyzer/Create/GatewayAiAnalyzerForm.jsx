@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Box, Group, Stack, Text, Title } from '@mantine/core'
 import { useDisclosure, useInViewport } from '@mantine/hooks'
-import { ArrowLeft, Info } from 'lucide-react'
+import { ArrowLeft, Info, TriangleAlert } from 'lucide-react'
 import Alert from '@/components/Alert'
 import Button from '@/components/Button'
 import ConnectionNamesMultiSelect from '@/components/ConnectionNamesMultiSelect'
@@ -40,6 +40,9 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
   const [deleteOpened, deleteModal] = useDisclosure(false)
 
   const isFreeLicense = useUserStore((s) => s.isFreeLicense)
+  // The agent cannot sign requests to the model Hoop hosts: the connections it
+  // analyzes itself are skipped while the org uses that model.
+  const hostedModel = useAiSessionAnalyzerStore((s) => s.provider?.provider === 'hoop')
 
   const submitting = useAiSessionAnalyzerStore((s) => s.submitting)
   const list = useAiSessionAnalyzerStore((s) => s.list)
@@ -119,8 +122,7 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
     <Stack gap={0}>
       <Box>
         <Button
-          variant="transparent"
-          color="gray"
+          variant="subtle"
           leftSection={<ArrowLeft size={16} />}
           onClick={() => navigate(LIST_PATH)}
           px={0}
@@ -157,8 +159,7 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
         <Group gap="sm">
           {isEdit && (
             <Button
-              variant="subtle"
-              color="red"
+              variant="danger-light"
               onClick={deleteModal.open}
               disabled={submitting}
             >
@@ -219,6 +220,14 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
               value={form.connectionNames}
               onChange={(values) => setField({ connectionNames: values })}
             />
+            {hostedModel && (
+              <Alert color="yellow" variant="light" icon={<TriangleAlert size={16} />}>
+                <Text size="sm">
+                  The Hoop model does not analyze HTTP, Kubernetes and MCP connections yet. To analyze them, select
+                  another provider in Configuration.
+                </Text>
+              </Alert>
+            )}
             <AccessRequestOverlap
               connectionNames={form.connectionNames}
               accessRequestRules={accessRequestRules}
@@ -281,10 +290,10 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
             {`Are you sure you want to delete the rule "${ruleName}"? This action cannot be undone.`}
           </Text>
           <Group justify="flex-end" gap="sm">
-            <Button variant="subtle" color="gray" onClick={deleteModal.close}>
+            <Button variant="subtle" onClick={deleteModal.close}>
               Cancel
             </Button>
-            <Button color="red" onClick={handleDelete} loading={submitting}>
+            <Button variant="danger" onClick={handleDelete} loading={submitting}>
               Delete
             </Button>
           </Group>
@@ -318,21 +327,16 @@ export default function GatewayAiAnalyzerForm() {
   )
   const fetchAttributes = useAiSessionAnalyzerStore((s) => s.fetchAttributes)
   const fetchList = useAiSessionAnalyzerStore((s) => s.fetchList)
-
-  // Without this the post-save redirect lands on the promotion splash instead
-  // of the rule just created.
-  useEffect(() => {
-    if (template) {
-      localStorage.setItem('ai-session-analyzer-promotion-seen', 'true')
-    }
-  }, [template])
+  const fetchProvider = useAiSessionAnalyzerStore((s) => s.fetchProvider)
 
   // ConnectionNamesMultiSelect loads/paginates its own options, so no
-  // connections fetch here. The rule list backs the free-plan limit check.
+  // connections fetch here. The rule list backs the free-plan limit check;
+  // the provider, the note on connections the Hoop model does not analyze.
   useEffect(() => {
     fetchAccessRequestRules()
     fetchAttributes()
     fetchList()
+    fetchProvider()
     if (isEdit) fetchActive(ruleName)
     return () => clearActive()
   }, [
@@ -341,6 +345,7 @@ export default function GatewayAiAnalyzerForm() {
     fetchAccessRequestRules,
     fetchAttributes,
     fetchList,
+    fetchProvider,
     fetchActive,
     clearActive,
   ])

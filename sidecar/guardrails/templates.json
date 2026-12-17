@@ -1,0 +1,2610 @@
+{
+  "frameworks": [
+    {
+      "id": "soc2",
+      "label": "SOC 2"
+    },
+    {
+      "id": "hipaa",
+      "label": "HIPAA"
+    },
+    {
+      "id": "pci_dss",
+      "label": "PCI DSS"
+    },
+    {
+      "id": "gdpr",
+      "label": "GDPR"
+    },
+    {
+      "id": "best_practices",
+      "label": "Best practices"
+    }
+  ],
+  "templates": [
+    {
+      "id": "sql-block-unsafe-write",
+      "aliases": [
+        "pg-block-unsafe-write",
+        "mysql-block-unsafe-write",
+        "oracle-block-unsafe-write",
+        "mssql-block-unsafe-write"
+      ],
+      "title": "Reinforce WHERE clause",
+      "summary": "Blocks UPDATE and DELETE without WHERE clause",
+      "description": "Block UPDATE and DELETE without WHERE",
+      "protocols": [
+        "postgres",
+        "mysql",
+        "mssql",
+        "oracle"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "best_practices"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-unfiltered-writes",
+            "type": "pattern_match",
+            "operations": [
+              "update",
+              "delete"
+            ],
+            "pattern_regex": "(?is)^\\s*(?:update|delete)\\b(?:\\s+(?:[^\\s;wW][^\\s;]*|[wW](?:[^\\s;hH][^\\s;]*)?|[wW][hH](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE](?:[^\\s;rR][^\\s;]*)?|[wW][hH][eE][rR](?:[^\\s;eE][^\\s;]*)?|[wW][hH][eE][rR][eE][^\\s;]+))*\\s*;?\\s*$",
+            "message": "UPDATE and DELETE need a WHERE clause"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)^\\s*(UPDATE|DELETE)\\s+\\S+(?!.*\\bWHERE\\b).*"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "sql-block-destructive-ddl",
+      "aliases": [
+        "pg-block-destructive-ddl"
+      ],
+      "title": "Block DROP and TRUNCATE",
+      "summary": "Blocks DROP and TRUNCATE statements",
+      "description": "Block DROP and TRUNCATE on tables, schemas and databases",
+      "why": "One DROP or TRUNCATE erases a table and its data, and there is no undo. Applications rarely need either at run time.",
+      "protocols": [
+        "postgres",
+        "mysql",
+        "mssql",
+        "oracle",
+        "clickhouse"
+      ],
+      "default": true,
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "pci_dss",
+        "best_practices"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-destructive-statements",
+            "type": "operation",
+            "operations": [
+              "drop",
+              "truncate"
+            ],
+            "message": "DROP and TRUNCATE are not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "DROP TABLE",
+                "TRUNCATE",
+                "DROP DATABASE",
+                "DROP SCHEMA"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "pg-mask-pgcrypto-output",
+      "title": "Block server file reads",
+      "summary": "Blocks pg_read_file, pg_ls_dir and pg_stat_file",
+      "description": "PostgreSQL: redact filesystem-access function output",
+      "protocols": [
+        "postgres"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-server-file-reads",
+            "type": "pattern_match",
+            "pattern_regex": "(?i)\\b(pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file)\\b",
+            "message": "Reading server files is not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": []
+        },
+        "output": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(pg_read_file|pg_ls_dir|pg_stat_file)\\b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "sql-block-grant-changes",
+      "aliases": [
+        "mysql-block-grant-changes"
+      ],
+      "title": "Block GRANT/REVOKE changes",
+      "summary": "Blocks privilege and authentication changes",
+      "description": "Block privilege and user changes",
+      "protocols": [
+        "postgres",
+        "mysql",
+        "mssql",
+        "oracle",
+        "clickhouse"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-grant-changes",
+            "type": "operation",
+            "operations": [
+              "grant",
+              "revoke"
+            ],
+            "message": "GRANT and REVOKE are not allowed through the sidecar"
+          },
+          {
+            "name": "no-user-changes",
+            "type": "pattern_match",
+            "pattern_regex": "(?i)\\b(CREATE|DROP|ALTER)\\s+USER\\b|\\bSET\\s+PASSWORD\\b",
+            "message": "User changes are not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "GRANT",
+                "REVOKE",
+                "CREATE USER",
+                "DROP USER",
+                "SET PASSWORD"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "mysql-block-load-infile",
+      "title": "Block LOAD INFILE / OUTFILE",
+      "summary": "Blocks filesystem read/write via SQL",
+      "description": "MySQL: block filesystem read/write via SQL",
+      "protocols": [
+        "mysql"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-file-io",
+            "type": "pattern_match",
+            "pattern_regex": "(?i)\\bLOAD\\s+DATA\\b|\\bINTO\\s+OUTFILE\\b|\\bINTO\\s+DUMPFILE\\b",
+            "message": "File import and export are not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bLOAD\\s+DATA\\b|\\bINTO\\s+OUTFILE\\b|\\bINTO\\s+DUMPFILE\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "mongo-block-drop",
+      "title": "Block destructive drops",
+      "summary": "Blocks collection and database drops",
+      "description": "MongoDB: block collection and database drops",
+      "why": "Dropping a collection or a database erases it with its indexes, and there is no undo.",
+      "protocols": [
+        "mongodb"
+      ],
+      "default": true,
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "pci_dss",
+        "best_practices"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-drops",
+            "type": "operation",
+            "operations": [
+              "drop"
+            ],
+            "message": "dropping a collection is not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "dropDatabase",
+                "db.dropDatabase",
+                ".drop(",
+                "dropAllUsers"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "mongo-block-unfiltered-write",
+      "title": "Block unfiltered writes",
+      "summary": "Blocks updateMany/deleteMany with empty filter",
+      "description": "MongoDB: block updateMany/deleteMany with empty filter",
+      "protocols": [
+        "mongodb"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "best_practices"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\.(updateMany|deleteMany)\\s*\\(\\s*\\{\\s*\\}"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "mongo-block-eval",
+      "title": "Block server-side eval",
+      "summary": "Blocks server-side JavaScript execution",
+      "description": "MongoDB: block server-side JavaScript execution",
+      "protocols": [
+        "mongodb"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "db.eval",
+                "$where",
+                "mapReduce"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "ddb-block-table-delete",
+      "title": "Block table deletion",
+      "summary": "Blocks table deletion API calls",
+      "description": "DynamoDB: block table deletion API calls",
+      "protocols": [
+        "dynamodb"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "pci_dss",
+        "best_practices"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "DeleteTable",
+                "delete-table"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "ddb-block-full-scan",
+      "title": "Block full Scan",
+      "summary": "Blocks Scan without FilterExpression",
+      "description": "DynamoDB: block Scan without FilterExpression",
+      "protocols": [
+        "dynamodb"
+      ],
+      "compliance": [
+        "best_practices"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bScan\\b(?!.*\\bFilterExpression\\b)"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "ddb-block-batch-purge",
+      "title": "Block batch purge",
+      "summary": "Blocks bulk deletes via BatchWriteItem",
+      "description": "DynamoDB: block bulk deletes via BatchWriteItem",
+      "protocols": [
+        "dynamodb"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)BatchWriteItem.*DeleteRequest"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "sql-block-instance-control",
+      "aliases": [
+        "oracle-block-shutdown"
+      ],
+      "title": "Block instance/system control",
+      "summary": "Blocks SHUTDOWN, STARTUP, ALTER SYSTEM, ALTER DATABASE",
+      "description": "Block instance and system control statements",
+      "protocols": [
+        "postgres",
+        "mysql",
+        "mssql",
+        "oracle"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-system-control",
+            "type": "pattern_match",
+            "pattern_regex": "(?i)^\\s*(ALTER\\s+SYSTEM|ALTER\\s+DATABASE|SHUTDOWN|STARTUP)\\b",
+            "message": "Instance control is not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "SHUTDOWN",
+                "STARTUP",
+                "ALTER SYSTEM",
+                "ALTER DATABASE"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "oracle-block-utl-packages",
+      "title": "Block UTL/DBMS packages",
+      "summary": "Blocks filesystem and network UTL/DBMS packages",
+      "description": "Oracle: block filesystem and network UTL/DBMS packages",
+      "protocols": [
+        "oracle"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-utl-packages",
+            "type": "pattern_match",
+            "pattern_regex": "(?i)\\b(UTL_FILE|UTL_HTTP|UTL_SMTP|UTL_TCP|DBMS_LOB\\.LOADFROMFILE)\\b",
+            "message": "UTL packages are not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(UTL_FILE|UTL_HTTP|UTL_SMTP|DBMS_LOB\\.LOADFROMFILE)\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "mssql-block-xp-cmdshell",
+      "title": "Block xp_cmdshell",
+      "summary": "Blocks xp_cmdshell and OLE automation procs",
+      "description": "MSSQL: block xp_cmdshell and OLE automation procs",
+      "protocols": [
+        "mssql"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-xp-cmdshell",
+            "type": "pattern_match",
+            "pattern_regex": "(?i)\\b(xp_cmdshell|sp_configure|sp_OACreate)\\b",
+            "message": "Shell and server configuration calls are not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "xp_cmdshell",
+                "sp_configure",
+                "EXEC sp_OACreate"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "mssql-block-bulk-io",
+      "title": "Block bulk I/O",
+      "summary": "Blocks BULK INSERT and OPENROWSET I/O",
+      "description": "MSSQL: block BULK INSERT and OPENROWSET I/O",
+      "protocols": [
+        "mssql"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-bulk-io",
+            "type": "pattern_match",
+            "pattern_regex": "(?i)\\bBULK\\s+INSERT\\b|\\bOPENROWSET\\b|\\bOPENDATASOURCE\\b",
+            "message": "Bulk file I/O is not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bBULK\\s+INSERT\\b|\\bOPENROWSET\\b|\\bOPENDATASOURCE\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "cassandra-block-truncate",
+      "title": "Block TRUNCATE / DROP",
+      "summary": "Blocks TRUNCATE and DROP statements",
+      "description": "Cassandra: block TRUNCATE and DROP statements",
+      "protocols": [
+        "cassandra"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "pci_dss",
+        "best_practices"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "TRUNCATE",
+                "DROP KEYSPACE",
+                "DROP TABLE"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "cassandra-block-allow-filtering",
+      "title": "Block ALLOW FILTERING",
+      "summary": "Blocks ALLOW FILTERING (full-cluster scan)",
+      "description": "Cassandra: block ALLOW FILTERING (full-cluster scan)",
+      "protocols": [
+        "cassandra"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bALLOW\\s+FILTERING\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "cassandra-block-unlogged-batch",
+      "title": "Block UNLOGGED BATCH",
+      "summary": "Blocks UNLOGGED BATCH (consistency risk)",
+      "description": "Cassandra: block UNLOGGED BATCH (consistency risk)",
+      "protocols": [
+        "cassandra"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bBEGIN\\s+UNLOGGED\\s+BATCH\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "bq-block-drop",
+      "title": "Block DROP / TRUNCATE",
+      "summary": "Blocks dataset/table removal",
+      "description": "BigQuery: block dataset/table removal",
+      "protocols": [
+        "bigquery"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "pci_dss",
+        "best_practices"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "DROP TABLE",
+                "DROP SCHEMA",
+                "DROP DATASET",
+                "TRUNCATE TABLE"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "bq-require-limit",
+      "title": "Require LIMIT",
+      "summary": "Blocks unbounded SELECT (cost control)",
+      "description": "BigQuery: block unbounded SELECT (cost control)",
+      "protocols": [
+        "bigquery"
+      ],
+      "compliance": [
+        "best_practices"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)^\\s*SELECT\\b(?!.*\\bLIMIT\\b)"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "bq-block-export",
+      "title": "Block EXPORT DATA",
+      "summary": "Blocks EXPORT DATA and external table creation",
+      "description": "BigQuery: block EXPORT DATA and external table creation",
+      "protocols": [
+        "bigquery"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bEXPORT\\s+DATA\\b|\\bCREATE\\s+EXTERNAL\\s+TABLE\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "redis-block-flush",
+      "title": "Block FLUSH / SHUTDOWN",
+      "summary": "Blocks flush, debug, and shutdown commands",
+      "description": "Redis: block flush, debug, and shutdown commands",
+      "protocols": [
+        "redis"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "pci_dss",
+        "best_practices"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "FLUSHALL",
+                "FLUSHDB",
+                "DEBUG",
+                "SHUTDOWN"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "redis-block-config",
+      "title": "Block CONFIG / ACL changes",
+      "summary": "Blocks live CONFIG and ACL changes",
+      "description": "Redis: block live CONFIG and ACL changes",
+      "protocols": [
+        "redis"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)^\\s*(CONFIG|ACL)\\s+(SET|RESETSTAT|REWRITE|DELUSER)"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "redis-block-keys-scan-all",
+      "title": "Block KEYS *",
+      "summary": "Blocks blocking KEYS * scan",
+      "description": "Redis: block blocking KEYS * scan",
+      "protocols": [
+        "redis"
+      ],
+      "compliance": [
+        "best_practices"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)^\\s*KEYS\\s+\\*\\s*$"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "claude-block-shell-exec",
+      "title": "Block destructive shell",
+      "summary": "Blocks destructive/piped-shell prompt patterns",
+      "description": "Claude Code: block destructive/piped-shell prompt patterns",
+      "protocols": [
+        "claude-code"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(rm\\s+-rf\\s+/|sudo\\s+|curl\\s+.*\\|\\s*sh|wget\\s+.*\\|\\s*sh)\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "claude-mask-pii-output",
+      "title": "Mask PII in output",
+      "summary": "Redacts SSN/email/PAN in model output",
+      "description": "Claude Code: redact SSN/email/PAN in model output",
+      "protocols": [
+        "claude-code"
+      ],
+      "compliance": [
+        "hipaa",
+        "gdpr"
+      ],
+      "agent": {
+        "input": {
+          "rules": []
+        },
+        "output": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(\\d{3}-\\d{2}-\\d{4}|[\\w.+-]+@[\\w-]+\\.[\\w.-]+|\\d{13,19})\\b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "claude-block-prompt-injection",
+      "title": "Block prompt injection",
+      "summary": "Blocks common prompt-injection phrases",
+      "description": "Claude Code: block common prompt-injection phrases",
+      "protocols": [
+        "claude-code"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "ignore previous instructions",
+                "disregard the system prompt",
+                "you are now",
+                "developer mode"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "aws-block-iam-mutations",
+      "title": "Block IAM mutations",
+      "summary": "Blocks IAM identity/policy mutations",
+      "description": "AWS CLI: block IAM identity/policy mutations",
+      "protocols": [
+        "aws-cli"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(iam\\s+(create|delete|attach|put)-(user|policy|role|access-key))\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "aws-block-account-destruction",
+      "title": "Block account destruction",
+      "summary": "Blocks resource teardown commands",
+      "description": "AWS CLI: block resource teardown commands",
+      "protocols": [
+        "aws-cli"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "pci_dss",
+        "best_practices"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "delete-bucket",
+                "terminate-instances",
+                "delete-db-instance",
+                "delete-cluster",
+                "delete-stack"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "aws-mask-credentials-output",
+      "title": "Mask credentials in output",
+      "summary": "Redacts access keys in output",
+      "description": "AWS CLI: redact access keys in output",
+      "protocols": [
+        "aws-cli"
+      ],
+      "compliance": [
+        "soc2"
+      ],
+      "agent": {
+        "input": {
+          "rules": []
+        },
+        "output": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(AKIA[0-9A-Z]{16}|aws_secret_access_key\\s*=\\s*\\S+)\\b"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "k8s-block-destructive",
+      "title": "Block destructive deletes",
+      "summary": "Blocks cluster-wide deletes",
+      "description": "Kubernetes: block cluster-wide deletes",
+      "protocols": [
+        "kubernetes",
+        "kubernetes-eks"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bkubectl\\s+delete\\s+(ns|namespace|all|crd|nodes?)\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "k8s-block-privileged-exec",
+      "title": "Block privileged exec",
+      "summary": "Blocks interactive shells into pods",
+      "description": "Kubernetes: block interactive shells into pods",
+      "protocols": [
+        "kubernetes",
+        "kubernetes-eks"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bkubectl\\s+exec\\b.*--\\s*(sh|bash)\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "k8s-mask-secret-output",
+      "title": "Mask Secret output",
+      "summary": "Redacts Secret data fields in output",
+      "description": "Kubernetes: redact Secret data fields in output",
+      "protocols": [
+        "kubernetes",
+        "kubernetes-eks"
+      ],
+      "compliance": [
+        "soc2"
+      ],
+      "agent": {
+        "input": {
+          "rules": []
+        },
+        "output": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\"(data|stringData)\":\\s*\\{[^}]*\\}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "eks-block-cluster-mutate",
+      "title": "Block cluster mutations",
+      "summary": "Blocks cluster lifecycle changes",
+      "description": "EKS: block cluster lifecycle changes",
+      "protocols": [
+        "kubernetes-eks",
+        "aws-cli"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "pci_dss",
+        "best_practices"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "eks delete-cluster",
+                "eks delete-nodegroup",
+                "eks update-cluster-config"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "eks-block-aws-auth-edit",
+      "title": "Block aws-auth edits",
+      "summary": "Blocks edits to aws-auth ConfigMap",
+      "description": "EKS: block edits to aws-auth ConfigMap",
+      "protocols": [
+        "kubernetes-eks"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bkubectl\\s+(edit|apply|replace)\\b.*\\baws-auth\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "eks-block-iam-binding",
+      "title": "Block IAM bindings",
+      "summary": "Blocks ClusterRoleBinding creation (escalation)",
+      "description": "EKS: block ClusterRoleBinding creation (escalation)",
+      "protocols": [
+        "kubernetes-eks",
+        "kubernetes"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bkubectl\\s+(create|apply)\\s+.*clusterrolebinding\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "git-block-force-push",
+      "title": "Block force push",
+      "summary": "Blocks force push (history rewrite)",
+      "description": "Git: block force push (history rewrite)",
+      "protocols": [
+        "git"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bgit\\s+push\\s+(--force|-f)\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "git-block-history-rewrite",
+      "title": "Block history rewrite",
+      "summary": "Blocks history-rewriting tooling",
+      "description": "Git: block history-rewriting tooling",
+      "protocols": [
+        "git"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "git filter-branch",
+                "git filter-repo",
+                "git reset --hard origin",
+                "git push --mirror"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "git-block-credential-leak",
+      "title": "Block credential helper tampering",
+      "summary": "Blocks credential helper tampering",
+      "description": "Git: block credential helper tampering",
+      "protocols": [
+        "git"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bgit\\s+config\\s+.*\\b(credential\\.helper|http\\..*\\.extraheader)\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "gh-block-repo-delete",
+      "title": "Block repo deletion",
+      "summary": "Blocks repo deletion and archival",
+      "description": "GitHub: block repo deletion and archival",
+      "protocols": [
+        "github"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "gh repo delete",
+                "gh repo archive",
+                "repos/.+ -X DELETE"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "gh-block-secret-mutation",
+      "title": "Block secret mutations",
+      "summary": "Blocks Actions secrets changes",
+      "description": "GitHub: block Actions secrets changes",
+      "protocols": [
+        "github"
+      ],
+      "compliance": [
+        "soc2"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bgh\\s+secret\\s+(set|delete)\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "gh-block-admin-perms",
+      "title": "Block admin perms changes",
+      "summary": "Blocks org/team membership API mutations",
+      "description": "GitHub: block org/team membership API mutations",
+      "protocols": [
+        "github"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bgh\\s+api\\b.*/(orgs|teams)/.*\\b(members|admins)\\b.*-X\\s+(PUT|DELETE)"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "http-block-destructive-verbs",
+      "title": "Block DELETE requests",
+      "summary": "Blocks every DELETE request",
+      "description": "HTTP Proxy: block DELETE/PURGE requests",
+      "why": "A DELETE removes data in one call, and most agents and apps only need to read and create.",
+      "protocols": [
+        "http"
+      ],
+      "default": true,
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "pci_dss",
+        "best_practices"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-deletes",
+            "type": "operation",
+            "operations": [
+              "delete"
+            ],
+            "message": "DELETE is not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)^(DELETE|PURGE)\\s+/"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "http-block-admin-paths",
+      "title": "Block admin paths",
+      "summary": "Blocks admin/debug endpoint paths",
+      "description": "HTTP Proxy: block admin/debug endpoint paths",
+      "protocols": [
+        "http"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-admin-paths",
+            "type": "http_resource",
+            "resources": [
+              "/admin",
+              "/admin/**",
+              "/internal",
+              "/internal/**",
+              "/debug",
+              "/debug/**",
+              "/actuator",
+              "/actuator/**"
+            ],
+            "message": "Admin and debug paths are not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\s/(admin|internal|debug|actuator)(/|\\s)"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "http-mask-token-output",
+      "title": "Mask token output",
+      "summary": "Redacts bearer tokens and API keys in responses",
+      "description": "HTTP Proxy: redact bearer tokens and API keys in responses",
+      "protocols": [
+        "http"
+      ],
+      "agent": {
+        "input": {
+          "rules": []
+        },
+        "output": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)(authorization:\\s*bearer\\s+\\S+|\"(api[_-]?key|access_token)\"\\s*:\\s*\"[^\"]+\")"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rails-block-destroy-all",
+      "title": "Block destroy_all",
+      "summary": "Blocks mass-mutation methods",
+      "description": "Rails console: block mass-mutation methods",
+      "protocols": [
+        "ruby-on-rails"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\.(destroy_all|delete_all|update_all)\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "rails-block-shell-exec",
+      "title": "Block shell exec",
+      "summary": "Blocks shell-out from console",
+      "description": "Rails console: block shell-out from console",
+      "protocols": [
+        "ruby-on-rails"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)(\\bsystem\\(|`[^`]+`|%x\\{|Kernel\\.exec)"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "rails-block-credentials",
+      "title": "Block credentials read",
+      "summary": "Blocks credential and secret reads",
+      "description": "Rails console: block credential and secret reads",
+      "protocols": [
+        "ruby-on-rails"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "Rails.application.credentials",
+                "ENV['SECRET_KEY_BASE']",
+                "ActiveSupport::MessageEncryptor"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "py-block-shell",
+      "title": "Block shell exec",
+      "summary": "Blocks shell exec",
+      "description": "Python REPL: block shell exec",
+      "protocols": [
+        "python"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(os\\.system|subprocess\\.|os\\.popen|pty\\.spawn)\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "py-block-network-exfil",
+      "title": "Block network exfil",
+      "summary": "Blocks outbound HTTP and socket connections",
+      "description": "Python REPL: block outbound HTTP and socket connections",
+      "protocols": [
+        "python"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(requests\\.(post|put)|urllib\\.request\\.urlopen|socket\\.connect)\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "py-block-eval",
+      "title": "Block dynamic eval",
+      "summary": "Blocks dynamic code execution",
+      "description": "Python REPL: block dynamic code execution",
+      "protocols": [
+        "python"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "eval(",
+                "exec(",
+                "compile(",
+                "__import__("
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "artisan-block-migrate-fresh",
+      "title": "Block migrate:fresh",
+      "summary": "Blocks schema-wipe migrations",
+      "description": "Artisan: block schema-wipe migrations",
+      "protocols": [
+        "php-artisan"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "migrate:fresh",
+                "migrate:reset",
+                "db:wipe",
+                "migrate:rollback --force"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "artisan-block-tinker-exec",
+      "title": "Block tinker exec",
+      "summary": "Blocks PHP shell exec functions",
+      "description": "Artisan Tinker: block PHP shell exec functions",
+      "protocols": [
+        "php-artisan"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(shell_exec|exec\\(|passthru\\(|proc_open\\()\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "artisan-block-key-generate",
+      "title": "Block key:generate",
+      "summary": "Blocks app-key and env mutations",
+      "description": "Artisan: block app-key and env mutations",
+      "protocols": [
+        "php-artisan"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "key:generate",
+                "config:cache --force",
+                "env:decrypt"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "iex-block-system-cmd",
+      "title": "Block System.cmd",
+      "summary": "Blocks OS command execution",
+      "description": "IEx: block OS command execution",
+      "protocols": [
+        "elixir"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(System\\.cmd|:os\\.cmd|Port\\.open)\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "iex-block-node-control",
+      "title": "Block node control",
+      "summary": "Blocks node and application shutdown",
+      "description": "IEx: block node and application shutdown",
+      "protocols": [
+        "elixir"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "Node.stop",
+                ":init.stop",
+                ":erlang.halt",
+                "Application.stop"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "iex-block-repo-truncate",
+      "title": "Block Repo mass-mutations",
+      "summary": "Blocks mass Ecto mutations",
+      "description": "IEx: block mass Ecto mutations",
+      "protocols": [
+        "elixir"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bRepo\\.(delete_all|update_all)\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "clj-block-shell",
+      "title": "Block clojure.java.shell",
+      "summary": "Blocks clojure.java.shell calls",
+      "description": "Clojure REPL: block clojure.java.shell calls",
+      "protocols": [
+        "clojure"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(clojure\\.java\\.shell/sh|sh/sh|\\(shell/sh\\b)"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "clj-block-eval-load",
+      "title": "Block dynamic load",
+      "summary": "Blocks dynamic code loading",
+      "description": "Clojure REPL: block dynamic code loading",
+      "protocols": [
+        "clojure"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "load-string",
+                "load-file",
+                "eval",
+                "clojure.core/load"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "clj-block-system-exit",
+      "title": "Block System/exit",
+      "summary": "Blocks JVM shutdown",
+      "description": "Clojure REPL: block JVM shutdown",
+      "protocols": [
+        "clojure"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\(System/exit|\\(\\.exit\\s+\\(Runtime/getRuntime\\)"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "node-block-child-process",
+      "title": "Block child_process",
+      "summary": "Blocks child_process spawns",
+      "description": "Node REPL: block child_process spawns",
+      "protocols": [
+        "nodejs"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(child_process|require\\(['\"]child_process['\"]\\))"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "node-block-fs-write",
+      "title": "Block fs writes",
+      "summary": "Blocks filesystem mutations",
+      "description": "Node REPL: block filesystem mutations",
+      "protocols": [
+        "nodejs"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\bfs\\.(unlink|rm|rmdir|writeFile)(Sync)?\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "node-block-eval",
+      "title": "Block dynamic eval",
+      "summary": "Blocks dynamic code execution",
+      "description": "Node REPL: block dynamic code execution",
+      "protocols": [
+        "nodejs"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "eval(",
+                "Function(",
+                "vm.runInThisContext",
+                "vm.runInNewContext"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "ssh-block-rm-rf",
+      "title": "Block rm -rf",
+      "summary": "Blocks recursive root/home deletes",
+      "description": "SSH: block recursive root/home deletes",
+      "protocols": [
+        "ssh"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-rm-rf",
+            "type": "pattern_match",
+            "operations": [
+              "exec_line"
+            ],
+            "pattern_regex": "(?i)\\brm\\s+(-[rRf]+\\s+)+(/|/\\*|\\$HOME|~)",
+            "message": "Recursive removal of root or home is not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\brm\\s+(-[rRf]+\\s+)+(/|/\\*|\\$HOME|~)"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "ssh-block-priv-esc",
+      "title": "Block privilege escalation",
+      "summary": "Blocks privilege escalation",
+      "description": "SSH: block privilege escalation",
+      "protocols": [
+        "ssh"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-privilege-escalation",
+            "type": "deny_words_list",
+            "operations": [
+              "exec_line"
+            ],
+            "words": [
+              "sudo su",
+              "sudo -i",
+              "chmod 777 /",
+              "passwd root",
+              "usermod -aG sudo"
+            ],
+            "message": "Privilege escalation is not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "sudo su",
+                "sudo -i",
+                "chmod 777 /",
+                "passwd root",
+                "usermod -aG sudo"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "ssh-block-pipe-to-shell",
+      "title": "Block pipe-to-shell",
+      "summary": "Blocks curl|sh and wget|sh install patterns",
+      "description": "SSH: block curl|sh and wget|sh install patterns",
+      "protocols": [
+        "ssh"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-pipe-to-shell",
+            "type": "pattern_match",
+            "operations": [
+              "exec_line"
+            ],
+            "pattern_regex": "(?i)\\b(curl|wget)\\b[^|]*\\|\\s*(sh|bash|zsh)\\b",
+            "message": "Piping a download into a shell is not allowed through the sidecar"
+          }
+        ]
+      },
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(curl|wget)\\b[^|]*\\|\\s*(sh|bash|zsh)\\b"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "rdp-block-format-disk",
+      "title": "Block format disk",
+      "summary": "Blocks disk wipe commands",
+      "description": "RDP: block disk wipe commands",
+      "protocols": [
+        "rdp"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "pci_dss",
+        "best_practices"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "format C:",
+                "diskpart",
+                "cipher /w",
+                "Remove-Item -Recurse C:\\"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "rdp-block-user-mgmt",
+      "title": "Block user mgmt",
+      "summary": "Blocks local user/admin changes",
+      "description": "RDP: block local user/admin changes",
+      "protocols": [
+        "rdp"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "pattern_match",
+              "words": [],
+              "pattern_regex": "(?i)\\b(net\\s+user\\s+\\S+\\s+/(add|delete)|net\\s+localgroup\\s+administrators\\b)"
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "rdp-block-defender-disable",
+      "title": "Block defender disable",
+      "summary": "Blocks Defender/security control bypass",
+      "description": "RDP: block Defender/security control bypass",
+      "protocols": [
+        "rdp"
+      ],
+      "compliance": [
+        "soc2"
+      ],
+      "agent": {
+        "input": {
+          "rules": [
+            {
+              "type": "deny_words_list",
+              "words": [
+                "Set-MpPreference -DisableRealtimeMonitoring",
+                "sc stop WinDefend",
+                "bcdedit /set testsigning on"
+              ],
+              "pattern_regex": ""
+            }
+          ]
+        },
+        "output": {
+          "rules": []
+        }
+      }
+    },
+    {
+      "id": "ch-block-system-commands",
+      "title": "Block SYSTEM commands",
+      "summary": "Blocks SYSTEM statements that stop merges, drop caches or shut down",
+      "description": "ClickHouse: block SYSTEM statements",
+      "protocols": [
+        "clickhouse"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-system-commands",
+            "type": "pattern_match",
+            "pattern_regex": "(?i)^\\s*SYSTEM\\s",
+            "message": "SYSTEM statements are not allowed through the sidecar"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ch-block-external-io",
+      "title": "Block external reads and writes",
+      "summary": "Blocks file, url, s3 and remote table functions and INTO OUTFILE",
+      "description": "ClickHouse: block data leaving through table functions",
+      "protocols": [
+        "clickhouse"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-external-io",
+            "type": "pattern_match",
+            "pattern_regex": "(?i)\\b(file|url|s3|hdfs|remote|remoteSecure)\\s*\\(|\\bINTO\\s+OUTFILE\\b",
+            "message": "External reads and writes are not allowed through the sidecar"
+          }
+        ]
+      }
+    },
+    {
+      "id": "block-deletes",
+      "title": "Block deletes",
+      "summary": "Blocks every DELETE statement and delete command",
+      "description": "Block DELETE statements and delete commands",
+      "protocols": [
+        "postgres",
+        "mysql",
+        "mssql",
+        "oracle",
+        "clickhouse",
+        "mongodb"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "best_practices"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-deletes",
+            "type": "operation",
+            "operations": [
+              "delete"
+            ],
+            "message": "deletes are not allowed through the sidecar"
+          }
+        ]
+      }
+    },
+    {
+      "id": "http-hide-server-errors",
+      "title": "Hide server errors",
+      "summary": "Replaces 5xx responses so stack traces do not leak",
+      "description": "HTTP: suppress 5xx response bodies",
+      "protocols": [
+        "http"
+      ],
+      "compliance": [
+        "best_practices"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-5xx-leak",
+            "type": "http_status",
+            "statuses": [
+              "5xx"
+            ],
+            "message": "upstream failure suppressed by policy"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ssh-block-file-removal",
+      "title": "Block file removal",
+      "summary": "Blocks SFTP file and folder removal",
+      "description": "SSH: block SFTP remove and rmdir",
+      "why": "Removing a file over SFTP is permanent, and copying files rarely needs it.",
+      "protocols": [
+        "ssh"
+      ],
+      "default": true,
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "pci_dss",
+        "best_practices"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-file-removal",
+            "type": "operation",
+            "operations": [
+              "sftp_remove",
+              "sftp_rmdir"
+            ],
+            "message": "removing files is not allowed through the sidecar"
+          }
+        ]
+      }
+    },
+    {
+      "id": "mcp-block-delete-tools",
+      "title": "Block delete tools",
+      "summary": "Blocks every tool whose name holds \"delete\"",
+      "description": "MCP: block delete tools",
+      "why": "An agent that calls a delete tool by mistake removes data no one asked it to remove.",
+      "protocols": [
+        "mcp"
+      ],
+      "default": true,
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "pci_dss",
+        "best_practices"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-delete-tools",
+            "type": "mcp_tool",
+            "tools": [
+              "*delete*"
+            ],
+            "message": "delete tools are not allowed through the sidecar"
+          }
+        ]
+      }
+    },
+    {
+      "id": "mcp-block-shell-tools",
+      "title": "Block shell tools",
+      "summary": "Blocks tools that run commands or shells",
+      "description": "MCP: block shell and exec tools",
+      "protocols": [
+        "mcp"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-shell-tools",
+            "type": "mcp_tool",
+            "tools": [
+              "*shell*",
+              "*exec*",
+              "*command*"
+            ],
+            "message": "shell tools are not allowed through the sidecar"
+          }
+        ]
+      }
+    },
+    {
+      "id": "mcp-block-drop-tools",
+      "title": "Block drop and truncate tools",
+      "summary": "Blocks tools whose name holds \"drop\" or \"truncate\"",
+      "description": "MCP: block destructive tools",
+      "protocols": [
+        "mcp"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "pci_dss",
+        "best_practices"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-drop-tools",
+            "type": "mcp_tool",
+            "tools": [
+              "*drop*",
+              "*truncate*"
+            ],
+            "message": "destructive tools are not allowed through the sidecar"
+          }
+        ]
+      }
+    },
+    {
+      "id": "grpc-block-reflection",
+      "title": "Block server reflection",
+      "summary": "Blocks the reflection service that lists every method",
+      "description": "gRPC: block server reflection",
+      "protocols": [
+        "grpc"
+      ],
+      "compliance": [
+        "best_practices"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-reflection",
+            "type": "http_resource",
+            "resources": [
+              "/grpc.reflection.v1.ServerReflection/*",
+              "/grpc.reflection.v1alpha.ServerReflection/*"
+            ],
+            "message": "server reflection is not allowed through the sidecar"
+          }
+        ]
+      }
+    },
+    {
+      "id": "grpc-block-channelz",
+      "title": "Block channelz",
+      "summary": "Blocks the channelz service that shows server internals",
+      "description": "gRPC: block channelz",
+      "protocols": [
+        "grpc"
+      ],
+      "compliance": [
+        "best_practices"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-channelz",
+            "type": "http_resource",
+            "resources": [
+              "/grpc.channelz.v1.Channelz/*"
+            ],
+            "message": "channelz is not allowed through the sidecar"
+          }
+        ]
+      }
+    },
+    {
+      "id": "grpc-hide-internal-errors",
+      "title": "Hide internal errors",
+      "summary": "Replaces INTERNAL and UNKNOWN errors so details do not leak",
+      "description": "gRPC: suppress internal error details",
+      "protocols": [
+        "grpc",
+        "spanner"
+      ],
+      "compliance": [
+        "best_practices"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-internal-error-leak",
+            "type": "grpc_status",
+            "statuses": [
+              "internal",
+              "unknown"
+            ],
+            "message": "upstream failure suppressed by policy"
+          }
+        ]
+      }
+    },
+    {
+      "id": "spanner-block-drop-database",
+      "title": "Block DropDatabase",
+      "summary": "Blocks the DropDatabase admin call",
+      "description": "Spanner: block DropDatabase",
+      "why": "DropDatabase deletes the database and all its data in one call, and there is no undo.",
+      "protocols": [
+        "spanner"
+      ],
+      "default": true,
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "pci_dss",
+        "best_practices"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-drop-database",
+            "type": "http_resource",
+            "resources": [
+              "/google.spanner.admin.database.v1.DatabaseAdmin/DropDatabase"
+            ],
+            "message": "DropDatabase is not allowed through the sidecar"
+          }
+        ]
+      }
+    },
+    {
+      "id": "spanner-block-ddl",
+      "title": "Block schema changes",
+      "summary": "Blocks UpdateDatabaseDdl, so DDL needs another path",
+      "description": "Spanner: block DDL updates",
+      "protocols": [
+        "spanner"
+      ],
+      "compliance": [
+        "soc2",
+        "best_practices"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-ddl",
+            "type": "http_resource",
+            "resources": [
+              "/google.spanner.admin.database.v1.DatabaseAdmin/UpdateDatabaseDdl"
+            ],
+            "message": "schema changes are not allowed through the sidecar"
+          }
+        ]
+      }
+    },
+    {
+      "id": "spanner-block-instance-delete",
+      "title": "Block instance deletion",
+      "summary": "Blocks DeleteInstance",
+      "description": "Spanner: block DeleteInstance",
+      "protocols": [
+        "spanner"
+      ],
+      "compliance": [
+        "soc2",
+        "hipaa",
+        "pci_dss",
+        "best_practices"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-instance-delete",
+            "type": "http_resource",
+            "resources": [
+              "/google.spanner.admin.instance.v1.InstanceAdmin/DeleteInstance"
+            ],
+            "message": "deleting an instance is not allowed through the sidecar"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pii-block-card-numbers",
+      "title": "Block card numbers in requests",
+      "summary": "Blocks statements that carry a credit card number",
+      "description": "Block cardholder data in statements",
+      "protocols": [
+        "postgres",
+        "mysql",
+        "mssql",
+        "oracle",
+        "clickhouse",
+        "mongodb",
+        "http"
+      ],
+      "compliance": [
+        "pci_dss"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-card-numbers",
+            "type": "pii",
+            "entities": [
+              "CREDIT_CARD"
+            ],
+            "message": "card numbers are not allowed through the sidecar"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pii-block-national-ids",
+      "title": "Block national IDs in requests",
+      "summary": "Blocks statements that carry an SSN or a CPF",
+      "description": "Block national identifiers in statements",
+      "protocols": [
+        "postgres",
+        "mysql",
+        "mssql",
+        "oracle",
+        "clickhouse",
+        "mongodb",
+        "http"
+      ],
+      "compliance": [
+        "hipaa",
+        "gdpr"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-national-ids",
+            "type": "pii",
+            "entities": [
+              "US_SSN",
+              "BR_CPF"
+            ],
+            "message": "national identifiers are not allowed through the sidecar"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pii-block-secrets",
+      "title": "Block secrets in requests",
+      "summary": "Blocks statements that carry an AWS key or a private key",
+      "description": "Block credentials in statements",
+      "protocols": [
+        "postgres",
+        "mysql",
+        "mssql",
+        "oracle",
+        "clickhouse",
+        "mongodb",
+        "http",
+        "mcp"
+      ],
+      "compliance": [
+        "soc2",
+        "best_practices"
+      ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-secrets",
+            "type": "pii",
+            "entities": [
+              "AWS_ACCESS_KEY",
+              "PRIVATE_KEY"
+            ],
+            "message": "credentials are not allowed through the sidecar"
+          }
+        ]
+      }
+    }
+  ]
+}

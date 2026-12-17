@@ -89,9 +89,9 @@ export const PillsInputTheme = PillsInput.extend({ defaultProps: SIZE_DEFAULT })
 // arrived with a 1px border and nothing to lift it off the form. Over a field
 // it overlaps, it read as part of the page rather than above it.
 //
-// `md` is the same step the app's three Menu call sites already pass by hand
-// (SourceMenu, ActionMenu, OriginSurvey). One extension here means no call
-// site has to remember it, and every floating surface in the app agrees.
+// `float` (src/theme.js) is the shadow Menu and Popover take too. One
+// extension here means no call site has to remember it, and every floating
+// surface in the app agrees.
 //
 // The transition is Mantine's own `fade` -- it already declares it -- given a
 // duration instead of the 0ms it ships with. 0ms means the panel is simply
@@ -104,7 +104,7 @@ export const PillsInputTheme = PillsInput.extend({ defaultProps: SIZE_DEFAULT })
 // extension would otherwise introduce.
 export const ComboboxTheme = Combobox.extend({
   defaultProps: {
-    shadow: 'md',
+    shadow: 'float',
     transitionProps: { transition: 'fade', duration: 120 },
   },
 })

@@ -52,10 +52,10 @@ function DeleteAgentModal({ agent, opened, onClose, onConfirm }) {
           <Text size="sm">Are you sure you want to delete this agent?</Text>
         </Stack>
         <Group justify="flex-end" mt="xs">
-          <Button variant="subtle" color="gray" onClick={onClose}>
+          <Button variant="subtle" onClick={onClose}>
             Cancel
           </Button>
-          <Button color="red" onClick={onConfirm}>
+          <Button variant="danger" onClick={onConfirm}>
             Confirm and delete
           </Button>
         </Group>
@@ -97,7 +97,7 @@ function EditTagsModal({ agent, opened, onClose }) {
         </Text>
         <TagsEditor value={tags} onChange={setTags} pool={tagsPool} rules={AGENT_TAG_RULES} />
         <Group justify="flex-end" mt="xs">
-          <Button variant="subtle" color="gray" onClick={onClose}>
+          <Button variant="subtle" onClick={onClose}>
             Cancel
           </Button>
           <Button onClick={handleSave} loading={saving}>
@@ -139,9 +139,8 @@ function AgentRow({ agent, isAdmin, onDelete, onEditTags }) {
           <AgentStatusBadge status={agent.status} />
           {isAdmin && (
             <Button
+              variant="secondary"
               size="sm"
-              variant="light"
-              color="gray"
               leftSection={<Tags size={14} />}
               onClick={() => onEditTags(agent)}
             >
@@ -150,9 +149,8 @@ function AgentRow({ agent, isAdmin, onDelete, onEditTags }) {
           )}
           {isAdmin && (
             <Button
+              variant="danger-light"
               size="sm"
-              variant="light"
-              color="red"
               leftSection={<Trash2 size={14} />}
               onClick={() => onDelete(agent)}
             >
@@ -238,7 +236,7 @@ function Agents() {
             <DocsBtnCallOut text="Read the Agents docs" href={docsUrl.setup.agents} />
           </Stack>
           {isAdmin && agents.length > 0 && (
-            <Button onClick={() => navigate('/agents/new')}>
+            <Button pill onClick={() => navigate('/agents/new')}>
               Set up a new Agent
             </Button>
           )}

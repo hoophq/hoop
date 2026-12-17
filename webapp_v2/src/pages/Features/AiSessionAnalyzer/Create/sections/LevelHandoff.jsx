@@ -3,8 +3,9 @@ import { Bot } from 'lucide-react'
 import Checkbox from '@/components/Checkbox'
 import { HANDOFF_CHOICES, HANDOFF_HOLD } from '@/pages/sidecarRuleVocabulary'
 import CardStack from '../../components/CardStack'
-import PromptField from '../../components/PromptField'
+import PromptCard from '../../components/PromptCard'
 import SettingsCard from '../../components/SettingsCard'
+import { selectPromptsLoading, useAiSessionAnalyzerStore } from '../../store'
 import { approverConfigured, handoffConfigured } from '../useSidecarAiAnalyzerEditor'
 import { ApproverCard } from './LevelApprover'
 
@@ -46,6 +47,7 @@ function AllowedActions({ allowed, onAllowed }) {
 // (`policy`), the Hand-off card (the agent's prompt and allowed actions) and,
 // when "Hold for approval" is allowed, the Approver card.
 export default function LevelHandoff({
+  initialKey,
   handoff,
   approval,
   approvalRule,
@@ -57,6 +59,8 @@ export default function LevelHandoff({
   onApprover,
   onApproval,
 }) {
+  const defaultPrompt = useAiSessionAnalyzerStore((s) => s.sidecarPrompts.handoff)
+  const promptsLoading = useAiSessionAnalyzerStore(selectPromptsLoading)
   const holds = handoff.allowed.includes(HANDOFF_HOLD)
   const handoffCard = {
     key: 'handoff',
@@ -70,11 +74,13 @@ export default function LevelHandoff({
         {...card}
       >
         <Stack gap="lg">
-          <PromptField
+          <PromptCard
             prompt={handoff.prompt}
             onChange={onPrompt}
+            defaultPrompt={defaultPrompt}
+            loading={promptsLoading}
+            rulesNote="Hoop adds its fixed rules after this prompt."
             placeholder="e.g. Block any write that has no WHERE clause."
-            helper="The agent selects an action with these instructions. Empty uses the default prompt."
           />
           <AllowedActions allowed={handoff.allowed} onAllowed={onAllowed} />
         </Stack>
@@ -99,5 +105,5 @@ export default function LevelHandoff({
       ),
     })
   }
-  return <CardStack cards={cards.filter(Boolean)} />
+  return <CardStack cards={cards.filter(Boolean)} initialKey={initialKey} />
 }

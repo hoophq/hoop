@@ -1,6 +1,7 @@
 import {
   AI_RULE_FEATURES,
   APPROVER_HUMAN,
+  MCP_RULE_LISTS,
   appliesAIRules,
   isHandoffAction,
   isHoldAction,
@@ -35,6 +36,8 @@ const RULE_TYPE_LABELS = {
   http_status: 'HTTP status',
   grpc_status: 'gRPC status',
   mcp_tool: 'MCP tool',
+  mcp_resource: 'MCP resource',
+  mcp_prompt: 'MCP prompt',
 }
 
 // LaneAnalyzerConfig.HighRisk/MediumRisk/LowRisk (sidecar/daemon/analyzer.go).
@@ -46,17 +49,43 @@ const RISK_ACTIONS = {
   defer: 'reports',
 }
 
+// How a level with groups tells its approvers (`approvers.<level>.notify`):
+// "Slack direct message". A delivery the plane does not know is dm there.
+const NOTIFY_LABELS = { slack: 'Slack', teams: 'Teams' }
+const DELIVERY_LABELS = { channel: 'channel', both: 'direct message and channel' }
+function notifyDetail(notify) {
+  if (notify == null || typeof notify !== 'object' || Array.isArray(notify)) return ''
+  return Object.entries(notify)
+    .map(([key, route]) => `${NOTIFY_LABELS[key] ?? key} ${DELIVERY_LABELS[route?.delivery] ?? 'direct message'}`)
+    .join(' and ')
+}
+
 // Who approves a hold: the block's approval rule, the AI agent, or the members
 // of some groups, which an AI agent selects with AI routing (ENG-663). `sep`
 // follows "Human": ": " in a level, " " inside a hand-off list.
 function approverDetail(read, sep) {
   if (!read) return 'approval rule'
   if (read.approver !== APPROVER_HUMAN) return 'AI agent'
+  const count = read.allGroupsMustApprove
+    ? ', all groups'
+    : Number(read.minApprovals) > 1
+      ? `, min ${read.minApprovals}`
+      : ''
+  const esc =
+    read.escalate?.after_sec && Array.isArray(read.escalate?.groups) && read.escalate.groups.length > 0
+      ? `; escalates to ${read.escalate.groups.join(', ')} after ${Math.round(read.escalate.after_sec / 60)}m`
+      : ''
   if (read.routing) {
     const candidates = Array.isArray(read.routing.candidates) ? read.routing.candidates : []
-    return `Human${sep}AI routing from ${candidates.length > 0 ? candidates.join(', ') : 'all groups'}`
+    return `Human${sep}AI routing from ${candidates.length > 0 ? candidates.join(', ') : 'all groups'}${count}${esc}`
   }
-  return `Human${sep}${read.groups.length > 0 ? read.groups.join(', ') : 'administrators'}`
+  const notify = notifyDetail(read.notify)
+  const who = read.owners
+    ? ['Sidecar owners', ...read.groups].join(', ')
+    : read.groups.length > 0
+      ? read.groups.join(', ')
+      : 'administrators'
+  return `Human${sep}${who}${count}${notify ? ` by ${notify}` : ''}${esc}`
 }
 
 // A held level names its approver in `approvers.<level>` (ENG-680). A hold
@@ -126,8 +155,12 @@ function ruleMatcher(rule) {
     case 'grpc_status':
       return [join(rule.methods), join(rule.statuses)].filter(Boolean).join(' ') || null
     case 'mcp_tool':
+    case 'mcp_resource':
+    case 'mcp_prompt': {
       if (join(rule.allow)) return `allow only ${join(rule.allow)}`
-      return join(rule.tools) ? `deny ${join(rule.tools)}` : null
+      const denied = join(rule[MCP_RULE_LISTS[rule.type].deny])
+      return denied ? `deny ${denied}` : null
+    }
     default:
       return null
   }
