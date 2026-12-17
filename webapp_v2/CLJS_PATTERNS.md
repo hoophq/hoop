@@ -300,7 +300,7 @@ equivalents. **Reach for these before writing a new one** (full props in `COMPON
 
 | CLJS pattern | React building block | Use it for |
 |--------------|----------------------|------------|
-| `features/promotion` (`*-promotion`) | `components/FeaturePromotion` + `layout/FullBleed` | Empty/gated feature pages (split marketing panel + illustration). |
+| `features/promotion` (`*-promotion`) | `layout/FeatureEmptyState` under the page header | Empty or off feature pages (DES-272). `components/FeaturePromotion` + `layout/FullBleed` is only for Upgrade Plan. |
 | `resource-role-filter` / `attribute-filter` (full list) | `components/ValueFilter` | Single-value table/list filter over a fully loaded array. |
 | `resource-role-filter` (paginated) | `components/AsyncValueFilter` | Single-value filter over a paginated, server-searched source. |
 | `components/multiselect` `paginated` | `components/PaginatedMultiSelect` | Generic multi-select over a paginated, server-searched source. |

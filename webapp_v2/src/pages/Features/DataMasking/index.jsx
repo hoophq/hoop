@@ -7,7 +7,6 @@ import { useUserStore } from '@/stores/useUserStore'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
 import { useRuleTrafficFilter } from '@/hooks/useRuleTrafficFilter'
 import EmptyState from '@/layout/EmptyState'
-import FullBleed from '@/layout/FullBleed'
 import { useAgentsEnabled } from '@/modes/agents'
 import Alert from '@/components/Alert'
 import PageLoader from '@/components/PageLoader'
@@ -20,10 +19,10 @@ import { boundRuleNames } from '@/pages/Sidecars/config'
 import { RULE_KIND_DATAMASKING, TRAFFIC_AGENT, TRAFFIC_SIDECAR } from '@/utils/ruleTraffic'
 import { useDataMaskingStore } from './store'
 import RuleRow from './components/RuleRow'
-import DataMaskingPromotion from './components/DataMaskingPromotion'
+import DataMaskingEmptyState from './sections/DataMaskingEmptyState'
 import { RULE_DRIVEN_PROVIDERS } from './helpers'
 import Table from '@/components/Table'
-import { docsUrl } from '@/utils/docsUrl'
+import { countsTowardFreePlan } from '@/features/MaskingCatalog/catalog'
 
 const FREE_LICENSE_LIMIT_MESSAGE =
   'Your organization has reached Data Masking free usage limits. Upgrade to Enterprise to keep your sensitive data protected.'
@@ -101,7 +100,7 @@ export default function DataMasking() {
     return rules
   }, [list, matches, sidecars, target, role, attribute])
 
-  const atFreeLimit = isFreeLicense && list.length >= 1
+  const atFreeLimit = isFreeLicense && list.filter(countsTowardFreePlan).length >= 1
   const activeFilterCount =
     (role ? 1 : 0) + (attribute ? 1 : 0) + (target ? 1 : 0) + (traffic.active ? 1 : 0)
 
@@ -117,18 +116,6 @@ export default function DataMasking() {
   if (listStatus === 'error') {
     return (
       <PageLoader error h={300} message="Failed to load Data Masking rules." />
-    )
-  }
-
-  if (list.length === 0 && !mixed) {
-    return (
-      <FullBleed>
-        <DataMaskingPromotion
-          redactProvider={redactProvider}
-          providerRequired={!sidecarRules}
-          onConfigure={goCreate}
-        />
-      </FullBleed>
     )
   }
 
@@ -199,12 +186,11 @@ export default function DataMasking() {
       )}
 
       {list.length === 0 ? (
-        <EmptyState
-          title="No Data Masking rules yet"
-          description="Create one for your Resource Roles or Sidecar listeners."
-          action={{ label: 'Create new rule', onClick: goCreate }}
-          docsUrl={docsUrl.sidecar.dataMasking}
-          docsLabel="Data Masking documentation"
+        <DataMaskingEmptyState
+          agentRules={agentsEnabled && agentRules}
+          sidecarRules={sidecarRules}
+          redactProvider={redactProvider}
+          onCreate={goCreate}
         />
       ) : filteredRules.length === 0 ? (
         <EmptyState

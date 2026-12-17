@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -626,7 +627,7 @@ func (e *Evaluator) TelemetryStage() (telemetry.Stage, string) {
 // The facts it establishes travel the other way, as a policy.Finding the
 // Chain carries to whatever decides next. That hop is the entire connection
 // between the model and OPA: neither has any idea the other exists.
-func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext) policy.Verdict {
+func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext) (out policy.Verdict) {
 	// The provider call runs under ConnCtx's VALUES and not its
 	// cancellation: the stage span rides to the model endpoint as a
 	// traceparent, while the deadline stays the configured timeout, as
@@ -646,9 +647,24 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	}
 
 	level, action := RiskLevel(""), Action("")
-	if status == StatusOK || status == StatusCached {
+	if status == StatusOK || status == StatusCached || status == StatusModelRefused {
 		level = res.RiskLevel
 		action = e.cfg.Actions.actionFor(level)
+	}
+	owns := ownsTrail(ec, level, status == StatusModelRefused)
+	if status == StatusModelRefused {
+		if e.refusalLoosens(level, action) {
+			action = ActionBlock
+		}
+		if action == ActionDefer && e.failsClosed() && ec != nil {
+			ec.DecisionRequired = Source
+		}
+		// The proxy logs the refusal, as it did when it was an error.
+		defer func() {
+			if refusalOf(out.Err) == nil {
+				out.Err = errors.Join(out.Err, c.err)
+			}
+		}()
 	}
 	switch {
 	case status == StatusRefused:
@@ -658,13 +674,23 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	default:
 		e.observe(status, level, action)
 	}
-	e.report(ec, status, level)
+	e.report(ec, findingStatus(status), statusReason(status), level, res.refusal)
 	// The trail's ai_status is the folded one, not this evaluation's own.
 	// Chain merges annotations last-write-wins, so writing our own word
 	// would let a second analyzer that answered overwrite a first one's
 	// throttling or outage, leaving the record at "ok" while the policy
 	// was told "unavailable".
 	trail := trailStatus(ec, status)
+	if !owns && trail == StatusModelRefused {
+		// The trail names the analyzer that refused, as its title and level do.
+		if rule, ok := ec.Annotations[MetadataAIRule]; ok {
+			defer func() {
+				if out.Annotations != nil {
+					out.Annotations[MetadataAIRule] = rule
+				}
+			}()
+		}
+	}
 
 	switch status {
 	case StatusRefused:
@@ -723,12 +749,18 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	// Title and explanation are model prose that can quote the statement: a
 	// sink that redacts statements drops the explanation (audit.SinkOptions).
 	notes := e.notes(trail, string(level), string(action))
-	if keepsLevel(ec, level) {
+	if owns {
 		var prior map[string]string
 		if ec != nil {
 			prior = ec.Annotations
 		}
 		e.record(notes, c, prior)
+		if ec != nil && level.rank() == RiskLevel(prior[MetadataRiskLevel]).rank() {
+			// A refusal at the level another analyzer set: the merge keeps
+			// the incumbent's action on a tie, so this clears it.
+			delete(ec.Annotations, MetadataRiskLevel)
+			delete(ec.Annotations, MetadataAction)
+		}
 	}
 
 	if action == ActionHandoff {
@@ -879,28 +911,37 @@ func connContext(ec *policy.EvalContext) context.Context {
 // ANNOTATION is a separate channel that keeps the highest seen; the audit
 // record still shows the high while the policy is told that this source
 // could not finish.
-func (e *Evaluator) report(ec *policy.EvalContext, status string, level RiskLevel) {
+//
+// A model refusal wins over every other finding, in either order, and carries
+// refusal_category beside its level. It stands for high, so the policy reads
+// the strictest answer; a skipped or degraded rule must not hide it.
+func (e *Evaluator) report(ec *policy.EvalContext, status, reason string, level RiskLevel, refusal *RefusalError) {
 	if ec == nil {
 		return
 	}
 	f := policy.Finding{
 		Source: Source,
 		Rule:   e.cfg.Rule,
-		Status: findingStatus(status),
-		Reason: statusReason(status),
+		Status: status,
+		Reason: reason,
 	}
 	if level != "" {
 		f.Values = map[string]any{"risk_level": string(level)}
+		if refusal != nil {
+			f.Values["refusal_category"] = refusal.categoryValue()
+		}
 	}
 
 	if prev, ok := ec.Finding(Source); ok {
 		switch {
+		case prev.Reason == StatusModelRefused:
+			f = prev
+		case reason == StatusModelRefused:
 		case policy.FindingRank(prev.Status) > policy.FindingRank(f.Status):
 			f = prev
-		case policy.FindingRank(prev.Status) == policy.FindingRank(f.Status):
-			if prevLevel(prev).rank() >= level.rank() {
-				f = prev
-			}
+		case policy.FindingRank(prev.Status) == policy.FindingRank(f.Status) &&
+			prevLevel(prev).rank() >= level.rank():
+			f = prev
 		}
 		if !f.Answered() {
 			f.Values = nil
@@ -995,14 +1036,16 @@ func (e *Evaluator) record(notes map[string]string, c classified, prior map[stri
 	}
 }
 
-// keepsLevel reports whether level replaces the risk level already on the
-// statement, by the rule of policy.mergeAnnotations, so the title and check
-// in the trail belong to the level beside them.
-func keepsLevel(ec *policy.EvalContext, level RiskLevel) bool {
+// ownsTrail reports whether this evaluation's title, rule and action describe
+// the statement: its level replaces the one on it, by the rule of
+// policy.mergeAnnotations, or it is a refusal at a level no refusal set.
+func ownsTrail(ec *policy.EvalContext, level RiskLevel, refused bool) bool {
 	if ec == nil {
 		return true
 	}
-	return level.rank() > RiskLevel(ec.Annotations[MetadataRiskLevel]).rank()
+	prior := RiskLevel(ec.Annotations[MetadataRiskLevel]).rank()
+	return level.rank() > prior ||
+		refused && level.rank() == prior && ec.Annotations[MetadataAIStatus] != StatusModelRefused
 }
 
 // wanted reports whether this statement should be classified.
@@ -1153,6 +1196,12 @@ func (e *Evaluator) classify(
 	defer cancel()
 
 	res, err := e.call(callCtx, text)
+	if r := refusalOf(err); r != nil {
+		// Not cached: the next statement of this shape asks the model again.
+		ref := refusalResult(r, RiskHigh)
+		ref.judged = sha256.Sum256([]byte(text))
+		return classified{res: ref, text: text, status: StatusModelRefused, err: err, check: check}
+	}
 	if err != nil {
 		e.errs.Add(1)
 		return classified{status: StatusError, err: err}
@@ -1181,7 +1230,7 @@ func (e *Evaluator) classify(
 // UnavailableMessage starts every such denial, so a client (the CLI demo's
 // tour) can tell it from a rule's.
 func (e *Evaluator) failure(err error) policy.Verdict {
-	if e.cfg.FailOpen && !e.holds {
+	if !e.failsClosed() {
 		return policy.Verdict{Err: err}
 	}
 	msg := UnavailableMessage + "; denying"
@@ -1196,6 +1245,20 @@ func (e *Evaluator) failure(err error) policy.Verdict {
 		Source:  policy.SourceAnalyzer,
 		Err:     err,
 	}
+}
+
+// failsClosed reports that failure denies.
+func (e *Evaluator) failsClosed() bool {
+	return !e.cfg.FailOpen || e.holds
+}
+
+// refusalLoosens reports that a refusal under action would forward what
+// failure denies. A hand-off reads as its fail-safe: no agent is asked.
+func (e *Evaluator) refusalLoosens(level RiskLevel, action Action) bool {
+	if h := e.handoffs[level]; action == ActionHandoff && h != nil {
+		action = h.failSafe()
+	}
+	return (action == ActionAllow || action == ActionWarn) && e.failsClosed()
 }
 
 // denyUnclassified refuses a statement no level could be established for, on

@@ -45,6 +45,16 @@
   color: var(--mantine-color-text);
 }
 
+/* The neutral outline: white on any surface, a light gray edge, a gray label.
+   The label stays at dimmed: lighter reads as disabled. Hover keeps the white fill
+   (a gray one melts into a gray card); the 1px step is the feedback. */
+.root[data-variant='outline-gray'] {
+  --button-bg: var(--hoop-surface-raised);
+  --button-hover: var(--hoop-surface-raised);
+  --button-color: var(--mantine-color-dimmed);
+  --button-bd: rem(1px) solid var(--hoop-border-strong);
+}
+
 /* Feedback: a button steps up 1px on hover and sinks on press, so every
    click shows. The subtle variant and the field trigger
    read as text and do not step; they still change color. */

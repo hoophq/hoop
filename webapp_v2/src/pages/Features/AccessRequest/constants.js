@@ -6,8 +6,6 @@ export const EDIT_PATH = '/features/access-request/edit'
 // the CLJS catch-all, so the upgrade flow keeps working until it is migrated.
 export const UPGRADE_PLAN_PATH = '/upgrade-plan'
 
-export const PROMOTION_SEEN_STORAGE_KEY = 'access-request-promotion-seen'
-
 export const ACCESS_TYPE = {
   JIT: 'jit',
   COMMAND: 'command',

@@ -671,7 +671,6 @@ type SidecarOPANotify struct {
 type SidecarOPAEscalate struct {
 	AfterSec int      `json:"after_sec,omitempty"`
 	Groups   []string `json:"groups,omitempty"`
-
 }
 
 // SidecarReviewClaimRequest is the optional body of a claim. An empty body
@@ -3105,7 +3104,14 @@ type DataMaskingRule struct {
 	// Managed By is a read only field that indicates who manages this rule.
 	// When set (e.g. "hoop" for protection profiles), the rule cannot be
 	// modified or deleted directly.
-	ManagedBy              *string `json:"managed_by" readonly:"true" example:"hoop"`
+	ManagedBy *string `json:"managed_by" readonly:"true" example:"hoop"`
+	// True on a catalog default mask rule the control plane bound to a new
+	// listener, while its sidecar rules are unedited. The free plan does not
+	// count it toward its one rule.
+	CatalogDefault bool `json:"catalog_default,omitempty" readonly:"true"`
+	// True when the sidecar half is the catalog default's, unedited. Another
+	// mask rule bound to the same listener displaces it there.
+	SidecarDefault         bool `json:"sidecar_default,omitempty" readonly:"true"`
 	DataMaskingRuleRequest `json:",inline"`
 }
 

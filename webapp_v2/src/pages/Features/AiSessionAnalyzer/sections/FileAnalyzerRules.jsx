@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router-dom'
-import { Box, Flex, Group, Stack, Text, Title } from '@mantine/core'
+import { Group, Stack, Text, Title } from '@mantine/core'
 import { FileCode, Info, TriangleAlert } from 'lucide-react'
 import Badge from '@/components/Badge'
 import Button from '@/components/Button'
@@ -51,9 +51,9 @@ export default function FileAnalyzerRules({ rules }) {
       </Stack>
       <List>
         {rules.map((rule) => (
-          <Box key={rule.key}>
-            <Flex p="lg" align="center" justify="space-between" gap="md">
-              <Stack gap="xs" flex={1} miw={0}>
+          <List.Row key={rule.key}>
+            <List.Cell>
+              <Stack gap="xs">
                 <Group gap="sm">
                   <Text fw={500} fz="lg">
                     {rule.listenerName}
@@ -66,17 +66,13 @@ export default function FileAnalyzerRules({ rules }) {
                   {`${rule.sidecarName} · ${rule.summary}`}
                 </Text>
               </Stack>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() =>
-                  navigate(`/sidecars/${rule.sidecarId}`)
-                }
-              >
+            </List.Cell>
+            <List.Cell>
+              <Button variant="secondary" size="sm" onClick={() => navigate(`/sidecars/${rule.sidecarId}`)}>
                 View sidecar
               </Button>
-            </Flex>
-          </Box>
+            </List.Cell>
+          </List.Row>
         ))}
       </List>
     </Stack>

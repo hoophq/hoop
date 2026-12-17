@@ -1,14 +1,17 @@
-import { Box, Flex, Group, Stack, Text } from '@mantine/core'
+import { Group, Stack, Text } from '@mantine/core'
 import Button from '@/components/Button'
+import List from '@/components/List'
 import RuleTrafficBadge from '@/components/RuleTrafficBadge'
 
-// One row of the rules list. Rows stack into a single bordered block, so only
-// the first and last ones carry the outer corners.
+// One row of the rules list: a List.Row, so List draws the border, the
+// corners and the line between rows.
 export default function RuleListItem({ rule, traffic, onConfigure }) {
   return (
-    <Box>
-      <Flex p="lg" align="center" justify="space-between" gap="md">
-        <Stack gap="xs" flex={1} miw={0}>
+    <List.Row>
+      {/* The name and description show in full, at their earlier sizes
+          (design call, DES-272). */}
+      <List.Cell>
+        <Stack gap="xs">
           <Group gap="sm">
             <Text fw={500} fz="lg">
               {rule.name || 'Unnamed Rule'}
@@ -21,14 +24,16 @@ export default function RuleListItem({ rule, traffic, onConfigure }) {
             </Text>
           )}
         </Stack>
-        {/* Hoop-managed rules (protection profiles) are immutable — the API
-            rejects updates, so there is nothing to configure. */}
-        {!rule.managed_by && (
-          <Button variant="secondary" onClick={() => onConfigure(rule.name)}>
+      </List.Cell>
+      {/* Hoop-managed rules (protection profiles) are immutable: the API
+          rejects updates, so there is nothing to configure. */}
+      {!rule.managed_by && (
+        <List.Cell>
+          <Button variant="secondary" size="sm" onClick={() => onConfigure(rule.name)}>
             Configure
           </Button>
-        )}
-      </Flex>
-    </Box>
+        </List.Cell>
+      )}
+    </List.Row>
   )
 }
