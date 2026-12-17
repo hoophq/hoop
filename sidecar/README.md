@@ -1760,8 +1760,8 @@ nothing removes one.
 has already happened, and read-side exposure is masking's job.
 
 **`fail_open` defaults to false**, as every other evaluator does. A statement
-the analyzer could not classify because the provider failed (error, timeout,
-refusal) is denied. Set it true to allow those statements unscored during a
+the analyzer could not classify because the provider failed (an error or a
+timeout) is denied; a model refusal counts as `high` instead (below). Set it true to allow those statements unscored during a
 provider outage. A lane that holds statements for approval denies them
 whatever `fail_open` says. A spent `max_calls` budget or a `rate_limit` hit is
 not a provider failure and does not follow `fail_open`: a holding lane denies,

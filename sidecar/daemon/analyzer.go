@@ -212,7 +212,7 @@ type AnalyzerConfig struct {
 
 	// FailOpen allows a statement whose classification failed.
 	//
-	// Unset means false: a provider outage, a lapsed bill or a refusal must
+	// Unset means false: a provider outage or a lapsed bill must
 	// not let unclassified statements through, as with every other
 	// evaluator here (ENG-1265). It was true before, so it stays a POINTER:
 	// an explicit false and an explicit true both survive a -migrate render.

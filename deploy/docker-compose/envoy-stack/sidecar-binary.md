@@ -493,7 +493,7 @@ endpoint host and whether a custom prompt is set, never the credential.
 
 This evaluator defaults to `fail_open: false`, as the local rules and OPA do.
 A statement the model could not classify because the provider failed (error,
-timeout, refusal) is denied. The error reaches the audit trail.
+timeout) is denied; a model refusal counts as `high`. The error reaches the audit trail.
 
 Set `fail_open: true` to allow those statements during a provider outage. The
 local rules and OPA still run, so a silent analyzer then means "guarded by
