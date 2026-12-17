@@ -282,8 +282,8 @@ func detectorCovers(pii json.RawMessage, spec json.RawMessage) bool {
 //   - a sidecar update takes every key once, and only to bind or unbind a
 //     default, or after it changed its mask state; an import or an owner
 //     switch takes every key (lockMaskDefaultsForWriteTx). Exclusive for a
-//     default whose rule it may create, else shared, so sidecar writes do
-//     not wait on each other.
+//     default whose rule it may create or delete, else shared, so sidecar
+//     writes do not wait on each other.
 //
 // The cap check of one sidecar needs no org lock: two writes that bind to
 // one sidecar serialize on its row.
@@ -332,11 +332,13 @@ func lockMaskDefaultsTx(tx *gorm.DB, orgID string) error {
 
 // lockMaskDefaultsForWriteTx takes the mask lock as a sidecar write does:
 // exclusive for the default of a lane whose rule the org does not have yet,
-// so two writes cannot both create it, and for a default whose name an
-// imported rule may take (created); shared for the other defaults. It
-// returns the defaults it locked exclusive. Called once per write: a shared
-// lock is never raised to exclusive, which two writers could deadlock on.
-func lockMaskDefaultsForWriteTx(tx *gorm.DB, orgID string, lanes []maskDefaultLane, created ...string) (map[string]bool, error) {
+// so two writes cannot both create it, and for a default in written: one
+// whose name an imported rule may take, or whose rule a detach may delete
+// while a write under the shared lock binds it; shared for the other
+// defaults. It returns the defaults it locked exclusive. Called once per
+// write: a shared lock is never raised to exclusive, which two writers
+// could deadlock on.
+func lockMaskDefaultsForWriteTx(tx *gorm.DB, orgID string, lanes []maskDefaultLane, written ...string) (map[string]bool, error) {
 	var names []string
 	for _, d := range lanes {
 		if !slices.Contains(names, d.tpl.ID) {
@@ -353,7 +355,7 @@ func lockMaskDefaultsForWriteTx(tx *gorm.DB, orgID string, lanes []maskDefaultLa
 	}
 	exclusive := map[string]bool{}
 	for _, tpl := range masking.Defaults() {
-		if slices.Contains(created, tpl.ID) ||
+		if slices.Contains(written, tpl.ID) ||
 			slices.Contains(names, tpl.ID) && !slices.Contains(stored, tpl.ID) {
 			exclusive[tpl.ID] = true
 		}

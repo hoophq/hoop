@@ -29,11 +29,22 @@ import (
 // cycle to that timeout: PostgreSQL resolves a cycle through a lock queue
 // by reordering the queue at deadlock_timeout, which would hide it as a
 // stall.
+//
+// SET deadlock_timeout needs superuser, which the testcontainer role is; a
+// role without it (42501) keeps the server's deadlock_timeout.
 func boundWaits(tx *gorm.DB) error {
 	if err := tx.Exec(`SET LOCAL lock_timeout = '10s'`).Error; err != nil {
 		return err
 	}
-	return tx.Exec(`SET LOCAL deadlock_timeout = '20s'`).Error
+	if err := tx.SavePoint("bound_waits").Error; err != nil {
+		return err
+	}
+	err := tx.Exec(`SET LOCAL deadlock_timeout = '20s'`).Error
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+		return tx.RollbackTo("bound_waits").Error
+	}
+	return err
 }
 
 // beginLocked begins a transaction with boundWaits.
@@ -328,6 +339,120 @@ func TestAnOwnerSwitchAndAMaskRuleEditDoNotDeadlock(t *testing.T) {
 	requireNoDeadlock(t, "the owner switch", result(t, done, "the owner switch"))
 	if bound, err := models.ListDataMaskingRulesForSidecar(models.DB, org, sc.ID); err != nil || len(bound) != 0 {
 		t.Errorf("the sidecar runs its file, yet has mask bindings %+v (%v)", bound, err)
+	}
+}
+
+// Sidecar "edge" brought the org's mask default, hoop-default, in its file
+// (imported_from_sidecar), and only edge/appdb runs it. The owner switches
+// edge to its file, or back to the plane, while an update of sidecar
+// "other" binds hoop-default to its new listener; the switch deletes the
+// rule once nothing targets it. Before the fix the switch took the mask
+// lock shared, as the update does: the update bound the rule the switch
+// deleted (23503), or the switch deleted the update's new binding with it.
+func TestAnOwnerSwitchThatDeletesAnImportedDefaultAndABindingDoNotRace(t *testing.T) {
+	requireConcurrentSessions(t)
+	tpl, _ := masking.Default("postgres")
+	file := daemon.Config{Listeners: []daemon.ListenerConfig{maskLane("appdb", 15432)}}
+	switches := []struct {
+		name string
+		run  func(tx *gorm.DB, sc *models.Sidecar, licenseData json.RawMessage) error
+	}{
+		{"to its file", func(tx *gorm.DB, sc *models.Sidecar, _ json.RawMessage) error {
+			merge, removeLoadFromDisk, err := services.ParseSidecarConfigurationPatch(json.RawMessage(`{"load_from_disk": true}`))
+			if err != nil {
+				return err
+			}
+			if _, err := models.GetSidecarByNameOrIDForUpdate(tx, sc.OrgID, sc.ID); err != nil {
+				return err
+			}
+			patched, err := models.PatchSidecarConfiguration(tx, sc.OrgID, sc.ID, merge, removeLoadFromDisk)
+			if err != nil {
+				return err
+			}
+			if err := services.SyncSidecarListenerConnectionsTx(tx, patched); err != nil {
+				return err
+			}
+			_, err = services.DetachSidecarRulesTx(tx, sc.OrgID, sc.ID)
+			return err
+		}},
+		// As PATCH load_from_disk false runs it with a reported file: the
+		// reset, the adoption, the mirrors, then the import that detaches.
+		{"to the plane", func(tx *gorm.DB, sc *models.Sidecar, licenseData json.RawMessage) error {
+			if _, err := models.GetSidecarByNameOrIDForUpdate(tx, sc.OrgID, sc.ID); err != nil {
+				return err
+			}
+			if _, err := models.ResetSidecarConfigurationTx(tx, sc.OrgID, sc.ID); err != nil {
+				return err
+			}
+			adopted, err := services.AdoptSidecarDocumentTx(tx, sc.OrgID, sc.ID, sc.Name, file)
+			if err != nil {
+				return err
+			}
+			if err := services.SyncSidecarListenerConnectionsTx(tx, adopted); err != nil {
+				return err
+			}
+			_, err = services.ImportSidecarFileRulesTx(tx, adopted, file, licenseData, true)
+			return err
+		}},
+	}
+	setup := func(t *testing.T) (sc, other *models.Sidecar, licenseData json.RawMessage) {
+		orgID, licenseData := newSeatsOrg(t, true)
+		sc = seatsSidecar(orgID, "edge", maskLane("appdb", 15432))
+		if err := postSidecar(sc, licenseData); err != nil {
+			t.Fatalf("creating %s: %v", sc.Name, err)
+		}
+		if err := models.MarkImportedRuleTx(models.DB, "private.datamasking_rules",
+			uuid.MustParse(orgID), tpl.ID, sc.ID); err != nil {
+			t.Fatalf("marking the default imported: %v", err)
+		}
+		other = seatsSidecar(orgID, "other")
+		if err := postSidecar(other, licenseData); err != nil {
+			t.Fatalf("creating %s: %v", other.Name, err)
+		}
+		if got := maskDefaultTargets(t, orgID); len(got) != 1 || !got[sc.ID+"/appdb"] {
+			t.Fatalf("the default is bound to %v, want only %s/appdb", got, sc.Name)
+		}
+		return sc, other, licenseData
+	}
+	update := func(tx *gorm.DB, other *models.Sidecar, licenseData json.RawMessage) error {
+		return putSidecarTx(tx, other.OrgID, other.ID, licenseData, maskLane("appdb", 15433))
+	}
+
+	for _, sw := range switches {
+		t.Run(sw.name+", the switch first", func(t *testing.T) {
+			sc, other, licenseData := setup(t)
+			tx := beginLocked(t)
+			defer tx.Rollback()
+			if err := sw.run(tx, sc, licenseData); err != nil {
+				t.Fatalf("switching %s: %v", sc.Name, err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- inLocked(func(tx *gorm.DB) error { return update(tx, other, licenseData) }) }()
+			waitForALockWait(t)
+			if err := tx.Commit().Error; err != nil {
+				t.Fatalf("committing the switch: %v", err)
+			}
+			requireNoDeadlock(t, "the update", result(t, done, "the update"))
+		})
+
+		t.Run(sw.name+", the update first", func(t *testing.T) {
+			sc, other, licenseData := setup(t)
+			tx := beginLocked(t)
+			defer tx.Rollback()
+			if err := update(tx, other, licenseData); err != nil {
+				t.Fatalf("updating %s: %v", other.Name, err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- inLocked(func(tx *gorm.DB) error { return sw.run(tx, sc, licenseData) }) }()
+			waitForALockWait(t)
+			if err := tx.Commit().Error; err != nil {
+				t.Fatalf("committing the update: %v", err)
+			}
+			requireNoDeadlock(t, "the switch", result(t, done, "the switch"))
+			if got := maskDefaultTargets(t, other.OrgID); !got[other.ID+"/appdb"] {
+				t.Errorf("the default is bound to %v; the switch dropped %s/appdb", got, other.Name)
+			}
+		})
 	}
 }
 

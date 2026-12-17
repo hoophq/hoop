@@ -206,6 +206,9 @@ func datamaskingCreateHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 	if err == models.ErrNotFound {
 		return errResult("connection not found: a connection reference in the connection_ids field does not exist"), nil, nil
 	}
+	if err == sidecarbind.ErrBindingsMoved {
+		return errResult(err.Error()), nil, nil
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed creating data masking rule: %w", err)
 	}
@@ -308,6 +311,9 @@ func datamaskingUpdateHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 	if err == models.ErrNotFound {
 		return errResult("data masking rule not found"), nil, nil
 	}
+	if err == sidecarbind.ErrBindingsMoved {
+		return errResult(err.Error()), nil, nil
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed updating data masking rule: %w", err)
 	}
@@ -359,6 +365,8 @@ func datamaskingDeleteHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 	switch err {
 	case models.ErrNotFound:
 		return errResult("data masking rule not found"), nil, nil
+	case sidecarbind.ErrBindingsMoved:
+		return errResult(err.Error()), nil, nil
 	case nil:
 		return textResult(fmt.Sprintf("data masking rule %q deleted successfully", args.ID)), nil, nil
 	default:

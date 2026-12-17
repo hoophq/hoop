@@ -78,7 +78,7 @@ func ImportSidecarFileRulesTx(tx *gorm.DB, sc *models.Sidecar, file daemon.Confi
 	if err != nil {
 		return detached, err
 	}
-	held, err := lockImportDefaultsTx(tx, sc, wanted)
+	held, err := lockImportDefaultsTx(tx, sc, wanted, detach)
 	if err != nil {
 		return detached, err
 	}
@@ -116,10 +116,11 @@ func splitImportedFile(sidecarName string, file daemon.Config, taken func(Sideca
 //
 // A rule that asks for a default's name, or a name the split numbers into
 // it, may create that default's rule: the import holds that default's locks
-// exclusive. The other locks are the ones a sidecar write takes for its new
-// lanes, which every lane of an import is; and the mask lock always, since
-// the import binds mask rules to sc.
-func lockImportDefaultsTx(tx *gorm.DB, sc *models.Sidecar, wanted []ImportedRule) (*heldDefaultLocks, error) {
+// exclusive. With detach, so does a default whose rule the detach may
+// delete (detachedMaskDefaultsTx). The other locks are the ones a sidecar
+// write takes for its new lanes, which every lane of an import is; and the
+// mask lock always, since the import binds mask rules to sc.
+func lockImportDefaultsTx(tx *gorm.DB, sc *models.Sidecar, wanted []ImportedRule, detach bool) (*heldDefaultLocks, error) {
 	var guardrailNames, maskNames []string
 	for _, tpl := range guardrails.Defaults() {
 		if mayTakeName(wanted, SidecarRuleGuardrail, tpl.ID) {
@@ -130,6 +131,13 @@ func lockImportDefaultsTx(tx *gorm.DB, sc *models.Sidecar, wanted []ImportedRule
 		if mayTakeName(wanted, SidecarRuleMask, tpl.ID) {
 			maskNames = append(maskNames, tpl.ID)
 		}
+	}
+	if detach {
+		detached, err := detachedMaskDefaultsTx(tx, sc.OrgID, sc.ID)
+		if err != nil {
+			return nil, err
+		}
+		maskNames = append(maskNames, detached...)
 	}
 	locks := newDefaultLocks(sc.OrgID, newDefaultLanes(sc, nil), guardrailNames...)
 	take := locks.takeIfMissing
