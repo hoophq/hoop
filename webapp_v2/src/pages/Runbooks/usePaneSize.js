@@ -10,6 +10,15 @@ function readSize(key, index, fallback) {
   }
 }
 
+// The pane on the other side of a handle keeps 30px, allotment's default minSize in CLJS.
+export const OTHER_MIN = 30
+
+// `room` is the pane's size plus what the other pane can give up.
+export function clampPane(size, { min, max, room }) {
+  const hi = Math.min(max, room)
+  return Math.min(Math.max(size, Math.min(min, hi)), hi)
+}
+
 // A pane resized by dragging a handle. axis 'x' grows to the right, 'y' grows
 // upward (the output pane sits at the bottom).
 export function usePaneSize({ storageKey, index, fallback, min, max, axis }) {
@@ -19,6 +28,16 @@ export function usePaneSize({ storageKey, index, fallback, min, max, axis }) {
   useEffect(() => {
     current.current = size
   }, [size])
+
+  // The other pane is after the handle on the x axis and before it on the y axis.
+  const roomFor = useCallback(
+    (handle) => {
+      const other = axis === 'x' ? handle.nextElementSibling : handle.previousElementSibling
+      const otherSize = other ? (axis === 'x' ? other.clientWidth : other.clientHeight) : 0
+      return current.current + otherSize - OTHER_MIN
+    },
+    [axis],
+  )
 
   const containerSize = useCallback(
     (handle) => (axis === 'x' ? handle.parentElement.clientWidth : handle.parentElement.clientHeight),
@@ -41,10 +60,11 @@ export function usePaneSize({ storageKey, index, fallback, min, max, axis }) {
     (event) => {
       event.preventDefault()
       const total = containerSize(event.currentTarget)
-      drag.current = { start: axis === 'x' ? event.clientX : event.clientY, size, total }
+      const room = roomFor(event.currentTarget)
+      drag.current = { start: axis === 'x' ? event.clientX : event.clientY, size, total, room }
       event.currentTarget.setPointerCapture(event.pointerId)
     },
-    [axis, size, containerSize],
+    [axis, size, containerSize, roomFor],
   )
 
   const onPointerMove = useCallback(
@@ -52,7 +72,7 @@ export function usePaneSize({ storageKey, index, fallback, min, max, axis }) {
       if (!drag.current) return
       const pos = axis === 'x' ? event.clientX : event.clientY
       const delta = axis === 'x' ? pos - drag.current.start : drag.current.start - pos
-      setSize(Math.min(Math.max(drag.current.size + delta, min), max))
+      setSize(clampPane(drag.current.size + delta, { min, max, room: drag.current.room }))
     },
     [axis, min, max],
   )
@@ -74,12 +94,13 @@ export function usePaneSize({ storageKey, index, fallback, min, max, axis }) {
       const shrink = axis === 'x' ? 'ArrowLeft' : 'ArrowDown'
       if (event.key !== grow && event.key !== shrink) return
       event.preventDefault()
-      const next = Math.min(Math.max(current.current + (event.key === grow ? 16 : -16), min), max)
+      const room = roomFor(event.currentTarget)
+      const next = clampPane(current.current + (event.key === grow ? 16 : -16), { min, max, room })
       current.current = next
       setSize(next)
       save(next, containerSize(event.currentTarget))
     },
-    [axis, min, max, save, containerSize],
+    [axis, min, max, save, containerSize, roomFor],
   )
 
   return {

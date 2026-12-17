@@ -16,6 +16,7 @@ vi.mock('@/utils/snackbar', () => ({ showSnackbar }))
 
 const helpers = await import('@/pages/Runbooks/helpers')
 const { useRunbooksRunnerStore, SELECTED_ROLE_KEY } = await import('@/pages/Runbooks/store')
+const { OTHER_MIN, clampPane } = await import('@/pages/Runbooks/usePaneSize')
 const { canRunRunbooks } = await import('@/utils/connectionPolicy')
 const { useActivationStore } = await import('@/features/ActivationJourney/store')
 
@@ -121,6 +122,26 @@ describe('exec payload', () => {
 })
 
 // R83: Run is busy while the Jira template loads, so a second click does not load it again.
+// R8/R9: a pane never takes the other pane's last 30px, so nothing overflows.
+describe('pane size', () => {
+  const library = { min: 270, max: 1000 }
+  it('keeps the fixed limits when there is room', () => {
+    expect(clampPane(200, { ...library, room: 2000 })).toBe(270)
+    expect(clampPane(1200, { ...library, room: 2000 })).toBe(1000)
+    expect(clampPane(500, { ...library, room: 2000 })).toBe(500)
+  })
+
+  it('stops where the other pane keeps its minimum', () => {
+    expect(OTHER_MIN).toBe(30)
+    expect(clampPane(990, { ...library, room: 940 })).toBe(940)
+    expect(clampPane(900, { min: 96, max: 900, room: 560 })).toBe(560)
+  })
+
+  it('gives way to the container when it is smaller than the minimum', () => {
+    expect(clampPane(270, { ...library, room: 200 })).toBe(200)
+  })
+})
+
 describe('run guard', () => {
   const deferred = () => {
     let resolve

@@ -15,7 +15,7 @@ import FullBleed from '@/layout/FullBleed'
 import { useSessionDetailsStore } from '@/stores/useSessionDetailsStore'
 import { findRunbook, roleKind } from './helpers'
 import { useRunbooksRunnerStore } from './store'
-import { usePaneSize } from './usePaneSize'
+import { OTHER_MIN, usePaneSize } from './usePaneSize'
 import { useRunFlow } from './useRunFlow'
 import Library from './sections/Library'
 import MetadataPanel from './sections/MetadataPanel'
@@ -146,8 +146,8 @@ function Runner() {
             <Library collapsed={collapsed} onToggleCollapse={() => setCollapsed((c) => !c)} onSelect={selectRunbook} />
           </Box>
           {!collapsed && <Box className={classes.handleX} aria-label="Resize library" {...library.handleProps} />}
-          <Stack gap={0} flex={1} miw={0}>
-            <Box flex={1} mih={0} pos="relative">
+          <Stack gap={0} flex={1} miw={OTHER_MIN}>
+            <Box flex={1} mih={OTHER_MIN} pos="relative">
               {runbook ? (
                 <RunbookForm key={`${runbook.repository}::${runbook.name}`} runbook={runbook} onRun={flow.start} />
               ) : (
