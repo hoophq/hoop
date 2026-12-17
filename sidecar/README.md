@@ -1764,6 +1764,52 @@ A classifier that denies whenever its provider has an outage takes the
 database down with it. Set it false where the classification is a compliance
 requirement, and accept that a provider outage then stops traffic.
 
+**A model refusal counts as `high`.** A model can decline to classify a
+statement: Anthropic answers `stop_reason: refusal`, Gemini a block reason
+or a safety stop (not a recitation or personal-data stop), OpenAI a refusal
+or `content_filter`. The high level's action then applies,
+and the trail records `ai_status: model_refused` with the title `Model
+refused to classify this statement (category: cyber)`. A `high: defer` lane
+hands the refusal to Rego with its category (see [Reporting instead of
+denying](#reporting-instead-of-denying)).
+
+- On a lane with `fail_open: false`, or one that holds for approval, a
+  refused statement passes only on an explicit decision. An `allow` or
+  `warn` high level blocks it. `defer` forwards it only when Rego allows
+  it: an OPA error, an undefined decision or a decision the gate phase
+  skipped denies it, whatever OPA's `fail_open` says. `require_approval`
+  forwards it only when a person approves.
+- Upgrading changes three outcomes, because a refusal used to be an `error`.
+  On a `fail_open: true` lane, `high: block` now blocks a refusal it used
+  to allow. On a `fail_open: false` lane, `high: defer` now forwards a
+  refusal that Rego explicitly allows, where it used to deny. On a lane
+  that holds for approval, a refusal used to be denied; now it files an
+  approval request, and the statement runs if a person approves. The usage
+  event no longer counts a refusal among the analyzer's failures.
+- OPA records the refusal only when its decision logging is on.
+- Beside other `ai_analysis` rules on the lane, the policy reads the
+  refusal and the trail records it, whatever the other rules answered.
+- `require_approval` files the refusal for a person. The terminal reviewer
+  sees the title; a Control Plane approval request shows the risk level and
+  the statement, not the title. The
+  approval agent and the hand-off agent are not asked: the agent rejects,
+  and the hand-off applies its most restrictive allowed action. AI rules
+  apply nothing.
+- A refusal is never cached, so a resent statement asks the model again,
+  within `max_calls` and `rate_limit`.
+- A cached verdict answers later statements of its shape with no model
+  call, so a value that would make the model refuse passes at the cached
+  level.
+- Only a refusal the provider's API reports is detected. A model that
+  declines in prose, or a 400 from a content filter, stays an `error`.
+- The category is Anthropic's `stop_details.category`, an open set that
+  can be empty. Gemini and OpenAI send none.
+- The relay does not turn on Anthropic's server-side fallbacks, so a
+  refusal reaches the analyzer as a refusal.
+- A `block` decides in the sidecar, as it does for any high verdict. A level
+  that defers or forwards reaches the decide-phase OPA where the lane has
+  one.
+
 **`send: redacted` rewrites every detected value as its entity class** before
 the statement leaves the process. A relay whose job is keeping taxpayer ids
 out of a database's query log should not post them to a model vendor, and a
@@ -2890,9 +2936,12 @@ curl -s localhost:19002/config | python3 -m json.tool   # what each lane sends
 Verdicts land in the audit trail as `metadata.risk_level`, which rolls up to a
 session's highest risk in `GET /api/sessions` and `GET /api/stats`. Beside it,
 `metadata.ai_status` records what the analyzer did: `ok`, `cached`, `skipped`,
-`budget_exhausted`, `rate_limited`, `refused` or `error`. It merges most-degraded-wins across
+`model_refused`, `budget_exhausted`, `rate_limited`, `refused` or `error`.
+`refused` is `send: refuse`; `model_refused` is the model declining to
+classify. It merges most-degraded-wins across
 evaluators, so a second analyzer that succeeded cannot hide the first one's
-outage. `metadata.ai_rule` names what produced the level — the LISTENER name
+outage. A `model_refused` wins over every other status, because it stands for
+high and the policy must see it. `metadata.ai_rule` names what produced the level — the LISTENER name
 for an analyzer block, the rule name for the deprecated rule form — and
 merges as a unit with `risk_level`, so the name always belongs to the level
 shown. All three field names are unchanged from the rule-form era, so
@@ -2918,7 +2967,8 @@ operator tuning `max_calls`, one tuning `rate_limit` and one tuning
 `send: refuse` are chasing different things. The finding maps all three onto
 the generic `unavailable` and
 puts the word in `reason`, so a Rego author never has to learn this package's
-statuses to write a policy.
+statuses to write a policy. A model refusal is `ok` at high risk, with reason
+`model_refused`.
 
 **Credentials never appear in the config.** `credentials_file` is a path; the
 file must not be readable by group or other; the material is held in a type
@@ -6381,9 +6431,12 @@ the analyzer keys as `ai_analysis`. Every entry has one shape:
 
 - `status` is always set, and is one of `ok`, `cached`, `skipped`,
   `unavailable`, `error`. Only `ok` and `cached` mean the source answered.
-- `reason` narrows a non-ok status where the producer has more to say. The
-  analyzer's `unavailable` carries `budget_exhausted`, `rate_limited` or `refused`.
-- `values` is the producer's own: `risk_level` under `ai_analysis`,
+- `reason` narrows a status where the producer has more to say. The
+  analyzer's `unavailable` carries `budget_exhausted`, `rate_limited` or
+  `refused`. Its `ok` carries `model_refused` when a model refusal stands in
+  for the level.
+- `values` is the producer's own: `risk_level` under `ai_analysis`, plus
+  `refusal_category` (a string or `null`) when the model refused,
   `entities` under `pii`, `words` under `deny_words_list`, `procedure` under
   `procedure`. Read a key only under a source you know writes it.
 - `rule` names what produced the entry: the first configured rule of that
@@ -6453,6 +6506,10 @@ decide := {"denied": true, "rule": "ai-unavailable", "message": msg} if {
 	# the difference between "could not answer" and "never ran".
 	not answered
 	msg := sprintf("risk analysis is %v", [ai.status])
+} else := {"denied": true, "rule": "ai-model-refused", "message": msg} if {
+	# The model refused to classify: a security event, never broken glass.
+	ai.reason == "model_refused"
+	msg := sprintf("the risk model refused this statement (%v)", [object.get(ai.values, "refusal_category", null)])
 } else := {"denied": true, "rule": "ai-high-risk", "message": "blocked by risk analysis"} if {
 	# The determination that used to be `high: block` in sidecar's config.
 	ai.values.risk_level == "high"
