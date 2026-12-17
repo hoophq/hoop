@@ -53,21 +53,39 @@
   color: var(--mantine-color-dimmed);
 }
 
+/* The handle lies on the pane's 1px border; ::after widens the drag area. */
 .handleX,
 .handleY {
+  position: relative;
+  z-index: 1;
   flex-shrink: 0;
-  background: var(--hoop-border-subtle);
   touch-action: none;
 }
 
+.handleX::after,
+.handleY::after {
+  content: '';
+  position: absolute;
+}
+
 .handleX {
-  width: var(--mantine-spacing-xsAlt);
+  width: 1px;
+  margin-left: -1px;
   cursor: col-resize;
 }
 
+.handleX::after {
+  inset: 0 calc(var(--mantine-spacing-xsAlt) * -1);
+}
+
 .handleY {
-  height: var(--mantine-spacing-xsAlt);
+  height: 1px;
+  margin-bottom: -1px;
   cursor: row-resize;
+}
+
+.handleY::after {
+  inset: calc(var(--mantine-spacing-xsAlt) * -1) 0;
 }
 
 .handleX:hover,
