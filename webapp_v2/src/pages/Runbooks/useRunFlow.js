@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { isParallelActive, useParallelModeStore } from '@/features/ParallelMode'
 import { runbooksService } from '@/services/runbooks'
-import { useJiraPromptStore } from '@/stores/useJiraPromptStore'
+import { GATE_STATUS, useJiraPromptStore } from '@/stores/useJiraPromptStore'
 import { showSnackbar } from '@/utils/snackbar'
 import { EXEC_HEADERS, createRunGuard, execPayload } from './helpers'
 import { SELECTED_DATABASE_KEY, useRunbooksRunnerStore } from './store'
@@ -21,7 +21,10 @@ export function useRunFlow() {
   const [dialog, setDialog] = useState(null)
   const [checking, setChecking] = useState(false)
   const [runGuard] = useState(() => createRunGuard(setChecking))
-  const templateFound = useJiraPromptStore((s) => s.templateFound)
+  const loadingTemplate = useJiraPromptStore((s) => s.templateFound && s.status === GATE_STATUS.LOADING)
+  // This flow's own template load; a cancelled one stops counting at once.
+  const [jiraLoading, setJiraLoading] = useState(false)
+  const jiraLoad = useRef(0)
   const guard = runGuard.run
 
   const runParallel = async (params) => {
@@ -54,6 +57,8 @@ export function useRunFlow() {
   const runWithJira = async (params, requiredMetadata) => {
     const role = useRunbooksRunnerStore.getState().role
     setPending({ params, requiredMetadata })
+    const load = ++jiraLoad.current
+    setJiraLoading(true)
     let result
     try {
       result = await useJiraPromptStore.getState().load(role.name)
@@ -66,6 +71,8 @@ export function useRunFlow() {
         description: err?.response?.data?.message || err?.message,
       })
       return
+    } finally {
+      if (jiraLoad.current === load) setJiraLoading(false)
     }
     if (!result) return
     if (result.needed) {
@@ -116,9 +123,11 @@ export function useRunFlow() {
       },
     },
     jira: {
-      // While a run loads a found template, the gate shows its loading modal, as in CLJS.
-      opened: jiraOpen || (checking && templateFound),
+      // While this flow loads a found template, the gate shows its loading modal, as in CLJS.
+      opened: jiraOpen || (jiraLoading && loadingTemplate),
       onCancel: () => {
+        jiraLoad.current += 1
+        setJiraLoading(false)
         setJiraOpen(false)
         setPending(null)
         runGuard.release()
