@@ -124,20 +124,20 @@ func (s Step) Curl(p Ports) string {
 var Steps = []Step{
 	{
 		Title: "See masking", Method: "GET", Path: "/users",
-		Expect:   "Every email comes back as [REDACTED:EMAIL_ADDRESS].",
-		Why:      "The masking rule \"emails\" found each address in the response and rewrote it before the client saw it.",
+		Expect:   "Emails, phone numbers and card numbers come back as [REDACTED:TYPE].",
+		Why:      "The default masking rule \"hoop-default\" found each value in the response and rewrote it before the client saw it.",
 		SeenKind: "masked", SeenOp: "get",
 	},
 	{
 		Title: "See a guardrail", Method: "DELETE", Path: "/users/1",
 		Expect:   "403: the request never reaches the API.",
-		Why:      "The guardrail \"no-deletes\" matched the DELETE operation and the sidecar answered for the API.",
+		Why:      "The default guardrail \"no-deletes\" matched the DELETE operation and the sidecar answered for the API.",
 		SeenKind: "violation", SeenOp: "delete",
 	},
 	{
 		Title: "Ask for approval", Method: "GET", Path: "/users/export", Approval: true,
 		Expect:   "Held: the AI rates the export high risk and asks you. Press enter to decide.",
-		Why:      "The AI analyzer rated the request high risk, so the sidecar held it until you decided. Approved, it reaches the API; rejected, the client gets the reason.",
+		Why:      "The AI analyzer rated the request high risk, so the sidecar held it until you decided. Approved, it reaches the API and the answer is still masked; rejected, the client gets the reason.",
 		SeenKind: "statement", SeenOp: "get", SeenRisk: "high",
 	},
 	{
@@ -149,7 +149,7 @@ var Steps = []Step{
 	},
 	{
 		Title: "Compare: no sidecar", Method: "GET", Path: "/users/2", Direct: true,
-		Expect: "The real email address, because this request went around the sidecar.",
+		Expect: "The real email, phone and card number, because this request went around the sidecar.",
 		Why:    "This request went straight to the API. Only traffic sent to the sidecar listener is inspected.",
 	},
 }

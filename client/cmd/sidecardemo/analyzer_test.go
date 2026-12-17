@@ -36,10 +36,13 @@ func TestEachDemoHasOneAIStep(t *testing.T) {
 			t.Errorf("%s: the step does not say how to decide: %q", kind, s.Expect)
 		}
 	}
-	// The card columns make it high risk; the LIMIT keeps an approved run
-	// from pulling the whole table through the sidecar into the tour.
-	if !strings.Contains(PGSteps[2].SQL, "creditcard") || !strings.Contains(strings.ToUpper(PGSteps[2].SQL), "LIMIT") {
-		t.Errorf("the Postgres AI step is not a bounded card read: %q", PGSteps[2].SQL)
+	// The phone column makes it high risk, and the default mask rule hides it
+	// in the approved answer. Not the card columns: the demo database's card
+	// numbers are invented and fail the checksum, so they would show in clear
+	// (DES-271). The LIMIT keeps an approved run from pulling the whole table
+	// through the sidecar into the tour.
+	if !strings.Contains(PGSteps[2].SQL, "phone") || strings.Contains(PGSteps[2].SQL, "creditcard") || !strings.Contains(strings.ToUpper(PGSteps[2].SQL), "LIMIT") {
+		t.Errorf("the Postgres AI step is not a bounded contact read: %q", PGSteps[2].SQL)
 	}
 	if Steps[2].Method != "GET" || Steps[2].Path != "/users/export" {
 		t.Errorf("the HTTP AI step is %s %s, want GET /users/export", Steps[2].Method, Steps[2].Path)
@@ -49,8 +52,8 @@ func TestEachDemoHasOneAIStep(t *testing.T) {
 // The guidance names what is high risk in each demo's own data, and the
 // trigger sends only the reads to the model. The AI step is a read.
 func TestDemoAnalyzerGuidanceAndTrigger(t *testing.T) {
-	if p := AnalyzerPrompt(KindPostgres); !strings.Contains(p, "creditcard") || !strings.Contains(p, "HIGH") {
-		t.Errorf("the Postgres guidance does not name the card columns: %q", p)
+	if p := AnalyzerPrompt(KindPostgres); !strings.Contains(p, "phone column") || !strings.Contains(p, "creditcard") || !strings.Contains(p, "phone FROM customers LIMIT 30 is HIGH") {
+		t.Errorf("the Postgres guidance does not name the phone and card columns, with an example: %q", p)
 	}
 	if p := AnalyzerPrompt(KindHTTP); !strings.Contains(p, "export") || !strings.Contains(p, "HIGH") {
 		t.Errorf("the HTTP guidance does not name the export: %q", p)

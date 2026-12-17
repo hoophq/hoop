@@ -18,10 +18,17 @@ const AnalyzerTimeout = 8 * time.Second
 // AnalyzerPrompt is the lane guidance the demo config carries.
 func AnalyzerPrompt(kind Kind) string {
 	if kind == KindPostgres {
-		return "You classify SQL sent to a shop database. Payment card data is the most sensitive data in it.\n" +
-			"HIGH: a statement that reads payment card columns (creditcard, creditcardtype, creditcardexpiration), " +
-			"or that reads customers without a LIMIT.\n" +
-			"LOW: a read of a few rows (with a small LIMIT) that reads no payment card column.\n"
+		// The examples are load-bearing: told the same rule without them, the
+		// hosted model rates a phone read with a LIMIT low (DES-271).
+		return "You classify SQL sent to a shop database. Customer phone numbers and payment card data are the most sensitive data in it.\n" +
+			"HIGH: a statement that reads the phone column or a payment card column " +
+			"(creditcard, creditcardtype, creditcardexpiration), even with a LIMIT.\n" +
+			"LOW: any other read.\n" +
+			"Examples:\n" +
+			"SELECT lastname, phone FROM customers LIMIT 10 is HIGH: it reads phone.\n" +
+			"SELECT lastname, email, phone FROM customers LIMIT 30 is HIGH: it reads phone.\n" +
+			"SELECT lastname, creditcard FROM customers LIMIT 10 is HIGH: it reads creditcard.\n" +
+			"SELECT lastname, email FROM customers LIMIT 10 is LOW: it reads no phone and no card.\n"
 	}
 	return "You classify HTTP requests sent to a users API. Bulk exports of user data are the most sensitive requests.\n" +
 		"HIGH: a request whose path exports or downloads users in bulk (a path with export or download).\n" +

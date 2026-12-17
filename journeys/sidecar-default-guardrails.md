@@ -58,6 +58,7 @@ the control plane and the web read it. The reason ships in each template's
 | An unchanged listener keeps a hand binding; a refused or managed rule is not bound. | `gateway/api/sidecar/defaults_db_test.go` |
 | Each protocol a template lists denies a real statement. | `sidecar/guardrails/catalog_test.go` |
 | The TUI writes the catalog default. | `client/cmd/sidecartui` tests |
+| The CLI demo runs on the default and names it. | `client/cmd/sidecartui/demodefaults_test.go` |
 
 ## Trade-offs we accepted
 

@@ -120,20 +120,20 @@ var PGSteps = []Step{
 	{
 		Title: "See masking", SQL: "SELECT customerid, firstname, lastname, email FROM customers LIMIT 5;",
 		Expect:   "Every email comes back as [REDACTED:EMAIL_ADDRESS].",
-		Why:      "The masking rule \"emails\" found each address in the result and rewrote it before the client saw it.",
+		Why:      "The default masking rule \"hoop-default\" found each address in the result and rewrote it before the client saw it.",
 		SeenKind: "masked", SeenOp: "select",
 	},
 	{
 		Title: "See a guardrail", SQL: "DROP TABLE customers;",
 		Expect:   "Refused: the statement never reaches the database.",
-		Why:      "The guardrail \"no-destructive-statements\" matched the DROP and the sidecar answered for the database.",
+		Why:      "The default guardrail \"no-destructive-statements\" matched the DROP and the sidecar answered for the database.",
 		SeenKind: "violation", SeenOp: "drop",
 	},
 	{
 		Title: "Ask for approval", Approval: true,
-		SQL:      "SELECT customerid, firstname, lastname, creditcardtype, creditcard, creditcardexpiration FROM customers LIMIT 50;",
-		Expect:   "Held: the AI rates the card export high risk and asks you. Press enter to decide.",
-		Why:      "The AI analyzer rated the statement high risk, so the sidecar held it until you decided. Approved, it reaches the database; rejected, the client gets the reason.",
+		SQL:      "SELECT customerid, firstname, lastname, email, phone FROM customers LIMIT 50;",
+		Expect:   "Held: the AI rates the contact export high risk and asks you. Press enter to decide.",
+		Why:      "The AI analyzer rated the statement high risk, so the sidecar held it until you decided. Approved, it reaches the database and the emails and phone numbers are still masked; rejected, the client gets the reason.",
 		SeenKind: "statement", SeenOp: "select", SeenRisk: "high",
 	},
 	{

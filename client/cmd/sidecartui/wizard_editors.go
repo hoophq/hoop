@@ -63,7 +63,37 @@ type analyzerDraft struct {
 	project, region          string
 	trigger                  []string
 	high, medium, low        string
+	message                  string
 	keyDir                   string
+}
+
+// defaultDenial is the denial a new analyzer rule starts with in the web app
+// (RECOMMENDED_MESSAGE in useSidecarAiAnalyzerEditor.js). No period: a hold
+// appends ": <reason>" to it.
+const defaultDenial = "Refused by risk analysis"
+
+// handoffActions are the actions the AI agent of an ai-handoff level may
+// select: all four, as a new rule in the web app allows.
+var handoffActions = []string{string(analyzer.ActionAllow), string(analyzer.ActionWarn),
+	string(analyzer.ActionBlock), string(analyzer.ActionRequireApproval)}
+
+// setHandoffs writes what each ai-handoff level of la needs: the actions its
+// agent may select, and a second AI agent to decide a hold it selects, so
+// nobody is asked about a level the person handed to the AI.
+func setHandoffs(la *daemon.LaneAnalyzerConfig) {
+	var h daemon.LevelHandoffs
+	var a daemon.LevelApprovers
+	set := func(action string, handoff **daemon.LevelHandoff, approver **daemon.LevelApprover) {
+		if analyzer.Action(action) != analyzer.ActionHandoff {
+			return
+		}
+		*handoff = &daemon.LevelHandoff{AllowedActions: slices.Clone(handoffActions)}
+		*approver = &daemon.LevelApprover{Type: analyzer.ApproverAIAgent}
+		la.Handoffs, la.Approvers = &h, &a
+	}
+	set(la.HighRisk, &h.High, &a.High)
+	set(la.MediumRisk, &h.Medium, &a.Medium)
+	set(la.LowRisk, &h.Low, &a.Low)
 }
 
 // starterModels is the model each provider's block names: a cheap, fast
@@ -316,12 +346,15 @@ func newDraft(id string, m machine) (*draft, error) {
 	}
 	if kind != "" {
 		// The demo shows the AI with no key to set up: the model Hoop
-		// hosts (DEP-161) rates each read, and a high-risk one waits for
-		// the person at this terminal (sidecardemo.AnalyzerPrompt).
+		// hosts (DEP-161) rates each read. The levels and the denial are
+		// what a new rule gets in the web app (DES-269,
+		// journeys/sidecar-with-ai-analyzer.md): high waits for a person,
+		// here the one at this terminal, and an AI agent decides medium.
 		d.an = analyzerDraft{on: true, provider: hoop.Name, model: analyzer.HostedModel, keyDir: keyDir,
 			keyFile: filepath.Join(keyDir, hoop.Name+".key"), region: "global",
 			trigger: sidecardemo.AnalyzerTrigger(kind),
-			high:    string(analyzer.ActionRequireApproval), medium: string(analyzer.ActionWarn), low: string(analyzer.ActionAllow)}
+			high:    string(analyzer.ActionRequireApproval), medium: string(analyzer.ActionHandoff), low: string(analyzer.ActionAllow),
+			message: defaultDenial}
 	}
 	return d, nil
 }
@@ -420,7 +453,9 @@ func (d *draft) config() (*daemon.Config, configyaml.RenderOptions, error) {
 			cfg.Analyzer = &daemon.AnalyzerConfig{Provider: d.an.provider, Model: d.an.model,
 				CredentialsFile: d.an.keyFile}
 		}
-		l.Analyzer = &daemon.LaneAnalyzerConfig{HighRisk: d.an.high, MediumRisk: d.an.medium, LowRisk: d.an.low}
+		l.Analyzer = &daemon.LaneAnalyzerConfig{HighRisk: d.an.high, MediumRisk: d.an.medium, LowRisk: d.an.low,
+			Message: d.an.message}
+		setHandoffs(l.Analyzer)
 		if len(d.an.trigger) > 0 {
 			l.Analyzer.Trigger = &policy.AITrigger{Operations: ops(d.an.trigger...)}
 		}
@@ -973,12 +1008,13 @@ func maskFromForm(f *form) (alcatraz.Rule, error) {
 
 var riskActions = []string{
 	string(analyzer.ActionAllow), string(analyzer.ActionWarn), string(analyzer.ActionBlock),
-	string(analyzer.ActionDefer), string(analyzer.ActionRequireApproval),
+	string(analyzer.ActionDefer), string(analyzer.ActionRequireApproval), string(analyzer.ActionHandoff),
 }
 
 var riskActionLabel = map[string]string{
 	"allow": "allow", "warn": "allow, flag in the audit", "block": "block",
 	"defer": "report, let policy decide", "require_approval": "hold for approval",
+	"ai-handoff": "hand off to AI agent",
 }
 
 func analyzerForm(a analyzerDraft) *form {

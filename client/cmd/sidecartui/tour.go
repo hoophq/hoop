@@ -84,8 +84,10 @@ type tour struct {
 //
 // quickWait outlasts the demo analyzer's own timeout (sidecardemo.AnalyzerTimeout):
 // with the model unreachable the analyzer gives up and the demo lane refuses
-// the read (fail closed) before the step times out.
-const quickWait = 15 * time.Second
+// the read (fail closed) before the step times out. A read rated medium makes
+// up to three calls, each with its own timeout: the rating, the AI agent it is
+// handed to, and the AI approver of a hold that agent selects.
+const quickWait = 3*sidecardemo.AnalyzerTimeout + 6*time.Second
 
 // httpQuickWait is the HTTP demo's wait for a step that is not the AI step,
 // as before it: only the export goes to the model (AnalyzerScope).
@@ -278,7 +280,8 @@ func (t *tour) apply(r tourResult) {
 		// Held, then refused without a decision: the approval expired.
 		r.err = fmt.Errorf("not decided: %s. Run the step again", r.body)
 	case t.steps[r.step].Approval && !t.sawHold && r.status == 403:
-		// Refused without a hold: High risk is set to block.
+		// Refused without a hold: High risk is set to block, or the model
+		// rated it medium and the AI agent refused it.
 		r.err = errBlocked
 	case t.steps[r.step].Approval && !t.sawHold:
 		// Answered without a hold: the model rated it below high.
@@ -300,7 +303,7 @@ func (t *tour) setHeld(held bool) {
 }
 
 var errBlocked = errors.New("refused without asking you: High risk is set to block, not hold " +
-	"for approval, or a rule refused it. See Wire (1)")
+	"for approval, an AI agent refused a medium risk, or a rule refused it. See Wire (1)")
 
 var errNoHold = errors.New("the AI analyzer did not hold it: the model rated it below high risk. See Logs (6)")
 

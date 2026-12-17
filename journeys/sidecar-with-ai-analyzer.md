@@ -59,6 +59,7 @@ section, so step 3 cannot bind yet on them.
 | An org with no saved provider gets gateway analysis on the Hoop model. | `gateway/transport/aianalyzer_hoop_test.go` (`aianalyzer.OrgProvider`) |
 | The gateway never sends the Hoop provider to an agent. | `gateway/transport/aianalyzer_hoop_test.go` |
 | Gateway calls to the Hoop model are signed. | `gateway/aianalyzer/provider_test.go` |
+| The CLI demo runs on the same levels and denial message; high risk asks the person at the terminal. | `client/cmd/sidecartui/demodefaults_test.go` |
 | A sidecar rule with no listener is listed as Sidecar. | `webapp_v2/test/ruleTraffic.test.js` |
 | "Explore AI Analyzer" completes with a rule and no saved provider. | `gateway/models/org_onboarding_test.go` |
 | Wherever the Hoop model is used, the admin is told that statement text goes to Hoop. | Not tested. Configure tab, agent rule form, sidecar page notice, sidecar log. |
@@ -79,7 +80,7 @@ section, so step 3 cannot bind yet on them.
   later PR.
 - **Two rule defaults.** The CLI wizard writes high block, medium warn, low
   allow. A rule made in the web writes the table above. Decide which one is the
-  product default.
+  product default. The CLI demo follows the web (DES-271).
 - **Web setup path.** The Kubernetes and Docker samples, and the CLI "On a
   server" file (`webapp_v2/src/pages/Sidecars/Setup/starterConfig.js`), have
   no analyzer section. A rule cannot bind to that sidecar ("No analyzer

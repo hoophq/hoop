@@ -108,6 +108,7 @@ None of them is bound by default. Each one fits one market.
 | The gallery selects no listener for the admin. | `webapp_v2/src/pages/Features/DataMasking/Gallery/index.jsx` |
 | An unedited default does not count toward the free plan; an edit makes it count (REST and MCP). | `gateway/api/sidecar/masking_defaults_db_test.go`, `gateway/api/mcpserver/rules_sidecar_db_test.go`, `gateway/services/sidecardefaults_mask_test.go` |
 | The TUI writes the catalog default. | `client/cmd/sidecartui/wizard_test.go` |
+| The CLI demo runs on the default and names it. | `client/cmd/sidecartui/demodefaults_test.go` |
 
 ## Trade-offs we accepted
 
