@@ -7,7 +7,6 @@ import Modal from '@/components/Modal'
 import JiraPromptGate from '@/features/JiraPromptGate'
 import {
   ExecutionSummary,
-  ParallelModePromotion,
   SelectionModal,
   isParallelActive,
   useParallelModeStore,
@@ -193,9 +192,8 @@ function Runner() {
 }
 
 export default function Runbooks() {
-  const promotionSeen = useParallelModeStore((s) => s.promotionSeen)
   useLayoutEffect(() => {
     useParallelModeStore.getState().syncFromLegacy()
   }, [])
-  return promotionSeen ? <Runner /> : <ParallelModePromotion />
+  return <Runner />
 }

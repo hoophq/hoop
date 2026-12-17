@@ -21,7 +21,6 @@ const {
   newBatchId,
   namesFromEdn,
   selectionToEdn,
-  PROMOTION_SEEN_KEY,
   SELECTION_KEY,
 } = await import('@/features/ParallelMode/store')
 const { CLJS_READY_EVENT } = await import('@/utils/clojureDispatch')
@@ -230,18 +229,5 @@ describe('Parallel Mode store', () => {
     const roles = [role('a'), role('with "quote"')]
     expect(namesFromEdn(selectionToEdn(roles))).toEqual(['a', 'with "quote"'])
     expect(namesFromEdn(null)).toEqual([])
-  })
-
-  it('reads the promotion again when the Terminal dismissed it', async () => {
-    expect(useParallelModeStore.getState().promotionSeen).toBe(false)
-    storage.set(PROMOTION_SEEN_KEY, 'true')
-    await useParallelModeStore.getState().syncFromLegacy()
-    expect(useParallelModeStore.getState().promotionSeen).toBe(true)
-  })
-
-  it('remembers the promotion in the key the CLJS app reads', () => {
-    useParallelModeStore.getState().markPromotionSeen()
-    expect(storage.get(PROMOTION_SEEN_KEY)).toBe('true')
-    expect(useParallelModeStore.getState().promotionSeen).toBe(true)
   })
 })

@@ -6,20 +6,10 @@ import { CLJS_READY_EVENT, clojureDispatch } from '@/utils/clojureDispatch'
 import { showSnackbar } from '@/utils/snackbar'
 import { MIN_ROLES, STATUS, isFinished, resultOf, splitByValidation, validForParallel } from './helpers'
 
-export const PROMOTION_SEEN_KEY = 'parallel-mode-promotion-seen'
-
 // CLJS waits 100 ms before it sends each request of a batch.
 const SEND_DELAY_MS = 100
 
 const messageOf = (err) => err?.response?.data?.message || err?.message
-
-const readPromotionSeen = () => {
-  try {
-    return Boolean(localStorage.getItem(PROMOTION_SEEN_KEY))
-  } catch {
-    return true
-  }
-}
 
 // The CLJS Terminal writes its confirmed selection here as EDN: [{:name "a"} {:name "b"}].
 export const SELECTION_KEY = 'parallel-mode-connections'
@@ -107,7 +97,6 @@ const initial = {
   selected: [],
   draft: null,
   execution: initialExecution,
-  promotionSeen: readPromotionSeen(),
 }
 
 const toItem = (connection, status, batchId) => ({
@@ -173,7 +162,6 @@ export const useParallelModeStore = create((set, get) => {
     },
 
     syncFromLegacy: async () => {
-      set({ promotionSeen: readPromotionSeen() })
       const raw = readRaw(SELECTION_KEY)
       if (raw === selectionSeen) return
       selectionSeen = raw
@@ -185,15 +173,6 @@ export const useParallelModeStore = create((set, get) => {
     },
 
     cancel: () => set((s) => ({ selected: s.draft ?? s.selected, draft: null, modal: { ...s.modal, opened: false } })),
-
-    markPromotionSeen: () => {
-      try {
-        localStorage.setItem(PROMOTION_SEEN_KEY, 'true')
-      } catch {
-        // storage off: the promotion shows again next time
-      }
-      set({ promotionSeen: true })
-    },
 
     // Reads each role again: a Jira template or required metadata may be new since the pick.
     prepare: async () => {
@@ -261,7 +240,7 @@ export const useParallelModeStore = create((set, get) => {
       controllers = new Map()
       syncRequestId += 1
       legacyPending = null
-      set({ ...initial, promotionSeen: readPromotionSeen() })
+      set(initial)
     },
   }
 })
