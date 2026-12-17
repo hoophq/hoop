@@ -57,6 +57,8 @@ section, so step 3 cannot bind yet on them.
 | Invariant | Held by |
 |---|---|
 | A new sidecar rule saves the defaults above with only a name. | `webapp_v2/test/sidecarRuleDefaults.test.js` |
+| An analyzer with no `fail_open` denies a statement whose provider failed; a listener's `fail_open` overrides the top-level one. | `sidecar/daemon/mcpanalyzer_test.go` (`TestLaneFailOpenOverridesTopLevel`) |
+| The wizard's Hoop-model default writes `fail_open: true`; the demo does not. | `client/cmd/sidecartui/demoai_test.go` (`TestTheHostedDefaultFailsOpenOutsideTheDemo`) |
 | An org with no saved provider gets gateway analysis on the Hoop model. | `gateway/transport/aianalyzer_hoop_test.go` (`aianalyzer.OrgProvider`) |
 | The gateway never sends the Hoop provider to an agent. | `gateway/transport/aianalyzer_hoop_test.go` |
 | Gateway calls to the Hoop model are signed. | `gateway/aianalyzer/provider_test.go` |
@@ -95,3 +97,4 @@ section, so step 3 cannot bind yet on them.
 | New rule defaults | `webapp_v2/src/pages/Features/AiSessionAnalyzer/Create/useSidecarAiAnalyzerEditor.js` (`RECOMMENDED_*`) |
 | Provider tab default | `webapp_v2/src/pages/Features/AiSessionAnalyzer/GatewayConfigureTab.jsx` (`DEFAULT_PROVIDER`) |
 | Rule needs an analyzer section | `webapp_v2/src/pages/Sidecars/config.js` (`analyzerBlocked`), `Config.CheckServedAnalyzer` |
+| Analyzer failure default | `sidecar/daemon/analyzer.go` (`AnalyzerConfig.failOpen`) |
