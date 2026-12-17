@@ -79,6 +79,7 @@ export default function JiraPromptGate({ opened, onSubmit, onCancel, zIndex }) {
       title={TITLES[status]}
       size="lg"
       closeOnClickOutside={status !== GATE_STATUS.LOADING}
+      closeOnEscape={status !== GATE_STATUS.LOADING}
       zIndex={zIndex}
     >
       {status === GATE_STATUS.READY && <PromptForm onSubmit={onSubmit} onCancel={cancel} />}

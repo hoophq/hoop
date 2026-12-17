@@ -21,6 +21,7 @@ export function useRunFlow() {
   const [dialog, setDialog] = useState(null)
   const [checking, setChecking] = useState(false)
   const [runGuard] = useState(() => createRunGuard(setChecking))
+  const templateFound = useJiraPromptStore((s) => s.templateFound)
   const guard = runGuard.run
 
   const runParallel = async (params) => {
@@ -52,9 +53,7 @@ export function useRunFlow() {
 
   const runWithJira = async (params, requiredMetadata) => {
     const role = useRunbooksRunnerStore.getState().role
-    // As in CLJS, a role with a template shows the gate's loading modal while it loads.
     setPending({ params, requiredMetadata })
-    if (role.jira_issue_template_id?.trim()) setJiraOpen(true)
     let result
     try {
       result = await useJiraPromptStore.getState().load(role.name)
@@ -117,7 +116,8 @@ export function useRunFlow() {
       },
     },
     jira: {
-      opened: jiraOpen,
+      // While a run loads a found template, the gate shows its loading modal, as in CLJS.
+      opened: jiraOpen || (checking && templateFound),
       onCancel: () => {
         setJiraOpen(false)
         setPending(null)

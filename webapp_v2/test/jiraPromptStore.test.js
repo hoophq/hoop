@@ -95,6 +95,22 @@ describe('load: is the gate needed?', () => {
     handlers.integration = () => ok(null)
     await expect(state().load('pg')).resolves.toEqual({ needed: false, fields: {} })
     expect(templateCalls()).toHaveLength(0)
+    expect(state().templateFound).toBe(false)
+  })
+
+  // R70/R83: the runner shows the loading modal only once both are known.
+  it('templateFound is set before the template is read, and only with the integration on', async () => {
+    seed({ prompts: [prompt('customfield_1', 'text')] })
+    let foundWhileReading
+    handlers.template = (id) => {
+      foundWhileReading = state().templateFound
+      return ok({ id, prompt_types: { items: [prompt('customfield_1', 'text')] }, cmdb_types: { items: [] } })
+    }
+    await state().load('pg')
+    expect(foundWhileReading).toBe(true)
+    handlers.connection = (name) => ok({ name, jira_issue_template_id: '' })
+    await state().load('pg')
+    expect(state().templateFound).toBe(false)
   })
 
   it('a template with only mapping rules: run now, nothing to add', async () => {

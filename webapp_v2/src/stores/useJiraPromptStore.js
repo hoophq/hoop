@@ -55,6 +55,8 @@ const initial = {
   // The CMDB error came from load(), before any form: only then may "Try
   // again" go on without the form. From an open form it goes back to it.
   errorBeforeForm: false,
+  // The role has a template and the integration is on: only then does CLJS show its loading modal.
+  templateFound: false,
 }
 
 const searchTimers = {}
@@ -188,6 +190,7 @@ export const useJiraPromptStore = create((set, get) => {
           return { needed: false, fields: {} }
         }
 
+        set({ templateFound: true })
         const { data: template } = await jiraTemplatesService.get(templateId)
         if (!isCurrent()) return null
         const prompts = template?.prompt_types?.items ?? []
