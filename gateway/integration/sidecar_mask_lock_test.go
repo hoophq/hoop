@@ -56,7 +56,7 @@ func maskLane(name string, port int) daemon.ListenerConfig {
 }
 
 // beginPut starts in tx what PUT /sidecars/:nameOrID runs: the locked read
-// and the replace with cfg. finish binds the defaults and syncs the mirrors.
+// and the replace with cfg. finish syncs the mirrors and binds the defaults.
 func beginPut(tx *gorm.DB, sc *models.Sidecar, cfg daemon.Config) (finish func(licenseData json.RawMessage) error, err error) {
 	current, err := models.GetSidecarByNameOrIDForUpdate(tx, sc.OrgID, sc.ID)
 	if err != nil {
@@ -68,10 +68,10 @@ func beginPut(tx *gorm.DB, sc *models.Sidecar, cfg daemon.Config) (finish func(l
 		return nil, err
 	}
 	return func(licenseData json.RawMessage) error {
-		if err := services.BindDefaultsTx(tx, updated, &current.Configuration, licenseData); err != nil {
+		if err := services.SyncSidecarListenerConnectionsTx(tx, updated); err != nil {
 			return err
 		}
-		return services.SyncSidecarListenerConnectionsTx(tx, updated)
+		return services.BindDefaultsTx(tx, updated, &current.Configuration, licenseData)
 	}, nil
 }
 
@@ -81,14 +81,11 @@ func maskSpec(entity string) json.RawMessage {
 }
 
 // maskRuleWriteTx runs in tx what POST /datamasking-rules runs on the rows:
-// the bound sidecars' rows, the mask lock, the rule, then its binding to
-// listener appdb of sc.
+// the sidecars' rows, the mask lock, the rule, then its binding to listener
+// appdb of sc.
 func maskRuleWriteTx(tx *gorm.DB, sc *models.Sidecar, entity string) error {
 	targets := &[]openapi.SidecarRuleTarget{{SidecarID: sc.ID, ListenerName: "appdb"}}
-	if err := sidecarbind.LockTargetsTx(tx, sc.OrgID, targets); err != nil {
-		return err
-	}
-	if err := services.LockMaskDefaultsTx(tx, sc.OrgID); err != nil {
+	if err := sidecarbind.LockMaskRuleTx(tx, sc.OrgID, "", targets, nil); err != nil {
 		return err
 	}
 	rule := &models.DataMaskingRule{
@@ -247,19 +244,11 @@ func TestAMaskStateChangeAndAMaskRuleEditDoNotBothPass(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- models.DB.Transaction(func(rtx *gorm.DB) error {
-			if err := services.LockMaskDefaultsTx(rtx, sc.OrgID); err != nil {
-				return err
-			}
-			rule.SidecarSpec = maskSpec("EMAIL_ADDRESS")
-			if err := models.UpdateDataMaskingRuleTx(rtx, rule); err != nil {
-				return err
-			}
-			return sidecarbind.PersistTx(rtx, sc.OrgID, services.SidecarRuleMask, adminMaskRule, nil)
-		})
+		done <- maskRuleEdit(rule, maskSpec("EMAIL_ADDRESS"))
 	}()
-	// The rule edit waits on the mask lock the sidecar write holds.
-	waitForAnAdvisoryLockWait(t)
+	// The rule edit waits on the row of its sidecar, which the sidecar
+	// write holds with the mask lock.
+	waitForALockWait(t)
 	if err := tx.Commit().Error; err != nil {
 		t.Fatalf("committing the sidecar write: %v", err)
 	}

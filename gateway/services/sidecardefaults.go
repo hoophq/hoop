@@ -38,6 +38,13 @@ import (
 //     free tier runs one guardrail rule per sidecar, so the second listener
 //     of a free sidecar gets none rather than a write the cap refuses.
 func BindDefaultGuardrailsTx(tx *gorm.DB, sc *models.Sidecar, before map[string]string, licenseData json.RawMessage) error {
+	return bindDefaultGuardrailsTx(tx, sc, before, licenseData, nil)
+}
+
+// bindDefaultGuardrailsTx is BindDefaultGuardrailsTx. held is nil when it
+// takes its own locks, or the locks the write took before it took the mask
+// lock (lockImportDefaultsTx): it then takes no lock, by the lock order.
+func bindDefaultGuardrailsTx(tx *gorm.DB, sc *models.Sidecar, before map[string]string, licenseData json.RawMessage, held *heldDefaultLocks) error {
 	if sc.Configuration.LoadFromDisk != nil && *sc.Configuration.LoadFromDisk {
 		return nil // the sidecar's own file owns its rules
 	}
@@ -54,8 +61,10 @@ func BindDefaultGuardrailsTx(tx *gorm.DB, sc *models.Sidecar, before map[string]
 	}
 	// A write, creation or update, locks the defaults only to create a rule
 	// the org does not have yet, so parallel writes do not wait on each other.
-	locks := &defaultLocks{orgID: sc.OrgID, lanes: lanes}
-	if err := locks.takeIfMissing(tx); err != nil {
+	locks := newDefaultLocks(sc.OrgID, lanes)
+	if held != nil {
+		locks.held = held.guardrails
+	} else if err := locks.takeIfMissing(tx); err != nil {
 		return err
 	}
 	// Rules already on a lane: bound items (an imported file's own rules
@@ -78,6 +87,12 @@ func BindDefaultGuardrailsTx(tx *gorm.DB, sc *models.Sidecar, before map[string]
 			return err
 		}
 		if !exists && !locks.held {
+			if held != nil {
+				// Deleted after the write's lock read it. The write holds the
+				// mask lock, so it must not wait on a guardrail lock now:
+				// the admin's delete wins.
+				continue
+			}
 			// The rule went after takeIfMissing read it. Lock, then read
 			// again: another writer may have created it meanwhile.
 			if err := locks.take(tx); err != nil {
@@ -160,14 +175,28 @@ func lockDefaultTx(tx *gorm.DB, orgID string, tpl guardrails.Template) error {
 	return nil
 }
 
-// defaultLocks are the locks of the defaults the lanes use. take locks all
-// of them at once, in catalog order, and only once per write. A writer never
-// locks a default after it holds a later one, so two writers cannot deadlock
-// on them.
+// defaultLocks are the locks of a write's defaults: the defaults of its lanes,
+// and for an import the defaults an imported rule may be named after. take
+// locks all of them at once, in catalog order, and only once per write. A
+// writer never locks a default after it holds a later one, so two writers
+// cannot deadlock on them.
 type defaultLocks struct {
 	orgID string
-	lanes []defaultLane
+	ids   []string
 	held  bool
+}
+
+func newDefaultLocks(orgID string, lanes []defaultLane, names ...string) *defaultLocks {
+	l := &defaultLocks{orgID: orgID}
+	for _, d := range lanes {
+		names = append(names, d.tpl.ID)
+	}
+	for _, n := range names {
+		if !slices.Contains(l.ids, n) {
+			l.ids = append(l.ids, n)
+		}
+	}
+	return l
 }
 
 func (l *defaultLocks) take(tx *gorm.DB) error {
@@ -175,7 +204,7 @@ func (l *defaultLocks) take(tx *gorm.DB) error {
 		return nil
 	}
 	for _, tpl := range guardrails.Defaults() {
-		if !slices.ContainsFunc(l.lanes, func(d defaultLane) bool { return d.tpl.ID == tpl.ID }) {
+		if !slices.Contains(l.ids, tpl.ID) {
 			continue
 		}
 		if err := lockDefaultTx(tx, l.orgID, tpl); err != nil {
@@ -186,24 +215,18 @@ func (l *defaultLocks) take(tx *gorm.DB) error {
 	return nil
 }
 
-// takeIfMissing takes the locks when the org does not have the rule of a
-// lane's default yet. When it has all of them, as after its first sidecars,
+// takeIfMissing takes the locks when the org does not have the rule of one
+// of the defaults yet. When it has all of them, as after its first sidecars,
 // it takes none.
 func (l *defaultLocks) takeIfMissing(tx *gorm.DB) error {
-	if l.held {
+	if l.held || len(l.ids) == 0 {
 		return nil
-	}
-	names := make([]string, 0, len(l.lanes))
-	for _, d := range l.lanes {
-		if !slices.Contains(names, d.tpl.ID) {
-			names = append(names, d.tpl.ID)
-		}
 	}
 	// (org_id, name) is unique: the count is the number of names present.
 	var stored int
-	err := tx.Raw(`SELECT count(*) FROM private.guardrail_rules WHERE org_id = ? AND name IN ?`, l.orgID, names).
+	err := tx.Raw(`SELECT count(*) FROM private.guardrail_rules WHERE org_id = ? AND name IN ?`, l.orgID, l.ids).
 		Scan(&stored).Error
-	if err != nil || stored == len(names) {
+	if err != nil || stored == len(l.ids) {
 		return err
 	}
 	return l.take(tx)

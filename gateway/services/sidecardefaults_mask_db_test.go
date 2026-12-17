@@ -77,7 +77,7 @@ func postWithDefaultsTx(t *testing.T, tx *gorm.DB, sc *models.Sidecar) error {
 }
 
 // putWithDefaultsTx runs in tx what PUT /sidecars/:nameOrID runs on the rows:
-// the locked read, the replace, the defaults, then the mirrors.
+// the locked read, the replace, the mirrors, then the defaults.
 func putWithDefaultsTx(t *testing.T, tx *gorm.DB, orgID, id string, raw json.RawMessage) error {
 	t.Helper()
 	licenseData, err := models.GetOrgLicenseData(tx, orgID)
@@ -92,10 +92,10 @@ func putWithDefaultsTx(t *testing.T, tx *gorm.DB, orgID, id string, raw json.Raw
 	if err != nil {
 		return err
 	}
-	if err := BindDefaultsTx(tx, sc, &current.Configuration, licenseData); err != nil {
+	if err := SyncSidecarListenerConnectionsTx(tx, sc); err != nil {
 		return err
 	}
-	return SyncSidecarListenerConnectionsTx(tx, sc)
+	return BindDefaultsTx(tx, sc, &current.Configuration, licenseData)
 }
 
 // A creation that binds the mask default takes the mask lock once: exclusive

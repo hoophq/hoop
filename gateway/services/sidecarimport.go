@@ -420,7 +420,20 @@ func resolveImportedApprovalRule(tx *gorm.DB, orgID uuid.UUID, ruleName string, 
 // DetachSidecarRulesTx unbinds every rule from one sidecar. It deletes the
 // rules that sidecar's file brought and nothing now targets, with the
 // approval rules the analyzer ones own; every other rule is only unbound.
+//
+// It takes the mask lock shared first, as a sidecar write does: a mask rule
+// write deletes bindings under it. The caller holds the sidecar row and
+// synced its mirrors (the lock order is at maskLockTx).
 func DetachSidecarRulesTx(tx *gorm.DB, orgID, sidecarID string) (models.DetachedSidecarRules, error) {
+	if _, err := lockMaskDefaultsForWriteTx(tx, orgID, nil); err != nil {
+		return models.DetachedSidecarRules{}, err
+	}
+	return detachSidecarRulesTx(tx, orgID, sidecarID)
+}
+
+// detachSidecarRulesTx is DetachSidecarRulesTx for a caller that holds the
+// mask lock.
+func detachSidecarRulesTx(tx *gorm.DB, orgID, sidecarID string) (models.DetachedSidecarRules, error) {
 	org, err := uuid.Parse(orgID)
 	if err != nil {
 		return models.DetachedSidecarRules{}, err

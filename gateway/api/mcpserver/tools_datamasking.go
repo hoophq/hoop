@@ -13,6 +13,7 @@ import (
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/services"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"gorm.io/gorm"
 )
 
 type datamaskingListInput struct{}
@@ -190,7 +191,15 @@ func datamaskingCreateHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 		UpdatedAt:            time.Now().UTC(),
 	}
 
-	resp, err := models.CreateDataMaskingRule(rule)
+	// The lock order of a mask rule write (services.maskLockTx), as the REST
+	// route takes it.
+	err := sidecarbind.Transaction(models.DB, func(tx *gorm.DB) error {
+		if err := sidecarbind.LockMaskRuleTx(tx, sc.GetOrgID(), "", nil, connectionIDs); err != nil {
+			return err
+		}
+		return models.CreateDataMaskingRuleTx(tx, rule)
+	})
+	resp := rule
 	if err == models.ErrAlreadyExists {
 		return errResult("data masking rule already exists"), nil, nil
 	}
@@ -288,7 +297,14 @@ func datamaskingUpdateHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 		UpdatedAt:            time.Now().UTC(),
 	}
 
-	resp, err := models.UpdateDataMaskingRule(rule)
+	err = sidecarbind.Transaction(models.DB, func(tx *gorm.DB) error {
+		rule.Name = "" // the update fills it from the row
+		if err := sidecarbind.LockMaskRuleTx(tx, sc.GetOrgID(), args.ID, nil, connectionIDs); err != nil {
+			return err
+		}
+		return models.UpdateDataMaskingRuleTx(tx, rule)
+	})
+	resp := rule
 	if err == models.ErrNotFound {
 		return errResult("data masking rule not found"), nil, nil
 	}
@@ -334,7 +350,12 @@ func datamaskingDeleteHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 		return errResult(msg), nil, nil
 	}
 
-	err = models.DeleteDataMaskingRule(sc.GetOrgID(), args.ID)
+	err = sidecarbind.Transaction(models.DB, func(tx *gorm.DB) error {
+		if err := sidecarbind.LockMaskRuleTx(tx, sc.GetOrgID(), args.ID, nil, nil); err != nil {
+			return err
+		}
+		return models.DeleteDataMaskingRuleTx(tx, sc.GetOrgID(), args.ID)
+	})
 	switch err {
 	case models.ErrNotFound:
 		return errResult("data masking rule not found"), nil, nil

@@ -100,7 +100,7 @@ func postSidecarTx(t *testing.T, tx *gorm.DB, sc *models.Sidecar) error {
 
 // updateSidecarTx runs in tx what PUT, or PATCH when patch is set,
 // /sidecars/:nameOrID runs on the rows: the locked read, the write of the
-// listeners, the defaults of the new ones, then the mirrors.
+// listeners, the mirrors, then the defaults of the new ones.
 func updateSidecarTx(t *testing.T, tx *gorm.DB, orgID, id string, patch bool, listeners ...string) error {
 	t.Helper()
 	licenseData, err := models.GetOrgLicenseData(tx, orgID)
@@ -123,10 +123,11 @@ func updateSidecarTx(t *testing.T, tx *gorm.DB, orgID, id string, patch bool, li
 	if err != nil {
 		return err
 	}
-	if err := BindDefaultGuardrailsTx(tx, sc, ListenerProtocols(current.Configuration), licenseData); err != nil {
+	// The mirrors, then the defaults: the lock order (maskLockTx).
+	if err := SyncSidecarListenerConnectionsTx(tx, sc); err != nil {
 		return err
 	}
-	return SyncSidecarListenerConnectionsTx(tx, sc)
+	return BindDefaultGuardrailsTx(tx, sc, ListenerProtocols(current.Configuration), licenseData)
 }
 
 // advisoryLocksHeld counts the advisory locks the session of tx holds. The
