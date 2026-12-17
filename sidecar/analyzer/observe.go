@@ -67,8 +67,8 @@ type Outcome struct {
 	// Status is one of the Status* values.
 	Status string
 
-	// RiskLevel and Action are set for a classified statement (ok, cached)
-	// and empty otherwise. A refused statement carries ActionBlock. An
+	// RiskLevel and Action are set for a classified statement (ok, cached,
+	// model_refused) and empty otherwise. A refused statement carries ActionBlock. An
 	// ai-handoff level carries the action its hand-off resolved to: the
 	// agent's decision or the fail-safe, never ActionHandoff.
 	RiskLevel RiskLevel

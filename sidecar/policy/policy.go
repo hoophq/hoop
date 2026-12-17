@@ -238,6 +238,11 @@ type EvalContext struct {
 	// nothing itself, it is measured from outside.
 	Telemetry telemetry.StageRecorder
 
+	// DecisionRequired names a producer that deferred a statement its own
+	// lane denies on failure. The decide phase then forwards it only on an
+	// explicit decision, whatever its fail_open says.
+	DecisionRequired string
+
 	// ResourceCheck is nil when the lane's codec has no check.
 	ResourceCheck ResourceChecker
 
@@ -317,9 +322,8 @@ type Finding struct {
 	// Status is one of the Finding* constants. Always set.
 	Status string `json:"status"`
 
-	// Reason narrows a non-ok Status where the producer has something
-	// useful to say: which budget, which limit. Free text for a human,
-	// never load-bearing for a policy.
+	// Reason narrows a Status with a token from the producer's documented
+	// set: which budget, which limit, or model_refused. A policy may match it.
 	//
 	// NOT omitempty, deliberately. An undefined reference makes the whole
 	// Rego rule undefined, so `sprintf("...", [f.reason])` inside a
