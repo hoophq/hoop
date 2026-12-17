@@ -1779,10 +1779,13 @@ denying](#reporting-instead-of-denying)).
   it: an OPA error, an undefined decision or a decision the gate phase
   skipped denies it, whatever OPA's `fail_open` says. `require_approval`
   forwards it only when a person approves.
-- Upgrading changes two outcomes, because a refusal used to be an `error`.
+- Upgrading changes three outcomes, because a refusal used to be an `error`.
   On a `fail_open: true` lane, `high: block` now blocks a refusal it used
   to allow. On a `fail_open: false` lane, `high: defer` now forwards a
-  refusal that Rego explicitly allows, where it used to deny.
+  refusal that Rego explicitly allows, where it used to deny. On a lane
+  that holds for approval, a refusal used to be denied; now it files an
+  approval request, and the statement runs if a person approves. The usage
+  event no longer counts a refusal among the analyzer's failures.
 - OPA records the refusal only when its decision logging is on.
 - Beside other `ai_analysis` rules on the lane, the policy reads the
   refusal and the trail records it, whatever the other rules answered.
