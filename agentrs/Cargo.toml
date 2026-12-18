@@ -3,14 +3,19 @@ name = "agentrs"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# Fail the BUILD unless the linked guard is libhoop's enforcement engine, not
+# the stub. agentrs/cargo-libhoop turns it on; see the assert in src/guard.rs.
+libhoop = []
+
 [dependencies]
-# The RDP PII guard: rdp-guard/ in the private hoophq/libhoop repository,
-# pinned to a commit on libhoop main like the Go module pins
-# (scripts/ci/check-libhoop-pins.sh checks the commit Cargo.lock records).
-# Cargo fetches it with the git CLI (.cargo/config.toml), so a build needs
-# git credentials for github.com/hoophq, as the Go build does. The surface
-# agentrs relies on is asserted by tests/guard_surface.rs.
-hoop-rdp-guard = { git = "https://github.com/hoophq/libhoop", rev = "ce9d5d3383533c0900d17eb39496df16b83ca652" }
+# The RDP PII guard. The default build links the passthrough stub in
+# rdp-guard-stub/ and needs no access to the private hoophq/libhoop.
+# agentrs/cargo-libhoop patches in libhoop's rdp-guard crate at a commit on
+# libhoop main. This cannot be an optional git dependency: cargo resolves
+# optional dependencies too, so the default build would need credentials.
+# Both crates expose the surface tests/guard_surface.rs asserts.
+hoop-rdp-guard = { path = "rdp-guard-stub" }
 futures-core = "0.3.0"
 futures-sink = "0.3.0"
 tokio = { version = "1.45.0", features = ["signal", "net", "io-util", "time", "rt", "rt-multi-thread", "sync", "macros", "parking_lot", "fs"] }

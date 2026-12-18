@@ -136,18 +136,43 @@ jobs:
       - name: ICA GPU asset tool tests
         run: python3 -m unittest discover -s deploy/ica-sidecar -p 'test_*.py'
 
-  rust-test:
-    name: Rust Unit Test
+  rust-test-stub:
+    name: Rust Unit Test (stub, no libhoop)
     runs-on: ubuntu-latest
 
-    # agentrs/tests/guard_surface.rs is the contract with the RDP PII guard
-    # crate pinned from hoophq/libhoop; the guard's own suite runs in libhoop.
+    # No libhoop credentials, on purpose: agentrs links the passthrough guard
+    # stub (agentrs/rdp-guard-stub) by default. This job proves a clone
+    # without hoophq/libhoop access still builds and tests the agent, that the
+    # stub satisfies agentrs/tests/guard_surface.rs, and that a session needing
+    # RDP masking is refused, not forwarded in the clear.
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # hoop-rdp-guard is a git dependency on the private hoophq/libhoop
-      # repository. Cargo fetches it with the git CLI (agentrs/.cargo/
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agentrs
+
+      - name: Test
+        run: make test-rust
+
+  rust-test-libhoop:
+    name: Rust Unit Test (libhoop)
+    runs-on: ubuntu-latest
+
+    # The same suite against libhoop's rdp-guard at the commit
+    # agentrs/cargo-libhoop pins. guard_surface.rs only keeps the stub and the
+    # real guard from drifting apart if it runs under both; this is the libhoop
+    # half. cargo-libhoop turns on the `libhoop` feature, so the build also
+    # fails if the stub is linked, as a release build would.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # Cargo fetches hoop-rdp-guard with the git CLI (agentrs/.cargo/
       # config.toml), which applies this rewrite.
       - name: Authenticate private crates
         env:
@@ -162,7 +187,7 @@ jobs:
           workspaces: agentrs
 
       - name: Test
-        run: make test-rust
+        run: make test-rust RUST_LIBHOOP=1
 
   rdp-plumbing-test:
     name: RDP Plumbing E2E (FreeRDP shadow)
@@ -174,19 +199,13 @@ jobs:
     # depends on — that NLA completes at all, and that the server delivers
     # plain Fast-Path Bitmap updates rather than SurfaceCommands.
     #
-    # No guard is delegated, so it covers transport only. Detection needs OCR
-    # and Presidio and is out of scope here. FreeRDP's NLA is also not
-    # Microsoft's, so this is plumbing validation, not Windows conformance.
+    # Links the guard stub, so no guard is delegated and it needs no libhoop
+    # credentials: it covers transport only. Detection needs OCR and Presidio
+    # and is out of scope here. FreeRDP's NLA is also not Microsoft's, so this
+    # is plumbing validation, not Windows conformance.
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-
-      # agentrs links the RDP PII guard from the private hoophq/libhoop
-      # repository; see Rust Unit Test.
-      - name: Authenticate private crates
-        env:
-          GH_TOKEN: ${{ secrets.GH_TOKEN }}
-        run: git config --global url."https://x-access-token:${GH_TOKEN}@github.com/hoophq/".insteadOf "https://github.com/hoophq/"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
