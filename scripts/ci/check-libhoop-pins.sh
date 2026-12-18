@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Fail when a go.mod or go.work pins github.com/hoophq/libhoop to a commit
-# that is not on libhoop main (ENG-821).
+# Fail when a go.mod or go.work pins github.com/hoophq/libhoop, or a Cargo.lock
+# locks a git dependency on the hoophq/libhoop repository, to a commit that is
+# not on libhoop main (ENG-821).
 #
 # A pseudo-version names a commit, not a ref. A commit that only lives on a
 # libhoop PR branch becomes unfetchable when that branch is squash-merged and
@@ -49,6 +50,21 @@ if [ -z "$refs" ]; then
   exit 1
 fi
 
+# A Cargo git dependency on the libhoop repository (agentrs's hoop-rdp-guard)
+# is locked to a full commit: source = "git+<url>?rev=...#<sha>". It dies with
+# its branch exactly like a pseudo-version, so the same rule applies. Its
+# target is "commit:<sha>".
+cargo_refs=$(git ls-files -- 'Cargo.lock' '**/Cargo.lock' | while IFS= read -r file; do
+  awk -v f="$file" '
+    /^source = "git\+(https:\/\/|ssh:\/\/git@)github\.com\/hoophq\/libhoop(\.git)?(\?[^"#]*)?#[0-9a-f]+"$/ {
+      sha = $0; sub(/^.*#/, "", sha); sub(/"$/, "", sha)
+      print f "\tcommit:" sha
+    }' "$file"
+done)
+if [ -n "$cargo_refs" ]; then
+  refs+=$'\n'"$cargo_refs"
+fi
+
 err=$(mktemp)
 trap 'rm -f "$err"' EXIT
 
@@ -72,11 +88,17 @@ while IFS= read -r version; do
       continue
       ;;
   esac
-  # The three pseudo-version forms, as golang.org/x/mod/module/pseudo.go reads them:
+  # A Cargo.lock reference is a full commit. The three pseudo-version forms, as
+  # golang.org/x/mod/module/pseudo.go reads them:
   # vX.0.0-yyyymmddhhmmss-<sha>, vX.Y.Z-0.yyyymmddhhmmss-<sha>, vX.Y.Z-pre.0.yyyymmddhhmmss-<sha>.
   # Anything else is a tag, even one that ends in a timestamp and a hash.
-  if [[ $version =~ ^v[0-9]+\.(0\.0-|[0-9]+\.[0-9]+-([^+]*\.)?0\.)[0-9]{14}-([0-9a-f]{12})(\+incompatible)?$ ]]; then
+  sha=
+  if [[ $version =~ ^commit:([0-9a-f]+)$ ]]; then
+    sha=${BASH_REMATCH[1]}
+  elif [[ $version =~ ^v[0-9]+\.(0\.0-|[0-9]+\.[0-9]+-([^+]*\.)?0\.)[0-9]{14}-([0-9a-f]{12})(\+incompatible)?$ ]]; then
     sha=${BASH_REMATCH[3]}
+  fi
+  if [ -n "$sha" ]; then
     if ! status=$(gh api "repos/$REPO/compare/$sha...$BRANCH" --jq .status 2>"$err"); then
       if grep -q 'HTTP 404' "$err"; then
         fail "$version" "commit $sha is not in $REPO, or the token cannot read $REPO"

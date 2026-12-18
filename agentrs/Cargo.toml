@@ -3,21 +3,14 @@ name = "agentrs"
 version = "0.1.0"
 edition = "2024"
 
-[features]
-# Fail the BUILD if the linked guard crate is the OSS stub. Release jobs pass
-# this so a missing libhoop checkout cannot silently ship an agent that never
-# enforces. See the assertion in src/guard.rs.
-require-enforcement = []
-
 [dependencies]
-# The swappable RDP PII guard. `make libhoop-ensure` symlinks
-# `libhoop -> _libhoop`, so this resolves to the OSS passthrough stub; a
-# checkout of hoophq/libhoop at ./libhoop resolves it to the enterprise crate.
-# Both expose an identical surface, asserted by tests/guard_surface.rs.
-#
-# An unresolvable Cargo path dependency is a hard error, so every Makefile
-# target that runs cargo depends on libhoop-ensure.
-hoop-rdp-guard = { path = "../libhoop/rdp-guard" }
+# The RDP PII guard: rdp-guard/ in the private hoophq/libhoop repository,
+# pinned to a commit on libhoop main like the Go module pins
+# (scripts/ci/check-libhoop-pins.sh checks the commit Cargo.lock records).
+# Cargo fetches it with the git CLI (.cargo/config.toml), so a build needs
+# git credentials for github.com/hoophq, as the Go build does. The surface
+# agentrs relies on is asserted by tests/guard_surface.rs.
+hoop-rdp-guard = { git = "https://github.com/hoophq/libhoop", rev = "ce9d5d3383533c0900d17eb39496df16b83ca652" }
 futures-core = "0.3.0"
 futures-sink = "0.3.0"
 tokio = { version = "1.45.0", features = ["signal", "net", "io-util", "time", "rt", "rt-multi-thread", "sync", "macros", "parking_lot", "fs"] }
@@ -89,8 +82,10 @@ path = "examples/rdp_caps_probe.rs"
 # - sspi: Devolutions/sspi-rs#819 (picky 7.0.0-rc.31, rsa 0.10.0), as is.
 # - IronRDP 0.12.0: picky pinned to =7.0.0-rc.31, picky-asn1-x509 0.16,
 #   and constructor and field fixes for that sspi in the connector, the
-#   acceptor and mstsgu. Every ironrdp crate comes from the same commit, so
-#   the crates share one set of types.
+#   acceptor and mstsgu. Every ironrdp crate agentrs uses comes from the
+#   same commit, so they share one set of types. hoop-rdp-guard links its
+#   own crates.io ironrdp-pdu 0.5 and ironrdp-graphics 0.4, which these
+#   patches do not match; no IronRDP type crosses that boundary.
 # Both pinned commits are also tagged hoop-eng-1416 in the forks, so they
 # stay fetchable if a fork branch moves.
 # Remove when sspi and IronRDP release this; ENG-1415.
@@ -100,6 +95,5 @@ ironrdp-acceptor = { git = "https://github.com/hoophq/IronRDP", rev = "b9c41fa40
 ironrdp-async = { git = "https://github.com/hoophq/IronRDP", rev = "b9c41fa401b17adcc1a9e587b21692b142f67378" }
 ironrdp-connector = { git = "https://github.com/hoophq/IronRDP", rev = "b9c41fa401b17adcc1a9e587b21692b142f67378" }
 ironrdp-core = { git = "https://github.com/hoophq/IronRDP", rev = "b9c41fa401b17adcc1a9e587b21692b142f67378" }
-ironrdp-graphics = { git = "https://github.com/hoophq/IronRDP", rev = "b9c41fa401b17adcc1a9e587b21692b142f67378" }
 ironrdp-pdu = { git = "https://github.com/hoophq/IronRDP", rev = "b9c41fa401b17adcc1a9e587b21692b142f67378" }
 ironrdp-tokio = { git = "https://github.com/hoophq/IronRDP", rev = "b9c41fa401b17adcc1a9e587b21692b142f67378" }

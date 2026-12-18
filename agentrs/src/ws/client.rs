@@ -359,10 +359,10 @@ pub const CAPABILITY_SUPPORTS_PII_DATA_MASKING_RULES: &str = "supports_pii_data_
 ///
 /// Split out from `send_capabilities` so the value that actually reaches the
 /// gateway is testable without a live socket. That matters more than it
-/// looks: an OSS build links the guard stub and MUST advertise `false` here,
-/// because that is what makes the gateway refuse a session it would otherwise
-/// delegate to an agent that cannot enforce. Advertising `true` from a build
-/// with no enforcement engine would be a silent bypass.
+/// looks: an agent without the OCR and Presidio endpoints MUST advertise
+/// `false` here, because that is what makes the gateway refuse a session it
+/// would otherwise delegate to an agent that cannot enforce. Advertising
+/// `true` from an agent that cannot enforce would be a silent bypass.
 fn capabilities_metadata() -> HashMap<String, String> {
     let mut metadata = HashMap::new();
     metadata.insert(
@@ -443,37 +443,6 @@ mod tests {
         assert!(
             value == "true" || value == "false",
             "capability value {value:?} is not a bool the gateway can parse"
-        );
-    }
-
-    /// An OSS build has no enforcement engine, so it must advertise false.
-    /// This is the property that keeps a stub-linked agent from being handed
-    /// guarded sessions it would forward in the clear.
-    #[test]
-    fn a_build_without_an_engine_advertises_false() {
-        if crate::guard::ENFORCEMENT_AVAILABLE {
-            return; // enterprise build: capability depends on runtime endpoints
-        }
-        assert_eq!(
-            capabilities_metadata()
-                .get(CAPABILITY_SUPPORTS_PII_GUARD)
-                .map(String::as_str),
-            Some("false"),
-            "a build linked against the guard stub must never advertise capability"
-        );
-        assert_eq!(
-            capabilities_metadata()
-                .get(CAPABILITY_SUPPORTS_PII_ENTITY_ALLOWLIST)
-                .map(String::as_str),
-            Some("false"),
-            "a build linked against the guard stub must not advertise entity-policy support"
-        );
-        assert_eq!(
-            capabilities_metadata()
-                .get(CAPABILITY_SUPPORTS_PII_DATA_MASKING_RULES)
-                .map(String::as_str),
-            Some("false"),
-            "a build linked against the guard stub must not advertise complete-policy support"
         );
     }
 
