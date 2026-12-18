@@ -8,14 +8,13 @@ import TextInput from '@/components/TextInput'
 import { useInfiniteScroll } from '@/hooks/useInfiniteScroll'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
 import { useConnectionIconGetter } from '@/utils/connectionIcons'
-import { canRunRunbooks } from '@/utils/connectionPolicy'
 
 const COLUMNS = [
   { key: 'name', label: 'Resource Role', width: 'minmax(0, 1fr)' },
   { key: 'state', label: 'State', width: 'max-content', align: 'end', labelHidden: true },
 ]
 
-export default function RolePicker({ opened, onClose, selectedName, onSelect }) {
+export default function RolePicker({ opened, onClose, selectedName, onSelect, isValid }) {
   const roles = usePaginatedConnections({ pageSize: 50 })
   const iconFor = useConnectionIconGetter()
   const { ensureLoaded, reset } = roles
@@ -25,7 +24,7 @@ export default function RolePicker({ opened, onClose, selectedName, onSelect }) 
     else reset()
   }, [opened, ensureLoaded, reset])
 
-  const valid = useMemo(() => roles.items.filter(canRunRunbooks), [roles.items])
+  const valid = useMemo(() => roles.items.filter(isValid), [roles.items, isValid])
   const sentinel = useInfiniteScroll(roles.loadMore, roles.hasMore && !roles.loading)
 
   return (

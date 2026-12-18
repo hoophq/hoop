@@ -4,7 +4,7 @@ import { Info, X } from 'lucide-react'
 import ActionIcon from '@/components/ActionIcon'
 import Badge from '@/components/Badge'
 import Tooltip from '@/components/Tooltip'
-import classes from '../Runbooks.module.css'
+import classes from './RunWorkspace.module.css'
 
 const LOGO = '/images/ai-session-analyzer-logo.svg'
 

@@ -14,9 +14,12 @@ vi.mock('@/stores/useAuthStore', () => ({ useAuthStore: { subscribe: vi.fn() } }
 const showSnackbar = vi.fn()
 vi.mock('@/utils/snackbar', () => ({ showSnackbar }))
 
-const helpers = await import('@/pages/Runbooks/helpers')
+const helpers = {
+  ...(await import('@/pages/Runbooks/helpers')),
+  ...(await import('@/features/RunWorkspace/helpers')),
+}
 const { useRunbooksRunnerStore, SELECTED_ROLE_KEY } = await import('@/pages/Runbooks/store')
-const { OTHER_MIN, clampPane } = await import('@/pages/Runbooks/usePaneSize')
+const { OTHER_MIN, clampPane } = await import('@/features/RunWorkspace/usePaneSize')
 const { canRunRunbooks } = await import('@/utils/connectionPolicy')
 const { useActivationStore } = await import('@/features/ActivationJourney/store')
 

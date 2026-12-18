@@ -10,6 +10,7 @@ import { useUserStore } from '@/stores/useUserStore'
 import { docsUrl } from '@/utils/docsUrl'
 import { ancestorPaths, buildTree, repoName, visibleRepositories } from '../helpers'
 import { useRunbooksRunnerStore } from '../store'
+import workspace from '@/features/RunWorkspace/RunWorkspace.module.css'
 import classes from '../Runbooks.module.css'
 
 function Toggle({ icon: Icon, label, open, onClick, bold }) {
@@ -172,7 +173,7 @@ export default function Library({ collapsed, onToggleCollapse, onSelect }) {
 
   return (
     <Stack component="aside" gap={0} h="100%" className={classes.library} aria-label="Runbooks library">
-      <Group justify="space-between" wrap="nowrap" gap="xsAlt" className={classes.bar} px={collapsed ? 'xsAlt' : 'smAlt'}>
+      <Group justify="space-between" wrap="nowrap" gap="xsAlt" className={workspace.bar} px={collapsed ? 'xsAlt' : 'smAlt'}>
         <Group gap="xs" wrap="nowrap">
           <LibraryBig size={14} aria-hidden />
           {!collapsed && (
