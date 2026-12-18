@@ -1588,16 +1588,19 @@ func (g *Gate) EvaluateStatement(ctx context.Context, stmt inspect.Statement) De
 // Refuse denies stmt for a reason the caller decided before any policy
 // could: a unit it cannot inspect whole, which no rule may release. The
 // denial is recorded and counted under source in the running session, as
-// a policy denial is, and a request refusal spends the approvals the call
-// still holds, as EvaluateStatement does for a request it denies.
+// a policy denial is.
+//
+// The refusal ends the call with the sidecar's own status, so it spends the
+// approvals the call still holds, in either direction, and never gives them
+// back. A request refusal says nothing of what the upstream did with the
+// requests before it, as for a request EvaluateStatement denies; a response
+// refusal comes after the upstream answered.
 //
 // Built for a statement gate. The caller MUST NOT forward the unit. The
 // refusal stands when the audit write fails; Err then carries the failure.
 func (g *Gate) Refuse(ctx context.Context, stmt inspect.Statement, rule, source, message string) Decision {
 	d := g.refuse(ctx, stmt, g.session().Identity, rule, source, message)
-	if stmt.Direction == inspect.FromClient {
-		g.settleUnanswered(ctx)
-	}
+	g.settleUnanswered(ctx)
 	d.Statements = []inspect.Statement{stmt}
 	return *d
 }
