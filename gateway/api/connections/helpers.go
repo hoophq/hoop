@@ -132,6 +132,10 @@ func validatePatchConnectionRequest(req openapi.ConnectionPatch) error {
 		return fmt.Errorf("%s", strings.Join(errors, "; "))
 	}
 
+	if v := req.MinReviewApprovals.Value; v != nil && *v <= 0 {
+		return fmt.Errorf("min approvals must be greater than 0 or null")
+	}
+
 	if req.ConnectionTags != nil && len(*req.ConnectionTags) > apivalidation.MaxTags {
 		return fmt.Errorf("max tag association reached (%d)", apivalidation.MaxTags)
 	}

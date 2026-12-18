@@ -1180,6 +1180,12 @@ type ConnectionPatch struct {
 	AgentId *string `json:"agent_id" format:"uuid" example:"1837453e-01fc-46f3-9e4c-dcf22d395393"`
 	// Reviewers is a list of groups that must approve access to the connection before the user can execute it
 	Reviewers *[]string `json:"reviewers" example:"dba-group"`
+	// Groups that can force approve requests for this connection
+	ForceApproveGroups *[]string `json:"force_approve_groups" example:"sre-team"`
+	// Maximum duration in seconds for JIT access sessions on this connection. Null clears it.
+	AccessMaxDuration Nullable[int] `json:"access_max_duration" swaggertype:"integer" example:"3600"`
+	// Minimum number of approvals required to execute this connection. Null clears it.
+	MinReviewApprovals Nullable[int] `json:"min_review_approvals" swaggertype:"integer" example:"2"`
 	// Redact Types is a list of info types that will used to redact the output of the connection.
 	// Possible values are described in the DLP documentation: https://cloud.google.com/sensitive-data-protection/docs/infotypes-reference
 	RedactTypes *[]string `json:"redact_types" example:"EMAIL_ADDRESS"`
