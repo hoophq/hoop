@@ -1,10 +1,13 @@
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { isParallelActive, useParallelModeStore } from '@/features/ParallelMode'
 import { runbooksService } from '@/services/runbooks'
-import { GATE_STATUS, useJiraPromptStore } from '@/stores/useJiraPromptStore'
+import { loadingTemplateOf, useJiraPromptStore } from '@/stores/useJiraPromptStore'
 import { showSnackbar } from '@/utils/snackbar'
-import { EXEC_HEADERS, createRunGuard, execPayload } from './helpers'
+import { EXEC_HEADERS, createRunGuard, execPayload, runBlocked } from './helpers'
 import { SELECTED_DATABASE_KEY, useRunbooksRunnerStore } from './store'
+
+const JIRA_OWNER = 'runbooks'
+const selectLoadingTemplate = loadingTemplateOf(JIRA_OWNER)
 
 const readSelectedDatabase = () => {
   try {
@@ -21,10 +24,7 @@ export function useRunFlow() {
   const [dialog, setDialog] = useState(null)
   const [checking, setChecking] = useState(false)
   const [runGuard] = useState(() => createRunGuard(setChecking))
-  const loadingTemplate = useJiraPromptStore((s) => s.templateFound && s.status === GATE_STATUS.LOADING)
-  // This flow's own template load; a cancelled one stops counting at once.
-  const [jiraLoading, setJiraLoading] = useState(false)
-  const jiraLoad = useRef(0)
+  const loadingTemplate = useJiraPromptStore(selectLoadingTemplate)
   const guard = runGuard.run
 
   const runParallel = async (params) => {
@@ -57,11 +57,9 @@ export function useRunFlow() {
   const runWithJira = async (params, requiredMetadata) => {
     const role = useRunbooksRunnerStore.getState().role
     setPending({ params, requiredMetadata })
-    const load = ++jiraLoad.current
-    setJiraLoading(true)
     let result
     try {
-      result = await useJiraPromptStore.getState().load(role.name)
+      result = await useJiraPromptStore.getState().load(role.name, JIRA_OWNER)
     } catch (err) {
       setJiraOpen(false)
       setPending(null)
@@ -71,8 +69,6 @@ export function useRunFlow() {
         description: err?.response?.data?.message || err?.message,
       })
       return
-    } finally {
-      if (jiraLoad.current === load) setJiraLoading(false)
     }
     if (!result) return
     if (result.needed) {
@@ -85,7 +81,13 @@ export function useRunFlow() {
   }
 
   const start = (params) => {
-    if (runGuard.isBusy()) return
+    const blocked = runBlocked({
+      preparing: runGuard.isBusy(),
+      formOpen: jiraOpen || metadataFields != null,
+      execStatus: useRunbooksRunnerStore.getState().exec.status,
+      batchStatus: useParallelModeStore.getState().execution.status,
+    })
+    if (blocked) return
     if (isParallelActive(useParallelModeStore.getState())) {
       guard(() => runParallel(params))
       return
@@ -124,10 +126,8 @@ export function useRunFlow() {
     },
     jira: {
       // While this flow loads a found template, the gate shows its loading modal, as in CLJS.
-      opened: jiraOpen || (jiraLoading && loadingTemplate),
+      opened: jiraOpen || loadingTemplate,
       onCancel: () => {
-        jiraLoad.current += 1
-        setJiraLoading(false)
         setJiraOpen(false)
         setPending(null)
         runGuard.release()

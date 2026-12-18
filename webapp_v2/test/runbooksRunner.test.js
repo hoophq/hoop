@@ -184,6 +184,15 @@ describe('run guard', () => {
     await expect(guard.run(() => Promise.reject(new Error('x')))).rejects.toThrow('x')
     expect(guard.isBusy()).toBe(false)
   })
+
+  it('blocks a new run while a run, a batch or a form is in progress', () => {
+    const idle = { preparing: false, formOpen: false, execStatus: 'success', batchStatus: 'completed' }
+    expect(helpers.runBlocked(idle)).toBe(false)
+    expect(helpers.runBlocked({ ...idle, preparing: true })).toBe(true)
+    expect(helpers.runBlocked({ ...idle, formOpen: true })).toBe(true)
+    expect(helpers.runBlocked({ ...idle, execStatus: 'loading' })).toBe(true)
+    expect(helpers.runBlocked({ ...idle, batchStatus: 'running' })).toBe(true)
+  })
 })
 
 describe('run result', () => {
