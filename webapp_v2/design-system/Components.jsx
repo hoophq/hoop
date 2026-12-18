@@ -14,6 +14,7 @@ import Checkbox from '@/components/Checkbox';
 import Code from '@/components/Code';
 import CodeSnippet from '@/components/CodeSnippet';
 import ConfirmDialog from '@/components/ConfirmDialog';
+import DarkScope from '@/components/DarkScope';
 import DatePickerInput from '@/components/DatePickerInput';
 import DocsBtnCallOut from '@/components/DocsBtnCallOut';
 import List from '@/components/List';
@@ -545,6 +546,28 @@ function Composed() {
             <Button>Save</Button>
           </Group>
         </Stack>
+      </SubSection>
+
+      <Divider />
+
+      <SubSection
+        title="A dark scope"
+        description="DarkScope: the runbooks runner's theme toggle. Its children draw dark from DARK_TOKENS; the app stays light."
+      >
+        <DarkScope dark p="lg" bg="var(--hoop-surface-raised)">
+          <Stack gap="md">
+            <Group gap="sm">
+              <Button variant="secondary" size="sm">
+                seed-rb-shell-a
+              </Button>
+              <Button size="sm">Run</Button>
+            </Group>
+            <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="lg">
+              <TextInput label="service" description="Service to check" placeholder="billing-api" />
+              <Select label="env" data={['staging', 'production']} defaultValue="staging" />
+            </SimpleGrid>
+          </Stack>
+        </DarkScope>
       </SubSection>
     </Section>
   );

@@ -4,6 +4,7 @@ import { useLocation } from 'react-router-dom'
 import { Alert, Center, Stack, Text } from '@mantine/core'
 import Code from '@/components/Code'
 import PageLoader from '@/components/PageLoader'
+import { CLJS_READY_EVENT } from '@/utils/clojureDispatch'
 
 // Cache buster defined by Vite at build time (see vite.config.js). A new value
 // per build forces browsers (including in-memory cache) to refetch the CLJS
@@ -210,6 +211,7 @@ function ClojureApp() {
           cljsInitialized = true
           cljsReadyRef.current = true
           setCljsLoading(false)
+          window.dispatchEvent(new Event(CLJS_READY_EVENT))
         })
         .catch(() => {
           setError(true)

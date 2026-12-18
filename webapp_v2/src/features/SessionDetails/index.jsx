@@ -56,7 +56,9 @@ export default function SessionDetailsHost() {
     if (state.opened) state.reset()
   }, [pathname])
 
-  if (!enabled || !opened) return null
+  // Only React callers open the store, and the React runner does it whatever
+  // experimental.sessions_react says: the flag gates the CLJS bridge above.
+  if (!opened) return null
   return (
     <Suspense fallback={null}>
       <SessionDetailsModal />

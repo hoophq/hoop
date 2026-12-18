@@ -166,6 +166,16 @@ export function canOpenWebTerminal(connection) {
   )
 }
 
+// The roles the Runbooks runner lists. Mirrors the CLJS runner's role picker.
+const NON_RUNBOOK_SUBTYPES = new Set(['tcp', 'ssh', 'ssh-local'])
+
+export function canRunRunbooks(connection) {
+  if (!connection) return false
+  const { subtype } = connection
+  if (NON_RUNBOOK_SUBTYPES.has(subtype) || HTTP_PROXY_SUBTYPES.has(subtype)) return false
+  return connection.access_mode_runbooks === 'enabled'
+}
+
 // Whether a role offers any way in. Mirrors can-connect? in
 // webapp/src/webapp/resources/helpers.cljs.
 export function canConnect(connection) {

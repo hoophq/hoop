@@ -16,14 +16,18 @@ const DEFAULT_SUBTITLE =
  * (webapp/src/webapp/features/activation_journey/views/enterprise_banner.cljs)
  * so both stacks render the same visual.
  *
- * The "Talk to Sales" action mirrors FreeLicenseCallout: it opens Intercom
- * when analytics tracking is enabled, otherwise hoop.dev/meet in a new tab.
- * Always gate the render on `useUserStore.isFreeLicense` at the call site.
+ * The default action, "Talk to Sales", mirrors FreeLicenseCallout: it opens
+ * Intercom when analytics tracking is enabled, otherwise hoop.dev/meet in a
+ * new tab. `primary` and `secondary` ({ label, onClick }) replace it; `flat`
+ * squares the corners for a banner glued to another surface.
  */
 export default function EnterpriseBanner({
   title = DEFAULT_TITLE,
   subtitle = DEFAULT_SUBTITLE,
   badgeLabel = 'Enterprise',
+  primary,
+  secondary,
+  flat = false,
 }) {
   const showIntercomMessage = useUserStore((state) => state.showIntercomMessage)
 
@@ -31,9 +35,10 @@ export default function EnterpriseBanner({
     if (showIntercomMessage(INTERCOM_MESSAGE)) return
     window.open(SALES_URL, '_blank', 'noopener,noreferrer')
   }
+  const action = primary ?? { label: 'Talk to Sales', onClick: handleTalkToSales }
 
   return (
-    <Box className={classes.root}>
+    <Box className={classes.root} data-flat={flat || undefined}>
       <Group justify="space-between" align="center" gap="md" wrap="nowrap">
         <Stack gap="xsAlt">
           <Group gap="xs" align="center">
@@ -46,9 +51,16 @@ export default function EnterpriseBanner({
             {subtitle}
           </Text>
         </Stack>
-        <Button className={classes.action} onClick={handleTalkToSales}>
-          Talk to Sales
-        </Button>
+        <Group gap="xs" wrap="nowrap" className={classes.actions}>
+          {secondary && (
+            <Button className={classes.secondary} onClick={secondary.onClick}>
+              {secondary.label}
+            </Button>
+          )}
+          <Button className={classes.action} onClick={action.onClick}>
+            {action.label}
+          </Button>
+        </Group>
       </Group>
     </Box>
   )
