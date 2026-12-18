@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Runs cargo for agentrs against libhoop's RDP PII guard instead of the
+# passthrough stub in rdp-guard-stub/, which the default build links.
+#
+#   agentrs/cargo-libhoop build --release [--target <triple>]
+#   agentrs/cargo-libhoop test --all-targets
+#
+# It patches the stub's path source with rdp-guard/ from the private
+# hoophq/libhoop at LIBHOOP_RDP_GUARD_REV, and turns on the `libhoop` feature,
+# whose compile-time assert (src/guard.rs) fails if the stub is still linked.
+# Needs git credentials for github.com/hoophq; cargo fetches with the git CLI
+# (.cargo/config.toml).
+#
+# Cargo.lock locks the stub build, so cargo adds the guard's own dependencies
+# to it here. It is restored on exit: the tree keeps the stub lock, and the
+# default build stays --locked.
+set -euo pipefail
+
+# A commit on libhoop main; scripts/ci/check-libhoop-pins.sh checks it.
+LIBHOOP_RDP_GUARD_REV=ce9d5d3383533c0900d17eb39496df16b83ca652
+
+if [ $# -lt 1 ]; then
+  echo "usage: $0 <cargo subcommand> [args...]" >&2
+  exit 2
+fi
+sub=$1
+shift
+
+cd "$(dirname "${BASH_SOURCE[0]}")"
+# Cargo keys a path source by its physical path; a symlinked checkout would
+# leave the patch unused, and the feature assert would then fail the build.
+stub="file://$(pwd -P)/rdp-guard-stub"
+
+lock=$(mktemp)
+cp Cargo.lock "$lock"
+trap 'cp "$lock" Cargo.lock; rm -f "$lock"' EXIT
+
+cargo \
+  --config "patch.\"$stub\".hoop-rdp-guard.git=\"https://github.com/hoophq/libhoop\"" \
+  --config "patch.\"$stub\".hoop-rdp-guard.rev=\"$LIBHOOP_RDP_GUARD_REV\"" \
+  "$sub" --features libhoop "$@"

@@ -17,9 +17,18 @@
 FROM rust:1-bookworm AS rust-build
 WORKDIR /src
 # agentrs is self-contained (ring-based TLS, no openssl-sys, no build.rs).
+# Its RDP PII guard, hoop-rdp-guard, is a passthrough stub by default: the
+# agent builds with no access to the private hoophq/libhoop, and refuses
+# every RDP session that needs masking. The PII demo needs the real guard:
+#   docker build -f Dockerfile.localbuild --build-arg RUST_LIBHOOP=1 ...
+# agentrs/cargo-libhoop then fetches it from hoophq/libhoop, so this stage
+# needs git credentials for github.com/hoophq, as the Go stage below does,
+# and fails the build if the stub is still linked.
+ARG RUST_LIBHOOP=
 COPY agentrs/ ./agentrs/
 WORKDIR /src/agentrs
-RUN cargo build --release && \
+RUN if [ -n "$RUST_LIBHOOP" ]; then ./cargo-libhoop build --release; \
+    else cargo build --locked --release; fi && \
     install -D target/release/agentrs /out/hoop_rs
 
 # ---- Stage 2: build hoop (Go multi-call binary) ---------------------------

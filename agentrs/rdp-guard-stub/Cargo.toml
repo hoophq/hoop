@@ -1,0 +1,13 @@
+# Passthrough stub for the Hoop RDP PII guard; see src/lib.rs.
+#
+# The package name MUST match libhoop's rdp-guard crate: agentrs/cargo-libhoop
+# replaces this crate with that one through a [patch], which matches by name.
+[package]
+name = "hoop-rdp-guard"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1.0.0"
+tokio = { version = "1.45.0", features = ["io-util"] }

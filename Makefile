@@ -42,6 +42,16 @@ LDFLAGS := "-s -w \
 # scripts/dev/run.sh sets HOOP_RS_OUT for HOOPDEV_SLOT > 0, so that slots do not share one binary.
 HOOP_RS_OUT ?= ${HOME}/.hoop/bin/hoop_rs
 
+# agentrs links hoop-rdp-guard, the RDP PII guard. The default build links the
+# passthrough stub in agentrs/rdp-guard-stub and needs no access to the
+# private hoophq/libhoop: it builds, but refuses every RDP session that needs
+# masking. RUST_LIBHOOP=1 runs cargo through agentrs/cargo-libhoop, which links
+# libhoop's guard and fails the build if the stub is still linked.
+AGENTRS_CARGO = $(if $(RUST_LIBHOOP),./cargo-libhoop,cargo --locked)
+
+# Links the stub: cross runs cargo in a container with no credentials for
+# hoophq/libhoop. For RDP masking build Dockerfile.localbuild with
+# --build-arg RUST_LIBHOOP=1.
 build-dev-rust:
 	# since we are in osx machine cross needs to be used to build linux binary because some crypto libs does not have cross compilation
 	echo "Building hoop_rs for dev"
@@ -255,6 +265,68 @@ test-sidecar-e2e-oracle21:
 		SIDECAR_E2E_ORACLE_CLIENT_IMAGE=gvenzl/oracle-free:23-slim-faststart \
 		go test -tags integration -v -timeout 20m -count=1 -run 'TestOracleThick' ./...
 
+# Rust tests for the agent. RUST_LIBHOOP=1 runs them against libhoop's guard.
+#
+# agentrs/tests/guard_surface.rs is the important one: it type-checks the
+# seam (agentrs/src/guard.rs) against the hoop-rdp-guard crate the build
+# links. Nothing else compiles the stub and libhoop's guard against one
+# contract, so run it under BOTH flavors: the stub proves an agent without
+# libhoop still builds and refuses masked sessions, libhoop proves a pin bump
+# kept the surface.
+test-rust:
+	cd agentrs && $(AGENTRS_CARGO) test --all-targets
+
+# End-to-end check of the agent's RDP plumbing against a real RDP server.
+#
+# Boots scripts/dev/rdp-testserver (FreeRDP's shadow server with NLA, serving a
+# headless X display of known PII) and drives it with the rdp_caps_probe
+# example, which runs the same IronRDP connect path the agent uses: X.224
+# negotiation -> TLS -> CredSSP -> capability exchange -> update stream.
+#
+# Two things are asserted, and they are the two the PII guard depends on:
+#
+#   1. CONNECTED — NLA works. The agent requests HYBRID|HYBRID_EX and refuses
+#      to downgrade, so a server without NLA (xrdp, for one) cannot be proxied
+#      at all.
+#   2. BITMAP-ONLY — with no codecs advertised the server sends plain Fast-Path
+#      Bitmap updates. That is the only update path the redaction rewriter
+#      handles; SurfaceCommands/RemoteFX bypass it entirely.
+#
+# Needs Docker. Does NOT need libhoop, a GPU, OCR or Presidio: it links the
+# guard stub and covers transport, not detection. And FreeRDP's NLA is not
+# Microsoft's, so it validates the plumbing rather than Windows-specific
+# CredSSP behavior.
+RDP_TESTSERVER_PORT ?= 33389
+test-rdp-plumbing:
+	docker build -q -t hoop-rdp-testserver scripts/dev/rdp-testserver
+	@# One shell for create + run + assert, with the cleanup trap installed BEFORE
+	@# the container exists. Installing it after `docker run` leaks the container
+	@# whenever run itself fails late (a port already bound, for instance): make
+	@# aborts before the trap shell is ever entered.
+	@trap 'docker rm -f hoop-rdp-testserver >/dev/null 2>&1 || true' EXIT INT TERM; \
+	docker rm -f hoop-rdp-testserver >/dev/null 2>&1 || true; \
+	docker run -d --name hoop-rdp-testserver -p $(RDP_TESTSERVER_PORT):3389 hoop-rdp-testserver >/dev/null; \
+	echo "waiting for the RDP test server..."; \
+	ready=0; \
+	for i in $$(seq 1 60); do \
+	  if docker logs hoop-rdp-testserver 2>&1 | grep -q '\[rdp-testserver\] serving'; then ready=1; break; fi; \
+	  sleep 1; \
+	done; \
+	[ "$$ready" = "1" ] || { echo "FAIL: server never announced readiness"; docker logs hoop-rdp-testserver 2>&1 | tail -20; exit 1; }; \
+	out=""; \
+	for attempt in 1 2 3; do \
+	  out=$$(cd agentrs && cargo run --locked --quiet --example rdp_caps_probe -- \
+	          127.0.0.1:$(RDP_TESTSERVER_PORT) hooptest hooptest 6 none 2>&1); \
+	  echo "$$out" | grep -q 'CONNECTED' && break; \
+	  echo "attempt $$attempt did not connect; retrying"; sleep 3; \
+	done; \
+	echo "$$out"; \
+	echo "$$out" | grep -q 'CONNECTED' \
+	  || { echo "FAIL: never completed the RDP connection (NLA/CredSSP path)"; exit 1; }; \
+	echo "$$out" | grep -q 'BITMAP-ONLY OBSERVED' \
+	  || { echo "FAIL: server did not deliver plain Fast-Path Bitmap updates"; exit 1; }; \
+	echo "PASS: NLA connection established and update stream is bitmap-only"
+
 prepare-mssql-jdbc:
 	$(RM) $(MSSQL_JDBC_CLASSPATH_FILE)
 	mvn -q -f $(MSSQL_JDBC_FIXTURE)/pom.xml dependency:build-classpath -DincludeScope=runtime -Dmdep.outputFile=$(MSSQL_JDBC_CLASSPATH_FILE)
@@ -359,9 +431,14 @@ build-rust-linux-all:
 	GOOS=linux GOARCH=amd64 $(MAKE) build-rust-single
 	GOOS=linux GOARCH=arm64 $(MAKE) build-rust-single
 
-# Build single Rust binary using GOOS/GOARCH variables
+# Build single Rust binary using GOOS/GOARCH variables.
+#
+# Releases link libhoop's RDP guard: RUST_LIBHOOP defaults to 1 here, and
+# cargo-libhoop's `libhoop` feature fails the build if the stub is linked.
+# A build without libhoop access overrides it: RUST_LIBHOOP= make build-rust-single
+build-rust-single: RUST_LIBHOOP ?= 1
 build-rust-single: build-empty-folder
-	cd agentrs && cargo build --release --target ${RUST_TARGET} && \
+	cd agentrs && $(AGENTRS_CARGO) build --release --target ${RUST_TARGET} && \
 	cp target/${RUST_TARGET}/release/agentrs ../dist/binaries/${GOOS}_${GOARCH}/hoop_rs
 
 build-empty-folder:
@@ -565,4 +642,4 @@ gcp-marketplace-sidecar-publish:
 gcp-marketplace-sidecar-test:
 	VERSION=$(VERSION) DIST_FOLDER=$(abspath $(DIST_FOLDER)) ./scripts/gcp-marketplace/sidecar.sh test
 
-.PHONY: test-parity test-twins test-twins-scenario test-twins-browser twins-up twins-down run-dev run-dev-control-plane run-dev-postgres seed-dev-sessions test-seed-sessions seed-dev-resources seed-dev-resources-empty test-seed-resources build-dev-webapp test-oss test-unit test test-sidecar-plugins prepare-mssql-jdbc test-integration test-transport test-gateway test-gateway-pglite test-standalone test-standalone-e2e test-controlplane-readonly test-sidecar-compat test-gateway-pglite generate-openapi-docs build-go build-dev-client build-webapp build-helm-chart build-gateway-bundle extract-webapp publish release-s3 release-s3-latest release-s3-cf-templates-latest release-s3-cf-templates-latest swag-fmt build-rust-darwin-all build-rust-linux-all build-rust-single build-empty-folder build-dev-rust install-rust merge-artifacts generate-wasm build-hsh-tunneld build-hsh-tunneld-all build-release-checksums stage-release-scripts
+.PHONY: test-rdp-plumbing test-rust test-parity test-twins test-twins-scenario test-twins-browser twins-up twins-down run-dev run-dev-control-plane run-dev-postgres seed-dev-sessions test-seed-sessions seed-dev-resources seed-dev-resources-empty test-seed-resources build-dev-webapp test-oss test-unit test test-sidecar-plugins prepare-mssql-jdbc test-integration test-transport test-gateway test-gateway-pglite test-standalone test-standalone-e2e test-controlplane-readonly test-sidecar-compat test-gateway-pglite generate-openapi-docs build-go build-dev-client build-webapp build-helm-chart build-gateway-bundle extract-webapp publish release-s3 release-s3-latest release-s3-cf-templates-latest release-s3-cf-templates-latest swag-fmt build-rust-darwin-all build-rust-linux-all build-rust-single build-empty-folder build-dev-rust install-rust merge-artifacts generate-wasm build-hsh-tunneld build-hsh-tunneld-all build-release-checksums stage-release-scripts

@@ -36,6 +36,14 @@ jobs:
       - name: Checkout Hoop
         uses: actions/checkout@v7
 
+      # make build-rust-single links libhoop's RDP PII guard from the private
+      # hoophq/libhoop (agentrs/cargo-libhoop) and fails on the stub. Cargo
+      # fetches it with the git CLI, which applies this rewrite.
+      - name: Authenticate private crates
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: git config --global url."https://x-access-token:${GH_TOKEN}@github.com/hoophq/".insteadOf "https://github.com/hoophq/"
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -78,6 +86,14 @@ jobs:
     steps:
       - name: Checkout Hoop
         uses: actions/checkout@v7
+
+      # make build-rust-single links libhoop's RDP PII guard from the private
+      # hoophq/libhoop (agentrs/cargo-libhoop) and fails on the stub. Cargo
+      # fetches it with the git CLI, which applies this rewrite.
+      - name: Authenticate private crates
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: git config --global url."https://x-access-token:${GH_TOKEN}@github.com/hoophq/".insteadOf "https://github.com/hoophq/"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
