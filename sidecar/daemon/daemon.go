@@ -55,6 +55,7 @@ import (
 	"github.com/hoophq/hoop/sidecar/proxy"
 	"github.com/hoophq/hoop/sidecar/store"
 	telem "github.com/hoophq/hoop/sidecar/telemetry"
+	codecgrpc "github.com/hoophq/libhoop/v2/codec/grpc"
 )
 
 // Version is the release this process reports: the admin API /stats endpoint,
@@ -1119,8 +1120,11 @@ func Run(cfg *Config, det Plugin) error {
 	// builds every lane without binding; the loop below starts them, so a
 	// lane that cannot be built (a token file it cannot read, an engine
 	// this build did not link) stops startup before any socket opens.
+	budget, budgetErr := newInspectionBudget(cfg.InspectionBudgetBytes, os.DirFS("/"),
+		openFile(selfCgroupFile), openFile(selfMountinfoFile), os.Getenv)
+	logInspectionBudget(log, budget, budgetErr)
 	rt := &laneRuntime{cfg: cfg, sink: auditSink, tel: tel, otel: otel, log: log,
-		set: &laneSet{}, tokens: &tokenWatch{}}
+		set: &laneSet{}, tokens: &tokenWatch{}, inspectionBudget: budget.budget}
 	built := make([]runningLane, 0, len(lanes))
 	// swappers are the reload targets, one per lane of either shape.
 	swappers := make(map[string]ruleSwapper, len(lanes))
@@ -1533,6 +1537,11 @@ type lane struct {
 	// keyed by protocol. Run sets it after buildLanes; a lane built by
 	// Validate or a test leaves it nil and counts nothing.
 	metrics gate.Metrics
+
+	// inspectionBudget bounds the bytes a grpc or spanner lane holds for
+	// inspection, shared by all of them. Run sets it beside metrics; nil is
+	// no bound.
+	inspectionBudget *codecgrpc.Budget
 
 	// telemetry is this lane's OpenTelemetry recorder, set by Run beside
 	// metrics and nil without a telemetry block. Per lane rather than per

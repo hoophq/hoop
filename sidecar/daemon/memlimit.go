@@ -145,38 +145,10 @@ func applyMemoryLimit(root fs.FS, openSelf, openMounts func() (io.ReadCloser, er
 		// A negative argument reads the limit and does not change it.
 		return memLimit{source: memLimitFromEnv, bytes: set(-1), env: env}, nil
 	}
-	self, selfOpened, selfWhole, err := readProcFile(openSelf, selfCgroupFile, selfCgroupMax)
-	if err != nil {
-		return memLimit{source: memLimitNone}, err
-	}
-	mounts, err := readMounts(openMounts)
-	if err != nil {
-		return memLimit{source: memLimitNone}, err
-	}
-	walks := rootWalks(mounts)
-	if selfOpened {
-		// The root files are not an ancestor of a cgroup no mount shows, so
-		// a path that cannot be used gives no limit. A file too long is not
-		// cgroupfs and holds no usable path.
-		var reason string
-		if !selfWhole {
-			self = nil
-		}
-		if walks, reason = selfCgroupWalks(self, mounts); len(walks) == 0 {
-			return memLimit{source: memLimitNone, reason: reason}, nil
-		}
-	}
-	limit, err := cgroupMemoryLimit(root, walks)
-	got := memLimit{source: memLimitNone, skipped: limit.skipped}
-	switch {
-	case err != nil:
+	limit, reason, err := processMemoryLimit(root, openSelf, openMounts)
+	got := memLimit{source: memLimitNone, reason: reason, skipped: limit.skipped}
+	if err != nil || limit.bytes == 0 {
 		return got, err
-	case !limit.found:
-		got.reason = noLimitFile
-		return got, nil
-	case limit.bytes == 0:
-		got.reason = noLimitConfigured
-		return got, nil
 	}
 	soft := limit.bytes / 100 * memLimitPercent
 	if soft <= 0 {
@@ -185,6 +157,43 @@ func applyMemoryLimit(root fs.FS, openSelf, openMounts func() (io.ReadCloser, er
 	set(soft)
 	got.source, got.bytes, got.cgroup, got.file = memLimitFromCgroup, soft, limit.bytes, limit.file
 	return got, nil
+}
+
+// processMemoryLimit reads the cgroup memory limit of this process. root,
+// openSelf and openMounts are the seams of applyMemoryLimit. When no limit
+// applies, limit.bytes is zero and reason tells why.
+func processMemoryLimit(root fs.FS, openSelf, openMounts func() (io.ReadCloser, error)) (
+	limit cgroupLimit, reason string, err error) {
+	self, selfOpened, selfWhole, err := readProcFile(openSelf, selfCgroupFile, selfCgroupMax)
+	if err != nil {
+		return cgroupLimit{}, "", err
+	}
+	mounts, err := readMounts(openMounts)
+	if err != nil {
+		return cgroupLimit{}, "", err
+	}
+	walks := rootWalks(mounts)
+	if selfOpened {
+		// The root files are not an ancestor of a cgroup no mount shows, so
+		// a path that cannot be used gives no limit. A file too long is not
+		// cgroupfs and holds no usable path.
+		if !selfWhole {
+			self = nil
+		}
+		var none string
+		if walks, none = selfCgroupWalks(self, mounts); len(walks) == 0 {
+			return cgroupLimit{}, none, nil
+		}
+	}
+	limit, err = cgroupMemoryLimit(root, walks)
+	switch {
+	case err != nil:
+	case !limit.found:
+		reason = noLimitFile
+	case limit.bytes == 0:
+		reason = noLimitConfigured
+	}
+	return limit, reason, err
 }
 
 // readProcFile reads a file under /proc/self. opened is false when the
@@ -455,10 +464,16 @@ func memLimitRecord(got memLimit, err error) (slog.Level, string, []slog.Attr) {
 }
 
 func logMemLimit(log *slog.Logger, got memLimit, err error) {
-	for _, skip := range got.skipped {
+	logSkippedLimitFiles(log, got.skipped)
+	level, msg, attrs := memLimitRecord(got, err)
+	log.LogAttrs(context.Background(), level, msg, attrs...)
+}
+
+// logSkippedLimitFiles writes one WARN line for each limit file the cgroup
+// walk skipped.
+func logSkippedLimitFiles(log *slog.Logger, skipped []error) {
+	for _, skip := range skipped {
 		log.LogAttrs(context.Background(), slog.LevelWarn, "cgroup memory limit file skipped",
 			slog.String("error", skip.Error()))
 	}
-	level, msg, attrs := memLimitRecord(got, err)
-	log.LogAttrs(context.Background(), level, msg, attrs...)
 }
