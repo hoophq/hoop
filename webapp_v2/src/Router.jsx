@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom'
 import NotImplemented from '@/components/NotImplemented'
 import gateway from '@/modes/gateway'
@@ -79,11 +80,15 @@ import Sessions from '@/pages/Sessions'
 import BySessionsFlag from '@/modes/BySessionsFlag'
 import Runbooks from '@/pages/Runbooks'
 import ByRunbooksFlag from '@/modes/ByRunbooksFlag'
+import ByTerminalFlag from '@/modes/ByTerminalFlag'
 import Sidecars from '@/pages/Sidecars'
 import SidecarSetup from '@/pages/Sidecars/Setup'
 import SidecarLogin from '@/pages/Sidecars/Login'
 import SidecarDetailsPage from '@/pages/Sidecars/Details'
 import SidecarListenerPage from '@/pages/Sidecars/Listener'
+
+// CodeMirror and its languages load with the page, not with the app.
+const Terminal = lazy(() => import('@/pages/Terminal'))
 
 // /reviews is the old path of /approvals. Keep the session id and the query.
 function ReviewsRedirect() {
@@ -196,6 +201,21 @@ function Router() {
             react={
               <Page>
                 <Sessions />
+              </Page>
+            }
+            cljs={CatchAll}
+          />
+        }
+      />
+      <Route
+        path="/client"
+        element={
+          <ByTerminalFlag
+            react={
+              <Page>
+                <Suspense fallback={null}>
+                  <Terminal />
+                </Suspense>
               </Page>
             }
             cljs={CatchAll}

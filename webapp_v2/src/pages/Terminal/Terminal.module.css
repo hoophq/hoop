@@ -1,0 +1,73 @@
+.editor {
+  position: relative;
+  overflow: hidden;
+}
+
+.codemirror {
+  height: 100%;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.schema {
+  background: var(--hoop-surface-subtle);
+  border-right: 1px solid var(--hoop-border-subtle);
+}
+
+.treeRow {
+  display: flex;
+  align-items: center;
+  gap: var(--mantine-spacing-xsAlt);
+  width: 100%;
+  padding: 0 var(--mantine-spacing-xsAlt);
+  margin-bottom: var(--mantine-spacing-xsAlt);
+  cursor: pointer;
+  font-size: var(--mantine-font-size-xs);
+}
+
+.treeRow:hover {
+  background: var(--hoop-surface-muted);
+}
+
+.treeRow:focus-visible {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: -2px;
+}
+
+.treeRow[data-busy] {
+  opacity: 0.6;
+}
+
+.treeIcon {
+  flex-shrink: 0;
+  color: var(--mantine-color-dimmed);
+}
+
+.stdin {
+  flex-shrink: 0;
+  background: var(--hoop-surface-muted);
+  border-bottom: 1px solid var(--hoop-border-subtle);
+}
+
+.footer {
+  flex-shrink: 0;
+  background: var(--hoop-surface-muted);
+  border-top: 1px solid var(--hoop-border-subtle);
+}
+
+.skipLink {
+  position: fixed;
+  top: -9999px;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: var(--mantine-spacing-xsAlt) var(--mantine-spacing-sm);
+  background: var(--mantine-primary-color-filled);
+  color: var(--mantine-color-white);
+  font-size: var(--mantine-font-size-sm);
+  z-index: 9999;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.skipLink:focus {
+  top: 50%;
+}
