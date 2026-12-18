@@ -25,6 +25,7 @@ const ResultsTable = lazy(() => import('@/features/SessionDetails/viewers/exec/R
 // Shared with the Web Terminal: the last output tab picked on either page.
 const TAB_KEY = 'webclient-selected-tab'
 const LOGS = 'Logs'
+const PARSE_LIMIT = 2 * 1024 * 1024
 const TABULAR = 'Tabular'
 
 const readTab = () => {
@@ -148,7 +149,9 @@ export default function OutputPanel({ exec, role, subtype, parallel, dark, onDet
   )
   const lines = useMemo(() => splitLines(output), [output])
   const clipped = useMemo(() => lines.filter(isClipped).length, [lines])
-  const parsed = useMemo(() => (sql && output ? parseMatrix(output, subtype) : null), [sql, output, subtype])
+  // A large result parses only for the Tabular tab: parsing blocks the page.
+  const parseNow = sql && Boolean(output) && (current === TABULAR || output.length <= PARSE_LIMIT)
+  const parsed = useMemo(() => (parseNow ? parseMatrix(output, subtype) : null), [parseNow, output, subtype])
   const tabular = isTabular(parsed)
   const sessionId = exec.data?.session_id
 
