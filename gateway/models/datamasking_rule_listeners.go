@@ -1,6 +1,7 @@
 package models
 
 import (
+	"database/sql"
 	"time"
 
 	"github.com/google/uuid"
@@ -52,10 +53,67 @@ func ListDataMaskingRuleTargets(db *gorm.DB, orgID uuid.UUID, ruleName string) (
 	return out, err
 }
 
+// DataMaskingRuleTarget is one listener a named rule is bound to.
+type DataMaskingRuleTarget struct {
+	RuleName     string `gorm:"column:datamasking_rule_name"`
+	SidecarID    string `gorm:"column:sidecar_id"`
+	ListenerName string `gorm:"column:listener_name"`
+}
+
+// ListSidecarDataMaskingRuleTargets returns where the named rules are bound
+// on one sidecar. Index idx_datamasking_rules_listeners_sidecar.
+func ListSidecarDataMaskingRuleTargets(db *gorm.DB, orgID uuid.UUID, sidecarID string, ruleNames []string) ([]DataMaskingRuleTarget, error) {
+	var out []DataMaskingRuleTarget
+	err := db.Raw(`
+	SELECT datamasking_rule_name, sidecar_id, listener_name
+	FROM private.datamasking_rules_listeners
+	WHERE org_id = ? AND sidecar_id = ? AND datamasking_rule_name IN ?
+	ORDER BY datamasking_rule_name, listener_name`, orgID, sidecarID, ruleNames).Scan(&out).Error
+	return out, err
+}
+
 func SidecarsBoundToDataMaskingRule(db *gorm.DB, orgID uuid.UUID, ruleName string) ([]string, error) {
 	var out []string
 	err := db.Raw(`SELECT DISTINCT sidecar_id FROM private.datamasking_rules_listeners
 	WHERE org_id = ? AND datamasking_rule_name = ?`, orgID, ruleName).Scan(&out).Error
+	return out, err
+}
+
+// SidecarsOfDataMaskingRule names the sidecars a write of the rule ruleID
+// changes as it stands: those it is bound to, and those whose listener
+// mirror its connection list names. An id that is not a UUID names none.
+func SidecarsOfDataMaskingRule(db *gorm.DB, orgID, ruleID string) ([]string, error) {
+	if _, err := uuid.Parse(ruleID); err != nil {
+		return nil, nil
+	}
+	var out []string
+	err := db.Raw(`
+	SELECT l.sidecar_id::text FROM private.datamasking_rules r
+	JOIN private.datamasking_rules_listeners l ON l.org_id = r.org_id AND l.datamasking_rule_name = r.name
+	WHERE r.org_id = @org AND r.id = @rule
+	UNION
+	SELECT c.sidecar_id::text FROM private.datamasking_rules_connections rc
+	JOIN private.connections c ON c.id = rc.connection_id
+	WHERE rc.rule_id = @rule AND c.org_id = @org AND c.sidecar_id IS NOT NULL`,
+		sql.Named("org", orgID), sql.Named("rule", ruleID)).Scan(&out).Error
+	return out, err
+}
+
+// SidecarsOfConnections names the sidecars whose listener mirrors are among
+// the connections ids. An id that is not a UUID names none.
+func SidecarsOfConnections(db *gorm.DB, orgID string, ids []string) ([]string, error) {
+	valid := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if _, err := uuid.Parse(id); err == nil {
+			valid = append(valid, id)
+		}
+	}
+	if len(valid) == 0 {
+		return nil, nil
+	}
+	var out []string
+	err := db.Raw(`SELECT DISTINCT sidecar_id::text FROM private.connections
+	WHERE org_id = ? AND id IN ? AND sidecar_id IS NOT NULL`, orgID, valid).Scan(&out).Error
 	return out, err
 }
 

@@ -19,15 +19,38 @@ const DefaultMaskingFlag = "experimental.sidecar_default_masking"
 
 // BindDefaultsTx binds every catalog default a new listener gets: its
 // protocol's guardrail and its protocol's mask rule. The API calls this one
-// function, so a write cannot bind one kind and forget the other.
-func BindDefaultsTx(tx *gorm.DB, sc *models.Sidecar, before map[string]string, licenseData json.RawMessage) error {
-	if err := BindDefaultGuardrailsTx(tx, sc, before, licenseData); err != nil {
-		return err
-	}
-	return BindDefaultMaskingTx(tx, sc, before, licenseData)
+// function, so a write cannot bind one kind and forget the other. prev is the
+// configuration before this write, nil for a new sidecar. The caller holds
+// the sidecar row and synced its mirrors: the lock order is at maskLockTx.
+func BindDefaultsTx(tx *gorm.DB, sc *models.Sidecar, prev *models.SidecarConfiguration, licenseData json.RawMessage) error {
+	return bindDefaultsTx(tx, sc, prev, licenseData, nil)
 }
 
-// BindDefaultMaskingTx is BindDefaultGuardrailsTx for data masking: it
+// heldDefaultLocks are the default locks a write took before it bound the
+// defaults, nil when the binding takes its own. An import takes them before
+// it writes its rules (lockImportDefaultsTx); a binding then takes no lock,
+// since a guardrail lock, or a mask lock raised from shared to exclusive,
+// taken after the mask lock breaks the lock order.
+type heldDefaultLocks struct {
+	// guardrails: the guardrail default locks of the write's lanes are held.
+	guardrails bool
+	// mask: the defaults of the mask lock held exclusive; the rest are held
+	// shared.
+	mask map[string]bool
+}
+
+func bindDefaultsTx(tx *gorm.DB, sc *models.Sidecar, prev *models.SidecarConfiguration, licenseData json.RawMessage, held *heldDefaultLocks) error {
+	var before map[string]string
+	if prev != nil {
+		before = ListenerProtocols(*prev)
+	}
+	if err := bindDefaultGuardrailsTx(tx, sc, before, licenseData, held); err != nil {
+		return err
+	}
+	return bindDefaultMaskingTx(tx, sc, prev, licenseData, held)
+}
+
+// bindDefaultMaskingTx is BindDefaultGuardrailsTx for data masking: it
 // unbinds the catalog's default mask rules (sidecar/masking/templates.json)
 // from listeners this write removed or moved to another protocol, then binds
 // the protocol's default to every listener of sc that is new in this write.
@@ -45,20 +68,53 @@ func BindDefaultsTx(tx *gorm.DB, sc *models.Sidecar, before map[string]string, l
 //     out a type the rule names: the sidecar refuses such a document whole;
 //   - binding it would put the sidecar over its mask rule cap. The free
 //     plan runs one mask rule per sidecar, so only its first listener gets one.
-func BindDefaultMaskingTx(tx *gorm.DB, sc *models.Sidecar, before map[string]string, licenseData json.RawMessage) error {
+//
+// It takes the mask lock (lockMaskDefaultsForWriteTx) only when it binds or
+// unbinds a default, or when the write changed the sidecar's mask state;
+// with held, it takes none.
+func bindDefaultMaskingTx(tx *gorm.DB, sc *models.Sidecar, prev *models.SidecarConfiguration, licenseData json.RawMessage, held *heldDefaultLocks) error {
 	if sc.Configuration.LoadFromDisk != nil && *sc.Configuration.LoadFromDisk {
 		return nil // the sidecar's own file owns its rules
 	}
-	bindNew := featureflag.IsEnabled(sc.OrgID, DefaultMaskingFlag)
 	org, err := uuid.Parse(sc.OrgID)
 	if err != nil {
 		return err
 	}
-	if err := lockMaskDefaultsTx(tx, sc.OrgID); err != nil {
+	var before map[string]string
+	if prev != nil {
+		before = ListenerProtocols(*prev)
+	}
+	// While this write holds the row of sc, no mask rule write binds or
+	// unbinds sc: it locks the rows of the sidecars it changes first
+	// (sidecarbind.LockMaskRuleTx). A rule deleted with its rulepack still
+	// drops bindings, so the lock reads them again.
+	stale, err := staleMaskDefaultsTx(tx, org, sc, before)
+	if err != nil {
 		return err
 	}
-	if err := pruneRemovedMaskDefaultsTx(tx, org, sc, before); err != nil {
+	lanes := newMaskDefaultLanes(sc, before)
+	if len(stale) == 0 && len(lanes) == 0 && !maskStateChanged(prev, sc.Configuration) {
+		return nil
+	}
+	var exclusive map[string]bool
+	if held != nil {
+		exclusive = held.mask
+	} else if exclusive, err = lockMaskDefaultsForWriteTx(tx, sc.OrgID, lanes); err != nil {
 		return err
+	}
+	if len(stale) > 0 {
+		if stale, err = staleMaskDefaultsTx(tx, org, sc, before); err != nil {
+			return err
+		}
+		for _, t := range stale {
+			target := models.SidecarRuleTarget{SidecarID: t.SidecarID, ListenerName: t.ListenerName}
+			if err := models.RemoveDataMaskingRuleListenerTx(tx, org, t.RuleName, target); err != nil {
+				return fmt.Errorf("unbinding default data masking rule %q from listener %q: %w", t.RuleName, t.ListenerName, err)
+			}
+		}
+	}
+	if len(lanes) == 0 {
+		return nil
 	}
 	bound, err := models.ListDataMaskingRulesForSidecar(tx, org, sc.ID)
 	if err != nil {
@@ -68,21 +124,9 @@ func BindDefaultMaskingTx(tx *gorm.DB, sc *models.Sidecar, before map[string]str
 	for _, b := range bound {
 		masked[b.ListenerName] = true
 	}
-	// A top-level block, even `rules: []`, is what every lane without its
-	// own block runs: the admin decided for all of them.
-	inherits := effectiveMask(sc.Configuration.Mask, nil) != nil
-	for _, lane := range sc.Configuration.Listeners {
-		if proto, ok := before[lane.Name]; ok && proto == lane.Protocol {
-			continue
-		}
-		if !bindNew || lane.Name == "" || masked[lane.Name] || inherits {
-			continue
-		}
-		if effectiveMask(nil, lane.Mask) != nil {
-			continue // its own block, `rules: []` or `enabled: false`
-		}
-		tpl, ok := masking.Default(lane.Protocol)
-		if !ok {
+	for _, l := range lanes {
+		lane, tpl := l.lane, l.tpl
+		if masked[lane.Name] {
 			continue
 		}
 		spec, exists, err := defaultMaskSpecTx(tx, sc.OrgID, tpl)
@@ -90,6 +134,11 @@ func BindDefaultMaskingTx(tx *gorm.DB, sc *models.Sidecar, before map[string]str
 			return err
 		}
 		if spec == nil {
+			continue
+		}
+		if !exists && !exclusive[tpl.ID] {
+			// Deleted after the lock read it. Under a shared lock two writers
+			// could insert the same name, so the admin's delete wins here.
 			continue
 		}
 		// A stored rule an admin edited may not run here. Bound, it would
@@ -117,6 +166,72 @@ func BindDefaultMaskingTx(tx *gorm.DB, sc *models.Sidecar, before map[string]str
 		}
 	}
 	return nil
+}
+
+// maskDefaultLane is a listener that may get the mask default of its protocol.
+type maskDefaultLane struct {
+	lane daemon.ListenerConfig
+	tpl  masking.Template
+}
+
+// newMaskDefaultLanes returns the listeners of sc that may get a mask
+// default, as far as the document alone tells: new in this write, named, with
+// no mask block of their own or inherited, and a protocol with a default.
+func newMaskDefaultLanes(sc *models.Sidecar, before map[string]string) []maskDefaultLane {
+	if !featureflag.IsEnabled(sc.OrgID, DefaultMaskingFlag) {
+		return nil
+	}
+	// A top-level block, even `rules: []`, is what every lane without its
+	// own block runs: the admin decided for all of them.
+	if effectiveMask(sc.Configuration.Mask, nil) != nil {
+		return nil
+	}
+	var out []maskDefaultLane
+	for _, lane := range sc.Configuration.Listeners {
+		if proto, ok := before[lane.Name]; ok && proto == lane.Protocol {
+			continue
+		}
+		if lane.Name == "" || effectiveMask(nil, lane.Mask) != nil {
+			continue // its own block, `rules: []` or `enabled: false`
+		}
+		if tpl, ok := masking.Default(lane.Protocol); ok {
+			out = append(out, maskDefaultLane{lane: lane, tpl: tpl})
+		}
+	}
+	return out
+}
+
+// maskStateChanged reports whether a sidecar write changed what a mask rule
+// write checks on that sidecar: the pii section, the top-level and openshell
+// sections, and the protocol and mask block of a listener it kept. A new
+// listener counts only with a mask block of its own: nothing is bound to it
+// yet. A removed one needs no lock: the binding check refuses its removal,
+// or the prune unbinds its default under the lock. A new sidecar has no
+// mask rule bound.
+func maskStateChanged(prev *models.SidecarConfiguration, next models.SidecarConfiguration) bool {
+	if prev == nil {
+		return false
+	}
+	if !sameJSON(prev.PII, next.PII) || !sameJSON(prev.Mask, next.Mask) || !sameJSON(prev.OpenShell, next.OpenShell) {
+		return true
+	}
+	kept := make(map[string]daemon.ListenerConfig, len(prev.Listeners))
+	for _, l := range prev.Listeners {
+		kept[l.Name] = l
+	}
+	for _, l := range next.Listeners {
+		old, ok := kept[l.Name]
+		if !ok {
+			if l.Mask != nil {
+				return true
+			}
+			continue
+		}
+		if old.Protocol != l.Protocol || !sameJSON(old.Mask, l.Mask) {
+			return true
+		}
+	}
+	return false
 }
 
 // detectorCovers reports whether the sidecar's detector runs every entity type
@@ -157,55 +272,143 @@ func detectorCovers(pii json.RawMessage, spec json.RawMessage) bool {
 	return true
 }
 
-// lockMaskDefaultsTx is lockDefaultsTx for the data masking defaults: two
-// sidecars of one org saved at once must not both insert the same rule.
+// The mask lock is one advisory lock per catalog default
+// (sidecar/masking/templates.json), keyed by org and default, always taken
+// in catalog order. It serializes a mask rule write with the sidecar writes
+// whose defaults or mask state its checks read, so each check sees one
+// writer:
+//   - a mask rule write (the datamasking API) takes every key exclusive
+//     (LockMaskDefaultsTx);
+//   - a sidecar update takes every key once, and only to bind or unbind a
+//     default, or after it changed its mask state; an import or an owner
+//     switch takes every key (lockMaskDefaultsForWriteTx). Exclusive for a
+//     default whose rule it may create or delete, else shared, so sidecar
+//     writes do not wait on each other.
+//
+// The cap check of one sidecar needs no org lock: two writes that bind to
+// one sidecar serialize on its row.
+//
+// The lock order. Every writer takes its locks in these steps, each step
+// once, and never waits on a lock of a step while it holds a lock of a later
+// one, so no two writers wait on each other in a cycle:
+//  1. Sidecar rows, in id order. A sidecar write (create, update, import,
+//     owner switch, delete) holds its own row FOR UPDATE, or inserted it. A
+//     mask rule write (create, edit, delete) locks FOR KEY SHARE every
+//     sidecar it binds or unbinds, and every sidecar whose mirror its
+//     connection list names (sidecarbind.LockMaskRuleTx).
+//  2. The sidecar's mirrors: its connections and their resources
+//     (SyncSidecarListenerConnectionsTx), then, for a creation in a free
+//     org, the seat lock (models.LockOrgSidecars).
+//  3. The guardrail default locks, in catalog order (defaultLocks).
+//  4. The mask lock, in catalog order. A shared key is never raised to
+//     exclusive: two writers could deadlock on that.
+//  5. Rule rows and junction rows. A sidecar write binds its guardrail
+//     defaults before step 4; no writer that holds the mask lock writes the
+//     guardrail bindings of a sidecar whose row it does not hold.
+//
+// Call sites: POST, PUT, PATCH and the import of /sidecars (api/sidecar),
+// the datamasking API (sidecarbind.LockMaskRuleTx), lockImportDefaultsTx
+// and DetachSidecarRulesTx.
+func maskLockTx(tx *gorm.DB, orgID string, tpl masking.Template, shared bool) error {
+	lock := `SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))`
+	if shared {
+		lock = `SELECT pg_advisory_xact_lock_shared(hashtext(?), hashtext(?))`
+	}
+	if err := tx.Exec(lock, "private.datamasking_rules:"+orgID, tpl.ID).Error; err != nil {
+		return fmt.Errorf("locking default data masking rule %q: %w", tpl.ID, err)
+	}
+	return nil
+}
+
+// lockMaskDefaultsTx takes the mask lock exclusive, as a mask rule write does.
 func lockMaskDefaultsTx(tx *gorm.DB, orgID string) error {
 	for _, tpl := range masking.Defaults() {
-		err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))`,
-			"private.datamasking_rules:"+orgID, tpl.ID).Error
-		if err != nil {
-			return fmt.Errorf("locking default data masking rule %q: %w", tpl.ID, err)
+		if err := maskLockTx(tx, orgID, tpl, false); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// pruneRemovedMaskDefaultsTx is pruneRemovedDefaultsTx for the data masking
-// defaults: a removed listener, one moved to a protocol the default does not
-// run on, or a sidecar whose pii section no longer detects every type the
-// default names, takes the plane's binding with it. The plane bound it
-// unasked, so it must not make the admin's change fail.
-func pruneRemovedMaskDefaultsTx(tx *gorm.DB, org uuid.UUID, sc *models.Sidecar, before map[string]string) error {
-	lanes := ListenerProtocols(sc.Configuration)
-	for _, tpl := range masking.Defaults() {
-		targets, err := models.ListDataMaskingRuleTargets(tx, org, tpl.ID)
-		if err != nil {
-			return err
-		}
-		// Only the plane's own, unchanged default is pruned. An edited one is
-		// the admin's: the write's binding checks accept or refuse the change.
-		spec, _, err := defaultMaskSpecTx(tx, sc.OrgID, tpl)
-		if err != nil {
-			return err
-		}
-		if spec == nil || !isUnchangedDefaultSpec(tpl.ID, spec) {
-			continue
-		}
-		covered := detectorCovers(sc.Configuration.PII, spec)
-		for _, t := range targets {
-			if t.SidecarID != sc.ID {
-				continue
-			}
-			proto, ok := lanes[t.ListenerName]
-			if covered && ok && (before[t.ListenerName] == proto || slices.Contains(tpl.Protocols, proto)) {
-				continue
-			}
-			if err := models.RemoveDataMaskingRuleListenerTx(tx, org, tpl.ID, t); err != nil {
-				return fmt.Errorf("unbinding default data masking rule %q from listener %q: %w", tpl.ID, t.ListenerName, err)
-			}
+// lockMaskDefaultsForWriteTx takes the mask lock as a sidecar write does:
+// exclusive for the default of a lane whose rule the org does not have yet,
+// so two writes cannot both create it, and for a default in written: one
+// whose name an imported rule may take, or whose rule a detach may delete
+// while a write under the shared lock binds it; shared for the other
+// defaults. It returns the defaults it locked exclusive. Called once per
+// write: a shared lock is never raised to exclusive, which two writers
+// could deadlock on.
+func lockMaskDefaultsForWriteTx(tx *gorm.DB, orgID string, lanes []maskDefaultLane, written ...string) (map[string]bool, error) {
+	var names []string
+	for _, d := range lanes {
+		if !slices.Contains(names, d.tpl.ID) {
+			names = append(names, d.tpl.ID)
 		}
 	}
-	return nil
+	var stored []string
+	if len(names) > 0 {
+		err := tx.Raw(`SELECT name FROM private.datamasking_rules WHERE org_id = ? AND name IN ?`, orgID, names).
+			Scan(&stored).Error
+		if err != nil {
+			return nil, err
+		}
+	}
+	exclusive := map[string]bool{}
+	for _, tpl := range masking.Defaults() {
+		if slices.Contains(written, tpl.ID) ||
+			slices.Contains(names, tpl.ID) && !slices.Contains(stored, tpl.ID) {
+			exclusive[tpl.ID] = true
+		}
+		if err := maskLockTx(tx, orgID, tpl, !exclusive[tpl.ID]); err != nil {
+			return nil, err
+		}
+	}
+	return exclusive, nil
+}
+
+// staleMaskDefaultsTx returns the bindings of the catalog's mask defaults on
+// sc that this write leaves behind: on a listener it removed, moved to a
+// protocol the default does not run on, or a sidecar whose pii section no
+// longer detects every type the default names. The plane bound them unasked,
+// so they must not make the admin's change fail. Only the plane's own,
+// unchanged default is stale: an edited one is the admin's, and the write's
+// binding checks accept or refuse the change. It reads one sidecar's rows.
+func staleMaskDefaultsTx(tx *gorm.DB, org uuid.UUID, sc *models.Sidecar, before map[string]string) ([]models.DataMaskingRuleTarget, error) {
+	defaults := masking.Defaults()
+	names := make([]string, len(defaults))
+	for i, tpl := range defaults {
+		names[i] = tpl.ID
+	}
+	targets, err := models.ListSidecarDataMaskingRuleTargets(tx, org, sc.ID, names)
+	if err != nil || len(targets) == 0 {
+		return nil, err
+	}
+	lanes := ListenerProtocols(sc.Configuration)
+	specs := map[string]json.RawMessage{}
+	var out []models.DataMaskingRuleTarget
+	for _, t := range targets {
+		tpl := defaults[slices.Index(names, t.RuleName)]
+		spec, read := specs[tpl.ID]
+		if !read {
+			if spec, _, err = defaultMaskSpecTx(tx, sc.OrgID, tpl); err != nil {
+				return nil, err
+			}
+			if spec != nil && !isUnchangedDefaultSpec(tpl.ID, spec) {
+				spec = nil
+			}
+			specs[tpl.ID] = spec
+		}
+		if spec == nil {
+			continue
+		}
+		proto, ok := lanes[t.ListenerName]
+		if detectorCovers(sc.Configuration.PII, spec) && ok &&
+			(before[t.ListenerName] == proto || slices.Contains(tpl.Protocols, proto)) {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out, nil
 }
 
 // maskDefaultFitsCap reports whether the sidecar stays within its rule caps
@@ -275,8 +478,8 @@ func defaultMaskSpecTx(tx *gorm.DB, orgID string, tpl masking.Template) (json.Ra
 }
 
 // createDefaultMaskRuleTx creates the default's data masking rule with the
-// catalog's sidecar half and no gateway half. The caller holds
-// lockMaskDefaultsTx and saw no rule of that name.
+// catalog's sidecar half and no gateway half. The caller holds the default's
+// mask lock exclusive and saw no rule of that name.
 func createDefaultMaskRuleTx(tx *gorm.DB, orgID string, tpl masking.Template) error {
 	spec, err := json.Marshal(tpl.Sidecar)
 	if err != nil {
@@ -331,8 +534,9 @@ func isUnchangedDefaultSpec(name string, spec json.RawMessage) bool {
 	return sameJSON(s, tpl.Sidecar)
 }
 
-// LockMaskDefaultsTx serializes a mask binding write with the default binder.
-// Take it before the write's own bindings, so the cap check sees one writer.
+// LockMaskDefaultsTx takes the mask lock exclusive, as a mask rule write
+// does. Take it after the rows of the sidecars the write changes
+// (sidecarbind.LockMaskRuleTx): see maskLockTx for the order.
 func LockMaskDefaultsTx(tx *gorm.DB, orgID string) error { return lockMaskDefaultsTx(tx, orgID) }
 
 // YieldMaskDefaultsTx unbinds the unchanged mask defaults from each sidecar of
