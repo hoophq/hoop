@@ -83,6 +83,31 @@ func TestEveryChoiceDefaultsToAValidConfig(t *testing.T) {
 	}
 }
 
+// DES-268: the wizard writes the catalog's default mask rule, the one the
+// control plane binds: redact on a decoding lane, none on ssh or grpc.
+func TestTheWizardWritesTheCatalogMaskDefault(t *testing.T) {
+	want := map[string]alcatraz.Strategy{"postgres": alcatraz.StrategyRedact, "http": alcatraz.StrategyRedact}
+	for p, strategy := range want {
+		d, err := newDraft(p, noMachine())
+		if err != nil {
+			t.Fatalf("newDraft(%s): %v", p, err)
+		}
+		if len(d.masks) != 1 || d.masks[0].Strategy != strategy || len(d.masks[0].Entities) != 7 ||
+			!slices.Contains(d.masks[0].Entities, "CREDIT_CARD") {
+			t.Errorf("%s masks = %+v, want the catalog default with %s", p, d.masks, strategy)
+		}
+	}
+	for _, p := range []string{"ssh", "grpc", "spanner", "mcp"} {
+		d, err := newDraft(p, noMachine())
+		if err != nil {
+			t.Fatalf("newDraft(%s): %v", p, err)
+		}
+		if len(d.masks) != 0 {
+			t.Errorf("%s masks = %+v, want none", p, d.masks)
+		}
+	}
+}
+
 // The analyzer is on by default only when its key file is there, and the
 // config it then writes must validate with that key.
 // The analyzer is on by default, on the model Hoop hosts: no key file, no

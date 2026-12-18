@@ -29,7 +29,7 @@ export default function RuleListItem({ rule, traffic, onConfigure }) {
           rejects updates, so there is nothing to configure. */}
       {!rule.managed_by && (
         <List.Cell>
-          <Button variant="secondary" onClick={() => onConfigure(rule.name)}>
+          <Button variant="secondary" size="sm" onClick={() => onConfigure(rule.name)}>
             Configure
           </Button>
         </List.Cell>

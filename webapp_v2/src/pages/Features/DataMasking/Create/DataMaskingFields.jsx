@@ -18,6 +18,7 @@ import Tooltip from '@/components/Tooltip'
 import { useAgentsEnabled } from '@/modes/agents'
 import { useUserStore } from '@/stores/useUserStore'
 import { docsUrl } from '@/utils/docsUrl'
+import { entityLimitHint } from './useDataMaskingEditor'
 import { AGENT_HALF_DIFFERS, agentSkipsMessage, showsAgentFields } from '@/utils/ruleSupport'
 import { laneFeatureBlocked } from '@/pages/Sidecars/config'
 import { ENTITY_TYPES, SSH_ONLY_STRATEGY, maskPreview } from '@/pages/sidecarRuleVocabulary'
@@ -48,7 +49,19 @@ const MatchOption = ({ option }) => <TaggedOption option={option} tagged={option
 // The sidecar's detector loads ENTITY_TYPES; the rest is the agent's DLP provider.
 const EntityOption = ({ option }) => <TaggedOption option={option} tagged={!ENTITY_TYPES.includes(option.value)} side="agent" />
 
-function RuleEditor({ rule, index, onChange, onRemove, removable, strategies, sshBound, mcpBound, maxEntities, agents }) {
+function RuleEditor({
+  rule,
+  index,
+  onChange,
+  onRemove,
+  removable,
+  strategies,
+  sshBound,
+  mcpBound,
+  maxEntities,
+  sidecarOnly,
+  agents,
+}) {
   const set = (patch) => onChange({ ...rule, ...patch })
   const matches = matchOptions(mcpBound)
   const value = sshBound ? SSH_ONLY_STRATEGY : rule.strategy
@@ -111,6 +124,9 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, strategies, ss
               onChange={(v) => set({ entities: v })}
               renderOption={EntityOption}
               maxValues={maxEntities}
+              error={
+                maxEntities && rule.entities.length > maxEntities ? entityLimitHint(sidecarOnly) : undefined
+              }
               searchable
               clearable
             />
@@ -224,6 +240,8 @@ export default function DataMaskingFields({ editor }) {
     agentBlocked,
     agentBound,
     agentHalfDiffers,
+    maxEntities,
+    sidecarOnly,
   } = editor
   const isFreeLicense = useUserStore((s) => s.isFreeLicense)
   // Read once: clearing a binding while editing must not hide its section.
@@ -347,7 +365,8 @@ export default function DataMaskingFields({ editor }) {
               strategies={strategies}
               sshBound={sshBound}
               mcpBound={mcpBound}
-              maxEntities={isFreeLicense ? 1 : undefined}
+              maxEntities={maxEntities}
+              sidecarOnly={sidecarOnly}
               agents={agentsEnabled}
               removable={rules.length > 1}
               onChange={(next) => setRules(rules.map((r, j) => (j === i ? next : r)))}

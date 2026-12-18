@@ -947,6 +947,9 @@ func ruleMemoKey(rl *ruleLevel, content string) string {
 func (e *Evaluator) ruleTurn(ctx context.Context, stmt inspect.Statement, ec *policy.EvalContext,
 	level RiskLevel, c classified) ruleOutcome {
 	rl := e.ruleLevels[level]
+	if r := c.res.refusal; r != nil {
+		return failedRules(rulesRefused, r)
+	}
 	if reason := e.incompleteFor(stmt, "rule agent"); reason != "" {
 		return failedRules(reason, errors.New(reason))
 	}
