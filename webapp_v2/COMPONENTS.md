@@ -950,7 +950,7 @@ Props: `icon`, `label`, `placeholder`, `selected` (option | null), `onSelect(opt
 
 ### `PaginatedMultiSelect`
 Generic multi-select for a **paginated, server-searched** option source — built on Mantine `Combobox`/`PillsInput` with infinite scroll (`useIntersection`). Presentational/controlled (no fetching). `selectedOptions` supplies labels for already-selected values so chips render correctly even when the selection is not on the current page. For connections, use the `ConnectionsMultiSelect` wrapper below rather than wiring this directly.
-Props: `label`, `placeholder`, `required`, `disabled`, `value` (ids[]), `onChange(ids)`, `options`, `selectedOptions`, `loading`, `hasMore`, `onLoadMore()`, `searchValue`, `onSearchChange(term)`, `onDropdownOpen()`.
+Props: `label`, `description`, `error`, `placeholder`, `required`, `disabled`, `value` (ids[]), `onChange(ids)`, `options`, `selectedOptions`, `loading`, `hasMore`, `onLoadMore()`, `searchValue`, `onSearchChange(term)`, `onDropdownOpen()`.
 
 ---
 
@@ -987,7 +987,7 @@ import ConnectionsMultiSelect from '@/components/ConnectionsMultiSelect'
   onChange={(ids) => setField({ connectionIds: ids })}
 />
 ```
-Props: `value` (ids[]), `onChange(ids)`, `label` (default "Resource Roles"), `placeholder`, `required`, `disabled`.
+Props: `value` (ids[]), `onChange(ids)`, `label` (default "Resource Roles"), `description`, `error`, `placeholder`, `required`, `disabled`.
 
 ---
 

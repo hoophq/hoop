@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
   REGIONS,
+  agentDetectsNone,
+  agentUndetected,
+  overFreeAgentLimit,
   GALLERY_TEMPLATES,
   TEMPLATES,
   catalogRegions,
   countsTowardFreePlan,
-  decodeTargets,
-  encodeTargets,
   filterTemplates,
   findTemplate,
   sortTemplates,
@@ -15,6 +16,7 @@ import {
   templateToRule,
 } from '@/features/MaskingCatalog/catalog'
 import { ENTITY_TYPES } from '@/pages/sidecarRuleVocabulary'
+import { decodeTargets, encodeTargets, templateFormParams } from '@/utils/ruleTargets'
 
 describe('data masking catalog', () => {
   it('has the approved default, and no template for ssh', () => {
@@ -63,6 +65,35 @@ describe('data masking catalog', () => {
     expect(payload).toMatchObject({ name: 'br-personal-ids', sidecar_spec: t.sidecar, sidecar_targets: targets })
     expect(payload.supported_entity_types).toEqual([])
     expect(templateToRule(t).sidecar_spec.rules[0].entities).toContain('BR_CPF')
+  })
+
+  it('adds the agent half when Resource Roles are picked', () => {
+    const t = findTemplate('uk-personal-ids')
+    expect(templatePayload(t, { connectionIds: ['c1'] })).toMatchObject({
+      connection_ids: ['c1'],
+      supported_entity_types: [{ name: 'UK-PERSONAL-IDS', entity_types: ['UK_NINO', 'UK_NHS'] }],
+      score_threshold: 0.85,
+      sidecar_spec: t.sidecar,
+    })
+    expect(templatePayload(t)).not.toHaveProperty('score_threshold')
+    expect(overFreeAgentLimit(t)).toBe(true)
+  })
+
+  it('names the types Presidio cannot detect; alcatraz detects them all', () => {
+    const br = findTemplate('br-personal-ids')
+    expect(agentUndetected(br, 'mspresidio')).toContain('BR_RG')
+    expect(agentUndetected(br, 'mspresidio')).not.toContain('BR_CPF')
+    expect(agentDetectsNone(br, 'mspresidio')).toBe(false)
+    expect(agentUndetected(br, 'alcatraz')).toEqual([])
+    expect(agentDetectsNone(findTemplate('apac-personal-ids'), 'mspresidio')).toBe(true)
+  })
+
+  it('carries the picked Resource Roles and listeners to the form', () => {
+    const targets = [{ sidecar_id: 's1', listener_name: 'a,b' }]
+    const params = templateFormParams({ id: 'uk-personal-ids' }, { targets, connectionIds: ['c1', 'c2'] })
+    expect(params.get('template')).toBe('uk-personal-ids')
+    expect(params.get('connections')).toBe('c1,c2')
+    expect(decodeTargets(params.get('targets'))).toEqual(targets)
   })
 
   it('offers a listener of another protocol disabled, with the reason', () => {

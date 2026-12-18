@@ -4,6 +4,7 @@ import { Box, Group, ScrollArea, Stack, Text, Title } from '@mantine/core'
 import { ArrowLeft } from 'lucide-react'
 import Alert from '@/components/Alert'
 import Button from '@/components/Button'
+import ConnectionsMultiSelect from '@/components/ConnectionsMultiSelect'
 import FreeLicenseCallout from '@/components/FreeLicenseCallout'
 import Modal from '@/components/Modal'
 import PageLoader from '@/components/PageLoader'
@@ -14,17 +15,34 @@ import MaskingTemplateDetail from '@/features/MaskingCatalog/MaskingTemplateDeta
 import {
   GALLERY_TEMPLATES,
   activeDefaultTargets,
+  agentDetectsNone,
+  agentUndetected,
   defaultYieldsOn,
   countsTowardFreePlan,
-  encodeTargets,
+  overFreeAgentLimit,
   templateListenerBlocked,
   templatePayload,
 } from '@/features/MaskingCatalog/catalog'
+import { useAgentsEnabled } from '@/modes/agents'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import { useUserStore } from '@/stores/useUserStore'
+import { templateFormParams } from '@/utils/ruleTargets'
 import { showSnackbar } from '@/utils/snackbar'
 import DataMaskingForm from '../Create/DataMaskingForm'
+import { AGENT_PROVIDER_REQUIRED, RULE_DRIVEN_PROVIDERS } from '../helpers'
 import { useDataMaskingStore } from '../store'
+
+const FREE_ROLES_LIMIT =
+  'On Resource Roles, the free plan masks one type per rule, and this template has more. Remove the Resource Roles, or choose Customize to keep one type.'
+
+// What the Resource Roles field says: how to use it, or why it is off.
+function rolesDescription(template, provider) {
+  if (!RULE_DRIVEN_PROVIDERS.includes(provider)) return AGENT_PROVIDER_REQUIRED
+  if (agentDetectsNone(template, provider)) {
+    return 'Your DLP provider, Microsoft Presidio, detects none of these types. Sidecars mask them.'
+  }
+  return 'Agent traffic. Your DLP provider masks these types on the Resource Roles you pick.'
+}
 
 function TemplateModal({ template, onClose, existing, atFreeLimit, freePlan, defaultTargets = [] }) {
   const navigate = useNavigate()
@@ -33,20 +51,23 @@ function TemplateModal({ template, onClose, existing, atFreeLimit, freePlan, def
   // No listener is picked for the admin: a lane's bound rules replace its
   // own and inherited mask blocks, so which lanes get this template is theirs.
   const [targets, setTargets] = useState([])
+  const agents = useAgentsEnabled()
+  const redactProvider = useUserStore((s) => s.redactProvider)
+  const [connectionIds, setConnectionIds] = useState([])
+  const rolesReady = RULE_DRIVEN_PROVIDERS.includes(redactProvider) && !agentDetectsNone(template, redactProvider)
+  const undetected = connectionIds.length > 0 ? agentUndetected(template, redactProvider) : []
+  const overLimit = freePlan && connectionIds.length > 0 && overFreeAgentLimit(template)
   const yields = freePlan ? defaultYieldsOn(defaultTargets, targets) : []
   const replacesDefault = targets.some((t) =>
     defaultTargets.some((d) => d.sidecar_id === t.sidecar_id && d.listener_name === t.listener_name),
   )
   // A listener of another protocol would make the gateway refuse the save.
   const listenerBlocked = useMemo(() => templateListenerBlocked(template), [template])
-  const customize = () => {
-    const params = new URLSearchParams({ template: template.id })
-    if (targets.length > 0) params.set('targets', encodeTargets(targets))
-    navigate(`/features/data-masking/new?${params}`)
-  }
+  const customize = () =>
+    navigate(`/features/data-masking/new?${templateFormParams(template, { targets, connectionIds })}`)
 
   const add = async () => {
-    const { ok, error } = await createRule(templatePayload(template, { targets }))
+    const { ok, error } = await createRule(templatePayload(template, { targets, connectionIds }))
     if (!ok) {
       showSnackbar({
         level: 'error',
@@ -74,6 +95,20 @@ function TemplateModal({ template, onClose, existing, atFreeLimit, freePlan, def
     >
       <Stack gap="xl">
         <MaskingTemplateDetail template={template} />
+        {agents && !existing && (
+          <ConnectionsMultiSelect
+            value={connectionIds}
+            onChange={setConnectionIds}
+            disabled={!rolesReady}
+            description={rolesDescription(template, redactProvider)}
+            error={overLimit ? FREE_ROLES_LIMIT : undefined}
+          />
+        )}
+        {undetected.length > 0 && (
+          <Alert color="amber" title="Some types stay unmasked on Resource Roles">
+            {`Your DLP provider, Microsoft Presidio, does not detect ${undetected.join(', ')}. Sidecars mask them.`}
+          </Alert>
+        )}
         {!existing && (
           <SidecarTargetPicker
             value={targets}
@@ -84,7 +119,7 @@ function TemplateModal({ template, onClose, existing, atFreeLimit, freePlan, def
           />
         )}
         {!existing && targets.length > 0 && (
-          <Alert color="yellow" title="This rule can replace masking on these listeners">
+          <Alert color="amber" title="This rule can replace masking on these listeners">
             On each listener you picked, this rule replaces the listener&apos;s own or inherited mask block
             {replacesDefault
               ? " and Hoop's default (email, phone, cards, bank accounts and credentials), which it runs now"
@@ -110,7 +145,7 @@ function TemplateModal({ template, onClose, existing, atFreeLimit, freePlan, def
               <Button variant="secondary" onClick={customize}>
                 Customize
               </Button>
-              <Button onClick={add} loading={submitting} disabled={atFreeLimit}>
+              <Button onClick={add} loading={submitting} disabled={atFreeLimit || overLimit}>
                 Add rule
               </Button>
             </>
@@ -160,7 +195,7 @@ function Gallery() {
         <Stack gap="sm">
           <Title order={1}>Create a new Data Masking rule</Title>
           <Text size="md" c="dimmed">
-            Start from a template for the data your listeners hold, or from scratch.
+            Start from a template for the data you protect, or from scratch.
           </Text>
         </Stack>
         <Button variant="secondary" onClick={() => navigate('/features/data-masking/new?scratch=1')}>

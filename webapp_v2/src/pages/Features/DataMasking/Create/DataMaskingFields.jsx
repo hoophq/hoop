@@ -24,6 +24,7 @@ import { laneFeatureBlocked } from '@/pages/Sidecars/config'
 import { ENTITY_TYPES, SSH_ONLY_STRATEGY, maskPreview } from '@/pages/sidecarRuleVocabulary'
 import { useDataMaskingStore } from '../store'
 import {
+  AGENT_PROVIDER_REQUIRED,
   NO_COLUMNS_ON_MCP,
   RULE_DRIVEN_PROVIDERS,
   entityOptionsFor,
@@ -41,9 +42,6 @@ import { emptyCustomEntity, emptyRule } from './useDataMaskingEditor'
 // a RuleSupportTag.
 
 const listenerBlocked = (_sidecar, listener) => laneFeatureBlocked(listener.protocol, 'data-masking')
-
-const AGENT_PROVIDER_REQUIRED =
-  'Needs a rule-driven DLP provider (Microsoft Presidio or alcatraz). Sidecars mask without one.'
 
 const MatchOption = ({ option }) => <TaggedOption option={option} tagged={option.value === 'columns'} side="sidecar" />
 // The sidecar's detector loads ENTITY_TYPES; the rest is the agent's DLP provider.
