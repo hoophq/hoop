@@ -70,12 +70,14 @@ export const useTerminalStore = create((set, get) => ({
     const requestId = get().roleRequestId + 1
     set({ roleRequestId: requestId, roleHasRule: false, oauthStatus: null })
     let role = null
+    let error = null
     try {
       role = await connectionsService.getConnection(name)
-    } catch {
-      role = null
+    } catch (err) {
+      error = err
     }
     if (get().roleRequestId !== requestId) return
+    if (error) showSnackbar({ level: 'error', text: 'Failed to load the resource role', description: messageOf(error) })
     if (!role || role.access_mode_exec === 'disabled') {
       // A role from the URL that cannot run leaves the saved one alone.
       if (roleNameFromEdn(readStorage(SELECTED_CONNECTION_KEY)) === name) writeStorage(SELECTED_CONNECTION_KEY, null)

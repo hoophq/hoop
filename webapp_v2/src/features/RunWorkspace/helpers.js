@@ -1,3 +1,5 @@
+import { CLIENT_DOWNLOAD_LIMIT } from '@/features/SessionDetails/viewers/exec/output'
+
 export function roleKind(role) {
   if (!role) return undefined
   return role.subtype?.trim() || role.icon_name?.trim() || role.type
@@ -92,3 +94,10 @@ export const DARK_KEY = 'dark-mode'
 export const readDark = () => readStorage(DARK_KEY) === 'true'
 
 export const messageOf = (err) => err?.response?.data?.message || err?.message
+
+// Above the client download limit the server writes CSV and JSON, so only the
+// Tabular tab needs the parse: parsing a large result blocks the page.
+export const parsesNow = ({ sql, output, tabularOpen }) =>
+  Boolean(sql && output) && (tabularOpen || output.length <= CLIENT_DOWNLOAD_LIMIT)
+
+export const hasRows = (output) => Boolean(output) && output.includes('\n')

@@ -101,7 +101,6 @@ export function useRunFlow() {
     const store = useTerminalStore.getState()
     const metadata = store.metadata()
     store.clearMetadataUnlessKept()
-    const selectedDatabase = readStorage(SELECTED_DATABASE_KEY)
     parallel.start({
       ...batch,
       send: (role, { batchId, signal }) =>
@@ -111,7 +110,7 @@ export function useRunFlow() {
               script,
               connection: role.name,
               metadata,
-              env_vars: envVarsFor(role, selectedDatabase),
+              env_vars: null,
               session_batch_id: batchId,
             },
             { signal, headers: EXEC_HEADERS },

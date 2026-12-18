@@ -73,6 +73,7 @@ function TerminalMetadata() {
       onDraftChange={store.setMetadataDraft}
       onAdd={store.addMetadata}
       onToggleKeep={store.toggleKeepMetadata}
+      addOnEnter
     />
   )
 }
@@ -119,15 +120,11 @@ function useRoleInUrl() {
   const writeRole = useCallback(
     (name) => {
       if (!name || !mounted.current) return
-      setSearchParams(
-        (prev) => {
-          if (prev.get('role') === name) return prev
-          const next = new URLSearchParams(prev)
-          next.set('role', name)
-          return next
-        },
-        { replace: true },
-      )
+      // The updater's `prev` is the URL of the last render: it would restore params removed since.
+      const next = new URLSearchParams(window.location.search)
+      if (next.get('role') === name) return
+      next.set('role', name)
+      setSearchParams(next, { replace: true })
     },
     [setSearchParams],
   )

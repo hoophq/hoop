@@ -20,7 +20,10 @@ const { useTerminalStore } = await import('@/pages/Terminal/store')
 const { useTerminalSchemaStore } = await import('@/pages/Terminal/schemaStore')
 const { PLAN, ANALYZE_BEFORE_FORMS_FLAG, planSingleRun } = await import('@/pages/Terminal/useRunFlow')
 const { useUserStore } = await import('@/stores/useUserStore')
-const { stripMssqlContext, parseMatrix, isTabular } = await import('@/features/SessionDetails/viewers/exec/output')
+const { stripMssqlContext, parseMatrix, isTabular, CLIENT_DOWNLOAD_LIMIT } = await import(
+  '@/features/SessionDetails/viewers/exec/output'
+)
+const { createRunGuard, hasRows, parsesNow } = await import('@/features/RunWorkspace/helpers')
 const { canRunInTerminal } = await import('@/utils/connectionPolicy')
 
 const ok = (data, status = 200) => Promise.resolve({ data, status })
@@ -122,6 +125,29 @@ describe('results matrix', () => {
     expect(isTabular(parseMatrix('header only', 'postgres'))).toBe(false)
     expect(isTabular(parseMatrix('id\tname\n1\talice', 'postgres'))).toBe(true)
     expect(isTabular(parseMatrix('', 'postgres'))).toBe(false)
+  })
+
+  it('tells rows below the header without parsing, as rows?', () => {
+    const cases = [
+      [null, false],
+      ['', false],
+      ['header only', false],
+      ['\n', true],
+      ['id\tname\n', true],
+      ['id\tname\n1\talice', true],
+      ['\nid\tname', true],
+      ['   \n  ', true],
+    ]
+    for (const [response, expected] of cases) expect(hasRows(response)).toBe(expected)
+  })
+
+  it('parses a result above 2 MB only for the Tabular tab', () => {
+    const large = 'x'.repeat(CLIENT_DOWNLOAD_LIMIT + 1)
+    expect(parsesNow({ sql: true, output: 'id\n1', tabularOpen: false })).toBe(true)
+    expect(parsesNow({ sql: true, output: large, tabularOpen: false })).toBe(false)
+    expect(parsesNow({ sql: true, output: large, tabularOpen: true })).toBe(true)
+    expect(parsesNow({ sql: false, output: 'id\n1', tabularOpen: true })).toBe(false)
+    expect(parsesNow({ sql: true, output: '', tabularOpen: true })).toBe(false)
   })
 })
 
@@ -338,6 +364,19 @@ describe('run plan', () => {
     expect(useTerminalStore.getState().exec).toEqual(previous)
   })
 
+  it('ignores a second submit while the analysis loads', async () => {
+    setFlag(true)
+    let answer
+    routes(() => new Promise((resolve) => (answer = resolve)))
+    const guard = createRunGuard(() => {})
+    const first = guard.run(() => planSingleRun('SELECT 1'))
+    await vi.waitFor(() => expect(api.post).toHaveBeenCalledTimes(1))
+    expect(await guard.run(() => planSingleRun('SELECT 1'))).toBe(false)
+    answer({ data: null, status: 204 })
+    await first
+    expect(api.post).toHaveBeenCalledTimes(1)
+  })
+
   it('falls back to the forms on 412', async () => {
     setFlag(true)
     routes(() => fail(412, { message: 'turn on the flag' }))
@@ -413,6 +452,19 @@ describe('terminal store', () => {
     await useTerminalStore.getState().init('other')
     expect(useTerminalStore.getState().role.name).toBe('other')
     expect(storage.get('selected-connection')).toBe('{:name "other"}')
+  })
+
+  it('says so when the role in the URL does not load, and keeps the saved one', async () => {
+    api.get.mockImplementation(() => fail(404, { message: 'not found' }))
+    storage.set('selected-connection', '{:name "pg"}')
+    await useTerminalStore.getState().init('missing')
+    expect(useTerminalStore.getState().role).toBeNull()
+    expect(storage.get('selected-connection')).toBe('{:name "pg"}')
+    expect(showSnackbar).toHaveBeenCalledWith({
+      level: 'error',
+      text: 'Failed to load the resource role',
+      description: 'not found',
+    })
   })
 
   it('forgets a saved role that cannot run scripts', async () => {

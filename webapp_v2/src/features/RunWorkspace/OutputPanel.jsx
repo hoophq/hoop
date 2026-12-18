@@ -17,7 +17,7 @@ import {
 } from '@/features/SessionDetails/viewers/exec/output'
 import VirtualLines from '@/features/SessionDetails/viewers/exec/VirtualLines'
 import { useUserStore } from '@/stores/useUserStore'
-import { clockTime, timeElapsed } from './helpers'
+import { clockTime, hasRows, parsesNow, timeElapsed } from './helpers'
 import classes from './RunWorkspace.module.css'
 
 const ResultsTable = lazy(() => import('@/features/SessionDetails/viewers/exec/ResultsTable'))
@@ -25,7 +25,6 @@ const ResultsTable = lazy(() => import('@/features/SessionDetails/viewers/exec/R
 // Shared with the Web Terminal: the last output tab picked on either page.
 const TAB_KEY = 'webclient-selected-tab'
 const LOGS = 'Logs'
-const PARSE_LIMIT = 2 * 1024 * 1024
 const TABULAR = 'Tabular'
 
 const readTab = () => {
@@ -149,10 +148,9 @@ export default function OutputPanel({ exec, role, subtype, parallel, dark, onDet
   )
   const lines = useMemo(() => splitLines(output), [output])
   const clipped = useMemo(() => lines.filter(isClipped).length, [lines])
-  // A large result parses only for the Tabular tab: parsing blocks the page.
-  const parseNow = sql && Boolean(output) && (current === TABULAR || output.length <= PARSE_LIMIT)
+  const parseNow = parsesNow({ sql, output, tabularOpen: current === TABULAR })
   const parsed = useMemo(() => (parseNow ? parseMatrix(output, subtype) : null), [parseNow, output, subtype])
-  const tabular = isTabular(parsed)
+  const tabular = parseNow ? isTabular(parsed) : Boolean(sql) && hasRows(output)
   const sessionId = exec.data?.session_id
 
   const pick = (value) => {

@@ -23,7 +23,7 @@ import {
   toggleComment,
 } from '@codemirror/commands'
 import { Prec } from '@codemirror/state'
-import { keymap } from '@codemirror/view'
+import { EditorView, keymap } from '@codemirror/view'
 import { materialDark, materialLight } from '@uiw/codemirror-theme-material'
 import { showSnackbar } from '@/utils/snackbar'
 import { modKey } from '../helpers'
@@ -95,6 +95,13 @@ const CLIPBOARD_KEYMAP = [
   { key: 'Mod-x', run: blockClipboard },
 ]
 
+// CodeMirror writes the clipboard in its own copy handler (menu, context menu), before the page-wide block runs.
+const swallow = (event) => {
+  event.preventDefault()
+  return true
+}
+const CLIPBOARD_EVENTS = Prec.highest(EditorView.domEventHandlers({ copy: swallow, cut: swallow }))
+
 // onRun receives the whole script (Mod-Enter) or the selection (Mod-Shift-Enter).
 export default function Editor({ value, onChange, language, dark, clipboardDisabled, onRun }) {
   const wrapper = useRef(null)
@@ -108,7 +115,7 @@ export default function Editor({ value, onChange, language, dark, clipboardDisab
   const extensions = useMemo(
     () => [
       Prec.highest(keymap.of(EDITOR_KEYMAP)),
-      ...(clipboardDisabled ? [Prec.highest(keymap.of(CLIPBOARD_KEYMAP))] : []),
+      ...(clipboardDisabled ? [Prec.highest(keymap.of(CLIPBOARD_KEYMAP)), CLIPBOARD_EVENTS] : []),
       languageExtension(language),
     ],
     [language, clipboardDisabled],
