@@ -1589,10 +1589,11 @@ A sidecar older than 1.198.0 cannot decode `rate_limit`, so the control plane
 refuses to serve a document that carries it to one.
 
 **`resource_check: true` gives the model the database's own estimates.** On
-a postgres, mysql or mssql lane, before a select, insert, update or delete
+a postgres, mysql, mssql, mongodb or clickhouse lane, before a select, insert, update or delete
 that the trigger selects, the sidecar reads the size and indexes of each
 table the statement names, on the client's own connection. On postgres, and
-on mysql for a select, it also reads the `EXPLAIN` plan (never `ANALYZE`). The prompt then
+on mysql for a select, it also reads the `EXPLAIN` plan (never `ANALYZE`); on
+mongodb, the winning plan of `explain` with `queryPlanner` verbosity. The prompt then
 carries lines such as `Table orders: about 12M rows, 3.1 GB, indexes: ...`
 and the plan, so one SELECT can rate low on a small table and high on a large
 unindexed one.
@@ -1609,6 +1610,9 @@ unindexed one.
   database, current role and table; a plan per the same scope and the
   statement's shape. A lock or timeout error is not cached. The verdict cache
   key includes the check.
+- The scope does not name the server, because a lane has one upstream. A
+  DNS name that spreads connections over servers with different data, such
+  as ClickHouse shards with local tables, mixes their facts in one cache.
 - The shape drops comments and spacing; an optimizer hint (`/*+ ... */`)
   stays. It also drops each literal whose value cannot change the plan: a
   value that `UPDATE ... SET` assigns or an `INSERT`'s own `VALUES` list
@@ -1672,6 +1676,42 @@ unindexed one.
   and drains the reply. A temporary table or synonym is named as such,
   without a size. A table in another database or on a linked server gets
   no line: the catalog views are the current database's.
+- On mongodb, the check is one write of pipelined commands, sent when no
+  reply is owed: an `explain`, and per collection a `$collStats` aggregate
+  and a `listIndexes` (the built-in `read` role allows all three). Each
+  carries `comment: "hoop sidecar resource check"`, the client's
+  `$readPreference` and `apiVersion`, no session or transaction field, and a
+  share of 400 ms as `maxTimeMS`. It runs before `find`, `aggregate`
+  without `$out` or `$merge`, `count`, `distinct`, `update`, `delete` and
+  `findAndModify`; not before an insert, a command in `explain`, or one with
+  `$where`, `$function` or `$accumulator`: a plan's trial run executes them.
+  A write of more than one statement, or over 64 KiB, gets no plan. The plan
+  has no row or cost estimates. A view is named as such, without a size.
+- On mongodb, facts and plans are cached per user: the name a SCRAM, PLAIN
+  or X.509 login gave, once the server accepted it. A connection without a
+  login shares one cache. Another mechanism, a login step sent with
+  `moreToCome` (the server does not answer it), a second login or a
+  `logout` keeps the connection's own cache. A plan is keyed by
+  the command without its session fields, each value replaced by its type,
+  except a `"$field"` path and the values of `key`, `localField`,
+  `foreignField`, `connectFromField`, `connectToField`, `from`, `coll`,
+  `limit`, `skip`, `size`, `$exists`, `$regex`, `$options` and `$type`, and
+  every value under a sort, a projection or a regex. A command with `hint` or `collation`, a view, a
+  partial, sparse or wildcard index, a collection with 8 indexes or more, or 8
+  collections keep every value.
+- On clickhouse (native protocol), the check is one query, sent when no
+  reply or Pong is owed, before a `Query` without external tables: a select,
+  update or delete, or an insert that reads. Sizes, the primary key and the
+  partition key come from `system.tables`, which every user can read.
+  Skipping indexes are not read: `system.data_skipping_indices` needs a
+  grant.
+- On clickhouse, the check reads no plan. `EXPLAIN` runs parts of the
+  statement while it plans: scalar and `IN` subqueries, SQL functions, a
+  view's query, and calls that reach outside the server.
+- On clickhouse, the check sends no settings, because a readonly user refuses
+  them. Past 500 ms the sidecar sends a Cancel packet and drains the reply.
+  Facts are cached per database and user. After `USE`, any `SET` or a
+  temporary table, the connection keeps its own cache.
 - On mysql and mssql nothing is cached: the database a name resolves in and
   a temporary table that hides it can change without the sidecar seeing it.
 - A statement that reads the previous result gets no check, and neither do
