@@ -531,7 +531,7 @@ func (s *SSHConfig) validate(lane string, onHost bool) []string {
 	}
 
 	problems = append(problems, s.Identity.validate(lane)...)
-	problems = append(problems, s.Relay.validate(lane, s.resolveCapabilities())...)
+	problems = append(problems, s.Relay.validate(lane, s.resolveCapabilities(), onHost)...)
 	return problems
 }
 
