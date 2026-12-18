@@ -46,10 +46,12 @@ type ResourceCheckEvent struct {
 	Tables   int
 	Plan     bool
 
-	// TablesErr and PlanErr are the parts the database refused.
+	// TablesErr and PlanErr are the parts the database refused. Refused: the
+	// codec gave no plan for this statement and sent nothing.
 	Err       error
 	TablesErr string
 	PlanErr   string
+	Refused   bool
 }
 
 // CheckStatus is what happened to a statement's resource check.
@@ -228,8 +230,12 @@ func (e *Evaluator) resourceBlock(ctx context.Context, stmt inspect.Statement, e
 			missing = append(missing, t)
 		}
 	}
-	key, replaced := planKey(scope, stmt, tables, facts)
-	if key != "" {
+	var key string
+	var replaced bool
+	if stmt.Protocol == inspect.ClickHouse {
+		// libhoop gives no ClickHouse plan: EXPLAIN runs parts of the statement.
+		havePlan = true
+	} else if key, replaced = planKey(scope, stmt, tables, facts); key != "" {
 		plan, havePlan = e.plans.get(key)
 	}
 
@@ -433,7 +439,7 @@ func (e *Evaluator) runCheck(ctx context.Context, rc policy.ResourceChecker, stm
 	case errors.Is(err, policy.ErrCheckNotReady):
 		end(telemetry.OutcomeSkipped, nil)
 	case errors.As(err, &refused):
-		ev.Err, ev.PlanErr = nil, refused.Reason
+		ev.Err, ev.PlanErr, ev.Refused = nil, refused.Reason, true
 		end(telemetry.OutcomeSkipped, nil)
 	case err != nil:
 		end(telemetry.OutcomeError, err)

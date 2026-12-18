@@ -154,44 +154,18 @@ func TestClickHouseResourceCheckReachesTheModel(t *testing.T) {
 		if i < 0 || !strings.Contains(in[i:], "Table "+dbName+".small: about 10 rows") || strings.Contains(in[i:], "v42") {
 			t.Fatalf("the small table's check is not in the model input, or it quotes a value:\n%s", in)
 		}
-		assertCheckRecord(t, s, "SELECT * FROM appdb.big", "partial", "plan: the estimate follows on the next check", "Table "+dbName+".big: about 200K rows")
+		assertCheckRecord(t, s, "SELECT * FROM appdb.big", "ran", "", "Table "+dbName+".big: about 200K rows")
 	})
 
-	t.Run("a select on a cached table gets its estimate", func(t *testing.T) {
+	t.Run("a select on a cached table reuses its facts", func(t *testing.T) {
 		if chBlocked(t, s, "SELECT count() FROM appdb.small WHERE id < 5", message) {
 			t.Fatal("the small table was blocked")
 		}
 		in := model.input(t, "WHERE id < 5")
-		if !strings.Contains(in, "Table "+dbName+".small: about 10 rows") || !strings.Contains(in, "Read on "+dbName+".small (rows 10)") {
-			t.Fatalf("no facts and estimate:\n%s", in)
+		if !strings.Contains(in, "Table "+dbName+".small: about 10 rows") || strings.Contains(in, "Plan:") {
+			t.Fatalf("want the facts and no plan:\n%s", in)
 		}
-	})
-
-	t.Run("each primary key value gets its own estimate", func(t *testing.T) {
-		direct := dialClickHouse(t, addr)
-		estimates := func() uint64 {
-			if err := chRun(t, direct, "SYSTEM FLUSH LOGS", nil); err != nil {
-				t.Fatal(err)
-			}
-			var n proto.ColUInt64
-			err := chRun(t, direct, "SELECT count() AS n FROM system.query_log WHERE type = 'QueryFinish' AND "+
-				"startsWith(query, '/* hoop sidecar resource check */ EXPLAIN') AND position(query, 'WHERE id = ') > 0",
-				proto.Results{{Name: "n", Data: &n}})
-			if err != nil || n.Rows() != 1 {
-				t.Fatalf("%d rows, %v", n.Rows(), err)
-			}
-			return n.Row(0)
-		}
-		before := estimates()
-		for _, id := range []string{"3", "4"} {
-			if chBlocked(t, s, "SELECT v FROM appdb.small WHERE id = "+id, message) {
-				t.Fatal("the small table was blocked")
-			}
-		}
-		assertCheckRecord(t, s, "SELECT v FROM appdb.small WHERE id = 4", "ran", "", "Read on "+dbName+".small (rows 10)")
-		if n := estimates() - before; n != 2 {
-			t.Fatalf("%d estimates for two values, want 2", n)
-		}
+		assertCheckRecord(t, s, "SELECT count() FROM appdb.small WHERE id < 5", "cached", "", "Table "+dbName+".small: about 10 rows")
 	})
 
 	t.Run("the check runs nothing but its reads", func(t *testing.T) {
@@ -206,7 +180,7 @@ func TestClickHouseResourceCheckReachesTheModel(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if kinds.Rows() != 1 || kinds.Row(0) != "Explain,Select" {
+		if kinds.Rows() != 1 || kinds.Row(0) != "Select" {
 			t.Fatalf("the check ran %d rows: %q", kinds.Rows(), kinds.Buf)
 		}
 	})

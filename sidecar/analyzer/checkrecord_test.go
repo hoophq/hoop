@@ -58,26 +58,25 @@ func TestTheTrailCarriesTheCheckAndTheProse(t *testing.T) {
 
 func TestARefusedPlanIsSkippedAndCached(t *testing.T) {
 	ev := recordEvaluator(t, &stubProvider{level: analyzer.RiskLow})
-	chk := bigOrders()
-	chk.refuse = "ClickHouse estimates a SELECT only"
-	run := func(text string, op inspect.Operation) map[string]string {
-		stmt := sqlStmt(text, op, "orders")
-		stmt.Protocol = inspect.ClickHouse
-		return ev.EvaluateWith(stmt, &policy.EvalContext{ResourceCheck: chk}).Annotations
+	chk := mongoOrders()
+	chk.refuse = "MongoDB explains a write of one statement only"
+	run := func(command, text string, op inspect.Operation) map[string]string {
+		return ev.EvaluateWith(mongoStmt(command, text, op, "shop.orders"), &policy.EvalContext{ResourceCheck: chk}).Annotations
 	}
-	run("SELECT * FROM orders", inspect.OpSelect)
+	run("find", `{"find":"Orders","filter":{"customer":"a"},"$db":"shop"}`, inspect.OpSelect)
+	write := `{"update":"Orders","updates":[{"q":{"customer":"a"},"u":{"$set":{"x":1}},"hint":"_id_"},{"q":{"customer":"b"},"u":{"$set":{"x":2}}}],"$db":"shop"}`
 	for _, want := range []struct {
 		status analyzer.CheckStatus
 		reason string
 	}{
-		{analyzer.CheckSkipped, "plan: ClickHouse estimates a SELECT only; cached facts only"},
-		{analyzer.CheckCached, "plan: ClickHouse estimates a SELECT only"},
+		{analyzer.CheckSkipped, "plan: MongoDB explains a write of one statement only; cached facts only"},
+		{analyzer.CheckCached, "plan: MongoDB explains a write of one statement only"},
 	} {
-		got := run("ALTER TABLE orders DELETE WHERE id = 1", inspect.OpDelete)
+		got := run("update", write, inspect.OpUpdate)
 		if got[analyzer.MetadataResourceCheckStatus] != string(want.status) || got[analyzer.MetadataResourceCheckReason] != want.reason {
 			t.Errorf("status %q, reason %q", got[analyzer.MetadataResourceCheckStatus], got[analyzer.MetadataResourceCheckReason])
 		}
-		if !strings.HasPrefix(got[analyzer.MetadataResourceCheck], "Table orders: about 1.2M rows") {
+		if !strings.Contains(got[analyzer.MetadataResourceCheck], "shop.Orders: about 1.2M") {
 			t.Errorf("check text: %q", got[analyzer.MetadataResourceCheck])
 		}
 	}

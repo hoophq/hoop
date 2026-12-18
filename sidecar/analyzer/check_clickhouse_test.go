@@ -9,7 +9,7 @@ import (
 	"github.com/hoophq/hoop/sidecar/policy"
 )
 
-func TestAClickHouseCheckGetsThePlanOnTheNextCheck(t *testing.T) {
+func TestAClickHouseCheckAsksForFactsOnly(t *testing.T) {
 	p := &stubProvider{level: analyzer.RiskLow}
 	ev := checkEvaluator(t, p, nil)
 	chk := &fakeChecker{
@@ -18,61 +18,22 @@ func TestAClickHouseCheckGetsThePlanOnTheNextCheck(t *testing.T) {
 			Name: "shop.orders", Found: true, Resolved: true, Kind: "partitioned table", Rows: 200_000, Bytes: 4 << 20,
 			Indexes: []inspect.IndexFacts{{Name: "primary key", Definition: "sparse (customer, id)"}, {Name: "partition key", Definition: "toYYYYMM(day)"}},
 		}},
-		planErr: "the estimate follows on the next check",
-		retry:   true,
 	}
-	stmt := sqlStmt("SELECT * FROM shop.orders WHERE customer = 5", inspect.OpSelect, "shop.orders")
-	stmt.Protocol = inspect.ClickHouse
-
-	ev.EvaluateWith(stmt, &policy.EvalContext{ResourceCheck: chk})
-	if got := lastContent(p); !strings.Contains(got, "Partitioned table shop.orders: about 200K rows, 4 MB, indexes: primary key (sparse (customer, id)), partition key (toYYYYMM(day))") {
-		t.Fatalf("no facts in the model input:\n%s", got)
-	}
-
-	chk.planErr, chk.retry = "", false
-	chk.plan = []inspect.PlanNode{{Node: "Read", Relation: "shop.orders", Rows: 8192, Cost: -1}}
-	ev.EvaluateWith(stmt, &policy.EvalContext{ResourceCheck: chk})
-	if w := chk.checks(); len(w) != 2 || len(w[1].Tables) != 0 || !w[1].Plan {
-		t.Fatalf("the next check should ask for the plan alone: %+v", w)
-	}
-	if got := lastContent(p); !strings.Contains(got, "  Read on shop.orders (rows 8.2K)") {
-		t.Fatalf("no plan without a cost in the model input:\n%s", got)
-	}
-	ev.EvaluateWith(stmt, &policy.EvalContext{ResourceCheck: chk})
-	if n := len(chk.checks()); n != 2 {
-		t.Fatalf("%d checks, want the plan cached", n)
-	}
-}
-
-func TestAClickHouseEstimateIsKeptPerText(t *testing.T) {
-	p := &stubProvider{level: analyzer.RiskLow}
-	ev := checkEvaluator(t, p, nil)
-	chk := &fakeChecker{
-		ready: true,
-		tables: map[string]inspect.TableFacts{"shop.orders": {
-			Name: "shop.orders", Found: true, Resolved: true, Kind: "table", Rows: 200_000, Bytes: 4 << 20,
-			Indexes: []inspect.IndexFacts{{Name: "primary key", Definition: "sparse (customer, id)"}},
-		}},
-		plan: []inspect.PlanNode{{Node: "Read", Relation: "shop.orders", Rows: 8192, Cost: -1}},
-	}
-	run := func(text string) int {
+	for _, text := range []string{
+		"SELECT * FROM shop.orders WHERE customer = 5",
+		"SELECT * FROM shop.orders WHERE customer = 6",
+	} {
 		stmt := sqlStmt(text, inspect.OpSelect, "shop.orders")
 		stmt.Protocol = inspect.ClickHouse
 		ev.EvaluateWith(stmt, &policy.EvalContext{ResourceCheck: chk})
-		return len(chk.checks())
-	}
-	for i, text := range []string{
-		"SELECT * FROM shop.orders WHERE customer = 1 AND id = 5",
-		"SELECT * FROM shop.orders WHERE customer = 2 AND id = 6",
-		"SELECT * FROM shop.orders WHERE customer = 'x' AND id = 7",
-		"SELECT * FROM shop.orders WHERE customer = 1",
-	} {
-		if n := run(text); n != i+1 {
-			t.Fatalf("%s: %d checks, want its own estimate", text, n)
+		got := lastContent(p)
+		if !strings.Contains(got, "Partitioned table shop.orders: about 200K rows, 4 MB, indexes: primary key (sparse (customer, id)), partition key (toYYYYMM(day))") ||
+			strings.Contains(got, "Plan:") {
+			t.Fatalf("%s: model input:\n%s", text, got)
 		}
 	}
-	if n := run("SELECT * FROM shop.orders WHERE customer = 1"); n != 4 {
-		t.Fatalf("%d checks, want the cached estimate of the same text", n)
+	if w := chk.checks(); len(w) != 1 || w[0].Plan || len(w[0].Tables) != 1 {
+		t.Fatalf("checks %+v, want one for the facts and no plan", w)
 	}
 }
 

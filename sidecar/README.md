@@ -1705,19 +1705,13 @@ unindexed one.
   partition key come from `system.tables`, which every user can read.
   Skipping indexes are not read: `system.data_skipping_indices` needs a
   grant.
-- On clickhouse, a select whose tables are cached gets `EXPLAIN ESTIMATE`
-  instead: rows to read per table, no cost. So the first run of a statement
-  on new tables gets their facts, and its next run the plan. A select gets no
-  plan when it calls a function that reaches outside the server or loads a
-  dictionary (`url`, `s3`, `remote`, `mysql`, `file`, `hive`,
-  `hasColumnInTable`, `dictGet`, ...), or when it has a subquery: EXPLAIN
-  runs those while it plans.
+- On clickhouse, the check reads no plan. `EXPLAIN` runs parts of the
+  statement while it plans: scalar and `IN` subqueries, SQL functions, a
+  view's query, and calls that reach outside the server.
 - On clickhouse, the check sends no settings, because a readonly user refuses
   them. Past 500 ms the sidecar sends a Cancel packet and drains the reply.
-  Facts and plans are cached per database and user; a plan by the
-  statement's exact text, because a primary key is not unique: one key value
-  can read 8K rows and another 2M. After `USE`, any `SET` or a temporary
-  table, the connection keeps its own cache.
+  Facts are cached per database and user. After `USE`, any `SET` or a
+  temporary table, the connection keeps its own cache.
 - On mysql and mssql nothing is cached: the database a name resolves in and
   a temporary table that hides it can change without the sidecar seeing it.
 - A statement that reads the previous result gets no check, and neither do
