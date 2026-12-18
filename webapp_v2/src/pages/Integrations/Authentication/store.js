@@ -9,6 +9,7 @@ const errorMessage = (err) => err?.response?.data?.message ?? err?.message ?? nu
 const initial = { status: 'idle', error: null, form: null, saving: false, generating: false }
 
 let loadId = 0
+let keysMinted = 0
 
 export const useAuthConfigStore = create((set, get) => {
   const edit = (fn) => set((s) => (s.form ? { form: fn(s.form) } : {}))
@@ -21,13 +22,16 @@ export const useAuthConfigStore = create((set, get) => {
     // `silent` keeps the form on screen while it refreshes after a save.
     load: async ({ silent = false } = {}) => {
       const id = ++loadId
+      const minted = keysMinted
       if (!silent) set({ status: 'loading', error: null })
       try {
         const { data } = await authConfigService.get()
         if (id !== loadId) return
         const form = fromApi(data)
         const unsaved = get().form?.apiKey
-        if (unsaved?.newlyGenerated && unsaved.secret === data.rollout_api_key) form.apiKey = unsaved
+        // A key minted after this read started cannot be in its response.
+        const pending = unsaved?.secret === data.rollout_api_key || keysMinted !== minted
+        if (unsaved?.newlyGenerated && pending) form.apiKey = unsaved
         set({ status: 'ready', error: null, form })
       } catch (err) {
         if (id === loadId && !silent) set({ status: 'error', error: errorMessage(err) })
@@ -48,9 +52,11 @@ export const useAuthConfigStore = create((set, get) => {
 
     // The minted key stays in the form until a save carries it.
     generateApiKey: async () => {
+      if (get().saving || get().generating) return
       set({ generating: true })
       try {
         const { data } = await authConfigService.generateApiKey()
+        keysMinted += 1
         set({ generating: false })
         edit((f) => ({ ...f, apiKey: { secret: data.rollout_api_key, newlyGenerated: true } }))
         showSnackbar({ level: 'success', text: 'New API key generated. Save to apply it.' })
@@ -61,12 +67,14 @@ export const useAuthConfigStore = create((set, get) => {
     },
 
     save: async () => {
-      const { form } = get()
-      if (!form) return
+      const { form, saving, generating } = get()
+      if (!form || saving || generating) return
       set({ saving: true })
       try {
         await authConfigService.update(buildAuthPayload(form))
-        edit((f) => ({ ...f, apiKey: { ...f.apiKey, newlyGenerated: false } }))
+        edit((f) =>
+          f.apiKey.secret === form.apiKey.secret ? { ...f, apiKey: { ...f.apiKey, newlyGenerated: false } } : f,
+        )
         showSnackbar({ level: 'success', text: 'Authentication configuration saved.' })
         // Still saving until the reload lands, so a second confirm cannot send the key again.
         await get().load({ silent: true })

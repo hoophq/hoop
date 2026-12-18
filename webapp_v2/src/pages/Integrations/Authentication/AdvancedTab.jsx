@@ -13,6 +13,7 @@ import { useAuthConfigStore } from './store'
 export default function AdvancedTab() {
   const form = useAuthConfigStore((s) => s.form)
   const generating = useAuthConfigStore((s) => s.generating)
+  const saving = useAuthConfigStore((s) => s.saving)
   const setField = useAuthConfigStore((s) => s.setField)
   const generateApiKey = useAuthConfigStore((s) => s.generateApiKey)
   const secret = form.apiKey.secret ?? ''
@@ -56,13 +57,14 @@ export default function AdvancedTab() {
               value={secret}
               readOnly
             />
-            {secret && <CopyButton value={secret} label="Copy API key" mb={4} />}
+            {secret && <CopyButton value={secret} label="Copy API key" variant="field" />}
           </Group>
           <Group>
             <Button
               variant="secondary"
               leftSection={<RotateCw size={16} aria-hidden="true" />}
               loading={generating}
+              disabled={saving}
               onClick={generateApiKey}
             >
               Generate new key

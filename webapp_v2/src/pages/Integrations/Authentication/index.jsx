@@ -15,6 +15,7 @@ export default function IntegrationsAuthentication() {
   const status = useAuthConfigStore((s) => s.status)
   const error = useAuthConfigStore((s) => s.error)
   const saving = useAuthConfigStore((s) => s.saving)
+  const generating = useAuthConfigStore((s) => s.generating)
   const load = useAuthConfigStore((s) => s.load)
   const save = useAuthConfigStore((s) => s.save)
   const [tab, setTab] = useState('general')
@@ -51,7 +52,7 @@ export default function IntegrationsAuthentication() {
             Choose how people sign in to Hoop and how their accounts are managed.
           </Text>
         </Stack>
-        <Button loading={saving} onClick={() => setConfirming(true)}>
+        <Button loading={saving} disabled={generating} onClick={() => setConfirming(true)}>
           Save
         </Button>
       </Group>

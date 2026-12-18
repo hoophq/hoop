@@ -251,6 +251,42 @@ describe('rollout API key', () => {
     expect(store().form.apiKey).toEqual({ secret: 'current-key', newlyGenerated: false })
     expect(store().generating).toBe(false)
   })
+
+  it('a save waits for a key being generated', async () => {
+    await open()
+    let minted
+    api.post.mockImplementationOnce(() => new Promise((resolve) => (minted = resolve)))
+    const generating = store().generateApiKey()
+    await store().save()
+    expect(api.put).not.toHaveBeenCalled()
+    minted({ data: { rollout_api_key: 'minted' } })
+    await generating
+    expect((await save()).rollout_api_key).toBe('minted')
+  })
+
+  it('a key is not generated while a save runs', async () => {
+    await open()
+    let saved
+    api.put.mockImplementationOnce(() => new Promise((resolve) => (saved = resolve)))
+    const saving = store().save()
+    await store().generateApiKey()
+    expect(api.post).not.toHaveBeenCalled()
+    saved({ data: {} })
+    await saving
+  })
+
+  it('a read that started before a key was generated keeps that key', async () => {
+    await open()
+    let answer
+    api.get.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+    const loading = store().load()
+    api.post.mockResolvedValueOnce({ data: { rollout_api_key: 'minted' } })
+    await store().generateApiKey()
+    answer({ data: FRESH })
+    await loading
+    expect(store().form.apiKey).toEqual({ secret: 'minted', newlyGenerated: true })
+    expect((await save()).rollout_api_key).toBe('minted')
+  })
 })
 
 describe('form state', () => {

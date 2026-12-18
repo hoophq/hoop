@@ -135,7 +135,7 @@ function LocalAuthRow({ enabled }) {
       description="Turn off Hoop native authentication to manage it only with identity providers."
     >
       <Switch
-        label={enabled ? 'On' : 'Off'}
+        label="Enable local authentication"
         description="When turned on, the users list can be outdated until users sign up."
         checked={enabled}
         onChange={(e) => setField('localAuthEnabled', e.currentTarget.checked)}
