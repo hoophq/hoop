@@ -1,8 +1,8 @@
 import GatewayProtectedRoute from '@/components/GatewayProtectedRoute'
-import { useRunbooksReactEnabled } from '@/modes/runbooks'
+import { useNewRunbooksRunnerEnabled } from '@/modes/runbooks'
 
 function Pick({ react, cljs }) {
-  return useRunbooksReactEnabled() ? react : cljs
+  return useNewRunbooksRunnerEnabled() ? react : cljs
 }
 
 // The outer gate waits for the feature flags, so the CLJS runner never mounts

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 export const PASSWORD = 'hoop-seed-1234'
 export const AGENTS_FLAG = 'experimental.agents'
-export const RUNNER_FLAG = 'experimental.runbooks_react'
+export const RUNNER_FLAG = 'experimental.new_runbooks_runner'
 export const OPERATORS_GROUP = 'seed-rb-operators'
 export const REPOS_DIR = fileURLToPath(new URL('./repos', import.meta.url))
 

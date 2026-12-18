@@ -1,8 +1,8 @@
 import { useUserStore } from '@/stores/useUserStore'
 
-export const RUNBOOKS_REACT_FLAG = 'experimental.runbooks_react'
+export const NEW_RUNBOOKS_RUNNER_FLAG = 'experimental.new_runbooks_runner'
 
-export const runbooksReactEnabled = (state = useUserStore.getState()) =>
-  Boolean(state.featureFlags?.[RUNBOOKS_REACT_FLAG])
+export const newRunbooksRunnerEnabled = (state = useUserStore.getState()) =>
+  Boolean(state.featureFlags?.[NEW_RUNBOOKS_RUNNER_FLAG])
 
-export const useRunbooksReactEnabled = () => useUserStore(runbooksReactEnabled)
+export const useNewRunbooksRunnerEnabled = () => useUserStore(newRunbooksRunnerEnabled)

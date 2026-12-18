@@ -215,8 +215,8 @@ var catalog = map[string]Flag{
 		Stability:   StabilityExperimental,
 		Components:  []Component{ComponentGateway},
 	},
-	"experimental.runbooks_react": {
-		Name:        "experimental.runbooks_react",
+	"experimental.new_runbooks_runner": {
+		Name:        "experimental.new_runbooks_runner",
 		Description: "Show the Runbooks runner and Parallel Mode in the new web app. The runner lists the runbooks of each repository, runs one on a resource role or on many at once with Parallel Mode, and opens the session details in the new web app. When off, the previous runner shows.",
 		Default:     false,
 		Stability:   StabilityExperimental,

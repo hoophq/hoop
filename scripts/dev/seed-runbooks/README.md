@@ -46,7 +46,7 @@ What it does:
 
 1. Logs in as the seed admin. On a new organization it registers it; else
    the bootstrap admin creates it. Upserts the users and turns
-   `experimental.agents` on, and `experimental.runbooks_react` when the
+   `experimental.agents` on, and `experimental.new_runbooks_runner` when the
    gateway's build has it (a build without it shows the CLJS runner).
 2. Builds and pushes the repositories, starts the helpers above.
 3. Upserts the roles, the access request rule, the stub provider, the
