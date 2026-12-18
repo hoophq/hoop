@@ -253,6 +253,16 @@ describe('runner store', () => {
     expect(storage.has(SELECTED_ROLE_KEY)).toBe(false)
   })
 
+  it('tells a missing configuration (404) from a failed list', async () => {
+    api.get.mockImplementation(() => notFound())
+    await useRunbooksRunnerStore.getState().loadList()
+    expect(useRunbooksRunnerStore.getState().list).toMatchObject({ status: 'error', notConfigured: true })
+
+    api.get.mockImplementation(() => Promise.reject(Object.assign(new Error('down'), { response: { status: 502 } })))
+    await useRunbooksRunnerStore.getState().loadList()
+    expect(useRunbooksRunnerStore.getState().list).toMatchObject({ status: 'error', notConfigured: false })
+  })
+
   it('runs with the metadata rows, clears them, and announces the session', async () => {
     const executed = vi.fn()
     window.addEventListener('hoop:session-executed', executed)

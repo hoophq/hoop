@@ -32,7 +32,7 @@ const writeStorage = (key, value) => {
 }
 
 const initial = {
-  list: { status: 'idle', repositories: [], error: null },
+  list: { status: 'idle', repositories: [], error: null, notConfigured: false },
   role: null,
   roleHasRule: false,
   runbook: null,
@@ -52,17 +52,19 @@ export const useRunbooksRunnerStore = create((set, get) => ({
   loadList: async () => {
     const requestId = get().listRequestId + 1
     const roleName = get().role?.name
-    set((s) => ({ listRequestId: requestId, list: { ...s.list, status: 'loading', error: null } }))
+    set((s) => ({ listRequestId: requestId, list: { ...s.list, status: 'loading', error: null, notConfigured: false } }))
     try {
       const { data } = await runbooksService.list(roleName)
       if (get().listRequestId !== requestId) return
-      set({ list: { status: 'success', repositories: data?.repositories || [], error: null } })
+      set({ list: { status: 'success', repositories: data?.repositories || [], error: null, notConfigured: false } })
       if (data?.errors?.length) {
         showSnackbar({ level: 'error', text: 'Failed to load runbooks', description: data.errors.join('\n') })
       }
     } catch (err) {
       if (get().listRequestId !== requestId) return
-      set({ list: { status: 'error', repositories: [], error: messageOf(err) } })
+      // The gateway answers 404 when the organization has no runbooks configuration.
+      const notConfigured = err?.response?.status === 404
+      set({ list: { status: 'error', repositories: [], error: messageOf(err), notConfigured } })
       showSnackbar({ level: 'error', text: 'Failed to load runbooks', description: messageOf(err) })
     }
   },
