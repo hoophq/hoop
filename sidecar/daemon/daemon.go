@@ -524,6 +524,7 @@ func Main(version string, load Loader, build PluginBuilder) error {
 		return DiscoverGRPC(context.Background(), cfg, *grpcDiscover, *grpcDiscoverOut, os.Stdout)
 	}
 
+	ApplyMemoryLimit(cfg)
 	return Run(cfg, det)
 }
 

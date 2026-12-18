@@ -272,7 +272,11 @@ func TestFirstRunObserverReportsTheURLAndEachVisit(t *testing.T) {
 		t.Fatalf("Ready url = %q, want a loopback http URL", url)
 	}
 
+	// A request can leave a spare dialed conn in the pool. The server holds
+	// it as new for 5s, as long as the Shutdown timeout, so the client keeps
+	// no conns.
 	client := &http.Client{
+		Transport:     &http.Transport{DisableKeepAlives: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Timeout:       5 * time.Second,
 	}

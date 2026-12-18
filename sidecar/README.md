@@ -1187,8 +1187,12 @@ postgres, mysql and http, small statements and bodies, a model at about
 limit. Memory is 20 MiB, plus 0.07 MiB per session that never ran a
 statement, plus 0.25 MiB per session that did; keep it under two thirds of
 the limit, because the Go heap grows past its live size between
-collections. Set `max_conns` on every relay, grpc, spanner and ssh listener,
-at the sessions the memory limit allows.
+collections. When the container has a memory limit, the sidecar sets its Go
+memory limit to 90% of it, unless `GOMEMLIMIT` is set; with no limit, it sets
+none. The limit is the smallest cgroup memory limit visible between the
+process cgroup and the root of the cgroup mount that shows it. Set
+`max_conns` on every relay, grpc, spanner and ssh listener, at the sessions
+the memory limit allows.
 
 | Load per sidecar (3 listeners) | CPU request / limit | Memory request / limit | `max_conns` per listener |
 |---|---|---|---|
