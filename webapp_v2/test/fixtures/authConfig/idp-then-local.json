@@ -1,0 +1,9 @@
+{
+  "auth_method": "local",
+  "admin_role_name": "admin",
+  "auditor_role_name": "auditor",
+  "webapp_users_management_status": "active",
+  "provider_name": "okta",
+  "oidc_config": null,
+  "saml_config": null
+}
