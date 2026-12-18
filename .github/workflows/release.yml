@@ -76,9 +76,9 @@ jobs:
       - name: Checkout Hoop
         uses: actions/checkout@v7
 
-      # agentrs links the RDP PII guard from the private hoophq/libhoop
-      # repository; cargo fetches it with the git CLI, which applies this
-      # rewrite.
+      # make build-rust-single links libhoop's RDP PII guard from the private
+      # hoophq/libhoop (agentrs/cargo-libhoop) and fails on the stub. Cargo
+      # fetches it with the git CLI, which applies this rewrite.
       - name: Authenticate private crates
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
@@ -128,9 +128,9 @@ jobs:
       - name: Checkout Hoop
         uses: actions/checkout@v7
 
-      # agentrs links the RDP PII guard from the private hoophq/libhoop
-      # repository; cargo fetches it with the git CLI, which applies this
-      # rewrite.
+      # make build-rust-single links libhoop's RDP PII guard from the private
+      # hoophq/libhoop (agentrs/cargo-libhoop) and fails on the stub. Cargo
+      # fetches it with the git CLI, which applies this rewrite.
       - name: Authenticate private crates
         env:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}

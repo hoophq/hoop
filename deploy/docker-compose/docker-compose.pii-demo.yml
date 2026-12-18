@@ -16,7 +16,7 @@
 #
 # Prereqs (build the images first):
 #   docker build --platform linux/arm64 -f Dockerfile.localbuild \
-#       -t hoophq/hoop:local .
+#       --build-arg RUST_LIBHOOP=1 -t hoophq/hoop:local .
 #   docker build --platform linux/arm64 -f Dockerfile.agent-ocr \
 #       --build-arg HOOP_IMAGE=hoophq/hoop:local -t hoophq/hoop-agent-ocr:local .
 #

@@ -42,14 +42,19 @@ LDFLAGS := "-s -w \
 # scripts/dev/run.sh sets HOOP_RS_OUT for HOOPDEV_SLOT > 0, so that slots do not share one binary.
 HOOP_RS_OUT ?= ${HOME}/.hoop/bin/hoop_rs
 
-# cross builds inside a container that has no credentials for the private
-# hoophq/libhoop repository (agentrs's hoop-rdp-guard dependency), so fetch on
-# the host first: cross mounts the host's CARGO_HOME, and cargo does not
-# refetch a locked git revision it already has.
+# agentrs links hoop-rdp-guard, the RDP PII guard. The default build links the
+# passthrough stub in agentrs/rdp-guard-stub and needs no access to the
+# private hoophq/libhoop: it builds, but refuses every RDP session that needs
+# masking. RUST_LIBHOOP=1 runs cargo through agentrs/cargo-libhoop, which links
+# libhoop's guard and fails the build if the stub is still linked.
+AGENTRS_CARGO = $(if $(RUST_LIBHOOP),./cargo-libhoop,cargo --locked)
+
+# Links the stub: cross runs cargo in a container with no credentials for
+# hoophq/libhoop. For RDP masking build Dockerfile.localbuild with
+# --build-arg RUST_LIBHOOP=1.
 build-dev-rust:
 	# since we are in osx machine cross needs to be used to build linux binary because some crypto libs does not have cross compilation
 	echo "Building hoop_rs for dev"
-	cd agentrs && cargo fetch --locked
 	cd agentrs && cross build --release --target aarch64-unknown-linux-gnu
 	mkdir -p $(patsubst %/,%,$(dir ${HOOP_RS_OUT}))
 	cp agentrs/target/aarch64-unknown-linux-gnu/release/agentrs ${HOOP_RS_OUT}
@@ -260,14 +265,16 @@ test-sidecar-e2e-oracle21:
 		SIDECAR_E2E_ORACLE_CLIENT_IMAGE=gvenzl/oracle-free:23-slim-faststart \
 		go test -tags integration -v -timeout 20m -count=1 -run 'TestOracleThick' ./...
 
-# Rust tests for the agent.
+# Rust tests for the agent. RUST_LIBHOOP=1 runs them against libhoop's guard.
 #
-# agentrs/tests/guard_surface.rs is the contract with the RDP PII guard: it
-# type-checks the seam (agentrs/src/guard.rs) against the hoop-rdp-guard crate
-# pinned from hoophq/libhoop, so a pin bump that changes the guard's surface
-# fails here. The guard's own suite runs in libhoop's CI.
+# agentrs/tests/guard_surface.rs is the important one: it type-checks the
+# seam (agentrs/src/guard.rs) against the hoop-rdp-guard crate the build
+# links. Nothing else compiles the stub and libhoop's guard against one
+# contract, so run it under BOTH flavors: the stub proves an agent without
+# libhoop still builds and refuses masked sessions, libhoop proves a pin bump
+# kept the surface.
 test-rust:
-	cd agentrs && cargo test --locked --all-targets
+	cd agentrs && $(AGENTRS_CARGO) test --all-targets
 
 # End-to-end check of the agent's RDP plumbing against a real RDP server.
 #
@@ -285,10 +292,9 @@ test-rust:
 #      Bitmap updates. That is the only update path the redaction rewriter
 #      handles; SurfaceCommands/RemoteFX bypass it entirely.
 #
-# Needs Docker and the credentials every agentrs build needs for the pinned
-# hoophq/libhoop guard crate. Does NOT need a GPU, OCR or Presidio: no guard
-# is delegated, so this covers transport, not detection. And FreeRDP's NLA is
-# not Microsoft's, so it validates the plumbing rather than Windows-specific
+# Needs Docker. Does NOT need libhoop, a GPU, OCR or Presidio: it links the
+# guard stub and covers transport, not detection. And FreeRDP's NLA is not
+# Microsoft's, so it validates the plumbing rather than Windows-specific
 # CredSSP behavior.
 RDP_TESTSERVER_PORT ?= 33389
 test-rdp-plumbing:
@@ -309,7 +315,7 @@ test-rdp-plumbing:
 	[ "$$ready" = "1" ] || { echo "FAIL: server never announced readiness"; docker logs hoop-rdp-testserver 2>&1 | tail -20; exit 1; }; \
 	out=""; \
 	for attempt in 1 2 3; do \
-	  out=$$(cd agentrs && cargo run --quiet --example rdp_caps_probe -- \
+	  out=$$(cd agentrs && cargo run --locked --quiet --example rdp_caps_probe -- \
 	          127.0.0.1:$(RDP_TESTSERVER_PORT) hooptest hooptest 6 none 2>&1); \
 	  echo "$$out" | grep -q 'CONNECTED' && break; \
 	  echo "attempt $$attempt did not connect; retrying"; sleep 3; \
@@ -411,9 +417,14 @@ build-rust-linux-all:
 	GOOS=linux GOARCH=amd64 $(MAKE) build-rust-single
 	GOOS=linux GOARCH=arm64 $(MAKE) build-rust-single
 
-# Build single Rust binary using GOOS/GOARCH variables
+# Build single Rust binary using GOOS/GOARCH variables.
+#
+# Releases link libhoop's RDP guard: RUST_LIBHOOP defaults to 1 here, and
+# cargo-libhoop's `libhoop` feature fails the build if the stub is linked.
+# A build without libhoop access overrides it: RUST_LIBHOOP= make build-rust-single
+build-rust-single: RUST_LIBHOOP ?= 1
 build-rust-single: build-empty-folder
-	cd agentrs && cargo build --release --target ${RUST_TARGET} && \
+	cd agentrs && $(AGENTRS_CARGO) build --release --target ${RUST_TARGET} && \
 	cp target/${RUST_TARGET}/release/agentrs ../dist/binaries/${GOOS}_${GOARCH}/hoop_rs
 
 build-empty-folder:

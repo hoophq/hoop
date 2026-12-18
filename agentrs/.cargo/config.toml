@@ -1,6 +1,7 @@
-# hoop-rdp-guard comes from the private hoophq/libhoop repository. Fetching
-# with the git CLI uses the git configuration (url.<base>.insteadOf rewrites,
-# credential helpers, SSH agent) that CI and developer machines already have
-# for the private Go module.
+# agentrs/cargo-libhoop fetches hoop-rdp-guard from the private hoophq/libhoop
+# repository. Fetching with the git CLI uses the git configuration
+# (url.<base>.insteadOf rewrites, credential helpers, SSH agent) that CI and
+# developer machines already have for the private Go module. The default build
+# fetches only public git dependencies, which need no credentials.
 [net]
 git-fetch-with-cli = true

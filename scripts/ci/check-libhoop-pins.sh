@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Pin libhoop commits on main: go.mod and go.work pins, and Cargo.lock git
-# dependencies on hoophq/libhoop. A squash merge can make PR-only commits
-# unfetchable, breaking every release that uses the pin.
+# Pin libhoop commits on main: go.mod and go.work pins, and the
+# agentrs/cargo-libhoop pin of hoophq/libhoop. A squash merge can make PR-only
+# commits unfetchable, breaking every release that uses the pin.
 #
 # A tagged version is accepted when the tag exists. A replace is accepted only
 # when it points at github.com/hoophq/libhoop itself with a version: a local
@@ -44,16 +44,13 @@ if [ -z "$refs" ]; then
   exit 1
 fi
 
-# A Cargo git dependency on the libhoop repository (agentrs's hoop-rdp-guard)
-# is locked to a full commit: source = "git+<url>?rev=...#<sha>". It dies with
-# its branch exactly like a pseudo-version, so the same rule applies. Its
-# target is "commit:<sha>".
-cargo_refs=$(git ls-files -- 'Cargo.lock' '**/Cargo.lock' | while IFS= read -r file; do
-  awk -v f="$file" '
-    /^source = "git\+(https:\/\/|ssh:\/\/git@)github\.com\/hoophq\/libhoop(\.git)?(\?[^"#]*)?#[0-9a-f]+"$/ {
-      sha = $0; sub(/^.*#/, "", sha); sub(/"$/, "", sha)
-      print f "\tcommit:" sha
-    }' "$file"
+# agentrs/cargo-libhoop builds the agent against libhoop's rdp-guard crate at
+# a full commit, LIBHOOP_RDP_GUARD_REV. It dies with its branch exactly like a
+# pseudo-version, so the same rule applies. Its target is "commit:<sha>".
+cargo_refs=$(git ls-files -- 'cargo-libhoop' '**/cargo-libhoop' | while IFS= read -r file; do
+  sha=$(sed -n 's/^LIBHOOP_RDP_GUARD_REV=\([0-9a-f]\{40\}\)$/\1/p' "$file")
+  [ -n "$sha" ] || { echo "FAIL: no LIBHOOP_RDP_GUARD_REV=<full commit> in $file" >&2; exit 1; }
+  printf '%s\tcommit:%s\n' "$file" "$sha"
 done)
 if [ -n "$cargo_refs" ]; then
   refs+=$'\n'"$cargo_refs"
@@ -82,7 +79,7 @@ while IFS= read -r version; do
       continue
       ;;
   esac
-  # A Cargo.lock reference is a full commit. The three pseudo-version forms, as
+  # A cargo-libhoop reference is a full commit. The three pseudo-version forms, as
   # golang.org/x/mod/module/pseudo.go reads them:
   # vX.0.0-yyyymmddhhmmss-<sha>, vX.Y.Z-0.yyyymmddhhmmss-<sha>, vX.Y.Z-pre.0.yyyymmddhhmmss-<sha>.
   # Anything else is a tag, even one that ends in a timestamp and a hash.

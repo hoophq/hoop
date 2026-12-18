@@ -363,10 +363,11 @@ pub const CAPABILITY_SUPPORTS_SESSION_CLOSE: &str = "supports_session_close";
 ///
 /// Split out from `send_capabilities` so the value that actually reaches the
 /// gateway is testable without a live socket. That matters more than it
-/// looks: an agent without the OCR and Presidio endpoints MUST advertise
-/// `false` here, because that is what makes the gateway refuse a session it
-/// would otherwise delegate to an agent that cannot enforce. Advertising
-/// `true` from an agent that cannot enforce would be a silent bypass.
+/// looks: a build that links the guard stub, or an agent without the OCR and
+/// Presidio endpoints, MUST advertise `false` here, because that is what makes
+/// the gateway refuse a session it would otherwise delegate to an agent that
+/// cannot enforce. Advertising `true` from an agent that cannot enforce would
+/// be a silent bypass.
 fn capabilities_metadata() -> HashMap<String, String> {
     let mut metadata = HashMap::new();
     metadata.insert(
@@ -452,6 +453,26 @@ mod tests {
             value == "true" || value == "false",
             "capability value {value:?} is not a bool the gateway can parse"
         );
+    }
+
+    /// A stub build has no enforcement engine, so it must advertise false.
+    /// This is the property that keeps a stub-linked agent from being handed
+    /// guarded sessions it would forward in the clear.
+    #[cfg(not(feature = "libhoop"))]
+    #[test]
+    fn a_build_without_an_engine_advertises_false() {
+        let metadata = capabilities_metadata();
+        for key in [
+            CAPABILITY_SUPPORTS_PII_GUARD,
+            CAPABILITY_SUPPORTS_PII_ENTITY_ALLOWLIST,
+            CAPABILITY_SUPPORTS_PII_DATA_MASKING_RULES,
+        ] {
+            assert_eq!(
+                metadata.get(key).map(String::as_str),
+                Some("false"),
+                "a build linked against the guard stub must not advertise {key}"
+            );
+        }
     }
 
     struct DropFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);

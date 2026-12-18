@@ -1,19 +1,25 @@
 //! The written contract for the guard boundary.
 //!
 //! `agentrs` reaches the RDP PII guard only through `crate::guard`, a
-//! re-export of the `hoop-rdp-guard` crate in `hoophq/libhoop`, pinned in
-//! `Cargo.toml`. The two live in different repositories, so a change to the
-//! guard's public surface only shows up here when the pin is bumped. This file
-//! names every item agentrs depends on with its exact type, so argument types,
+//! re-export of the `hoop-rdp-guard` crate. A default build links the
+//! passthrough stub in `rdp-guard-stub/`; `agentrs/cargo-libhoop` links
+//! `rdp-guard/` from `hoophq/libhoop`, pinned to a commit on libhoop main.
+//! Both must expose the same surface, or swapping one for the other stops
+//! being a build-time concern and becomes a compile error in whichever
+//! repository the drift was not introduced in.
+//!
+//! This file is the contract both have to satisfy, and CI runs it under both
+//! flavors (`Rust Unit Test (stub, no libhoop)` and `Rust Unit Test
+//! (libhoop)`). Every item is named with its exact type, so argument types,
 //! return types, receivers and generic instantiation are all part of the
-//! assertion, and a bump that breaks the contract fails as one readable test
-//! instead of compile errors scattered through the transport.
+//! assertion.
 //!
 //! The surface assertions call nothing. Behavior is tested where it lives:
-//! the hold-and-release pipeline in libhoop's `rdp-guard` suite. The two tests
-//! below cover only the delegation semantics the transport itself relies on.
+//! the stub's refusal in `src/guard.rs`, the hold-and-release pipeline in
+//! libhoop's `rdp-guard` suite. The two tests below cover only the delegation
+//! semantics the transport relies on, identical in both crates.
 //!
-//! When adding to the boundary: add it here too.
+//! When adding to the boundary: add it here too, and to both crates.
 
 use std::collections::HashMap;
 
@@ -34,7 +40,7 @@ fn surface() {
 
     // Build-time marker: whether an enforcement engine was linked at all.
     // Distinct from supports_pii_guard(), which is a runtime question about
-    // endpoints.
+    // endpoints. The libhoop feature asserts it (src/guard.rs).
     let _: bool = guard::ENFORCEMENT_AVAILABLE;
 
     // Resolution: Ok(None) = unguarded, Err = fail closed. Never a silent
@@ -109,8 +115,8 @@ fn delegation_detection_agrees_with_resolution() {
         "the wire constant must be the key resolve() keys off"
     );
 
-    // Delegated. Either the guard is built (endpoints configured) or the
-    // session is refused (endpoints missing).
+    // Delegated. Either the guard is built (libhoop, endpoints configured) or
+    // the session is refused (stub always; libhoop without endpoints).
     // The one outcome that must never happen is Ok(None) — that would drop the
     // guard silently and proxy the session in the clear.
     match guard::GuardConfig::resolve(&metadata, "sid-surface") {
