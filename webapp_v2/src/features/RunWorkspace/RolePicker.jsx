@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from 'react'
-import { Box, Group, Image, Loader, ScrollArea, Stack, Text } from '@mantine/core'
+import { Box, Group, Image, Loader, ScrollArea, Stack, Text, VisuallyHidden } from '@mantine/core'
 import { Search } from 'lucide-react'
 import Badge from '@/components/Badge'
 import Modal from '@/components/Modal'
@@ -38,6 +38,9 @@ export default function RolePicker({ opened, onClose, selectedName, onSelect, is
           onChange={(e) => roles.setSearch(e.currentTarget.value)}
           data-autofocus
         />
+        <VisuallyHidden role="status" aria-live="polite" aria-atomic="true">
+          {valid.length > 0 ? `${valid.length} resource role${valid.length === 1 ? '' : 's'} found` : ''}
+        </VisuallyHidden>
         <ScrollArea.Autosize mah={360} type="auto">
           {valid.length > 0 && (
             <Table columns={COLUMNS} header={false} aria-label="Resource roles">
@@ -73,7 +76,7 @@ export default function RolePicker({ opened, onClose, selectedName, onSelect, is
             </Table>
           )}
           {!roles.loading && !roles.hasMore && valid.length === 0 && (
-            <Text size="sm" c="dimmed" ta="center" py="lg">
+            <Text size="sm" c="dimmed" ta="center" py="lg" role="status">
               No resource roles found
             </Text>
           )}

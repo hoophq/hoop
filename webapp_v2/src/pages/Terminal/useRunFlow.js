@@ -40,8 +40,9 @@ export async function planSingleRun(script) {
   try {
     role = await connectionsService.getConnection(store.role.name)
     if (role && needsJiraTemplate(role)) jiraEnabled = await jiraIntegrationEnabled()
-  } catch {
-    showSnackbar({ level: 'error', text: 'Failed to check the resource role. Try again.' })
+  } catch (err) {
+    const missing = err?.response?.status === 404
+    showSnackbar({ level: 'error', text: missing ? 'Resource role not found' : 'Failed to check the resource role. Try again.' })
     return { step: PLAN.STOP }
   }
   if (!role) {

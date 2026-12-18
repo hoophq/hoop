@@ -93,6 +93,9 @@ function Logs({ exec, lines, clipped, canExport, onDetails }) {
             {data.message}
           </Text>
         )}
+        <Text size="sm" c="dimmed">
+          {stamp(data?.execution_time)}
+        </Text>
       </Note>
     )
   }

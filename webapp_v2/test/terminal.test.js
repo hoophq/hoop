@@ -364,6 +364,12 @@ describe('run plan', () => {
     expect(useTerminalStore.getState().exec).toEqual(previous)
   })
 
+  it('says the role is gone when it was deleted after the page loaded', async () => {
+    api.get.mockImplementation(() => fail(404, { message: 'not found' }))
+    expect((await planSingleRun('SELECT 1')).step).toBe(PLAN.STOP)
+    expect(showSnackbar).toHaveBeenCalledWith({ level: 'error', text: 'Resource role not found' })
+  })
+
   it('ignores a second submit while the analysis loads', async () => {
     setFlag(true)
     let answer

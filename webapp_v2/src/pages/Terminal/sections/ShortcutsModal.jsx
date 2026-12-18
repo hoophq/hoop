@@ -37,7 +37,13 @@ const SECTIONS = [
 
 export default function ShortcutsModal({ opened, onClose }) {
   return (
-    <Modal opened={opened} onClose={onClose} title="Keyboard Shortcuts" size={450}>
+    <Modal
+      opened={opened}
+      onClose={onClose}
+      title="Keyboard Shortcuts"
+      size={450}
+      closeButtonProps={{ 'aria-label': 'Close keyboard shortcuts' }}
+    >
       <Stack gap="md">
         {SECTIONS.map((section) => (
           <Stack key={section.title} component="section" gap="xs" aria-label={section.title}>
