@@ -17,9 +17,8 @@ import {
 } from '@/features/SessionDetails/viewers/exec/output'
 import VirtualLines from '@/features/SessionDetails/viewers/exec/VirtualLines'
 import { useUserStore } from '@/stores/useUserStore'
-import { clockTime, timeElapsed } from '../helpers'
-import { useRunbooksRunnerStore } from '../store'
-import classes from '../Runbooks.module.css'
+import { clockTime, hasRows, parsesNow, timeElapsed } from './helpers'
+import classes from './RunWorkspace.module.css'
 
 const ResultsTable = lazy(() => import('@/features/SessionDetails/viewers/exec/ResultsTable'))
 
@@ -94,6 +93,9 @@ function Logs({ exec, lines, clipped, canExport, onDetails }) {
             {data.message}
           </Text>
         )}
+        <Text size="sm" c="dimmed">
+          {stamp(data?.execution_time)}
+        </Text>
       </Note>
     )
   }
@@ -135,8 +137,7 @@ function Logs({ exec, lines, clipped, canExport, onDetails }) {
   )
 }
 
-export default function OutputPanel({ role, subtype, parallel, dark, onDetails }) {
-  const exec = useRunbooksRunnerStore((s) => s.exec)
+export default function OutputPanel({ exec, role, subtype, parallel, dark, onDetails }) {
   const disableClipboard = useUserStore((s) => s.disableClipboard)
   const disableDownload = useUserStore((s) => s.disableSessionsDownload)
   const [tab, setTab] = useState(readTab)
@@ -150,8 +151,9 @@ export default function OutputPanel({ role, subtype, parallel, dark, onDetails }
   )
   const lines = useMemo(() => splitLines(output), [output])
   const clipped = useMemo(() => lines.filter(isClipped).length, [lines])
-  const parsed = useMemo(() => (sql && output ? parseMatrix(output, subtype) : null), [sql, output, subtype])
-  const tabular = isTabular(parsed)
+  const parseNow = parsesNow({ sql, output, tabularOpen: current === TABULAR })
+  const parsed = useMemo(() => (parseNow ? parseMatrix(output, subtype) : null), [parseNow, output, subtype])
+  const tabular = parseNow ? isTabular(parsed) : Boolean(sql) && hasRows(output)
   const sessionId = exec.data?.session_id
 
   const pick = (value) => {
@@ -179,7 +181,9 @@ export default function OutputPanel({ role, subtype, parallel, dark, onDetails }
       <Group justify="space-between" wrap="nowrap" pr="xs">
         <Tabs value={current} onChange={pick}>
           <Tabs.List aria-label="Output tabs">
-            <Tabs.Tab value={LOGS}>Logs</Tabs.Tab>
+            <Tabs.Tab value={LOGS} data-focus-after-editor>
+              Logs
+            </Tabs.Tab>
             {showTabular && <Tabs.Tab value={TABULAR}>Tabular</Tabs.Tab>}
           </Tabs.List>
         </Tabs>

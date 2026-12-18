@@ -3,7 +3,8 @@ import { isParallelActive, useParallelModeStore } from '@/features/ParallelMode'
 import { runbooksService } from '@/services/runbooks'
 import { GATE_STATUS, useJiraPromptStore } from '@/stores/useJiraPromptStore'
 import { showSnackbar } from '@/utils/snackbar'
-import { EXEC_HEADERS, createRunGuard, execPayload } from './helpers'
+import { createRunGuard } from '@/features/RunWorkspace/helpers'
+import { EXEC_HEADERS, execPayload } from './helpers'
 import { SELECTED_DATABASE_KEY, useRunbooksRunnerStore } from './store'
 
 const readSelectedDatabase = () => {

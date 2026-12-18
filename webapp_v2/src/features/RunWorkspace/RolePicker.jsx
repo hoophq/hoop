@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from 'react'
-import { Box, Group, Image, Loader, ScrollArea, Stack, Text } from '@mantine/core'
+import { Box, Group, Image, Loader, ScrollArea, Stack, Text, VisuallyHidden } from '@mantine/core'
 import { Search } from 'lucide-react'
 import Badge from '@/components/Badge'
 import Modal from '@/components/Modal'
@@ -8,14 +8,13 @@ import TextInput from '@/components/TextInput'
 import { useInfiniteScroll } from '@/hooks/useInfiniteScroll'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
 import { useConnectionIconGetter } from '@/utils/connectionIcons'
-import { canRunRunbooks } from '@/utils/connectionPolicy'
 
 const COLUMNS = [
   { key: 'name', label: 'Resource Role', width: 'minmax(0, 1fr)' },
   { key: 'state', label: 'State', width: 'max-content', align: 'end', labelHidden: true },
 ]
 
-export default function RolePicker({ opened, onClose, selectedName, onSelect }) {
+export default function RolePicker({ opened, onClose, selectedName, onSelect, isValid }) {
   const roles = usePaginatedConnections({ pageSize: 50 })
   const iconFor = useConnectionIconGetter()
   const { ensureLoaded, reset } = roles
@@ -25,7 +24,7 @@ export default function RolePicker({ opened, onClose, selectedName, onSelect }) 
     else reset()
   }, [opened, ensureLoaded, reset])
 
-  const valid = useMemo(() => roles.items.filter(canRunRunbooks), [roles.items])
+  const valid = useMemo(() => roles.items.filter(isValid), [roles.items, isValid])
   const sentinel = useInfiniteScroll(roles.loadMore, roles.hasMore && !roles.loading)
 
   return (
@@ -39,6 +38,9 @@ export default function RolePicker({ opened, onClose, selectedName, onSelect }) 
           onChange={(e) => roles.setSearch(e.currentTarget.value)}
           data-autofocus
         />
+        <VisuallyHidden role="status" aria-live="polite" aria-atomic="true">
+          {valid.length > 0 ? `${valid.length} resource role${valid.length === 1 ? '' : 's'} found` : ''}
+        </VisuallyHidden>
         <ScrollArea.Autosize mah={360} type="auto">
           {valid.length > 0 && (
             <Table columns={COLUMNS} header={false} aria-label="Resource roles">
@@ -74,7 +76,7 @@ export default function RolePicker({ opened, onClose, selectedName, onSelect }) 
             </Table>
           )}
           {!roles.loading && !roles.hasMore && valid.length === 0 && (
-            <Text size="sm" c="dimmed" ta="center" py="lg">
+            <Text size="sm" c="dimmed" ta="center" py="lg" role="status">
               No resource roles found
             </Text>
           )}

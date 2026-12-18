@@ -34,6 +34,10 @@ export const connectionsService = {
       .then((res) => res.data),
   deleteConnection: (name) =>
     api.delete(`/connections/${encodeURIComponent(name)}`),
+  // The Web Terminal schema tree.
+  databases: (name) => api.get(`/connections/${encodeURIComponent(name)}/databases`),
+  tables: (name, params) => api.get(`/connections/${encodeURIComponent(name)}/tables`, { params }),
+  columns: (name, params) => api.get(`/connections/${encodeURIComponent(name)}/columns`, { params }),
   testConnection: (name) =>
     api.get(`/connections/${encodeURIComponent(name)}/test`).then((res) => res.data),
 

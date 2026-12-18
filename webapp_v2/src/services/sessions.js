@@ -16,7 +16,9 @@ export const sessionsService = {
   exec: (id) => api.post(`${path(id)}/exec`),
   kill: (id) => api.post(`${path(id)}/kill`),
   // Re-run: { script, connection, labels, correlation_id?, jira_fields?, cmdb_fields? }.
-  create: (payload) => api.post('/sessions', payload),
+  create: (...args) => api.post('/sessions', ...args),
+  // 200 with the blocked session, 204 when the script may run, 412 when the flag is off.
+  analyze: (payload, config) => api.post('/sessions/analyze', payload, config),
   // RDP playback and its PII analysis.
   rdpFrames: (id, params) => api.get(`${path(id)}/rdp-frames`, { params }),
   rdpDetections: (id) => api.get(`${path(id)}/rdp-detections`),

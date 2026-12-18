@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Box, Center, Group, ScrollArea, Stack, Text, Title } from '@mantine/core'
 import { paramErrors, repoName, sortedParams, initialValues } from '../helpers'
 import ParamField from './ParamField'
+import workspace from '@/features/RunWorkspace/RunWorkspace.module.css'
 import classes from '../Runbooks.module.css'
 
 export const RUNBOOK_FORM_ID = 'runbook-form'
@@ -47,7 +48,7 @@ export default function RunbookForm({ runbook, onRun }) {
 
   return (
     <Box component="form" id={RUNBOOK_FORM_ID} noValidate onSubmit={submit} className={classes.form} h="100%">
-      <Group className={classes.bar} px="sm" wrap="nowrap">
+      <Group className={workspace.bar} px="sm" wrap="nowrap">
         <Breadcrumb runbook={runbook} />
       </Group>
       <ScrollArea flex={1} type="auto">
@@ -70,7 +71,7 @@ export default function RunbookForm({ runbook, onRun }) {
           {runbook.error && (
             <Stack gap={4} align="center" ta="center" pt="lg" role="alert">
               <Text fw={700}>Error found.</Text>
-              <Text size="sm" className={classes.preWrap}>
+              <Text size="sm" className={workspace.preWrap}>
                 {runbook.error}
               </Text>
             </Stack>

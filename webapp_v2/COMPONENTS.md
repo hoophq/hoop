@@ -1289,6 +1289,11 @@ Non-obvious notes only:
   `start({ ...batch, send })`, where `send(role, { batchId, signal })` posts one
   request and resolves to the gateway reply. `isParallelActive(state)` is true
   from two roles. Resets on logout.
+- `features/RunWorkspace` — the parts the Runbooks runner and the Web Terminal
+  share: `OutputPanel`, `MetadataPanel`, `RolePicker` (`isValid` picks the
+  roles), `RequiredMetadataModal`, the analyzer and requirements overlays,
+  `usePaneSize` (no `storageKey` keeps the size for the page only) and
+  `useDarkMode`. Each page keeps its own store and passes the state in.
 - `useActivationStore` (`features/ActivationJourney`) — the activation banner
   above a run's output, ported from the CLJS terminal banner. A host page
   renders `<TerminalBanner connection subtype executed>` and calls `advance()`

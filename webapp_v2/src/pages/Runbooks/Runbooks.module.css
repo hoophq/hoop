@@ -1,38 +1,6 @@
-.runner {
-  display: flex;
-  flex-direction: column;
-  background: var(--hoop-surface-raised);
-}
-
-.toolbar,
-.bar {
-  height: var(--hoop-control-height-md);
-  flex-shrink: 0;
-  border-bottom: 1px solid var(--hoop-border-subtle);
-}
-
-.toolbar {
-  background: var(--hoop-surface-muted);
-}
-
-.pane {
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.library,
-.metadata {
-  background: var(--hoop-surface-subtle);
-}
-
 .library {
+  background: var(--hoop-surface-subtle);
   border-right: 1px solid var(--hoop-border-subtle);
-}
-
-.metadata {
-  border-left: 1px solid var(--hoop-border-subtle);
-  overflow-y: auto;
 }
 
 .treeRow {
@@ -55,98 +23,8 @@
   color: var(--mantine-color-dimmed);
 }
 
-/* The handle lies on the pane's 1px border; ::after widens the drag area. */
-.handleX,
-.handleY {
-  position: relative;
-  z-index: 1;
-  flex-shrink: 0;
-  touch-action: none;
-}
-
-.handleX::after,
-.handleY::after {
-  content: '';
-  position: absolute;
-}
-
-.handleX {
-  width: 1px;
-  margin-left: -1px;
-  cursor: col-resize;
-}
-
-.handleX::after {
-  inset: 0 calc(var(--mantine-spacing-xsAlt) * -1);
-}
-
-.handleY {
-  height: 1px;
-  margin-bottom: -1px;
-  cursor: row-resize;
-}
-
-.handleY::after {
-  inset: calc(var(--mantine-spacing-xsAlt) * -1) 0;
-}
-
-.handleX:hover,
-.handleY:hover,
-.handleX:focus-visible,
-.handleY:focus-visible {
-  background: var(--hoop-border-selected);
-}
-
 .form {
   display: flex;
   flex-direction: column;
   background: var(--hoop-surface-raised);
-}
-
-.preWrap {
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.outputPanel {
-  background: var(--hoop-surface-muted);
-  border-top: 1px solid var(--hoop-border-subtle);
-}
-
-/* The output follows the runner theme (localStorage dark-mode), as the CLJS output did. */
-.outputPanel[data-dark] {
-  --mantine-color-body: var(--hoop-terminal-bg);
-  --mantine-color-text: var(--hoop-terminal-text);
-  --mantine-color-dimmed: var(--hoop-terminal-muted);
-  background: var(--hoop-terminal-bg);
-  color: var(--hoop-terminal-text);
-}
-
-.output {
-  font-family: var(--mantine-font-family-monospace);
-  font-size: var(--mantine-font-size-sm);
-}
-
-.reviewNote {
-  display: block;
-  margin-bottom: var(--mantine-spacing-xsAlt);
-}
-
-.reviewNote:hover {
-  text-decoration: underline;
-}
-
-.floatTop,
-.floatBottom {
-  position: absolute;
-  right: var(--mantine-spacing-sm);
-  z-index: 2;
-}
-
-.floatTop {
-  top: var(--mantine-spacing-sm);
-}
-
-.floatBottom {
-  bottom: var(--mantine-spacing-sm);
 }
