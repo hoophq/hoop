@@ -25,6 +25,9 @@ const GIT_PORT = Number(env.SEED_GIT_PORT || 19418)
 const GIT_HOST = env.SEED_GIT_HOST || '127.0.0.1'
 const MODEL_PORT = Number(env.SEED_MODEL_PORT || 18781)
 const MODEL_HOST = env.SEED_MODEL_HOST || '127.0.0.1'
+// Where the git daemon, the stub model and Postgres listen; PROBE is where this script checks them.
+const BIND = env.SEED_BIND || '127.0.0.1'
+const PROBE = BIND === '0.0.0.0' ? '127.0.0.1' : BIND
 const PG = {
   container: env.SEED_PG_CONTAINER || 'hoop-seed-runbooks-pg',
   image: env.SEED_PG_IMAGE || 'postgres:15',
@@ -56,7 +59,7 @@ function run(cmd, args, opts = {}) {
   return r
 }
 
-const portOpen = (port, host = '127.0.0.1') => new Promise((resolve) => {
+const portOpen = (port, host = PROBE) => new Promise((resolve) => {
   const s = connect({ port, host }, () => { s.destroy(); resolve(true) })
   s.on('error', () => resolve(false))
   s.setTimeout(1000, () => { s.destroy(); resolve(false) })
@@ -70,10 +73,15 @@ async function waitFor(what, check, seconds = 30) {
   fail(`${what} did not come up in ${seconds} s`)
 }
 
-const pidAlive = (file) => {
+// A pid file counts only while its process still runs this helper's command line.
+const helperPid = (name) => {
+  const file = join(DIR, `${name}.pid`)
   if (!existsSync(file)) return false
   const pid = Number(readFileSync(file, 'utf8').trim())
-  try { process.kill(pid, 0); return pid } catch { return false }
+  if (!Number.isInteger(pid) || pid <= 1) return false
+  const marker = name === 'git-daemon' ? `--base-path=${join(DIR, 'git')}` : MODEL_STUB
+  const ps = spawnSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' })
+  return ps.status === 0 && ps.stdout.includes(marker) ? pid : false
 }
 
 // ─── Helpers the stack reads ───────────────────────────────────────────────
@@ -111,16 +119,16 @@ function buildRepos() {
 
 async function ensureGitDaemon() {
   const pidFile = join(DIR, 'git-daemon.pid')
-  if (pidAlive(pidFile) && await portOpen(GIT_PORT)) return
+  if (helperPid('git-daemon') && await portOpen(GIT_PORT)) return
   if (await portOpen(GIT_PORT)) fail(`port ${GIT_PORT} is in use by another process; set SEED_GIT_PORT`)
-  run('git', ['daemon', '--reuseaddr', '--export-all', '--enable=receive-pack', `--base-path=${join(DIR, 'git')}`,
-    '--listen=127.0.0.1', `--port=${GIT_PORT}`, '--detach', `--pid-file=${pidFile}`, join(DIR, 'git')])
+  run('git', ['daemon', '--reuseaddr', '--export-all', `--base-path=${join(DIR, 'git')}`,
+    `--listen=${BIND}`, `--port=${GIT_PORT}`, '--detach', `--pid-file=${pidFile}`, join(DIR, 'git')])
   await waitFor(`git daemon on port ${GIT_PORT}`, () => portOpen(GIT_PORT), 10)
 }
 
 const modelHealthy = async () => {
   try {
-    return (await fetch(`http://127.0.0.1:${MODEL_PORT}/healthz`)).ok
+    return (await fetch(`http://${PROBE}:${MODEL_PORT}/healthz`)).ok
   } catch {
     return false
   }
@@ -128,10 +136,10 @@ const modelHealthy = async () => {
 
 async function ensureModelStub() {
   const pidFile = join(DIR, 'model-stub.pid')
-  if (pidAlive(pidFile) && await modelHealthy()) return
+  if (helperPid('model-stub') && await modelHealthy()) return
   if (await portOpen(MODEL_PORT)) fail(`port ${MODEL_PORT} is in use by another process; set SEED_MODEL_PORT`)
   const out = openSync(join(DIR, 'model-stub.log'), 'a')
-  const child = spawn(process.execPath, [MODEL_STUB, String(MODEL_PORT)], { detached: true, stdio: ['ignore', out, out] })
+  const child = spawn(process.execPath, [MODEL_STUB, String(MODEL_PORT), BIND], { detached: true, stdio: ['ignore', out, out] })
   child.unref()
   writeFileSync(pidFile, String(child.pid))
   await waitFor(`the stub model on port ${MODEL_PORT}`, modelHealthy, 10)
@@ -147,7 +155,7 @@ async function ensurePostgres() {
     if (await portOpen(PG.port)) fail(`port ${PG.port} is in use by another process; set SEED_PG_PORT`)
     // Data in tmpfs: no volume left behind, nothing written to the Docker VM disk.
     run('docker', ['run', '-d', '--name', PG.container, '--memory', '384m',
-      '--tmpfs', '/var/lib/postgresql/data:rw,size=128m', '-p', `127.0.0.1:${PG.port}:5432`,
+      '--tmpfs', '/var/lib/postgresql/data:rw,size=128m', '-p', `${BIND}:${PG.port}:5432`,
       '-e', `POSTGRES_USER=${PG.user}`, '-e', `POSTGRES_PASSWORD=${PG.password}`, '-e', `POSTGRES_DB=${PG.db}`, PG.image])
   } else if (state.stdout.trim() !== 'true') {
     run('docker', ['start', PG.container])
@@ -340,7 +348,7 @@ async function seed() {
 
 async function stop() {
   for (const name of ['git-daemon', 'model-stub']) {
-    const pid = pidAlive(join(DIR, `${name}.pid`))
+    const pid = helperPid(name)
     if (pid) process.kill(pid)
     rmSync(join(DIR, `${name}.pid`), { force: true })
   }

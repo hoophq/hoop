@@ -48,7 +48,7 @@ export function completion(request) {
   }
 }
 
-function serve(port) {
+function serve(port, host) {
   const server = createServer((req, res) => {
     const send = (status, body) => {
       res.writeHead(status, { 'content-type': 'application/json' })
@@ -68,7 +68,7 @@ function serve(port) {
       }
     })
   })
-  server.listen(port, '127.0.0.1', () => console.log(`model-stub: listening on 127.0.0.1:${port}`))
+  server.listen(port, host, () => console.log(`model-stub: listening on ${host}:${port}`))
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) serve(Number(process.argv[2] || 18781))
+if (import.meta.url === pathToFileURL(process.argv[1]).href) serve(Number(process.argv[2] || 18781), process.argv[3] || '127.0.0.1')

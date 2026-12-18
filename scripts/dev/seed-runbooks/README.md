@@ -14,7 +14,8 @@ make seed-dev-runbooks
 
 It needs Node 20+, git, Docker and a gateway with `AUTH_METHOD=local`. It
 writes through the API only. It was run on the sandbox; on `make run-dev`
-(untested), set the `SEED_*_HOST` variables to `host.docker.internal`. Any license
+(untested), set the `SEED_*_HOST` variables to `host.docker.internal`; on Docker
+Engine for Linux, also `SEED_BIND=0.0.0.0`. Any license
 works: the seed uses one access request rule and one Jira template, the OSS
 limits.
 
@@ -39,6 +40,7 @@ keeps running.
 | `SEED_DIR` | `$TMPDIR/hoop-seed-runbooks` | Bare repositories, pid files, `model-stub.log`. |
 | `SEED_GIT_PORT`, `SEED_MODEL_PORT`, `SEED_PG_PORT` | `19418`, `18781`, `25491` | Host ports. |
 | `SEED_GIT_HOST`, `SEED_MODEL_HOST`, `SEED_PG_HOST` | `127.0.0.1` | The host as the gateway (git, model) and the agent (Postgres) reach it. Use `host.docker.internal` for `make run-dev`. |
+| `SEED_BIND` | `127.0.0.1` | The address the git daemon, the stub model and Postgres listen on. Docker Desktop reaches `127.0.0.1` through `host.docker.internal`; Docker Engine for Linux needs `0.0.0.0`, which opens them to your network. |
 | `ADMIN_USERNAME`, `AUDITOR_USERNAME` | `admin`, `auditor` | The gateway's admin and auditor groups. |
 | `JIRA_URL`, `JIRA_USER`, `JIRA_API_TOKEN`, `JIRA_PROJECT_KEY`, `JIRA_REQUEST_TYPE_ID` | none | All five tie `seed-rb-jira` to the Jira issue template `seed-rb-jira`. |
 
