@@ -150,7 +150,15 @@ type Event struct {
 
 	// Metadata carries deployment-specific fields.
 	Metadata map[string]string `json:"metadata,omitempty"`
+
+	// redactedMessage replaces Message under RedactStatements. SinkOptions
+	// clears it, so no sink stores or sends it.
+	redactedMessage string
 }
+
+// SetRedactedMessage sets the text a sink that redacts statements records in
+// place of Message. Empty keeps Message.
+func (ev *Event) SetRedactedMessage(msg string) { ev.redactedMessage = msg }
 
 // Sink persists events.
 //

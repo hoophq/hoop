@@ -1,11 +1,13 @@
 package gate_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/hoophq/hoop/sidecar/audit"
 	"github.com/hoophq/hoop/sidecar/gate"
 	"github.com/hoophq/hoop/sidecar/inspect"
 	"github.com/hoophq/hoop/sidecar/policy"
@@ -36,6 +38,50 @@ func assertDetailOnlyOnTheDecision(t *testing.T, d gate.Decision, sink *recordin
 		}
 		if strings.Contains(string(b), "WHERE clause") {
 			t.Errorf("the audit trail carries the detail: %s", b)
+		}
+	}
+}
+
+type modelTitlePolicy struct{}
+
+func (modelTitlePolicy) Evaluate(inspect.Statement) policy.Verdict {
+	v := policy.Deny("risky", "Deletes every order of acme")
+	v.RedactedMessage = "refused by risk analysis"
+	return v
+}
+
+// The client gets the model's title; a trail that redacts statements gets
+// the redacted message in its place, and one that does not keeps the title.
+func TestTheRedactedMessageReplacesTheTitleOnlyInARedactingTrail(t *testing.T) {
+	for _, tc := range []struct {
+		redact bool
+		want   string
+	}{{true, "refused by risk analysis"}, {false, "Deletes every order of acme"}} {
+		var buf bytes.Buffer
+		g, err := gate.New(newSession(), gate.Config{Protocol: inspect.Postgres, Policy: modelTitlePolicy{},
+			Audit: audit.NewJSONLSink(&buf, audit.SinkOptions{RedactStatements: tc.redact})})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		d := g.Request(context.Background(), pgQuery("DELETE FROM orders WHERE customer = 'acme'"))
+		if d.Allowed || d.Message != "Deletes every order of acme" {
+			t.Errorf("redact %t: Decision Allowed %v, Message %q; want the title", tc.redact, d.Allowed, d.Message)
+		}
+		var violation map[string]any
+		for line := range strings.Lines(buf.String()) {
+			var ev map[string]any
+			if err := json.Unmarshal([]byte(line), &ev); err != nil {
+				t.Fatal(err)
+			}
+			if ev["kind"] == string(audit.KindViolation) {
+				violation = ev
+			}
+		}
+		if violation == nil {
+			t.Fatalf("redact %t: no violation recorded:\n%s", tc.redact, buf.String())
+		}
+		if violation["message"] != tc.want {
+			t.Errorf("redact %t: trail message = %v, want %q", tc.redact, violation["message"], tc.want)
 		}
 	}
 }
