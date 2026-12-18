@@ -104,6 +104,78 @@ describe('PUT /serverconfig/auth matches the CLJS page', () => {
     expect(await save()).toEqual(fixture('advanced-roles'))
   })
 
+  const fillOidc = () => {
+    store().setOidcField('clientId', 'c1')
+    store().setOidcField('clientSecret', 's1')
+    store().setOidcField('issuerUrl', 'https://idp.example.com')
+  }
+
+  it('custom scopes', async () => {
+    await open()
+    store().setAuthMethod('identity-provider')
+    store().setProvider('other')
+    fillOidc()
+    store().setOidcField('scopes', ['groups', 'offline_access'])
+    expect(await save()).toEqual(fixture('scopes-custom'))
+  })
+
+  it('PingFederate, then Okta', async () => {
+    await open()
+    store().setAuthMethod('identity-provider')
+    store().setProvider('pingfederate')
+    store().setProvider('okta')
+    fillOidc()
+    expect(await save()).toEqual(fixture('ping-then-okta'))
+  })
+
+  it('OIDC, then SAML, then OIDC', async () => {
+    await open()
+    store().setAuthMethod('identity-provider')
+    store().setProvider('okta')
+    fillOidc()
+    store().setProtocol('saml')
+    store().setSamlField('idpMetadataUrl', 'https://idp.example.com/saml/metadata')
+    store().setProtocol('oidc')
+    expect(await save()).toEqual(fixture('oidc-saml-oidc'))
+  })
+
+  it('an identity provider, then local, keeps the provider name', async () => {
+    await open()
+    store().setAuthMethod('identity-provider')
+    store().setProvider('okta')
+    store().setOidcField('clientId', 'c1')
+    store().setAuthMethod('local')
+    expect(await save()).toEqual(fixture('idp-then-local'))
+  })
+
+  it('a federated token, then a client secret', async () => {
+    await open()
+    store().setAuthMethod('identity-provider')
+    store().setProvider('azure')
+    store().setClientAuth('federated-token')
+    store().setClientAuth('secret')
+    fillOidc()
+    expect(await save()).toEqual(fixture('federated-then-secret'))
+  })
+
+  it('a cleared SAML groups claim stays empty', async () => {
+    await open()
+    store().setAuthMethod('identity-provider')
+    store().setProtocol('saml')
+    store().setProvider('okta')
+    store().setSamlField('idpMetadataUrl', 'https://idp.example.com/saml/metadata')
+    store().setSamlField('groupsClaim', 'x')
+    store().setSamlField('groupsClaim', '')
+    expect(await save()).toEqual(fixture('groups-cleared'))
+  })
+
+  it('cleared admin and auditor roles stay empty', async () => {
+    await open()
+    store().setField('adminRole', '')
+    store().setField('auditorRole', '')
+    expect(await save()).toEqual(fixture('roles-cleared'))
+  })
+
   it('a generated API key rides on the next save', async () => {
     await open()
     api.post.mockResolvedValueOnce({ data: { rollout_api_key: '<minted key>' } })
@@ -134,6 +206,29 @@ describe('rollout API key', () => {
     expect(await save()).not.toHaveProperty('rollout_api_key')
   })
 
+  it('a key generated in an earlier visit rides on the next save', async () => {
+    await open()
+    api.post.mockResolvedValueOnce({ data: { rollout_api_key: 'minted' } })
+    await store().generateApiKey()
+    await open({ ...FRESH, rollout_api_key: 'minted' })
+    expect(await save()).toMatchObject({ rollout_api_key: 'minted' })
+    expect(await save()).not.toHaveProperty('rollout_api_key')
+  })
+
+  it('stays saving until the config is read again, so a second confirm sends nothing', async () => {
+    await open()
+    let answer
+    api.get.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+    api.put.mockResolvedValueOnce({ data: {} })
+    const saving = store().save()
+    await vi.waitFor(() => expect(api.get).toHaveBeenCalledTimes(2))
+    expect(store().saving).toBe(true)
+    answer({ data: FRESH })
+    await saving
+    expect(store().saving).toBe(false)
+    expect(api.put).toHaveBeenCalledTimes(1)
+  })
+
   it('a pending key the gateway holds is not applied on a new visit', async () => {
     await open({ ...FRESH, api_key: 'current-key', rollout_api_key: 'pending-key' })
     expect(store().form.apiKey).toEqual({ secret: 'current-key', newlyGenerated: false })
@@ -160,6 +255,11 @@ describe('form state', () => {
 
   it('reads a saved SAML config back into the form', () => {
     const body = fixture('saml-google')
+    expect(buildAuthPayload(fromApi(body))).toEqual(body)
+  })
+
+  it('keeps an empty audience, groups claim and scopes of a saved config', () => {
+    const body = fixture('roundtrip-env-idp')
     expect(buildAuthPayload(fromApi(body))).toEqual(body)
   })
 

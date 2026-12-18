@@ -17,13 +17,18 @@ export const useAuthConfigStore = create((set, get) => {
     ...initial,
 
     // Every visit reads the gateway again, so an edit left unsaved is not shown as saved.
+    // A key generated in an earlier visit stays until a save carries it.
     // `silent` keeps the form on screen while it refreshes after a save.
     load: async ({ silent = false } = {}) => {
       const id = ++loadId
       if (!silent) set({ status: 'loading', error: null })
       try {
         const { data } = await authConfigService.get()
-        if (id === loadId) set({ status: 'ready', error: null, form: fromApi(data) })
+        if (id !== loadId) return
+        const form = fromApi(data)
+        const unsaved = get().form?.apiKey
+        if (unsaved?.newlyGenerated) form.apiKey = unsaved
+        set({ status: 'ready', error: null, form })
       } catch (err) {
         if (id === loadId && !silent) set({ status: 'error', error: errorMessage(err) })
       }
@@ -61,9 +66,11 @@ export const useAuthConfigStore = create((set, get) => {
       set({ saving: true })
       try {
         await authConfigService.update(buildAuthPayload(form))
-        set({ saving: false })
+        edit((f) => ({ ...f, apiKey: { ...f.apiKey, newlyGenerated: false } }))
         showSnackbar({ level: 'success', text: 'Authentication configuration saved.' })
+        // Still saving until the reload lands, so a second confirm cannot send the key again.
         await get().load({ silent: true })
+        set({ saving: false })
       } catch (err) {
         set({ saving: false })
         showSnackbar({
