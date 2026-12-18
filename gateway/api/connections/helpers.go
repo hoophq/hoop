@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -117,6 +118,19 @@ func coerceToAnyMap(src map[string]string) map[string]any {
 	return dst
 }
 
+// The columns are INT: a larger value fails on save.
+func validateReviewLimit(name string, v *int) error {
+	switch {
+	case v == nil:
+		return nil
+	case *v <= 0:
+		return fmt.Errorf("%s must be greater than 0 or null", name)
+	case *v > math.MaxInt32:
+		return fmt.Errorf("%s must be at most %d", name, math.MaxInt32)
+	}
+	return nil
+}
+
 func validatePatchConnectionRequest(req openapi.ConnectionPatch) error {
 	errors := []string{}
 	// TODO: deprecated
@@ -132,8 +146,11 @@ func validatePatchConnectionRequest(req openapi.ConnectionPatch) error {
 		return fmt.Errorf("%s", strings.Join(errors, "; "))
 	}
 
-	if v := req.MinReviewApprovals.Value; v != nil && *v <= 0 {
-		return fmt.Errorf("min approvals must be greater than 0 or null")
+	if err := validateReviewLimit("min approvals", req.MinReviewApprovals.Value); err != nil {
+		return err
+	}
+	if err := validateReviewLimit("access max duration", req.AccessMaxDuration.Value); err != nil {
+		return err
 	}
 
 	if req.ConnectionTags != nil && len(*req.ConnectionTags) > apivalidation.MaxTags {

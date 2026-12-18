@@ -15921,6 +15921,7 @@ const docTemplate = `{
                 "access_max_duration": {
                     "description": "Maximum duration in seconds for JIT access sessions on this connection. Null clears it.",
                     "type": "integer",
+                    "x-nullable": true,
                     "example": 3600
                 },
                 "access_mode_connect": {
@@ -16038,6 +16039,7 @@ const docTemplate = `{
                 "min_review_approvals": {
                     "description": "Minimum number of approvals required to execute this connection. Null clears it.",
                     "type": "integer",
+                    "x-nullable": true,
                     "example": 2
                 },
                 "redact_types": {

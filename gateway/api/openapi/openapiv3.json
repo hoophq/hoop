@@ -2616,6 +2616,7 @@
           "access_max_duration": {
             "description": "Maximum duration in seconds for JIT access sessions on this connection. Null clears it.",
             "example": 3600,
+            "nullable": true,
             "type": "integer"
           },
           "access_mode_connect": {
@@ -2733,6 +2734,7 @@
           "min_review_approvals": {
             "description": "Minimum number of approvals required to execute this connection. Null clears it.",
             "example": 2,
+            "nullable": true,
             "type": "integer"
           },
           "redact_types": {

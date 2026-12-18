@@ -49,7 +49,20 @@ func TestPatchSavesReviewSettings(t *testing.T) {
 	patch(`{"min_review_approvals":null,"force_approve_groups":[],"access_max_duration":null}`)
 	assert.Equal(t, reviewColumns{nil, nil, ""}, readReviewColumns(t, "conn-r"), "null and [] clear")
 
-	rec = callAsOrgA(Patch, http.MethodPatch, "/api/connections/conn-r", `{"min_review_approvals":0}`, nameParam)
-	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
-	assert.JSONEq(t, `{"message":"min approvals must be greater than 0 or null"}`, rec.Body.String())
+	patch(`{"min_review_approvals":2147483647,"access_max_duration":2147483647}`)
+	assert.Equal(t, reviewColumns{intPtr(2147483647), intPtr(2147483647), ""}, readReviewColumns(t, "conn-r"))
+
+	for body, msg := range map[string]string{
+		`{"min_review_approvals":0}`:          "min approvals must be greater than 0 or null",
+		`{"min_review_approvals":2147483648}`: "min approvals must be at most 2147483647",
+		`{"access_max_duration":0}`:           "access max duration must be greater than 0 or null",
+		`{"access_max_duration":-60}`:         "access max duration must be greater than 0 or null",
+		`{"access_max_duration":2147483648}`:  "access max duration must be at most 2147483647",
+	} {
+		rec = callAsOrgA(Patch, http.MethodPatch, "/api/connections/conn-r", body, nameParam)
+		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, body)
+		assert.JSONEq(t, `{"message":"`+msg+`"}`, rec.Body.String(), body)
+	}
+	assert.Equal(t, reviewColumns{intPtr(2147483647), intPtr(2147483647), ""}, readReviewColumns(t, "conn-r"),
+		"a refused PATCH keeps the stored value")
 }
