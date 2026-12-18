@@ -60,7 +60,8 @@ type SinkOptions struct {
 	// covers every field that carries request CONTENT rather than the
 	// resource identity: Body, Target and each Query value are
 	// fingerprinted; Method, Path, Resource and Host stay. The analyzer's
-	// reasoning is dropped.
+	// reasoning is dropped, and its title as a deny message is replaced
+	// (Event.SetRedactedMessage).
 	//
 	// Some shops cannot store query text at all, because literals embed the
 	// very PII the database is regulated for. A fingerprint still answers
@@ -112,7 +113,12 @@ func (o SinkOptions) apply(ev Event) Event {
 	// A line carrying a local offset silently interleaves wrong.
 	ev.Timestamp = ev.Timestamp.UTC()
 
+	redactedMessage := ev.redactedMessage
+	ev.redactedMessage = ""
 	if o.RedactStatements {
+		if redactedMessage != "" {
+			ev.Message = redactedMessage
+		}
 		// Fingerprint the ORIGINAL text, before any truncation. Hashing the
 		// truncated form would make the fingerprint depend on
 		// MaxStatementBytes, so raising the limit would break correlation

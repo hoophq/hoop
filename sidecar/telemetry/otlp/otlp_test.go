@@ -320,6 +320,34 @@ func TestEventsAreRedactedByDefault(t *testing.T) {
 	}
 }
 
+// The default export fingerprints the statement, so the model's title as a
+// deny message gives way to the redacted message too.
+func TestTheDefaultExportReplacesTheModelDenyMessage(t *testing.T) {
+	for _, tc := range []struct {
+		statementText bool
+		want          string
+	}{{false, "refused by risk analysis"}, {true, "Deletes every order of acme"}} {
+		rcv := newReceiver(t)
+		cfg := httpConfig(rcv.srv.URL)
+		cfg.Events = &telemetry.EventsConfig{Enabled: true, StatementText: tc.statementText}
+		exp := mustNew(t, cfg)
+		ev := audit.Event{Kind: audit.KindViolation, Statement: "DELETE FROM orders WHERE customer = 'acme'",
+			Rule: "risky", Message: "Deletes every order of acme"}
+		ev.SetRedactedMessage("refused by risk analysis")
+		if err := exp.AuditSink(audit.SinkOptions{}).Write(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+		shutdown(t, exp)
+		recs := rcv.logRecords()
+		if len(recs) != 1 {
+			t.Fatalf("statement_text %t: got %d records, want 1", tc.statementText, len(recs))
+		}
+		if got := logAttrs(recs[0])["hoop.message"]; got != tc.want {
+			t.Errorf("statement_text %t: hoop.message = %q, want %q", tc.statementText, got, tc.want)
+		}
+	}
+}
+
 func TestEventsOffReturnsNoSink(t *testing.T) {
 	rcv := newReceiver(t)
 	exp := mustNew(t, httpConfig(rcv.srv.URL))

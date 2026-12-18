@@ -1445,6 +1445,7 @@ func (g *Gate) judge(ctx context.Context, stmt inspect.Statement, requests int) 
 
 	ev := audit.StatementEvent(
 		g.session(), stmt, !verdict.Denied, verdict.Rule, verdict.Message)
+	ev.SetRedactedMessage(verdict.RedactedMessage)
 	// An evaluator's annotations (the AI analyzer's risk level) ride
 	// onto the event here rather than through StatementEvent, because
 	// they belong to the VERDICT and not to the statement: the same

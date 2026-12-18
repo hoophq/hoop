@@ -810,8 +810,11 @@ func (e *Evaluator) EvaluateWith(stmt inspect.Statement, ec *policy.EvalContext)
 	v.Source = policy.SourceAnalyzer
 	v.Annotations = notes
 	v.Detail = e.blockDetail(c)
+	v.RedactedMessage = e.redactedDenyMessage(c)
 	return v
 }
+
+const refusedByRiskAnalysis = "refused by risk analysis"
 
 // denyMessage is the lane's message, else the model's title for the content
 // it read, else fixed text: a verdict cached from other values can quote them.
@@ -822,7 +825,16 @@ func (e *Evaluator) denyMessage(c classified) string {
 	case c.judgedTitle() != "":
 		return c.judgedTitle()
 	}
-	return "refused by risk analysis"
+	return refusedByRiskAnalysis
+}
+
+// redactedDenyMessage replaces denyMessage in a sink that redacts statements
+// when it is the model's title. Empty when denyMessage is already fixed text.
+func (e *Evaluator) redactedDenyMessage(c classified) string {
+	if e.cfg.Message != "" || c.judgedTitle() == "" {
+		return ""
+	}
+	return refusedByRiskAnalysis
 }
 
 // judgedTitle is the model's title for the content it read. A verdict cached
