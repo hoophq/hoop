@@ -51,9 +51,11 @@ export default function Toolbar({
             onChange={(e) => onSearch(e.currentTarget.value)}
             rightSection={
               search ? (
-                <ActionIcon variant="subtle" color="gray" size="xs" aria-label="Clear search" onClick={() => onSearch('')}>
-                  <X size={14} />
-                </ActionIcon>
+                <Tooltip label="Clear search">
+                  <ActionIcon variant="subtle" color="gray" size="xs" aria-label="Clear search" onClick={() => onSearch('')}>
+                    <X size={14} />
+                  </ActionIcon>
+                </Tooltip>
               ) : null
             }
           />
