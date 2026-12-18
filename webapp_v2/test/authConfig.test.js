@@ -215,6 +215,15 @@ describe('rollout API key', () => {
     expect(await save()).not.toHaveProperty('rollout_api_key')
   })
 
+  it('drops a key from an earlier visit once the gateway holds another one', async () => {
+    await open()
+    api.post.mockResolvedValueOnce({ data: { rollout_api_key: 'minted' } })
+    await store().generateApiKey()
+    await open({ ...FRESH, api_key: 'current-key', rollout_api_key: 'newer' })
+    expect(store().form.apiKey).toEqual({ secret: 'current-key', newlyGenerated: false })
+    expect(await save()).not.toHaveProperty('rollout_api_key')
+  })
+
   it('stays saving until the config is read again, so a second confirm sends nothing', async () => {
     await open()
     let answer

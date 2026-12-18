@@ -17,7 +17,7 @@ export const useAuthConfigStore = create((set, get) => {
     ...initial,
 
     // Every visit reads the gateway again, so an edit left unsaved is not shown as saved.
-    // A key generated in an earlier visit stays until a save carries it.
+    // A key generated in an earlier visit stays while the gateway still holds it as pending.
     // `silent` keeps the form on screen while it refreshes after a save.
     load: async ({ silent = false } = {}) => {
       const id = ++loadId
@@ -27,7 +27,7 @@ export const useAuthConfigStore = create((set, get) => {
         if (id !== loadId) return
         const form = fromApi(data)
         const unsaved = get().form?.apiKey
-        if (unsaved?.newlyGenerated) form.apiKey = unsaved
+        if (unsaved?.newlyGenerated && unsaved.secret === data.rollout_api_key) form.apiKey = unsaved
         set({ status: 'ready', error: null, form })
       } catch (err) {
         if (id === loadId && !silent) set({ status: 'error', error: errorMessage(err) })
