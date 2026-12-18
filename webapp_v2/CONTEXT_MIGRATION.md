@@ -72,7 +72,7 @@ with `<ByRuleTraffic>`. See `CLAUDE.md`, "Routing, gates and roles".
 | `/sidecars`, `/sidecars/connect`, `/sidecars/new`, `/sidecars/:id` | React | Done — control plane fleet on `/api/sidecars` (list, connect/create wizard with the one-time token, details) |
 | `/reviews`, `/reviews/:sessionId` | React | Placeholder (control plane page; `NotImplemented`) |
 | `/organization/users` | React | Done — with free-form groups |
-| `/sessions` | React (`experimental.sessions_react`, on by default; off → CLJS) | Done (DES-261) — source and verdict per row, filters in the URL. No ID search or Workflow filter yet |
+| `/sessions`, `/sessions/:id`, `/sessions/filtered`, `/workflows/:correlationId` | React (`experimental.sessions_react`, on by default; off → CLJS) | Done (DES-261, ENG-939) — `/sessions/:id` is the list with the Session Details modal open |
 | `/login` | React | Done |
 | `/register`, `/signup` | React | Redirect to `/setup` |
 | `/setup` | React | Done (first admin; `/login` once the instance has a user) |
@@ -157,8 +157,7 @@ with `<ByRuleTraffic>`. See `CLAUDE.md`, "Routing, gates and roles".
 ### All CLJS Routes (what still lives in the old app)
 
 ```
-/sessions (with experimental.sessions_react off), /sessions/filtered, /sessions/:id
-/workflows/:correlation-id
+/sessions, /sessions/filtered, /sessions/:id, /workflows/:correlation-id (only with experimental.sessions_react off)
 /provisioning
 /features/machine-identities/*   (decision gate vs React /ai-agents-identities)
 /integrations/authentication
