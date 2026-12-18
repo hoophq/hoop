@@ -415,13 +415,8 @@ where
     }
     .into();
     let service_principal_name = format!("TERMSRV/{server_name}");
-    let protocol_config: Box<dyn sspi::negotiate::ProtocolConfig> =
-        Box::<sspi::ntlm::NtlmConfig>::default();
-    let client_mode = sspi::credssp::ClientMode::Negotiate(sspi::NegotiateConfig {
-        protocol_config,
-        package_list: None,
-        client_computer_name: server_name,
-    });
+    // The client mode ironrdp-connector 0.12 picks without a Kerberos config.
+    let client_mode = sspi::credssp::ClientMode::Ntlm(sspi::ntlm::NtlmConfig::default());
     let mut client = sspi::credssp::CredSspClient::new(
         server_public_key,
         credentials,
@@ -445,7 +440,7 @@ where
             sspi::credssp::ClientState::FinalMessage(response) => (response, true),
         };
         buf.clear();
-        let response_len = usize::from(response.buffer_len());
+        let response_len = usize::from(response.buffer_len().context("measure CredSSP request")?);
         response
             .encode_ts_request(buf.unfilled_to(response_len))
             .context("encode CredSSP request")?;
@@ -961,10 +956,11 @@ mod credssp_tests {
                 let Some(request) = sequence.decode_client_message(&pdu)? else {
                     break;
                 };
-                let state = sequence.process_ts_request(request);
+                // NTLM only, so the generator never asks for the network.
+                let state = sequence.process_ts_request(request).resolve_to_result();
                 buf.clear();
-                if let Some(response_len) = sequence.handle_process_result(state, &mut buf)?.size()
-                {
+                let (written, _) = sequence.handle_process_result(state, &mut buf)?;
+                if let Some(response_len) = written.size() {
                     server_framed.write_all(&buf[..response_len]).await?;
                 }
             }
