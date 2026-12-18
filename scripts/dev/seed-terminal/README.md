@@ -75,7 +75,7 @@ started it. The gateway keeps running, and the roles show offline.
 What it does:
 
 1. Logs in as the seed admin, upserts the users, and turns
-   `experimental.agents` on, and `experimental.terminal_react` when the
+   `experimental.agents` on, and `experimental.new_web_terminal` when the
    gateway's build has it.
 2. Starts the database containers, the agent container and the stub model,
    loads the fixtures, and waits for the agent to connect.

@@ -1,8 +1,8 @@
 import { useUserStore } from '@/stores/useUserStore'
 
-export const TERMINAL_REACT_FLAG = 'experimental.terminal_react'
+export const NEW_WEB_TERMINAL_FLAG = 'experimental.new_web_terminal'
 
-export const terminalReactEnabled = (state = useUserStore.getState()) =>
-  Boolean(state.featureFlags?.[TERMINAL_REACT_FLAG])
+export const newWebTerminalEnabled = (state = useUserStore.getState()) =>
+  Boolean(state.featureFlags?.[NEW_WEB_TERMINAL_FLAG])
 
-export const useTerminalReactEnabled = () => useUserStore(terminalReactEnabled)
+export const useNewWebTerminalEnabled = () => useUserStore(newWebTerminalEnabled)

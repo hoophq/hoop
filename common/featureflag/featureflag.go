@@ -222,8 +222,8 @@ var catalog = map[string]Flag{
 		Stability:   StabilityExperimental,
 		Components:  []Component{ComponentGateway},
 	},
-	"experimental.terminal_react": {
-		Name:        "experimental.terminal_react",
+	"experimental.new_web_terminal": {
+		Name:        "experimental.new_web_terminal",
 		Description: "Show the Web Terminal in the new web app. It runs scripts on a resource role or on many at once with Parallel Mode, browses the database schema and opens the session details in the new web app. When off, the previous Web Terminal shows.",
 		Default:     false,
 		Stability:   StabilityExperimental,

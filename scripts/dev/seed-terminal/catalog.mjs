@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { AGENTS_FLAG, PASSWORD } from '../seed-runbooks/catalog.mjs'
 
 export { AGENTS_FLAG, PASSWORD }
-export const TERMINAL_FLAG = 'experimental.terminal_react'
+export const TERMINAL_FLAG = 'experimental.new_web_terminal'
 export const REQUESTERS_GROUP = 'seed-term-requesters'
 export const APPROVERS_GROUP = 'seed-term-approvers'
 export const REVIEW_RULE = 'seed-term-review'

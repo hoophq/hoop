@@ -1,8 +1,8 @@
 import GatewayProtectedRoute from '@/components/GatewayProtectedRoute'
-import { useTerminalReactEnabled } from '@/modes/terminal'
+import { useNewWebTerminalEnabled } from '@/modes/terminal'
 
 function Pick({ react, cljs }) {
-  return useTerminalReactEnabled() ? react : cljs
+  return useNewWebTerminalEnabled() ? react : cljs
 }
 
 // The outer gate waits for the feature flags, so the CLJS Terminal never mounts
