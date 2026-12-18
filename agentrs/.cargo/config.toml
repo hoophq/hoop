@@ -1,0 +1,6 @@
+# hoop-rdp-guard comes from the private hoophq/libhoop repository. Fetching
+# with the git CLI uses the git configuration (url.<base>.insteadOf rewrites,
+# credential helpers, SSH agent) that CI and developer machines already have
+# for the private Go module.
+[net]
+git-fetch-with-cli = true

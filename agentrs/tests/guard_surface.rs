@@ -1,27 +1,19 @@
 //! The written contract for the guard boundary.
 //!
-//! `agentrs` reaches the RDP PII guard only through `crate::guard`, which is a
-//! re-export of the `hoop-rdp-guard` crate. Which crate that is depends on
-//! what `./libhoop` resolves to at build time: the OSS passthrough stub in
-//! `_libhoop/rdp-guard`, or the enterprise guard in `hoophq/libhoop`. Both
-//! must expose the same surface, or swapping one for the other stops being a
-//! build-time concern and becomes a compile error in whichever repository the
-//! drift was not introduced in.
+//! `agentrs` reaches the RDP PII guard only through `crate::guard`, a
+//! re-export of the `hoop-rdp-guard` crate in `hoophq/libhoop`, pinned in
+//! `Cargo.toml`. The two live in different repositories, so a change to the
+//! guard's public surface only shows up here when the pin is bumped. This file
+//! names every item agentrs depends on with its exact type, so argument types,
+//! return types, receivers and generic instantiation are all part of the
+//! assertion, and a bump that breaks the contract fails as one readable test
+//! instead of compile errors scattered through the transport.
 //!
-//! Nothing else checks that: the two crates live in different repositories and
-//! no build compiles them together. This file is the contract they both have
-//! to satisfy, and CI runs it under both flavors (`rust-test-oss` and
-//! `rust-test-enterprise`). Every item is named with its exact type, so
-//! argument types, return types, receivers and generic instantiation are all
-//! part of the assertion.
+//! The surface assertions call nothing. Behavior is tested where it lives:
+//! the hold-and-release pipeline in libhoop's `rdp-guard` suite. The two tests
+//! below cover only the delegation semantics the transport itself relies on.
 //!
-//! This is a compile-time test — it deliberately calls nothing. Behavior is
-//! tested where it lives: the stub's passthrough-and-refuse semantics in
-//! `_libhoop/rdp-guard`, the real hold-and-release pipeline in the enterprise
-//! crate. Asserting either here would only pass by accident of the other's
-//! environment.
-//!
-//! When adding to the boundary: add it here too, and to both crates.
+//! When adding to the boundary: add it here too.
 
 use std::collections::HashMap;
 
@@ -42,7 +34,7 @@ fn surface() {
 
     // Build-time marker: whether an enforcement engine was linked at all.
     // Distinct from supports_pii_guard(), which is a runtime question about
-    // endpoints. Release builds assert this via --features require-enforcement.
+    // endpoints.
     let _: bool = guard::ENFORCEMENT_AVAILABLE;
 
     // Resolution: Ok(None) = unguarded, Err = fail closed. Never a silent
@@ -50,8 +42,7 @@ fn surface() {
     let _: fn(&HashMap<String, String>, &str) -> anyhow::Result<Option<guard::GuardConfig>> =
         guard::GuardConfig::resolve;
 
-    // Guarded activation rewrites both halves of capability negotiation. The
-    // config receiver makes these operations unreachable in the OSS build.
+    // Guarded activation rewrites both halves of capability negotiation.
     let _: fn(&guard::GuardConfig, &[u8]) -> anyhow::Result<Option<Vec<u8>>> =
         guard::GuardConfig::pin_server_capability_frame;
     let _: fn(&guard::GuardConfig, &[u8]) -> anyhow::Result<Option<Vec<u8>>> =
@@ -87,11 +78,9 @@ async fn async_surface(gate: &guard::Gate, events: &mut guard::GateEvents) {
     let _: Option<guard::GateEvent> = guard::GateEvents::next(events).await;
 }
 
-/// The transport must never construct a guard the gateway did not ask for.
-///
-/// This is the one behavior that is identical in both crates and that the
-/// transport depends on: absent the `pii_guard` metadata key there is no
-/// delegation, so the session is proxied transparently rather than refused.
+/// The transport must never construct a guard the gateway did not ask for:
+/// absent the `pii_guard` metadata key there is no delegation, so the session
+/// is proxied transparently rather than refused.
 #[test]
 fn an_unrequested_guard_is_not_a_refusal() {
     let resolved = guard::GuardConfig::resolve(&HashMap::new(), "sid-surface")
@@ -103,7 +92,7 @@ fn an_unrequested_guard_is_not_a_refusal() {
 }
 
 /// `guard_requested` and `GuardConfig::resolve` must agree about what counts
-/// as delegation, in both crates. If they disagree, a delegated session can be
+/// as delegation. If they disagree, a delegated session can be
 /// forwarded unguarded — the exact bypass the capability handshake exists to
 /// prevent.
 #[test]
@@ -120,8 +109,8 @@ fn delegation_detection_agrees_with_resolution() {
         "the wire constant must be the key resolve() keys off"
     );
 
-    // Delegated. Either the guard is built (enterprise, endpoints configured)
-    // or the session is refused (stub always; enterprise without endpoints).
+    // Delegated. Either the guard is built (endpoints configured) or the
+    // session is refused (endpoints missing).
     // The one outcome that must never happen is Ok(None) — that would drop the
     // guard silently and proxy the session in the clear.
     match guard::GuardConfig::resolve(&metadata, "sid-surface") {

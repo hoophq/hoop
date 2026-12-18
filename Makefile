@@ -42,17 +42,14 @@ LDFLAGS := "-s -w \
 # scripts/dev/run.sh sets HOOP_RS_OUT for HOOPDEV_SLOT > 0, so that slots do not share one binary.
 HOOP_RS_OUT ?= ${HOME}/.hoop/bin/hoop_rs
 
-# libhoop-ensure, not libhoop-map: agentrs takes a Cargo path dependency on
-# ../libhoop/rdp-guard (the swappable PII guard crate), and an unresolvable
-# path dependency is a hard error rather than a warning, so ./libhoop must
-# exist before any cargo invocation. It must NOT be reset to the stub though:
-# scripts/dev/run.sh symlinks an enterprise libhoop and THEN calls
-# build-dev-rust, and libhoop-map's `rm libhoop` succeeds against a symlink,
-# so depending on it here would silently downgrade every enterprise dev build
-# to the stub.
-build-dev-rust: libhoop-ensure
+# cross builds inside a container that has no credentials for the private
+# hoophq/libhoop repository (agentrs's hoop-rdp-guard dependency), so fetch on
+# the host first: cross mounts the host's CARGO_HOME, and cargo does not
+# refetch a locked git revision it already has.
+build-dev-rust:
 	# since we are in osx machine cross needs to be used to build linux binary because some crypto libs does not have cross compilation
 	echo "Building hoop_rs for dev"
+	cd agentrs && cargo fetch --locked
 	cd agentrs && cross build --release --target aarch64-unknown-linux-gnu
 	mkdir -p $(patsubst %/,%,$(dir ${HOOP_RS_OUT}))
 	cp agentrs/target/aarch64-unknown-linux-gnu/release/agentrs ${HOOP_RS_OUT}
@@ -135,12 +132,6 @@ build-dev-webapp:
 #   go work edit -dropreplace github.com/hoophq/libhoop
 libhoop-dev:
 	go work edit -replace github.com/hoophq/libhoop=./libhoop
-
-# Ensure ./libhoop merely EXISTS, defaulting to the stub. Unlike libhoop-map
-# this never replaces an enterprise checkout or a dev symlink, which is what
-# a Cargo path dependency needs: presence, not a particular flavor.
-libhoop-ensure:
-	@test -e libhoop || ln -s _libhoop libhoop
 
 # Generate WASM module for RDP parser
 generate-wasm:
@@ -269,21 +260,14 @@ test-sidecar-e2e-oracle21:
 		SIDECAR_E2E_ORACLE_CLIENT_IMAGE=gvenzl/oracle-free:23-slim-faststart \
 		go test -tags integration -v -timeout 20m -count=1 -run 'TestOracleThick' ./...
 
-# Rust tests for the agent and the swappable PII guard crate.
+# Rust tests for the agent.
 #
-# agentrs/tests/guard_surface.rs is the important one: it type-checks the
-# in-tree guard seam (agentrs/src/guard.rs) against the hoop-rdp-guard crate
-# resolved through the libhoop symlink. Nothing else compiles the two
-# together, so without this a signature change on either side would only
-# surface when the guard implementation is swapped — in whichever repository
-# the drift was not introduced in.
-#
-# Run it under BOTH flavors. Against _libhoop it proves the OSS stub still
-# satisfies every consumer; against a hoophq/libhoop checkout it proves the
-# enterprise crate does.
-test-rust: libhoop-ensure
-	cd agentrs && cargo test --all-targets
-	cd libhoop/rdp-guard && cargo test
+# agentrs/tests/guard_surface.rs is the contract with the RDP PII guard: it
+# type-checks the seam (agentrs/src/guard.rs) against the hoop-rdp-guard crate
+# pinned from hoophq/libhoop, so a pin bump that changes the guard's surface
+# fails here. The guard's own suite runs in libhoop's CI.
+test-rust:
+	cd agentrs && cargo test --locked --all-targets
 
 # End-to-end check of the agent's RDP plumbing against a real RDP server.
 #
@@ -301,11 +285,13 @@ test-rust: libhoop-ensure
 #      Bitmap updates. That is the only update path the redaction rewriter
 #      handles; SurfaceCommands/RemoteFX bypass it entirely.
 #
-# Needs Docker. Does NOT need the enterprise libhoop, a GPU, OCR or Presidio:
-# this covers transport, not detection. And FreeRDP's NLA is not Microsoft's,
-# so it validates the plumbing rather than Windows-specific CredSSP behavior.
+# Needs Docker and the credentials every agentrs build needs for the pinned
+# hoophq/libhoop guard crate. Does NOT need a GPU, OCR or Presidio: no guard
+# is delegated, so this covers transport, not detection. And FreeRDP's NLA is
+# not Microsoft's, so it validates the plumbing rather than Windows-specific
+# CredSSP behavior.
 RDP_TESTSERVER_PORT ?= 33389
-test-rdp-plumbing: libhoop-ensure
+test-rdp-plumbing:
 	docker build -q -t hoop-rdp-testserver scripts/dev/rdp-testserver
 	@# One shell for create + run + assert, with the cleanup trap installed BEFORE
 	@# the container exists. Installing it after `docker run` leaks the container
@@ -415,30 +401,19 @@ merge-artifacts:
 	./scripts/merge-artifacts.sh
 
 # Build all Darwin Rust binaries (for CI) - uses GOOS/GOARCH
-build-rust-darwin-all: libhoop-ensure
+build-rust-darwin-all:
 	GOOS=darwin GOARCH=amd64 $(MAKE) build-rust-single RUST_TARGET=x86_64-apple-darwin
 	GOOS=darwin GOARCH=arm64 $(MAKE) build-rust-single RUST_TARGET=aarch64-apple-darwin
 	test "$$(lipo -archs dist/binaries/darwin_amd64/hoop_rs)" = x86_64
 	test "$$(lipo -archs dist/binaries/darwin_arm64/hoop_rs)" = arm64
 # Build all Linux Rust binaries (for CI) - uses GOOS/GOARCH
-build-rust-linux-all: libhoop-ensure
+build-rust-linux-all:
 	GOOS=linux GOARCH=amd64 $(MAKE) build-rust-single
 	GOOS=linux GOARCH=arm64 $(MAKE) build-rust-single
 
-# Build single Rust binary using GOOS/GOARCH variables.
-#
-# RUST_FEATURES defaults to require-enforcement so a release cannot be built
-# against the OSS guard stub: without a hoophq/libhoop checkout at ./libhoop,
-# libhoop-ensure resolves the guard to the passthrough stub and this build
-# would otherwise succeed and ship an agent that silently never enforces.
-# The failure is a compile error (see agentrs/src/guard.rs).
-#
-# OSS builds that intentionally have no enforcement engine override it:
-#   RUST_FEATURES= make build-rust-single
-RUST_FEATURES ?= require-enforcement
-build-rust-single: build-empty-folder libhoop-ensure
-	cd agentrs && cargo build --release --target ${RUST_TARGET} \
-	  $(if $(RUST_FEATURES),--features $(RUST_FEATURES),) && \
+# Build single Rust binary using GOOS/GOARCH variables
+build-rust-single: build-empty-folder
+	cd agentrs && cargo build --release --target ${RUST_TARGET} && \
 	cp target/${RUST_TARGET}/release/agentrs ../dist/binaries/${GOOS}_${GOARCH}/hoop_rs
 
 build-empty-folder:
@@ -641,4 +616,4 @@ gcp-marketplace-sidecar-publish:
 gcp-marketplace-sidecar-test:
 	VERSION=$(VERSION) DIST_FOLDER=$(abspath $(DIST_FOLDER)) ./scripts/gcp-marketplace/sidecar.sh test
 
-.PHONY: libhoop-ensure test-rdp-plumbing test-rust test-parity test-twins test-twins-scenario test-twins-browser twins-up twins-down run-dev run-dev-control-plane run-dev-postgres seed-dev-sessions test-seed-sessions seed-dev-resources seed-dev-resources-empty test-seed-resources seed-dev-runbooks test-seed-runbooks build-dev-webapp test-oss test-unit test test-sidecar-plugins prepare-mssql-jdbc test-integration test-transport test-gateway test-gateway-pglite test-standalone test-standalone-e2e test-controlplane-readonly test-sidecar-compat test-gateway-pglite generate-openapi-docs build-go build-dev-client build-webapp build-helm-chart build-gateway-bundle extract-webapp publish release-s3 release-s3-latest release-s3-cf-templates-latest release-s3-cf-templates-latest swag-fmt build-rust-darwin-all build-rust-linux-all build-rust-single build-empty-folder build-dev-rust install-rust merge-artifacts generate-wasm build-hsh-tunneld build-hsh-tunneld-all build-release-checksums stage-release-scripts
+.PHONY: test-rdp-plumbing test-rust test-parity test-twins test-twins-scenario test-twins-browser twins-up twins-down run-dev run-dev-control-plane run-dev-postgres seed-dev-sessions test-seed-sessions seed-dev-resources seed-dev-resources-empty test-seed-resources seed-dev-runbooks test-seed-runbooks build-dev-webapp test-oss test-unit test test-sidecar-plugins prepare-mssql-jdbc test-integration test-transport test-gateway test-gateway-pglite test-standalone test-standalone-e2e test-controlplane-readonly test-sidecar-compat test-gateway-pglite generate-openapi-docs build-go build-dev-client build-webapp build-helm-chart build-gateway-bundle extract-webapp publish release-s3 release-s3-latest release-s3-cf-templates-latest release-s3-cf-templates-latest swag-fmt build-rust-darwin-all build-rust-linux-all build-rust-single build-empty-folder build-dev-rust install-rust merge-artifacts generate-wasm build-hsh-tunneld build-hsh-tunneld-all build-release-checksums stage-release-scripts

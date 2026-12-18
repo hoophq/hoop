@@ -84,10 +84,6 @@ deploy/docker-compose/hoopdata/zitadel-admin-sa.json
 
 # rust build
 target/
-# The OSS guard stub is a library consumed as a path dependency, so its own
-# lockfile is meaningless — agentrs/Cargo.lock is the one that matters. It
-# only appears when the crate is built standalone (make test-rust).
-_libhoop/rdp-guard/Cargo.lock
 webapp/resources/public/data/connections-metadata.json
 # .claude/ is versioned team config (settings, skills, agents, hooks) — only
 # per-engineer state stays ignored

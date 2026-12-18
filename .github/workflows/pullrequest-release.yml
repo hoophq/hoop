@@ -28,48 +28,7 @@ env:
   DOCKER_BUILD_CHECKS_ANNOTATIONS: "false"
 
 jobs:
-  resolve-libhoop:
-    name: Resolve libhoop Revision
-    runs-on: ubuntu-latest
-    outputs:
-      sha: ${{ steps.resolve.outputs.sha }}
-
-    steps:
-      - name: Checkout libhoop default branch
-        uses: actions/checkout@v3
-        with:
-          repository: hoophq/libhoop
-          token: ${{ secrets.GH_TOKEN }}
-
-      # Cross-repository changes use the same branch name in Hoop and libhoop.
-      # Pin the paired branch when present; unrelated PRs use the default branch.
-      - name: Resolve paired libhoop revision
-        id: resolve
-        env:
-          HOOP_HEAD_REF: ${{ github.head_ref }}
-        run: |
-          set -euo pipefail
-          set +e
-          paired_ref="$(git ls-remote --exit-code --heads origin "refs/heads/${HOOP_HEAD_REF}")"
-          status=$?
-          set -e
-
-          case "${status}" in
-            0)
-              sha="${paired_ref%%[[:space:]]*}"
-              ;;
-            2)
-              sha="$(git rev-parse HEAD)"
-              ;;
-            *)
-              exit "${status}"
-              ;;
-          esac
-
-          echo "sha=${sha}" >> "${GITHUB_OUTPUT}"
-
   build-rust-darwin:
-    needs: resolve-libhoop
     # Intel: arm64 Mac runners are scarce (2026-12), and jobs were cancelled in the queue.
     runs-on: macos-26-intel
     name: Build Darwin Rust Binaries
@@ -78,13 +37,13 @@ jobs:
       - name: Checkout Hoop
         uses: actions/checkout@v7
 
-      - name: Checkout libhoop
-        uses: actions/checkout@v3
-        with:
-          repository: hoophq/libhoop
-          path: "./libhoop"
-          token: ${{ secrets.GH_TOKEN }}
-          ref: ${{ needs.resolve-libhoop.outputs.sha }}
+      # agentrs links the RDP PII guard from the private hoophq/libhoop
+      # repository; cargo fetches it with the git CLI, which applies this
+      # rewrite.
+      - name: Authenticate private crates
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: git config --global url."https://x-access-token:${GH_TOKEN}@github.com/hoophq/".insteadOf "https://github.com/hoophq/"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -124,19 +83,18 @@ jobs:
             name: Arm64
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-    needs: resolve-libhoop
 
     steps:
       - name: Checkout Hoop
         uses: actions/checkout@v7
 
-      - name: Checkout libhoop
-        uses: actions/checkout@v3
-        with:
-          repository: hoophq/libhoop
-          path: "./libhoop"
-          token: ${{ secrets.GH_TOKEN }}
-          ref: ${{ needs.resolve-libhoop.outputs.sha }}
+      # agentrs links the RDP PII guard from the private hoophq/libhoop
+      # repository; cargo fetches it with the git CLI, which applies this
+      # rewrite.
+      - name: Authenticate private crates
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: git config --global url."https://x-access-token:${GH_TOKEN}@github.com/hoophq/".insteadOf "https://github.com/hoophq/"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable

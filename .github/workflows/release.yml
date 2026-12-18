@@ -76,18 +76,13 @@ jobs:
       - name: Checkout Hoop
         uses: actions/checkout@v7
 
-      # REQUIRED, not optional. agentrs takes a Cargo path dependency on
-      # ../libhoop/rdp-guard for the RDP PII guard. Without this checkout
-      # libhoop-ensure resolves it to the OSS passthrough stub and the release
-      # would ship an agent that silently never enforces. build-rust-single
-      # passes --features require-enforcement so that becomes a compile error
-      # rather than a quiet downgrade, but the fix is to check libhoop out.
-      - name: Checkout libhoop
-        uses: actions/checkout@v3
-        with:
-          repository: hoophq/libhoop
-          path: "./libhoop"
-          token: ${{ secrets.GH_TOKEN }}
+      # agentrs links the RDP PII guard from the private hoophq/libhoop
+      # repository; cargo fetches it with the git CLI, which applies this
+      # rewrite.
+      - name: Authenticate private crates
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: git config --global url."https://x-access-token:${GH_TOKEN}@github.com/hoophq/".insteadOf "https://github.com/hoophq/"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -133,18 +128,13 @@ jobs:
       - name: Checkout Hoop
         uses: actions/checkout@v7
 
-      # REQUIRED, not optional. agentrs takes a Cargo path dependency on
-      # ../libhoop/rdp-guard for the RDP PII guard. Without this checkout
-      # libhoop-ensure resolves it to the OSS passthrough stub and the release
-      # would ship an agent that silently never enforces. build-rust-single
-      # passes --features require-enforcement so that becomes a compile error
-      # rather than a quiet downgrade, but the fix is to check libhoop out.
-      - name: Checkout libhoop
-        uses: actions/checkout@v3
-        with:
-          repository: hoophq/libhoop
-          path: "./libhoop"
-          token: ${{ secrets.GH_TOKEN }}
+      # agentrs links the RDP PII guard from the private hoophq/libhoop
+      # repository; cargo fetches it with the git CLI, which applies this
+      # rewrite.
+      - name: Authenticate private crates
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: git config --global url."https://x-access-token:${GH_TOKEN}@github.com/hoophq/".insteadOf "https://github.com/hoophq/"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
