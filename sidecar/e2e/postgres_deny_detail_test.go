@@ -102,6 +102,8 @@ func TestPostgresAnalyzerBlockSendsTheExplanationAsDetail(t *testing.T) {
 						t.Errorf("metadata %s carries the title: %q", k, v)
 					}
 				}
+			} else if ev.Statement != "DELETE FROM orders" {
+				t.Errorf("statement %q, want the text", ev.Statement)
 			}
 			if strings.Contains(logs.String(), "WHERE clause") {
 				t.Errorf("the process log carries the explanation:\n%s", logs.String())
