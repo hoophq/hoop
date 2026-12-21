@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Box, Group, Indicator, Title } from '@mantine/core'
 import { ChevronDown, Moon, PackagePlus, Play, Search, Sun, X } from 'lucide-react'
 import ActionIcon from '@/components/ActionIcon'
@@ -12,13 +12,38 @@ import classes from '../Runbooks.module.css'
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
 const RUN_SHORTCUT = isMac ? 'cmd + Enter' : 'ctrl + Enter'
 
-// As in CLJS: an icon that opens the field; the field closes on blur when empty.
+// As in CLJS: an icon opens the field, which closes on blur when empty.
+// Clear keeps the field and its focus; Escape clears it and returns focus to the icon.
 function SearchToggle({ value, onChange }) {
   const [open, setOpen] = useState(false)
-  if (!open && !value) {
+  const inputRef = useRef(null)
+  const iconRef = useRef(null)
+  const focusIcon = useRef(false)
+  const expanded = open || Boolean(value)
+
+  useEffect(() => {
+    if (expanded || !focusIcon.current) return
+    focusIcon.current = false
+    iconRef.current?.focus()
+  }, [expanded])
+
+  const clear = () => {
+    onChange('')
+    setOpen(true)
+    inputRef.current?.focus()
+  }
+
+  if (!expanded) {
     return (
       <Tooltip label="Search runbooks">
-        <ActionIcon variant="subtle" color="gray" size="sm" aria-label="Search runbooks" onClick={() => setOpen(true)}>
+        <ActionIcon
+          ref={iconRef}
+          variant="subtle"
+          color="gray"
+          size="sm"
+          aria-label="Search runbooks"
+          onClick={() => setOpen(true)}
+        >
           <Search size={16} />
         </ActionIcon>
       </Tooltip>
@@ -27,6 +52,7 @@ function SearchToggle({ value, onChange }) {
   return (
     <Box w={240}>
       <TextInput
+        ref={inputRef}
         autoFocus
         size="xs"
         aria-label="Search runbooks"
@@ -34,12 +60,18 @@ function SearchToggle({ value, onChange }) {
         value={value}
         onChange={(e) => onChange(e.currentTarget.value)}
         onBlur={() => setOpen(false)}
+        onKeyDown={(e) => {
+          if (e.key !== 'Escape') return
+          focusIcon.current = true
+          onChange('')
+          setOpen(false)
+        }}
         rightSectionWidth="var(--hoop-control-height-sm)"
         rightSectionPointerEvents={value ? 'all' : 'none'}
         rightSection={
           value ? (
             <Tooltip label="Clear search">
-              <ActionIcon variant="subtle" color="gray" size="xs" aria-label="Clear search" onClick={() => onChange('')}>
+              <ActionIcon variant="subtle" color="gray" size="xs" aria-label="Clear search" onClick={clear}>
                 <X size={14} />
               </ActionIcon>
             </Tooltip>
