@@ -51,7 +51,7 @@ AGENTRS_CARGO = $(if $(RUST_LIBHOOP),./cargo-libhoop,cargo --locked)
 
 # Links the stub: cross runs cargo in a container with no credentials for
 # hoophq/libhoop. For RDP masking build Dockerfile.localbuild with
-# --build-arg RUST_LIBHOOP=1.
+# --build-arg RUST_LIBHOOP=1 --secret id=gh_token,env=GH_TOKEN.
 build-dev-rust:
 	# since we are in osx machine cross needs to be used to build linux binary because some crypto libs does not have cross compilation
 	echo "Building hoop_rs for dev"

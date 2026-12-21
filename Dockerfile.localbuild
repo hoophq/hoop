@@ -11,7 +11,13 @@
 #
 # This is a DEV/LOCAL build aid; it is not used by CI or releases.
 #
-#   docker build -f Dockerfile.localbuild -t hoophq/hoop:local .
+#   docker build -f Dockerfile.localbuild \
+#       --secret id=gh_token,env=GH_TOKEN -t hoophq/hoop:local .
+#
+# GH_TOKEN must read the private hoophq/libhoop (and libhoop-ica): the Go
+# stage always needs it, the Rust stage only with RUST_LIBHOOP=1. Each RUN
+# that reads it keeps it in its own environment (GIT_CONFIG_*), so no layer
+# stores it.
 
 # ---- Stage 1: build hoop_rs (agentrs) -------------------------------------
 FROM rust:1-bookworm AS rust-build
@@ -20,15 +26,24 @@ WORKDIR /src
 # Its RDP PII guard, hoop-rdp-guard, is a passthrough stub by default: the
 # agent builds with no access to the private hoophq/libhoop, and refuses
 # every RDP session that needs masking. The PII demo needs the real guard:
-#   docker build -f Dockerfile.localbuild --build-arg RUST_LIBHOOP=1 ...
-# agentrs/cargo-libhoop then fetches it from hoophq/libhoop, so this stage
-# needs git credentials for github.com/hoophq, as the Go stage below does,
+#   docker build -f Dockerfile.localbuild --build-arg RUST_LIBHOOP=1 \
+#       --secret id=gh_token,env=GH_TOKEN ...
+# agentrs/cargo-libhoop then fetches it from hoophq/libhoop with the token,
 # and fails the build if the stub is still linked.
 ARG RUST_LIBHOOP=
 COPY agentrs/ ./agentrs/
 WORKDIR /src/agentrs
-RUN if [ -n "$RUST_LIBHOOP" ]; then ./cargo-libhoop build --release; \
-    else cargo build --locked --release; fi && \
+RUN --mount=type=secret,id=gh_token \
+    set -eu; \
+    if [ -n "$RUST_LIBHOOP" ]; then \
+      [ -s /run/secrets/gh_token ] || \
+        { echo "RUST_LIBHOOP=1 needs --secret id=gh_token" >&2; exit 1; }; \
+      token=$(cat /run/secrets/gh_token); \
+      GIT_CONFIG_COUNT=1 \
+      GIT_CONFIG_KEY_0="url.https://x-access-token:${token}@github.com/hoophq/.insteadOf" \
+      GIT_CONFIG_VALUE_0="https://github.com/hoophq/" \
+        ./cargo-libhoop build --release; \
+    else cargo build --locked --release; fi; \
     install -D target/release/agentrs /out/hoop_rs
 
 # ---- Stage 2: build hoop (Go multi-call binary) ---------------------------
@@ -38,12 +53,16 @@ WORKDIR /src
 # parser wasm is committed and embedded via go:embed, so no wasm toolchain is
 # required here.
 COPY . .
-# libhoop is a private Go module fetched from the module proxy, no longer a
-# symlinked stub in the tree. This stage therefore needs
-# GOPRIVATE=github.com/hoophq/libhoop and git credentials for that repo in the
-# build environment (pass them as a build secret or a pre-seeded ~/.netrc);
-# without them the go build below fails outright.
-RUN CGO_ENABLED=0 GOOS=linux go build \
+# libhoop and libhoop-ica are private Go modules, so this stage needs the
+# gh_token secret; GOPRIVATE keeps them off the public module proxy.
+RUN --mount=type=secret,id=gh_token,required=true \
+    set -eu; \
+    token=$(cat /run/secrets/gh_token); \
+    GOPRIVATE=github.com/hoophq/libhoop,github.com/hoophq/libhoop-ica,github.com/hoophq/hoop-openshell \
+    GIT_CONFIG_COUNT=1 \
+    GIT_CONFIG_KEY_0="url.https://x-access-token:${token}@github.com/hoophq/.insteadOf" \
+    GIT_CONFIG_VALUE_0="https://github.com/hoophq/" \
+    CGO_ENABLED=0 GOOS=linux go build \
         -ldflags "-s -w -X github.com/hoophq/hoop/common/version.version=local" \
         -o /out/hoop github.com/hoophq/hoop/client
 
