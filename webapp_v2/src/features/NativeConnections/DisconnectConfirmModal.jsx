@@ -24,10 +24,10 @@ export function DisconnectConfirmModal({ opened, onClose, onConfirm, connectionN
           {`Are you sure you want to disconnect the native client session for "${connectionName}"?`}
         </Text>
         <Group justify="flex-end" gap="sm">
-          <Button variant="default" onClick={onClose} disabled={loading}>
+          <Button variant="secondary" onClick={onClose} disabled={loading}>
             Cancel
           </Button>
-          <Button color="red" onClick={onConfirm} loading={loading}>
+          <Button variant="danger" onClick={onConfirm} loading={loading}>
             Disconnect
           </Button>
         </Group>

@@ -255,7 +255,7 @@ function ComplianceReport() {
         <Alert icon={<AlertCircle size={16} />} color="red" title="Report unavailable">
           <Stack gap="sm" align="flex-start">
             <Text size="sm">The compliance report could not be loaded.</Text>
-            <Button variant="light" size="xs" onClick={retry}>
+            <Button variant="secondary" size="sm" onClick={retry}>
               Try again
             </Button>
           </Stack>

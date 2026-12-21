@@ -671,7 +671,6 @@ type SidecarOPANotify struct {
 type SidecarOPAEscalate struct {
 	AfterSec int      `json:"after_sec,omitempty"`
 	Groups   []string `json:"groups,omitempty"`
-
 }
 
 // SidecarReviewClaimRequest is the optional body of a claim. An empty body
@@ -1181,6 +1180,12 @@ type ConnectionPatch struct {
 	AgentId *string `json:"agent_id" format:"uuid" example:"1837453e-01fc-46f3-9e4c-dcf22d395393"`
 	// Reviewers is a list of groups that must approve access to the connection before the user can execute it
 	Reviewers *[]string `json:"reviewers" example:"dba-group"`
+	// Groups that can force approve requests for this connection
+	ForceApproveGroups *[]string `json:"force_approve_groups" example:"sre-team"`
+	// Maximum duration in seconds for JIT access sessions on this connection. Null clears it.
+	AccessMaxDuration Nullable[int] `json:"access_max_duration" swaggertype:"integer" extensions:"x-nullable" example:"3600"`
+	// Minimum number of approvals required to execute this connection. Null clears it.
+	MinReviewApprovals Nullable[int] `json:"min_review_approvals" swaggertype:"integer" extensions:"x-nullable" example:"2"`
 	// Redact Types is a list of info types that will used to redact the output of the connection.
 	// Possible values are described in the DLP documentation: https://cloud.google.com/sensitive-data-protection/docs/infotypes-reference
 	RedactTypes *[]string `json:"redact_types" example:"EMAIL_ADDRESS"`
@@ -2735,6 +2740,10 @@ type GuardRailRuleResponse struct {
 	// SidecarSpec is this rule in the sidecar's own vocabulary; see the
 	// request type. Present when the rule carries one.
 	SidecarSpec json.RawMessage `json:"sidecar_spec,omitempty" swaggertype:"object"`
+	// True on a catalog default guardrail the control plane bound to a new
+	// listener, while its sidecar rules are unedited. The free plan does not
+	// count it toward its one rule.
+	CatalogDefault bool `json:"catalog_default,omitempty" readonly:"true"`
 	// The sidecar listeners this rule is bound to, and therefore distributed to
 	SidecarTargets []SidecarRuleTarget `json:"sidecar_targets,omitempty"`
 	// The time the resource was created
@@ -3101,7 +3110,14 @@ type DataMaskingRule struct {
 	// Managed By is a read only field that indicates who manages this rule.
 	// When set (e.g. "hoop" for protection profiles), the rule cannot be
 	// modified or deleted directly.
-	ManagedBy              *string `json:"managed_by" readonly:"true" example:"hoop"`
+	ManagedBy *string `json:"managed_by" readonly:"true" example:"hoop"`
+	// True on a catalog default mask rule the control plane bound to a new
+	// listener, while its sidecar rules are unedited. The free plan does not
+	// count it toward its one rule.
+	CatalogDefault bool `json:"catalog_default,omitempty" readonly:"true"`
+	// True when the sidecar half is the catalog default's, unedited. Another
+	// mask rule bound to the same listener displaces it there.
+	SidecarDefault         bool `json:"sidecar_default,omitempty" readonly:"true"`
 	DataMaskingRuleRequest `json:",inline"`
 }
 

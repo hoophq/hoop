@@ -209,7 +209,7 @@ export default function TagsEditor({
           </Grid.Col>
           <Grid.Col span={2}>
             <Button
-              variant="light"
+              variant="secondary"
               leftSection={<Plus size={14} />}
               onClick={commitDraft}
               disabled={!canCommit}

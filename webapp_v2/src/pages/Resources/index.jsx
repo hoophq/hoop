@@ -57,7 +57,7 @@ function ListPanel({ tab, children }) {
     return (
       <Stack h={400} align="center" justify="center" gap="md">
         <PageLoader h="auto" error message="Could not load the list." description={list.error} />
-        <Button variant="default" onClick={() => retry(tab)}>
+        <Button variant="secondary" onClick={() => retry(tab)}>
           Try again
         </Button>
       </Stack>
@@ -79,7 +79,7 @@ function ListPanel({ tab, children }) {
           <Text size="sm" c="red">
             {(list.failedAppend ? 'Could not load more: ' : 'Could not refresh the list: ') + list.error}
           </Text>
-          <Button variant="default" onClick={() => retry(tab)}>
+          <Button variant="secondary" onClick={() => retry(tab)}>
             Try again
           </Button>
         </Stack>
@@ -151,7 +151,7 @@ export default function Resources() {
               </Text>
             </Stack>
             {resources.items.length > 0 && (
-              <Button onClick={() => navigate('/resource-catalog')}>
+              <Button pill onClick={() => navigate('/resource-catalog')}>
                 {isAdmin ? 'Set up a new Resource' : 'Explore the Resource catalog'}
               </Button>
             )}

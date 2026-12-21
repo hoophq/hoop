@@ -1,0 +1,171 @@
+{
+  "frameworks": [
+    { "id": "gdpr", "label": "GDPR" },
+    { "id": "pci_dss", "label": "PCI DSS" },
+    { "id": "hipaa", "label": "HIPAA" },
+    { "id": "soc2", "label": "SOC 2" }
+  ],
+  "regions": [
+    { "id": "global", "label": "Global" },
+    { "id": "br", "label": "Brazil" },
+    { "id": "us", "label": "United States" },
+    { "id": "uk", "label": "United Kingdom" },
+    { "id": "eu", "label": "European Union" },
+    { "id": "in", "label": "India" },
+    { "id": "au", "label": "Australia" },
+    { "id": "apac", "label": "Asia" }
+  ],
+  "templates": [
+    {
+      "id": "hoop-default",
+      "title": "Hoop",
+      "summary": "Masks emails, phone numbers, cards, bank accounts and credentials",
+      "description": "Default data masking for a new listener",
+      "why": "These values reach almost every app database, and a leak harms a person or opens the customer's systems. Each type has an exact shape or a checksum, so ordinary business values stay visible.",
+      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres"],
+      "default": true,
+      "region": "global",
+      "compliance": ["gdpr", "pci_dss", "soc2"],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "hoop-default",
+            "entities": ["EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD", "IBAN_CODE", "AWS_ACCESS_KEY", "JWT", "PRIVATE_KEY"],
+            "strategy": "redact"
+          }
+        ]
+      }
+    },
+    {
+      "id": "br-personal-ids",
+      "title": "Brazil personal IDs",
+      "summary": "Masks CPF, RG, CNH, PIS, SUS card, voter ID and Pix keys",
+      "description": "Brazilian personal identifiers under LGPD",
+      "why": "LGPD protects these identifiers. With a CPF and a name, a person can open accounts in someone else's name. CNPJ stays visible: it is public.",
+      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres"],
+      "region": "br",
+      "sidecar": {
+        "rules": [
+          {
+            "name": "br-personal-ids",
+            "entities": ["BR_CPF", "BR_RG", "BR_CNH", "BR_PIS", "BR_CNS", "BR_TITULO_ELEITORAL", "BR_PIX_KEY"],
+            "strategy": "redact"
+          }
+        ]
+      }
+    },
+    {
+      "id": "us-personal-ids",
+      "title": "United States personal IDs",
+      "summary": "Masks SSN, ITIN, driver's license, passport and routing numbers",
+      "description": "United States personal and bank identifiers",
+      "why": "An SSN or an ITIN is enough to steal a person's identity, and US state laws require notice when one leaks.",
+      "notice": "SSN, ITIN and routing numbers have no strong checksum. They match some 9-digit order ids, so a column of order ids can be masked by mistake.",
+      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres"],
+      "region": "us",
+      "compliance": ["hipaa"],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "us-personal-ids",
+            "entities": ["US_SSN", "US_ITIN", "US_DRIVER_LICENSE", "US_PASSPORT", "ABA_ROUTING"],
+            "strategy": "redact"
+          }
+        ]
+      }
+    },
+    {
+      "id": "uk-personal-ids",
+      "title": "United Kingdom personal IDs",
+      "summary": "Masks National Insurance and NHS numbers",
+      "description": "United Kingdom personal identifiers under UK GDPR",
+      "why": "UK GDPR protects these identifiers. An NHS number links a person to their health records.",
+      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres"],
+      "region": "uk",
+      "compliance": ["gdpr"],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "uk-personal-ids",
+            "entities": ["UK_NINO", "UK_NHS"],
+            "strategy": "redact"
+          }
+        ]
+      }
+    },
+    {
+      "id": "eu-personal-ids",
+      "title": "European Union personal IDs",
+      "summary": "Masks Italian, Spanish, Polish and Finnish personal IDs",
+      "description": "European Union personal identifiers under GDPR",
+      "why": "GDPR protects national identifiers. Each one links to a single person and stays the same for life.",
+      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres"],
+      "region": "eu",
+      "compliance": ["gdpr"],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "eu-personal-ids",
+            "entities": ["IT_FISCAL_CODE", "IT_IDENTITY_CARD", "IT_PASSPORT", "IT_DRIVER_LICENSE", "ES_NIF", "ES_NIE", "PL_PESEL", "FI_PERSONAL_IDENTITY_CODE"],
+            "strategy": "redact"
+          }
+        ]
+      }
+    },
+    {
+      "id": "in-personal-ids",
+      "title": "India personal IDs",
+      "summary": "Masks Aadhaar, PAN, passport and voter ID numbers",
+      "description": "Indian personal identifiers under the DPDP Act",
+      "why": "India's DPDP Act protects these identifiers. An Aadhaar number links a person to their bank and government records.",
+      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres"],
+      "region": "in",
+      "sidecar": {
+        "rules": [
+          {
+            "name": "in-personal-ids",
+            "entities": ["IN_AADHAAR", "IN_PAN", "IN_PASSPORT", "IN_VOTER"],
+            "strategy": "redact"
+          }
+        ]
+      }
+    },
+    {
+      "id": "au-personal-ids",
+      "title": "Australia personal IDs",
+      "summary": "Masks Tax File and Medicare numbers",
+      "description": "Australian personal identifiers under the Privacy Act",
+      "why": "The Privacy Act limits the use of a Tax File Number. A Medicare number links a person to their health records.",
+      "notice": "The Tax File Number has a weak checksum. It matches some 8 and 9-digit order ids, so a column of order ids can be masked by mistake.",
+      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres"],
+      "region": "au",
+      "sidecar": {
+        "rules": [
+          {
+            "name": "au-personal-ids",
+            "entities": ["AU_TFN", "AU_MEDICARE"],
+            "strategy": "redact"
+          }
+        ]
+      }
+    },
+    {
+      "id": "apac-personal-ids",
+      "title": "Asia personal IDs",
+      "summary": "Masks Chinese, Korean, Singaporean and Thai national IDs",
+      "description": "National identifiers of China, South Korea, Singapore and Thailand",
+      "why": "Each country's privacy law protects its national ID. Each one links to a single person and stays the same for life.",
+      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres"],
+      "region": "apac",
+      "sidecar": {
+        "rules": [
+          {
+            "name": "apac-personal-ids",
+            "entities": ["CN_ID_CARD", "KR_RRN", "SG_FIN", "TH_TNIN"],
+            "strategy": "redact"
+          }
+        ]
+      }
+    }
+  ]
+}

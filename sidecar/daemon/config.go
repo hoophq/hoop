@@ -159,6 +159,12 @@ type Config struct {
 	// CredentialSourcesConfig.
 	Credentials *CredentialSourcesConfig `json:"credentials,omitempty" cap:"credentials"`
 
+	// InspectionBudgetBytes bounds the bytes all grpc and spanner lanes
+	// hold together for inspection (ENG-1445). Absent is half the container
+	// memory limit, or no bound when the container has no limit. See
+	// newInspectionBudget.
+	InspectionBudgetBytes int64 `json:"inspection_budget_bytes,omitempty" cap:"inspection_budget_bytes"`
+
 	// LogLevel is debug, info, warn or error. Default info.
 	LogLevel string `json:"log_level,omitempty"`
 
@@ -1669,6 +1675,10 @@ func (c *Config) validate(onHost bool) error {
 		problems = append(problems, fmt.Sprintf("audit.query_max_bytes: %d is negative; omit it for the 64 MiB default", c.Audit.QueryMaxBytes))
 	}
 	problems = append(problems, c.Credentials.validate()...)
+
+	if c.InspectionBudgetBytes < 0 {
+		problems = append(problems, fmt.Sprintf("inspection_budget_bytes: %d is negative; omit it for half the container memory limit", c.InspectionBudgetBytes))
+	}
 
 	problems = append(problems, c.validatePlugins()...)
 	problems = append(problems, c.validateICASlotBinds()...)

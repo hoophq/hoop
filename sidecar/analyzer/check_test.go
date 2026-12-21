@@ -25,7 +25,9 @@ type fakeChecker struct {
 	planErr   string
 	tablesErr string
 	retry     bool
-	wants     []inspect.CheckWant
+	// refuse makes a plan-only check fail as libhoop's Request does.
+	refuse string
+	wants  []inspect.CheckWant
 
 	// scope defaults to one database and role; unknown empties it.
 	scope   string
@@ -53,6 +55,9 @@ func (f *fakeChecker) Check(_ context.Context, _ inspect.Statement, want inspect
 		return inspect.CheckResult{}, policy.ErrCheckNotReady
 	}
 	f.wants = append(f.wants, want)
+	if f.refuse != "" && want.Plan && len(want.Tables) == 0 {
+		return inspect.CheckResult{}, &inspect.PlanRefusedError{Reason: f.refuse}
+	}
 	if f.err != nil && !errors.Is(f.err, policy.ErrCheckCancelled) {
 		return inspect.CheckResult{}, f.err
 	}

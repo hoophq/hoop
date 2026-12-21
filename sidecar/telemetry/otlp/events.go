@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/log"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 
@@ -68,15 +69,15 @@ func severity(kind audit.Kind) (log.Severity, string) {
 func record(ev audit.Event) log.Record {
 	var r log.Record
 	r.SetTimestamp(ev.Timestamp)
-	r.SetBody(log.StringValue(string(ev.Kind)))
+	r.SetBody(attribute.StringValue(string(ev.Kind)))
 	sev, text := severity(ev.Kind)
 	r.SetSeverity(sev)
 	r.SetSeverityText(text)
 
-	attrs := make([]log.KeyValue, 0, 16+len(ev.Metadata))
+	attrs := make([]attribute.KeyValue, 0, 16+len(ev.Metadata))
 	str := func(k, v string) {
 		if v != "" {
-			attrs = append(attrs, log.String(k, v))
+			attrs = append(attrs, attribute.String(k, v))
 		}
 	}
 	str(attrLane, ev.Connection)
@@ -91,33 +92,33 @@ func record(ev audit.Event) log.Record {
 		if !ev.Allowed {
 			verdict = telemetry.OutcomeDeny
 		}
-		attrs = append(attrs, log.String(attrVerdict, verdict))
+		attrs = append(attrs, attribute.String(attrVerdict, verdict))
 	}
 	str(attrRule, ev.Rule)
 	str(attrMessage, ev.Message)
 	str(attrStatement, ev.Statement)
 	if len(ev.Tables) > 0 {
-		attrs = append(attrs, log.Slice(attrTables, stringValues(ev.Tables)...))
+		attrs = append(attrs, attribute.Slice(attrTables, stringValues(ev.Tables)...))
 	}
 	str(attrError, ev.Error)
 	if len(ev.MaskedEntities) > 0 {
-		attrs = append(attrs, log.Slice(attrMaskedEntities, stringValues(ev.MaskedEntities)...))
+		attrs = append(attrs, attribute.Slice(attrMaskedEntities, stringValues(ev.MaskedEntities)...))
 	}
 	if ev.MaskedCount > 0 {
-		attrs = append(attrs, log.Int(attrMaskedCount, ev.MaskedCount))
+		attrs = append(attrs, attribute.Int(attrMaskedCount, ev.MaskedCount))
 	}
 	if ev.Kind == audit.KindSessionEnd {
 		attrs = append(attrs,
-			log.Int64(attrDurationMS, ev.Duration.Milliseconds()),
-			log.Int(attrStatementCount, ev.StatementCount),
-			log.Int(attrDeniedCount, ev.DeniedCount),
+			attribute.Int64(attrDurationMS, ev.Duration.Milliseconds()),
+			attribute.Int(attrStatementCount, ev.StatementCount),
+			attribute.Int(attrDeniedCount, ev.DeniedCount),
 		)
 	}
 	if h := ev.HTTP; h != nil {
 		str(attrHTTPMethod, h.Method)
 		str(attrHTTPPath, h.Path)
 		if h.StatusCode != 0 {
-			attrs = append(attrs, log.Int(attrHTTPStatusCode, h.StatusCode))
+			attrs = append(attrs, attribute.Int(attrHTTPStatusCode, h.StatusCode))
 		}
 		str(attrHTTPHost, h.Host)
 		str(attrHTTPResource, h.Resource)
@@ -132,19 +133,19 @@ func record(ev audit.Event) log.Record {
 		str(attrHTTPBody, h.Body)
 	}
 	for k, v := range ev.Metadata {
-		attrs = append(attrs, log.String(attrMetaPrefix+k, v))
+		attrs = append(attrs, attribute.String(attrMetaPrefix+k, v))
 	}
 	if id := ev.Metadata["review_id"]; id != "" {
-		attrs = append(attrs, log.String(attrReviewID, id))
+		attrs = append(attrs, attribute.String(attrReviewID, id))
 	}
 	r.AddAttributes(attrs...)
 	return r
 }
 
-func stringValues(ss []string) []log.Value {
-	vs := make([]log.Value, len(ss))
+func stringValues(ss []string) []attribute.Value {
+	vs := make([]attribute.Value, len(ss))
 	for i, s := range ss {
-		vs[i] = log.StringValue(s)
+		vs[i] = attribute.StringValue(s)
 	}
 	return vs
 }

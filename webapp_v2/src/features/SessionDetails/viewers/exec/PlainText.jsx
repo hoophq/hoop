@@ -28,9 +28,7 @@ export default function PlainText({ output }) {
     >
       {!disableClipboard && (
         <Button
-          size="xs"
-          variant="filled"
-          color="dark"
+          size="sm"
           className={classes.copy}
           leftSection={clipboard.copied ? <Check size={14} /> : <Copy size={14} />}
           onClick={() => clipboard.copy(output)}

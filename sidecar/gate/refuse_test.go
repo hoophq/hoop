@@ -98,3 +98,38 @@ func TestARefusalStandsWhenTheAuditFails(t *testing.T) {
 		_ = g.Close(ctx)
 	}
 }
+
+// A response refusal comes after the upstream answered: it spends the
+// call's reservation at once, and the sidecar's RESOURCE_EXHAUSTED trailer
+// and Close give nothing back.
+func TestAResponseRefusalSpendsTheCallsReservationsOnce(t *testing.T) {
+	log := &settleLog{}
+	g, err := gate.NewStatementGate(session.New(inspect.GRPC, session.Identity{}), gate.Config{
+		Protocol: inspect.GRPC,
+		Policy:   reservingPolicy{},
+		Settle:   log.settle,
+	})
+	if err != nil {
+		t.Fatalf("NewStatementGate: %v", err)
+	}
+	ctx := context.Background()
+	if d := g.EvaluateStatement(ctx, grpcStmt(inspect.FromClient, "/held/r")); !d.Allowed {
+		t.Fatalf("the held request was refused: %s", d.Message)
+	}
+
+	d := g.Refuse(ctx, grpcStmt(inspect.FromServer, `{"note":"aaaa`), "inspection-limit", gate.SourceStream, "over the limit")
+	if d.Allowed {
+		t.Fatal("the refused response was allowed")
+	}
+	if got := log.got(); !slices.Equal(got, []string{"r=true"}) {
+		t.Fatalf("settles after the refusal = %v, want [r=true]", got)
+	}
+
+	trailer := grpcStmt(inspect.FromServer, "/svc/M")
+	trailer.Metadata = map[string]string{inspect.MetadataGRPCStatusCode: "8"}
+	g.EvaluateStatement(ctx, trailer)
+	_ = g.Close(ctx)
+	if got := log.got(); !slices.Equal(got, []string{"r=true"}) {
+		t.Errorf("settles = %v, want [r=true] once", got)
+	}
+}

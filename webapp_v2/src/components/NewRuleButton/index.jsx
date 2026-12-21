@@ -12,14 +12,15 @@ const OPTIONS = [
 
 // `blocked` maps a traffic to the reason it cannot take a new rule. No
 // `traffics` yet means the caller is still counting sidecars.
-export default function NewRuleButton({ traffics, onCreate, disabled, blocked = {}, children }) {
+// A pill in a page header; `pill={false}` in FeatureEmptyState, where buttons are square.
+export default function NewRuleButton({ traffics, onCreate, disabled, blocked = {}, pill = true, children }) {
   if (traffics.length < 2) {
     const [traffic] = traffics
     const reason = traffic ? blocked[traffic] : undefined
     return (
       <Tooltip label={reason} disabled={!reason}>
         <Box component="span">
-          <Button onClick={() => onCreate(traffic)} disabled={disabled || !traffic || Boolean(reason)}>
+          <Button pill={pill} onClick={() => onCreate(traffic)} disabled={disabled || !traffic || Boolean(reason)}>
             {children}
           </Button>
         </Box>
@@ -30,7 +31,7 @@ export default function NewRuleButton({ traffics, onCreate, disabled, blocked = 
     <ActionMenu
       width={280}
       target={
-        <Button disabled={disabled} rightSection={<ChevronDown size={16} />}>
+        <Button pill={pill} disabled={disabled} rightSection={<ChevronDown size={16} />}>
           {children}
         </Button>
       }

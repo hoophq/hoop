@@ -52,6 +52,11 @@ type Verdict struct {
 	// trail never records it.
 	Detail string
 
+	// RedactedMessage replaces Message in a sink that redacts statements,
+	// because Message is model text that can quote a value. Empty keeps
+	// Message.
+	RedactedMessage string
+
 	// Rule identifies which rule produced a denial, for audit correlation.
 	// Empty on allow.
 	Rule string
@@ -244,6 +249,11 @@ type EvalContext struct {
 	// nothing itself, it is measured from outside.
 	Telemetry telemetry.StageRecorder
 
+	// DecisionRequired names a producer that deferred a statement its own
+	// lane denies on failure. The decide phase then forwards it only on an
+	// explicit decision, whatever its fail_open says.
+	DecisionRequired string
+
 	// ResourceCheck is nil when the lane's codec has no check.
 	ResourceCheck ResourceChecker
 
@@ -323,9 +333,8 @@ type Finding struct {
 	// Status is one of the Finding* constants. Always set.
 	Status string `json:"status"`
 
-	// Reason narrows a non-ok Status where the producer has something
-	// useful to say: which budget, which limit. Free text for a human,
-	// never load-bearing for a policy.
+	// Reason narrows a Status with a token from the producer's documented
+	// set: which budget, which limit, or model_refused. A policy may match it.
 	//
 	// NOT omitempty, deliberately. An undefined reference makes the whole
 	// Rego rule undefined, so `sprintf("...", [f.reason])` inside a
@@ -979,12 +988,32 @@ func (r *Rules) EvaluateWith(stmt inspect.Statement, ec *EvalContext) Verdict {
 		return called
 	}
 
+	var (
+		decoded     *inspect.Statement
+		decodeErr   error
+		decodedRead bool
+	)
+	decodedStmt := func() (*inspect.Statement, error) {
+		if !decodedRead {
+			decodedRead = true
+			text, changed, err := decodedText(stmt)
+			decodeErr = err
+			if changed {
+				d := stmt
+				d.Text = text
+				decoded = &d
+			}
+		}
+		return decoded, decodeErr
+	}
+
 	for _, rule := range r.rules {
+		deferring := rule.Action == ActionDefer && !r.DenyDeferred
 		if rule.Type == MatchProcedure {
 			if !rule.inScope(stmt) || !rule.matchesProcedure(procedures()) {
 				continue
 			}
-			if rule.Action == ActionDefer && !r.DenyDeferred {
+			if deferring {
 				// The normalized name, not the client's spelling: a
 				// policy compares against one form, and the raw name is
 				// already in input.statement or input.metadata.
@@ -997,6 +1026,18 @@ func (r *Rules) EvaluateWith(stmt inspect.Statement, ec *EvalContext) Verdict {
 		// inside Rule.matches.
 		if rule.Type == MatchPII {
 			hit, entities := rule.matchesPII(stmt, r.scanner)
+			if !hit || deferring {
+				d, err := decodedStmt()
+				if err != nil {
+					return decodeDenial(rule, err)
+				}
+				if d != nil {
+					if h, more := rule.matchesPII(*d, r.scanner); h {
+						hit, entities = true, appendUnique(entities, more...)
+						slices.Sort(entities)
+					}
+				}
+			}
 			if !hit {
 				continue
 			}
@@ -1005,7 +1046,7 @@ func (r *Rules) EvaluateWith(stmt inspect.Statement, ec *EvalContext) Verdict {
 			// keeps the deferred flush above running, so whatever
 			// EARLIER deferring rules recorded still reaches the
 			// context.
-			if rule.Action == ActionDefer && !r.DenyDeferred {
+			if deferring {
 				deferred = recordMatch(deferred, rule, map[string]any{
 					"entities": entities,
 				})
@@ -1015,6 +1056,19 @@ func (r *Rules) EvaluateWith(stmt inspect.Statement, ec *EvalContext) Verdict {
 		}
 
 		matched, err := rule.matches(stmt)
+		var alt *inspect.Statement
+		if err == nil && (!matched || deferring) && rule.readsText() && rule.inScope(stmt) {
+			d, derr := decodedStmt()
+			if derr != nil {
+				return decodeDenial(rule, derr)
+			}
+			if d != nil {
+				var m bool
+				if m, err = rule.matches(*d); m {
+					matched, alt = true, d
+				}
+			}
+		}
 		if err != nil {
 			if r.FailOpen {
 				return Verdict{Err: err}
@@ -1030,13 +1084,34 @@ func (r *Rules) EvaluateWith(stmt inspect.Statement, ec *EvalContext) Verdict {
 		if !matched {
 			continue
 		}
-		if rule.Action == ActionDefer && !r.DenyDeferred {
+		if deferring {
 			deferred = recordMatch(deferred, rule, rule.findingValues(stmt))
+			if alt != nil {
+				deferred = recordMatch(deferred, rule, rule.findingValues(*alt))
+			}
 			continue
 		}
 		return DenyRule(rule, rule.messageOr(stmt))
 	}
 	return Allow()
+}
+
+// readsText reports whether the rule matches Statement.Text, so it also reads
+// the text with its JSON escapes decoded.
+func (r Rule) readsText() bool {
+	return r.Type == MatchDenyWords || r.Type == MatchPattern
+}
+
+// decodeDenial denies also under FailOpen: the lane marked text as JSON that
+// does not decode, which is a lane defect, not a rule outage.
+func decodeDenial(rule Rule, err error) Verdict {
+	return Verdict{
+		Denied:  true,
+		Message: "statement JSON could not be decoded; denying",
+		Rule:    rule.Name,
+		Source:  string(rule.Type),
+		Err:     err,
+	}
 }
 
 // recordMatch folds one matching rule into its type's finding.

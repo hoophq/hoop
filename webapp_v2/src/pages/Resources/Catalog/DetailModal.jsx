@@ -134,7 +134,7 @@ export default function DetailModal({ entry, opened, onClose, isAdmin, setupPath
             {entry.description && <Text c="dimmed">{entry.description}</Text>}
           </Stack>
           <Group gap="sm" wrap="nowrap">
-            <Button variant="default" component="a" href={docsUrl(entry)} target="_blank" rel="noreferrer">
+            <Button variant="secondary" component="a" href={docsUrl(entry)} target="_blank" rel="noreferrer">
               View Docs
             </Button>
             {isAdmin && (

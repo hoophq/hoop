@@ -19,10 +19,10 @@ import (
 var wasmBinary []byte
 
 // The WASM module keeps parse state in module-global memory (parsed bitmaps,
-// the bump allocator, and — critically — Fast-Path fragment reassembly state).
-// That state is per-instance, NOT safe to share across concurrent callers, so
-// every RDP session MUST get its own Parser instance. To avoid recompiling the
-// 50KB module on every session, the module is compiled ONCE into a shared,
+// the allocator's heap, and — critically — Fast-Path fragment reassembly
+// state). That state is per-instance, NOT safe to share across concurrent
+// callers, so every RDP session MUST get its own Parser instance. To avoid
+// recompiling the module on every session, the module is compiled ONCE into a shared,
 // immutable CompiledModule and each Parser is a cheap, fully isolated instance
 // (its own linear memory and globals) created from it.
 var (

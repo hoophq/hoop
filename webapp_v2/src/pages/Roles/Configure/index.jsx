@@ -19,6 +19,7 @@ import NativeAccessTab from '@/pages/Roles/Configure/NativeAccessTab'
 import TestConnectionModal from '@/components/TestConnectionModal'
 import SidecarMirrorView from '@/pages/Roles/Configure/sections/SidecarMirrorView'
 import { federationOutcomeSnackbar } from '@/pages/Roles/Configure/utils/federation'
+import { savedRoleSnackbar } from '@/pages/Roles/Configure/utils/mcpGateway'
 
 function DeleteConfirmationModal({ opened, onClose, onConfirm, connectionName, deleting }) {
   return (
@@ -33,10 +34,10 @@ function DeleteConfirmationModal({ opened, onClose, onConfirm, connectionName, d
           <Text size="sm">Are you sure you want to delete this role?</Text>
         </Stack>
         <Group justify="flex-end" mt="xs">
-          <Button variant="subtle" color="gray" onClick={onClose} disabled={deleting}>
+          <Button variant="subtle" onClick={onClose} disabled={deleting}>
             Cancel
           </Button>
-          <Button color="red" onClick={onConfirm} loading={deleting}>
+          <Button variant="danger" onClick={onConfirm} loading={deleting}>
             Confirm and delete
           </Button>
         </Group>
@@ -103,11 +104,8 @@ export default function ConfigureRolePage() {
       return
     }
     try {
-      await save()
-      showSnackbar({
-        level: 'success',
-        text: `Resource Role "${connection.name}" updated.`,
-      })
+      const updated = await save()
+      showSnackbar(savedRoleSnackbar(updated, connection.name))
       navigate('/resources?tab=roles')
     } catch (err) {
       showSnackbar({
@@ -215,7 +213,7 @@ export default function ConfigureRolePage() {
               whether Save is needed. */}
           <FormFooter
             left={
-              <Button variant="default" leftSection={<ArrowLeft size={16} />} onClick={() => navigate(-1)}>
+              <Button variant="secondary" leftSection={<ArrowLeft size={16} />} onClick={() => navigate(-1)}>
                 Back
               </Button>
             }
@@ -225,7 +223,7 @@ export default function ConfigureRolePage() {
                 Unsaved changes
               </Text>
             )}
-            <Button variant="transparent" color="red" loading={deleting} onClick={open}>
+            <Button variant="danger-light" loading={deleting} onClick={open}>
               Delete
             </Button>
             <Button loading={saving} onClick={handleSave}>

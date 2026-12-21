@@ -126,8 +126,7 @@ export default function AwsConnectSetup({ mode = 'create' }) {
         left={
           footer.back && (
             <Button
-              variant="light"
-              color="gray"
+              variant="secondary"
               disabled={!!busy}
               onClick={footer.onBack ?? (() => navigate(BACK_PATH[mode]))}
             >

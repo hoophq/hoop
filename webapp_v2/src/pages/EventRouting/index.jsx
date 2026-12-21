@@ -52,7 +52,7 @@ export default function EventRouting() {
             </Text>
           </Stack>
           {showCreate && (
-            <Button leftSection={<Plus size={16} />} onClick={goToCreate}>
+            <Button pill leftSection={<Plus size={16} />} onClick={goToCreate}>
               Create subscription
             </Button>
           )}

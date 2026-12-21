@@ -46,7 +46,7 @@ export default function ReplayDispatchModal({ subId }) {
           </Card>
         )}
         <Group justify="flex-end" mt="xs">
-          <Button variant="subtle" color="gray" onClick={onClose}>Cancel</Button>
+          <Button variant="subtle" onClick={onClose}>Cancel</Button>
           <Button leftSection={<Send size={14} />} onClick={onConfirm}>Replay now</Button>
         </Group>
       </Stack>

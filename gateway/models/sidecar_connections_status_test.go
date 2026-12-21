@@ -79,3 +79,28 @@ func TestSidecarMirrorStatusFollowsTheLastCheckIn(t *testing.T) {
 		t.Fatalf("a sidecar that checks in again brings its mirrors back online, got %q", got)
 	}
 }
+
+// A boot sets offline what an agent served, since every agent stream died with
+// the old process, and keeps a live sidecar's mirrors online.
+func TestBootKeepsLiveSidecarMirrorsOnline(t *testing.T) {
+	startTestDB(t)
+	pay := seedSidecar(t, "pay")
+	if err := syncMirrors(t, pay, daemon.ListenerConfig{Name: "appdb", Protocol: "postgres"}); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if err := models.MarkSidecarConnectionsOnline(models.DB, testOrgID, pay.ID); err != nil {
+		t.Fatal(err)
+	}
+	seedAdminConnection(t, "agent-pg", "agent-pg")
+	execSQL(t, `UPDATE private.connections SET status = 'online' WHERE name = 'agent-pg'`)
+
+	if err := models.UpdateAllAgentsToOffline(); err != nil {
+		t.Fatal(err)
+	}
+	if got := mirrorStatus(t, pay.ID); got != models.ConnectionStatusOnline {
+		t.Fatalf("a boot keeps a live sidecar's mirrors online, got %q", got)
+	}
+	if got := queryString(t, `SELECT status::text FROM private.connections WHERE name = 'agent-pg'`); got != models.ConnectionStatusOffline {
+		t.Fatalf("a boot sets a connection with no sidecar offline, got %q", got)
+	}
+}

@@ -3,7 +3,7 @@ import { Group, Image, Stack, Text } from '@mantine/core'
 import { Search } from 'lucide-react'
 import Button from '@/components/Button'
 import PageLoader from '@/components/PageLoader'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import TagsInput from '@/components/TagsInput'
 import TextInput from '@/components/TextInput'
 import { protocolInfo } from '@/pages/Sidecars/config'
@@ -143,36 +143,36 @@ function SidecarSlackChannelsTab() {
           {search.trim() ? 'No listeners match your search.' : 'No listeners yet. Add one on the Sidecars page.'}
         </Text>
       ) : (
-        <Table scrollable>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Listener</Table.Th>
-              <Table.Th>Sidecar</Table.Th>
-              <Table.Th>Channel IDs</Table.Th>
-              <Table.Th aria-label="Actions" w={96} />
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
+        <SimpleTable legacyStandalone scrollable>
+          <SimpleTable.Thead>
+            <SimpleTable.Tr>
+              <SimpleTable.Th>Listener</SimpleTable.Th>
+              <SimpleTable.Th>Sidecar</SimpleTable.Th>
+              <SimpleTable.Th>Channel IDs</SimpleTable.Th>
+              <SimpleTable.Th aria-label="Actions" w={96} />
+            </SimpleTable.Tr>
+          </SimpleTable.Thead>
+          <SimpleTable.Tbody>
             {rows.map(({ sidecar, listener, key }) => {
               const stored = saved[sidecar.id]?.[listener.name] ?? []
               const value = drafts[key] ?? stored
               const info = protocolInfo(listener.protocol)
               return (
-                <Table.Tr key={key}>
-                  <Table.Td miw={160}>
+                <SimpleTable.Tr key={key}>
+                  <SimpleTable.Td miw={160}>
                     <Group gap={8} wrap="nowrap">
                       {info.subtype && <Image src={getIcon({ subtype: info.subtype })} alt="" w={16} h={16} fit="contain" />}
                       <Text size="sm" fw={600}>
                         {listener.name}
                       </Text>
                     </Group>
-                  </Table.Td>
-                  <Table.Td miw={120}>
+                  </SimpleTable.Td>
+                  <SimpleTable.Td miw={120}>
                     <Text size="sm" c="dimmed">
                       {sidecar.name}
                     </Text>
-                  </Table.Td>
-                  <Table.Td miw={320}>
+                  </SimpleTable.Td>
+                  <SimpleTable.Td miw={320}>
                     <TagsInput
                       aria-label={`Slack channels for ${listener.name}`}
                       placeholder={value.length === 0 ? 'Fallback channel' : undefined}
@@ -180,23 +180,23 @@ function SidecarSlackChannelsTab() {
                       value={value}
                       onChange={(next) => setDrafts((prev) => ({ ...prev, [key]: next }))}
                     />
-                  </Table.Td>
-                  <Table.Td>
+                  </SimpleTable.Td>
+                  <SimpleTable.Td>
                     <Button
-                      variant="default"
-                      size="xs"
+                      variant="secondary"
+                      size="sm"
                       disabled={sameChannels(value, stored) || (savingKey !== null && savingKey !== key)}
                       loading={savingKey === key}
                       onClick={() => handleSave(sidecar, listener.name, key)}
                     >
                       Save
                     </Button>
-                  </Table.Td>
-                </Table.Tr>
+                  </SimpleTable.Td>
+                </SimpleTable.Tr>
               )
             })}
-          </Table.Tbody>
-        </Table>
+          </SimpleTable.Tbody>
+        </SimpleTable>
       )}
     </Stack>
   )

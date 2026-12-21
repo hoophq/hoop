@@ -294,6 +294,17 @@ func ParseResponse(provider string, resp *http.Response) (*analyzer.Result, erro
 		return nil, err
 	}
 
+	// A refusal or a content filter on any choice wins over any call, as in
+	// ParseToolCalls. The refusal text is model prose and is not kept.
+	for _, choice := range out.Choices {
+		switch {
+		case choice.Message.Refusal != "":
+			return nil, &analyzer.RefusalError{Provider: provider, Detail: "message.refusal"}
+		case choice.FinishReason == "content_filter":
+			return nil, &analyzer.RefusalError{Provider: provider, Detail: `finish_reason "content_filter"`}
+		}
+	}
+
 	for _, choice := range out.Choices {
 		for _, call := range choice.Message.ToolCalls {
 			level, ok := analyzer.RiskForTool(call.Function.Name)

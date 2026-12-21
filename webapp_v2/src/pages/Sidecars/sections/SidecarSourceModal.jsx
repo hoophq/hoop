@@ -80,16 +80,16 @@ export default function SidecarSourceModal({
             </Alert>
             <Text size="sm">
               {hasReport
-                ? 'Hoop takes the configuration file the sidecar reported, shown on this page, and serves it on the next check-in. Each rule in the file becomes a rule in Guardrails, Data Masking and AI Analyzer. Edit the configuration in Hoop from then on.'
-                : 'The sidecar sends its configuration file to Hoop on its next check-in. Each rule in the file becomes a rule in Guardrails, Data Masking and AI Analyzer. Edit the configuration in Hoop from then on.'}
+                ? 'Hoop takes the configuration file the sidecar reported, shown on this page, and serves it on the next check-in. Each rule in the file becomes a rule in Guardrails, Data Masking and AI Analyzer. A listener with no Guardrail gets the default Guardrail of its protocol, which you can remove. Edit the configuration in Hoop from then on.'
+                : 'The sidecar sends its configuration file to Hoop on its next check-in. Each rule in the file becomes a rule in Guardrails, Data Masking and AI Analyzer. A listener with no Guardrail gets the default Guardrail of its protocol, which you can remove. Edit the configuration in Hoop from then on.'}
             </Text>
           </>
         )}
         <Group justify="flex-end" mt="xs">
-          <Button variant="subtle" color="gray" onClick={onClose} disabled={loading}>
+          <Button variant="subtle" onClick={onClose} disabled={loading}>
             Cancel
           </Button>
-          <Button color={toConfigFile ? 'red' : undefined} onClick={onConfirm} loading={loading}>
+          <Button variant={toConfigFile ? 'danger' : 'primary'} onClick={onConfirm} loading={loading}>
             {toConfigFile ? 'Delete rules and use file' : 'Manage in Hoop'}
           </Button>
         </Group>

@@ -46,10 +46,12 @@ type ResourceCheckEvent struct {
 	Tables   int
 	Plan     bool
 
-	// TablesErr and PlanErr are the parts the database refused.
+	// TablesErr and PlanErr are the parts the database refused. Refused: the
+	// codec gave no plan for this statement and sent nothing.
 	Err       error
 	TablesErr string
 	PlanErr   string
+	Refused   bool
 }
 
 // CheckStatus is what happened to a statement's resource check.
@@ -205,6 +207,9 @@ func (e *Evaluator) resourceBlock(ctx context.Context, stmt inspect.Statement, e
 	if !checkable(stmt.Operation) {
 		return "", skipped("only select, insert, update and delete are checked")
 	}
+	if stmt.Protocol == inspect.MongoDB && stmt.Operation == inspect.OpInsert {
+		return "", skipped("a MongoDB insert is not checked")
+	}
 	rc := ec.ResourceCheck
 	tables := checkTables(stmt)
 	if len(tables) == 0 {
@@ -225,8 +230,12 @@ func (e *Evaluator) resourceBlock(ctx context.Context, stmt inspect.Statement, e
 			missing = append(missing, t)
 		}
 	}
-	key, replaced := planKey(scope, stmt, tables, facts)
-	if key != "" {
+	var key string
+	var replaced bool
+	if stmt.Protocol == inspect.ClickHouse {
+		// libhoop gives no ClickHouse plan: EXPLAIN runs parts of the statement.
+		havePlan = true
+	} else if key, replaced = planKey(scope, stmt, tables, facts); key != "" {
 		plan, havePlan = e.plans.get(key)
 	}
 
@@ -239,11 +248,18 @@ func (e *Evaluator) resourceBlock(ctx context.Context, stmt inspect.Statement, e
 	default:
 		want := inspect.CheckWant{Tables: missing, Plan: !havePlan, Params: maxParam(stmt), Timeout: CheckTimeout}
 		res, took, err := e.runCheck(ctx, rc, stmt, want, ec)
+		var refused *inspect.PlanRefusedError
+		if errors.As(err, &refused) {
+			res, err = inspect.CheckResult{PlanErr: refused.Reason}, nil
+		}
 		recRes := res
 		if havePlan {
 			recRes.PlanErr = plan.err
 		}
 		rec = ranRecord(want, recRes, err, took)
+		if refused != nil {
+			rec = skipped(joinReasons("", recRes))
+		}
 		if err == nil || errors.Is(err, policy.ErrCheckCancelled) {
 			after := rc.Scope()
 			if res.TablesErr == "" {
@@ -361,6 +377,10 @@ func planKey(scope string, stmt inspect.Statement, tables []string, facts map[st
 // At maxCheckTables a table can be cut, so its rules are unknown. Past
 // maxShapeBytes the shape costs more than the check it saves.
 func planShape(stmt inspect.Statement, tables []string, facts map[string]tableEntry) (shape string, replaced bool) {
+	switch stmt.Protocol {
+	case inspect.MongoDB:
+		return mongodbPlanShape(stmt, tables, facts)
+	}
 	if stmt.Protocol != inspect.Postgres || len(stmt.Text) > maxShapeBytes {
 		return stmt.Text, false
 	}
@@ -414,8 +434,12 @@ func (e *Evaluator) runCheck(ctx context.Context, rc policy.ResourceChecker, stm
 		Rule: e.cfg.Rule, Duration: time.Since(start), Tables: len(want.Tables), Plan: want.Plan,
 		Err: err, TablesErr: res.TablesErr, PlanErr: res.PlanErr,
 	}
+	var refused *inspect.PlanRefusedError
 	switch {
 	case errors.Is(err, policy.ErrCheckNotReady):
+		end(telemetry.OutcomeSkipped, nil)
+	case errors.As(err, &refused):
+		ev.Err, ev.PlanErr, ev.Refused = nil, refused.Reason, true
 		end(telemetry.OutcomeSkipped, nil)
 	case err != nil:
 		end(telemetry.OutcomeError, err)
@@ -433,20 +457,29 @@ func (e *Evaluator) reportCheck(ev ResourceCheckEvent) {
 }
 
 var checkDialects = map[inspect.Protocol]lexer.Dialect{
-	inspect.Postgres: lexer.Postgres,
-	inspect.MySQL:    lexer.MySQL,
-	inspect.MSSQL:    lexer.MSSQL,
+	inspect.Postgres:   lexer.Postgres,
+	inspect.MySQL:      lexer.MySQL,
+	inspect.MSSQL:      lexer.MSSQL,
+	inspect.ClickHouse: lexer.ClickHouse,
 }
 
 // checkTables keeps a quoted name's case, which stmt.Tables folds for policy
-// rules: "Orders" and orders are two relations.
+// rules: "Orders" and orders are two relations. ClickHouse keeps a bare word's
+// case and the lexer does not, so a name with a lowercase part goes all folded:
+// the check then reads the largest case variant.
 func checkTables(stmt inspect.Statement) []string {
 	in := stmt.Tables
-	if d, ok := checkDialects[stmt.Protocol]; ok {
+	if stmt.Protocol == inspect.MongoDB {
+		// stmt.Tables folds names and leaves a dotted collection unqualified.
+		in, _ = mongodbCollections(stmt)
+	} else if d, ok := checkDialects[stmt.Protocol]; ok {
 		if a := lexer.Analyze(stmt.Text, d); len(a.Relations) == len(in) {
 			in = make([]string, len(a.Relations))
 			for i, r := range a.Relations {
 				in[i] = r.Name
+				if d == lexer.ClickHouse && slices.ContainsFunc(strings.Split(r.Name, "."), func(p string) bool { return p == strings.ToLower(p) }) {
+					in[i] = strings.ToLower(r.Name)
+				}
 			}
 		}
 	}
@@ -560,10 +593,13 @@ func sizeInPlan(t inspect.TableFacts) bool {
 }
 
 func tableLine(t inspect.TableFacts) string {
-	if !t.Found {
-		return "Table " + clean(t.Name) + ": not found"
+	label, unit := "Table", "rows"
+	if t.Kind == "collection" {
+		label, unit = "Collection", "documents"
 	}
-	label := "Table"
+	if !t.Found {
+		return label + " " + clean(t.Name) + ": not found"
+	}
 	switch t.Kind {
 	case "view", "foreign table":
 		return strings.ToUpper(t.Kind[:1]) + t.Kind[1:] + " " + clean(t.Name) + ": no size of its own"
@@ -572,9 +608,9 @@ func tableLine(t inspect.TableFacts) string {
 	case "partitioned table", "materialized view":
 		label = strings.ToUpper(t.Kind[:1]) + t.Kind[1:]
 	}
-	rows := "rows unknown (never analyzed)"
+	rows := unit + " unknown (never analyzed)"
 	if t.Rows >= 0 {
-		rows = "about " + approx(float64(t.Rows)) + " rows"
+		rows = "about " + approx(float64(t.Rows)) + " " + unit
 	}
 	line := fmt.Sprintf("%s %s: %s, %s", label, clean(t.Name), rows, approxBytes(t.Bytes))
 	if len(t.Indexes) == 0 {
@@ -613,6 +649,12 @@ func planLine(n inspect.PlanNode) string {
 	}
 	if n.Index != "" {
 		s += " using " + clean(n.Index)
+	}
+	switch {
+	case n.Rows < 0:
+		return s
+	case n.Cost < 0:
+		return s + " (rows " + approx(n.Rows) + ")"
 	}
 	return s + " (rows " + approx(n.Rows) + ", cost " + approx(n.Cost) + ")"
 }

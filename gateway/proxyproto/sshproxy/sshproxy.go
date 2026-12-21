@@ -241,7 +241,7 @@ type passwordConnection struct {
 func newPasswordConnection(sid, connID string, conn net.Conn, server *passwordServer) (*passwordConnection, error) {
 	sshCfg := &ssh.ServerConfig{
 		PasswordCallback: func(c ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
-			log.With("sid", sid).Infof("ssh connection attempt, user=%v, remote-addr=%v, local-addr=%v",
+			log.With("sid", sid).Infof("ssh connection attempt, user=%q, remote-addr=%v, local-addr=%v",
 				c.User(), c.RemoteAddr(), c.LocalAddr())
 
 			// Hash the received password (secret access key)
@@ -470,7 +470,7 @@ func (c *passwordConnection) handleServerWrite() {
 	for newCh := range c.clientNewSshChannel {
 		channelID++
 		log.With("conn", c.id, "sid", c.sid, "ch", channelID).
-			Infof("received new channel, type=%v", newCh.ChannelType())
+			Infof("received new channel, type=%q", newCh.ChannelType())
 		go c.handleChannel(newCh, channelID)
 	}
 	// The SSH client disconnected (clientNewSshChannel was closed).

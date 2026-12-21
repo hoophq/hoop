@@ -20,7 +20,7 @@ export default function RuleListItem({ rule, onConfigure }) {
         {/* Hoop-managed rules stay configurable: the API locks their name,
             access type, duration and targeting, but the approval settings
             are still editable. */}
-        <Button variant="default" onClick={() => onConfigure(rule.name)}>
+        <Button variant="secondary" onClick={() => onConfigure(rule.name)}>
           Configure
         </Button>
       </Flex>

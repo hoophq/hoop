@@ -20,7 +20,8 @@ Reference pages to copy from:
 
 | You build | Open |
 | --- | --- |
-| A list page | `pages/Guardrails/index.jsx`, `pages/Agents/index.jsx` for the page; rows from `List` or `Table` (section 4), not their row code |
+| A list page | `pages/Guardrails/index.jsx`, `pages/Agents/index.jsx` for the page; rows from `List` (section 4), not their row code |
+| A table of any kind | `design-system/Tables.jsx` (`npm run design`, Components, "Tables"): `Table` with a row that opens the item, selection and panels; `SimpleTable` inside a panel |
 | A create or edit form | `pages/Guardrails/Create/GuardrailForm.jsx`, `pages/Agents/Create/index.jsx` |
 | A details page | `pages/Sidecars/Details/index.jsx` |
 
@@ -66,13 +67,22 @@ Use the radius the theme gives. Never pass `radius` on a control.
 
 Square is the default: `defaultRadius` is 0, so a component with no shape
 rule of its own (a dropdown, a menu, a tooltip, inline `Code`, a skeleton)
-is square. Only what a theme makes round is round: `Button`, `ActionIcon`,
-`Pagination` numbers (`--hoop-button-radius`), `Badge` and `Pill`
+is square. Only what a theme makes round is round: a `pill` `Button`, `ActionIcon`,
+`Pagination` numbers (`--hoop-pill-radius`), `Badge` and `Pill`
 (`--hoop-badge-radius`), and Mantine's own round parts (`Avatar`, `Radio`,
 `Switch`, `Stepper` icons).
 
-Buttons are pills. The theme does it (`components/Button/theme.js`), so a
-call site sets nothing. Do not draw a pill by hand on another component.
+Buttons are square: square is the main button. A `pill` Button catches the
+eye: use it only for the add action in a page header, alone and away from a
+form, and the same action in its empty state (`EmptyState` and
+`NewRuleButton` set it). A feature's empty state (`FeatureEmptyState`) is
+square: its action and its docs button, both 40px. One exception: the sidebar
+license card (`LicenseCta`), an `outline-gray` pill. It is not a precedent: a
+button in any other card or in the sidebar is square. Do not draw a pill by
+hand on another component.
+A Button takes a variant (`primary`, `secondary`, `subtle`, `outline`,
+`outline-gray`, `danger`, `danger-light`) and never a `color` or a `radius`
+(`webapp_v2/COMPONENTS.md`, "Button").
 
 A button next to a field is square. In a filter bar, a search or any row
 where a button sits beside an input, use `Button variant="field"`, or
@@ -87,17 +97,19 @@ Nav items are square, from `--hoop-nav-radius` (0): the sidebar items, the
 header user button, their hover and active fill. An open group keeps the
 weight and color of every other item; only the current page is bold.
 
-Lists are square. `List` and `Table` take their corners and lines from
-`--hoop-list-radius` (0) and `--hoop-list-border`. A page never sets them.
+Tables and lists are square. `Table`, `SimpleTable` and `List` take their
+corners and lines from `--hoop-list-radius` (0) and `--hoop-list-border`. A
+page never sets them.
 
 Fields are always square. Every input, select and textarea takes its corners
 from `--hoop-field-radius` (0), and so do `SourcedInput` and the `field`
 Button. Never round a field. Checkboxes are square too, from the same token.
-With square cards and fields, buttons are the only round thing: the action
-stands out.
+With square cards, fields and buttons, a `pill` Button is the one round
+action: it stands out.
 
-A link to the docs is `DocsBtnCallOut`: a `size="sm"` button with an arrow
-(`variant="indigo"` for the accented one). Never a hand-made link box.
+A link to the docs is `DocsBtnCallOut`: a `size="sm"` secondary button (`md`
+beside a default-size action, as in `FeatureEmptyState`) with
+an arrow. Never a hand-made link box.
 
 A selected option (`SelectionCard`) is indigo: a light tint and an indigo
 border. Never navy, which is for login and upsell visuals only.
@@ -110,14 +122,14 @@ Cards are square. Every surface (`Paper`, `Card`, `MethodCard`,
 takes its corners from `--hoop-card-radius` (0) and its white fill from
 `--hoop-card-bg`, so a card stands off the page. `Paper`, `Accordion`, `Alert` and `ThemeIcon` ignore
 a `radius` prop, so a page never passes one. Icon tiles (`ThemeIcon`) are
-square too, from `--hoop-icon-radius` (0). Icon buttons (`ActionIcon`) are round, from `--hoop-button-radius`, like
-`Button`. Badges are pills, from
+square too, from `--hoop-icon-radius` (0). Icon buttons (`ActionIcon`) are round, from `--hoop-pill-radius`, like a
+`pill` `Button`. Badges are pills, from
 `--hoop-badge-radius`; a `radius` prop on a Badge does nothing. A status badge is 11px
 and its text reads at 4.5:1 or more: filled and outline badges use step 7 of
 their color, a light badge writes its text in step 9 (`components/Badge`).
 Never pass a lighter `c` on a badge. Tabs and `SegmentedControl` are square, from
 `--hoop-tab-radius`: the hover fill, the focus ring and the moving indicator.
-Page numbers (`Pagination`) are circles, from `--hoop-button-radius`. Modals, menus and
+Page numbers (`Pagination`) are circles, from `--hoop-pill-radius`. Modals, menus and
 toasts are square like the rest.
 
 
@@ -138,38 +150,55 @@ it.
   about one choice goes in that section's `SectionRow` description. Never a
   loose `Text` between the header and the first section.
 - **One primary button per view.** Filled indigo, no variant. Top right of
-  the page header, or bottom right of a modal. Other buttons:
-  `variant="default"` (secondary), `variant="subtle"` (quiet, Cancel),
-  `color="red"` (destructive).
+  the page header, or bottom right of a modal. An add action alone in the
+  header is a `pill`. Other buttons: `variant="secondary"`,
+  `variant="subtle"` (quiet, Cancel), `variant="danger"` (destructive).
 - **Forms** sit on the page: `Stack gap="xxlAlt"` of `SectionRow`, fields in
   `Stack gap="md"`. No card or border around the fields. Long form:
   `FormFooter`.
-- **Lists:** one `Table`, or one `List` (`@/components/List`). Use `List`
-  when each item has a name, a description and one action. Use `Table` when
-  items have many columns. A row draws no border, corner or first/last flag:
-  `List` does. Row actions: `ActionMenu` (right), or `size="sm"`
-  `variant="default"` buttons ("Edit", "Configure"), never `compact-*` or a
-  subtle text button. Filters (`ValueFilter`, `AsyncValueFilter`) and a
+- **One table.** Every list or table of items is a `Table` or a `List`; a
+  page never builds its own rows. Rows of items with columns are a `Table`
+  (`@/components/Table`): `<Table columns>`, `Table.Row`, `Table.Cell
+  column="…"`. A row that opens the item (`onClick`), selection
+  (`selected`) and expandable rows (`Table.Panel`, right after its row) are its variations.
+  `SimpleTable` shows plain values only inside a `Table` (an item's facts in
+  its panel); outside one it throws, and `legacyStandalone` is for the old
+  pages in `test/simpleTable.test.js` only. A short block of rows with no
+  columns (a name, a description, one action) is a `List`. A row draws no
+  border, corner or first/last flag: the component does. The header is
+  monospace and uppercase from the CSS: write a column label in sentence
+  case. Text in a cell or a `List.Row` is 14px with no `size`; set one only
+  to change it. The name cell: the name `fw={600}`, its description
+  `size="xs" c="dimmed"`. An icon only when it tells the rows apart (the same
+  icon on every row is noise): a round indigo `Avatar` (`size={32}
+  color="indigo" variant="light"`; `List.Row icon` draws it), not a
+  `ThemeIcon`. A checkbox column takes `control: 'checkbox'`, a panel's
+  chevron column `control: 'toggle'`. Row actions: `ActionMenu` (right), or `size="sm"`
+  `variant="secondary"` buttons ("Edit", "Configure"), never a subtle text
+  button. Filters (`ValueFilter`, `AsyncValueFilter`) and a
   search field in a `Group gap="sm"` above the list, at the standard control
   size (no `size="xs"`).
 - **A section inside a card** (as `pages/Sidecars/components/SidecarDetails.jsx`):
   its title is `Text fw={600}` like its siblings (Global settings, Features,
   Listeners); a count beside it is `Text size="sm" c="dimmed"`, lowercase
-  ("4 listeners"). Its action is a `variant="default" size="sm"` button.
+  ("4 listeners"). Its action is a `variant="secondary" size="sm"` button.
   Gray text uses `c="dimmed"`, never a role token on a `c` prop.
 - **No card inside a card.** One exception: `SettingsCard` in
   `pages/Features/AiSessionAnalyzer/` nests on purpose. Do not add a border
   around or inside it.
-- **Back link** on a form or details page: `Button variant="transparent"
-  color="gray"` with `leftSection={<ArrowLeft size={16} />}`, above the title.
+- **Back link** on a form or details page: `Button variant="subtle"
+  size="sm"` with `leftSection={<ArrowLeft size={16} />}`, above the title.
 - **Details page:** back link, `Title order={1}` with the item name, sections with
-  `Title order={2}`. Facts in a key/value `Table`. More than three sections:
+  `Title order={2}`. Facts in a key/value `Table` (`header={false}`, a key
+  and a value column). More than three sections:
   `Tabs`.
 - **Modals:** `Modal` from `@/components/Modal`. A delete or an action that
   cannot be undone: `ConfirmDialog` with `danger`.
 - **Icon-only button:** `ActionIcon` in a `Tooltip` that says what it does.
 - **Plan gates:** `FreeLicenseCallout` under the header, `EnterpriseBanner`
-  on a form, `FeaturePromotion` in `FullBleed` for a feature that is off.
+  on a form. A feature with no data, or one that is off, opens on
+  `FeatureEmptyState` under its page header. `FeaturePromotion` in
+  `FullBleed` is only for Upgrade Plan.
 
 ## 5. Four states
 
@@ -189,8 +218,8 @@ Every control answers the pointer, and nothing else moves. The theme does
 the work: a page writes no `transition` or `transform` on a control.
 
 - **Buttons** step up 1px on hover and sink on press
-  (`components/Button/Button.module.css`). `subtle`, `transparent` and
-  `field` only change color.
+  (`components/Button/Button.module.css`). `subtle` and `field` only change
+  color.
 - **Fields** take the action border and a soft 3px ring on focus
   (`components/Input/Input.module.css`).
 - **Focus** shows at once, as Mantine draws it. Never remove the ring.
@@ -291,6 +320,9 @@ label in `gatewayNav.js` decides. One page uses one name.
 - [ ] Indigo is not used for a status. No status by color alone.
 - [ ] Title from the sidebar label, one dimmed description line.
 - [ ] Form fields sit on the page, in `SectionRow`. No card in a card.
+- [ ] Every list or table of items is a `Table` or a `List` (rows
+      `List.Row`), no rows built by hand. `SimpleTable` only inside a
+      `Table`, never `legacyStandalone` in a new file.
 - [ ] Loading, empty, error and data states exist.
 - [ ] Every icon-only button has a `Tooltip`.
 - [ ] Words match the copy table. Buttons start with a verb. No "Learn

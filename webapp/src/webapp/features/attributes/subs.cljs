@@ -12,19 +12,3 @@
  :<- [:attributes/list]
  (fn [list]
    (or (:data list) [])))
-
-(rf/reg-sub
- :attributes/loading?
- :<- [:attributes/list]
- (fn [list]
-   (= (:status list) :loading)))
-
-(rf/reg-sub
- :attributes/active
- (fn [db]
-   (get-in db [:attributes :active])))
-
-(rf/reg-sub
- :attributes/submitting?
- (fn [db]
-   (get-in db [:attributes :submitting?])))

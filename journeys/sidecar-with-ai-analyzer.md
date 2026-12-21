@@ -23,8 +23,9 @@ Fastest today, through the CLI:
    listener, Save. The defaults below are ready (DES-269).
 
 Through the web: Sidecars > Create (Kubernetes, Docker or CLI), wait for the
-check-in, then step 3. See "Gaps": the web config samples have no analyzer
-section, so step 3 cannot bind yet on that path.
+check-in, then step 3. CLI > "On my computer" runs the wizard above, which
+writes the analyzer section. See "Gaps": the other paths write no analyzer
+section, so step 3 cannot bind yet on them.
 
 ## Defaults and why
 
@@ -47,6 +48,7 @@ section, so step 3 cannot bind yet on that path.
 | High risk | Hold for a person | Human in the loop for statements that can break production. This is the ticket's requirement. | DES-269 |
 | High approvers | Selected by AI from every group | No group list to maintain before the first save. | DES-269 |
 | High notification | Slack, in a channel and by direct message | The approver sees the request where they work. Slack setup is on the same card, so it does not block the save. | DES-269 |
+| Model refusal | High | The model gave no verdict for a statement it would not read, so the statement takes the high action, and OPA receives it on a `defer` level. Where `fail_open` would deny, an `allow` or `warn` high level blocks it, a `defer` level needs an explicit Rego allow, and a held level asks a person. | ENG-1412 |
 | Denial message | "Refused by risk analysis" | A clear, fixed text. No period: on a hold the sidecar appends ": <reason>". Empty shows the AI's title for each statement it judged; a verdict reused for other values shows "refused by risk analysis". | DES-269, design owner |
 | Risk prompt | Shown before Risk evaluation, editable, empty saved | The admin reads what the AI uses before they change it. An edit adds to the default; text equal to the default saves as empty, so the rule follows later default changes. | DES-269 |
 
@@ -79,9 +81,11 @@ section, so step 3 cannot bind yet on that path.
 - **Two rule defaults.** The CLI wizard writes high block, medium warn, low
   allow. A rule made in the web writes the table above. Decide which one is the
   product default.
-- **Web setup path.** The Docker, Helm and CLI config samples in the setup
-  wizard have no analyzer section. A rule cannot bind to that sidecar ("No
-  analyzer section") until one is added.
+- **Web setup path.** The Kubernetes and Docker samples, and the CLI "On a
+  server" file (`webapp_v2/src/pages/Sidecars/Setup/starterConfig.js`), have
+  no analyzer section. A rule cannot bind to that sidecar ("No analyzer
+  section") until one is added. CLI "On my computer" runs the wizard, which
+  writes one.
 - **Compliance packs.** Pack analyzer rules (for example HIPAA Ready) use the
   Hoop model when no provider is saved. The pack picker does not say so.
 - **Agents.** The Hoop model for agent analysis needs an agent capability.

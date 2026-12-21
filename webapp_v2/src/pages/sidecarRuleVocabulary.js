@@ -156,7 +156,7 @@ export const MCP_RULE_LISTS = {
     ],
     placeholder: { deny: '*delete*', allow: 'get_*' },
     description:
-      '* matches any run of characters; case counts. A tool the rule refuses is also left out of tools/list; when Rego decides, it stays.',
+      'Use * as a wildcard. Denied tools are also hidden from the agent.',
   },
   mcp_resource: {
     deny: 'resources',
@@ -168,7 +168,7 @@ export const MCP_RULE_LISTS = {
     ],
     placeholder: { deny: 'file:///etc/*', allow: 'file:///srv/public/*' },
     description:
-      '* matches any run of characters; case counts. A URI is also judged with its escapes decoded and its dot segments resolved. A resource the rule refuses is also left out of resources/list; when Rego decides, it stays.',
+      'Use * as a wildcard. Denied URIs are also hidden from the agent.',
   },
   mcp_prompt: {
     deny: 'prompts',
@@ -180,7 +180,7 @@ export const MCP_RULE_LISTS = {
     ],
     placeholder: { deny: '*secret*', allow: 'review_*' },
     description:
-      '* matches any run of characters; case counts. A prompt the rule refuses is also left out of prompts/list; when Rego decides, it stays.',
+      'Use * as a wildcard. Denied prompts are also hidden from the agent.',
   },
 }
 
@@ -428,7 +428,7 @@ export const REVIEW_MODES = [
 // NRP come from the NER model, so a sidecar refuses them without `pii.ner`.
 export const ENTITY_TYPES = [
   'EMAIL_ADDRESS', 'CREDIT_CARD', 'IBAN_CODE', 'PHONE_NUMBER', 'IP_ADDRESS',
-  'US_SSN', 'BR_CPF', 'BR_CNPJ', 'AWS_ACCESS_KEY', 'PRIVATE_KEY',
+  'US_SSN', 'BR_CPF', 'BR_CNPJ', 'AWS_ACCESS_KEY', 'JWT', 'PRIVATE_KEY',
   'PERSON', 'LOCATION', 'ORGANIZATION', 'NRP', 'DATE_TIME', 'URL',
 ]
 

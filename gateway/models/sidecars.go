@@ -375,6 +375,26 @@ func GetSidecarByNameOrIDForUpdate(tx *gorm.DB, orgID, nameOrID string) (*Sideca
 	return &item, nil
 }
 
+// LockSidecarsForBindingTx locks the rows of the sidecars a rule write binds,
+// in id order, until tx ends. FOR KEY SHARE is the lock the junction's
+// foreign key takes when the write inserts a binding. Taken before the mask
+// lock, it makes the write wait for a sidecar write that holds one of these
+// rows before it holds the mask lock, never after: that sidecar write can
+// wait on the mask lock. An id that is not a UUID names no row.
+func LockSidecarsForBindingTx(tx *gorm.DB, orgID string, sidecarIDs []string) error {
+	ids := make([]string, 0, len(sidecarIDs))
+	for _, id := range sidecarIDs {
+		if _, err := uuid.Parse(id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return tx.Exec(`SELECT id FROM private.sidecars WHERE org_id = ? AND id IN ? ORDER BY id FOR KEY SHARE`,
+		orgID, ids).Error
+}
+
 // GetSidecarByKeyHash resolves the token holder. It is not org scoped: the
 // token identifies the organization.
 func GetSidecarByKeyHash(db *gorm.DB, keyHash string) (*Sidecar, error) {

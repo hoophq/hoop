@@ -90,8 +90,7 @@ export default function ApiKeysForm() {
     <Stack gap={0}>
       <Box>
         <Button
-          variant="transparent"
-          color="gray"
+          variant="subtle"
           leftSection={<ArrowLeft size={16} />}
           onClick={() => navigate('/settings/api-keys')}
           px={0}

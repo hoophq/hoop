@@ -12,6 +12,7 @@ import (
 	"github.com/hoophq/hoop/common/log"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/sidecar/daemon"
+	"github.com/hoophq/hoop/sidecar/masking"
 	"github.com/hoophq/hoop/sidecar/policy"
 	"gorm.io/gorm"
 )
@@ -420,7 +421,44 @@ func resolveImportedApprovalRule(tx *gorm.DB, orgID uuid.UUID, ruleName string, 
 // DetachSidecarRulesTx unbinds every rule from one sidecar. It deletes the
 // rules that sidecar's file brought and nothing now targets, with the
 // approval rules the analyzer ones own; every other rule is only unbound.
+//
+// It takes the mask lock first, as a sidecar write does: a mask rule write
+// deletes bindings under it. The lock is exclusive for a default whose rule
+// the detach may delete (detachedMaskDefaultsTx), else shared. The caller
+// holds the sidecar row and synced its mirrors (the lock order is at
+// maskLockTx).
 func DetachSidecarRulesTx(tx *gorm.DB, orgID, sidecarID string) (models.DetachedSidecarRules, error) {
+	detached, err := detachedMaskDefaultsTx(tx, orgID, sidecarID)
+	if err != nil {
+		return models.DetachedSidecarRules{}, err
+	}
+	if _, err := lockMaskDefaultsForWriteTx(tx, orgID, nil, detached...); err != nil {
+		return models.DetachedSidecarRules{}, err
+	}
+	return detachSidecarRulesTx(tx, orgID, sidecarID)
+}
+
+// detachedMaskDefaultsTx returns the catalog mask defaults whose rule the
+// file of sidecarID brought: a detach of it may delete that rule while a
+// sidecar write under the shared lock binds it (23503). Only an import of
+// sidecarID marks a rule so, and the caller holds its row, so the answer
+// holds until the commit.
+func detachedMaskDefaultsTx(tx *gorm.DB, orgID, sidecarID string) ([]string, error) {
+	defaults := masking.Defaults()
+	names := make([]string, len(defaults))
+	for i, tpl := range defaults {
+		names[i] = tpl.ID
+	}
+	var out []string
+	err := tx.Raw(`SELECT name FROM private.datamasking_rules
+		WHERE org_id = ? AND imported_from_sidecar = ? AND name IN ?`, orgID, sidecarID, names).
+		Scan(&out).Error
+	return out, err
+}
+
+// detachSidecarRulesTx is DetachSidecarRulesTx for a caller that holds the
+// mask lock.
+func detachSidecarRulesTx(tx *gorm.DB, orgID, sidecarID string) (models.DetachedSidecarRules, error) {
 	org, err := uuid.Parse(orgID)
 	if err != nil {
 		return models.DetachedSidecarRules{}, err

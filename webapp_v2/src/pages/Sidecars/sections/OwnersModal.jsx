@@ -58,7 +58,7 @@ function Form({ sidecar, owners, onClose }) {
         data-autofocus
       />
       <Group justify="flex-end" gap="sm">
-        <Button variant="subtle" color="gray" onClick={onClose} disabled={saving}>
+        <Button variant="subtle" onClick={onClose} disabled={saving}>
           Cancel
         </Button>
         <Button onClick={save} loading={saving}>

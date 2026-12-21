@@ -33,7 +33,7 @@ export default function TimeWindowModal({ opened, loading, onClose, onConfirm })
             </Text>
           </Stack>
           <Group justify="space-between">
-            <Button variant="light" color="gray" onClick={close} disabled={loading}>
+            <Button variant="secondary" onClick={close} disabled={loading}>
               Cancel
             </Button>
             <Button type="submit" loading={loading}>

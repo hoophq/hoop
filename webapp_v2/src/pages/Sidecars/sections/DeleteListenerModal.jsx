@@ -20,10 +20,10 @@ export default function DeleteListenerModal({ label, lastOne, opened, onClose, o
           )}
         </Stack>
         <Group justify="flex-end" mt="xs">
-          <Button variant="subtle" color="gray" onClick={onClose} disabled={loading}>
+          <Button variant="subtle" onClick={onClose} disabled={loading}>
             Cancel
           </Button>
-          <Button color="red" onClick={onConfirm} loading={loading}>
+          <Button variant="danger" onClick={onConfirm} loading={loading}>
             Delete listener
           </Button>
         </Group>

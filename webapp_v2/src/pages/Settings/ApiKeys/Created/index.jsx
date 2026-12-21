@@ -46,7 +46,6 @@ export default function ApiKeysCreated() {
           <Flex justify="center">
             <Button
               variant="subtle"
-              color="gray"
               onClick={() => navigate('/settings/api-keys')}
             >
               ← Back to API keys

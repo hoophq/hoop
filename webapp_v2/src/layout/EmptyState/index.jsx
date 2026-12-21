@@ -39,7 +39,7 @@ export default function EmptyState({
         </Stack>
         {isValidElement(action)
           ? action
-          : action && <Button onClick={action.onClick}>{action.label}</Button>}
+          : action && <Button pill onClick={action.onClick}>{action.label}</Button>}
       </Stack>
 
       {docsUrl && docsLabel && (

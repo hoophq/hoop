@@ -86,11 +86,11 @@ export default function FeaturePromotion({
 
         {docsHref && docsText && (
           <Button
+            variant="secondary"
             component="a"
             href={docsHref}
             target="_blank"
             rel="noopener noreferrer"
-            variant="default"
             w="fit-content"
             rightSection={<ArrowUpRight size={16} />}
           >

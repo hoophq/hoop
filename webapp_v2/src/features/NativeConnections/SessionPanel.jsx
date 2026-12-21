@@ -95,8 +95,8 @@ export function SessionPanel({ credentials, onDisconnect }) {
               w={190}
             />
             <Button
+              variant="secondary"
               size="sm"
-              variant="default"
               onClick={() =>
                 openRdpWebClient(
                   credentials.connection_credentials?.username,
@@ -108,7 +108,7 @@ export function SessionPanel({ credentials, onDisconnect }) {
             </Button>
           </>
         )}
-        <Button color="red" size="sm" onClick={onDisconnect}>
+        <Button variant="danger" size="sm" onClick={onDisconnect}>
           Disconnect
         </Button>
       </Group>

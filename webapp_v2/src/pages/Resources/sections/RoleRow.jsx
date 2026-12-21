@@ -47,7 +47,7 @@ export default function RoleRow({
           <ActionMenu
             width={220}
             target={
-              <Button variant="light" size="sm" rightSection={<ChevronDown size={14} />} aria-label={'Connect to ' + role.name}>
+              <Button variant="secondary" size="sm" rightSection={<ChevronDown size={14} />} aria-label={'Connect to ' + role.name}>
                 Connect
               </Button>
             }

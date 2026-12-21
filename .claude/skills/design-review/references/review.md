@@ -44,10 +44,11 @@ is a known update for the brand skills (DES-252), not a question.
 | Badge | Square bar | Pill, `--hoop-badge-radius` |
 | Chip (`Pill`) | Square bar | Pill, `--hoop-badge-radius` |
 | Avatar | Square | Round (Mantine) |
-| Page numbers (`Pagination`) | Not set | Round, `--hoop-button-radius` |
+| Page numbers (`Pagination`) | Not set | Round, `--hoop-pill-radius` |
 | Button next to a field | Pill | Square, `variant="field"` |
 | Mantine's own round parts (`Switch`, `Radio`, `Stepper` icons) and a status dot | "Nothing else is round" | Round, as Mantine draws them |
 | Terminal table headers | "No all-caps labels" (`design-md`) | UPPERCASE (`NAME`, `STATUS`), as `hoop-ui` terminal.md, 4. Layout |
+| Web table headers (`Table`, a `SimpleTable` column header) | "No all-caps labels" (`design-md`) | Monospace (JetBrains Mono), uppercase, 12px, faint, set by the component's CSS; the label is written in sentence case |
 
 Same in both, so a break is an issue: buttons and icon buttons are pills;
 cards, tables, rows, modals, tabs, `SegmentedControl`, callouts, toasts and
@@ -69,6 +70,7 @@ rule the repo enforces (test, lint, `CLAUDE.md`).
 | Text under 12px, or text no one can read | A secret printed |
 | A delete with no `ConfirmDialog` | A raw HTTP body or `%+v` in an error |
 | A wrapped primitive imported from `@mantine/core` | `-o json` with text on stdout |
+| A list or table of items not built with `Table` or `List` (rows from a `.map` of `Paper`, `Flex` or `Group`) | |
 | A field with no visible label (a visible name not linked to its control is a Should fix) | A prompt that waits when stdin is not a TTY |
 
 **Should fix**: it works, but it does not look or read like the rest of

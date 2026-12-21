@@ -16,11 +16,6 @@
    ;; kept outside the modal so it survives closing and reopening it
    :audit->execution {}
    :audit->filtered-session-by-id {:status :idle, :data [] :errors [] :search-term "" :offset 0 :has-more? false :loading false}
-   :audit-logs {:status :idle
-                :data []
-                :pagination {:total 0 :page 1 :size 25 :has-more? false}
-                :filters {:actor-email nil :created-after nil :created-before nil}
-                :expanded-rows #{}}
    :connections {:loading true :details {}}
    :connections->pagination {:data []
                              :loading false
@@ -70,7 +65,6 @@
    :jira-integration->details {:loading true, :data {}}
    :modal-radix {:open? false, :content nil}
    :modal-status :closed
-   :organization->api-key {:status :loading, :data nil}
    :page-loader-status :open
    :plugins->plugin-details {:status :loading, :plugin {}}
    :reports->session {:status :loading, :data nil}
@@ -109,12 +103,7 @@
    :runbooks-rules {:list {:status :idle :data [] :error nil}
                     :active-rule {:status :idle :data nil :error nil}}
    :attributes {:list {:status :idle :data []}
-                :active {:status :idle :data nil}
                 :submitting? false}
-   :api-keys {:list {:status :idle :data []}
-              :active {:status :idle :data nil}
-              :created {:status :idle :data nil}
-              :submitting? false}
    :workflows workflows-events/initial-state
    :provisioning {:resources {:status :idle :data []}
                   :jobs      []

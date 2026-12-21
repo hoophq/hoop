@@ -112,15 +112,9 @@ func DeleteDataMaskingRulesByRulepackIDTx(tx *gorm.DB, orgID, rulepackID uuid.UU
 	).Error
 }
 
-func UpdateDataMaskingRule(rule *DataMaskingRule) (*DataMaskingRule, error) {
-	return rule, DB.Transaction(func(tx *gorm.DB) error {
-		return UpdateDataMaskingRuleTx(tx, rule)
-	})
-}
-
-// UpdateDataMaskingRuleTx is the transaction-aware variant of
-// UpdateDataMaskingRule. It runs inside the caller's transaction so the rule
-// and its connection junction rows can be composed atomically with other writes.
+// UpdateDataMaskingRuleTx updates a rule and its connection junction rows
+// inside the caller's transaction, so they compose atomically with other
+// writes.
 func UpdateDataMaskingRuleTx(tx *gorm.DB, rule *DataMaskingRule) error {
 	// A name renames the rule: the attribute and sidecar junctions cascade,
 	// and the caller then writes them under the new name. An empty name keeps
@@ -337,8 +331,10 @@ func GetDataMaskingEntityTypesByAttributes(db *gorm.DB, orgID uuid.UUID, attribu
 	return json.RawMessage(jsonStr), nil
 }
 
-func DeleteDataMaskingRule(orgID, ruleID string) error {
-	return DB.Table("private.datamasking_rules").
+// DeleteDataMaskingRuleTx deletes a rule; its bindings and associations
+// cascade.
+func DeleteDataMaskingRuleTx(tx *gorm.DB, orgID, ruleID string) error {
+	return tx.Table("private.datamasking_rules").
 		Where("org_id = ? AND id = ?", orgID, ruleID).
 		Delete(&DataMaskingRule{}).
 		Error

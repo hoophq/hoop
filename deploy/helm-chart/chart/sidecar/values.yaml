@@ -426,6 +426,7 @@ deploymentStrategy:
   type: RollingUpdate
 
 # -- CPU/Memory resource requests/limits
+# When limits.memory is set, the sidecar sets its Go memory limit to 90% of it, unless GOMEMLIMIT is set.
 # resources:
 #   limits:
 #     cpu: 1024m

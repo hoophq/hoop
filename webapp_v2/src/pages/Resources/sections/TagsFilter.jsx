@@ -37,10 +37,10 @@ function ValuesView({ tagKey, values, selected, onChange, onBack }) {
   return (
     <Stack gap="xs">
       <Group justify="space-between">
-        <Button variant="subtle" color="gray" size="compact-sm" leftSection={<ChevronLeft size={16} />} onClick={onBack}>
+        <Button variant="subtle" size="sm" leftSection={<ChevronLeft size={16} />} onClick={onBack}>
           Back
         </Button>
-        <Button variant="subtle" color="gray" size="compact-sm" onClick={clear}>
+        <Button variant="subtle" size="sm" onClick={clear}>
           Clear
         </Button>
       </Group>

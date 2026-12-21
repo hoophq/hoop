@@ -8,7 +8,9 @@ import EnterpriseBanner from '@/components/EnterpriseBanner'
 import Modal from '@/components/Modal'
 import PageLoader from '@/components/PageLoader'
 import { PAGE_PADDING } from '@/layout/PageLayout'
+import { findTemplate as findCatalogTemplate, templateToRule } from '@/features/MaskingCatalog/catalog'
 import { useUserStore } from '@/stores/useUserStore'
+import { decodeTargets } from '@/utils/ruleTargets'
 import { useDataMaskingStore } from '../store'
 import { clampRuleToFreePlan, findMaskingTemplate } from '../templates'
 import DataMaskingFields from './DataMaskingFields'
@@ -34,8 +36,7 @@ function FormFields({ rule: stored, id, isEdit }) {
     <Stack gap={0}>
       <Box>
         <Button
-          variant="transparent"
-          color="gray"
+          variant="subtle"
           leftSection={<ArrowLeft size={16} />}
           onClick={back}
           px={0}
@@ -72,7 +73,7 @@ function FormFields({ rule: stored, id, isEdit }) {
         </Title>
         <Group gap="sm">
           {isEdit && (
-            <Button variant="subtle" color="red" onClick={deleteModal.open} disabled={editor.submitting}>
+            <Button variant="danger-light" onClick={deleteModal.open} disabled={editor.submitting}>
               Delete
             </Button>
           )}
@@ -98,10 +99,10 @@ function FormFields({ rule: stored, id, isEdit }) {
             sure you want to proceed?
           </Text>
           <Group justify="flex-end" gap="sm">
-            <Button variant="subtle" color="gray" onClick={deleteModal.close}>
+            <Button variant="subtle" onClick={deleteModal.close}>
               Cancel
             </Button>
-            <Button color="red" onClick={handleDelete} loading={editor.submitting}>
+            <Button variant="danger" onClick={handleDelete} loading={editor.submitting}>
               Delete
             </Button>
           </Group>
@@ -121,10 +122,20 @@ export default function DataMaskingForm() {
   // is the source of truth, so a refresh re-seeds the same template. The free
   // plan clamps the template to its one-entity-per-rule limit.
   const [searchParams] = useSearchParams()
-  const template = isEdit ? null : findMaskingTemplate(searchParams.get('template'))
+  // A sidecar catalog template (sidecar/masking/templates.json) seeds only the
+  // sidecar half, which the free plan's per-entity limit does not cover.
+  const catalogTemplate = isEdit ? null : findCatalogTemplate(searchParams.get('template'))
+  const template = isEdit || catalogTemplate ? null : findMaskingTemplate(searchParams.get('template'))
   const templateConnectionIds = (searchParams.get('connections') ?? '').split(',').filter(Boolean)
   const seededRule = template ? { ...template.rule, connection_ids: templateConnectionIds } : null
-  const templateRule = seededRule && isFreeLicense ? clampRuleToFreePlan(seededRule) : seededRule
+  const templateRule = catalogTemplate
+    ? templateToRule(catalogTemplate, {
+        connection_ids: templateConnectionIds,
+        sidecar_targets: decodeTargets(searchParams.get('targets')),
+      })
+    : seededRule && isFreeLicense
+      ? clampRuleToFreePlan(seededRule)
+      : seededRule
 
   const active = useDataMaskingStore((s) => s.active)
   const activeStatus = useDataMaskingStore((s) => s.activeStatus)
@@ -147,7 +158,7 @@ export default function DataMaskingForm() {
 
   return (
     <FormFields
-      key={isEdit ? (active?.id ?? id) : template ? `template-${template.id}` : 'new'}
+      key={isEdit ? (active?.id ?? id) : (catalogTemplate ?? template) ? `template-${(catalogTemplate ?? template).id}` : 'new'}
       rule={isEdit ? active : templateRule}
       id={id}
       isEdit={isEdit}
