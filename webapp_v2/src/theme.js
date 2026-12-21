@@ -74,7 +74,7 @@ export const HOOP_TOKENS = {
   '--hoop-surface-raised': {
     group: 'surface',
     value: '#ffffff',
-    note: 'Pure white. theme.white (#FCFCFD) is the page color, so it cannot separate a surface from the page.',
+    note: 'Pure white: a field, a filter trigger, and a Table, List or standalone SimpleTable. theme.white (#FCFCFD) is the page color, so it cannot separate a surface from the page.',
   },
   '--hoop-surface-subtle': {
     group: 'surface',
