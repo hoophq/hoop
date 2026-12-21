@@ -47,6 +47,14 @@ func TestProblemsPointAtTheLineToFix(t *testing.T) {
 		{"a list left open", strings.Replace(twoListeners, "listen: 127.0.0.1:18080", `listen: ["127.0.0.1:18080"`, 1), 5, ""},
 		{"a list with junk before ]", strings.Replace(twoListeners, "listen: 127.0.0.1:18080", `listen: ["127.0.0.1:18080"##]`, 1), 5, ""},
 		{"a map left open", strings.Replace(twoListeners, "listen: 127.0.0.1:18080", `listen: {a: 1`, 1), 5, ""},
+		{"an alias name in a value", strings.NewReplacer("name: api", "name: api *upx", "upstream: 127.0.0.1:1\n", "upstream: &up 127.0.0.1:1\n",
+			"upstream: 127.0.0.1:5432", "upstream: *upx").Replace(twoListeners), 10, ""},
+		{"junk inside a list on lines of its own", strings.Replace(twoListeners, "listen: 127.0.0.1:18080",
+			"listen: [\n      \"127.0.0.1:18080\",\n      \"x\" junk,\n    ]", 1), 7, ""},
+		{"a missing comma in a list on lines of its own", strings.Replace(twoListeners, "listen: 127.0.0.1:18080",
+			"listen: [\n      \"127.0.0.1:18080\"\n      \"x\",\n    ]", 1), 7, ""},
+		{"a bad key inside a map on lines of its own", strings.Replace(twoListeners, "listen: 127.0.0.1:18080",
+			"listen: {\n      a: 1,\n      : bad\n    }", 1), 7, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := configyaml.LoadYAMLBytes([]byte(tc.text))

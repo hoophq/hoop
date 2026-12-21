@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	goccylexer "github.com/goccy/go-yaml/lexer"
 	goccyparser "github.com/goccy/go-yaml/parser"
 	goccytoken "github.com/goccy/go-yaml/token"
 	"gopkg.in/yaml.v3"
@@ -179,9 +180,10 @@ func syntaxLine(text []byte) int {
 	return tk.Position.Line
 }
 
-// unclosedFlow is the [ or { before tk that nothing closes, nil when each
-// one is closed. A list left open fails at the token after it, often on the
-// next line; the line to fix is the one that opens it.
+// unclosedFlow is the [ or { before tk that nothing in the text closes, nil
+// when there is none. A list left open fails at the token after it, often
+// on the next line; the line to fix is the one that opens it. A list that
+// is closed later failed inside, at tk.
 func unclosedFlow(tk *goccytoken.Token) *goccytoken.Token {
 	depth := 0
 	for t := tk.Prev; t != nil; t = t.Prev {
@@ -189,28 +191,44 @@ func unclosedFlow(tk *goccytoken.Token) *goccytoken.Token {
 		case goccytoken.SequenceEndType, goccytoken.MappingEndType:
 			depth++
 		case goccytoken.SequenceStartType, goccytoken.MappingStartType:
-			if depth == 0 {
-				return t
+			if depth > 0 {
+				depth--
+				continue
 			}
-			depth--
+			if closedLater(t) {
+				return nil
+			}
+			return t
 		}
 	}
 	return nil
 }
 
-// aliasLine is the first line that uses the alias *name outside a comment,
-// 0 when none does.
+// closedLater is whether a ] or } after open closes it.
+func closedLater(open *goccytoken.Token) bool {
+	depth := 0
+	for t := open.Next; t != nil; t = t.Next {
+		switch t.Type {
+		case goccytoken.SequenceStartType, goccytoken.MappingStartType:
+			depth++
+		case goccytoken.SequenceEndType, goccytoken.MappingEndType:
+			if depth == 0 {
+				return true
+			}
+			depth--
+		}
+	}
+	return false
+}
+
+// aliasLine is the line of the first alias *name, 0 when no alias is named
+// that. The lexer tells an alias from the same characters in a value or a
+// comment.
 func aliasLine(text []byte, name string) int {
-	use := regexp.MustCompile(`(?:^|[\s\[{,])\*` + regexp.QuoteMeta(name) + `(?:[\s,\]}]|$)`)
-	for i, l := range strings.Split(string(text), "\n") {
-		loc := use.FindStringIndex(strings.TrimRight(l, "\r"))
-		if loc == nil {
-			continue
+	for _, t := range goccylexer.Tokenize(string(text)) {
+		if t.Type == goccytoken.AliasType && t.Next != nil && t.Next.Value == name {
+			return t.Position.Line
 		}
-		if c := strings.Index(l, "#"); c == 0 || (c > 0 && c < loc[0] && strings.ContainsAny(l[c-1:c], " \t")) {
-			continue
-		}
-		return i + 1
 	}
 	return 0
 }
