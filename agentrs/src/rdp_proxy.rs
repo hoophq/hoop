@@ -179,6 +179,7 @@ where
         &mut client_framed,
         &mut server_framed,
         hs.server_security_protocol,
+        guard.is_some(),
     )
     .await?;
 
@@ -583,11 +584,15 @@ where
 }
 
 // ---------- Connect-Confirm patch (post CredSSP) ----------
+/// Forwards the client's MCS Connect Initial with the server's selected
+/// security protocol. On a `guarded` session it also hides dynamic virtual
+/// channels from the server (see [`hide_dynamic_channels`]).
 #[instrument(level = "debug", ret, skip_all)]
 async fn intercept_connect_confirm<C, S>(
     client_framed: &mut ironrdp_tokio::TokioFramed<C>,
     server_framed: &mut ironrdp_tokio::TokioFramed<S>,
     server_security_protocol: nego::SecurityProtocol,
+    guarded: bool,
 ) -> anyhow::Result<()>
 where
     C: AsyncWrite + AsyncRead + Unpin + Send + Sync,
@@ -608,6 +613,9 @@ where
         .gcc_blocks()
         .clone();
     gcc_blocks.core.optional_data.server_selected_protocol = Some(server_security_protocol);
+    if guarded {
+        hide_dynamic_channels(&mut gcc_blocks);
+    }
     received_connect_initial.conference_create_request =
         ironrdp_pdu::gcc::ConferenceCreateRequest::new(gcc_blocks)
             .context("rebuild Conference Create Request")?;
@@ -620,6 +628,43 @@ where
         .context("send connection request to server")?;
 
     Ok(())
+}
+
+/// Name a guarded session gives the client's drdynvc static channel. No
+/// server component opens a channel of this name.
+const HIDDEN_DRDYNVC_NAME: ironrdp_pdu::gcc::ChannelName =
+    ironrdp_pdu::gcc::ChannelName::from_static(b"hoopoff\0");
+
+/// Keeps a guarded session off the dynamic virtual channels, which the PII
+/// gate does not inspect: RDPGFX (MS-RDPEGFX) paints the screen through one.
+///
+/// Clears `RNS_UD_CS_SUPPORT_DYNVC_GFX_PROTOCOL`, so the server does not open
+/// the graphics pipeline, and renames the drdynvc static channel, so the
+/// server opens no dynamic channel at all (MS-RDPEDYC tunnels them all through
+/// drdynvc). The entry is renamed, not removed: the server returns one channel
+/// id per requested channel, and the client maps them to its own list by
+/// position (MS-RDPBCGR 2.2.1.4.4). The client keeps drdynvc and never gets
+/// its capabilities request, so it runs without dynamic channels.
+fn hide_dynamic_channels(gcc_blocks: &mut ironrdp_pdu::gcc::ClientGccBlocks) {
+    use ironrdp_pdu::gcc::ClientEarlyCapabilityFlags;
+
+    if let Some(flags) = gcc_blocks
+        .core
+        .optional_data
+        .early_capability_flags
+        .as_mut()
+    {
+        flags.remove(ClientEarlyCapabilityFlags::SUPPORT_DYN_VC_GFX_PROTOCOL);
+    }
+    for channel in gcc_blocks.network.iter_mut().flat_map(|n| &mut n.channels) {
+        if channel
+            .name
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case("drdynvc"))
+        {
+            channel.name = HIDDEN_DRDYNVC_NAME;
+        }
+    }
 }
 
 fn extract_tls_server_public_key(tls_stream: &impl GetPeerCert) -> anyhow::Result<Vec<u8>> {
@@ -737,24 +782,28 @@ where
     S: AsyncWrite + AsyncRead + Unpin + Send + Sync,
     G: CapabilityPinner,
 {
-    relay_connect_response(client_framed, server_framed)
+    let io_channel = relay_connect_response(client_framed, server_framed)
         .await
         .context("relay the guarded MCS Connect Response")?;
-    intercept_guarded_client_info(client_framed, server_framed, IO_CHANNEL_ID)
+    intercept_guarded_client_info(client_framed, server_framed, io_channel)
         .await
         .context("guarded RDP activation requires the Client Info PDU")?;
-    intercept_guarded_capabilities(client_framed, server_framed, guard)
+    intercept_guarded_capabilities(client_framed, server_framed, guard, io_channel)
         .await
         .context("pin guarded RDP capability negotiation")
 }
 
 /// Relays the server's MCS Connect Response, its first PDU after the Connect
-/// Initial. The guarded pre-Client-Info relay then admits only MCS domain
-/// confirms.
+/// Initial, and returns the I/O channel id it assigns. The guarded
+/// pre-Client-Info relay then admits only MCS domain confirms.
+///
+/// libhoop's capability pinning and gate read Share Control PDUs only on
+/// [`IO_CHANNEL_ID`], so a server that picks another I/O channel fails the
+/// session closed.
 async fn relay_connect_response<C, S>(
     client_framed: &mut ironrdp_tokio::TokioFramed<C>,
     server_framed: &mut ironrdp_tokio::TokioFramed<S>,
-) -> Result<()>
+) -> Result<u16>
 where
     C: AsyncWrite + AsyncRead + Unpin + Send + Sync,
     S: AsyncWrite + AsyncRead + Unpin + Send + Sync,
@@ -769,13 +818,18 @@ where
     );
     let data: x224::X224<x224::X224Data<'_>> =
         ironrdp_core::decode(&frame).context("decode X224 Connect Response")?;
-    let _: mcs::ConnectResponse =
+    let response: mcs::ConnectResponse =
         ironrdp_core::decode(&data.0.data).context("decode MCS Connect Response")?;
+    let io_channel = response.global_channel_id();
+    anyhow::ensure!(
+        io_channel == IO_CHANNEL_ID,
+        "server assigned MCS I/O channel {io_channel}; the PII guard reads only channel {IO_CHANNEL_ID}"
+    );
     client_framed
         .write_all(&frame)
         .await
         .context("relay MCS Connect Response to client")?;
-    Ok(())
+    Ok(io_channel)
 }
 
 /// Guarded counterpart of [`intercept_client_info`]. The Client Info PDU is
@@ -907,11 +961,13 @@ impl CapabilityPinner for crate::guard::GuardConfig {
 /// runs; malformed input, unsupported/lossy capability encoding, or an
 /// unexpected Fast-Path update fails the guarded session closed. The gate
 /// does not exist yet, so a server Slow-Path graphics update also fails it
-/// closed (see [`reject_pre_gate_graphics`]).
+/// closed (see [`reject_pre_gate_graphics`]). `io_channel` is the I/O channel
+/// the server's Connect Response assigned.
 async fn intercept_guarded_capabilities<C, S, G>(
     client_framed: &mut ironrdp_tokio::TokioFramed<C>,
     server_framed: &mut ironrdp_tokio::TokioFramed<S>,
     guard: &G,
+    io_channel: u16,
 ) -> Result<()>
 where
     C: AsyncWrite + AsyncRead + Unpin + Send + Sync,
@@ -937,7 +993,7 @@ where
                 if patched.is_some() {
                     server_pinned = true;
                 } else {
-                    reject_pre_gate_graphics(&frame)?;
+                    reject_pre_gate_graphics(&frame, io_channel)?;
                 }
                 client_framed
                     .write_all(patched.as_deref().unwrap_or(frame.as_ref()))
@@ -979,8 +1035,9 @@ where
     }
 }
 
-/// MCS I/O channel of the Share Control stream. libhoop's capability pinning
-/// and gate use the same id.
+/// MCS I/O channel of the Share Control stream that libhoop's capability
+/// pinning and gate read. [`relay_connect_response`] refuses a server that
+/// assigns another one.
 const IO_CHANNEL_ID: u16 = 1003;
 /// `TS_SHARECONTROLHEADER.pduType` low nibble of a Share Data PDU.
 const PDUTYPE_DATAPDU: u16 = 0x7;
@@ -997,13 +1054,13 @@ const PDUTYPE2_UPDATE: u8 = 0x02;
 /// libhoop's pinning returns `None` for every valid non-Demand-Active frame.
 /// The match reads the raw header fields a client acts on, not a full decode,
 /// so a nonstandard version or a compressed body still matches.
-fn reject_pre_gate_graphics(frame: &[u8]) -> Result<()> {
+fn reject_pre_gate_graphics(frame: &[u8], io_channel: u16) -> Result<()> {
     let outer: x224::X224<mcs::McsMessage<'_>> =
         ironrdp_core::decode(frame).context("decode server X224/MCS activation frame")?;
     let mcs::McsMessage::SendDataIndication(data) = outer.0 else {
         return Ok(());
     };
-    if data.channel_id != IO_CHANNEL_ID {
+    if data.channel_id != io_channel {
         return Ok(());
     }
     let share = data.user_data.as_ref();
@@ -1451,9 +1508,14 @@ mod capability_intercept_tests {
             // ends on EOF instead of waiting for the client.
             drop(w.server_peer);
 
-            let err = intercept_guarded_capabilities(&mut w.client, &mut w.server, &pinner)
-                .await
-                .expect_err("a Slow-Path update before the gate must end the session");
+            let err = intercept_guarded_capabilities(
+                &mut w.client,
+                &mut w.server,
+                &pinner,
+                IO_CHANNEL_ID,
+            )
+            .await
+            .expect_err("a Slow-Path update before the gate must end the session");
             assert!(
                 format!("{err:#}").contains("Slow-Path graphics update"),
                 "{err:#}"
@@ -1491,7 +1553,7 @@ mod capability_intercept_tests {
             .await
             .unwrap();
 
-        intercept_guarded_capabilities(&mut w.client, &mut w.server, &pinner)
+        intercept_guarded_capabilities(&mut w.client, &mut w.server, &pinner, IO_CHANNEL_ID)
             .await
             .expect("activation without graphics must complete");
 
@@ -1659,5 +1721,148 @@ mod capability_intercept_tests {
                 "no graphics bytes may reach the client"
             );
         }
+    }
+
+    /// A client MCS Connect Initial that asks for RDPGFX and lists `channels`.
+    fn connect_initial(channels: &[&str]) -> Vec<u8> {
+        use ironrdp_pdu::gcc;
+        let core = gcc::ClientCoreData {
+            version: gcc::RdpVersion::V5_PLUS,
+            desktop_width: 1024,
+            desktop_height: 768,
+            color_depth: gcc::ColorDepth::Bpp8,
+            sec_access_sequence: gcc::SecureAccessSequence::Del,
+            keyboard_layout: 0,
+            client_build: 0,
+            client_name: "test".to_owned(),
+            keyboard_type: gcc::KeyboardType::IBM_ENHANCED,
+            keyboard_subtype: 0,
+            keyboard_functional_keys_count: 12,
+            ime_file_name: String::new(),
+            optional_data: gcc::ClientCoreOptionalData {
+                post_beta2_color_depth: Some(gcc::ColorDepth::Bpp8),
+                client_product_id: Some(1),
+                serial_number: Some(0),
+                high_color_depth: Some(gcc::HighColorDepth::Bpp24),
+                supported_color_depths: Some(gcc::SupportedColorDepths::BPP24),
+                early_capability_flags: Some(
+                    gcc::ClientEarlyCapabilityFlags::SUPPORT_ERR_INFO_PDU
+                        | gcc::ClientEarlyCapabilityFlags::SUPPORT_DYN_VC_GFX_PROTOCOL,
+                ),
+                // The agent sets serverSelectedProtocol, which needs both.
+                dig_product_id: Some(String::new()),
+                connection_type: Some(gcc::ConnectionType::NotUsed),
+                ..Default::default()
+            },
+        };
+        let channels = channels
+            .iter()
+            .map(|name| gcc::ChannelDef {
+                name: gcc::ChannelName::from_utf8(name).unwrap(),
+                options: gcc::ChannelOptions::INITIALIZED,
+            })
+            .collect();
+        let blocks = gcc::ClientGccBlocks {
+            core,
+            security: gcc::ClientSecurityData::no_security(),
+            network: Some(gcc::ClientNetworkData { channels }),
+            cluster: None,
+            monitor: None,
+            message_channel: None,
+            multi_transport_channel: None,
+            monitor_extended: None,
+        };
+        let initial = mcs::ConnectInitial::with_gcc_blocks(blocks).unwrap();
+        let data = x224::X224Data {
+            data: Cow::Owned(ironrdp_core::encode_vec(&initial).unwrap()),
+        };
+        ironrdp_core::encode_vec(&x224::X224(data)).unwrap()
+    }
+
+    /// Runs [`intercept_connect_confirm`] on `frame` and returns the GCC
+    /// blocks the server receives.
+    async fn forwarded_gcc_blocks(
+        frame: &[u8],
+        guarded: bool,
+    ) -> ironrdp_pdu::gcc::ClientGccBlocks {
+        let mut w = wire();
+        w.client_peer.write_all(frame).await.unwrap();
+        intercept_connect_confirm(
+            &mut w.client,
+            &mut w.server,
+            nego::SecurityProtocol::HYBRID,
+            guarded,
+        )
+        .await
+        .unwrap();
+        drop(w.server);
+        let sent = relayed(w.server_peer).await;
+        let data: x224::X224<x224::X224Data<'_>> = ironrdp_core::decode(&sent).unwrap();
+        let initial: mcs::ConnectInitial = ironrdp_core::decode(&data.0.data).unwrap();
+        initial.conference_create_request.into_gcc_blocks()
+    }
+
+    fn channel_names(blocks: &ironrdp_pdu::gcc::ClientGccBlocks) -> Vec<String> {
+        blocks
+            .network
+            .as_ref()
+            .unwrap()
+            .channels
+            .iter()
+            .map(|c| c.name.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn guarded_connect_initial_hides_dynamic_channels() {
+        use ironrdp_pdu::gcc::ClientEarlyCapabilityFlags as Flags;
+        let frame = connect_initial(&["cliprdr", "DRDYNVC", "rdpsnd"]);
+
+        let guarded = forwarded_gcc_blocks(&frame, true).await;
+        assert_eq!(
+            guarded.core.optional_data.early_capability_flags,
+            Some(Flags::SUPPORT_ERR_INFO_PDU),
+            "only the RDPGFX bit may be cleared"
+        );
+        // Same count and order, so the server's channel ids still line up
+        // with the client's list.
+        assert_eq!(channel_names(&guarded), ["cliprdr", "hoopoff", "rdpsnd"]);
+
+        let unguarded = forwarded_gcc_blocks(&frame, false).await;
+        assert_eq!(
+            unguarded.core.optional_data.early_capability_flags,
+            Some(Flags::SUPPORT_ERR_INFO_PDU | Flags::SUPPORT_DYN_VC_GFX_PROTOCOL)
+        );
+        assert_eq!(channel_names(&unguarded), ["cliprdr", "DRDYNVC", "rdpsnd"]);
+    }
+
+    #[tokio::test]
+    async fn server_io_channel_the_guard_does_not_read_fails_closed() {
+        let pinner = pinner();
+        let mut w = wire();
+        w.server_peer
+            .write_all(&connect_response(1004))
+            .await
+            .unwrap();
+        drop(w.server_peer);
+
+        let err = within(intercept_guarded_activation(
+            &mut w.client,
+            &mut w.server,
+            &pinner,
+        ))
+        .await
+        .expect_err("an I/O channel the gate does not read must end the session");
+        assert!(format!("{err:#}").contains("I/O channel 1004"), "{err:#}");
+
+        drop(w.client);
+        assert!(relayed(w.client_peer).await.is_empty());
+    }
+
+    #[test]
+    fn pre_gate_graphics_check_reads_the_assigned_io_channel() {
+        let update = server_frame(1004, share_data(PDUTYPE2_UPDATE, 0x00));
+        assert!(reject_pre_gate_graphics(&update, 1004).is_err());
+        assert!(reject_pre_gate_graphics(&update, IO_CHANNEL_ID).is_ok());
     }
 }
