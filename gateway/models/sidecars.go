@@ -100,6 +100,12 @@ type Sidecar struct {
 	// one: a build older than the report, or one the plane owns.
 	ReportedConfiguration   *string    `gorm:"column:reported_configuration"`
 	ReportedConfigurationAt *time.Time `gorm:"column:reported_configuration_at"`
+
+	// RequiredRules holds a listener out of the served document until each
+	// rule named for it is bound to it (ENG-1249). Every query that loads a
+	// sidecar to serve it must select it: a row read without it serves every
+	// listener.
+	RequiredRules SidecarRequiredRules `gorm:"column:required_rules"`
 }
 
 const sidecarColumns = `
@@ -107,7 +113,8 @@ const sidecarColumns = `
 	md5(s.configuration::text) AS configuration_hash,
 	s.last_seen_at, s.reported_version, s.served_revision, s.applied_revision, s.last_outcome,
 	s.last_error, s.served_revision_at, s.capabilities, s.identity_issuer, s.identity_subject,
-	s.reported_configuration::text AS reported_configuration, s.reported_configuration_at`
+	s.reported_configuration::text AS reported_configuration, s.reported_configuration_at,
+	s.required_rules`
 
 // ErrSidecarNameDeleted reports a name an admin deleted after a service
 // account identity reached it. The identity must not create it again.
@@ -401,7 +408,7 @@ func GetSidecarByKeyHash(db *gorm.DB, keyHash string) (*Sidecar, error) {
 	var item Sidecar
 	err := db.Raw(`
 	SELECT s.id, s.org_id, s.name, s.created_by, s.created_at, s.configuration,
-		md5(s.configuration::text) AS configuration_hash
+		md5(s.configuration::text) AS configuration_hash, s.required_rules
 	FROM private.sidecars s
 	WHERE s.key_hash = ?`, keyHash).
 		Scan(&item).

@@ -343,6 +343,10 @@ type SidecarRequest struct {
 	// sidecar config file. Omitted stores an empty document, and the sidecar
 	// then has no listeners and refuses to start.
 	Configuration json.RawMessage `json:"configuration,omitempty" swaggertype:"object"`
+	// Rules each listener must have bound before the control plane serves
+	// it. A listener with one not bound is left out of the served document.
+	// The rules need not exist yet.
+	RequiredRules []SidecarRuleBinding `json:"required_rules,omitempty"`
 }
 
 // SidecarSlackChannels is where the approval requests of each listener of a sidecar are
@@ -384,6 +388,11 @@ type SidecarUpdateRequest struct {
 	// The daemon configuration this sidecar serves. Replaces the stored
 	// document entirely.
 	Configuration json.RawMessage `json:"configuration" binding:"required" swaggertype:"object"`
+	// Rules each listener must have bound before the control plane serves
+	// it. A listener with one not bound is left out of the served document.
+	// The rules need not exist yet. Omitted keeps the stored list; an empty
+	// list clears it.
+	RequiredRules *[]SidecarRuleBinding `json:"required_rules,omitempty"`
 }
 
 type SidecarPatchRequest struct {
@@ -435,6 +444,10 @@ type SidecarResponse struct {
 	// BoundRules is then empty because it is unknown, not because nothing is
 	// bound, and a page must not read it as "no rules".
 	BoundRulesUnavailable bool `json:"bound_rules_unavailable,omitempty"`
+	// RequiredRules are the rules each listener must have bound before the
+	// control plane serves it. A listener with an entry that BoundRules does
+	// not match is left out of the served document.
+	RequiredRules []SidecarRuleBinding `json:"required_rules,omitempty"`
 	// DetachedRules names the rules an owner switch removed, on the PATCH
 	// that switched. Deleted rules came from this sidecar's file; unbound
 	// rules stay for their other targets.

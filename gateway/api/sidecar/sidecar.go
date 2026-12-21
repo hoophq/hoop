@@ -147,7 +147,8 @@ func writeSidecarConfiguration(db *gorm.DB, licenseData json.RawMessage, write f
 			return err
 		}
 		// A listener this write removed or renamed takes its Slack channels
-		// with it, so they never apply to a listener that takes its name later.
+		// and its required rules with it, so they never apply to a listener
+		// that takes its name later.
 		var names []string
 		for _, l := range sc.Configuration.Listeners {
 			if l.Name != "" {
@@ -155,6 +156,9 @@ func writeSidecarConfiguration(db *gorm.DB, licenseData json.RawMessage, write f
 			}
 		}
 		if err := models.PruneSidecarSlackChannels(tx, sc.OrgID, sc.ID, names); err != nil {
+			return err
+		}
+		if err := models.PruneSidecarRequiredRulesTx(tx, sc.OrgID, sc.ID, names); err != nil {
 			return err
 		}
 		if mirrorErr != nil {
@@ -243,7 +247,7 @@ const licenseManagedHeader = daemon.LicenseManagedHeader
 // Create Sidecar
 //
 //	@Summary		Create Sidecar
-//	@Description	Register a sidecar. The token is returned only once in this response and cannot be recovered.
+//	@Description	Register a sidecar. The token is returned only once in this response and cannot be recovered. required_rules holds a listener out of the served document until each rule named for it is bound to it.
 //	@Tags			Sidecars
 //	@Accept			json
 //	@Produce		json
@@ -277,6 +281,11 @@ func Post(c *gin.Context) {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": licenseIsNotASidecarKey})
 		return
 	}
+	required := toRequiredRules(req.RequiredRules)
+	if err := services.ValidateSidecarRequiredRules(cfg, required); err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": err.Error()})
+		return
+	}
 	if err := services.CheckSidecarConfiguration(cfg); err != nil {
 		answerSidecarWrite(c, err)
 		return
@@ -308,6 +317,12 @@ func Post(c *gin.Context) {
 		// (services.maskLockTx).
 		if err := services.CreateSidecarWithinSeats(tx, sidecar); err != nil {
 			return err
+		}
+		if len(required) > 0 {
+			if err := models.SetSidecarRequiredRulesTx(tx, sidecar.OrgID, sidecar.ID, required); err != nil {
+				return err
+			}
+			sidecar.RequiredRules = required
 		}
 		// Every listener of a new sidecar is new: each gets its protocol's
 		// default guardrail and mask rule.
@@ -489,7 +504,7 @@ func ClearIdentity(c *gin.Context) {
 // Update Sidecar
 //
 //	@Summary		Update Sidecar
-//	@Description	Replace the configuration a sidecar serves. The sidecar picks it up on its next heartbeat. A change of load_from_disk is refused: use PATCH.
+//	@Description	Replace the configuration a sidecar serves. The sidecar picks it up on its next heartbeat. A change of load_from_disk is refused: use PATCH. required_rules holds a listener out of the served document until each rule named for it is bound to it; omitted keeps the stored list.
 //	@Tags			Sidecars
 //	@Accept			json
 //	@Produce		json
@@ -515,6 +530,14 @@ func Put(c *gin.Context) {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": licenseIsNotASidecarKey})
 		return
 	}
+	var required models.SidecarRequiredRules
+	if req.RequiredRules != nil {
+		required = toRequiredRules(*req.RequiredRules)
+		if err := services.ValidateSidecarRequiredRules(cfg, required); err != nil {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{"message": err.Error()})
+			return
+		}
+	}
 	licenseData, err := models.GetOrgLicenseData(models.DB, ctx.OrgID)
 	if err != nil {
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed reading the organization license")
@@ -536,6 +559,13 @@ func Put(c *gin.Context) {
 			c.Param("nameOrID"), models.SidecarConfiguration(cfg))
 		if err != nil {
 			return nil, nil, err
+		}
+		// In the write that adds the listener, so no handshake serves it
+		// before its required rules hold it. Omitted keeps the stored list.
+		if req.RequiredRules != nil {
+			if err := models.SetSidecarRequiredRulesTx(tx, ctx.OrgID, sc.ID, required); err != nil {
+				return nil, nil, err
+			}
 		}
 		// A listener this write added gets its protocol's defaults.
 		return sc, bindDefaults(&current.Configuration, licenseData), nil
@@ -621,7 +651,11 @@ func Patch(c *gin.Context) {
 		detach := func(tx *gorm.DB, sc *models.Sidecar) error {
 			out, err := services.DetachSidecarRulesTx(tx, ctx.OrgID, sc.ID)
 			detached = toDetachedRules(out)
-			return err
+			if err != nil {
+				return err
+			}
+			// The rules that would release a held listener are gone too.
+			return models.SetSidecarRequiredRulesTx(tx, ctx.OrgID, sc.ID, nil)
 		}
 		if isFile {
 			return sc, detach, nil
@@ -678,6 +712,26 @@ var errSwitchNeedsPatch = errors.New("load_from_disk cannot change here: use PAT
 
 const switchBackAlone = "send load_from_disk false alone: the switch back replaces the stored document"
 
+// toRequiredRules is the stored form of a required_rules list.
+func toRequiredRules(in []openapi.SidecarRuleBinding) models.SidecarRequiredRules {
+	out := make(models.SidecarRequiredRules, 0, len(in))
+	for _, r := range in {
+		out = append(out, models.SidecarRequiredRule{Kind: r.Kind, RuleName: r.RuleName, ListenerName: r.ListenerName})
+	}
+	return out
+}
+
+func fromRequiredRules(in models.SidecarRequiredRules) []openapi.SidecarRuleBinding {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]openapi.SidecarRuleBinding, 0, len(in))
+	for _, r := range in {
+		out = append(out, openapi.SidecarRuleBinding{Kind: r.Kind, RuleName: r.RuleName, ListenerName: r.ListenerName})
+	}
+	return out
+}
+
 func toDetachedRules(d models.DetachedSidecarRules) *openapi.SidecarDetachedRules {
 	return &openapi.SidecarDetachedRules{
 		Deleted: openapi.SidecarRuleNames{Guardrails: d.Guardrails, DataMasking: d.Masking, Analyzers: d.Analyzers},
@@ -692,7 +746,7 @@ func usesConfigFile(cfg models.SidecarConfiguration) bool {
 // Sidecar Handshake
 //
 //	@Summary		Sidecar Handshake
-//	@Description	Authenticated with the hoop-sidecar-token or the hoop-sidecar-identity header, never both. Records the reported version and returns the configuration the sidecar must serve. A sidecar whose stored configuration sets load_from_disk receives only that flag and its license, and runs its own config file. A sidecar that sends local_configuration while no configuration is stored gets that answer too: the control plane stores the report and adopts it only when an admin sends load_from_disk false. Otherwise it answers 412 while no configuration with listeners is assigned, recording nothing: a sidecar that cannot run must not show up as recently seen. Answers 422 when the configuration uses a feature the hoop-sidecar-capabilities header does not list. The answer carries the organization's license in its "license" key; the sidecar verifies that signature itself and the license is never stored per sidecar.
+//	@Description	Authenticated with the hoop-sidecar-token or the hoop-sidecar-identity header, never both. Records the reported version and returns the configuration the sidecar must serve. A sidecar whose stored configuration sets load_from_disk receives only that flag and its license, and runs its own config file. A sidecar that sends local_configuration while no configuration is stored gets that answer too: the control plane stores the report and adopts it only when an admin sends load_from_disk false. Otherwise it answers 412 while no configuration with listeners is assigned, recording nothing: a sidecar that cannot run must not show up as recently seen. Answers 422 when the configuration uses a feature the hoop-sidecar-capabilities header does not list. A listener with a required rule not bound to it is left out; answers 503 while that holds every listener. The answer carries the organization's license in its "license" key; the sidecar verifies that signature itself and the license is never stored per sidecar.
 //	@Tags			Sidecars
 //	@Accept			json
 //	@Produce		json
@@ -703,7 +757,7 @@ func usesConfigFile(cfg models.SidecarConfiguration) bool {
 //	@Success		200							{object}	map[string]interface{}
 //	@Header			200							{string}	hoop-sidecar-license-managed	"Present when this gateway owns the licensing decision, so an answer with no license means the organization holds none. A gateway older than the feature omits it, and the sidecar then keeps its own license sources."
 //	@Header			200							{string}	hoop-sidecar-session-events		"Present, as true, when the organization records sidecar sessions (experimental.sidecar_session_events). The sidecar then sends its audit events to POST /sidecars/events, and stops when an answer omits it."
-//	@Failure		400,401,403,412,422,500		{object}	openapi.HTTPError
+//	@Failure		400,401,403,412,422,500,503		{object}	openapi.HTTPError
 //	@Router			/sidecars/handshake [post]
 func Handshake(c *gin.Context) {
 	sidecar := apiroutes.SidecarFromContext(c)
@@ -1106,7 +1160,7 @@ func parseReport(sc *models.Sidecar, raw json.RawMessage) *daemon.Config {
 //	@Param			hoop-sidecar-capabilities	header		string	false	"See the handshake."
 //	@Success		200							{object}	map[string]interface{}
 //	@Header			200							{string}	hoop-sidecar-license-managed	"Present when this gateway owns the licensing decision; see the handshake."
-//	@Failure		401,403,422,500				{object}	openapi.HTTPError
+//	@Failure		401,403,422,500,503				{object}	openapi.HTTPError
 //	@Router			/sidecars/configuration [get]
 func Configuration(c *gin.Context) {
 	sidecar := apiroutes.SidecarFromContext(c)
@@ -1132,10 +1186,17 @@ func Configuration(c *gin.Context) {
 // answerServeError answers a document the plane will not serve. A missing
 // capability is 422, which a sidecar reports as a config it cannot build and
 // survives by keeping its current rules; the refusal names the upgrade.
+// Every listener held is 503: the sidecar boot retries it and a heartbeat
+// keeps its document, while a document with no listener makes it exit.
 func answerServeError(c *gin.Context, err error) {
 	var missing services.ErrSidecarCapabilityMissing
 	if errors.As(err, &missing) {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": missing.Error()})
+		return
+	}
+	var held services.ErrSidecarListenersHeld
+	if errors.As(err, &held) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"message": held.Error()})
 		return
 	}
 	httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed composing the sidecar configuration")
@@ -1180,6 +1241,7 @@ func toResponse(s models.Sidecar) openapi.SidecarResponse {
 	resp.IdentityIssuer = derefOrEmpty(s.IdentityIssuer)
 	resp.IdentitySubject = derefOrEmpty(s.IdentitySubject)
 	resp.Capabilities = s.Capabilities
+	resp.RequiredRules = fromRequiredRules(s.RequiredRules)
 	// Lenient: the page shows what the file runs, and a strict decode would
 	// hide the whole report over one key this gateway does not know.
 	if s.ReportedConfiguration != nil {

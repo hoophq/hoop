@@ -27,12 +27,12 @@ type servedDocument struct {
 // servedDocuments is the last document served to each sidecar, by sidecar
 // id, with the fingerprint of what it was built from. It is never
 // invalidated: every handshake recomputes the fingerprint from what it
-// already loaded (the stored document's hash from the row, the bound rules,
-// the license and its verdict, the build's version and capabilities) and
-// takes the entry only when it matches. A rule edit, a config write, a
-// license renewal or a lapse, an upgraded sidecar: each changes an input,
-// so the next handshake misses and composes. Per replica, so two gateways
-// agree by construction, through the fingerprint.
+// already loaded (the stored document's hash and required rules from the
+// row, the bound rules, the license and its verdict, the build's version and
+// capabilities) and takes the entry only when it matches. A rule edit, a
+// config write, a license renewal or a lapse, an upgraded sidecar: each
+// changes an input, so the next handshake misses and composes. Per replica,
+// so two gateways agree by construction, through the fingerprint.
 //
 // Bounded by clearing: a fleet larger than servedDocumentsMax starts over,
 // which costs it one composition each rather than memory without end.
@@ -67,6 +67,13 @@ func servedFingerprint(sc *models.Sidecar, bound models.SidecarBoundRules, libra
 			write(r.RuleName)
 			write(string(r.Spec))
 		}
+	}
+	// The required rules decide which listeners are served.
+	write("")
+	for _, r := range sc.RequiredRules {
+		write(r.Kind)
+		write(r.RuleName)
+		write(r.ListenerName)
 	}
 	// The organization library rows the levels select (rule_library).
 	for _, rows := range library {

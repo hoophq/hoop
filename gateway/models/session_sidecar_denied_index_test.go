@@ -153,7 +153,7 @@ func TestSessionsSidecarDeniedIndexMigration(t *testing.T) {
 		"a gateway without 000159 must start on a database past it")
 	require.Equal(t, 2, indexes("after old gateway"))
 
-	migrateTo(t, inst, func(m *migrate.Migrate) error { return m.Steps(-1) })
+	migrateTo(t, inst, func(m *migrate.Migrate) error { return m.Migrate(sessionsSidecarDeniedIndexVersion - 1) })
 	require.Equal(t, 0, indexes("down"))
 	withDB(t, inst, func() {
 		opt := models.NewSessionOption()
@@ -162,6 +162,6 @@ func TestSessionsSidecarDeniedIndexMigration(t *testing.T) {
 		require.NoError(t, err, "without the indexes the filters are slower, not wrong")
 	})
 
-	migrateTo(t, inst, func(m *migrate.Migrate) error { return m.Steps(1) })
+	migrateTo(t, inst, func(m *migrate.Migrate) error { return m.Migrate(sessionsSidecarDeniedIndexVersion) })
 	require.Equal(t, 2, indexes("up"))
 }
