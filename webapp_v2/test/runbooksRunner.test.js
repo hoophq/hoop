@@ -195,6 +195,19 @@ describe('run guard', () => {
   })
 })
 
+describe('output table', () => {
+  it('parses the table only for Tabular or an output the client can download', async () => {
+    const { CLIENT_DOWNLOAD_LIMIT } = await import('@/features/SessionDetails/viewers/exec/output')
+    const small = 'a\tb\n1\t2'
+    const large = 'x'.repeat(CLIENT_DOWNLOAD_LIMIT + 1)
+    expect(helpers.needsMatrix({ sql: true, output: small, tabularTab: false })).toBe(true)
+    expect(helpers.needsMatrix({ sql: true, output: large, tabularTab: false })).toBe(false)
+    expect(helpers.needsMatrix({ sql: true, output: large, tabularTab: true })).toBe(true)
+    expect(helpers.needsMatrix({ sql: false, output: small, tabularTab: true })).toBe(false)
+    expect(helpers.needsMatrix({ sql: true, output: '', tabularTab: true })).toBe(false)
+  })
+})
+
 describe('run result', () => {
   it('names review, still running, failure and success', () => {
     expect(helpers.execSnackbar({ has_review: true }, 'x').text).toBe('Runbook sent for approval')

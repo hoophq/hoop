@@ -1,3 +1,5 @@
+import { CLIENT_DOWNLOAD_LIMIT } from '@/features/SessionDetails/viewers/exec/output'
+
 export function roleKind(role) {
   if (!role) return undefined
   return role.subtype?.trim() || role.icon_name?.trim() || role.type
@@ -204,3 +206,7 @@ export function createRunGuard(onBusy) {
 // Ctrl+Enter reaches Run behind every modal: a run in flight or a form open takes no new run.
 export const runBlocked = ({ preparing, formOpen, execStatus, batchStatus }) =>
   preparing || formOpen || execStatus === 'loading' || batchStatus === 'running'
+
+// Above the client download limit the gateway serves downloads, so only the Tabular tab needs the matrix.
+export const needsMatrix = ({ sql, output, tabularTab }) =>
+  Boolean(sql && output) && (tabularTab || output.length <= CLIENT_DOWNLOAD_LIMIT)

@@ -17,7 +17,7 @@ import {
 } from '@/features/SessionDetails/viewers/exec/output'
 import VirtualLines from '@/features/SessionDetails/viewers/exec/VirtualLines'
 import { useUserStore } from '@/stores/useUserStore'
-import { clockTime, timeElapsed } from '../helpers'
+import { clockTime, needsMatrix, timeElapsed } from '../helpers'
 import { useRunbooksRunnerStore } from '../store'
 import classes from '../Runbooks.module.css'
 
@@ -150,8 +150,10 @@ export default function OutputPanel({ role, subtype, parallel, dark, onDetails }
   )
   const lines = useMemo(() => splitLines(output), [output])
   const clipped = useMemo(() => lines.filter(isClipped).length, [lines])
-  const parsed = useMemo(() => (sql && output ? parseMatrix(output, subtype) : null), [sql, output, subtype])
-  const tabular = isTabular(parsed)
+  const buildMatrix = needsMatrix({ sql, output, tabularTab: current === TABULAR })
+  const parsed = useMemo(() => (buildMatrix ? parseMatrix(output, subtype) : null), [buildMatrix, output, subtype])
+  // Unparsed, a newline after the header is enough to offer CSV and JSON, as in CLJS.
+  const tabular = parsed ? isTabular(parsed) : sql && output.includes('\n')
   const sessionId = exec.data?.session_id
 
   const pick = (value) => {
