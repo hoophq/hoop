@@ -17,9 +17,9 @@ import (
 // Statement Execution API carries its SQL in `statement`, and the workspace
 // SQL MCP server in the arguments of a tools/call.
 //
-// It is flat on purpose. The control plane renders the listener form from
-// daemon/schema.json, which has a string map and a string list but no list
-// of objects, so a list of per-route blocks could not be edited there.
+// It is flat on purpose. It predates the schema's list of objects (the
+// credentials pool), when the listener form, rendered from
+// daemon/schema.json, could not edit a list of per-route blocks.
 type HTTPSQLConfig struct {
 	// Dialect is the SQL the API runs. It is required: reading Spark SQL
 	// with another dialect's comment and string rules hides writes.

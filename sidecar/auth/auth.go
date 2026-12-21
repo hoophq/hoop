@@ -20,8 +20,8 @@ func init() {
 	daemon.RegisterCredentialSource(daemon.SourceSecretFiles, buildSecretFilesSource)
 	daemon.RegisterCredentialSource(daemon.SourceGCPImpersonation, buildGCPImpersonationSource)
 	daemon.RegisterCredentialSource(daemon.SourceX509, buildX509Source)
-	daemon.RegisterCredentialSource(daemon.SourceVault, buildVaultSource)
-	daemon.RegisterCredentialSource(daemon.SourceGCPSecretManager, buildGCPSecretManagerSource)
+	daemon.RegisterCredentialSource(daemon.SourceVault, keepLast(daemon.SourceVault, buildVaultSource))
+	daemon.RegisterCredentialSource(daemon.SourceGCPSecretManager, keepLast(daemon.SourceGCPSecretManager, buildGCPSecretManagerSource))
 
 	daemon.RegisterAuthEngine(engine{})
 }

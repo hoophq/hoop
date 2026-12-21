@@ -79,15 +79,16 @@ func (g *gcpSecretManagerSource) Credential(ctx context.Context, e daemon.Creden
 	req.Header.Set("User-Agent", daemon.UserAgent("credential/gcp_secret_manager"))
 	resp, err := g.client.Do(req)
 	if err != nil {
-		return daemon.Credential{}, fmt.Errorf("credential %q: Secret Manager is unreachable: %w", e.Name, err)
+		return daemon.Credential{}, outage{fmt.Errorf("credential %q: Secret Manager is unreachable: %w", e.Name, err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxSecretManagerAnswer))
 	if err != nil {
-		return daemon.Credential{}, fmt.Errorf("credential %q: reading Secret Manager's answer: %w", e.Name, err)
+		return daemon.Credential{}, outage{fmt.Errorf("credential %q: reading Secret Manager's answer: %w", e.Name, err)}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return daemon.Credential{}, fmt.Errorf("credential %q: Secret Manager answered %s for %s: %s", e.Name, resp.Status, e.Secret, daemon.ErrorMessage(raw))
+		return daemon.Credential{}, outageOn5xx(resp.StatusCode,
+			fmt.Errorf("credential %q: Secret Manager answered %s for %s: %s", e.Name, resp.Status, e.Secret, daemon.ErrorMessage(raw)))
 	}
 	var ans struct {
 		Payload struct {

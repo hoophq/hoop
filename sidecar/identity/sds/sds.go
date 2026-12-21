@@ -49,10 +49,13 @@ type source struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
+	now func() time.Time
+
 	mu    sync.Mutex
 	roots *x509.CertPool
 	conn  *grpc.ClientConn
 	subs  map[string]*subscription
+	files map[fileKey]*keptFile
 }
 
 func buildSource(cfg *daemon.CredentialSourcesConfig) (daemon.CredentialSource, error) {
@@ -66,7 +69,9 @@ func buildSource(cfg *daemon.CredentialSourcesConfig) (daemon.CredentialSource, 
 		block:  cfg.EnvoySDS,
 		ctx:    ctx,
 		cancel: cancel,
+		now:    time.Now,
 		subs:   map[string]*subscription{},
+		files:  map[fileKey]*keptFile{},
 	}, nil
 }
 
@@ -101,12 +106,16 @@ func (s *source) read(ctx context.Context, e daemon.CredentialEntry) (daemon.Cre
 	)
 
 	if e.Path != "" {
-		m, err = fromFile(e.Path, e.Secret)
+		m, err = s.fromFileKept(e.Path, e.Secret)
 	} else {
 		m, err = s.fromServer(ctx, e.Secret)
 	}
 
 	if err != nil {
+		return daemon.Credential{}, err
+	}
+
+	if err := notExpired(m, e.Secret, s.now()); err != nil {
 		return daemon.Credential{}, err
 	}
 

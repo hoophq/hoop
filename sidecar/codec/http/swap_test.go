@@ -165,6 +165,63 @@ func TestTheSwapResolvesEveryRequest(t *testing.T) {
 	}
 }
 
+// kubectl exec opens with an upgrade request. The swap runs on its head
+// once, and the stream that follows the 101 passes as it is.
+func TestAnUpgradeRequestCarriesTheUpstreamBearer(t *testing.T) {
+	const path = "/api/v1/namespaces/default/pods/web-0/exec?command=sh&stdin=true&stdout=true&tty=true"
+	const later = "GET /later HTTP/1.1\r\nHost: h\r\n\r\n"
+
+	for _, tc := range []struct{ name, method, upgrade string }{
+		{
+			"websocket",
+			"GET",
+			"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+				"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: v5.channel.k8s.io\r\n",
+		},
+		{
+			"spdy",
+			"POST",
+			"Upgrade: SPDY/3.1\r\nConnection: Upgrade\r\nX-Stream-Protocol-Version: v4.channel.k8s.io\r\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := tc.method + " " + path + " HTTP/1.1\r\nHost: h\r\n"
+			in := start + "Authorization: Bearer " + secret + "\r\n" + tc.upgrade + "\r\n"
+			want := start + tc.upgrade + "Authorization: Bearer " + upstreamToken + "\r\n" + via() + "\r\n"
+
+			swapFilter(t, authSwap, in, want)
+
+			var calls atomic.Int32
+			swap := func(ctx context.Context) (codechttp.SwapResult, error) {
+				calls.Add(1)
+				return swapSecret(ctx)
+			}
+			c := swapCodec(t, codechttp.Options{CredentialHeader: "Authorization", AuthenticatesCaller: true, Swap: swap})
+
+			out, err := c.Filter(inspect.FromClient, []byte(in))
+			if err != nil || string(out) != want {
+				t.Fatalf("upgrade request: %q, %v", out, err)
+			}
+
+			if _, _, err := c.Decode(inspect.FromClient, out); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := c.Decode(inspect.FromServer, []byte("HTTP/1.1 101 Switching Protocols\r\n\r\n")); err != nil {
+				t.Fatal(err)
+			}
+
+			frames := "\x82\x03\x00ls" + later
+			if out, err := c.Filter(inspect.FromClient, []byte(frames)); err != nil || string(out) != frames {
+				t.Errorf("stream bytes went out as %q, %v", out, err)
+			}
+
+			if n := calls.Load(); n != 1 {
+				t.Errorf("resolver ran %d times for 1 upgrade request", n)
+			}
+		})
+	}
+}
+
 // A refused swap is a SwapRefusal: nothing of the request goes out, the
 // error carries the request line for the audit row and never the client's
 // token, and the connection is over.

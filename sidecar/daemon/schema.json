@@ -238,6 +238,258 @@
       ]
     },
     {
+      "key": "credentials",
+      "type": "object",
+      "label": "Credentials",
+      "help": "The sidecar logs in to the upstream with a credential it holds, and the client sends none. Each source needs its block in the sidecar's Global settings.",
+      "presence": true,
+      "except_protocols": [
+        "ssh",
+        "ica",
+        "mcp",
+        "oracle"
+      ],
+      "fields": [
+        {
+          "key": "pool",
+          "type": "items",
+          "label": "Pool",
+          "help": "The credentials this listener can present. Without OPA selection, keep one.",
+          "fields": [
+            {
+              "key": "name",
+              "type": "string",
+              "label": "Name",
+              "help": "The selection picks this name, and the audit trail records it.",
+              "placeholder": "rw",
+              "required": true
+            },
+            {
+              "key": "source",
+              "type": "string",
+              "label": "Source",
+              "help": "Where the sidecar reads this credential.",
+              "required": true,
+              "enum": [
+                "secret_files",
+                "gcp_impersonation",
+                "x509",
+                "vault",
+                "gcp_secret_manager",
+                "spiffe",
+                "kerberos",
+                "envoy_sds"
+              ]
+            },
+            {
+              "key": "user",
+              "type": "string",
+              "label": "User",
+              "help": "The upstream user. Leave it empty when the source names the user.",
+              "sources": [
+                "secret_files",
+                "x509",
+                "spiffe",
+                "vault",
+                "gcp_secret_manager",
+                "envoy_sds"
+              ]
+            },
+            {
+              "key": "password_file",
+              "type": "string",
+              "label": "Password file",
+              "help": "A file under the secret files directory.",
+              "sources": [
+                "secret_files"
+              ]
+            },
+            {
+              "key": "user_file",
+              "type": "string",
+              "label": "User file",
+              "help": "A file that holds the upstream user, in place of User.",
+              "sources": [
+                "secret_files"
+              ]
+            },
+            {
+              "key": "service_account",
+              "type": "string",
+              "label": "Service account",
+              "help": "The service account the sidecar impersonates.",
+              "placeholder": "sa@project.iam.gserviceaccount.com",
+              "sources": [
+                "gcp_impersonation"
+              ]
+            },
+            {
+              "key": "scopes",
+              "type": "list",
+              "label": "Scopes",
+              "help": "The OAuth scopes of the access token.",
+              "sources": [
+                "gcp_impersonation"
+              ]
+            },
+            {
+              "key": "cert_file",
+              "type": "string",
+              "label": "Certificate file",
+              "help": "The client certificate, PEM. A path on the sidecar host.",
+              "sources": [
+                "x509"
+              ]
+            },
+            {
+              "key": "key_file",
+              "type": "string",
+              "label": "Key file",
+              "help": "The private key, PEM. A path on the sidecar host.",
+              "sources": [
+                "x509"
+              ]
+            },
+            {
+              "key": "spiffe_id",
+              "type": "string",
+              "label": "SPIFFE ID",
+              "help": "The X509-SVID to present.",
+              "placeholder": "spiffe://example.org/app",
+              "sources": [
+                "spiffe"
+              ]
+            },
+            {
+              "key": "principal",
+              "type": "string",
+              "label": "Principal",
+              "help": "The Kerberos principal. Required with a keytab.",
+              "placeholder": "app@EXAMPLE.COM",
+              "sources": [
+                "kerberos"
+              ]
+            },
+            {
+              "key": "path",
+              "type": "string",
+              "label": "Path",
+              "help": "vault: the API path to read, such as secret/data/appdb. envoy_sds: an SDS file, in place of the SDS server.",
+              "sources": [
+                "vault",
+                "envoy_sds"
+              ]
+            },
+            {
+              "key": "user_key",
+              "type": "string",
+              "label": "User key",
+              "help": "The key of the secret that holds the user.",
+              "sources": [
+                "vault",
+                "envoy_sds"
+              ]
+            },
+            {
+              "key": "password_key",
+              "type": "string",
+              "label": "Password key",
+              "help": "The key of the secret that holds the password.",
+              "sources": [
+                "vault",
+                "envoy_sds"
+              ]
+            },
+            {
+              "key": "secret",
+              "type": "string",
+              "label": "Secret",
+              "help": "gcp_secret_manager: projects/<project>/secrets/<name>/versions/<version>. envoy_sds: the name of the SDS secret.",
+              "sources": [
+                "gcp_secret_manager",
+                "envoy_sds"
+              ]
+            },
+            {
+              "key": "header",
+              "type": "string",
+              "label": "Header",
+              "help": "The header the value is written into. Empty uses Authorization.",
+              "placeholder": "X-API-Key",
+              "protocols": [
+                "http",
+                "grpc"
+              ]
+            },
+            {
+              "key": "value_file",
+              "type": "string",
+              "label": "Value file",
+              "help": "A file whose content is written into the header as it is.",
+              "protocols": [
+                "http",
+                "grpc"
+              ],
+              "sources": [
+                "secret_files"
+              ]
+            },
+            {
+              "key": "value_key",
+              "type": "string",
+              "label": "Value key",
+              "help": "The key of the secret whose value is written into the header as it is.",
+              "protocols": [
+                "http",
+                "grpc"
+              ],
+              "sources": [
+                "vault",
+                "gcp_secret_manager",
+                "envoy_sds"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "select",
+          "type": "object",
+          "label": "Selection",
+          "help": "How the listener picks a credential for a login.",
+          "fields": [
+            {
+              "key": "rules",
+              "type": "items",
+              "label": "Rules",
+              "help": "The first rule whose conditions all hold names the credential. A rule with no condition always matches.",
+              "fields": [
+                {
+                  "key": "when",
+                  "type": "map",
+                  "label": "When",
+                  "help": "Conditions on context.<key>. All must hold.",
+                  "placeholder": "context.env"
+                },
+                {
+                  "key": "credential",
+                  "type": "string",
+                  "label": "Credential",
+                  "help": "The name of a pool entry.",
+                  "required": true
+                }
+              ]
+            },
+            {
+              "key": "opa",
+              "type": "boolean",
+              "label": "Select with OPA",
+              "help": "The listener's OPA endpoint names the credential. It needs an OPA URL on this listener."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "key": "context",
       "type": "map",
       "label": "Lane context",
@@ -738,6 +990,197 @@
           "label": "Passthrough header",
           "help": "Each caller sends its own credential for the MCP server in this header. The sidecar removes it, sends the value as Authorization: Bearer, and records it nowhere. A request without it is refused. streamable-http only.",
           "placeholder": "x-hoop-upstream-authorization"
+        }
+      ]
+    }
+  ],
+  "credential_sources": [
+    {
+      "key": "secret_files",
+      "type": "object",
+      "label": "Secret files",
+      "help": "Reads a user and a password from files on the sidecar host, at every login.",
+      "presence": true,
+      "fields": [
+        {
+          "key": "dir",
+          "type": "string",
+          "label": "Directory",
+          "help": "The directory that holds the user and password files. A path on the sidecar host.",
+          "placeholder": "/run/hoop-creds",
+          "required": true
+        }
+      ]
+    },
+    {
+      "key": "gcp_impersonation",
+      "type": "object",
+      "label": "GCP impersonation",
+      "help": "Mints an access token for a service account, with the pod's own identity.",
+      "presence": true,
+      "fields": [
+        {
+          "key": "metadata_host",
+          "type": "string",
+          "label": "Metadata host",
+          "help": "Overrides the metadata server. Empty uses metadata.google.internal.",
+          "placeholder": "metadata.google.internal"
+        }
+      ]
+    },
+    {
+      "key": "x509",
+      "type": "object",
+      "label": "X.509 certificate",
+      "help": "Presents a client certificate from files on the sidecar host.",
+      "presence": true
+    },
+    {
+      "key": "vault",
+      "type": "object",
+      "label": "HashiCorp Vault",
+      "help": "Reads a KV secret, or a database role that creates a user for each session.",
+      "presence": true,
+      "fields": [
+        {
+          "key": "addr",
+          "type": "string",
+          "label": "Address",
+          "help": "The Vault address. It must be https.",
+          "placeholder": "https://vault.example.com:8200",
+          "required": true
+        },
+        {
+          "key": "auth",
+          "type": "object",
+          "label": "Login",
+          "help": "How the sidecar logs in to Vault.",
+          "fields": [
+            {
+              "key": "type",
+              "type": "string",
+              "label": "Method",
+              "help": "kubernetes logs in with the pod's service account token. token_file reads a Vault token from a file.",
+              "required": true,
+              "enum": [
+                "kubernetes",
+                "token_file"
+              ]
+            },
+            {
+              "key": "role",
+              "type": "string",
+              "label": "Role",
+              "help": "The Vault role of the kubernetes method."
+            },
+            {
+              "key": "mount",
+              "type": "string",
+              "label": "Mount",
+              "help": "The mount path of the kubernetes method. Empty uses kubernetes.",
+              "placeholder": "kubernetes"
+            },
+            {
+              "key": "token_file",
+              "type": "string",
+              "label": "Token file",
+              "help": "The service account token of the kubernetes method, or the Vault token of token_file. A path on the sidecar host."
+            }
+          ]
+        },
+        {
+          "key": "ca_file",
+          "type": "string",
+          "label": "CA file",
+          "help": "A CA certificate for Vault, added to the trust pool. A path on the sidecar host."
+        },
+        {
+          "key": "namespace",
+          "type": "string",
+          "label": "Namespace",
+          "help": "The Vault Enterprise namespace."
+        }
+      ]
+    },
+    {
+      "key": "gcp_secret_manager",
+      "type": "object",
+      "label": "GCP Secret Manager",
+      "help": "Reads a secret version with the pod's Workload Identity.",
+      "presence": true,
+      "fields": [
+        {
+          "key": "metadata_host",
+          "type": "string",
+          "label": "Metadata host",
+          "help": "Overrides the metadata server. Empty uses metadata.google.internal.",
+          "placeholder": "metadata.google.internal"
+        }
+      ]
+    },
+    {
+      "key": "spiffe",
+      "type": "object",
+      "label": "SPIFFE",
+      "help": "Presents an X509-SVID from the Workload API.",
+      "presence": true,
+      "fields": [
+        {
+          "key": "socket",
+          "type": "string",
+          "label": "Workload API socket",
+          "help": "Empty uses unix:///run/spire/sockets/agent.sock.",
+          "placeholder": "unix:///run/spire/sockets/agent.sock"
+        }
+      ]
+    },
+    {
+      "key": "kerberos",
+      "type": "object",
+      "label": "Kerberos",
+      "help": "Starts GSSAPI from a credential cache or a keytab.",
+      "presence": true,
+      "fields": [
+        {
+          "key": "cache",
+          "type": "string",
+          "label": "Credential cache",
+          "help": "A ccache file on the sidecar host. Set this or the keytab."
+        },
+        {
+          "key": "keytab",
+          "type": "string",
+          "label": "Keytab",
+          "help": "A keytab file on the sidecar host. Set this or the credential cache."
+        },
+        {
+          "key": "config",
+          "type": "string",
+          "label": "krb5.conf",
+          "help": "The krb5.conf file on the sidecar host."
+        }
+      ]
+    },
+    {
+      "key": "envoy_sds",
+      "type": "object",
+      "label": "Envoy SDS",
+      "help": "Reads an Envoy secret from an SDS server or from an SDS file.",
+      "presence": true,
+      "fields": [
+        {
+          "key": "address",
+          "type": "string",
+          "label": "SDS server address",
+          "help": "unix:///<path>, or tcp://<host>:<port> over TLS. Leave it empty when every credential names a file.",
+          "placeholder": "unix:///run/sds.sock"
+        },
+        {
+          "key": "node_id",
+          "type": "string",
+          "label": "Node ID",
+          "help": "The node the sidecar reports to the server. Empty uses hoop-sidecar.",
+          "placeholder": "hoop-sidecar"
         }
       ]
     }

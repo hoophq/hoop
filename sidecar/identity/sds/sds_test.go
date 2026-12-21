@@ -272,6 +272,62 @@ func TestATLSCertificateIsAClientCertificate(t *testing.T) {
 	}
 }
 
+// A certificate past its NotAfter is refused, the one the source kept too.
+func TestAnExpiredCertificateIsRefused(t *testing.T) {
+	ca := newTestCA(t)
+	certPEM, keyPEM := ca.leaf(t, "app_writer")
+
+	// The test leaves expire in one hour.
+	later := func() time.Time { return time.Now().Add(2 * time.Hour) }
+	ctx := context.Background()
+
+	t.Run("from the server", func(t *testing.T) {
+		f := startFake(t)
+		f.set(certificate("client-cert", inline(string(certPEM)), inline(string(keyPEM))))
+
+		s := newSource(t, daemon.EnvoySDSSourceConfig{Address: f.addr})
+
+		if cred, err := s.Credential(ctx, entry("mtls", "client-cert")); err != nil || cred.Cert == nil {
+			t.Fatalf("before it expires: %+v, %v", cred, err)
+		}
+
+		f.srv.Stop()
+		s.now = later
+
+		if _, err := s.Credential(ctx, entry("mtls", "client-cert")); err == nil || !strings.Contains(err.Error(), "its certificate expired at") {
+			t.Fatalf("after it expired: %v", err)
+		}
+	})
+
+	t.Run("from a file", func(t *testing.T) {
+		dir := t.TempDir()
+
+		certFile := filepath.Join(dir, "cert.pem")
+		writeFile(t, certFile, string(certPEM), 0o644)
+
+		privateKey := filepath.Join(dir, "key.pem")
+		writeFile(t, privateKey, string(keyPEM), 0o600)
+
+		path := filepath.Join(dir, "cert.yaml")
+		writeFile(t, path, certificateYAML(certFile, privateKey), 0o644)
+
+		s := newSource(t, daemon.EnvoySDSSourceConfig{})
+
+		e := entry("file", "client")
+		e.Path = path
+
+		if cred, err := s.Credential(ctx, e); err != nil || cred.Cert == nil {
+			t.Fatalf("before it expires: %+v, %v", cred, err)
+		}
+
+		s.now = later
+
+		if _, err := s.Credential(ctx, e); err == nil || !strings.Contains(err.Error(), "its certificate expired at") {
+			t.Fatalf("after it expired: %v", err)
+		}
+	})
+}
+
 func TestAPushReplacesTheSecret(t *testing.T) {
 	f := startFake(t)
 	f.set(generic("s", inline("first"), nil))
@@ -415,6 +471,12 @@ func TestATCPServerIsVerified(t *testing.T) {
 
 const secretType = `"@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret`
 
+// certificateYAML is an SDS file whose tls_certificate names two files.
+func certificateYAML(certFile, keyFile string) string {
+	return "resources:\n  - " + secretType + "\n    name: client\n    tls_certificate:\n" +
+		"      certificate_chain: {filename: " + certFile + "}\n      private_key: {filename: " + keyFile + "}\n"
+}
+
 // File-based SDS: a DiscoveryResponse in YAML or JSON, read at every login.
 func TestFileBasedSDS(t *testing.T) {
 	dir := t.TempDir()
@@ -433,10 +495,7 @@ func TestFileBasedSDS(t *testing.T) {
 	t.Setenv("SDS_TEST_TOKEN", "from-env")
 
 	inlineYAML := "resources:\n  - " + secretType + "\n    name: api\n    generic_secret:\n      secret: {inline_string: \"s3cret\"}\n"
-	certYAML := func(key string) string {
-		return "resources:\n  - " + secretType + "\n    name: client\n    tls_certificate:\n" +
-			"      certificate_chain: {filename: " + certFile + "}\n      private_key: {filename: " + key + "}\n"
-	}
+	certYAML := func(key string) string { return certificateYAML(certFile, key) }
 
 	res, err := anypb.New(generic("api", inline("from-json"), nil))
 	if err != nil {
@@ -555,6 +614,54 @@ func TestFileBasedSDS(t *testing.T) {
 
 		if cred, err := s.Credential(context.Background(), e); err != nil || cred.Password != "rotated" {
 			t.Fatalf("after the rewrite: %+v, %v", cred, err)
+		}
+	})
+
+	t.Run("a file that is not valid presents the last valid secret", func(t *testing.T) {
+		path := filepath.Join(dir, "kept.yaml")
+		writeFile(t, path, inlineYAML, 0o600)
+
+		s := newSource(t, daemon.EnvoySDSSourceConfig{})
+
+		e := entry("file", "api")
+		e.Path = path
+
+		login := func(step, want string) {
+			t.Helper()
+
+			if cred, err := s.Credential(context.Background(), e); err != nil || cred.Password != want {
+				t.Fatalf("%s: %+v, %v; want %q", step, cred, err, want)
+			}
+		}
+
+		login("a valid file", "s3cret")
+
+		writeFile(t, path, "not: [yaml", 0o600)
+		login("a broken file", "s3cret")
+
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		login("a removed file", "s3cret")
+
+		writeFile(t, path, strings.Replace(inlineYAML, "s3cret", "open", 1), 0o644)
+		login("an inline secret in an open file", "s3cret")
+
+		writeFile(t, path, strings.Replace(inlineYAML, "s3cret", "rotated", 1), 0o600)
+		login("a valid file again", "rotated")
+	})
+
+	t.Run("a broken file with nothing read refuses", func(t *testing.T) {
+		path := filepath.Join(dir, "broken.yaml")
+		writeFile(t, path, "not: [yaml", 0o600)
+
+		s := newSource(t, daemon.EnvoySDSSourceConfig{})
+
+		e := entry("file", "api")
+		e.Path = path
+
+		if _, err := s.Credential(context.Background(), e); err == nil || !strings.Contains(err.Error(), "broken.yaml is not YAML") {
+			t.Fatalf("err = %v", err)
 		}
 	})
 }

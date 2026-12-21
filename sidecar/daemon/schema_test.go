@@ -115,6 +115,14 @@ func TestProtocolsTagsMatchValidate(t *testing.T) {
 		"caller_token": func(l map[string]any) {
 			l["caller_token"] = map[string]any{"file": "/nonexistent/tokens", "name": "ci"}
 		},
+		"credentials": func(l map[string]any) {
+			l["credentials"] = map[string]any{
+				"pool": []any{
+					map[string]any{"name": "a", "source": "secret_files", "user": "u", "password_file": "pw"},
+				},
+				"select": map[string]any{"rules": []any{map[string]any{"credential": "a"}}},
+			}
+		},
 		"context": func(l map[string]any) { l["context"] = map[string]any{"env": "demo"} },
 		"idle_timeout_sec": func(l map[string]any) {
 			l["idle_timeout_sec"] = 30
@@ -152,7 +160,10 @@ func TestProtocolsTagsMatchValidate(t *testing.T) {
 		return l
 	}
 	load := func(l map[string]any) error {
-		raw, err := json.Marshal(map[string]any{"listeners": []any{l}})
+		raw, err := json.Marshal(map[string]any{
+			"credentials": map[string]any{"secret_files": map[string]any{"dir": "/run/creds"}},
+			"listeners":   []any{l},
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,6 +193,43 @@ func TestProtocolsTagsMatchValidate(t *testing.T) {
 				t.Errorf("listeners.%s on %s: tag allows=%v, Validate error=%v", f.name, p, want, err)
 			}
 		}
+	}
+}
+
+// A list of objects is its own type with the fields of one item, and a
+// sources tag names the credential sources that read the field.
+func TestListenerSchemaListsObjectsAndSources(t *testing.T) {
+	type item struct {
+		Name string `json:"name" label:"Name"`
+		Path string `json:"path" label:"Path" sources:"vault"`
+	}
+	type block struct {
+		Items []item `json:"items" label:"Items"`
+	}
+
+	fields, err := schemaFields(reflect.TypeFor[block](), "listeners.x", Protocols(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fields) != 1 || fields[0].Type != "items" || len(fields[0].Fields) != 2 {
+		t.Fatalf("fields = %+v, want one items field with two children", fields)
+	}
+
+	name, path := fields[0].Fields[0], fields[0].Fields[1]
+	if name.Key != "name" || name.Type != "string" || name.Sources != nil {
+		t.Errorf("name = %+v, want a string with no sources", name)
+	}
+	if path.Key != "path" || !slices.Equal(path.Sources, []string{"vault"}) {
+		t.Errorf("path = %+v, want sources [vault]", path)
+	}
+
+	type unknown struct {
+		Path string `json:"path" label:"Path" sources:"consul"`
+	}
+	_, err = schemaFields(reflect.TypeFor[unknown](), "listeners.x", Protocols(), nil)
+	want := `listeners.x.path: sources names "consul", which is not a credential source`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("an unknown source must be refused by name, got %v", err)
 	}
 }
 

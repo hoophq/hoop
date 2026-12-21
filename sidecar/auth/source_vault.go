@@ -295,19 +295,19 @@ func (v *vaultSource) call(ctx context.Context, token, method, path string, body
 	}
 	resp, err := v.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("vault at %s is unreachable: %w", v.addr, err)
+		return outage{fmt.Errorf("vault at %s is unreachable: %w", v.addr, err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxVaultAnswer))
 	if err != nil {
-		return fmt.Errorf("reading vault's answer: %w", err)
+		return outage{fmt.Errorf("reading vault's answer: %w", err)}
 	}
 	if resp.StatusCode/100 != 2 {
 		var e struct {
 			Errors []string `json:"errors"`
 		}
 		_ = json.Unmarshal(raw, &e)
-		return fmt.Errorf("vault answered %s for %s: %s", resp.Status, path, strings.Join(e.Errors, "; "))
+		return outageOn5xx(resp.StatusCode, fmt.Errorf("vault answered %s for %s: %s", resp.Status, path, strings.Join(e.Errors, "; ")))
 	}
 	if into == nil || len(raw) == 0 {
 		return nil

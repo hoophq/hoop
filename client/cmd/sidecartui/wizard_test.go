@@ -298,6 +298,26 @@ func TestListenerFormReadsBackAndRefusesABadNumber(t *testing.T) {
 	}
 }
 
+// The credentials block holds lists of objects, which this form cannot
+// author: no part of it reaches the screen.
+func TestListenerFormLeavesOutCredentials(t *testing.T) {
+	lf, err := newListenerForm("postgres", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, f := range lf.form.fields {
+		if strings.HasPrefix(f.id, "credentials") {
+			t.Errorf("field %q is in the form", f.id)
+		}
+	}
+	for key := range lf.presence {
+		if strings.HasPrefix(key, "credentials") {
+			t.Errorf("presence switch %q is in the form", key)
+		}
+	}
+}
+
 // focusField moves the form's cursor onto the field id, as tab would.
 func focusField(t *testing.T, f *form, id string) {
 	t.Helper()

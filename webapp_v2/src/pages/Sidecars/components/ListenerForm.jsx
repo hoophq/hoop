@@ -14,7 +14,7 @@ import Switch from '@/components/Switch'
 import TagsInput from '@/components/TagsInput'
 import TextInput from '@/components/TextInput'
 import { getPath, integerInput, protocolOptions } from '../listeners'
-import { LISTENER_FIELDS, appliesTo } from '../schema'
+import { LISTENER_FIELDS, appliesTo, sourceApplies } from '../schema'
 import classes from './ListenerForm.module.css'
 
 // A group inside a section. Its title sits between the section title (18px)
@@ -120,6 +120,51 @@ function ObjectBody({ field, path, form, setField, errors }) {
   )
 }
 
+// A list of objects: the fields of each item, then the button that adds one.
+function ItemsInput({ field, path, form, setField, errors }) {
+  // MapInput keeps its rows in state, so an index key alone would show a
+  // removed item's rows on its neighbour.
+  const [version, setVersion] = useState(0)
+  const items = getPath(form, path) ?? []
+
+  const remove = (index) => {
+    const next = items.filter((_, i) => i !== index)
+    setField(path, next.length ? next : undefined)
+    setVersion((v) => v + 1)
+  }
+
+  return (
+    <Block title={field.label} description={field.help}>
+      {items.map((item, i) => {
+        const title = item.name || `Entry ${i + 1}`
+        return (
+          <Stack key={`${version}-${i}`} gap="md">
+            {i > 0 && <Divider />}
+            <Group justify="space-between">
+              <Text fw={600}>{title}</Text>
+              <Tooltip label={`Remove ${title}`}>
+                <ActionIcon variant="subtle" color="gray" aria-label={`Remove ${title}`} onClick={() => remove(i)}>
+                  <Trash2 size={16} />
+                </ActionIcon>
+              </Tooltip>
+            </Group>
+            <Fields fields={field.fields ?? []} prefix={`${path}.${i}`} form={form} setField={setField} errors={errors} />
+          </Stack>
+        )
+      })}
+      <Button
+        variant="subtle"
+        size="sm"
+        w="fit-content"
+        leftSection={<Plus size={14} />}
+        onClick={() => setField(path, [...items, {}])}
+      >
+        Add
+      </Button>
+    </Block>
+  )
+}
+
 // One schema field, with the input its type calls for. Exported for its test,
 // which reads the props it gives the input.
 export function Field({ field, path, form, setField, errors, capabilities }) {
@@ -157,7 +202,9 @@ export function Field({ field, path, form, setField, errors, capabilities }) {
           />
         )
       }
-      if (field.enum?.length <= 3) {
+      // Without a default no option is the stored one, and a SegmentedControl
+      // always shows one as selected.
+      if (field.enum?.length <= 3 && field.default) {
         return (
           <Input.Wrapper {...hinted} required={field.required}>
             {/* A block, or the control shares the label's line. */}
@@ -173,7 +220,16 @@ export function Field({ field, path, form, setField, errors, capabilities }) {
         )
       }
       if (field.enum) {
-        return <Select {...hinted} data={field.enum} value={value || field.default || null} onChange={set} allowDeselect={false} />
+        return (
+          <Select
+            {...hinted}
+            required={field.required}
+            data={field.enum}
+            value={value || field.default || null}
+            onChange={set}
+            allowDeselect={false}
+          />
+        )
       }
       return (
         <TextInput
@@ -201,6 +257,8 @@ export function Field({ field, path, form, setField, errors, capabilities }) {
       return <ListInput field={field} value={value} onChange={set} {...hinted} />
     case 'map':
       return <MapInput field={field} value={value} onChange={set} {...hinted} />
+    case 'items':
+      return <ItemsInput field={field} path={path} form={form} setField={setField} errors={errors} />
     default:
       return (
         <Input.Wrapper
@@ -212,10 +270,13 @@ export function Field({ field, path, form, setField, errors, capabilities }) {
 }
 
 function Fields({ fields, prefix, form, ...rest }) {
+  // A pool entry shows the fields of its own source only.
+  const scope = prefix ? getPath(form, prefix) : form
+
   return (
     <Stack gap="md">
       {fields
-        .filter((f) => appliesTo(f, form.protocol))
+        .filter((f) => appliesTo(f, form.protocol) && sourceApplies(f, scope?.source))
         .map((f) => {
           const path = prefix ? `${prefix}.${f.key}` : f.key
           return <Field key={path} field={f} path={path} form={form} {...rest} />

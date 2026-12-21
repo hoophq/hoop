@@ -2,10 +2,12 @@
 #
 # Verifies the credential-swap overlay: a client with no password logs in and
 # the database sees the pool's role, the shared role cannot be escaped, the
-# lane's guardrail still applies, and the audit trail names the credential.
+# lane's guardrail still applies, a Vault secret logs in and outlives a Vault
+# outage, a rotated SDS file is read at the next login and a broken one keeps
+# the last valid secret, and the audit trail names the credential.
 #
 #   cd deploy/docker-compose/envoy-stack && ./run.sh --rebuild
-#   docker compose -f docker-compose.yml -f credentials/docker-compose.credentials.yml up -d --build --wait
+#   docker compose -f docker-compose.yml -f credentials/docker-compose.credentials.yml up -d --build --wait --renew-anon-volumes
 #   ./credentials-check.sh
 set -uo pipefail
 
@@ -27,9 +29,26 @@ PGUSER_ANY=whoever
 PGOPTS="host=envoy port=5432 dbname=appdb sslmode=require user=$PGUSER_ANY"
 pg() { dc exec -T client psql -w "$PGOPTS" "$@" 2>&1; }
 
+# Envoy has no listener for the appdb-vault and appdb-sds lanes: the client
+# container reaches them on the compose network.
+who_at() { dc exec -T client psql -w "host=hoop-inspect port=$1 dbname=appdb sslmode=require user=$PGUSER_ANY" -tAc "SELECT current_user" 2>&1; }
+seed()   { dc run --rm --no-deps -T creds-seed /bin/sh -ec "$1"; }
+sds_file() { # $1 user, $2 password: write beside, lock down, rename
+    seed "printf '%s\n' 'resources:' '  - \"@type\": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret' '    name: appdb' '    generic_secret:' '      secrets:' '        user: {inline_string: \"$1\"}' '        password: {inline_string: \"$2\"}' > /creds/sds/appdb.yaml.new && chown 10001:10001 /creds/sds/appdb.yaml.new && chmod 0400 /creds/sds/appdb.yaml.new && mv /creds/sds/appdb.yaml.new /creds/sds/appdb.yaml"
+}
+
+sidecar_log() { dc logs hoop-inspect --no-log-prefix --since "$CHECK_START" 2>&1; }
+logged() { # $1 a text the sidecar logged since the check began
+    for _ in 1 2 3 4 5; do
+        grep -qF "$1" <<<"$(sidecar_log)" && return 0
+        sleep 1
+    done
+    return 1
+}
+
 if ! curl -sf http://localhost:19000/healthz >/dev/null; then
     echo "hoop-inspect is not up. From the envoy-stack directory:" >&2
-    echo "  docker compose -f docker-compose.yml -f credentials/docker-compose.credentials.yml up -d --build --wait" >&2
+    echo "  docker compose -f docker-compose.yml -f credentials/docker-compose.credentials.yml up -d --build --wait --renew-anon-volumes" >&2
     exit 1
 fi
 
@@ -70,10 +89,77 @@ else
     bad "guardrail did not fire: $DEL"
 fi
 
-# ------------------------------------------------------- 4. the audit trail
-c_step "4. The audit trail names the credential"
+# ------------------------------------------------------ 4. a vault secret
+c_step "4. A Vault secret logs in"
+WHO="$(who_at 15433)"
+if grep -q '^appuser$' <<<"$WHO"; then
+    ok "lane appdb-vault: upstream user appuser, from secret/data/appdb"
+else
+    bad "expected appuser, got: $WHO"
+fi
+
+# ------------------------------------------------------ 5. a vault outage
+# A read with a credential kept is bound to 3 s, so the login with Vault
+# paused takes about that long.
+c_step "5. A Vault outage keeps the last secret"
+trap 'dc unpause vault >/dev/null 2>&1' EXIT
+dc pause vault >/dev/null 2>&1
+DOWN="$(who_at 15433)"
+logged 'the store is down; the last credential read stays in use'
+WARNED=$?
+dc unpause vault >/dev/null 2>&1
+UP="$(who_at 15433)"
+if ! grep -q '^appuser$' <<<"$DOWN"; then
+    bad "Vault paused: expected appuser, got: $DOWN"
+elif (( WARNED != 0 )); then
+    bad "Vault paused: the sidecar did not log that the store is down"
+elif ! grep -q '^appuser$' <<<"$UP"; then
+    bad "Vault back: expected appuser, got: $UP"
+elif ! logged 'the store answers again'; then
+    bad "Vault back: the sidecar did not log that the store answers again"
+else
+    ok "Vault paused: upstream user appuser from the last secret read; Vault back: read again"
+fi
+
+# --------------------------------------------------- 6. a rotated SDS file
+c_step "6. A rotated SDS file is read at the next login"
+BEFORE="$(who_at 15434)"
+sds_file app_ro ro-secret
+AFTER="$(who_at 15434)"
+if ! grep -q '^appuser$' <<<"$BEFORE"; then
+    bad "expected appuser, got: $BEFORE"
+elif ! grep -q '^app_ro$' <<<"$AFTER"; then
+    bad "file rotated: expected app_ro, got: $AFTER"
+else
+    ok "lane appdb-sds: upstream user appuser, then app_ro from the rotated file"
+fi
+
+# ---------------------------------------------------- 7. a broken SDS file
+c_step "7. A broken SDS file keeps the last valid secret"
+seed "printf 'not: [yaml' > /creds/sds/appdb.yaml"
+BROKEN="$(who_at 15434)"
+logged 'the SDS file is not valid; the last valid secret stays in use'
+WARNED=$?
+seed "rm /creds/sds/appdb.yaml"
+GONE="$(who_at 15434)"
+sds_file appuser apppass
+BACK="$(who_at 15434)"
+if ! grep -q '^app_ro$' <<<"$BROKEN"; then
+    bad "file broken: expected app_ro, got: $BROKEN"
+elif (( WARNED != 0 )); then
+    bad "file broken: the sidecar did not log that the SDS file is not valid"
+elif ! grep -q '^app_ro$' <<<"$GONE"; then
+    bad "file removed: expected app_ro, got: $GONE"
+elif ! grep -q '^appuser$' <<<"$BACK"; then
+    bad "file valid again: expected appuser, got: $BACK"
+else
+    ok "file broken, then removed: upstream user app_ro; file valid again: appuser"
+fi
+
+# ------------------------------------------------------- 8. the audit trail
+c_step "8. The audit trail names the credential"
 sleep 1
-LOG="$(dc logs hoop-inspect --no-log-prefix --since "$CHECK_START" 2>&1)"
+LOG="$(sidecar_log)"
 START="$(grep '"kind":"session_start"' <<<"$LOG" | grep '"connection":"appdb"' | grep "\"principal\":\"$PGUSER_ANY\"" | tail -1)"
 if [[ -n "$START" ]] && grep -q '"credential":"rw"' <<<"$START" && grep -q '"upstream_user":"appuser"' <<<"$START" \
    && ! grep -qE '"identity_[a-z_]+":' <<<"$START"; then
@@ -82,8 +168,8 @@ else
     bad "session_start metadata is not credential and upstream_user alone: ${START:-<none>}"
 fi
 
-# ---------------------------------------------------------- 5. no secret
-c_step "5. No password is in the sidecar's log"
+# ---------------------------------------------------------- 9. no secret
+c_step "9. No password is in the sidecar's log"
 SECRETS="$(grep -cF -e apppass -e ro-secret <<<"$LOG")"
 if [[ "$SECRETS" == "0" ]]; then
     ok "no password in the log"

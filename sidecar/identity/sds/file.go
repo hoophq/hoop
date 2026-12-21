@@ -2,6 +2,7 @@ package sds
 
 import (
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 
@@ -9,6 +10,59 @@ import (
 	configyaml "github.com/hoophq/hoop/sidecar/config/yaml"
 	"google.golang.org/protobuf/encoding/protojson"
 )
+
+type fileKey struct{ path, name string }
+
+type keptFile struct {
+	m     material
+	stale bool
+}
+
+// fromFileKept reads the secret from its file and keeps the last valid
+// one: a missing or broken file presents it, as Envoy keeps a secret
+// across an update it rejects.
+func (s *source) fromFileKept(path, name string) (material, error) {
+	m, err := fromFile(path, name)
+	key := fileKey{path, name}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	kept := s.files[key]
+
+	if err == nil {
+		if kept == nil {
+			s.files[key] = &keptFile{m: m}
+
+			return m, nil
+		}
+
+		if kept.stale {
+			fileLog().Info("the SDS file is valid again", "path", path, "secret", name)
+		}
+
+		kept.m, kept.stale = m, false
+
+		return m, nil
+	}
+
+	if kept == nil {
+		return material{}, err
+	}
+
+	if !kept.stale {
+		kept.stale = true
+
+		fileLog().Warn("the SDS file is not valid; the last valid secret stays in use",
+			"path", path, "secret", name, "error", err)
+	}
+
+	return kept.m, nil
+}
+
+func fileLog() *slog.Logger {
+	return slog.Default().With("source", "envoy_sds")
+}
 
 // fromFile reads a secret from Envoy's file-based SDS: a DiscoveryResponse
 // in YAML or JSON. The file is read at every login, so a rotated one needs

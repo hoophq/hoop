@@ -231,6 +231,61 @@ func TestCheckSidecarConfigurationRefusesMaxConnsBelowMinusOne(t *testing.T) {
 	}
 }
 
+// The plane runs the sidecar's own credentials check on save: a pool entry
+// needs a known source and that source's top-level block.
+func TestCheckSidecarConfigurationChecksCredentials(t *testing.T) {
+	doc := func(sources, pool, credential string) string {
+		lane := `{"name":"pg","protocol":"postgres","listen":":5432","upstream":"db:5432"`
+		if pool != "" {
+			lane += `,"credentials":{"pool":[` + pool + `],"select":{"rules":[{"credential":"` + credential + `"}]}}`
+		}
+
+		return `{` + sources + `"listeners":[` + lane + `}]}`
+	}
+
+	for _, tc := range []struct{ name, doc, want string }{
+		{
+			name: "a pool entry with its source block",
+			doc: doc(`"credentials":{"secret_files":{"dir":"/run/creds"}},`,
+				`{"name":"rw","source":"secret_files","user":"app","password_file":"rw/password"}`, "rw"),
+		},
+		{
+			name: "no source block",
+			doc:  doc(``, `{"name":"kv","source":"vault","path":"secret/data/appdb"}`, "kv"),
+			want: `the configuration has no credentials.vault block`,
+		},
+		{
+			name: "unknown source",
+			doc:  doc(``, `{"name":"kv","source":"consul","path":"secret/data/appdb"}`, "kv"),
+			want: `source "consul" is not`,
+		},
+		{
+			name: "a source block that is not valid",
+			doc:  doc(`"credentials":{"vault":{"addr":"http://vault"}},`, ``, ``),
+			want: `credentials.vault: addr "http://vault" is not an https URL`,
+		},
+	} {
+		cfg, err := ParseSidecarConfiguration(json.RawMessage(tc.doc))
+		if err != nil {
+			t.Fatalf("%s: unexpected parse error: %v", tc.name, err)
+		}
+
+		err = CheckSidecarConfiguration(cfg)
+		if tc.want == "" {
+			if err != nil {
+				t.Errorf("%s: refused: %v", tc.name, err)
+			}
+
+			continue
+		}
+
+		var invalid ErrSidecarConfigInvalid
+		if !errors.As(err, &invalid) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want ErrSidecarConfigInvalid with %q", tc.name, err, tc.want)
+		}
+	}
+}
+
 // TestCheckSidecarConfigurationLimits pins the gateway half of the free-tier
 // caps. The numbers themselves belong to sidecar/daemon/limits.go; what this
 // asserts is that the gateway asks the same question the sidecar asks at boot,
