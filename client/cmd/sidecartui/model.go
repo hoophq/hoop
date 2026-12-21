@@ -125,6 +125,16 @@ type model struct {
 	localApprovals bool
 	openURL        func(string) error
 	cpFlash        string
+
+	// configPath is the config file this sidecar runs from with no control
+	// plane; e opens it in the editor. "" hides the key. check is the
+	// boot's check the editor runs on its text.
+	configPath string
+	check      *configCheck
+	// edit is the open config editor, nil when closed; editErr says why
+	// the last e could not open the file.
+	edit    *editor
+	editErr string
 }
 
 // reviewsURL is where the control plane shows the approval requests this
@@ -194,6 +204,29 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case logMsg:
 		m.st.ApplyLog(LogRecord(msg))
+		if m.edit != nil {
+			m.edit.seeLog(LogRecord(msg))
+		}
+		return m, nil
+	case editDueMsg:
+		if m.edit != nil {
+			return m, m.edit.due(msg)
+		}
+		return m, nil
+	case editCheckedMsg:
+		if m.edit != nil {
+			return m, m.edit.checked(msg)
+		}
+		return m, nil
+	case editSavedMsg:
+		if m.edit != nil {
+			return m, m.edit.saved(msg)
+		}
+		return m, nil
+	case tea.PasteMsg:
+		if m.edit != nil && !m.confirmQuit {
+			return m, m.edit.paste(msg)
+		}
 		return m, nil
 	case auditMsg:
 		m.st.ApplyAudit(audit.Event(msg))
@@ -253,8 +286,17 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	// Why e could not open the file stays until the next key, which
+	// closes it and does nothing else.
+	if m.editErr != "" {
+		m.editErr = ""
+		return m, nil
+	}
 	if m.confirmQuit {
 		return m.confirmKey(k)
+	}
+	if m.edit != nil {
+		return m.editKey(k)
 	}
 	if m.modal != "" {
 		return m.modalKey(k)
@@ -320,6 +362,8 @@ func (m model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "q", "ctrl+c":
 		return m.quit()
+	case "e":
+		return m.openEditor()
 	case "tab":
 		m.tab, m.zoom = (m.tab+1)%m.numTabs(), false
 	case "shift+tab":
@@ -381,6 +425,8 @@ func (m model) menuKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "q", "ctrl+c":
 		return m.quit()
+	case "e":
+		return m.openEditor()
 	case "up", "k", "shift+tab":
 		m.tab = (m.tab + m.numTabs() - 1) % m.numTabs()
 	case "down", "j", "tab":
@@ -398,6 +444,34 @@ func (m model) menuKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	m.zoom = false
 	return m, nil
+}
+
+// openEditor is e: the config file's own text, checked as it changes. Only
+// a sidecar that runs from a file with no control plane has one to edit.
+func (m model) openEditor() (tea.Model, tea.Cmd) {
+	if m.configPath == "" || m.check == nil {
+		return m, nil
+	}
+	e, err := newEditor(m.configPath, m.check)
+	if err != nil {
+		m.editErr = m.configPath + ": " + errReason(err)
+		return m, nil
+	}
+	m.edit, m.editErr = e, ""
+	return m, e.startCheck()
+}
+
+// editKey routes a key to the open editor. ctrl+c still asks to stop the
+// sidecar, as everywhere else.
+func (m model) editKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if k.String() == "ctrl+c" {
+		return m.quit()
+	}
+	cmd, done := m.edit.key(k, m.editRows())
+	if done {
+		m.edit = nil
+	}
+	return m, cmd
 }
 
 // confirmKey answers the "stop the sidecar?" prompt. y and n answer at once;

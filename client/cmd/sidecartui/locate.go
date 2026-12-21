@@ -1,0 +1,351 @@
+package sidecartui
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"strconv"
+	"strings"
+
+	goccyparser "github.com/goccy/go-yaml/parser"
+	goccytoken "github.com/goccy/go-yaml/token"
+	"gopkg.in/yaml.v3"
+
+	"github.com/hoophq/hoop/sidecar/daemon"
+)
+
+// problem is the first thing a check refused in the editor's text.
+type problem struct {
+	// line is where the problem is, counted from 1; 0 when the message
+	// names nothing the text holds (a license, a missing key).
+	line int
+	msg  string
+	// more counts the other problems the check found. The editor shows the
+	// first: fixing it often clears the ones it caused.
+	more int
+}
+
+// findProblem turns a failed check into the first problem and its line.
+// yamlText is whether the file is YAML; JSON gets the decoder's offsets.
+func findProblem(text []byte, yamlText bool, err error) problem {
+	msg, more := firstProblem(err)
+	return problem{line: problemLine(text, yamlText, msg, err), msg: tidyProblem(msg), more: more}
+}
+
+// firstProblem is the first of a check's problems and how many follow it.
+func firstProblem(err error) (string, int) {
+	var cp daemon.ConfigProblems
+	if errors.As(err, &cp) && len(cp) > 0 {
+		return cp[0], len(cp) - 1
+	}
+	s := err.Error()
+	// A ConfigProblems that was wrapped into a string keeps its list shape.
+	if i := strings.Index(s, "\n  - "); i >= 0 {
+		items := strings.Split(s[i+len("\n  - "):], "\n  - ")
+		return items[0], len(items) - 1
+	}
+	return s, 0
+}
+
+var (
+	// yamlLine is the line yaml.v3 names in a syntax or type error.
+	yamlLine = regexp.MustCompile(`yaml: (?:unmarshal errors:\s*)?line (\d+):`)
+	// leadLine is that same line at the start of a tidied message.
+	leadLine = regexp.MustCompile(`^(?:unmarshal errors:\s*)?line \d+:\s*`)
+	// listenerIndex is how a listener with no name is named in a problem.
+	listenerIndex = regexp.MustCompile(`listener\[(\d+)\]`)
+	// token is a quoted string or a run of the characters a key path, a
+	// file path or an address is made of.
+	token = regexp.MustCompile(`"([^"]+)"|([A-Za-z0-9_./\-\[\]:@]+)`)
+)
+
+// tidyProblem drops what the screen already says: the decoder stage the
+// message passed through, and a line number shown beside it.
+func tidyProblem(msg string) string {
+	for {
+		before := msg
+		for _, p := range []string{"parse config: ", "parse yaml: ", "json: ", "yaml: "} {
+			msg = strings.TrimPrefix(msg, p)
+		}
+		if msg == before {
+			break
+		}
+	}
+	msg = leadLine.ReplaceAllString(msg, "")
+	return strings.Join(strings.Fields(msg), " ")
+}
+
+// problemLine finds the line of text a problem is about, 0 when it names
+// nothing there.
+//
+// The parser's own line comes first: yaml.v3 names it, and a JSON file has
+// the decoder's byte offset. A problem the sidecar found after decoding
+// names a key path (audit.query_max_bytes), a key ("log_levl"), a listener
+// ("pg: no protocol") or a value (a TLS file's path), and the text is
+// searched for each, inside the named listener first.
+func problemLine(text []byte, yamlText bool, msg string, err error) int {
+	if m := yamlLine.FindStringSubmatch(err.Error()); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		if strings.Contains(m[0], "unmarshal errors") {
+			// A decode error names the line of the node itself.
+			return n
+		}
+		return max(n, syntaxLine(text))
+	}
+	if !yamlText {
+		// The offsets count bytes of this text only when the file is
+		// JSON. YAML reaches the decoder transcoded, so its offsets
+		// count another document.
+		var se *json.SyntaxError
+		if errors.As(err, &se) {
+			return lineAt(text, se.Offset-1)
+		}
+		var te *json.UnmarshalTypeError
+		if errors.As(err, &te) {
+			return lineAt(text, te.Offset-1)
+		}
+	}
+	idx, ok := indexYAML(text)
+	if !ok {
+		return 0
+	}
+	scope := idx.listenerIn(msg)
+	// A message narrows from left to right ("pg: downstream_tls keypair:
+	// open ./certs/pg.crt"), so the last token found in the text is the
+	// line: here the certificate's, not the TLS block's.
+	found := 0
+	for _, m := range token.FindAllStringSubmatch(msg, -1) {
+		quoted := m[1] != ""
+		tok := m[1]
+		if !quoted {
+			tok = strings.TrimRight(m[2], ":.,")
+		}
+		if tok == "" {
+			continue
+		}
+		pathLike := quoted || strings.ContainsAny(tok, "_.[")
+		valueLike := quoted || strings.ContainsAny(tok, "/:.@")
+		// Inside a named listener a plain word is worth a look: "pg:
+		// upstream is required" is about pg's upstream. It is looked for
+		// in that listener only: another listener's key of the same name
+		// is not the one it is about.
+		word := scope >= 0 && len(tok) >= 3
+		line := 0
+		if pathLike || word {
+			line = idx.keyLine(tok, scope, pathLike)
+		}
+		if line == 0 && (valueLike || word) {
+			line = idx.valueLine(tok, scope, valueLike)
+		}
+		if line > 0 {
+			found = line
+		}
+	}
+	if found > 0 {
+		return found
+	}
+	if scope >= 0 {
+		return idx.listenerLines[scope]
+	}
+	return 0
+}
+
+// syntaxLine is the line where a YAML text stops parsing, 0 when it parses.
+//
+// The sidecar parses with yaml.v3, whose syntax errors (v3.0.1) name the line
+// where the enclosing block starts, its context mark, and not the line it
+// failed on: an indentation slip five lines into a list is "line 1". The
+// message stays yaml.v3's, because that is what the sidecar says; goccy's
+// parser marks the token it stopped at, which is the line a person fixes.
+// problemLine keeps the later of the two, so the line never moves above the
+// block yaml.v3 names. TestYAMLv3NamesTheBlockNotTheLine fails once yaml.v3
+// names the line itself, and this can go.
+func syntaxLine(text []byte) int {
+	_, err := goccyparser.ParseBytes(text, 0)
+	var at interface{ GetToken() *goccytoken.Token }
+	if err == nil || !errors.As(err, &at) || at.GetToken() == nil {
+		return 0
+	}
+	return at.GetToken().Position.Line
+}
+
+// lineAt is the line, counted from 1, that holds byte off of text.
+func lineAt(text []byte, off int64) int {
+	off = min(max(off, 0), int64(len(text)))
+	return bytes.Count(text[:off], []byte("\n")) + 1
+}
+
+// yamlIndex is every key and scalar value of a document with its line, in
+// document order. A JSON file is YAML too, so it is read the same way.
+type yamlIndex struct {
+	entries []yamlEntry
+	// listenerLines and listenerNames are the items of the top-level
+	// listeners list, by position.
+	listenerLines []int
+	listenerNames []string
+}
+
+type yamlEntry struct {
+	// keys is the key path to the entry; list positions are left out.
+	keys []string
+	// value is a scalar value, "" for a key that holds a map or a list.
+	value string
+	// keyLine is the key's line; valueLine the value's.
+	keyLine, valueLine int
+	// isKey: the entry is a map key. A list's scalar item is a value only.
+	isKey bool
+	// listener is the listener the entry sits under, -1 for none.
+	listener int
+}
+
+func indexYAML(text []byte) (*yamlIndex, bool) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(text, &doc); err != nil || len(doc.Content) == 0 {
+		return nil, false
+	}
+	idx := &yamlIndex{}
+	idx.walk(doc.Content[0], nil, -1, true)
+	return idx, true
+}
+
+// walk records n's keys and values. Aliases are not followed: the lines a
+// problem can point at are where the text is written, the anchor.
+func (x *yamlIndex) walk(n *yaml.Node, keys []string, listener int, top bool) {
+	switch n.Kind {
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i], n.Content[i+1]
+			path := append(append([]string(nil), keys...), k.Value)
+			e := yamlEntry{keys: path, keyLine: k.Line, valueLine: v.Line, listener: listener, isKey: true}
+			if v.Kind == yaml.ScalarNode {
+				e.value = v.Value
+			}
+			x.entries = append(x.entries, e)
+			if top && k.Value == "listeners" && v.Kind == yaml.SequenceNode {
+				for j, item := range v.Content {
+					x.listenerLines = append(x.listenerLines, item.Line)
+					x.listenerNames = append(x.listenerNames, nameOf(item))
+					x.walk(item, path, j, false)
+				}
+				continue
+			}
+			x.walk(v, path, listener, false)
+		}
+	case yaml.SequenceNode:
+		for _, item := range n.Content {
+			if item.Kind == yaml.ScalarNode {
+				x.entries = append(x.entries, yamlEntry{keys: keys, value: item.Value,
+					keyLine: item.Line, valueLine: item.Line, listener: listener})
+				continue
+			}
+			x.walk(item, keys, listener, false)
+		}
+	}
+}
+
+func nameOf(n *yaml.Node) string {
+	if n.Kind != yaml.MappingNode {
+		return ""
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == "name" && n.Content[i+1].Kind == yaml.ScalarNode {
+			return n.Content[i+1].Value
+		}
+	}
+	return ""
+}
+
+// listenerIn is the listener a problem names, -1 for none. The sidecar
+// starts a listener's problem with its name ("pg: no protocol"), or with
+// listener[i] when it has none, and quotes it elsewhere.
+func (x *yamlIndex) listenerIn(msg string) int {
+	if m := listenerIndex.FindStringSubmatch(msg); m != nil {
+		if i, err := strconv.Atoi(m[1]); err == nil && i < len(x.listenerLines) {
+			return i
+		}
+	}
+	lead, _, found := strings.Cut(msg, ":")
+	for i, name := range x.listenerNames {
+		if name == "" {
+			continue
+		}
+		if (found && lead == name) || strings.Contains(msg, `"`+name+`"`) {
+			return i
+		}
+	}
+	return -1
+}
+
+// keyLine finds the key a token names. A dotted token is a key path and
+// matches the end of an entry's path; a struct path from the JSON decoder
+// (Config.listeners.port) is tried shorter and shorter until a key fits.
+func (x *yamlIndex) keyLine(tok string, scope int, global bool) int {
+	var segs []string
+	for _, s := range strings.Split(tok, ".") {
+		if i := strings.IndexByte(s, '['); i >= 0 {
+			s = s[:i]
+		}
+		if s != "" {
+			segs = append(segs, s)
+		}
+	}
+	for start := 0; start < len(segs); start++ {
+		want := segs[start:]
+		if line := x.find(scope, global, func(e yamlEntry) int {
+			if e.isKey && hasSuffix(e.keys, want) {
+				return e.keyLine
+			}
+			return 0
+		}); line > 0 {
+			return line
+		}
+	}
+	return 0
+}
+
+// valueLine finds the scalar a token quotes: a file path, an address.
+func (x *yamlIndex) valueLine(tok string, scope int, global bool) int {
+	return x.find(scope, global, func(e yamlEntry) int {
+		if e.value != "" && e.value == tok {
+			return e.valueLine
+		}
+		return 0
+	})
+}
+
+// find runs match over the entries inside the listener first, then, when
+// global, over the whole document, and returns the first line it gives.
+func (x *yamlIndex) find(scope int, global bool, match func(yamlEntry) int) int {
+	if scope >= 0 {
+		for _, e := range x.entries {
+			if e.listener == scope {
+				if line := match(e); line > 0 {
+					return line
+				}
+			}
+		}
+	}
+	if !global && scope >= 0 {
+		return 0
+	}
+	for _, e := range x.entries {
+		if line := match(e); line > 0 {
+			return line
+		}
+	}
+	return 0
+}
+
+func hasSuffix(keys, want []string) bool {
+	if len(want) > len(keys) {
+		return false
+	}
+	off := len(keys) - len(want)
+	for i, w := range want {
+		if keys[off+i] != w {
+			return false
+		}
+	}
+	return true
+}

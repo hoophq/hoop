@@ -1,0 +1,484 @@
+package sidecartui
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	configyaml "github.com/hoophq/hoop/sidecar/config/yaml"
+)
+
+// editorConfig is a config as a person keeps it: comments, an anchor block
+// and an alias.
+const editorConfig = `# payments sidecar: fronts the billing API
+log_level: info
+
+# Shared rule block. Keys that start with x- are ignored by the sidecar.
+x-readonly: &readonly
+  - name: no-writes
+    type: operation
+    operations: [insert, update, delete]
+
+listeners:
+  - name: api   # the one
+    protocol: http
+    listen: 127.0.0.1:18080
+    upstream: 127.0.0.1:1
+`
+
+// yamlCheck is the check the tests inject: the sidecar's own decode and
+// validation of the text, which is the boot check without the host's files
+// (client/cmd tests the whole of it). texts records what it was asked.
+type yamlCheck struct{ texts []string }
+
+func (c *yamlCheck) run(text []byte) (string, error) {
+	c.texts = append(c.texts, string(text))
+	cfg, err := configyaml.LoadYAMLBytes(text)
+	if err != nil {
+		return "", err
+	}
+	return strconv.Itoa(len(cfg.Listeners)) + " listener", nil
+}
+
+// editModel is a dashboard for a sidecar that runs from path with no control
+// plane.
+func editModel(t *testing.T, path string) (model, *yamlCheck) {
+	t.Helper()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	m := newModel("dev", nil, func() time.Time { return now }, nil)
+	m.width, m.height = 160, 40
+	c := &yamlCheck{}
+	m.configPath, m.check = path, &configCheck{run: c.run}
+	return m, c
+}
+
+func ek(s string) tea.KeyPressMsg {
+	switch s {
+	case "esc":
+		return tea.KeyPressMsg{Code: tea.KeyEscape}
+	case "enter":
+		return tea.KeyPressMsg{Code: tea.KeyEnter}
+	case "backspace":
+		return tea.KeyPressMsg{Code: tea.KeyBackspace}
+	case "up":
+		return tea.KeyPressMsg{Code: tea.KeyUp}
+	case "down":
+		return tea.KeyPressMsg{Code: tea.KeyDown}
+	case "right":
+		return tea.KeyPressMsg{Code: tea.KeyRight}
+	case "end":
+		return tea.KeyPressMsg{Code: tea.KeyEnd}
+	case "ctrl+s":
+		return tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl}
+	}
+	return tea.KeyPressMsg{Code: []rune(s)[0], Text: s}
+}
+
+// send delivers msg and runs what it starts until nothing is left, the way
+// Bubble Tea would, except that a settle tick is delivered at once instead
+// of after its wait.
+func send(t *testing.T, m model, msg tea.Msg) model {
+	t.Helper()
+	queue := []tea.Msg{msg}
+	for len(queue) > 0 {
+		next := queue[0]
+		queue = queue[1:]
+		tm, cmd := m.Update(next)
+		m = tm.(model)
+		if cmd == nil {
+			continue
+		}
+		if m.edit != nil {
+			if _, typed := next.(tea.KeyPressMsg); typed && m.edit.gen > 0 && !m.edit.saving && !m.edit.checking {
+				// A change: its settle tick, now.
+				queue = append(queue, editDueMsg{gen: m.edit.gen})
+				continue
+			}
+		}
+		if out := cmd(); out != nil {
+			queue = append(queue, out)
+		}
+	}
+	return m
+}
+
+func typeKeys(t *testing.T, m model, keys ...string) model {
+	t.Helper()
+	for _, k := range keys {
+		m = send(t, m, ek(k))
+	}
+	return m
+}
+
+func screen(m model) string { return ansi.Strip(m.render()) }
+
+func flat(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+func openOn(t *testing.T, body string) (model, *yamlCheck, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "sidecar.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	m, c := editModel(t, path)
+	m = send(t, m, ek("e"))
+	if m.edit == nil {
+		t.Fatalf("e did not open the editor: %s", m.editErr)
+	}
+	return m, c, path
+}
+
+// breakLogLevel turns log_level on line 2 into log_levl, a key the sidecar
+// refuses.
+func breakLogLevel(t *testing.T, m model) model {
+	t.Helper()
+	m = typeKeys(t, m, "down")
+	for range len("log_leve") {
+		m = typeKeys(t, m, "right")
+	}
+	return typeKeys(t, m, "backspace")
+}
+
+// YED-40: the key is there while the sidecar runs from a file, and only then.
+func TestTheDashboardOffersEditConfigOnlyForAFile(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	plain := newModel("dev", nil, func() time.Time { return now }, nil)
+	plain.width, plain.height = 160, 40
+	if strings.Contains(screen(plain), "edit config") {
+		t.Error("a sidecar with no config file offers e edit config")
+	}
+	if m := send(t, plain, ek("e")); m.edit != nil {
+		t.Error("e opened an editor with no config file")
+	}
+
+	path := filepath.Join(t.TempDir(), "sidecar.yaml")
+	writeFile(t, path, editorConfig)
+	m, _ := editModel(t, path)
+	if !strings.Contains(screen(m), "e edit config") {
+		t.Errorf("the menu's hints do not show e edit config:\n%s", screen(m))
+	}
+	m.menuFocus, m.tab = false, tabLogs
+	if !strings.Contains(screen(m), "e edit config") {
+		t.Errorf("a section's hints do not show e edit config:\n%s", screen(m))
+	}
+	if m = send(t, m, ek("e")); m.edit == nil {
+		t.Fatal("e did not open the editor")
+	}
+}
+
+// YED-41: the editor shows the file's own text, and writes the same bytes
+// back when nothing changed.
+func TestTheEditorOpensTheFilesOwnText(t *testing.T) {
+	m, _, path := openOn(t, editorConfig)
+	out := screen(m)
+	for _, want := range []string{"# payments sidecar: fronts the billing API",
+		"x-readonly: &readonly", "- name: api   # the one", "edit " + path} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the editor does not show %q:\n%s", want, out)
+		}
+	}
+	if got := m.edit.buf.String(); got != editorConfig {
+		t.Errorf("the editor holds\n%q\nwant the file's text\n%q", got, editorConfig)
+	}
+}
+
+func TestTheTextComesBackByteForByte(t *testing.T) {
+	for _, text := range []string{"", "a", "a\n", "a\n\n", "a\r\nb\r\n", "a\nb\r\n", "\ufeffkey: v\n", "name: café # ☕\n"} {
+		if got := newTextBuf(text).String(); got != text {
+			t.Errorf("%q came back as %q", text, got)
+		}
+	}
+	b := newTextBuf("a\r\nb\r\n")
+	b.insert("x")
+	b.newline()
+	if got := b.String(); got != "x\r\na\r\nb\r\n" {
+		t.Errorf("a CRLF file after an edit is %q, want CRLF kept", got)
+	}
+}
+
+// YED-42: a change is checked, and the first problem shows with its line.
+func TestEveryChangeIsCheckedAndTheProblemShowsItsLine(t *testing.T) {
+	m, c, _ := openOn(t, editorConfig)
+	if out := screen(m); !strings.Contains(out, "✓ No problems · 1 listener") {
+		t.Fatalf("the file as it is shows no check result:\n%s", out)
+	}
+	m = breakLogLevel(t, m)
+	if got := c.texts[len(c.texts)-1]; got != m.edit.buf.String() {
+		t.Errorf("the check ran on\n%q\nnot the text on screen", got)
+	}
+	out := screen(m)
+	if !strings.Contains(flat(out), `✕ Ln 2 unknown field "log_levl"`) {
+		t.Errorf("the problem and its line are not shown:\n%s", out)
+	}
+	if !strings.Contains(out, "✕  2 log_levl: info") {
+		t.Errorf("line 2 has no ✕ in the gutter:\n%s", out)
+	}
+
+	// A change not checked yet shows no stale verdict.
+	tm, _ := m.Update(ek("v"))
+	m = tm.(model)
+	if out := screen(m); !strings.Contains(out, "Checking…") || strings.Contains(out, "✕  2") {
+		t.Errorf("an unchecked change still shows the last verdict:\n%s", out)
+	}
+}
+
+// YED-43: ctrl+s on a text with a problem writes nothing, anywhere.
+func TestASaveWithAProblemWritesNothing(t *testing.T) {
+	m, _, path := openOn(t, editorConfig)
+	m = breakLogLevel(t, m)
+	m = send(t, m, ek("ctrl+s"))
+	if out := flat(screen(m)); !strings.Contains(out, "! Not saved, nothing written.") {
+		t.Errorf("the refusal is not said:\n%s", out)
+	}
+	if got, _ := os.ReadFile(path); string(got) != editorConfig {
+		t.Errorf("the file changed to %q", got)
+	}
+	assertOnlyFile(t, path)
+}
+
+// YED-44: a save with no problem replaces the file in one rename, and the
+// sidecar's answer to it shows when it logs one.
+func TestASaveReplacesTheFileInOneRename(t *testing.T) {
+	m, _, path := openOn(t, editorConfig)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = typeKeys(t, m, "down", "end", " ", "#", " ", "q", "u", "i", "e", "t")
+	m = send(t, m, ek("ctrl+s"))
+	want := strings.Replace(editorConfig, "log_level: info", "log_level: info # quiet", 1)
+	if got, _ := os.ReadFile(path); string(got) != want {
+		t.Fatalf("the file holds\n%s\nwant\n%s", got, want)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(before, after) {
+		t.Error("the file was written in place, not replaced by a rename")
+	}
+	if after.Mode().Perm() != 0o640 {
+		t.Errorf("the new file's mode is %v, want the old 0640", after.Mode().Perm())
+	}
+	assertOnlyFile(t, path)
+	if m.edit.dirty() {
+		t.Error("the saved text still counts as unsaved")
+	}
+	if out := flat(screen(m)); !strings.Contains(out, "✓ Saved "+path) {
+		t.Errorf("the save is not said:\n%s", out)
+	}
+	m = send(t, m, logMsg(LogRecord{Level: "INFO", Msg: "config file configuration applied",
+		Attrs: []Attr{{"generation", "2"}}}))
+	if out := flat(screen(m)); !strings.Contains(out, "The sidecar: config file configuration applied, generation 2.") {
+		t.Errorf("the sidecar's reload is not shown:\n%s", out)
+	}
+}
+
+// A config file reached through a link is replaced where the link points,
+// and the link stays.
+func TestASaveFollowsALinkToTheFile(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real.yaml")
+	writeFile(t, target, editorConfig)
+	link := filepath.Join(dir, "sidecar.yaml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+	if err := writeConfigFile(link, []byte("log_level: debug\n")); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+		t.Errorf("the link was replaced: %v %v", fi, err)
+	}
+	if got, _ := os.ReadFile(target); string(got) != "log_level: debug\n" {
+		t.Errorf("the target holds %q", got)
+	}
+}
+
+// YED-45: a file that cannot be written gets the text beside it, as .new.
+func TestAFileThatCannotBeWrittenGetsTheTextBeside(t *testing.T) {
+	m, _, path := openOn(t, editorConfig)
+	m.edit.write = func(p string, _ []byte) error {
+		return &fs.PathError{Op: "open", Path: p, Err: syscall.EROFS}
+	}
+	m = typeKeys(t, m, "down", "end", " ", "#")
+	m = send(t, m, ek("ctrl+s"))
+	got, err := os.ReadFile(path + ".new")
+	if err != nil || string(got) != m.edit.buf.String() {
+		t.Fatalf(".new holds %q (%v), want the text", got, err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != editorConfig {
+		t.Errorf("the file changed to %q", got)
+	}
+	out := flat(screen(m))
+	if !strings.Contains(out, "Could not write "+path+": read-only file system. Saved your text to "+path+".new") {
+		t.Errorf("the .new path is not named:\n%s", out)
+	}
+}
+
+// The same, through the file's permissions: a rename in a writable folder
+// would replace a read-only file, and it must not.
+func TestAReadOnlyFileIsNotReplaced(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes a read-only file; TestAFileThatCannotBeWrittenGetsTheTextBeside covers the path")
+	}
+	m, _, path := openOn(t, editorConfig)
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	m = typeKeys(t, m, "down", "end", " ", "#")
+	m = send(t, m, ek("ctrl+s"))
+	if got, _ := os.ReadFile(path); string(got) != editorConfig {
+		t.Errorf("the read-only file changed to %q", got)
+	}
+	if _, err := os.Stat(path + ".new"); err != nil {
+		t.Errorf("no .new beside the read-only file: %v", err)
+	}
+}
+
+// YED-46: when neither can be written, nothing is, and the text stays.
+func TestWhenNothingCanBeWrittenTheTextStays(t *testing.T) {
+	m, _, path := openOn(t, editorConfig)
+	m.edit.write = func(p string, _ []byte) error {
+		return &fs.PathError{Op: "open", Path: p, Err: syscall.EROFS}
+	}
+	// A folder where .new would go: replaceFile refuses it, as it would
+	// a read-only mount.
+	if err := os.Mkdir(path+".new", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m = typeKeys(t, m, "down", "end", " ", "#")
+	edited := m.edit.buf.String()
+	m = send(t, m, ek("ctrl+s"))
+	if got, _ := os.ReadFile(path); string(got) != editorConfig {
+		t.Errorf("the file changed to %q", got)
+	}
+	if m.edit == nil || m.edit.buf.String() != edited || !m.edit.dirty() {
+		t.Fatal("the edited text did not stay in the editor")
+	}
+	if out := flat(screen(m)); !strings.Contains(out, "! Nothing written.") || !strings.Contains(out, "Your text stays here.") {
+		t.Errorf("the screen does not say nothing was written:\n%s", out)
+	}
+}
+
+// YED-47: a file another program changed is not written over; the change
+// is shown, and r loads it.
+func TestAFileChangedOnDiskIsNotWrittenOver(t *testing.T) {
+	m, _, path := openOn(t, editorConfig)
+	m = typeKeys(t, m, "down", "end", " ", "#")
+	theirs := strings.Replace(editorConfig, "127.0.0.1:1\n", "127.0.0.1:9\n", 1)
+	writeFile(t, path, theirs)
+	m = send(t, m, ek("ctrl+s"))
+	if got, _ := os.ReadFile(path); string(got) != theirs {
+		t.Fatalf("the other program's change was written over: %q", got)
+	}
+	out := screen(m)
+	for _, want := range []string{"Not saved: the file changed on disk", "WHEN YOU OPENED IT", "upstream: 127.0.0.1:1",
+		"ON DISK NOW", "upstream: 127.0.0.1:9", "r reload from disk, drop your edits"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the conflict does not show %q:\n%s", want, out)
+		}
+	}
+	m = send(t, m, ek("r"))
+	if m.edit.conflict != nil || m.edit.buf.String() != theirs || m.edit.dirty() {
+		t.Errorf("r did not load the file from disk: %q", m.edit.buf.String())
+	}
+}
+
+func TestARemovedFileIsNotWrittenAgain(t *testing.T) {
+	m, _, path := openOn(t, editorConfig)
+	m = typeKeys(t, m, "down", "end", " ", "#")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	m = send(t, m, ek("ctrl+s"))
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the removed file was written again: %v", err)
+	}
+	if out := flat(screen(m)); !strings.Contains(out, "was removed after you opened it") {
+		t.Errorf("the removal is not said:\n%s", out)
+	}
+}
+
+// YED-48: esc asks before it drops edits; with none, it leaves at once.
+func TestEscAsksBeforeDroppingEdits(t *testing.T) {
+	m, _, path := openOn(t, editorConfig)
+	if m = send(t, m, ek("esc")); m.edit != nil {
+		t.Fatal("esc with no edits did not leave the editor")
+	}
+	m = send(t, m, ek("e"))
+	m = typeKeys(t, m, "x", "esc")
+	if out := screen(m); m.edit == nil || !strings.Contains(out, "Leave without saving?") {
+		t.Fatalf("esc with edits did not ask:\n%s", out)
+	}
+	// No is focused: an enter keeps the edits.
+	if m = send(t, m, ek("enter")); m.edit == nil || !m.edit.dirty() {
+		t.Fatal("enter on the question dropped the edits")
+	}
+	m = typeKeys(t, m, "esc", "y")
+	if m.edit != nil {
+		t.Fatal("y did not leave the editor")
+	}
+	if got, _ := os.ReadFile(path); string(got) != editorConfig {
+		t.Errorf("leaving wrote the file: %q", got)
+	}
+}
+
+func TestAFileThatIsNotUTF8IsNotOpened(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sidecar.yaml")
+	writeFile(t, path, "log_level: \xff\n")
+	m, _ := editModel(t, path)
+	m = send(t, m, ek("e"))
+	if m.edit != nil {
+		t.Fatal("a file that is not UTF-8 opened, and a save would change its bytes")
+	}
+	if !strings.Contains(flat(screen(m)), "is not UTF-8 text") {
+		t.Errorf("the refusal is not shown:\n%s", screen(m))
+	}
+}
+
+func TestRunRefusesAnEditorWithoutItsCheck(t *testing.T) {
+	err := Run(FormatTUI, Options{ConfigPath: "sidecar.yaml"}, func() error {
+		t.Fatal("the sidecar started")
+		return nil
+	})
+	if err == nil {
+		t.Fatal("Run took a ConfigPath with no CheckConfig")
+	}
+}
+
+// assertOnlyFile fails when the folder holds anything but the config: a
+// temporary file left behind, or a .new nobody asked for.
+func assertOnlyFile(t *testing.T, path string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != filepath.Base(path) {
+			t.Errorf("the folder also holds %s", e.Name())
+		}
+	}
+}
+
+// A statement held for approval at this terminal is not hidden behind the
+// editor: the header says it waits, and where.
+func TestTheEditorShowsAnApprovalThatWaits(t *testing.T) {
+	m, _, _ := openOn(t, editorConfig)
+	m.reviewer = NewReviewer()
+	m.st.ApplyLocalReview(LocalReview{ID: "r1", Listener: "api", Statement: "DELETE FROM t",
+		Status: statusPending, Filed: m.now()})
+	if out := screen(m); !strings.Contains(out, "⧗ 1 awaiting approval · esc, then 3") {
+		t.Errorf("the editor hides a waiting approval:\n%s", out)
+	}
+}

@@ -478,6 +478,14 @@ needs a restart.`,
 		// Connected to a control plane, approvals are decided there; the
 		// dashboard's Approvals section links to them instead.
 		plane, _, _ := cfg.ControlPlane()
+		// With no control plane the file is the one owner of the
+		// configuration, so the dashboard edits it (e), checked as the
+		// boot checks it.
+		var editPath string
+		var checkText func([]byte) (string, error)
+		if plane == "" && sidecarConfigFlag != "" {
+			editPath, checkText = sidecarConfigFlag, checkSidecarConfigText(sidecarConfigFlag)
+		}
 		return sidecartui.Run(format, sidecartui.Options{
 			Version:      daemon.Version,
 			AuditFile:    cfg.Audit.File,
@@ -493,6 +501,8 @@ needs a restart.`,
 			LocalApprovals:  demo != nil && len(demoLanes) > 0,
 			PlaneOwnsConfig: !cfg.LanesFromFile(),
 			OpenURL:         openBrowser,
+			ConfigPath:      editPath,
+			CheckConfig:     checkText,
 		}, func() error {
 			daemon.ApplyMemoryLimit(cfg)
 			return errors.Join(daemon.Run(cfg, det), running.err())
@@ -1054,6 +1064,47 @@ func validateSidecarConfig(path string) (string, error) {
 	return fmt.Sprintf("%d %s · %s", len(lanes), noun,
 		strings.TrimPrefix(daemon.LimitsSummary(cfg.Licensing()), "limits: ")), nil
 }
+
+// checkSidecarConfigText is the config editor's check: validateSidecarConfig,
+// the check the first-run screen and the boot run, on text not saved yet. The
+// text goes to a temporary file with the config's extension, which picks the
+// parser; a relative path in it resolves against the working directory, as at
+// boot. The check runs inside the running sidecar, and SetupWith installs the
+// process logger for the level the text asks, so the logger in use is put
+// back after it.
+func checkSidecarConfigText(path string) func([]byte) (string, error) {
+	return func(text []byte) (string, error) {
+		f, err := os.CreateTemp("", "hoop-sidecar-check-*"+filepath.Ext(path))
+		if err != nil {
+			return "", fmt.Errorf("the check could not write its temporary copy: %w", err)
+		}
+		name := f.Name()
+		defer os.Remove(name)
+		if _, err := f.Write(text); err != nil {
+			_ = f.Close()
+			return "", fmt.Errorf("the check could not write its temporary copy: %w", err)
+		}
+		if err := f.Close(); err != nil {
+			return "", fmt.Errorf("the check could not write its temporary copy: %w", err)
+		}
+		defer slog.SetDefault(slog.Default())
+		summary, err := validateSidecarConfig(name)
+		if err != nil {
+			return "", renamedError{err: err, from: name, to: path}
+		}
+		return summary, nil
+	}
+}
+
+// renamedError is err with one path in its message read as another: the
+// editor's check reads a temporary copy, and the person edits the file.
+type renamedError struct {
+	err      error
+	from, to string
+}
+
+func (e renamedError) Error() string { return strings.ReplaceAll(e.err.Error(), e.from, e.to) }
+func (e renamedError) Unwrap() error { return e.err }
 
 // refusePlainPlane refuses a file whose control_plane_url would send the
 // sidecar token in the clear. The first-run screen lists every config in

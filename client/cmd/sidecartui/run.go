@@ -59,6 +59,15 @@ type Options struct {
 	PlaneOwnsConfig bool
 	// OpenURL opens a URL in the person's browser; nil hides that key.
 	OpenURL func(string) error
+	// ConfigPath is the config file the sidecar runs from, set only when
+	// it has no control plane: the file is then the one owner of the
+	// configuration, and e opens it in the editor. "" hides the key.
+	ConfigPath string
+	// CheckConfig checks a config text the way the boot loads the file,
+	// TLS files included, and returns the boot's one-line summary. The CLI
+	// injects it, as it does FirstRunOptions.Validate. Required with
+	// ConfigPath: the editor writes nothing it has not checked.
+	CheckConfig func(text []byte) (string, error)
 }
 
 // Run starts the daemon through run and presents its output in format f.
@@ -242,6 +251,9 @@ func saveFile(dir, kind string, started time.Time) (*os.File, error) {
 }
 
 func runTUI(opts Options, run func() error) error {
+	if opts.ConfigPath != "" && opts.CheckConfig == nil {
+		return errors.New("sidecartui: Options.ConfigPath needs Options.CheckConfig")
+	}
 	out, in := os.Stdout, os.Stdin
 	started := time.Now()
 
@@ -323,6 +335,9 @@ func runTUI(opts Options, run func() error) error {
 	m.controlPlane, m.openURL = opts.ControlPlane, opts.OpenURL
 	m.localApprovals = opts.LocalApprovals
 	m.st.System.PlaneOwnsConfig = opts.PlaneOwnsConfig
+	if opts.ConfigPath != "" {
+		m.configPath, m.check = opts.ConfigPath, &configCheck{run: opts.CheckConfig}
+	}
 	if opts.Demo != nil {
 		// The demo opens on its guide: a person who just booted it has
 		// not sent anything yet, and the empty Wire tells them nothing.

@@ -42,6 +42,9 @@ func (m model) render() string {
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
 			stFaint.Render("hoop sidecar: make the terminal at least 60×14"))
 	}
+	if m.edit != nil {
+		return m.editView()
+	}
 	h := m.height - chrome
 	mw := menuWidth(m.width)
 	cw := m.width - mw
@@ -51,6 +54,8 @@ func (m model) render() string {
 		content = m.confirmView(cw, h)
 	case m.modal != "":
 		content = m.approvalView(cw, h)
+	case m.editErr != "":
+		content = m.editErrView(cw, h)
 	default:
 		content = m.content(cw, h)
 	}
@@ -176,11 +181,10 @@ func (m model) hints() string {
 		}
 		keys = append(keys, keyHint{"←/esc", "sections"}, keyHint{"q", "quit"})
 	}
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
-		parts = append(parts, stKey.Bold(true).Render(k[0])+" "+stFaint.Render(k[1]))
+	if m.canEdit() && !m.confirmQuit && m.modal == "" {
+		keys = withEditKey(keys)
 	}
-	line := " " + strings.Join(parts, stFaint.Render("  ·  "))
+	line := hintLine(keys)
 
 	var flags []string
 	if m.tab == tabWire && m.deniedOnly {
@@ -189,12 +193,27 @@ func (m model) hints() string {
 	if q := m.search.Value(); q != "" {
 		flags = append(flags, badge("/"+q, colPrimary))
 	}
+
 	if len(flags) > 0 {
 		f := strings.Join(flags, " ")
 		gap := max(m.width-lipgloss.Width(line)-lipgloss.Width(f)-1, 1)
 		line += strings.Repeat(" ", gap) + f
 	}
 	return ansi.Truncate(line, m.width, "…")
+}
+
+// canEdit is whether e opens the config editor: the sidecar runs from a
+// config file with no control plane.
+func (m model) canEdit() bool { return m.configPath != "" && m.check != nil }
+
+// withEditKey puts "e edit config" in a row of hints, before quit when the
+// row ends with it, so a narrow screen cuts other hints first.
+func withEditKey(keys []keyHint) []keyHint {
+	edit := keyHint{"e", "edit config"}
+	if n := len(keys); n > 0 && keys[n-1][0] == "q" {
+		return append(append(keys[:n-1:n-1], edit), keys[n-1])
+	}
+	return append(keys, edit)
 }
 
 // content is the section on the right: a list beside the selected row's
@@ -284,13 +303,32 @@ func (m model) confirmView(w, h int) string {
 		no = lipgloss.NewStyle().Bold(true).Foreground(colStrong).Background(colNeutral).Padding(0, 2).Render(noText)
 	}
 	open := len(m.st.OpenSessions())
+	what := fmt.Sprintf("Every listener closes and %d open connection(s) end.", open)
+	if m.edit != nil && m.edit.dirty() {
+		what += " Your edits to " + m.edit.path + " are not saved and are lost."
+	}
 	body := []string{
 		stStrong.Render("Stop the sidecar?"),
 		"",
-		lipgloss.NewStyle().Width(bw - 4).Render(fmt.Sprintf(
-			"Every listener closes and %d open connection(s) end.", open)),
+		lipgloss.NewStyle().Width(bw - 4).Render(what),
 		"",
 		lipgloss.PlaceHorizontal(bw-4, lipgloss.Right, no+"  "+yes),
+	}
+	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colDanger).
+		Padding(0, 1).Width(bw).Render(strings.Join(body, "\n"))
+	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, box)
+}
+
+// editErrView says why e could not open the config file, wrapped and never
+// cut: the path is the person's. Any key closes it.
+func (m model) editErrView(w, h int) string {
+	bw := min(max(w-4, 30), 72)
+	body := []string{
+		stDanger.Bold(true).Render("! Could not open the config file"),
+		"",
+		lipgloss.NewStyle().Width(bw - 4).Inherit(stText).Render(m.editErr),
+		"",
+		stFaint.Render("Any key closes this."),
 	}
 	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colDanger).
 		Padding(0, 1).Width(bw).Render(strings.Join(body, "\n"))
