@@ -84,16 +84,26 @@ mkdir -p ~/claude-plugins/lead
 git archive FETCH_HEAD:.claude/plugins/lead | tar -x -C ~/claude-plugins/lead
 ```
 
-Then, in a Claude Code session, the owner types:
+Then install it from a terminal. These two commands were run in the design session, on Claude
+Code 2.1.353:
 
-```
-/plugin marketplace add ~/claude-plugins/lead
-/plugin install lead@lead-local
+```bash
+claude plugin marketplace add "$HOME/claude-plugins/lead"
+claude plugin install lead@lead-local
 ```
 
-The desktop app and the terminal keep separate installs: run the two commands on each surface in
-use. To try a change without a new install, the terminal has
-`claude --plugin-dir ~/claude-plugins/lead`.
+The install is at user scope. The docs say the terminal, the desktop app's local sessions and the
+VS Code extension on one computer read the same settings, so one install serves all three
+(code.claude.com/docs/en/plugins/install.md, "Choose an install scope"). Not checked in the desktop
+app: that is gap G1.
+
+In the desktop app, start a new session, type `/` in the message box and look for `/lead:spec`. If
+it is not there, click **+** next to the message box, then **Plugins**, then **Manage plugins**,
+and check that `lead` is listed and on. Adding a marketplace from a local folder inside the
+desktop app is not documented.
+
+The plugin is read from the folder: a change to a file there takes effect at the next session
+start, or with `/reload-plugins`.
 
 After the copy, `~/claude-plugins/lead` is the working copy. The branch on GitHub is a backup: the
 hoop repository is public, so delete the branch when the owner says the local copy is enough.
