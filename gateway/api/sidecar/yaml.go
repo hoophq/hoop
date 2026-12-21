@@ -252,7 +252,7 @@ func CheckYAML(c *gin.Context) {
 // Update Sidecar Configuration as YAML
 //
 //	@Summary		Update Sidecar Configuration as YAML
-//	@Description	Replace the configuration of a sidecar Hoop manages with this YAML, through the checks and the default bindings of PUT /sidecars/{nameOrID}. Keys that start with "x-" are dropped and anchors are resolved, as the sidecar does with its file; nothing of the text is kept but the configuration. Answers 409 with the stored revision when the configuration changed since the revision sent, 422 when a check refuses it, 413 for a text over 1 MiB, and 412 while experimental.sidecar_config_editor is off. Answers the stored configuration as YAML, with its new revision.
+//	@Description	Replace the configuration of a sidecar Hoop manages with this YAML, through the checks and the default bindings of PUT /sidecars/{nameOrID}. Top-level keys that start with "x-" are dropped and anchors are resolved, as the sidecar does with its file; nothing of the text is kept but the configuration. Answers 409 with the stored revision when the configuration changed since the revision sent, 422 when a check refuses it, 413 for a text over 1 MiB, and 412 while experimental.sidecar_config_editor is off. Answers the stored configuration as YAML, with its new revision.
 //	@Tags			Sidecars
 //	@Accept			json
 //	@Produce		json
