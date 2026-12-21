@@ -16,7 +16,9 @@
 # Cargo.lock locks the stub build; Cargo.libhoop.lock locks this one: the
 # same packages plus the guard's. Cargo runs --locked against it, so a stale
 # lock fails the build, and Cargo.lock is restored on exit. check-lock fails
-# when Cargo.libhoop.lock lacks a package version Cargo.lock locks.
+# when Cargo.libhoop.lock lacks a package version Cargo.lock locks, or does
+# not lock the guard at LIBHOOP_RDP_GUARD_REV. lock runs the same check on the
+# new lock before it replaces Cargo.libhoop.lock.
 set -euo pipefail
 export LC_ALL=C
 
@@ -41,28 +43,40 @@ packages() {
     END { if (n != "") print n, v, s }' "$1" | sort
 }
 
+# check_lock <stub lock> <libhoop lock> <libhoop lock name for messages>
 check_lock() {
-  if [ ! -f Cargo.libhoop.lock ]; then
-    echo "$0: Cargo.libhoop.lock is missing; run $0 lock" >&2
+  local stub=$1 libhoop=$2 name=$3 missing guard want
+  if [ ! -f "$libhoop" ]; then
+    echo "$0: $name is missing; run $0 lock" >&2
     return 1
   fi
-  local missing
   # The stub itself is the one package the guard replaces.
-  missing=$(comm -23 <(packages Cargo.lock | grep -v '^"hoop-rdp-guard" ') \
-    <(packages Cargo.libhoop.lock))
+  missing=$(comm -23 <(packages "$stub" | grep -v '^"hoop-rdp-guard" ') \
+    <(packages "$libhoop"))
   if [ -n "$missing" ]; then
     {
-      echo "$0: Cargo.libhoop.lock does not lock these Cargo.lock packages:"
+      echo "$0: $name does not lock these Cargo.lock packages:"
       echo "$missing"
       echo "Run $0 lock. If they stay missing, the guard needs newer versions:"
       echo "cargo update them in Cargo.lock first."
     } >&2
     return 1
   fi
+  guard=$(packages "$libhoop" | awk '$1 == "\"hoop-rdp-guard\"" { print $3 }')
+  want="\"git+https://github.com/hoophq/libhoop?rev=$LIBHOOP_RDP_GUARD_REV#$LIBHOOP_RDP_GUARD_REV\""
+  if [ "$guard" != "$want" ]; then
+    {
+      echo "$0: $name does not lock hoop-rdp-guard at LIBHOOP_RDP_GUARD_REV."
+      echo "want: $want"
+      echo "got: ${guard:-no hoop-rdp-guard source}"
+      echo "Run $0 lock."
+    } >&2
+    return 1
+  fi
 }
 
 if [ "$sub" = check-lock ]; then
-  check_lock
+  check_lock Cargo.lock Cargo.libhoop.lock Cargo.libhoop.lock
   exit
 fi
 
@@ -80,13 +94,14 @@ trap 'cp "$lock" Cargo.lock; rm -f "$lock"' EXIT
 
 if [ "$sub" = lock ]; then
   # Resolving from the stub lock keeps every version it locks and adds only
-  # the guard's packages.
+  # the guard's packages. A lock that fails the check never replaces
+  # Cargo.libhoop.lock.
   cargo "${patch[@]}" metadata --format-version 1 --features libhoop >/dev/null
+  check_lock "$lock" Cargo.lock "the resolved lock"
   cp Cargo.lock Cargo.libhoop.lock
-  check_lock
   exit
 fi
 
-check_lock
+check_lock Cargo.lock Cargo.libhoop.lock Cargo.libhoop.lock
 cp Cargo.libhoop.lock Cargo.lock
 cargo "${patch[@]}" "$sub" --locked --features libhoop "$@"
