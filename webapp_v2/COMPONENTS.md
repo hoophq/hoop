@@ -929,12 +929,16 @@ import TagsInput from '@/components/TagsInput'
 ---
 
 ### `DateRangeFilter`
-The `ValueFilter` trigger for a date range: it opens a range calendar and shows the picked days (`DD/MM/YYYY - DD/MM/YYYY`). `value` is `[start, end]` as `YYYY-MM-DD` or null; `onChange` gets a complete range only, the first click is held until the second.
+The `ValueFilter` trigger for a date range: it opens a range calendar and shows the picked days (`DD/MM/YYYY - DD/MM/YYYY`, `…` for a missing bound). Open, it traps focus and starts with a "Clear filter" button when a value is set. `value` is `[start, end]` as `YYYY-MM-DD` or null; `onChange` gets a complete range only, the first click is held until the second.
 
 ```jsx
+import { useState } from 'react'
+import { Calendar } from 'lucide-react'
 import DateRangeFilter from '@/components/DateRangeFilter'
 
-<DateRangeFilter icon={Calendar} label="Period" value={[start, end]} onChange={setRange} onClear={() => setRange([null, null])} />
+const [range, setRange] = useState([null, null])
+
+<DateRangeFilter icon={Calendar} label="Period" value={range} onChange={setRange} onClear={() => setRange([null, null])} />
 ```
 
 ---
