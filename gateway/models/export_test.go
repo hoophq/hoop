@@ -16,8 +16,10 @@ const (
 
 	SidecarMirrorResourceUpdateQuery = sidecarMirrorResourceUpdateQuery
 	SidecarMirrorNameInUseQuery      = sidecarMirrorNameInUseQuery
-	SidecarMirrorResourceCreateQuery = sidecarMirrorResourceCreateQuery
+	SidecarMirrorResourceInUseQuery  = sidecarMirrorResourceInUseQuery
 	OrphanResourceDeleteQuery        = orphanResourceDeleteQuery
+
+	StaleSidecarSessionsQuery = staleSidecarSessionsQuery
 )
 
 const LastUsedInterval = lastUsedInterval

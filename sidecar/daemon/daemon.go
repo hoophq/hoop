@@ -55,6 +55,7 @@ import (
 	"github.com/hoophq/hoop/sidecar/proxy"
 	"github.com/hoophq/hoop/sidecar/store"
 	telem "github.com/hoophq/hoop/sidecar/telemetry"
+	codecgrpc "github.com/hoophq/libhoop/v2/codec/grpc"
 )
 
 // Version is the release this process reports: the admin API /stats endpoint,
@@ -94,8 +95,37 @@ type setupOptions struct {
 	entrypoint      string
 	deprecatedAlias bool
 	localReviewer   LocalReviewer
+	localFirst      []string
 	planeURL        string
 	firstRun        FirstRunObserver
+	noBootRetry     bool
+	ctx             context.Context
+	bootLog         io.Writer
+	health          *HealthListener
+}
+
+// WithoutBootRetry makes a failed first handshake return at once, whatever
+// the failure. A boot retries a control plane that is down (see bootRetry);
+// a check does not: -validate, or a screen testing a URL a person typed,
+// reports the failure now instead of waiting minutes for a plane that may
+// never answer.
+func WithoutBootRetry() Option {
+	return func(o *setupOptions) { o.noBootRetry = true }
+}
+
+// WithContext bounds the control plane requests Setup makes, and the boot
+// retry between them. An entry point that handles signals itself passes the
+// context they cancel, so a stop during the retry stops Setup at once.
+func WithContext(ctx context.Context) Option {
+	return func(o *setupOptions) { o.ctx = ctx }
+}
+
+// WithBootLog sends the boot retry's log lines to w instead of stderr. They
+// are written before Run, so an entry point that turns the daemon's JSON log
+// into another format passes the same converter here; each Write is one
+// JSON line. Nil keeps stderr.
+func WithBootLog(w io.Writer) Option {
+	return func(o *setupOptions) { o.bootLog = w }
 }
 
 // WithLicense supplies a license from the command line, which outranks
@@ -144,9 +174,10 @@ func Setup(path string, load Loader, build PluginBuilder) (*Config, Plugin, erro
 // When a control plane is configured (HOOP_CONTROL_PLANE_URL or the config
 // file's "control_plane_url" key), the running config comes from its
 // handshake and path may be empty; see resolveConfigSource for what a file
-// still contributes then. A first fetch that fails stops startup, because
-// there is nothing to serve yet; once running, the heartbeat degrades
-// instead.
+// still contributes then. There is nothing to serve before the first
+// handshake answers, so a plane that is down, times out or answers 5xx is
+// retried for up to five minutes (bootRetry), and any other failure stops
+// startup at once; once running, the heartbeat degrades instead.
 func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*Config, Plugin, error) {
 	var o setupOptions
 	for _, apply := range opts {
@@ -163,10 +194,19 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 			return nil, nil, err
 		}
 	}
-	cfg, err := resolveConfigSource(local, o.token, o.planeURL)
+	ctx := o.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	health := newHealthStatus()
+	if o.health != nil {
+		health = o.health.status
+	}
+	cfg, err := resolveConfigSource(ctx, local, o.token, o.planeURL, !o.noBootRetry, o.bootLog, health)
 	if err != nil {
 		return nil, nil, err
 	}
+	cfg.health, cfg.healthListener = health, o.health
 	// The file is what runs: standalone, or a plane that delegates to disk.
 	if local != nil && cfg == local {
 		cfg.Deprecations = append(cfg.Deprecations, cfg.fileDeprecations...)
@@ -192,6 +232,7 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 	cfg.entrypoint = o.entrypoint
 	cfg.deprecatedAlias = o.deprecatedAlias
 	cfg.localReviewer = o.localReviewer
+	cfg.localReviewerFirst = o.localFirst
 	cfg.configPath = path
 	setConfigFormat(cfg, path)
 	cfg.lic = resolveLicenseFor(cfg.cp, o.licenseFlag, cfg.License)
@@ -438,9 +479,22 @@ func Main(version string, load Loader, build PluginBuilder) error {
 		return fmt.Errorf("%w: -config is required unless %s is set", ErrUsage, ControlPlaneURLEnv)
 	}
 
-	cfg, det, err := SetupWith(*configPath, load, build,
-		WithLicense(*licenseRef), WithControlPlaneToken(*tokenRef),
-		WithEntrypoint(analytics.EntrypointBinary))
+	opts := []Option{WithLicense(*licenseRef), WithControlPlaneToken(*tokenRef),
+		WithEntrypoint(analytics.EntrypointBinary)}
+	if *validate || *grpcDiscover != "" {
+		// A check, not a boot: report a plane that is down now, and leave
+		// the health port to the sidecar this pod already runs.
+		opts = append(opts, WithoutBootRetry())
+	} else {
+		// A boot: answer the probes while the plane is waited for.
+		hl, herr := ListenHealth()
+		if herr != nil {
+			return herr
+		}
+		defer func() { _ = hl.Close() }()
+		opts = append(opts, WithHealthListener(hl))
+	}
+	cfg, det, err := SetupWith(*configPath, load, build, opts...)
 	if err != nil {
 		return err
 	}
@@ -451,6 +505,14 @@ func Main(version string, load Loader, build PluginBuilder) error {
 	}
 
 	if *validate {
+		// A served document loaded without the resource patterns no
+		// request can reach; -validate reports them, as for a file.
+		if cfg.served {
+			cfg.served = false
+			if err := cfg.Validate(); err != nil {
+				return err
+			}
+		}
 		lanes, err := Validate(cfg, det)
 		if err != nil {
 			return err
@@ -463,6 +525,7 @@ func Main(version string, load Loader, build PluginBuilder) error {
 		return DiscoverGRPC(context.Background(), cfg, *grpcDiscover, *grpcDiscoverOut, os.Stdout)
 	}
 
+	ApplyMemoryLimit(cfg)
 	return Run(cfg, det)
 }
 
@@ -612,6 +675,9 @@ func Validate(cfg *Config, det Plugin) ([]LaneInfo, error) {
 	if err := checkMCP(cfg); err != nil {
 		return nil, err
 	}
+	if err := checkOpenShell(cfg); err != nil {
+		return nil, err
+	}
 	if err := checkICA(cfg); err != nil {
 		return nil, err
 	}
@@ -619,6 +685,12 @@ func Validate(cfg *Config, det Plugin) ([]LaneInfo, error) {
 		return nil, err
 	}
 	if err := checkTelemetry(cfg); err != nil {
+		return nil, err
+	}
+	if err := checkAuthEngine(cfg); err != nil {
+		return nil, err
+	}
+	if err := checkCredentialSources(cfg); err != nil {
 		return nil, err
 	}
 	if err := checkHealthListen(cfg, strings.TrimSpace(os.Getenv(HealthListenEnv))); err != nil {
@@ -900,10 +972,16 @@ func noticeLicenseExpiry(lic license.Status, lastNotified int, log *slog.Logger)
 // in Go carries the zero Status, so an embedder who never calls UseLicense
 // gets the caps rather than a bypass.
 func Run(cfg *Config, det Plugin) error {
+	// The entry point's early health listener serves through Run, and stops
+	// with it, whatever stops Run.
+	defer func() { _ = cfg.healthListener.Close() }()
 	if err := checkPIIPlugin(cfg, det); err != nil {
 		return err
 	}
 	if err := checkMCP(cfg); err != nil {
+		return err
+	}
+	if err := checkOpenShell(cfg); err != nil {
 		return err
 	}
 	if err := checkICA(cfg); err != nil {
@@ -913,6 +991,12 @@ func Run(cfg *Config, det Plugin) error {
 		return err
 	}
 	if err := checkTelemetry(cfg); err != nil {
+		return err
+	}
+	if err := checkAuthEngine(cfg); err != nil {
+		return err
+	}
+	if err := checkCredentialSources(cfg); err != nil {
 		return err
 	}
 	healthAddr := strings.TrimSpace(os.Getenv(HealthListenEnv))
@@ -950,8 +1034,10 @@ func Run(cfg *Config, det Plugin) error {
 	auditSink := ac.sink
 	if cfg.cp != nil {
 		// Set before the heartbeat starts, which is what lets the heartbeat
-		// read it without a lock.
+		// read them without a lock.
 		cfg.cp.events = ac.events
+		cfg.cp.otel = otel
+		otel.bootHandshake()
 	}
 	defer func() {
 		// Close flushes buffered events, so shutdown does not drop the tail of
@@ -1022,19 +1108,6 @@ func Run(cfg *Config, det Plugin) error {
 	// Every gate on every lane counts into it, keyed by protocol.
 	tel := newTelemetry(cfg, log)
 	defer tel.close()
-	for i := range lanes {
-		lanes[i].metrics = tel.laneMetrics(lanes[i].cfg.Protocol)
-		// One recorder per lane for the process's life: a reload swaps
-		// rules into the servers built below, which keep theirs.
-		lanes[i].telemetry = otel.lane(lanes[i].name, lanes[i].cfg.Protocol)
-	}
-
-	// Before any listener binds: a lane that cannot read its tokens stops
-	// startup with an error naming the file.
-	tokenFiles, err := openCallerTokens(lanes, log)
-	if err != nil {
-		return err
-	}
 
 	ctx, stop := signal.NotifyContext(context.Background(),
 		os.Interrupt, syscall.SIGTERM)
@@ -1049,81 +1122,32 @@ func Run(cfg *Config, det Plugin) error {
 	licState := newLicenseState(cfg.lic, cfg.dependsOnLicense())
 	licenseExpired := watchLicense(ctx, licState, licenseCheckEvery, log)
 
-	// Two server SHAPES, one loop of lane facts. A relay lane pumps bytes
-	// through a Gate and runs proxy.Server; an ENDPOINT lane terminates the
-	// protocol itself and runs the one libhoop built — the grpc transport
-	// (ADR-0013) or the ssh endpoint (ADR-0015). The two endpoints share an
-	// interface rather than a slice each, so adding the third protocol that
-	// terminates in-process does not mean a fourth pair of slices to keep
-	// in lockstep here, in the error fan-in, in the shutdown loop and in
-	// the stats zip. The stats zip pairs a server with a name by index, so
-	// each pair must stay in lockstep.
-	servers := make([]*proxy.Server, 0, len(lanes))
-	relayNames := make([]string, 0, len(lanes))
-	var endpoints []endpointServer
-	var endpointNames []string
-	// relayProtocols and endpointProtocols ride beside the names, for the
-	// telemetry snapshot: a metric is keyed by lane AND protocol.
-	relayProtocols := make([]string, 0, len(lanes))
-	var endpointProtocols []string
-	// statSources pairs every server with its lane's protocol, so usage
-	// can report connections per protocol without naming a lane.
-	statSources := make([]statSource, 0, len(lanes))
+	// A relay lane pumps bytes through a Gate and runs proxy.Server; an
+	// endpoint lane terminates the protocol itself and runs the server
+	// libhoop built: the grpc transport (ADR-0013) or the ssh endpoint
+	// (ADR-0015). Both shapes register in one laneSet, which /stats,
+	// /readyz, the usage ticker and the shutdown loop read, and which a
+	// reload that adds or removes a listener grows and shrinks. The
+	// runtime is the one build path startup and reload share. This loop
+	// builds every lane without binding; the loop below starts them, so a
+	// lane that cannot be built (a token file it cannot read, an engine
+	// this build did not link) stops startup before any socket opens.
+	budget, budgetErr := newInspectionBudget(cfg.InspectionBudgetBytes, os.DirFS("/"),
+		openFile(selfCgroupFile), openFile(selfMountinfoFile), os.Getenv)
+	logInspectionBudget(log, budget, budgetErr)
+	rt := &laneRuntime{cfg: cfg, sink: auditSink, tel: tel, otel: otel, log: log,
+		set: &laneSet{}, tokens: &tokenWatch{}, inspectionBudget: budget.budget}
+	built := make([]runningLane, 0, len(lanes))
 	// swappers are the reload targets, one per lane of either shape.
 	swappers := make(map[string]ruleSwapper, len(lanes))
-	for _, ln := range lanes {
-		switch {
-		case isGRPCTransport(ln.cfg):
-			gsrv, rules, serr := buildGRPCServer(ln, cfg.Audit, auditSink, cfg.reviewSettler(log), log)
-			if serr != nil {
-				return serr
-			}
-			endpoints = append(endpoints, gsrv)
-			endpointNames = append(endpointNames, ln.name)
-			endpointProtocols = append(endpointProtocols, ln.cfg.Protocol)
-			statSources = append(statSources, statSource{ln.cfg.Protocol, gsrv})
-			swappers[ln.name] = rules
-		case isSSH(ln.cfg):
-			ssrv, rules, serr := buildSSHServer(ln, cfg.Audit, auditSink, log)
-			if serr != nil {
-				return serr
-			}
-			endpoints = append(endpoints, ssrv)
-			endpointNames = append(endpointNames, ln.name)
-			endpointProtocols = append(endpointProtocols, ln.cfg.Protocol)
-			statSources = append(statSources, statSource{ln.cfg.Protocol, ssrv})
-			swappers[ln.name] = rules
-		case isICA(ln.cfg):
-			isrv, rules, serr := buildICAServer(ln, icaRuntimeFor(cfg), cfg.Audit, auditSink, log)
-			if serr != nil {
-				return serr
-			}
-			endpoints = append(endpoints, isrv)
-			endpointNames = append(endpointNames, ln.name)
-			endpointProtocols = append(endpointProtocols, ln.cfg.Protocol)
-			statSources = append(statSources, statSource{ln.cfg.Protocol, isrv})
-			swappers[ln.name] = rules
-		case isMCPGateway(ln.cfg):
-			msrv, rules, serr := buildMCPGatewayServer(ln, cfg.Audit, auditSink, log)
-			if serr != nil {
-				return serr
-			}
-			endpoints = append(endpoints, msrv)
-			endpointNames = append(endpointNames, ln.name)
-			endpointProtocols = append(endpointProtocols, ln.cfg.Protocol)
-			statSources = append(statSources, statSource{ln.cfg.Protocol, msrv})
-			swappers[ln.name] = mcpLaneRules{liveRules: rules, srv: msrv}
-		default:
-			srv, serr := buildServer(ln, cfg.Audit, auditSink, cfg.reviewStatusReader(), cfg.reviewSettler(log), log)
-			if serr != nil {
-				return serr
-			}
-			servers = append(servers, srv)
-			relayNames = append(relayNames, ln.name)
-			relayProtocols = append(relayProtocols, ln.cfg.Protocol)
-			statSources = append(statSources, statSource{ln.cfg.Protocol, srv})
-			swappers[ln.name] = relayRules{srv}
+	for i := range lanes {
+		rl, serr := rt.build(&lanes[i])
+		if serr != nil {
+			return serr
 		}
+		built = append(built, rl)
+		swappers[rl.name] = rl.rules
+		ln := lanes[i]
 
 		// One line per lane naming what it enforces. The config file does not
 		// show what a lane inherited, so this logs the RESOLVED stack: it turns
@@ -1162,20 +1186,15 @@ func Run(cfg *Config, det Plugin) error {
 	// the config generation, the plane copy's drop count. Read on every
 	// export from the same sources /stats renders, so the two agree.
 	otel.observe(func() telem.ProcessSnapshot {
+		running := rt.set.snapshot()
 		snap := telem.ProcessSnapshot{
-			Lanes:            make([]telem.LaneStats, 0, len(servers)+len(endpoints)),
+			Lanes:            make([]telem.LaneStats, 0, len(running)),
 			ConfigGeneration: int64(view.Load().gen),
 		}
-		for i, s := range servers {
-			active, total, _ := s.Stats()
+		for _, l := range running {
+			active, total, _ := l.stats()
 			snap.Lanes = append(snap.Lanes, telem.LaneStats{
-				Lane: relayNames[i], Protocol: relayProtocols[i], Active: active, Total: total,
-			})
-		}
-		for i, s := range endpoints {
-			active, total, _ := s.Stats()
-			snap.Lanes = append(snap.Lanes, telem.LaneStats{
-				Lane: endpointNames[i], Protocol: endpointProtocols[i], Active: active, Total: total,
+				Lane: l.name, Protocol: l.protocol, Active: active, Total: total,
 			})
 		}
 		if ac.events != nil {
@@ -1186,16 +1205,49 @@ func Run(cfg *Config, det Plugin) error {
 		return snap
 	})
 
-	// The reloader swaps rule-only drift into the servers built above and
-	// keeps the restart log for everything else (ADR-0014). One source
-	// feeds it per process: the plane's heartbeat, or the config file's
-	// watcher. Both share the run context, so shutdown stops them with
-	// everything else.
+	// The reloader swaps rule-only drift into the servers built above,
+	// starts and stops the lanes a document adds and removes, and keeps
+	// the restart log for everything else (ADR-0014). One source feeds it
+	// per process: the plane's heartbeat, or the config file's watcher.
+	// Both share the run context, so shutdown stops them with everything
+	// else.
 	rl, rerr := newReloader(cfg, lanes, swappers, det, analyzerDeps, view, licState)
 	if rerr != nil {
 		return rerr
 	}
 	rl.tel = tel
+	rl.rt = rt
+
+	// The serve side is set and the startup lanes are in the registry
+	// before a reload source starts below: a document that adds a listener
+	// uses wg and fail, and one that removes a listener must find it.
+	//
+	// errCh carries the first failure. fail drops later ones, which the
+	// lane that hit them has logged; a reload can grow the lane count, so
+	// the channel cannot be sized to it.
+	var wg sync.WaitGroup
+	errCh := make(chan error, 1)
+	fail := func(err error) {
+		select {
+		case errCh <- err:
+		default:
+		}
+	}
+	rt.ctx, rt.wg, rt.fail = ctx, &wg, fail
+	// The probes read the registry once every startup lane is in it,
+	// bound or not, so none reads as missing; lanes a reload adds and
+	// removes show on the next probe. After a startup failure it is never
+	// published: the lanes that did start would read as ready while the
+	// process is on its way down.
+	health := cfg.health
+	if health == nil {
+		health = newHealthStatus()
+	}
+	if cfg.OpenShell != nil {
+		health.setOpenShellState(laneStarting)
+	}
+	rt.startAll(built, func() { health.serving(rt.set, icaReadinessJSONFor(cfg), licState.get) })
+
 	switch {
 	case cfg.cp != nil:
 		log.Info("control plane connected",
@@ -1210,6 +1262,15 @@ func Run(cfg *Config, det Plugin) error {
 			log.Info("configuration imported into the control plane",
 				"url", cfg.cp.url,
 				"listeners", len(cfg.Listeners))
+		}
+		if cfg.cp.importUncertain {
+			// A retried import answered 409. Its earlier attempt may have
+			// landed, or someone else wrote first; neither is known, so
+			// neither is claimed.
+			log.Warn("an earlier attempt of the configuration import may have landed; the control plane's configuration is in use",
+				"url", cfg.cp.url,
+				"listeners", len(cfg.Listeners),
+				"hint", "edit the configuration in the control plane; the local file no longer holds it")
 		}
 		if cfg.cp.fileListeners > 0 {
 			log.Warn("the config file's listeners are ignored: the control plane owns the running config",
@@ -1226,6 +1287,7 @@ func Run(cfg *Config, det Plugin) error {
 				"in_force", cfg.lic.State().String(),
 				"hint", "set the organization's license in the control plane")
 		}
+		cfg.cp.health = health
 		go cfg.cp.heartbeat(ctx, log, rl)
 	case cfg.configPath != "":
 		log.Info("watching the config file; a rule edit applies without a restart",
@@ -1234,9 +1296,7 @@ func Run(cfg *Config, det Plugin) error {
 			"hint", "send SIGHUP to re-read it now")
 	}
 	go rl.watchFile(ctx, log)
-	if len(tokenFiles) > 0 {
-		go watchCallerTokens(ctx, log, tokenFiles, fileWatchEvery)
-	}
+	go watchCallerTokens(ctx, log, rt.tokens, fileWatchEvery)
 
 	var runAdmin func() error
 	if cfg.Admin.Listen != "" || cfg.Admin.APIListen != "" {
@@ -1245,8 +1305,8 @@ func Run(cfg *Config, det Plugin) error {
 			am = analyzerDeps.metrics
 		}
 		runAdmin = func() error {
-			return serveAdmin(ctx, cfg.Admin.Listen, cfg.Admin.APIListen, servers, relayNames, endpoints, endpointNames,
-				view, ac, analyzerCfg, am, licState, otel, log, icaReadinessJSONFor(cfg))
+			return serveAdmin(ctx, cfg.Admin.Listen, cfg.Admin.APIListen, rt.set,
+				view, ac, analyzerCfg, am, licState, otel, log, health)
 		}
 	}
 	// PUT /license is gone. An operator who still sets its secret expects a
@@ -1261,9 +1321,10 @@ func Run(cfg *Config, det Plugin) error {
 	}
 
 	// Usage deltas on a ticker; the final one is cut at shutdown below so
-	// the series closes on the last window. Lanes come from the view so a
-	// reload's new analyzer instances are the ones read.
-	usage := func() { tel.trackUsage(statSources, view.Load().lanes) }
+	// the series closes on the last window. usage reads both inputs per
+	// window: the registry for the lanes a reload added since, the view
+	// for the analyzer instances it swapped in.
+	usage := func() { tel.trackUsage(rt.set.statSources, view.Load().lanes) }
 	go func() {
 		t := time.NewTicker(usageEvery)
 		defer t.Stop()
@@ -1276,29 +1337,6 @@ func Run(cfg *Config, det Plugin) error {
 			}
 		}
 	}()
-
-	var wg sync.WaitGroup
-	errCh := make(chan error, len(servers)+len(endpoints)+3)
-	for i, srv := range servers {
-		wg.Add(1)
-		go func(s *proxy.Server, name string) {
-			defer wg.Done()
-			if serr := s.Serve(ctx); serr != nil {
-				log.Error("listener failed", "listener", name, "error", serr)
-				errCh <- serr
-			}
-		}(srv, relayNames[i])
-	}
-	for i, srv := range endpoints {
-		wg.Add(1)
-		go func(s endpointServer, name string) {
-			defer wg.Done()
-			if serr := s.Serve(ctx); serr != nil {
-				log.Error("listener failed", "listener", name, "error", serr)
-				errCh <- serr
-			}
-		}(srv, endpointNames[i])
-	}
 	if cfg.MCP != nil {
 		// checkMCP proved a server is linked, and the check above that
 		// cfg.cp is set.
@@ -1310,7 +1348,31 @@ func Run(cfg *Config, det Plugin) error {
 			// operator who configured the block expects agents to reach it.
 			if serr := serve(ctx, cfg.MCP.Listen, cfg.cp, log); serr != nil {
 				log.Error("mcp server failed", "listen", cfg.MCP.Listen, "error", serr)
-				errCh <- serr
+				fail(serr)
+			}
+		}()
+	}
+	if cfg.OpenShell != nil {
+		serve := registeredOpenShellServer()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer health.setOpenShellState(laneClosed)
+			lim := capsFor(cfg.lic)
+			deps := OpenShellDeps{
+				Audit:             auditSink,
+				Version:           Version,
+				FailOnAuditError:  cfg.Audit.failOnAuditError(),
+				MaxGuardrailRules: lim.guardrails,
+				MaxMaskRules:      lim.mask,
+				OnReady:           func() { health.setOpenShellState(laneOpen) },
+				Logger:            log,
+				Served:            rl.servedNow(),
+				WatchServed:       rl.watchServed,
+			}
+			if serr := serve(ctx, cfg.OpenShell, deps); serr != nil {
+				log.Error("openshell middleware server failed", "listen", cfg.OpenShell.Listen, "error", serr)
+				fail(serr)
 			}
 		}()
 	}
@@ -1322,18 +1384,29 @@ func Run(cfg *Config, det Plugin) error {
 			// admin.listen must not hide read routes that never started.
 			if serr := runAdmin(); serr != nil {
 				log.Error("admin endpoint failed", "error", serr)
-				errCh <- serr
+				fail(serr)
 			}
 		}()
 	}
-	if addr := healthAddr; addr != "" {
+	// An early listener already serves this status; otherwise bind now.
+	// Either way a health server that stops on its own stops the process.
+	if hl := cfg.healthListener; hl != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			h := healthState{endpoints, endpointNames, icaReadinessJSONFor(cfg), len(servers)}
-			if serr := serveHealth(ctx, addr, h, log); serr != nil {
+			select {
+			case serr := <-hl.failed:
+				fail(serr) // the listener logged it
+			case <-ctx.Done():
+			}
+		}()
+	} else if addr := healthAddr; addr != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if serr := serveHealth(ctx, addr, health, log); serr != nil {
 				log.Error("health endpoint failed", "listen", addr, "error", serr)
-				errCh <- serr
+				fail(serr)
 			}
 		}()
 	}
@@ -1359,21 +1432,10 @@ func Run(cfg *Config, det Plugin) error {
 		tel.trackLicenseExpired(cfg, licState)
 		cancel()
 	}
-	for _, srv := range servers {
-		_ = srv.Close()
-	}
-	// Endpoint lanes close together: an ica lane's Close drains its sessions
-	// for up to 30s, and closing lanes one after another would add those
-	// windows up past the pod's termination grace period.
-	var closing sync.WaitGroup
-	for i, srv := range endpoints {
-		closing.Go(func() {
-			if cerr := srv.Close(); cerr != nil {
-				log.Warn("listener close failed", "listener", endpointNames[i], "error", cerr)
-			}
-		})
-	}
-	closing.Wait()
+	// closeAll marks the registry closed before the first lane closes:
+	// /readyz reads that and answers stopping, while /healthz answers
+	// until the process is gone.
+	rt.set.closeAll(log)
 	wg.Wait()
 	close(errCh)
 
@@ -1467,9 +1529,10 @@ type lane struct {
 	// reach the client.
 	observing bool
 
-	// mcpHide holds an mcp lane's enforcing mcp_tool rules: a tool one of
-	// them denies is left out of tools/list. Nil when none applies.
-	mcpHide *policy.Rules
+	// mcpHide holds an mcp lane's enforcing mcp_tool, mcp_resource and
+	// mcp_prompt rules: what one of them denies is left out of its list. Nil
+	// when none applies.
+	mcpHide *mcpHide
 
 	// notes are per-lane facts an operator has to know at startup and that
 	// no config file shows, because they are consequences of the resolved
@@ -1477,10 +1540,20 @@ type lane struct {
 	// lane with no OPA is the case this exists for.
 	notes []string
 
+	// patternNotes are the notes, also in notes, of resource patterns no
+	// request on this lane can reach, left out or kept inert. A reload
+	// logs them, since a served document carries them (patternreach.go).
+	patternNotes []string
+
 	// metrics is the process-wide counter this lane's gates report into,
 	// keyed by protocol. Run sets it after buildLanes; a lane built by
 	// Validate or a test leaves it nil and counts nothing.
 	metrics gate.Metrics
+
+	// inspectionBudget bounds the bytes a grpc or spanner lane holds for
+	// inspection, shared by all of them. Run sets it beside metrics; nil is
+	// no bound.
+	inspectionBudget *codecgrpc.Budget
 
 	// telemetry is this lane's OpenTelemetry recorder, set by Run beside
 	// metrics and nil without a telemetry block. Per lane rather than per
@@ -1499,6 +1572,12 @@ type lane struct {
 	// none: it feeds the rule swap and the /config report, never
 	// buildServer, and the running lane keeps its file.
 	callerTokens *token.File
+
+	// auth is the lane's upstream credential: pool, selector and sources.
+	// Nil on a pass-through lane. Built by buildLanes, so a reload carries
+	// it too, and composed into the relay's hooks by buildServer and the
+	// endpoint builders.
+	auth LaneAuth
 }
 
 // capturesRequestBodies reports whether the lane's codec exposes request
@@ -1532,9 +1611,27 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 		problems = append(problems, err.Error())
 	}
 
+	// The credential sources are process-wide: built once, on the startup
+	// config, and handed to every later document by the reloader, the way
+	// codec plug-ins are. A source holds a connection or a token cache a
+	// reload must not rebuild.
+	engine := registeredAuthEngine()
+	if cfg.credentialSources == nil {
+		sources, serr := BuildCredentialSources(cfg, roots)
+		if serr != nil {
+			problems = append(problems, serr.Error())
+		}
+		cfg.credentialSources = sources
+	}
+
 	for i, lc := range cfg.Listeners {
 		name := lc.displayName(i)
 		gc, opa, mc := cfg.resolve(lc)
+		// A served document runs every resource pattern as before ENG-1239,
+		// and the lane warns about each one a config file would refuse.
+		// Validation refused them all in a config file. See patternreach.go.
+		laneNotes := servedPatternNotes(lc, gc.Rules)
+		patternNotes := laneNotes
 
 		if errs := checkPIIEntities(gc.Rules, det); len(errs) > 0 {
 			for _, e := range errs {
@@ -1543,7 +1640,7 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 			continue
 		}
 
-		if why := holdRefusal(cfg, lc.Analyzer, ac); why != "" {
+		if why := holdRefusal(cfg, name, lc.Analyzer, ac); why != "" {
 			problems = append(problems, name+": "+why)
 			continue
 		}
@@ -1566,10 +1663,11 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 				resolved := *la
 				resolved.ai = ai
 				la = &resolved
+				patternNotes = append(patternNotes, ai.patternNotes...)
 			}
 			aiNotes = notes
 		}
-		pol, err := buildPolicy(name, gc, la, opa, det, ac)
+		pol, err := buildLanePolicy(name, gc, la, opa, det, ac, cfg.served)
 		if err != nil {
 			problems = append(problems, name+": "+err.Error())
 			continue
@@ -1579,7 +1677,27 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 			problems = append(problems, name+": "+err.Error())
 			continue
 		}
-		factory := laneCodecFactory(lc, cfg.codecPlugins)
+		var auth LaneAuth
+		if lc.HasPool() {
+			if engine == nil {
+				problems = append(problems, authModuleError(name, "credentials").Error())
+				continue
+			}
+			deps := AuthDeps{Roots: roots, Log: slog.Default().With("listener", name)}
+			if opa.enabled() {
+				deps.OPA = opa.client("")
+			}
+			auth, err = engine.BuildLaneAuth(lc, name, deps, cfg.credentialSources)
+			if err != nil {
+				problems = append(problems, name+": "+err.Error())
+				continue
+			}
+			// A pooled lane holds the database user the credential gave
+			// it: a statement that would switch it is refused ahead
+			// of every rule, enforcing or not.
+			pol = engine.CredentialBoundary(pol, inspect.Protocol(lc.Protocol))
+		}
+		factory := authCodecFactory(lc, cfg.codecPlugins, auth)
 		var pluginFactory func() inspect.Codec
 		if plugin != nil {
 			pluginFactory = factory
@@ -1604,8 +1722,11 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 			observing:    gc.observing(),
 			analyzers:    collectAnalyzers(pol),
 			trustRoots:   roots,
+			auth:         auth,
 			maskScope:    laneMaskScope(lc),
+			patternNotes: patternNotes,
 		}
+		ln.notes = append(ln.notes, laneNotes...)
 		for _, rule := range skippedMask {
 			ln.notes = append(ln.notes, fmt.Sprintf("mcp: top-level %s names columns and does not apply to lane %q", rule, name))
 		}
@@ -1634,6 +1755,9 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 		}
 		if isICA(lc) {
 			ln.notes = append(ln.notes, icaLaneNotes(lc)...)
+		}
+		if n := maxConnsNote(lc); n != "" {
+			ln.notes = append(ln.notes, n)
 		}
 		// Said, not silently skipped: libhoop builds this lane's upstream
 		// pool from file paths, so the trust bundle cannot reach it, and an
@@ -1815,16 +1939,18 @@ func buildServer(
 		return nil, fmt.Errorf("%s: %w", ln.name, err)
 	}
 	if downstreamTLS != nil {
-		// Validate admits downstream_tls on this path for these three
-		// protocols only; grpc and spanner lanes build their own server.
+		// Validate admits downstream_tls on this path for these protocols
+		// only; grpc and spanner lanes build their own server.
 		var reason string
-		switch inspect.Protocol(lc.Protocol) {
-		case inspect.Postgres:
+		switch p := inspect.Protocol(lc.Protocol); {
+		case p == inspect.Postgres:
 			reason = "pgwire negotiates TLS in-band, so nothing in front can"
-		case inspect.ClickHouse:
+		case p == inspect.ClickHouse:
 			reason = "serves ClickHouse TLS on connect"
-		case inspect.HTTP:
+		case p == inspect.HTTP:
 			reason = "serves h2 and http/1.1 via ALPN"
+		case p == inspect.MySQL && ln.auth != nil:
+			reason = "the login driver answers the client's SSLRequest after its greeting"
 		default:
 			return nil, fmt.Errorf("%s: downstream_tls is not terminated on a %s lane", ln.name, lc.Protocol)
 		}
@@ -1838,7 +1964,7 @@ func buildServer(
 		return nil, fmt.Errorf("%s: %w", ln.name, err)
 	}
 
-	return proxy.NewServer(proxy.Config{
+	cfg := proxy.Config{
 		Listen:              lc.listenAddress(),
 		Network:             lc.Network,
 		Upstream:            lc.upstreamAddress(),
@@ -1867,9 +1993,21 @@ func buildServer(
 		Metrics:     ln.metrics,
 		Telemetry:   ln.telemetry,
 		IdleTimeout: time.Duration(lc.IdleTimeoutSec) * time.Second,
-		MaxConns:    lc.MaxConns,
+		MaxConns:    lc.connLimit(),
 		Logger:      log.With("listener", ln.name),
-	})
+	}
+	// A pooled lane terminates its login: the relay's driver dials upstream
+	// with the credential auth picked, and lets the listed users through
+	// unchanged.
+	if ln.auth != nil {
+		cfg.SelectCredential = ln.auth.Credential
+		cfg.PassthroughUsers = lc.PassthroughUsers
+		log.Info("logging in upstream with this lane's credentials",
+			"listener", ln.name,
+			"credentials", ln.auth.PoolSize())
+	}
+
+	return proxy.NewServer(cfg)
 }
 
 // buildMasker asks the plugin to compile one lane's "mask" section.
@@ -1931,6 +2069,14 @@ func buildMasker(mc MaskConfig, det Plugin, proto inspect.Protocol, hasGRPCSchem
 }
 
 func newLogger(level string) *slog.Logger {
+	l := jsonLogger(os.Stderr, level)
+	slog.SetDefault(l)
+	return l
+}
+
+// jsonLogger is the process log shape on w, without making it the default:
+// the boot logs its handshake retries before Setup knows the config.
+func jsonLogger(w io.Writer, level string) *slog.Logger {
 	var lv slog.Level
 	switch level {
 	case "debug":
@@ -1945,10 +2091,7 @@ func newLogger(level string) *slog.Logger {
 	// JSON to stderr: audit events go to their own sink, so stderr carries
 	// only operational output and a container platform can route the two
 	// differently.
-	h := slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: lv})
-	l := slog.New(h)
-	slog.SetDefault(l)
-	return l
+	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: lv}))
 }
 
 // auditChain is what buildAudit assembles: the sink the gate writes to, plus
@@ -2051,10 +2194,7 @@ func serveAdmin(
 	ctx context.Context,
 	addr string,
 	apiAddr string,
-	servers []*proxy.Server,
-	relayNames []string,
-	endpoints []endpointServer,
-	endpointNames []string,
+	lanes *laneSet,
 	view *atomic.Pointer[laneState],
 	ac auditChain,
 	analyzerCfg *AnalyzerConfig,
@@ -2062,7 +2202,7 @@ func serveAdmin(
 	licState *licenseState,
 	otel *otelExporter,
 	log *slog.Logger,
-	icaReadinessJSON bool,
+	health *healthStatus,
 ) error {
 	var probesLn, apiLn net.Listener
 	if addr != "" {
@@ -2084,12 +2224,12 @@ func serveAdmin(
 	}
 
 	probes := http.NewServeMux()
-	handleHealth(probes, healthState{endpoints, endpointNames, icaReadinessJSON, len(servers)})
+	handleHealth(probes, health)
 
 	// The one write here is the ICA deployment drain. It has its own token
 	// and is off unless the operator sets it: every read route is
 	// unauthenticated, and a write must not be.
-	probes.Handle("POST /v1/drain", icaDrainHandler(os.Getenv(ICADeployTokenEnv), endpoints, len(servers)))
+	probes.Handle("POST /v1/drain", icaDrainHandler(os.Getenv(ICADeployTokenEnv), lanes))
 
 	// Releases up to 1.306 served the read routes here. A scraper still
 	// pointed at this port gets a 404 that says where they went, rather than
@@ -2128,29 +2268,18 @@ func serveAdmin(
 			Total  int64  `json:"total"`
 			Denied int64  `json:"denied"`
 		}
-		out := make([]stat, 0, len(servers)+len(endpoints))
-		for i, s := range servers {
-			active, total, denied := s.Stats()
+		// The registry lists a lane a reload added and drops one it
+		// removed; the startup slices would show neither.
+		running := lanes.snapshot()
+		out := make([]stat, 0, len(running))
+		for _, l := range running {
+			active, total, denied := l.stats()
 			a := ""
-			if s.Addr() != nil {
-				a = s.Addr().String()
-			}
-			// servers and relayNames are built in lockstep from the relay
-			// listeners, so the index is the join. Endpoint lanes are
-			// appended below from their own lockstep slices.
-			out = append(out, stat{
-				Name: relayNames[i], Addr: a,
-				Active: active, Total: total, Denied: denied,
-			})
-		}
-		for i, s := range endpoints {
-			active, total, denied := s.Stats()
-			a := ""
-			if s.Addr() != nil {
-				a = s.Addr().String()
+			if addr := l.addr(); addr != nil {
+				a = addr.String()
 			}
 			out = append(out, stat{
-				Name: endpointNames[i], Addr: a,
+				Name: l.name, Addr: a,
 				Active: active, Total: total, Denied: denied,
 			})
 		}

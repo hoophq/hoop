@@ -153,7 +153,7 @@
       "key": "mysql_auth_key_file",
       "type": "string",
       "label": "MySQL auth key file",
-      "help": "RSA private key clients can pin, so the relay can read RSA password exchanges. Needs upstream TLS. A path on the sidecar host.",
+      "help": "RSA private key clients can pin, so the relay can read RSA password exchanges. Needs upstream TLS or a credentials pool. A path on the sidecar host.",
       "protocols": [
         "mysql"
       ]
@@ -238,6 +238,12 @@
       ]
     },
     {
+      "key": "context",
+      "type": "map",
+      "label": "Lane context",
+      "help": "Facts about this listener, such as env: prod. A credential rule matches them as context.<key>."
+    },
+    {
       "key": "idle_timeout_sec",
       "type": "integer",
       "label": "Idle timeout (seconds)",
@@ -247,7 +253,8 @@
       "key": "max_conns",
       "type": "integer",
       "label": "Max connections",
-      "help": "0 is unlimited.",
+      "help": "Unset or 0 uses 200 per listener. -1 is unlimited. An ica listener ignores it and uses ica.max_sessions.",
+      "min": -1,
       "except_protocols": [
         "mcp"
       ]
@@ -426,6 +433,12 @@
           "type": "integer",
           "label": "Max payload bytes",
           "help": "0 uses the lane default."
+        },
+        {
+          "key": "refuse_over_limit",
+          "type": "boolean",
+          "label": "Refuse a message over the limit",
+          "help": "Refuses a request message larger than max payload bytes instead of forwarding it with only its first part inspected. Needs capture payload."
         },
         {
           "key": "strict",

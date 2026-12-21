@@ -1,16 +1,18 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Button, Group, Stack, Text, Title } from '@mantine/core'
+import { Group, Stack, Text, Title } from '@mantine/core'
+import Button from '@/components/Button'
 import { showSnackbar } from '@/utils/snackbar'
 import { KeyRound, Unplug } from 'lucide-react'
 import PageLoader from '@/components/PageLoader'
 import EmptyState from '@/layout/EmptyState'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import ActionMenu from '@/components/ActionMenu'
 import Modal from '@/components/Modal'
 import Tooltip from '@/components/Tooltip'
 import { apiKeysService } from '@/services/apiKeys'
 import { truncateKey } from '@/utils/maskedKey'
+import { docsUrl } from '@/utils/docsUrl'
 
 function formatDate(dateStr) {
   if (!dateStr) return '—'
@@ -68,44 +70,48 @@ export default function ApiKeys() {
   }
 
   if (showLoader) return <PageLoader />
-  if (error) return <PageLoader error={error} />
+  if (error) return <PageLoader error h={300} message="Failed to load API keys." />
 
   return (
     <Stack gap="xl">
       <Group justify="space-between" align="flex-start">
-        <Stack gap="xs">
+        <Stack gap="sm">
           <Title order={1}>API Keys</Title>
-          <Text c="dimmed" size="lg">
-            Create and manage API Keys
+          <Text c="dimmed" size="md">
+            Create and manage the keys that call the Hoop API.
           </Text>
         </Stack>
-        <Button onClick={() => navigate('/settings/api-keys/new')}>Create new API key</Button>
+        {keys.length > 0 && (
+          <Button pill onClick={() => navigate('/settings/api-keys/new')}>Create new API key</Button>
+        )}
       </Group>
 
       {keys.length === 0 ? (
         <EmptyState
-          title="No API keys yet"
-          description="Create an API key to authenticate programmatic access to Hoop."
+          title="No API Keys yet"
+          description="Create a key to call the Hoop API from scripts and tools."
           action={{ label: 'Create new API key', onClick: () => navigate('/settings/api-keys/new') }}
+          docsUrl={docsUrl.setup.apis.apiKeys}
+          docsLabel="API Keys documentation"
         />
       ) : (
-        <Table>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Key</Table.Th>
-              <Table.Th>Name</Table.Th>
-              <Table.Th>Created at</Table.Th>
-              <Table.Th>Created by</Table.Th>
-              <Table.Th>Last used at</Table.Th>
-              <Table.Th w={40} />
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
+        <SimpleTable legacyStandalone>
+          <SimpleTable.Thead>
+            <SimpleTable.Tr>
+              <SimpleTable.Th>Key</SimpleTable.Th>
+              <SimpleTable.Th>Name</SimpleTable.Th>
+              <SimpleTable.Th>Created at</SimpleTable.Th>
+              <SimpleTable.Th>Created by</SimpleTable.Th>
+              <SimpleTable.Th>Last used at</SimpleTable.Th>
+              <SimpleTable.Th w={40} />
+            </SimpleTable.Tr>
+          </SimpleTable.Thead>
+          <SimpleTable.Tbody>
             {keys.map((key) => {
               const isRevoked = key.status === 'revoked'
               return (
-                <Table.Tr key={key.id}>
-                  <Table.Td>
+                <SimpleTable.Tr key={key.id}>
+                  <SimpleTable.Td>
                     {isRevoked ? (
                       <Tooltip label="Deactivated key" position="top">
                         <Group gap="xs" wrap="nowrap">
@@ -123,12 +129,12 @@ export default function ApiKeys() {
                         </Text>
                       </Group>
                     )}
-                  </Table.Td>
-                  <Table.Td>{key.name ?? '—'}</Table.Td>
-                  <Table.Td>{formatDate(key.created_at)}</Table.Td>
-                  <Table.Td>{key.created_by ?? '—'}</Table.Td>
-                  <Table.Td>{formatDate(key.last_used_at)}</Table.Td>
-                  <Table.Td>
+                  </SimpleTable.Td>
+                  <SimpleTable.Td>{key.name ?? '—'}</SimpleTable.Td>
+                  <SimpleTable.Td>{formatDate(key.created_at)}</SimpleTable.Td>
+                  <SimpleTable.Td>{key.created_by ?? '—'}</SimpleTable.Td>
+                  <SimpleTable.Td>{formatDate(key.last_used_at)}</SimpleTable.Td>
+                  <SimpleTable.Td>
                     <ActionMenu>
                       <ActionMenu.Item onClick={() => navigate(`/settings/api-keys/${key.id}/configure`)}>
                         Configure
@@ -141,12 +147,12 @@ export default function ApiKeys() {
                         </ActionMenu.Item>
                       )}
                     </ActionMenu>
-                  </Table.Td>
-                </Table.Tr>
+                  </SimpleTable.Td>
+                </SimpleTable.Tr>
               )
             })}
-          </Table.Tbody>
-        </Table>
+          </SimpleTable.Tbody>
+        </SimpleTable>
       )}
 
       <Modal
@@ -159,10 +165,10 @@ export default function ApiKeys() {
             Are you sure you want to deactivate &apos;<strong>{confirmRevoke?.name}</strong>&apos;? You can reactivate it later.
           </Text>
           <Group justify="flex-end" gap="sm">
-            <Button variant="subtle" color="gray" onClick={() => setConfirmRevoke(null)}>
+            <Button variant="subtle" onClick={() => setConfirmRevoke(null)}>
               Cancel
             </Button>
-            <Button color="red" onClick={() => handleRevoke(confirmRevoke)}>
+            <Button variant="danger" onClick={() => handleRevoke(confirmRevoke)}>
               Deactivate
             </Button>
           </Group>

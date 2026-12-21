@@ -60,7 +60,7 @@ func (p *slackPlugin) resolveApprover(ev *event) *storagev2.Context {
 		return nil
 	}
 	if reviewapi.IsSidecarReview(rev) {
-		return p.resolveSidecarApprover(ev)
+		return p.resolveSidecarApprover(ev, rev)
 	}
 	return p.resolveHoopApprover(ev)
 }
@@ -131,7 +131,7 @@ func (p *slackPlugin) performReview(ev *event, ctx *storagev2.Context, status mo
 	rev, err := reviewapi.DoReview(ctx, ev.msg.ID, status, nil, false, ev.msg.RejectionReason)
 	var msg string
 	switch err {
-	case reviewapi.ErrNotFound, reviewapi.ErrWrongState, reviewapi.ErrSelfApproval, reviewapi.ErrNotEligible:
+	case reviewapi.ErrNotFound, reviewapi.ErrWrongState, reviewapi.ErrSelfApproval, reviewapi.ErrNotEligible, reviewapi.ErrDistinctApproverRequired:
 		msg = reviewRefusalMessage(err)
 	case reviewapi.ErrExpired:
 		msg = reviewRefusalMessage(err)
@@ -208,10 +208,11 @@ func reviewRefusalMessage(err error) string {
 }
 
 // notifyOwnerRejected sends a DM to the session owner informing them that their
-// access request was rejected. Silently skipped if the owner has no Slack ID.
+// access request was rejected. Skipped if the owner has no Slack ID.
 func (p *slackPlugin) notifyOwnerRejected(ev *event, ctx *storagev2.Context, rev *models.Review) {
 	ownerSlackID := ptr.ToString(rev.OwnerSlackID)
 	if ownerSlackID == "" {
+		log.With("sid", ev.msg.SessionID).Infof("skipping rejection DM, review owner has no Slack ID")
 		return
 	}
 

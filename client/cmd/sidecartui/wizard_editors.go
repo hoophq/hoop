@@ -10,12 +10,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hoophq/hoop/client/cmd/sidecardemo"
 	"github.com/hoophq/hoop/sidecar/analyzer"
+	"github.com/hoophq/hoop/sidecar/analyzer/hoop"
 	configyaml "github.com/hoophq/hoop/sidecar/config/yaml"
 	"github.com/hoophq/hoop/sidecar/daemon"
+	"github.com/hoophq/hoop/sidecar/guardrails"
 	"github.com/hoophq/hoop/sidecar/inspect"
+	"github.com/hoophq/hoop/sidecar/masking"
 	"github.com/hoophq/hoop/sidecar/pii/alcatraz"
 	"github.com/hoophq/hoop/sidecar/policy"
 )
@@ -65,6 +69,7 @@ type analyzerDraft struct {
 // starterModels is the model each provider's block names: a cheap, fast
 // default for a classification call. Any model the account serves works.
 var starterModels = map[string]string{
+	hoop.Name:   analyzer.HostedModel,
 	"anthropic": "claude-haiku-4-5",
 	"openai":    "gpt-5-mini",
 	"gemini":    "gemini-2.5-flash",
@@ -104,6 +109,10 @@ func opsFor(protocol string) []string {
 			if ssh {
 				out = append(out, s)
 			}
+		case "mcp":
+			if op == inspect.OpGet || (!http && !ssh && op != inspect.OpUnknown) {
+				out = append(out, s)
+			}
 		default:
 			if !http && !ssh && op != inspect.OpUnknown {
 				out = append(out, s)
@@ -126,6 +135,8 @@ var ruleTypeLabel = map[string]string{
 	string(policy.MatchGRPCStatus):   "gRPC status",
 	string(policy.MatchMetadata):     "Statement metadata",
 	string(policy.MatchMCPTool):      "MCP tools",
+	string(policy.MatchMCPResource):  "MCP resources",
+	string(policy.MatchMCPPrompt):    "MCP prompts",
 }
 
 // ruleTypesFor lists the rule types a lane of protocol can evaluate, in
@@ -156,7 +167,7 @@ func ruleTypesFor(protocol string, captures bool) []string {
 			if protocol != "grpc" && protocol != "spanner" {
 				continue
 			}
-		case policy.MatchMCPTool:
+		case policy.MatchMCPTool, policy.MatchMCPResource, policy.MatchMCPPrompt:
 			if protocol != "mcp" {
 				continue
 			}
@@ -248,39 +259,18 @@ func newDraft(id string, m machine) (*draft, error) {
 		}
 		d.listener = lf
 	}
-	switch d.protocol {
-	case "http":
-		d.rules = []policy.Rule{{Name: "no-deletes", Type: policy.MatchOperation, Operations: ops("delete"),
-			Message: "DELETE is not allowed through the sidecar"}}
-	case "mongodb":
-		d.rules = []policy.Rule{{Name: "no-drops", Type: policy.MatchOperation, Operations: ops("drop"),
-			Message: "dropping a collection is not allowed through the sidecar"}}
-	case "ssh":
-		d.rules = []policy.Rule{{Name: "no-file-removal", Type: policy.MatchOperation, Operations: ops("sftp_remove", "sftp_rmdir"),
-			Message: "removing files is not allowed through the sidecar"}}
-	case "grpc", "spanner":
-		// A gRPC lane reads operations, tables and data only from decoded
-		// payloads, which need descriptors no default can name; the person
-		// adds a rule once the listener captures them.
-	case "mcp":
-		r := policy.Rule{Name: "no-delete-tools", Type: policy.MatchMCPTool,
-			Message: "delete tools are not allowed through the sidecar"}
-		r.Tools = []string{"*delete*"}
-		d.rules = []policy.Rule{r}
-	default:
-		d.rules = []policy.Rule{{Name: "no-destructive-statements", Type: policy.MatchOperation, Operations: ops("drop", "truncate"),
-			Message: "DROP and TRUNCATE are not allowed through the sidecar"}}
-	}
-	// grpc and spanner mask only through grpc.descriptors, which no
-	// default can supply. An mcp lane does not mask yet.
-	switch d.protocol {
-	case "grpc", "spanner", "mcp":
-	case "ssh":
-		// An ssh lane rewrites bytes in place, so the replacement must be
-		// as long as the value: mask is the one strategy it carries.
-		d.masks = []alcatraz.Rule{{Name: "emails", Entities: []string{"EMAIL_ADDRESS"}, Strategy: alcatraz.StrategyMask}}
-	default:
-		d.masks = []alcatraz.Rule{{Name: "emails", Entities: []string{"EMAIL_ADDRESS"}, Strategy: alcatraz.StrategyRedact}}
+	// The default guardrail is the catalog's, the same one the control plane
+	// binds to a new listener (sidecar/guardrails/templates.json). grpc has
+	// none: its methods are the service's own, so no rule fits every one.
+	d.rules = guardrails.DefaultRules(d.protocol)
+	// The default mask rule is the catalog's, the same one the control plane
+	// binds to a new listener (sidecar/masking/templates.json). grpc and
+	// spanner mask only through grpc.descriptors, which no default can
+	// supply. ssh has none and no template: an admin writes its mask rule.
+	if raw := masking.DefaultRules(d.protocol); raw != nil {
+		if err := json.Unmarshal(raw, &d.masks); err != nil {
+			return nil, fmt.Errorf("default mask rule for %s: %w", d.protocol, err)
+		}
 	}
 
 	provider := m.provider
@@ -304,9 +294,74 @@ func newDraft(id string, m machine) (*draft, error) {
 	default:
 		d.an.trigger = []string{"delete", "update"}
 	}
-	// An mcp lane refuses an analyzer.
-	d.an.on = d.protocol != "mcp" && provider != "vertex" && keyFileStatus(d.an.keyFile) == nil
+	// The analyzer is on by default, on the model Hoop hosts: no API key and
+	// no URL to set. A provider the person already set up for the sidecar is
+	// kept instead: any provider's key file in keyDir (the one the
+	// environment names first), or Vertex when its credentials are set,
+	// which still needs a project and so starts off. An API key only in the
+	// environment, with no key file, does not count: the default stays
+	// Hoop's model (decided by the design owner, DES-244). An mcp lane refuses an analyzer; grpc and spanner
+	// rate only decoded payloads, which need descriptors no default can
+	// name, so theirs starts off too.
+	d.an.on = !slices.Contains([]string{"mcp", "grpc", "spanner"}, d.protocol)
+	switch own := ownProvider(provider, keyDir); {
+	case provider == "vertex":
+		d.an.on = false
+	case own != "":
+		d.an.provider, d.an.model = own, starterModels[own]
+		d.an.keyFile = filepath.Join(keyDir, own+".key")
+	default:
+		d.an.provider, d.an.model = hoop.Name, analyzer.HostedModel
+		d.an.keyFile = filepath.Join(keyDir, hoop.Name+".key")
+	}
+	if kind != "" {
+		// The demo shows the AI with no key to set up: the model Hoop
+		// hosts (DEP-161) rates each read, and a high-risk one waits for
+		// the person at this terminal (sidecardemo.AnalyzerPrompt).
+		d.an = analyzerDraft{on: true, provider: hoop.Name, model: analyzer.HostedModel, keyDir: keyDir,
+			keyFile: filepath.Join(keyDir, hoop.Name+".key"), region: "global",
+			trigger: sidecardemo.AnalyzerTrigger(kind),
+			high:    string(analyzer.ActionRequireApproval), medium: string(analyzer.ActionWarn), low: string(analyzer.ActionAllow)}
+	}
 	return d, nil
+}
+
+// ownProvider is a provider whose key file is already in keyDir: preferred
+// first (the one the environment names), then any other this binary links.
+// "" when there is none.
+func ownProvider(preferred, keyDir string) string {
+	candidates := append([]string{preferred}, analyzer.RegisteredProviders()...)
+	for _, p := range candidates {
+		if p == hoop.Name || p == "vertex" || !slices.Contains(analyzer.RegisteredProviders(), p) {
+			continue
+		}
+		if keyFileStatus(filepath.Join(keyDir, p+".key")) == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// hosted reports the model Hoop hosts: no key file, no model to name.
+func (a analyzerDraft) hosted() bool { return a.provider == hoop.Name }
+
+// hostedLabel names the model Hoop hosts wherever a provider is shown: the
+// person never sees its URL, as with any other provider.
+const hostedLabel = "Hoop's own model (default)"
+
+// providerOptions lists the providers this binary links, the model Hoop hosts
+// first: it is the default and needs nothing from the person.
+func providerOptions() []string {
+	out := []string{}
+	for _, p := range analyzer.RegisteredProviders() {
+		if p != hoop.Name {
+			out = append(out, p)
+		}
+	}
+	if slices.Contains(analyzer.RegisteredProviders(), hoop.Name) {
+		out = append([]string{hoop.Name}, out...)
+	}
+	return out
 }
 
 // keyFileStatus is nil when path is a key file the analyzer will accept.
@@ -352,15 +407,45 @@ func (d *draft) config() (*daemon.Config, configyaml.RenderOptions, error) {
 	}
 	cfg := &daemon.Config{License: d.license}
 	if d.an.on {
-		cfg.Analyzer = &daemon.AnalyzerConfig{Provider: d.an.provider, Model: d.an.model}
-		if d.an.provider == "vertex" {
-			cfg.Analyzer.Extra = daemon.ProviderExtra{"project": d.an.project, "region": d.an.region}
-		} else {
-			cfg.Analyzer.CredentialsFile = d.an.keyFile
+		switch {
+		case d.an.hosted():
+			// The daemon refuses provider "hoop" by name: the hosted
+			// model is chosen with use_hoop_llm_provider, and takes no key.
+			on := true
+			cfg.Analyzer = &daemon.AnalyzerConfig{UseHoopLLMProvider: &on}
+		case d.an.provider == "vertex":
+			cfg.Analyzer = &daemon.AnalyzerConfig{Provider: d.an.provider, Model: d.an.model,
+				Extra: daemon.ProviderExtra{"project": d.an.project, "region": d.an.region}}
+		default:
+			cfg.Analyzer = &daemon.AnalyzerConfig{Provider: d.an.provider, Model: d.an.model,
+				CredentialsFile: d.an.keyFile}
 		}
 		l.Analyzer = &daemon.LaneAnalyzerConfig{HighRisk: d.an.high, MediumRisk: d.an.medium, LowRisk: d.an.low}
 		if len(d.an.trigger) > 0 {
 			l.Analyzer.Trigger = &policy.AITrigger{Operations: ops(d.an.trigger...)}
+		}
+		if d.isDemo() {
+			// The demo's AI step must hold the same statement every time,
+			// whichever provider rates it: guidance that names what is high
+			// risk in the demo data, and only that data sent to the model.
+			cfg.Analyzer.TimeoutSec = int(sidecardemo.AnalyzerTimeout / time.Second)
+			l.Analyzer.Prompt = sidecardemo.AnalyzerPrompt(d.demoKind)
+			tables, resources := sidecardemo.AnalyzerScope(d.demoKind)
+			l.Analyzer.Trigger = &policy.AITrigger{Any: []policy.AITriggerItem{{
+				Operations: ops(d.an.trigger...), Tables: tables, Resources: resources}}}
+			if d.an.hosted() {
+				// The lowest temperature. Only on Hoop's model: some
+				// providers' models refuse a temperature.
+				zero := 0.0
+				cfg.Analyzer.Temperature = &zero
+			}
+		} else if d.an.hosted() {
+			// The default nobody chose must not stop traffic: before it, a
+			// new config ran with no analyzer. With Hoop's model out of
+			// reach, a statement it cannot rate passes (a holding lane
+			// still refuses it).
+			open := true
+			cfg.Analyzer.FailOpen = &open
 		}
 	}
 	// An http_header rule may only name a header the listener captures.
@@ -472,12 +557,15 @@ func analyzerHint(a analyzerDraft, listener string) []string {
 	if env, ok := keyEnv[a.provider]; ok {
 		out = append(out, fmt.Sprintf("  mkdir -p %s && (umask 077; printf %%s \"$%s\" > %s)", a.keyDir, env, a.keyFile), "")
 	}
-	out = append(out, "then add this block, and the lane block to listener "+listener+":", "",
-		"analyzer:", "  provider: "+a.provider, "  model: "+a.model)
-	if a.provider == "vertex" {
-		out = append(out, "  extra: {project: my-gcp-project, region: global}")
-	} else {
-		out = append(out, "  credentials_file: "+a.keyFile)
+	out = append(out, "then add this block, and the lane block to listener "+listener+":", "", "analyzer:")
+	switch {
+	case a.hosted():
+		out = append(out, "  use_hoop_llm_provider: true   # "+hostedLabel+": no API key")
+	case a.provider == "vertex":
+		out = append(out, "  provider: "+a.provider, "  model: "+a.model,
+			"  extra: {project: my-gcp-project, region: global}")
+	default:
+		out = append(out, "  provider: "+a.provider, "  model: "+a.model, "  credentials_file: "+a.keyFile)
 	}
 	out = append(out, "", "    analyzer:", "      trigger: {operations: ["+strings.Join(a.trigger, ", ")+"]}",
 		"      high: "+a.high, "      medium: "+a.medium, "      low: "+a.low)
@@ -503,6 +591,9 @@ func (d *draft) masksSummary() string {
 	}
 	r := d.masks[0]
 	what := strings.Join(r.Entities, ", ")
+	if len(r.Entities) > 3 {
+		what = fmt.Sprintf("%s +%d", strings.Join(r.Entities[:3], ", "), len(r.Entities)-3)
+	}
 	if len(r.Columns) > 0 {
 		what = "columns " + strings.Join(r.Columns, ", ")
 	}
@@ -518,12 +609,23 @@ func (d *draft) analyzerSummary() string {
 		if d.protocol == "mcp" {
 			return "off · an mcp listener does not take one yet"
 		}
-		if d.an.provider != "vertex" && keyFileStatus(d.an.keyFile) != nil {
+		if d.an.provider != "vertex" && !d.an.hosted() && keyFileStatus(d.an.keyFile) != nil {
 			return "off · needs a key file for " + d.an.provider
 		}
 		return "off"
 	}
-	return fmt.Sprintf("%s %s · high→%s, medium→%s, low→%s", d.an.provider, d.an.model, d.an.high, d.an.medium, d.an.low)
+	// The trigger is not in the form: the summary names it, and the file
+	// is where it changes.
+	looks := "every statement"
+	if len(d.an.trigger) > 0 {
+		looks = strings.Join(d.an.trigger, ", ")
+	}
+	who := d.an.provider + " " + d.an.model
+	if d.an.hosted() {
+		who = hostedLabel + ", no API key"
+	}
+	return fmt.Sprintf("%s · looks at %s · high→%s, medium→%s, low→%s",
+		who, looks, d.an.high, d.an.medium, d.an.low)
 }
 
 func (d *draft) piiSummary() string {
@@ -560,11 +662,11 @@ func ruleDetail(r policy.Rule) string {
 		return headerText(r.Headers)
 	case policy.MatchMetadata:
 		return headerText(r.Metadata)
-	case policy.MatchMCPTool:
+	case policy.MatchMCPTool, policy.MatchMCPResource, policy.MatchMCPPrompt:
 		if len(r.Allow) > 0 {
 			return "only " + strings.Join(r.Allow, ", ")
 		}
-		return strings.Join(r.Tools, ", ")
+		return strings.Join(slices.Concat(r.Tools, r.Resources, r.Prompts), ", ")
 	}
 	return ""
 }
@@ -642,10 +744,15 @@ func ruleForm(r policy.Rule, protocol string, captures, isNew bool) *form {
 		{id: "metadata", label: "Metadata", kind: fText, text: headerText(r.Metadata), placeholder: "grpc.method=DeleteUser|DropTable",
 			help:   "Match when every key has one of its values; keys come from the codec (grpc.*, mongodb.command, <plug-in>.verb). key=v1|v2, comma-separated.",
 			hidden: is(policy.MatchMetadata)},
-		{id: "tools", label: "Deny tools", kind: fText, text: strings.Join(r.Tools, ", "), placeholder: "*delete*, run_query",
-			help: "Tools the rule denies and hides from tools/list. * matches anything; comma-separated.", hidden: is(policy.MatchMCPTool)},
-		{id: "allow", label: "Allow only", kind: fText, text: strings.Join(r.Allow, ", "), placeholder: "get_*, list_*",
-			help: "The only tools the rule lets through. Set this or Deny tools, not both.", hidden: is(policy.MatchMCPTool)},
+		{id: "tools", label: "Deny tools", kind: fText, text: mcpText(r.Tools), placeholder: "*delete*, run_query",
+			help: "Tools the rule denies; when it refuses, they also leave tools/list. * matches anything; comma-separated.", hidden: is(policy.MatchMCPTool)},
+		{id: "uris", label: "Deny resources", kind: fText, text: mcpText(r.Resources), placeholder: "file:///etc/*, secret://*",
+			help: "Resource URIs the rule denies; when it refuses, they also leave resources/list. * matches anything; comma-separated, \x5c, for a comma.", hidden: is(policy.MatchMCPResource)},
+		{id: "prompts", label: "Deny prompts", kind: fText, text: mcpText(r.Prompts), placeholder: "*secret*, dump_*",
+			help: "Prompts the rule denies; when it refuses, they also leave prompts/list. * matches anything; comma-separated.", hidden: is(policy.MatchMCPPrompt)},
+		{id: "allow", label: "Allow only", kind: fText, text: mcpText(r.Allow), placeholder: "get_*, file:///srv/public/*",
+			help:   "The only tools, resource URIs or prompts the rule lets through. Set this or the deny list, not both. \x5c, for a comma.",
+			hidden: is(policy.MatchMCPTool, policy.MatchMCPResource, policy.MatchMCPPrompt)},
 		{id: "message", label: "Message", kind: fText, text: r.Message, placeholder: "not allowed through the sidecar",
 			help: "What the client is told when the rule refuses a statement."},
 		{id: "action", label: "On match", kind: fEnum, options: []string{"", "defer"}, text: r.Action,
@@ -756,13 +863,24 @@ func ruleFromForm(f *form) (policy.Rule, error) {
 		if len(r.Metadata) == 0 {
 			empty = "Metadata"
 		}
-	case policy.MatchMCPTool:
-		r.Tools, r.Allow = g("tools").list(), g("allow").list()
-		if len(r.Tools) > 0 && len(r.Allow) > 0 {
-			return r, errors.New("set Deny tools or Allow only, not both")
+	case policy.MatchMCPTool, policy.MatchMCPResource, policy.MatchMCPPrompt:
+		label, denied := "Deny tools", &r.Tools
+		switch r.Type {
+		case policy.MatchMCPResource:
+			label, denied = "Deny resources", &r.Resources
+			*denied = g("uris").mcpList()
+		case policy.MatchMCPPrompt:
+			label, denied = "Deny prompts", &r.Prompts
+			*denied = g("prompts").mcpList()
+		default:
+			*denied = g("tools").mcpList()
 		}
-		if len(r.Tools) == 0 && len(r.Allow) == 0 {
-			empty = "Deny tools"
+		r.Allow = g("allow").mcpList()
+		if len(*denied) > 0 && len(r.Allow) > 0 {
+			return r, fmt.Errorf("set %s or Allow only, not both", label)
+		}
+		if len(*denied) == 0 && len(r.Allow) == 0 {
+			empty = label
 		}
 	}
 	if empty != "" {
@@ -855,32 +973,43 @@ func maskFromForm(f *form) (alcatraz.Rule, error) {
 
 var riskActions = []string{
 	string(analyzer.ActionAllow), string(analyzer.ActionWarn), string(analyzer.ActionBlock),
-	string(analyzer.ActionDefer), string(analyzer.ActionRequireReview),
+	string(analyzer.ActionDefer), string(analyzer.ActionRequireApproval),
 }
 
 var riskActionLabel = map[string]string{
 	"allow": "allow", "warn": "allow, flag in the audit", "block": "block",
-	"defer": "report, let policy decide", "require_review": "hold for approval in this terminal",
+	"defer": "report, let policy decide", "require_approval": "hold for approval",
 }
 
-func analyzerForm(a analyzerDraft, protocol string) *form {
-	providers := analyzer.RegisteredProviders()
-	prov := &field{id: "provider", label: "Provider", kind: fEnum, options: providers, text: a.provider}
+func analyzerForm(a analyzerDraft) *form {
+	providers := providerOptions()
+	prov := &field{id: "provider", label: "Provider", kind: fEnum, options: providers, text: a.provider,
+		optLabel: map[string]string{hoop.Name: hostedLabel + ", no API key"}}
 	if !slices.Contains(providers, prov.text) && len(providers) > 0 {
 		prov.text = providers[0]
 	}
 	// Every field shows while the analyzer is off too: what turning it on
 	// takes (a key file, a model) is the thing the person is deciding on.
-	hideForVertex := func() bool { return prov.text == "vertex" }
+	hideForVertex := func() bool { return prov.text == "vertex" || prov.text == hoop.Name }
 	hideUnlessVertex := func() bool { return prov.text != "vertex" }
 	key := &field{id: "key", label: "Key file", kind: fText, text: a.keyFile, hidden: hideForVertex,
 		help: "Read as written: no ~. Must be mode 0600 or stricter."}
+	model := &field{id: "model", label: "Model", kind: fText, text: a.model, placeholder: starterModels[prov.text],
+		hidden: func() bool { return prov.text == hoop.Name },
+		help:   "Any model the provider serves to your account."}
+	// A default model or key file follows the provider on screen, not only
+	// on Done: else anthropic shows Hoop's model and hoop.key.
+	prov.changed = func(prev string) {
+		model.text, key.text = followProvider(prev, prov.text, model.text, key.text, a.keyDir)
+	}
 	fields := []*field{
 		{id: "on", label: "Enabled", kind: fBool, on: a.on,
 			help: "Off writes the analyzer into the file commented out, one uncomment away."},
 		prov,
-		{id: "model", label: "Model", kind: fText, text: a.model, placeholder: starterModels[prov.text],
-			help: "Any model the provider serves to your account."},
+		{id: "hostednote", kind: fNote, hidden: func() bool { return prov.text != hoop.Name }, note: func() string {
+			return stFaint.Render("Hoop runs it: no API key and no URL to set. Statement text goes to Hoop.")
+		}},
+		model,
 		key,
 		{id: "keynote", kind: fNote, hidden: hideForVertex, note: func() string {
 			path := key.text
@@ -896,8 +1025,6 @@ func analyzerForm(a analyzerDraft, protocol string) *form {
 		{id: "project", label: "GCP project", kind: fText, text: a.project, placeholder: "my-gcp-project", hidden: hideUnlessVertex,
 			help: "Vertex uses Google Application Default Credentials."},
 		{id: "region", label: "Region", kind: fText, text: a.region, placeholder: "global", hidden: hideUnlessVertex},
-		{id: "trigger", label: "Look at", kind: fMulti, multi: a.trigger, options: opsFor(protocol), placeholder: "every statement",
-			help: "Which operations are sent to the model. Empty sends everything."},
 		{id: "high", label: "High risk", kind: fEnum, options: riskActions, optLabel: riskActionLabel, text: a.high},
 		{id: "medium", label: "Medium risk", kind: fEnum, options: riskActions, optLabel: riskActionLabel, text: a.medium},
 		{id: "low", label: "Low risk", kind: fEnum, options: riskActions, optLabel: riskActionLabel, text: a.low},
@@ -906,23 +1033,34 @@ func analyzerForm(a analyzerDraft, protocol string) *form {
 	return newForm("AI analyzer", fields...)
 }
 
+// followProvider moves a model and key file that are prev's defaults, or
+// empty, to next's. A value the person typed stays.
+func followProvider(prev, next, model, keyFile, keyDir string) (string, string) {
+	if prev == next {
+		return model, keyFile
+	}
+	if model == "" || model == starterModels[prev] {
+		model = starterModels[next]
+	}
+	if keyFile == "" || keyFile == filepath.Join(keyDir, prev+".key") {
+		keyFile = filepath.Join(keyDir, next+".key")
+	}
+	return model, keyFile
+}
+
 func analyzerFromForm(f *form, a analyzerDraft) (analyzerDraft, error) {
 	f.store()
 	g := func(id string) *field { return f.byID(id) }
 	prev := a.provider
 	a.on, a.provider = g("on").on, g("provider").text
-	a.model = strings.TrimSpace(g("model").text)
-	if a.provider != prev && (a.model == "" || a.model == starterModels[prev]) {
-		a.model = starterModels[a.provider]
-	}
-	a.keyFile = strings.TrimSpace(g("key").text)
-	if a.provider != prev && a.keyFile == filepath.Join(a.keyDir, prev+".key") {
-		a.keyFile = filepath.Join(a.keyDir, a.provider+".key")
-	}
+	a.model, a.keyFile = followProvider(prev, a.provider,
+		strings.TrimSpace(g("model").text), strings.TrimSpace(g("key").text), a.keyDir)
 	a.project, a.region = strings.TrimSpace(g("project").text), strings.TrimSpace(g("region").text)
-	a.trigger = g("trigger").multi
 	a.high, a.medium, a.low = g("high").text, g("medium").text, g("low").text
 	if !a.on {
+		return a, nil
+	}
+	if a.hosted() {
 		return a, nil
 	}
 	if a.model == "" {

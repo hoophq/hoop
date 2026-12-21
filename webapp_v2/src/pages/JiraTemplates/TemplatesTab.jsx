@@ -5,11 +5,10 @@ import { useDisclosure } from '@mantine/hooks'
 import Button from '@/components/Button'
 import Modal from '@/components/Modal'
 import FreeLicenseCallout from '@/components/FreeLicenseCallout'
-import EmptyState from '@/layout/EmptyState'
-import { docsUrl } from '@/utils/docsUrl'
 import { showSnackbar } from '@/utils/snackbar'
 import { useUserStore } from '@/stores/useUserStore'
 import { useJiraTemplatesStore } from './store'
+import JiraEmptyState from './sections/JiraEmptyState'
 import TemplateListItem from './sections/TemplateListItem'
 
 const FREE_LICENSE_INFO_MESSAGE =
@@ -49,19 +48,8 @@ export default function TemplatesTab({ onGoConfiguration }) {
     }
   }
 
-  // Reached once the promotion has been dismissed: templates cannot be
-  // created until the org-level integration exists, so point at the
-  // Configuration tab instead of the create CTA.
   if (!integration) {
-    return (
-      <EmptyState
-        title="No Jira integration configured in your Organization yet."
-        description="Configure your Jira instance to start creating Jira Templates."
-        action={{ label: 'Configure Jira Integration', onClick: onGoConfiguration }}
-        docsUrl={docsUrl.integrations.jira}
-        docsLabel="Jira templates documentation"
-      />
-    )
+    return <JiraEmptyState integrated={false} onGoConfiguration={onGoConfiguration} />
   }
 
   if (list.length === 0) {
@@ -70,12 +58,7 @@ export default function TemplatesTab({ onGoConfiguration }) {
         {isFreeLicense && (
           <FreeLicenseCallout message={FREE_LICENSE_INFO_MESSAGE} variant="info" />
         )}
-        <EmptyState
-          title="No Jira template configured in your Organization yet."
-          action={{ label: 'Create a new JIRA Template', onClick: goCreate }}
-          docsUrl={docsUrl.integrations.jira}
-          docsLabel="Jira templates documentation"
-        />
+        <JiraEmptyState integrated onCreate={goCreate} />
       </Stack>
     )
   }
@@ -88,7 +71,7 @@ export default function TemplatesTab({ onGoConfiguration }) {
         <FreeLicenseCallout message={FREE_LICENSE_LIMIT_MESSAGE} variant="limit" />
       )}
 
-      <Card padding={0} withBorder radius="md">
+      <Card padding={0} withBorder>
         {list.map((template, idx) => (
           <Fragment key={template.id}>
             {idx > 0 && <Divider />}
@@ -113,10 +96,10 @@ export default function TemplatesTab({ onGoConfiguration }) {
             {`This action will permanently delete the '${templateToDelete?.name ?? ''}' template and cannot be undone. Are you sure you want to proceed?`}
           </Text>
           <Group justify="flex-end" gap="sm">
-            <Button variant="subtle" color="gray" onClick={deleteModal.close}>
+            <Button variant="subtle" onClick={deleteModal.close}>
               Cancel
             </Button>
-            <Button color="red" onClick={handleDelete} loading={submitting}>
+            <Button variant="danger" onClick={handleDelete} loading={submitting}>
               Delete
             </Button>
           </Group>

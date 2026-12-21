@@ -228,6 +228,9 @@ func TestEachHandoffDecisionTakesItsPath(t *testing.T) {
 			if tc.denied && v.Message != `dangerous statement: the hand-off agent blocked the statement: "scoped by id"` {
 				t.Errorf("message = %q", v.Message)
 			}
+			if tc.denied && v.RedactedMessage != `refused by risk analysis: the hand-off agent blocked the statement: "scoped by id"` {
+				t.Errorf("redacted message = %q", v.RedactedMessage)
+			}
 			if got := ev.Stats().Calls; got != 2 {
 				t.Errorf("calls = %d, want the classification and the hand-off", got)
 			}
@@ -483,6 +486,14 @@ func assertFailSafe(t *testing.T, v policy.Verdict, rev *handoffReviewer, want, 
 	case "block":
 		if !v.Denied || !strings.Contains(v.Message, reason+", so the statement is blocked") {
 			t.Errorf("denied=%t message=%q", v.Denied, v.Message)
+		}
+		// A verdict cached from other values already denies with fixed text.
+		redacted := ""
+		if !strings.HasPrefix(v.Message, "refused by risk analysis") {
+			redacted = "refused by risk analysis: " + reason + ", so the statement is blocked"
+		}
+		if v.RedactedMessage != redacted {
+			t.Errorf("redacted message = %q, want %q", v.RedactedMessage, redacted)
 		}
 	case "require_approval":
 		if rev.filed() != 1 || !v.Denied {
@@ -806,6 +817,21 @@ func TestAHandoffDecisionIsKeyedOnWhatTheAgentRead(t *testing.T) {
 	}
 	if p.calls.Load() != 1 {
 		t.Errorf("classified %d time(s), want one: the shape cache stays shape-only", p.calls.Load())
+	}
+}
+
+func TestTheHandoffAgentReadsNoTitleWrittenForOtherValues(t *testing.T) {
+	p := &handoffProvider{replies: []decideReply{pick("block", "too wide")}}
+	p.title = "deletes customer 41"
+	ev := handoffEvaluator(t, p, analyzer.Handoff{Allowed: allFour}, withCache)
+	ev.EvaluateWith(sqlStmt("DELETE FROM customers WHERE id = 41", inspect.OpDelete, "customers"), withUser("ana@corp"))
+	v := ev.EvaluateWith(sqlStmt("DELETE FROM customers WHERE id = 42", inspect.OpDelete, "customers"), withUser("ana@corp"))
+	asks := p.asks()
+	if len(asks) != 2 || !strings.Contains(asks[0].content, "deletes customer 41") {
+		t.Fatalf("asks = %d, first content %q", len(asks), asks[0].content)
+	}
+	if strings.Contains(asks[1].content, "customer 41") || strings.Contains(v.Message, "customer 41") {
+		t.Errorf("other values read the title of id 41: content %q, message %q", asks[1].content, v.Message)
 	}
 }
 

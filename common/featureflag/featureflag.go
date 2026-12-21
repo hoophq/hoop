@@ -82,6 +82,34 @@ var catalog = map[string]Flag{
 		Stability:   StabilityExperimental,
 		Components:  []Component{ComponentAgent},
 	},
+	"experimental.postgres_connection_check": {
+		Name:        "experimental.postgres_connection_check",
+		Description: "Ends the running Postgres query when a session is killed, also for psql called from a bash runbook and for the interactive psql console. The agent adds client_connection_check_interval=1000 to PGOPTIONS of Postgres and command-line sessions. Needs PostgreSQL 14 or newer: an older server refuses the connection. Through pgbouncer the query can keep running, and a pooler that refuses startup options (such as the Neon pooled host) refuses the connection: use a direct host.",
+		Default:     false,
+		Stability:   StabilityExperimental,
+		Components:  []Component{ComponentAgent},
+	},
+	"experimental.postgres_masked_typed_placeholder": {
+		Name:        "experimental.postgres_masked_typed_placeholder",
+		Description: "On Postgres, show masked values of non-text columns as a fixed value of the column type (1970-01-01 for a date, 0 for a number, 00000000-0000-0000-0000-000000000000 for a UUID), and as NULL when the type has none. IDEs such as DBeaver cannot read a masked date and show an error.",
+		Default:     false,
+		Stability:   StabilityExperimental,
+		Components:  []Component{ComponentAgent},
+	},
+	"experimental.mssql_native_masking": {
+		Name:        "experimental.mssql_native_masking",
+		Description: "Apply Data Masking rules on native SQL Server connections (hoop connect), for IDEs such as SSMS and DBeaver, as in the Web Terminal. Text and XML values are masked with the Data Masking rules of the resource, set on it or through its Resource Roles (these rules need Microsoft Presidio or Alcatraz; with Google Cloud DLP, its configured info types are used); other column types are not changed unless experimental.mssql_masked_typed_placeholder is also on. A result with a column masking cannot read (a CLR type such as geography, an Always Encrypted column) shows an error and ends the hoop connect session, with every connection that shares it. Applies to new connections. When off, Hoop does not mask native SQL Server results; masking that SQL Server applies by itself is not affected.",
+		Default:     false,
+		Stability:   StabilityExperimental,
+		Components:  []Component{ComponentAgent},
+	},
+	"experimental.mssql_masked_typed_placeholder": {
+		Name:        "experimental.mssql_masked_typed_placeholder",
+		Description: "Needs experimental.mssql_native_masking: alone it does nothing. With it, also mask number, date, time and uniqueidentifier columns on native SQL Server connections. A masked value shows as a fixed value of the column type (0 for a number, 1970-01-01 for a date, 00000000-0000-0000-0000-000000000000 for a uniqueidentifier), so IDEs such as SSMS and DBeaver can read it. A masked bit or binary value shows as NULL. Not masked: a NOT NULL bit column, a binary value over 8000 bytes, and an int OUTPUT parameter (it can be a statement handle the IDE sends back). The other values of these columns go to the masking provider, so large results take longer: about 5 times longer in our tests. When off, native SQL Server masking covers text and XML columns only.",
+		Default:     false,
+		Stability:   StabilityExperimental,
+		Components:  []Component{ComponentAgent},
+	},
 	"experimental.db_exec_driver": {
 		Name:        "experimental.db_exec_driver",
 		Description: "Run Postgres/MySQL/MSSQL/Oracle exec commands through in-process Go database drivers instead of spawning the vendor CLI (psql/mysql/sqlcmd/sqlplus). Eliminates client meta-command shell escapes (e.g. psql \\!, sqlplus HOST) and keeps the connection credential out of any user-reachable process.",
@@ -114,6 +142,13 @@ var catalog = map[string]Flag{
 		Name:        "experimental.sidecar_session_events",
 		Description: "Record sidecar traffic as sessions: each sidecar connected to this gateway sends its audit events (session start and end, statements, guardrail violations, masking counts, errors) to POST /api/sidecars/events, and the gateway writes them to the session list, the session detail and its query list. The local audit file of the sidecar stays the record of truth; under pressure the sidecar drops the oldest events it has not sent. The copy is sent whatever the local audit file setting is. When off, the handshake does not offer the endpoint, sidecars send nothing, and the endpoint answers 412. Adds write volume to the gateway database.",
 		Default:     false,
+		Stability:   StabilityExperimental,
+		Components:  []Component{ComponentGateway},
+	},
+	"experimental.sidecar_default_masking": {
+		Name:        "experimental.sidecar_default_masking",
+		Description: "Bind Hoop's default data masking rule (emails, phone numbers, cards, bank accounts and credentials) to each new sidecar listener. When off, new listeners get no mask rule; listeners that already have the default keep it.",
+		Default:     true,
 		Stability:   StabilityExperimental,
 		Components:  []Component{ComponentGateway},
 	},
@@ -175,8 +210,8 @@ var catalog = map[string]Flag{
 	},
 	"experimental.sessions_react": {
 		Name:        "experimental.sessions_react",
-		Description: "Show the session details in the new web app, wherever they open: the Web Terminal, Runbooks, the sessions list, a /sessions/<id> link and the workflow cards. When off, the previous session details show.",
-		Default:     false,
+		Description: "Show the sessions list and the session details in the new web app, wherever they open: the Web Terminal, Runbooks, the sessions list, a /sessions/<id> link and the workflow cards. The list shows the source and the verdict of each session. When off, the previous sessions list and session details show.",
+		Default:     true,
 		Stability:   StabilityExperimental,
 		Components:  []Component{ComponentGateway},
 	},
@@ -228,74 +263,161 @@ func Lookup(name string) (Flag, bool) {
 
 // --- per-org cache used by gateway (process-local) ---
 
-var (
-	cacheMu sync.RWMutex
-	// orgID -> flagName -> enabled
-	cache = map[string]map[string]bool{}
-)
+// Cache holds each org's stored flag values in one process. The package
+// functions read and write Default; a test builds another to stand for a
+// second gateway replica.
+type Cache struct {
+	mu sync.RWMutex
+	// orgID -> flagName -> enabled. An org's map is never written in place:
+	// a writer replaces it, so a reader may keep it after RUnlock.
+	orgs map[string]map[string]bool
+	// gen counts Set and SetAll calls. See Replace.
+	gen uint64
+}
+
+// NewCache returns an empty cache: every flag reads its Default.
+func NewCache() *Cache {
+	return &Cache{orgs: map[string]map[string]bool{}}
+}
+
+var defaultCache = NewCache()
+
+// Default is the cache the gateway serves from.
+func Default() *Cache { return defaultCache }
 
 // Set updates the in-process cache for a single flag in one org.
-func Set(orgID, name string, enabled bool) {
+func Set(orgID, name string, enabled bool) { defaultCache.Set(orgID, name, enabled) }
+
+// SetAll replaces the entire flag snapshot for an org.
+func SetAll(orgID string, flags map[string]bool) { defaultCache.SetAll(orgID, flags) }
+
+// IsEnabled returns the effective value for a flag in an org.
+// Unknown flags return false and log a warning.
+func IsEnabled(orgID, name string) bool { return defaultCache.IsEnabled(orgID, name) }
+
+// SnapshotForOrg returns the effective boolean map for every catalog flag
+// in the given org. Used to populate /serverinfo and gRPC packets.
+func SnapshotForOrg(orgID string) map[string]bool { return defaultCache.SnapshotForOrg(orgID) }
+
+// Set updates a single flag in one org.
+func (c *Cache) Set(orgID, name string, enabled bool) {
 	if _, ok := catalog[name]; !ok {
 		return
 	}
-	cacheMu.Lock()
-	defer cacheMu.Unlock()
-	if cache[orgID] == nil {
-		cache[orgID] = map[string]bool{}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	flags := make(map[string]bool, len(c.orgs[orgID])+1)
+	for k, v := range c.orgs[orgID] {
+		flags[k] = v
 	}
-	cache[orgID][name] = enabled
+	flags[name] = enabled
+	c.orgs[orgID] = flags
+	c.gen++
 }
 
 // SetAll replaces the entire flag snapshot for an org.
-func SetAll(orgID string, flags map[string]bool) {
-	cacheMu.Lock()
-	defer cacheMu.Unlock()
-	filtered := make(map[string]bool, len(flags))
-	for name, enabled := range flags {
-		if _, ok := catalog[name]; ok {
-			filtered[name] = enabled
+func (c *Cache) SetAll(orgID string, flags map[string]bool) {
+	filtered := inCatalog(flags)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.orgs[orgID] = filtered
+	c.gen++
+}
+
+// Generation changes on each Set and SetAll. Read it before reading the
+// flags that Replace gets.
+func (c *Cache) Generation() uint64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.gen
+}
+
+// Replace makes snapshot (orgID -> flagName -> enabled) the whole cache, and
+// returns the orgs whose flags changed. An org absent from snapshot reads the
+// defaults. It refuses, and reports false, when a Set or SetAll ran after gen
+// was read: snapshot can be older than that write.
+func (c *Cache) Replace(gen uint64, snapshot map[string]map[string]bool) ([]string, bool) {
+	next := make(map[string]map[string]bool, len(snapshot))
+	for orgID, flags := range snapshot {
+		next[orgID] = inCatalog(flags)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gen != gen {
+		return nil, false
+	}
+	var changed []string
+	for orgID, flags := range next {
+		if !sameFlags(c.orgs[orgID], flags) {
+			changed = append(changed, orgID)
 		}
 	}
-	cache[orgID] = filtered
+	for orgID, flags := range c.orgs {
+		if _, ok := next[orgID]; !ok && len(flags) > 0 {
+			changed = append(changed, orgID)
+		}
+	}
+	c.orgs = next
+	sort.Strings(changed)
+	return changed, true
 }
 
 // IsEnabled returns the effective value for a flag in an org.
 // Unknown flags return false and log a warning.
-func IsEnabled(orgID, name string) bool {
+func (c *Cache) IsEnabled(orgID, name string) bool {
 	f, ok := catalog[name]
 	if !ok {
 		log.Warnf("featureflag: unknown flag %q, returning false", name)
 		return false
 	}
-	cacheMu.RLock()
-	orgFlags, orgOK := cache[orgID]
-	if orgOK {
-		if val, found := orgFlags[name]; found {
-			cacheMu.RUnlock()
-			return val
-		}
+	c.mu.RLock()
+	val, found := c.orgs[orgID][name]
+	c.mu.RUnlock()
+	if found {
+		return val
 	}
-	cacheMu.RUnlock()
 	return f.Default
 }
 
 // SnapshotForOrg returns the effective boolean map for every catalog flag
-// in the given org. Used to populate /serverinfo and gRPC packets.
-func SnapshotForOrg(orgID string) map[string]bool {
-	cacheMu.RLock()
-	orgFlags := cache[orgID]
-	cacheMu.RUnlock()
+// in the given org.
+func (c *Cache) SnapshotForOrg(orgID string) map[string]bool {
+	c.mu.RLock()
+	orgFlags := c.orgs[orgID]
+	c.mu.RUnlock()
 
 	snapshot := make(map[string]bool, len(catalog))
 	for name, f := range catalog {
-		if orgFlags != nil {
-			if val, found := orgFlags[name]; found {
-				snapshot[name] = val
-				continue
-			}
+		if val, found := orgFlags[name]; found {
+			snapshot[name] = val
+			continue
 		}
 		snapshot[name] = f.Default
 	}
 	return snapshot
+}
+
+// inCatalog returns the flags of flags the catalog knows.
+func inCatalog(flags map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(flags))
+	for name, enabled := range flags {
+		if _, ok := catalog[name]; ok {
+			out[name] = enabled
+		}
+	}
+	return out
+}
+
+// sameFlags compares two stored flag sets. An empty set and a nil one are
+// the same: both read the defaults.
+func sameFlags(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for name, enabled := range a {
+		if v, ok := b[name]; !ok || v != enabled {
+			return false
+		}
+	}
+	return true
 }

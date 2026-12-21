@@ -29,12 +29,30 @@ const AGENT_BINDINGS = {
   [RULE_KIND_ANALYZER]: (r) => nonEmpty(r.connection_names),
 }
 
+// Whether a masking rule says anything to the agent: entity types or custom
+// detectors. The sidecar default and the gallery templates carry none.
+export function hasMaskingAgentHalf(rule) {
+  return (
+    (rule?.supported_entity_types ?? []).some((e) => nonEmpty(e.entity_types ?? e.values)) ||
+    nonEmpty(rule?.custom_entity_types)
+  )
+}
+
 // Where a rule runs is where it is bound: agent resources, sidecar listeners, or both.
+// An analyzer rule bound to nothing yet, such as a sidecar rule saved before a
+// sidecar connects, runs where its form wrote it.
 export function ruleTraffic(kind, rule) {
   const agent = AGENT_BINDINGS[kind](rule ?? {})
   const sidecar = nonEmpty(rule?.sidecar_targets)
   if (agent && sidecar) return TRAFFIC_BOTH
-  return sidecar ? TRAFFIC_SIDECAR : TRAFFIC_AGENT
+  if (sidecar) return TRAFFIC_SIDECAR
+  if (!agent && kind === RULE_KIND_ANALYZER && ruleForm(kind, rule) === TRAFFIC_SIDECAR) return TRAFFIC_SIDECAR
+  // A masking rule bound to nothing yet with no agent half runs on sidecars
+  // only, as a gallery template added before its listeners are picked.
+  if (!agent && kind === RULE_KIND_DATAMASKING && rule?.sidecar_spec != null && !hasMaskingAgentHalf(rule)) {
+    return TRAFFIC_SIDECAR
+  }
+  return TRAFFIC_AGENT
 }
 
 // Which form edits a stored analyzer rule. A rule the agent runs opens the

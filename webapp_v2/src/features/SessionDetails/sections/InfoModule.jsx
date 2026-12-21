@@ -26,7 +26,7 @@ import { formatFullDate } from '@/utils/datetime'
 import InfoRow from '../components/InfoRow'
 import ReviewBadge from '../components/ReviewBadge'
 import SessionStatusBadge from '../components/SessionStatusBadge'
-import { executedBy } from '../sessionState'
+import { createdBy, executedBy } from '../sessionState'
 import classes from './InfoModule.module.css'
 
 // The module always shows its first three details; "See more" shows the rest.
@@ -48,7 +48,7 @@ const openInNewTab = (url) => window.open(url, '_blank', 'noopener')
 
 function LinkButton({ children, onClick }) {
   return (
-    <Button size="compact-xs" variant="light" rightSection={<ArrowUpRight size={14} />} onClick={onClick}>
+    <Button variant="secondary" size="sm" rightSection={<ArrowUpRight size={14} />} onClick={onClick}>
       {children}
     </Button>
   )
@@ -80,6 +80,7 @@ export default function InfoModule({ session }) {
   const [expanded, setExpanded] = useState(false)
   const iconOf = useConnectionIconGetter()
   const identity = identityOf(session)
+  const creator = createdBy(session)
   const icon = identity.icon ? iconOf({ subtype: session.connection_subtype }) : null
   const jiraUrl = session.integrations_metadata?.jira_issue_url
   const aiAction = session.ai_analysis?.action
@@ -103,11 +104,11 @@ export default function InfoModule({ session }) {
     </InfoRow>,
     <InfoRow key="user" icon={CircleUser} label="Created by">
       <Group gap="xs" wrap="nowrap">
-        <Avatar size={24} radius="xl" color="blue" variant="filled">
-          {initialsOf(session.user_name)}
+        <Avatar size={24} color="blue" variant="filled">
+          {initialsOf(creator)}
         </Avatar>
         <Text size="sm" fw={500}>
-          {session.user_name}
+          {creator}
         </Text>
       </Group>
     </InfoRow>,
@@ -152,7 +153,7 @@ export default function InfoModule({ session }) {
       </InfoRow>
     ),
     aiAction && (
-      <InfoRow key="ai" icon={Sparkles} label="AI Session Analyzer">
+      <InfoRow key="ai" icon={Sparkles} label="AI Analyzer">
         <Badge color={AI_ACTIONS[aiAction]?.color || 'gray'} variant="light" chip>
           {AI_ACTIONS[aiAction]?.label || aiAction}
         </Badge>
@@ -180,8 +181,8 @@ export default function InfoModule({ session }) {
           </Collapse>
           <Box className={expanded ? undefined : classes.fade}>
             <Button
-              size="compact-xs"
               variant="subtle"
+              size="sm"
               rightSection={expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
               onClick={() => setExpanded((v) => !v)}
               aria-expanded={expanded}

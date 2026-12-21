@@ -10,11 +10,29 @@
    - the focus swap (--input-bd: var(--input-bd-focus)) is declared on the
      inner input element, not the wrapper, so it is unaffected either way */
 .wrapper[data-variant='default']:not([data-error]) {
-  --input-bd: var(--mantine-color-gray-2);
+  --input-bd: var(--mantine-color-gray-4);
 }
 
 /* Mantine's --input-bg is theme.white (#FCFCFD) — the page background.
    Not error-scoped: the surface is the same in the error state. */
 .wrapper[data-variant='default'] {
   --input-bg: var(--hoop-surface-raised);
+}
+
+/* Focus: the border takes the action color (Mantine) and a soft ring
+   (--hoop-focus-ring) grows around the field, so the field you type in is
+   plain to see. Corners: components/Input/theme.js. */
+.input {
+  transition: box-shadow var(--hoop-motion-field) var(--hoop-ease);
+}
+
+.input:focus,
+.input:focus-within {
+  box-shadow: 0 0 0 var(--hoop-focus-ring) var(--mantine-primary-color-light);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .input {
+    transition: none;
+  }
 }

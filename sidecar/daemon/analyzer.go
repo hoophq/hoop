@@ -188,7 +188,8 @@ type AnalyzerConfig struct {
 	CredentialsFile string `json:"credentials_file,omitempty"`
 
 	// Extra carries provider-specific settings: Vertex's project, region
-	// and publisher; Gemini's api; the thinking and labels keys.
+	// and publisher; Gemini's api; Claude's effort; the thinking and labels
+	// keys.
 	Extra ProviderExtra `json:"extra,omitempty"`
 
 	// Prompt replaces the built-in risk guidance for every ai_analysis rule
@@ -610,6 +611,9 @@ type LaneAnalyzerConfig struct {
 	RateLimit     *AnalyzerRateLimitConfig `json:"rate_limit,omitempty" cap:"analyzer_rate_limit"`
 	Cache         *AnalyzerCacheConfig     `json:"cache,omitempty"`
 
+	// A lane whose codec has no check accepts it and does nothing.
+	ResourceCheck bool `json:"resource_check,omitempty" cap:"analyzer_resource_check"`
+
 	// ai is the block's AI rule options resolved against rule_library,
 	// set by buildLanes on its own copy of the block. Not a config key.
 	ai *laneAIRules
@@ -1004,6 +1008,30 @@ func (ac *analyzerDeps) rateLimitLog(name string) func(limited bool, refused int
 	}
 }
 
+func (ac *analyzerDeps) resourceCheckLog(name string) func(analyzer.ResourceCheckEvent) {
+	if ac.log == nil {
+		return nil
+	}
+	log := ac.log.With("analyzer", name)
+	return func(ev analyzer.ResourceCheckEvent) {
+		attrs := []any{"duration", ev.Duration.Round(time.Millisecond).String(), "tables", ev.Tables, "plan", ev.Plan}
+		switch {
+		case errors.Is(ev.Err, policy.ErrCheckNotReady):
+			log.Debug("resource check skipped; cached facts only", append(attrs, "reason", ev.Err.Error())...)
+		case errors.Is(ev.Err, policy.ErrCheckCancelled):
+			log.Info("resource check cancelled", append(attrs, "tables_error", ev.TablesErr, "plan_error", ev.PlanErr)...)
+		case ev.Err != nil:
+			log.Info("resource check failed; classified without it", append(attrs, "error", ev.Err.Error())...)
+		case ev.Refused:
+			log.Debug("resource check skipped; no plan", append(attrs, "plan_error", ev.PlanErr)...)
+		case ev.TablesErr != "" || ev.PlanErr != "":
+			log.Info("resource check incomplete", append(attrs, "tables_error", ev.TablesErr, "plan_error", ev.PlanErr)...)
+		default:
+			log.Debug("resource check", attrs...)
+		}
+	}
+}
+
 // reviewerFor returns the backend this lane holds statements against for human
 // approval, or nil when nothing should be filed. The approval agent decides
 // in the sidecar and files nothing.
@@ -1021,10 +1049,14 @@ func (ac *analyzerDeps) rateLimitLog(name string) func(limited bool, refused int
 //     every -validate run outside a terminal.
 //
 // The plane is asked first: a process connected to one files there even when
-// a local reviewer is linked, so its approvers are never bypassed.
+// a local reviewer is linked, so its approvers are never bypassed. The one
+// exception is WithLocalReviewerFirst, which only the CLI's demo passes.
 func (ac *analyzerDeps) reviewerFor(listener string, la *LaneAnalyzerConfig, observing bool) analyzer.Reviewer {
 	if ac == nil || la == nil || observing {
 		return nil
+	}
+	if ac.filesLocally(listener) && humanHolds(la) {
+		return ac.local(listener)
 	}
 	if ac.cp != nil {
 		if !humanHolds(la) || ruleHolds(la) && la.ApprovalRule == "" {
@@ -1037,6 +1069,15 @@ func (ac *analyzerDeps) reviewerFor(listener string, la *LaneAnalyzerConfig, obs
 		return ac.local(listener)
 	}
 	return nil
+}
+
+// filesLocally reports a listener whose human holds go to the local reviewer
+// although a plane is configured: one WithLocalReviewerFirst named, while the
+// lanes come from the local file. A plane that serves the lanes keeps its
+// approvers, whatever the listener is called. lanesFromPlane is set at setup
+// and moved by every takeover or handover, so it is the owner of now.
+func (ac *analyzerDeps) filesLocally(listener string) bool {
+	return ac != nil && ac.local != nil && !ac.lanesFromPlane && slices.Contains(ac.localFirst, listener)
 }
 
 // budget key prefixes. The map in analyzerDeps is process-wide and keyed by
@@ -1239,11 +1280,15 @@ func buildAnalyzerEvaluator(
 		ReviewMode:    la.ReviewMode,
 		MatchIgnore:   la.MatchIgnore,
 		ReturnNext:    returnNext(ac.mcp),
+
+		ResourceCheck:   la.ResourceCheck,
+		OnResourceCheck: ac.resourceCheckLog(name),
 	}
 	switch {
 	case la.ai != nil:
 		acfg.Rules = la.ai.levels
 		acfg.CompileGuardrail = la.ai.compileGuardrail
+		acfg.CompileLibraryGuardrail = la.ai.compileLibrary
 		acfg.CompileMask = la.ai.compileMask
 		acfg.OnRuleInvalid = la.ai.onInvalid
 	case len(la.aiRuleLevels()) > 0:
@@ -1347,13 +1392,16 @@ func setupAnalyzer(cfg *Config, det Plugin) (*analyzerDeps, error) {
 		return nil, err
 	}
 	return &analyzerDeps{
-		cfg:      a,
-		provider: provider,
-		cp:       cfg.cp,
-		local:    cfg.localReviewer,
-		det:      det,
-		mcp:      cfg.MCP != nil,
-		metrics:  newAnalyzerMetrics(a.providerName(), a.modelName()),
+		cfg:        a,
+		provider:   provider,
+		cp:         cfg.cp,
+		local:      cfg.localReviewer,
+		localFirst: cfg.localReviewerFirst,
+		// The boot owner; a reload moves it (applyOwned).
+		lanesFromPlane: cfg.cp != nil && !cfg.cp.diskMode,
+		det:            det,
+		mcp:            cfg.MCP != nil,
+		metrics:        newAnalyzerMetrics(a.providerName(), a.modelName()),
 	}, nil
 }
 
@@ -1456,11 +1504,16 @@ const refuseSentinel = analyzer.RefuseSentinel
 // nothing: the exact failure the pii-entity check exists to prevent, applied
 // to a feature that also costs money when it does fire.
 //
-// lc is read only by ValidateHoldOnLane: the analyzer block cannot see which
-// lane it is on. A hold's OTHER prerequisite, a control plane to file with,
-// is checked in buildLanes; see holdRefusal.
+// lc is read by ValidateHoldOnLane and for the resource patterns the lane can
+// reach: the analyzer block cannot see which lane it is on. A hold's OTHER
+// prerequisite, a control plane to file with, is checked in buildLanes; see
+// holdRefusal.
+//
+// served is a document the control plane served: a resource pattern no
+// request can reach is not refused there, buildLanes warns about it
+// (servedScopeNotes).
 func validateLaneAnalysis(rules []policy.Rule, la *LaneAnalyzerConfig,
-	cfg *AnalyzerConfig, opa *OPAConfig, lane string, lc ListenerConfig) []string {
+	cfg *AnalyzerConfig, opa *OPAConfig, lane string, lc ListenerConfig, served bool) []string {
 	gated := opa.enabled() && opa.Gate
 
 	if len(rules) == 0 && la == nil {
@@ -1485,6 +1538,9 @@ func validateLaneAnalysis(rules []policy.Rule, la *LaneAnalyzerConfig,
 		// a local reviewer will receive the review (holdRefusal).
 		problems = append(problems, validateLaneBlock(la, lane, false)...)
 		problems = append(problems, validateGatedExclude(la.Trigger, gated, lane+": analyzer block")...)
+		if !served {
+			problems = append(problems, scopePatternProblems(la, lc, lane+": analyzer block")...)
+		}
 		problems = append(problems, ValidateHoldOnLane(la, lc, lane+": analyzer block")...)
 		// Only where the block names a rate: otherwise the effective one
 		// is the top level's, which AnalyzerConfig.validate already said.
@@ -1515,6 +1571,9 @@ func validateLaneAnalysis(rules []policy.Rule, la *LaneAnalyzerConfig,
 		problems = append(problems, validateRiskActions(
 			r.HighRisk, r.MediumRisk, r.LowRisk, where)...)
 		problems = append(problems, validateTriggerItems(r.Trigger, where)...)
+		if !served {
+			problems = append(problems, triggerPatternProblems(r.Trigger, laneScopeReach(lc), where)...)
+		}
 		problems = append(problems, validateGatedExclude(r.Trigger, gated, where)...)
 		problems = append(problems, refuseRuleFormHold(
 			r.HighRisk, r.MediumRisk, r.LowRisk, where)...)
@@ -1584,13 +1643,18 @@ func refuseRuleFormHandoff(high, medium, low, where string) []string {
 // analyzer section, the lane's OPA settings and the deprecated ai_analysis
 // rules; none of those is distributed, and it would refuse over their absence
 // a block the control plane composes correctly.
+//
+// The lane is not known here, so the resource patterns are checked with the
+// reach of an http lane; ValidateLaneTriggers adds what a grpc or spanner
+// lane refuses on top.
 func ValidateLaneAnalyzerBlock(la *LaneAnalyzerConfig, lane string) []string {
 	if la == nil {
 		return nil
 	}
 	// The plane files a held level with no approvers entry under a rule,
 	// so such a hold there must name one.
-	return validateLaneBlock(la, lane, true)
+	problems := validateLaneBlock(la, lane, true)
+	return append(problems, patternProblems(scopePatterns(la, lane+": analyzer block"), policy.ReachNormalized)...)
 }
 
 // ValidateHoldOnLane is the half of a hold only the lane answers.
@@ -1785,8 +1849,9 @@ func (la *LaneAnalyzerConfig) reserves() bool {
 //
 // It also refuses an item operation no codec reports: a typo there matches
 // nothing, so its condition never classifies or never excludes. The flat
-// lists keep their old, unchecked reading, because a deployed config may
-// carry a value that would now refuse to load.
+// operations list keeps its old, unchecked reading, because a deployed config
+// may carry a value that would now refuse to load. Resource patterns are
+// triggerPatternProblems'.
 func validateTriggerItems(t *policy.AITrigger, where string) []string {
 	if t == nil {
 		return nil
@@ -1827,8 +1892,9 @@ func validateGatedExclude(t *policy.AITrigger, gated bool, where string) []strin
 }
 
 // ValidateLaneTriggers runs the trigger checks that need a lane's RESOLVED
-// OPA settings, over a whole document: exclude with nothing else to narrow on
-// a gated lane. The lane may inherit opa.gate from the top level.
+// settings, over a whole document: exclude with nothing else to narrow on a
+// gated lane, where the lane may inherit opa.gate from the top level, and a
+// trigger or match_ignore resource pattern the lane's protocol cannot reach.
 //
 // Exported for the control plane. A rule is valid alone and the listener it
 // binds to decides whether the lane is gated; served unchecked, the sidecar
@@ -1839,13 +1905,15 @@ func ValidateLaneTriggers(cfg Config) []string {
 		gc, opa, _ := cfg.resolve(lc)
 		gated := opa.enabled() && opa.Gate
 		if lc.Analyzer != nil {
-			problems = append(problems, validateGatedExclude(
-				lc.Analyzer.Trigger, gated, lc.Name+": analyzer block")...)
+			where := lc.Name + ": analyzer block"
+			problems = append(problems, validateGatedExclude(lc.Analyzer.Trigger, gated, where)...)
+			problems = append(problems, validateScopeOnLane(lc.Analyzer, lc, where)...)
 		}
 		for _, r := range gc.Rules {
 			if r.Type == policy.MatchAIAnalysis {
-				problems = append(problems, validateGatedExclude(r.Trigger, gated,
-					fmt.Sprintf("%s: ai_analysis rule %q", lc.Name, r.Name))...)
+				where := fmt.Sprintf("%s: ai_analysis rule %q", lc.Name, r.Name)
+				problems = append(problems, validateGatedExclude(r.Trigger, gated, where)...)
+				problems = append(problems, validateTriggerOnLane(r.Trigger, lc, where)...)
 			}
 		}
 	}

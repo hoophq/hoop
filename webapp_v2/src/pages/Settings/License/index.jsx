@@ -1,19 +1,12 @@
 import { useState, useEffect } from 'react'
-import {
-  Alert,
-  Anchor,
-  Button,
-  Group,
-  JsonInput,
-  Stack,
-  Text,
-  TextInput,
-  Title,
-} from '@mantine/core'
+import { Anchor, Group, JsonInput, Stack, Text, Title } from '@mantine/core'
+import Alert from '@/components/Alert'
+import Button from '@/components/Button'
+import TextInput from '@/components/TextInput'
 import { AlertCircle } from 'lucide-react'
 import { useUserStore } from '@/stores/useUserStore'
 import PageLoader from '@/components/PageLoader'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import licenseService from '@/services/license'
 import authService from '@/services/auth'
 import { docsUrl } from '@/utils/docsUrl'
@@ -24,6 +17,7 @@ import { openSupport } from '@/utils/support'
 // Wider than the global banner's 30 days: renewal happens here.
 const EXPIRATION_WARNING_DAYS = 90
 const SUPPORT_MESSAGE = 'I want to renew my hoop license'
+const HELP_URL = 'https://help.hoop.dev/'
 
 function licenseTypeLabel(type) {
   if (type === 'enterprise') return 'Enterprise License'
@@ -94,7 +88,7 @@ function SettingsLicense() {
     setSaving(true)
     try {
       await licenseService.update(parsed)
-      showSnackbar({ level: 'success', text: 'License updated successfully' })
+      showSnackbar({ level: 'success', text: 'License updated.' })
       const [updated, serverInfo] = await Promise.all([licenseService.getInfo(), authService.getServerInfo()])
       setLicenseInfo(updated)
       setServerInfo(serverInfo)
@@ -111,18 +105,17 @@ function SettingsLicense() {
   return (
     <Stack gap={0}>
       <Group justify="space-between" align="flex-start" mb="xxxlAlt">
-        <Stack gap="xs">
+        <Stack gap="sm">
           <Title order={1}>License</Title>
-          <Text size="lg" c="dimmed">
+          <Text size="md" c="dimmed">
             View and manage your organization's license.
           </Text>
         </Stack>
         <Group gap="md">
           <Button
             variant="subtle"
-            color="gray"
             component="a"
-            href="https://help.hoop.dev/"
+            href={HELP_URL}
             target="_blank"
             rel="noopener noreferrer"
           >
@@ -155,46 +148,46 @@ function SettingsLicense() {
       )}
 
       <Stack gap="xl">
-        <Table>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Type</Table.Th>
-              <Table.Th>Issued</Table.Th>
-              <Table.Th>Expiration</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            <Table.Tr>
-              <Table.Td>{licenseTypeLabel(licenseInfo?.type)}</Table.Td>
-              <Table.Td>{formatLicenseDate(licenseInfo?.issued_at)}</Table.Td>
-              <Table.Td>
+        <SimpleTable legacyStandalone>
+          <SimpleTable.Thead>
+            <SimpleTable.Tr>
+              <SimpleTable.Th>Type</SimpleTable.Th>
+              <SimpleTable.Th>Issued</SimpleTable.Th>
+              <SimpleTable.Th>Expiration</SimpleTable.Th>
+            </SimpleTable.Tr>
+          </SimpleTable.Thead>
+          <SimpleTable.Tbody>
+            <SimpleTable.Tr>
+              <SimpleTable.Td>{licenseTypeLabel(licenseInfo?.type)}</SimpleTable.Td>
+              <SimpleTable.Td>{formatLicenseDate(licenseInfo?.issued_at)}</SimpleTable.Td>
+              <SimpleTable.Td>
                 {licenseInfo?.type === 'oss' ? (
                   <Text size="xs" c="dimmed">N/A</Text>
                 ) : (
                   formatLicenseDate(licenseInfo?.expire_at)
                 )}
-              </Table.Td>
-            </Table.Tr>
-          </Table.Tbody>
-        </Table>
+              </SimpleTable.Td>
+            </SimpleTable.Tr>
+          </SimpleTable.Tbody>
+        </SimpleTable>
 
         <Stack gap="xs">
           <Title order={4}>License Details</Title>
-          <Table>
-            <Table.Tbody>
-              <Table.Tr>
-                <Table.Th w="30%">Verified Hostname</Table.Th>
-                <Table.Td>{licenseInfo?.verified_host}</Table.Td>
-              </Table.Tr>
-              <Table.Tr>
-                <Table.Th>Enterprise License</Table.Th>
-                <Table.Td>
+          <SimpleTable legacyStandalone>
+            <SimpleTable.Tbody>
+              <SimpleTable.Tr>
+                <SimpleTable.Th w="30%">Verified Hostname</SimpleTable.Th>
+                <SimpleTable.Td>{licenseInfo?.verified_host}</SimpleTable.Td>
+              </SimpleTable.Tr>
+              <SimpleTable.Tr>
+                <SimpleTable.Th>Enterprise License</SimpleTable.Th>
+                <SimpleTable.Td>
                   {licenseInfo?.key_id || <Text size="xs" c="dimmed">N/A</Text>}
-                </Table.Td>
-              </Table.Tr>
-              <Table.Tr>
-                <Table.Th>License Key</Table.Th>
-                <Table.Td>
+                </SimpleTable.Td>
+              </SimpleTable.Tr>
+              <SimpleTable.Tr>
+                <SimpleTable.Th>License Key</SimpleTable.Th>
+                <SimpleTable.Td>
                   {disableInput ? (
                     <TextInput value="•••••••••••••••••" disabled />
                   ) : (
@@ -208,10 +201,10 @@ function SettingsLicense() {
                       minRows={4}
                     />
                   )}
-                </Table.Td>
-              </Table.Tr>
-            </Table.Tbody>
-          </Table>
+                </SimpleTable.Td>
+              </SimpleTable.Tr>
+            </SimpleTable.Tbody>
+          </SimpleTable>
         </Stack>
 
         <Text size="xs" c="dimmed" ta="center">
@@ -220,7 +213,7 @@ function SettingsLicense() {
             License Management documentation
           </Anchor>
           {' '}or{' '}
-          <Anchor href="https://help.hoop.dev/" target="_blank" size="xs">
+          <Anchor href={HELP_URL} target="_blank" rel="noopener noreferrer" size="xs">
             contact us
           </Anchor>
           .

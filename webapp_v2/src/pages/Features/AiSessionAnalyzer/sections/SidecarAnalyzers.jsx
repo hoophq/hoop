@@ -4,7 +4,7 @@ import { Anchor, Text } from '@mantine/core'
 import Badge from '@/components/Badge'
 import PageLoader from '@/components/PageLoader'
 import SectionRow from '@/components/SectionRow'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import { SidecarStatusBadge } from '@/pages/Sidecars/components/SidecarDetails'
 import { analyzerLabel, usesConfigFile } from '@/pages/Sidecars/config'
 import { useSidecarStore } from '@/stores/useSidecarStore'
@@ -62,42 +62,42 @@ export default function SidecarAnalyzers() {
     )
   } else {
     body = (
-      <Table scrollable>
-        <Table.Thead>
-          <Table.Tr>
-            <Table.Th>Sidecar</Table.Th>
-            <Table.Th>Status</Table.Th>
-            <Table.Th>Source</Table.Th>
-            <Table.Th>Model</Table.Th>
-            <Table.Th>Rules</Table.Th>
-          </Table.Tr>
-        </Table.Thead>
-        <Table.Tbody>
+      <SimpleTable legacyStandalone scrollable>
+        <SimpleTable.Thead>
+          <SimpleTable.Tr>
+            <SimpleTable.Th>Sidecar</SimpleTable.Th>
+            <SimpleTable.Th>Status</SimpleTable.Th>
+            <SimpleTable.Th>Source</SimpleTable.Th>
+            <SimpleTable.Th>Model</SimpleTable.Th>
+            <SimpleTable.Th>Rules</SimpleTable.Th>
+          </SimpleTable.Tr>
+        </SimpleTable.Thead>
+        <SimpleTable.Tbody>
           {sidecars.map((sidecar) => (
-            <Table.Tr key={sidecar.id}>
-              <Table.Td>
+            <SimpleTable.Tr key={sidecar.id}>
+              <SimpleTable.Td>
                 <Anchor component={Link} to={`/sidecars/${encodeURIComponent(sidecar.id)}`} size="sm" fw={500}>
                   {sidecar.name}
                 </Anchor>
-              </Table.Td>
-              <Table.Td>
+              </SimpleTable.Td>
+              <SimpleTable.Td>
                 <SidecarStatusBadge sidecar={sidecar} />
-              </Table.Td>
-              <Table.Td>
-                <Badge variant="light" color={usesConfigFile(sidecar) ? 'gray' : 'blue'} fullLabel>
+              </SimpleTable.Td>
+              <SimpleTable.Td>
+                <Badge variant="light" color="gray" fullLabel>
                   {usesConfigFile(sidecar) ? 'Config file' : 'Hoop'}
                 </Badge>
-              </Table.Td>
-              <Table.Td>
+              </SimpleTable.Td>
+              <SimpleTable.Td>
                 <Model sidecar={sidecar} />
-              </Table.Td>
-              <Table.Td>
+              </SimpleTable.Td>
+              <SimpleTable.Td>
                 <Rules sidecar={sidecar} />
-              </Table.Td>
-            </Table.Tr>
+              </SimpleTable.Td>
+            </SimpleTable.Tr>
           ))}
-        </Table.Tbody>
-      </Table>
+        </SimpleTable.Tbody>
+      </SimpleTable>
     )
   }
 

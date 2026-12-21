@@ -10,10 +10,10 @@
   min-height: var(--hoop-control-height-md);
   background: var(--mantine-color-white);
   color: var(--mantine-color-text);
-  border: 1px solid var(--mantine-color-gray-2);
+  border: 1px solid var(--mantine-color-gray-4);
   border-right: 0;
-  border-top-left-radius: var(--mantine-radius-md);
-  border-bottom-left-radius: var(--mantine-radius-md);
+  border-top-left-radius: var(--hoop-field-radius);
+  border-bottom-left-radius: var(--hoop-field-radius);
   cursor: pointer;
   user-select: none;
   white-space: nowrap;
@@ -35,7 +35,7 @@
 
 .pickerSibling:hover {
   background: var(--mantine-color-gray-0);
-  border-color: var(--mantine-color-gray-3);
+  border-color: var(--mantine-color-gray-5);
 }
 
 .pickerSibling:focus-visible {

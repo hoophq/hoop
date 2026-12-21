@@ -27,7 +27,6 @@
    [webapp.resources.federation.subs]
    [webapp.webclient.components.execution-requirements-callout :as mandatory-metadata-callout]
    [webapp.webclient.components.federation-connect-callout :as federation-connect-callout]
-   [webapp.features.promotion :as promotion]
    [webapp.formatters :as formatters]
    [webapp.parallel-mode.components.execution-summary.main :as execution-summary]
    [webapp.parallel-mode.components.modal.main :as parallel-mode-modal]
@@ -235,7 +234,6 @@
         banner-dismissed? (rf/subscribe [:primary-connection/execution-requirements-callout-dismissed?])
         active-panel (rf/subscribe [:webclient->active-panel])
         parallel-mode-active? (rf/subscribe [:parallel-mode/is-active?])
-        parallel-mode-promotion-seen (rf/subscribe [:parallel-mode/promotion-seen])
         script-response (rf/subscribe [:editor-plugin->script])
         role-has-rule? (rf/subscribe [:ai-session-analyzer/role-has-rule?])
 
@@ -365,10 +363,6 @@
           (and (empty? (:results @db-connections))
                (not (:loading @db-connections)))
           [quickstart/main]
-
-          (not @parallel-mode-promotion-seen)
-          [:> Box {:class "bg-gray-1 h-full"}
-           [promotion/parallel-mode-promotion {:mode :empty-state}]]
 
           :else
           [:<>

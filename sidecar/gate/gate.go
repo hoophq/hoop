@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"sort"
 	"sync"
 
@@ -153,6 +154,16 @@ type Duplex interface {
 	Duplex()
 }
 
+type ResourceChecker interface {
+	NewResourceCheck() inspect.ResourceCheck
+}
+
+// SidePath gives the response to resp, never to the client. cancel goes on a
+// new upstream connection after ctx ends.
+type SidePath interface {
+	Exchange(ctx context.Context, req []byte, resp inspect.CheckResponse, cancel []byte) error
+}
+
 // StreamFilter transforms connection bytes before either inspection or
 // forwarding. It is for negotiation fields that decide every later packet's
 // layout: ClickHouse clamps both advertised revisions here so the peers and
@@ -202,6 +213,15 @@ type reassemblySizer interface {
 // message is never empty: the gate substitutes the generic text first.
 type DenyFramer interface {
 	DenyFrame(dir inspect.Direction, message string) []byte
+}
+
+// LoginTerminator is a client codec whose Filter terminated the login
+// itself (ClickHouse: the single cleartext Hello). Once the first client
+// Filter call returns bytes, the gate reads it one time and adopts the
+// login user and metadata before any statement is judged. ok is false
+// while the login is still pending or when the lane passes it through.
+type LoginTerminator interface {
+	Login() (user string, metadata map[string]string, ok bool)
 }
 
 // Labeled names the protocol for a human. The control-plane listener form
@@ -396,6 +416,9 @@ const (
 	// SourcePlacement is a request refused because it carried a credential
 	// outside the header that credential belongs in.
 	SourcePlacement = "placement"
+	// SourceCredential is a login or a request refused because the lane
+	// presented no upstream credential for it.
+	SourceCredential = "credential"
 )
 
 // Decision is the answer for one chunk of bytes.
@@ -409,6 +432,10 @@ type Decision struct {
 	// ErrorResponse, an HTTP 403 body). A denial the user cannot read turns
 	// into a support ticket.
 	Message string
+
+	// Detail reaches the end user after Message. The audit trail and the
+	// log never carry it.
+	Detail string
 
 	// Rule identifies the policy rule that denied.
 	Rule string
@@ -507,6 +534,10 @@ type Gate struct {
 	// holdRequests is set when the client codec is a RequestHolder.
 	holdRequests bool
 
+	// login is the client codec when it terminates the login in its
+	// Filter; cleared once its login user has been adopted.
+	login LoginTerminator
+
 	// mu guards the counters, which Close reads while a data-path goroutine
 	// may still be incrementing them, and the exchange state below, which
 	// the two pump goroutines of a byte-path gate write from opposite
@@ -594,6 +625,12 @@ type Gate struct {
 	respBytes   int
 	// httpOpen counts forwarded http requests with no final response.
 	httpOpen int
+
+	// Both are set before the pumps start.
+	check inspect.ResourceCheck
+	side  SidePath
+
+	conn policy.ConnState
 }
 
 // New builds a Gate for a session.
@@ -684,6 +721,12 @@ func New(sess *session.Session, cfg Config) (*Gate, error) {
 		g.serverFilter = filter
 	}
 	_, g.holdRequests = clientCodec.(RequestHolder)
+	if rc, ok := clientCodec.(ResourceChecker); ok && policy.UsesResourceCheck(cfg.Policy) {
+		g.check = rc.NewResourceCheck()
+	}
+	if lt, ok := clientCodec.(LoginTerminator); ok {
+		g.login = lt
+	}
 	// Discover the re-framing capability once, so the data path does not
 	// type-assert per packet. MaskSupported asks the registry's codec for
 	// it at load; this asks the codec actually built, because a
@@ -792,6 +835,24 @@ func (g *Gate) Adopt(subject string, metadata map[string]string) error {
 	return nil
 }
 
+// RefuseLogin records a login the lane refused before any statement: one
+// violation under rule "credential" for the running session, which the
+// caller has started and closes afterwards. user is the login user the
+// client named; it rides as statement metadata.
+func (g *Gate) RefuseLogin(ctx context.Context, user, message string) Decision {
+	stmt := inspect.Statement{
+		Protocol:  g.cfg.Protocol,
+		Direction: inspect.FromClient,
+		Operation: inspect.OpOther,
+		Text:      "login",
+	}
+	if user != "" {
+		stmt.Metadata = map[string]string{"login.user": user}
+	}
+
+	return *g.refuse(ctx, stmt, g.session().Identity, "credential", SourceCredential, message)
+}
+
 // Start records the session-start event. Calling it is optional but makes an
 // abandoned connection visible in the audit trail; without it a session that
 // never issues a statement leaves no record.
@@ -825,8 +886,17 @@ func (g *Gate) Start(ctx context.Context) error {
 // message leaves with the call that completes it; on any other codec the
 // Payload is the bytes as they arrived.
 func (g *Gate) Request(ctx context.Context, data []byte) Decision {
-	return g.inspect(ctx, inspect.FromClient, data)
+	d := g.inspect(ctx, inspect.FromClient, data)
+	if g.check != nil && d.Allowed && len(d.Reply) == 0 {
+		g.check.Observe(inspect.FromClient, d.Payload)
+	}
+	return d
 }
+
+// AttachSidePath must be called before the first Request.
+func (g *Gate) AttachSidePath(sp SidePath) { g.side = sp }
+
+func (g *Gate) HasResourceCheck() bool { return g.check != nil }
 
 // Response inspects bytes travelling upstream -> client.
 //
@@ -835,6 +905,9 @@ func (g *Gate) Request(ctx context.Context, data []byte) Decision {
 // result set touching a protected column, and the caller must honor the
 // denial instead of forwarding what it already has in hand.
 func (g *Gate) Response(ctx context.Context, data []byte) Decision {
+	if g.check != nil {
+		g.check.Observe(inspect.FromServer, data)
+	}
 	return g.inspect(ctx, inspect.FromServer, data)
 }
 
@@ -1004,6 +1077,7 @@ func (g *Gate) EndOfStream() Decision {
 		if j.denied {
 			d.Allowed = false
 			d.Message = j.message
+			d.Detail = j.detail
 			d.Rule = j.rule
 			d.Review = j.review
 			denied := stmt
@@ -1043,6 +1117,17 @@ func (g *Gate) inspect(ctx context.Context, dir inspect.Direction, data []byte) 
 			r := g.refuseAs(ctx, stmt, session.Identity{PeerAddr: g.session().Identity.PeerAddr}, refusal.Error())
 			return *r
 		}
+		var swap *inspect.SwapRefusal
+		if errors.As(err, &swap) {
+			// The lane presented no upstream credential, so nothing was
+			// forwarded. Filed under the running session, rule "credential".
+			stmt := inspect.Statement{Protocol: g.cfg.Protocol, Direction: dir, Text: swap.Request}
+			if swap.User != "" {
+				stmt.Metadata = map[string]string{"login.user": swap.User}
+			}
+
+			return *g.refuse(ctx, stmt, g.session().Identity, "credential", SourceCredential, swap.Error())
+		}
 		var placed *inspect.PlacementRefusal
 		if errors.As(err, &placed) {
 			// Recorded as a caller refusal is, with its redacted request
@@ -1067,6 +1152,18 @@ func (g *Gate) inspect(ctx context.Context, dir inspect.Direction, data []byte) 
 			return d
 		}
 		data = filtered
+		if g.login != nil && dir == inspect.FromClient && len(data) > 0 {
+			if user, md, ok := g.login.Login(); ok {
+				g.login = nil
+				if err := g.Adopt(user, md); err != nil {
+					d.Allowed = false
+					d.Rule = "login"
+					d.Message = err.Error()
+					d.Err = err
+					return d
+				}
+			}
+		}
 	}
 	d.Payload = data
 
@@ -1108,6 +1205,9 @@ func (g *Gate) inspect(ctx context.Context, dir inspect.Direction, data []byte) 
 		d.Payload = ready
 	}
 	d.Statements = stmts
+	if r, ok := g.check.(inspect.ChunkStopper); ok && dir == inspect.FromClient && len(stmts) > 1 && slices.ContainsFunc(stmts, r.StopsChunkCheck) {
+		ctx = context.WithValue(ctx, chunkSkipsKey{}, true)
+	}
 
 	// Lift every request's credential off its statement before anything
 	// else can read it, including the error path below and a denial that
@@ -1338,6 +1438,7 @@ func (g *Gate) joinJudgment(ctx context.Context, d *Decision, stmt inspect.State
 	}
 	d.Allowed = false
 	d.Message = j.message
+	d.Detail = j.detail
 	d.Rule = j.rule
 	d.Review = j.review
 	denied := stmt
@@ -1352,6 +1453,7 @@ type judgment struct {
 	denied  bool
 	rule    string
 	message string
+	detail  string
 	review  *policy.Review
 
 	// err carries the non-fatal failures (a failed audit write under
@@ -1403,6 +1505,7 @@ func (g *Gate) judge(ctx context.Context, stmt inspect.Statement, requests int) 
 
 	ev := audit.StatementEvent(
 		g.session(), stmt, !verdict.Denied, verdict.Rule, verdict.Message)
+	ev.SetRedactedMessage(verdict.RedactedMessage)
 	// An evaluator's annotations (the AI analyzer's risk level) ride
 	// onto the event here rather than through StatementEvent, because
 	// they belong to the VERDICT and not to the statement: the same
@@ -1461,6 +1564,7 @@ func (g *Gate) judge(ctx context.Context, stmt inspect.Statement, requests int) 
 		denied:  verdict.Denied,
 		rule:    verdict.Rule,
 		message: verdict.Message,
+		detail:  verdict.Detail,
 		review:  verdict.Review,
 		err:     errors.Join(auditErr, verdict.Err),
 	}
@@ -1533,12 +1637,33 @@ func (g *Gate) EvaluateStatement(ctx context.Context, stmt inspect.Statement) De
 	d := Decision{Allowed: !j.denied, Statements: stmts, Err: j.err}
 	if j.denied {
 		d.Message = j.message
+		d.Detail = j.detail
 		d.Rule = j.rule
 		d.Review = j.review
 		denied := stmt
 		d.DeniedStatement = &denied
 	}
 	return d
+}
+
+// Refuse denies stmt for a reason the caller decided before any policy
+// could: a unit it cannot inspect whole, which no rule may release. The
+// denial is recorded and counted under source in the running session, as
+// a policy denial is.
+//
+// The refusal ends the call with the sidecar's own status, so it spends the
+// approvals the call still holds, in either direction, and never gives them
+// back. A request refusal says nothing of what the upstream did with the
+// requests before it, as for a request EvaluateStatement denies; a response
+// refusal comes after the upstream answered.
+//
+// Built for a statement gate. The caller MUST NOT forward the unit. The
+// refusal stands when the audit write fails; Err then carries the failure.
+func (g *Gate) Refuse(ctx context.Context, stmt inspect.Statement, rule, source, message string) Decision {
+	d := g.refuse(ctx, stmt, g.session().Identity, rule, source, message)
+	g.settleUnanswered(ctx)
+	d.Statements = []inspect.Statement{stmt}
+	return *d
 }
 
 // Masker returns the masker this gate was configured with, nil when masking
@@ -1817,7 +1942,10 @@ func (g *Gate) evaluate(ctx context.Context, stmt inspect.Statement) (policy.Ver
 	if !ok {
 		return g.policy.Evaluate(stmt), nil
 	}
-	ec := &policy.EvalContext{Context: g.policyContext(), ConnCtx: ctx, Telemetry: g.stageRecorder()}
+	ec := &policy.EvalContext{Context: g.policyContext(), ConnCtx: ctx, Telemetry: g.stageRecorder(), Conn: &g.conn}
+	if g.check != nil && g.side != nil {
+		ec.ResourceCheck = resourceCheck{check: g.check, side: g.side, skip: chunkSkips(ctx)}
+	}
 	g.seedExchange(stmt, ec)
 	v := ce.EvaluateWith(stmt, ec)
 	g.recordExchange(stmt, ec, &v)

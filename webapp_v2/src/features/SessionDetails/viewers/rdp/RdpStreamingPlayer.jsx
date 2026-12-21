@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Box, Group, Loader, Paper, Text } from '@mantine/core'
+import { Box, Group, Loader, Paper, Text } from '@mantine/core'
+import Alert from '@/components/Alert'
 import Badge from '@/components/Badge'
 import Button from '@/components/Button'
 import { sessionsService } from '@/services/sessions'
@@ -299,7 +300,7 @@ export default function RdpStreamingPlayer({ sessionId, width, height }) {
       <Alert color="red" title="The recording could not be loaded">
         <Group justify="space-between" wrap="nowrap">
           <Text size="sm">{error}</Text>
-          <Button size="xs" variant="light" color="red" onClick={() => setAttempt((n) => n + 1)}>
+          <Button variant="danger-light" size="sm" onClick={() => setAttempt((n) => n + 1)}>
             Try again
           </Button>
         </Group>
@@ -320,7 +321,6 @@ export default function RdpStreamingPlayer({ sessionId, width, height }) {
       ref={containerRef}
       withBorder
       variant="outline"
-      radius="md"
       className={classes.player}
       data-fullscreen={fullscreen || undefined}
     >
@@ -354,10 +354,10 @@ export default function RdpStreamingPlayer({ sessionId, width, height }) {
         onFullscreen={toggleFullscreen}
       />
       {moreError && (
-        <Alert color="red" radius={0}>
+        <Alert color="red">
           <Group justify="space-between" wrap="nowrap">
             <Text size="sm">{`Failed to load more frames: ${moreError}`}</Text>
-            <Button size="xs" variant="light" color="red" onClick={retryMore}>
+            <Button variant="danger-light" size="sm" onClick={retryMore}>
               Try again
             </Button>
           </Group>

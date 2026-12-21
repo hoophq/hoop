@@ -26,10 +26,10 @@ export default function RejectModal({ opened, loading, onClose, onConfirm }) {
           autosize
         />
         <Group justify="space-between">
-          <Button variant="light" color="gray" onClick={close} disabled={loading}>
+          <Button variant="secondary" onClick={close} disabled={loading}>
             Cancel
           </Button>
-          <Button color="red" loading={loading} onClick={() => onConfirm(comment)}>
+          <Button variant="danger" loading={loading} onClick={() => onConfirm(comment)}>
             Confirm and Reject
           </Button>
         </Group>

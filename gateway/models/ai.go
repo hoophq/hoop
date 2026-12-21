@@ -17,6 +17,10 @@ const (
 	AISessionAnalyzerFeature AIProviderFeature = "session-analyzer"
 )
 
+// AIProviderHoop is the model Hoop hosts (DEP-161). It stores no api_url and
+// no api_key: the gateway signs each request (gateway/aianalyzer).
+const AIProviderHoop = "hoop"
+
 type AIProvider struct {
 	ID    uuid.UUID `gorm:"type:uuid;default:gen_random_uuid();primaryKey"`
 	OrgID uuid.UUID `gorm:"column:org_id;index:idx_ai_session_analyzer_rules_org_feature"`

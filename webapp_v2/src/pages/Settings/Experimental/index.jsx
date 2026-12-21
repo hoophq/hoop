@@ -1,15 +1,16 @@
 import { useState, useEffect } from 'react'
-import { Group, Stack, Switch, Text, Title } from '@mantine/core'
+import { Group, Stack, Text, Title } from '@mantine/core'
+import Switch from '@/components/Switch'
 import PageLoader from '@/components/PageLoader'
 import EmptyState from '@/layout/EmptyState'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import Badge from '@/components/Badge'
 import { featureFlagsService } from '@/services/featureFlags'
 import { showSnackbar } from '@/utils/snackbar'
 
 const STABILITY_COLOR = {
   experimental: 'orange',
-  beta: 'indigo',
+  beta: 'gray',
 }
 
 export default function SettingsExperimental() {
@@ -66,9 +67,9 @@ export default function SettingsExperimental() {
 
   return (
     <Stack gap="xl">
-      <Stack gap="xs">
-        <Title order={1}>Experimental features</Title>
-        <Text c="dimmed" size="lg">
+      <Stack gap="sm">
+        <Title order={1}>Experimental</Title>
+        <Text c="dimmed" size="md">
           Enable or disable experimental and beta features for your organization.
         </Text>
       </Stack>
@@ -79,34 +80,35 @@ export default function SettingsExperimental() {
           description="There are no experimental features configured for this environment."
         />
       ) : (
-        <Table>
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th w={220}>Flag</Table.Th>
-              <Table.Th>Description</Table.Th>
-              <Table.Th w={130}>Stability</Table.Th>
-              <Table.Th w={180}>Components</Table.Th>
-              <Table.Th w={110}>Enabled</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
+        <SimpleTable legacyStandalone>
+          <SimpleTable.Thead>
+            <SimpleTable.Tr>
+              <SimpleTable.Th w={220}>Flag</SimpleTable.Th>
+              <SimpleTable.Th>Description</SimpleTable.Th>
+              <SimpleTable.Th w={130}>Stability</SimpleTable.Th>
+              <SimpleTable.Th w={180}>Components</SimpleTable.Th>
+              <SimpleTable.Th w={110}>Enabled</SimpleTable.Th>
+            </SimpleTable.Tr>
+          </SimpleTable.Thead>
+          <SimpleTable.Tbody>
             {flags.map((flag) => (
-              <Table.Tr key={flag.name}>
-                <Table.Td>
+              <SimpleTable.Tr key={flag.name}>
+                <SimpleTable.Td>
                   <Text size="sm" fw={500}>{flag.name}</Text>
-                </Table.Td>
-                <Table.Td>
+                </SimpleTable.Td>
+                <SimpleTable.Td>
                   <Text size="sm" c="dimmed">{flag.description}</Text>
-                </Table.Td>
-                <Table.Td>
+                </SimpleTable.Td>
+                <SimpleTable.Td>
                   <Badge
                     variant="light"
                     color={STABILITY_COLOR[flag.stability] ?? 'gray'}
+                    fullLabel
                   >
                     {flag.stability}
                   </Badge>
-                </Table.Td>
-                <Table.Td>
+                </SimpleTable.Td>
+                <SimpleTable.Td>
                   <Group gap="xs" wrap="wrap">
                     {(flag.components ?? []).map((c) => (
                       <Badge key={c} variant="outline" color="gray" size="xs">
@@ -114,8 +116,8 @@ export default function SettingsExperimental() {
                       </Badge>
                     ))}
                   </Group>
-                </Table.Td>
-                <Table.Td>
+                </SimpleTable.Td>
+                <SimpleTable.Td>
                   <Group gap="xs">
                     <Switch
                       checked={flag.enabled ?? false}
@@ -124,11 +126,11 @@ export default function SettingsExperimental() {
                     />
                     <Text size="sm">{flag.enabled ? 'On' : 'Off'}</Text>
                   </Group>
-                </Table.Td>
-              </Table.Tr>
+                </SimpleTable.Td>
+              </SimpleTable.Tr>
             ))}
-          </Table.Tbody>
-        </Table>
+          </SimpleTable.Tbody>
+        </SimpleTable>
       )}
     </Stack>
   )

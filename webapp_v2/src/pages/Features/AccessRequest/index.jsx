@@ -9,22 +9,15 @@ import PageLoader from '@/components/PageLoader'
 import ValueFilter from '@/components/ValueFilter'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
 import EmptyState from '@/layout/EmptyState'
-import FullBleed from '@/layout/FullBleed'
 import { useUserStore } from '@/stores/useUserStore'
-import { docsUrl } from '@/utils/docsUrl'
 import { useAccessRequestStore } from './store'
 import { filterRules } from './helpers'
-import {
-  FREE_LICENSE_MESSAGE,
-  NEW_PATH,
-  PROMOTION_SEEN_STORAGE_KEY,
-  UPGRADE_PLAN_PATH,
-  EDIT_PATH,
-} from './constants'
-import AccessRequestPromotion from './components/AccessRequestPromotion'
+import { FREE_LICENSE_MESSAGE, NEW_PATH, UPGRADE_PLAN_PATH, EDIT_PATH } from './constants'
 import RuleListItem from './components/RuleListItem'
+import AccessRequestEmptyState from './sections/AccessRequestEmptyState'
+import List from '@/components/List'
 
-const CREATE_LABEL = 'Create new Access Request rule'
+const CREATE_LABEL = 'Create Approval rule'
 
 export default function AccessRequest() {
   const navigate = useNavigate()
@@ -37,11 +30,6 @@ export default function AccessRequest() {
 
   const isFreeLicense = useUserStore((s) => s.isFreeLicense)
 
-  // Any stored value counts as seen. Once dismissed the admin goes straight to
-  // the empty state on later visits.
-  const [promotionSeen, setPromotionSeen] = useState(() =>
-    Boolean(localStorage.getItem(PROMOTION_SEEN_STORAGE_KEY)),
-  )
   const [selectedRole, setSelectedRole] = useState(null)
   const [selectedAttribute, setSelectedAttribute] = useState(null)
 
@@ -82,12 +70,6 @@ export default function AccessRequest() {
 
   const goCreate = () => navigate(NEW_PATH)
 
-  const dismissPromotion = () => {
-    localStorage.setItem(PROMOTION_SEEN_STORAGE_KEY, 'true')
-    setPromotionSeen(true)
-    goCreate()
-  }
-
   // A failed load leaves the list empty, which would otherwise fall through to
   // the empty state and tell an admin they have no rules configured.
   // First load only: a revisit renders the cached rules while they refresh.
@@ -99,27 +81,19 @@ export default function AccessRequest() {
     return <PageLoader error h={300} message="Failed to load access request rules." />
   }
 
-  if (rules.length === 0 && !promotionSeen) {
-    return (
-      <FullBleed>
-        <AccessRequestPromotion onCreate={dismissPromotion} />
-      </FullBleed>
-    )
-  }
-
   return (
     <Stack gap="xl">
       <Group justify="space-between" align="flex-start">
         <Stack gap="sm">
-          <Title order={1}>Access Request</Title>
+          <Title order={1}>Approval rules</Title>
           <Text size="md" c="dimmed">
-            Create secure access request rules for your resources
+            Choose which Resource Roles need an approval before access.
           </Text>
         </Stack>
         {rules.length > 0 && (
           // At the free-plan limit the button sells the upgrade instead of
           // opening a form the gateway would reject.
-          <Button onClick={atFreeLimit ? () => navigate(UPGRADE_PLAN_PATH) : goCreate}>
+          <Button pill onClick={atFreeLimit ? () => navigate(UPGRADE_PLAN_PATH) : goCreate}>
             {CREATE_LABEL}
           </Button>
         )}
@@ -133,19 +107,14 @@ export default function AccessRequest() {
       )}
 
       {rules.length === 0 ? (
-        <EmptyState
-          title="No Access Request rules configured in your Organization yet"
-          action={{ label: CREATE_LABEL, onClick: goCreate }}
-          docsUrl={docsUrl.features.accessRequests}
-          docsLabel="Access Request documentation"
-        />
+        <AccessRequestEmptyState createLabel={CREATE_LABEL} onCreate={goCreate} />
       ) : (
         <>
           <Group gap="sm">
             <AsyncValueFilter
               icon={Rotate3d}
               label="Resource Role"
-              placeholder="Search resource roles"
+              placeholder="Search Resource Roles"
               selected={selectedRole}
               onSelect={setSelectedRole}
               onClear={() => setSelectedRole(null)}
@@ -170,23 +139,21 @@ export default function AccessRequest() {
           {filteredRules.length === 0 ? (
             <EmptyState
               compact
-              title="No Access Request rules match your filters"
+              title="No Approval rules match your filters"
               description={`Try clearing the ${activeFilterCount > 1 ? 'filters' : 'filter'} above.`}
             />
           ) : (
-            <Box>
-              {filteredRules.map((rule, idx) => (
+            <List>
+              {filteredRules.map((rule) => (
                 <RuleListItem
                   key={rule.name}
                   rule={rule}
-                  isFirst={idx === 0}
-                  isLast={idx === filteredRules.length - 1}
                   onConfigure={(name) =>
                     navigate(`${EDIT_PATH}/${encodeURIComponent(name)}`)
                   }
                 />
               ))}
-            </Box>
+            </List>
           )}
         </>
       )}

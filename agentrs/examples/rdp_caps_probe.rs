@@ -37,15 +37,27 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use ironrdp_async::{connect_begin, connect_finalize, mark_as_upgraded};
-use ironrdp_connector::{ClientConnector, Config, Credentials, DesktopSize, ServerName};
+use ironrdp_async::{NetworkClient, connect_begin, connect_finalize, mark_as_upgraded};
+use ironrdp_connector::sspi::generator::NetworkRequest;
+use ironrdp_connector::{
+    ClientConnector, Config, ConnectionOutcome, ConnectorResult, Credentials, DesktopSize, ServerName,
+};
 use ironrdp_core::{Decode as _, ReadCursor};
 use ironrdp_pdu::fast_path::{FastPathHeader, FastPathUpdatePdu, UpdateCode};
-use ironrdp_pdu::gcc::KeyboardType;
-use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
+use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
+use ironrdp_pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
 use ironrdp_pdu::FAST_PATH_HINT;
 use agentrs::tls;
 use tokio::net::TcpStream;
+
+/// CredSSP over NTLM makes no network request; Kerberos would.
+struct NoNetwork;
+
+impl NetworkClient for NoNetwork {
+    async fn send(&mut self, _: &NetworkRequest) -> ConnectorResult<Vec<u8>> {
+        Err(ironrdp_connector::general_err!("this probe does not support Kerberos"))
+    }
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -90,9 +102,15 @@ async fn main() -> anyhow::Result<()> {
     let config = Config {
         desktop_size: DesktopSize { width: 1280, height: 800 },
         desktop_scale_factor: 0,
+        desktop_physical_size: None,
+        desktop_orientation: None,
+        device_scale_factor: None,
+        monitor_layout: None,
+        monitor_extended_layout: None,
         bitmap: None,
         enable_tls: true,
         enable_credssp: true,
+        enable_standard_rdp_security: false,
         credentials: Credentials::UsernamePassword {
             username: username.clone(),
             password,
@@ -100,10 +118,11 @@ async fn main() -> anyhow::Result<()> {
         domain: None,
         client_build: 0,
         client_name: "hoop-caps-probe".to_owned(),
-        keyboard_type: KeyboardType::IbmEnhanced,
+        keyboard_type: KeyboardType::IBM_ENHANCED,
         keyboard_subtype: 0,
         keyboard_functional_keys_count: 12,
         keyboard_layout: 0,
+        connection_type: ConnectionType::Lan,
         ime_file_name: String::new(),
         dig_product_id: String::new(),
         client_dir: String::new(),
@@ -111,11 +130,21 @@ async fn main() -> anyhow::Result<()> {
         hardware_id: None,
         request_data: None,
         autologon: false,
-        no_audio_playback: true,
+        enable_audio_playback: false,
+        enable_audio_capture: false,
+        compression_type: None,
         license_cache: None,
-        no_server_pointer: false,
+        enable_server_pointer: true,
         pointer_software_rendering: false,
+        multitransport_flags: None,
+        support_dyn_vc_gfx_protocol: false,
         performance_flags: Default::default(),
+        relative_mouse_input: false,
+        timezone_info: Default::default(),
+        alternate_shell: String::new(),
+        work_dir: String::new(),
+        remote_application_mode: false,
+        rail_support_level: RailSupportLevel::empty(),
     };
 
     let tcp = TcpStream::connect(sock).await.context("tcp connect")?;
@@ -142,17 +171,21 @@ async fn main() -> anyhow::Result<()> {
     println!("[ok] TLS established; server public key captured ({} bytes)", server_public_key.len());
 
     // Phase 3: CredSSP + capability exchange to a fully connected session.
-    let result = connect_finalize(
+    // NTLM only (no Kerberos config): the network client is never called.
+    let outcome = connect_finalize(
         upgraded,
-        &mut framed,
         connector,
+        &mut framed,
+        &mut NoNetwork,
         ServerName::new(host),
         server_public_key,
-        None,
         None,
     )
     .await
     .context("connect_finalize (CredSSP + activation)")?;
+    let ConnectionOutcome::Connected(result) = outcome else {
+        anyhow::bail!("server redirected the connection");
+    };
 
     println!("[ok] CONNECTED. negotiated desktop = {}x{}, io_channel={}",
         result.desktop_size.width, result.desktop_size.height, result.io_channel_id);

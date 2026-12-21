@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"github.com/hoophq/libhoop"
@@ -15,6 +16,46 @@ import (
 // postgresFastMaskingFlag lets libhoop skip masking for the object names and
 // definitions that a catalog query reads from system tables.
 const postgresFastMaskingFlag = "experimental.postgres_fast_masking"
+
+// postgresMaskedTypedPlaceholderFlag lets libhoop send a masked cell of a
+// non-text column as a fixed value of the column type, and as NULL only when
+// the type has none, so clients that parse values by type can read it
+// (ENG-1233).
+const postgresMaskedTypedPlaceholderFlag = "experimental.postgres_masked_typed_placeholder"
+
+// postgresConnectionCheckFlag makes Postgres end a statement once its psql
+// client is gone, at any depth under the session process (ENG-1366).
+const postgresConnectionCheckFlag = "experimental.postgres_connection_check"
+
+// postgresConnectionCheckOption makes the server poll the client socket every
+// second while a statement runs. PostgreSQL 13 and older refuse it at connect.
+const postgresConnectionCheckOption = "-c client_connection_check_interval=1000"
+
+// setPostgresConnectionCheck appends postgresConnectionCheckOption to the
+// session's PGOPTIONS when the flag is on. A kill closes the psql socket, and
+// the server then ends the statement, which the SIGINT path of ENG-1143 does
+// not reach when psql runs under bash or in the interactive console.
+func (a *Agent) setPostgresConnectionCheck(connType pb.ConnectionType, envVars map[string]any) {
+	if envVars == nil || (connType != pb.ConnectionTypePostgres && connType != pb.ConnectionTypeCommandLine) {
+		return
+	}
+	if !a.flags.IsEnabled(postgresConnectionCheckFlag) {
+		return
+	}
+	value := postgresConnectionCheckOption
+	if enc, ok := envVars["envvar:PGOPTIONS"]; ok {
+		current, err := base64.StdEncoding.DecodeString(fmt.Sprintf("%v", enc))
+		if err != nil {
+			// Keep a value we cannot read rather than drop the user's options.
+			log.Warnf("PGOPTIONS is not base64, not adding %v: %v", postgresConnectionCheckOption, err)
+			return
+		}
+		if trimmed := strings.TrimSpace(string(current)); trimmed != "" {
+			value = trimmed + " " + postgresConnectionCheckOption
+		}
+	}
+	envVars["envvar:PGOPTIONS"] = b64Enc([]byte(value))
+}
 
 func (a *Agent) processPGProtocol(pkt *pb.Packet) {
 	sessionID := string(pkt.Spec[pb.SpecGatewaySessionID])
@@ -88,6 +129,7 @@ func (a *Agent) processPGProtocol(pkt *pb.Packet) {
 		// "analyzer_metrics_rules":    analyzerMetricsRules,
 	}
 	a.setPostgresFastMasking(opts)
+	a.setPostgresMaskedTypedPlaceholder(opts)
 	serverWriter, err := libhoop.NewDBCore(context.Background(), streamClient, opts).Postgres()
 	if err != nil {
 		errMsg := fmt.Sprintf("failed connecting with postgres server, err=%v", err)
@@ -108,5 +150,13 @@ func (a *Agent) processPGProtocol(pkt *pb.Packet) {
 func (a *Agent) setPostgresFastMasking(opts map[string]string) {
 	if a.flags.IsEnabled(postgresFastMaskingFlag) {
 		opts["postgres_fast_masking"] = "true"
+	}
+}
+
+// setPostgresMaskedTypedPlaceholder sets the libhoop option when the flag is
+// on. An absent option keeps the masked text in every column.
+func (a *Agent) setPostgresMaskedTypedPlaceholder(opts map[string]string) {
+	if a.flags.IsEnabled(postgresMaskedTypedPlaceholderFlag) {
+		opts[libhoop.OptPostgresMaskedTypedPlaceholders] = "true"
 	}
 }

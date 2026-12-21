@@ -474,8 +474,8 @@ volumes:
 default and the relay refuses that, naming the mode:
 
 ```
-credential file is readable by group or other:
-/run/secrets/vertex/key.json is 0644, want 0600 or stricter
+credential file is writable or executable by group, or open to other:
+/run/secrets/vertex/key.json is 0644, want 0640 or stricter
 ```
 
 Writing the file by hand, use `printf` rather than `echo`, which appends a
@@ -572,7 +572,7 @@ statement text is there either way.
 
 - [`sidecar/README.md`](../../../sidecar/README.md) — full config reference,
   every rule type, masking strategies, unix sockets, upstream TLS, OPA.
-- [`deploy/docker-compose/envoy-stack`](../deploy/docker-compose/envoy-stack) —
+- [`deploy/docker-compose/envoy-stack`](./README.md):
   a runnable stack: Envoy terminating TLS, OPA answering reachability, the
   relay behind it, Postgres and an HTTP service behind that. `./run.sh` then
   `./demo.sh`.

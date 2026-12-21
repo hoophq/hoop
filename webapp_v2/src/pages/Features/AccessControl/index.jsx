@@ -1,28 +1,29 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Box, Group, Stack, Text, Title } from '@mantine/core'
-import { Rotate3d } from 'lucide-react'
+import { Group, Stack, Text, Title } from '@mantine/core'
+import { Rotate3d, Search } from 'lucide-react'
 import AsyncValueFilter from '@/components/AsyncValueFilter'
 import Button from '@/components/Button'
 import PageLoader from '@/components/PageLoader'
 import Pagination from '@/components/Pagination'
+import TextInput from '@/components/TextInput'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
 import EmptyState from '@/layout/EmptyState'
-import FullBleed from '@/layout/FullBleed'
 import { useConnectionIconGetter } from '@/utils/connectionIcons'
-import { docsUrl } from '@/utils/docsUrl'
 import { showSnackbar } from '@/utils/snackbar'
 import { useAccessControlStore } from './store'
 import {
   GROUPS_PAGE_SIZE,
   allGroups,
   groupsWithPermissions,
+  matchesGroupName,
   pageCount,
   pageSlice,
   usersByGroup,
 } from './helpers'
-import AccessControlPromotion from './components/AccessControlPromotion'
+import AccessControlEmptyState from './sections/AccessControlEmptyState'
 import GroupListItem from './components/GroupListItem'
+import List from '@/components/List'
 
 export default function AccessControl() {
   const navigate = useNavigate()
@@ -42,6 +43,7 @@ export default function AccessControl() {
   const installPlugin = useAccessControlStore((s) => s.installPlugin)
 
   const [selectedRole, setSelectedRole] = useState(null)
+  const [nameSearch, setNameSearch] = useState('')
   const [page, setPage] = useState(1)
 
   const roleFilter = usePaginatedConnections({ pageSize: 50 })
@@ -76,6 +78,7 @@ export default function AccessControl() {
   const processedGroups = useMemo(
     () =>
       groupNames
+        .filter((name) => matchesGroupName(name, nameSearch))
         .filter(
           (name) =>
             !selectedRole ||
@@ -86,13 +89,18 @@ export default function AccessControl() {
           connections: permissions[name] ?? [],
           users: members[name] ?? [],
         })),
-    [groupNames, permissions, selectedRole, members],
+    [groupNames, nameSearch, permissions, selectedRole, members],
   )
   const visibleGroups = pageSlice(processedGroups, page, GROUPS_PAGE_SIZE)
   const groupPages = pageCount(processedGroups.length, GROUPS_PAGE_SIZE)
 
   const selectRole = (role) => {
     setSelectedRole(role)
+    setPage(1)
+  }
+
+  const searchName = (term) => {
+    setNameSearch(term)
     setPage(1)
   }
 
@@ -129,45 +137,42 @@ export default function AccessControl() {
 
   // The plugin gates the whole feature: until it is enabled every user reaches
   // every resource role, so there is nothing to list.
-  if (pluginStatus === 'not-installed') {
-    return (
-      <FullBleed>
-        <AccessControlPromotion onActivate={handleActivate} activating={submitting} />
-      </FullBleed>
-    )
-  }
+  const active = pluginStatus !== 'not-installed'
 
   return (
     <Stack gap="xl">
       <Group justify="space-between" align="flex-start">
         <Stack gap="sm">
           <Title order={1}>Access Control</Title>
-          <Box>
-            <Text size="md" c="dimmed">
-              Manage which user groups have access to specific resource roles.
-            </Text>
-            <Text size="md" c="dimmed">
-              Control permissions and enhance security for your organization.
-            </Text>
-          </Box>
+          <Text size="md" c="dimmed">
+            Choose which user groups can access each Resource Role.
+          </Text>
         </Stack>
-        {groupNames.length > 0 && <Button onClick={goCreate}>Create Group</Button>}
+        {active && groupNames.length > 0 && <Button pill onClick={goCreate}>Create group</Button>}
       </Group>
 
-      {groupNames.length === 0 ? (
-        <EmptyState
-          title="No Access Control Groups available to manage yet"
-          action={{ label: 'Create Group', onClick: goCreate }}
-          docsUrl={docsUrl.features.accessControl}
-          docsLabel="access control documentation"
+      {!active || groupNames.length === 0 ? (
+        <AccessControlEmptyState
+          active={active}
+          onActivate={handleActivate}
+          activating={submitting}
+          onCreate={goCreate}
         />
       ) : (
         <>
           <Group gap="sm">
+            <TextInput
+              aria-label="Search by group name"
+              placeholder="Search by group name"
+              value={nameSearch}
+              onChange={(e) => searchName(e.currentTarget.value)}
+              leftSection={<Search size={16} />}
+              w={280}
+            />
             <AsyncValueFilter
               icon={Rotate3d}
               label="Resource Roles"
-              placeholder="Search resource roles"
+              placeholder="Search Resource Roles"
               selected={selectedRole}
               onSelect={selectRole}
               onClear={() => selectRole(null)}
@@ -184,18 +189,16 @@ export default function AccessControl() {
           {processedGroups.length === 0 ? (
             <EmptyState
               compact
-              title={`No groups found for '${selectedRole?.label ?? ''}'`}
-              description="Try changing the Resource Roles filter to explore more groups."
+              title="No groups match your filters"
+              description="Try changing the search or the Resource Roles filter."
             />
           ) : (
             <Stack gap="md">
-              <Box>
-                {visibleGroups.map((group, idx) => (
+              <List>
+                {visibleGroups.map((group) => (
                   <GroupListItem
                     key={group.name}
                     group={group}
-                    isFirst={idx === 0}
-                    isLast={idx === visibleGroups.length - 1}
                     usersFailed={usersStatus === 'error'}
                     getIconUrl={getIconUrl}
                     onShowConnections={fetchConnections}
@@ -209,7 +212,7 @@ export default function AccessControl() {
                     }
                   />
                 ))}
-              </Box>
+              </List>
               {groupPages > 1 && (
                 <Pagination total={groupPages} value={page} onChange={setPage} />
               )}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,16 +32,16 @@ import (
 // none. Read/list/delete stay available so existing rules remain visible and
 // removable.
 func requireRedactProvider(c *gin.Context, req *openapi.DataMaskingRuleRequest, spec json.RawMessage) bool {
-	if err := redactProviderError(req, spec); err != nil {
+	if err := RedactProviderError(spec, req.ConnectionIDs, req.Attributes); err != nil {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": err.Error()})
 		return false
 	}
 	return true
 }
 
-func redactProviderError(req *openapi.DataMaskingRuleRequest, spec json.RawMessage) error {
+func RedactProviderError(spec json.RawMessage, connectionIDs, attributes []string) error {
 	sidecarOnly := len(spec) > 0 && string(spec) != "null" &&
-		len(req.ConnectionIDs) == 0 && len(req.Attributes) == 0
+		len(connectionIDs) == 0 && len(attributes) == 0
 	if sidecarOnly {
 		return nil
 	}
@@ -180,6 +181,20 @@ func ValidateOSSLimits(p RulePayload) error {
 	return nil
 }
 
+// CountedOSSRules counts the org's data masking rules the OSS limit counts:
+// not a rulepack's, not an unedited catalog default (the plane added it, not
+// the admin), and not the rule exceptID.
+func CountedOSSRules(orgID, exceptID string) (int, error) {
+	rules, err := models.ListDataMaskingRules(orgID)
+	if err != nil {
+		return 0, err
+	}
+	rules = slices.DeleteFunc(rules, func(r models.DataMaskingRule) bool {
+		return r.ID == exceptID || services.IsUnchangedDefaultMask(&r)
+	})
+	return len(rules), nil
+}
+
 // validateOssRulesLimitations enforces the OSS-license caps on the openapi-shaped
 // HTTP request. Keep in sync with ValidateOSSLimits, which mirrors these checks for
 // callers that work with model types (e.g. the MCP server).
@@ -233,13 +248,13 @@ func Post(c *gin.Context) {
 
 	licenseType := getLicenseType(ctx)
 	if licenseType == license.OSSType {
-		rules, err := models.ListDataMaskingRules(ctx.GetOrgID())
+		counted, err := CountedOSSRules(ctx.GetOrgID(), "")
 		if err != nil {
 			httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed listing data masking rules: %v", err)
 			return
 		}
 
-		if len(rules) >= 1 {
+		if counted >= 1 {
 			c.JSON(http.StatusForbidden, gin.H{"message": "data masking rules are limited to 1 rule in OSS version"})
 			return
 		}
@@ -276,7 +291,13 @@ func Post(c *gin.Context) {
 	// binding that fails after the rule row commits leaves the OLD bindings
 	// serving the NEW spec, which is the pairing sidecarbind.Refuse rejects.
 	var attrErr, bindErr error
-	err := models.DB.Transaction(func(tx *gorm.DB) error {
+	err := sidecarbind.Transaction(models.DB, func(tx *gorm.DB) error {
+		attrErr, bindErr = nil, nil
+		// The sidecars' rows, then the mask lock: the lock order
+		// (services.maskLockTx).
+		if err := sidecarbind.LockMaskRuleTx(tx, ctx.GetOrgID(), "", req.SidecarTargets, req.ConnectionIDs); err != nil {
+			return err
+		}
 		if err := models.CreateDataMaskingRuleTx(tx, rule); err != nil {
 			return err
 		}
@@ -303,12 +324,15 @@ func Post(c *gin.Context) {
 	case attrErr != nil:
 		httputils.AbortWithErr(c, http.StatusInternalServerError, attrErr, "Failed upserting data masking rule attributes: %v", attrErr)
 		return
+	case bindErr != nil && services.IsBindingRefusal(bindErr):
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": bindErr.Error()})
+		return
 	case bindErr != nil:
 		httputils.AbortWithErr(c, http.StatusInternalServerError, bindErr, "Failed binding the rule to its sidecars: %v", bindErr)
 		return
 	}
 	switch err {
-	case models.ErrAlreadyExists:
+	case models.ErrAlreadyExists, sidecarbind.ErrBindingsMoved:
 		c.JSON(http.StatusConflict, gin.H{"message": err.Error()})
 	case models.ErrNotFound:
 		c.JSON(http.StatusBadRequest, gin.H{"message": "connection not found: a connection reference in the connection_ids field does not exist"})
@@ -394,6 +418,24 @@ func Put(c *gin.Context) {
 		return
 	}
 
+	// An edit that turns an uncounted default into the admin's own rule must
+	// fit the limit, as a new rule must.
+	if licenseType == license.OSSType && services.IsUnchangedDefaultMask(existing) &&
+		!services.IsUnchangedDefaultMask(&models.DataMaskingRule{
+			Name: req.Name, SidecarSpec: bind.EffectiveSpec(), ScoreThreshold: req.ScoreThreshold,
+			SupportedEntityTypes: supportedEntityTypes, CustomEntityTypes: customEntityTypes,
+		}) {
+		counted, err := CountedOSSRules(ctx.GetOrgID(), existing.ID)
+		if err != nil {
+			httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed listing data masking rules: %v", err)
+			return
+		}
+		if counted >= 1 {
+			c.JSON(http.StatusForbidden, gin.H{"message": "data masking rules are limited to 1 rule in OSS version"})
+			return
+		}
+	}
+
 	evt := audit.NewEvent(audit.ResourceDataMasking, audit.ActionUpdate).
 		Resource(ruleID, req.Name).
 		Set("name", req.Name).
@@ -414,11 +456,19 @@ func Put(c *gin.Context) {
 		CustomEntityTypes:    customEntityTypes,
 		ScoreThreshold:       req.ScoreThreshold,
 		SidecarSpec:          bind.EffectiveSpec(),
+		RulepackID:           existing.RulepackID,
 		ConnectionIDs:        req.ConnectionIDs,
 		UpdatedAt:            time.Now().UTC(),
 	}
 	var attrErr, bindErr error
-	err = models.DB.Transaction(func(tx *gorm.DB) error {
+	err = sidecarbind.Transaction(models.DB, func(tx *gorm.DB) error {
+		// UpdateDataMaskingRuleTx fills an empty name from the row.
+		attrErr, bindErr, rule.Name = nil, nil, req.Name
+		// The sidecars' rows, then the mask lock: the lock order
+		// (services.maskLockTx).
+		if err := sidecarbind.LockMaskRuleTx(tx, ctx.GetOrgID(), existing.ID, req.SidecarTargets, req.ConnectionIDs); err != nil {
+			return err
+		}
 		if err := models.UpdateDataMaskingRuleTx(tx, rule); err != nil {
 			return err
 		}
@@ -433,6 +483,9 @@ func Put(c *gin.Context) {
 	case attrErr != nil:
 		httputils.AbortWithErr(c, http.StatusInternalServerError, attrErr, "Failed upserting data masking rule attributes: %v", attrErr)
 		return
+	case bindErr != nil && services.IsBindingRefusal(bindErr):
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": bindErr.Error()})
+		return
 	case bindErr != nil:
 		httputils.AbortWithErr(c, http.StatusInternalServerError, bindErr, "Failed binding the rule to its sidecars: %v", bindErr)
 		return
@@ -440,7 +493,7 @@ func Put(c *gin.Context) {
 	switch err {
 	case models.ErrNotFound:
 		c.JSON(http.StatusNotFound, gin.H{"message": err.Error()})
-	case models.ErrAlreadyExists:
+	case models.ErrAlreadyExists, sidecarbind.ErrBindingsMoved:
 		c.JSON(http.StatusConflict, gin.H{"message": err.Error()})
 	case nil:
 		rule.Attributes = req.Attributes
@@ -535,7 +588,7 @@ func Get(c *gin.Context) {
 //	@Produce		json
 //	@Param			id	path	string	true	"The unique identifier of the resource"
 //	@Success		204
-//	@Failure		404,500	{object}	openapi.HTTPError
+//	@Failure		404,409,500	{object}	openapi.HTTPError
 //	@Router			/datamasking-rules/{id} [delete]
 func Delete(c *gin.Context) {
 	ctx := storagev2.ParseContext(c)
@@ -562,11 +615,21 @@ func Delete(c *gin.Context) {
 		Resource(ruleID, "")
 	defer func() { evt.Log(c) }()
 
-	err := models.DeleteDataMaskingRule(ctx.GetOrgID(), ruleID)
+	// Under the mask lock, after the rows of its sidecars: a sidecar write
+	// that binds or unbinds this rule as a default holds both
+	// (services.maskLockTx).
+	err := sidecarbind.Transaction(models.DB, func(tx *gorm.DB) error {
+		if err := sidecarbind.LockMaskRuleTx(tx, ctx.GetOrgID(), ruleID, nil, nil); err != nil {
+			return err
+		}
+		return models.DeleteDataMaskingRuleTx(tx, ctx.GetOrgID(), ruleID)
+	})
 	evt.Err(err)
 	switch err {
 	case models.ErrNotFound:
 		c.JSON(http.StatusNotFound, gin.H{"message": "resource not found"})
+	case sidecarbind.ErrBindingsMoved:
+		c.JSON(http.StatusConflict, gin.H{"message": err.Error()})
 	case nil:
 		c.Writer.WriteHeader(http.StatusNoContent)
 	default:
@@ -593,8 +656,10 @@ func toOpenApi(obj *models.DataMaskingRule) *openapi.DataMaskingRule {
 	}
 
 	return &openapi.DataMaskingRule{
-		ID:        obj.ID,
-		ManagedBy: obj.ManagedBy,
+		ID:             obj.ID,
+		ManagedBy:      obj.ManagedBy,
+		CatalogDefault: services.IsUnchangedDefaultMask(obj),
+		SidecarDefault: services.IsUnchangedDefaultSidecar(obj),
 		DataMaskingRuleRequest: openapi.DataMaskingRuleRequest{
 			Name:                    obj.Name,
 			Description:             obj.Description,

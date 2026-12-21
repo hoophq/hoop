@@ -1,7 +1,8 @@
-import { Checkbox, Stack, Text } from '@mantine/core'
+import { Stack, Text } from '@mantine/core'
+import Checkbox from '@/components/Checkbox'
 import Select from '@/components/Select'
 import TextInput from '@/components/TextInput'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import RuleTableControls from '@/components/RuleTableControls'
 import { makeRowOps } from '@/utils/rowOps'
 import {
@@ -52,29 +53,29 @@ export default function AutomatedMappingTable({
   return (
     <Stack gap="md">
       <Stack gap="xs">
-        <Table>
-          <Table.Thead>
-            <Table.Tr>
-              {selectMode && <Table.Th w={40} />}
-              <Table.Th w={160}>Type</Table.Th>
-              <Table.Th>Jira Field</Table.Th>
-              <Table.Th>Value</Table.Th>
-              <Table.Th>Description (Optional)</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
+        <SimpleTable legacyStandalone>
+          <SimpleTable.Thead>
+            <SimpleTable.Tr>
+              {selectMode && <SimpleTable.Th w={40} />}
+              <SimpleTable.Th w={160}>Type</SimpleTable.Th>
+              <SimpleTable.Th>Jira Field</SimpleTable.Th>
+              <SimpleTable.Th>Value</SimpleTable.Th>
+              <SimpleTable.Th>Description (Optional)</SimpleTable.Th>
+            </SimpleTable.Tr>
+          </SimpleTable.Thead>
+          <SimpleTable.Tbody>
             {ops.visible.map((row) => (
-              <Table.Tr key={row.id}>
+              <SimpleTable.Tr key={row.id}>
                 {selectMode && (
-                  <Table.Td>
+                  <SimpleTable.Td>
                     <Checkbox
                       checked={!!row.selected}
                       onChange={() => ops.toggleSelect(row.id)}
                       aria-label="Select rule"
                     />
-                  </Table.Td>
+                  </SimpleTable.Td>
                 )}
-                <Table.Td>
+                <SimpleTable.Td>
                   <Select
                     placeholder="Select type"
                     data={MAPPING_TYPE_OPTIONS}
@@ -89,8 +90,8 @@ export default function AutomatedMappingTable({
                     }
                     comboboxProps={{ withinPortal: true }}
                   />
-                </Table.Td>
-                <Table.Td>
+                </SimpleTable.Td>
+                <SimpleTable.Td>
                   {row.type && (
                     <TextInput
                       placeholder="e.g. customfield_0410"
@@ -100,14 +101,14 @@ export default function AutomatedMappingTable({
                       }
                     />
                   )}
-                </Table.Td>
-                <Table.Td>
+                </SimpleTable.Td>
+                <SimpleTable.Td>
                   <ValueCell
                     row={row}
                     onPatch={(patch) => ops.patchRow(row.id, patch)}
                   />
-                </Table.Td>
-                <Table.Td>
+                </SimpleTable.Td>
+                <SimpleTable.Td>
                   {row.type && (
                     <TextInput
                       placeholder="e.g. customfield_0410"
@@ -119,11 +120,11 @@ export default function AutomatedMappingTable({
                       }
                     />
                   )}
-                </Table.Td>
-              </Table.Tr>
+                </SimpleTable.Td>
+              </SimpleTable.Tr>
             ))}
-          </Table.Tbody>
-        </Table>
+          </SimpleTable.Tbody>
+        </SimpleTable>
         <Text size="sm" c="dimmed">
           <Text component="span" size="sm" fw={700}>
             {'Preset: '}

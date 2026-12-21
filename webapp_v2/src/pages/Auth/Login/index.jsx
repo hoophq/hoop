@@ -1,20 +1,12 @@
 import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
-import {
-  Paper,
-  Title,
-  TextInput,
-  PasswordInput,
-  Button,
-  Text,
-  Anchor,
-  Stack,
-  Alert,
-  Center,
-  Box,
-} from '@mantine/core'
+import { Paper, Title, Stack, Center, Box } from '@mantine/core'
+import PasswordInput from '@/components/PasswordInput'
+import TextInput from '@/components/TextInput'
+import Button from '@/components/Button'
+import Alert from '@/components/Alert'
 import { useAuthStore } from '@/stores/useAuthStore'
-import { authService } from '@/services/auth'
+import { authService, isSetupPending } from '@/services/auth'
 import AuthPageLoader from '@/components/AuthPageLoader'
 import { POST_LOGIN_PATH } from '@/modes'
 import { samePagePath } from '@/utils/redirect'
@@ -22,12 +14,11 @@ import { samePagePath } from '@/utils/redirect'
 const LOGIN_ERROR_MESSAGES = {
   slack_not_configured: 'You must configure your Slack with Hoop',
   code_exchange_failure:
-    'Something went wrong. Try again and if the error persists, talk to the account administrator',
+    'Failed to sign in. Try again. If the error continues, talk to your account administrator.',
   unexpected_error:
-    'Something went wrong. Try again and if the error persists, talk to the account administrator',
+    'Failed to sign in. Try again. If the error continues, talk to your account administrator.',
   pending_review: 'The organization administrator must approve your access first',
-  unregistered:
-    'Your user is not registered. Try to signup or talk to the account administrator',
+  unregistered: 'Your user is not registered. Talk to your account administrator.',
 }
 
 // The size of private.login.redirect, where the gateway keeps the callback.
@@ -41,7 +32,7 @@ function AuthCard({ children }) {
   return (
     <Center mih="100vh" bg="var(--hoop-surface-muted)">
       <Box w="90%" maw={400}>
-        <Paper shadow="sm" p={40} radius="lg">
+        <Paper withBorder p={40}>
           <Box
             component="img"
             src="/images/hoop-branding/SVG/hoop-symbol_black.svg"
@@ -58,7 +49,9 @@ function AuthCard({ children }) {
   )
 }
 
-function Login() {
+// `promptLogin` (/idplogin): the IdP asks for the credentials again, even
+// while its session is open (OIDC prompt, SAML force_authn).
+function Login({ promptLogin = false }) {
   const navigate = useNavigate()
   const { setToken, getAndClearRedirectUrl, isAuthenticated } = useAuthStore()
 
@@ -73,7 +66,7 @@ function Login() {
   const loginErrorOnLoad = useRef(localStorage.getItem('login_error'))
 
   useEffect(() => {
-    if (isAuthenticated) {
+    if (isAuthenticated && !promptLogin) {
       const redirectUrl = getAndClearRedirectUrl()
       if (redirectUrl) {
         window.location.href = redirectUrl
@@ -81,7 +74,7 @@ function Login() {
         navigate(POST_LOGIN_PATH)
       }
     }
-  }, [isAuthenticated, navigate, getAndClearRedirectUrl])
+  }, [isAuthenticated, promptLogin, navigate, getAndClearRedirectUrl])
 
   useEffect(() => {
     const loginError = localStorage.getItem('login_error')
@@ -92,14 +85,14 @@ function Login() {
   }, [])
 
   useEffect(() => {
-    if (isAuthenticated) return
+    if (isAuthenticated && !promptLogin) return
 
     const fetchAuthMethod = async () => {
       try {
         const serverInfo = await authService.getPublicServerInfo()
         const method = serverInfo.auth_method || 'local'
 
-        if (serverInfo.setup_required && method !== 'oidc') {
+        if (isSetupPending(serverInfo)) {
           navigate('/setup', { replace: true })
           return
         }
@@ -107,7 +100,7 @@ function Login() {
         setAuthMethod(method)
 
         if (method !== 'local' && !loginErrorOnLoad.current) {
-          redirectToIdp(method)
+          redirectToIdp(method, { promptLogin })
         }
       } catch (err) {
         console.error('Failed to fetch server info:', err)
@@ -118,7 +111,7 @@ function Login() {
     }
 
     fetchAuthMethod()
-  }, [isAuthenticated])
+  }, [isAuthenticated, promptLogin])
 
   const redirectToIdp = async (method, options = {}) => {
     setLoading(true)
@@ -167,21 +160,6 @@ function Login() {
     }
   }
 
-  const handleSignup = async () => {
-    if (authMethod === 'local') {
-      navigate('/register')
-      return
-    }
-
-    try {
-      const callbackUrl = `${window.location.origin}/signup/callback`
-      const signupUrl = await authService.getSignupUrl(callbackUrl)
-      window.location.replace(signupUrl)
-    } catch {
-      setError('Failed to initialize signup')
-    }
-  }
-
   if (loadingAuthMethod || (authMethod !== 'local' && !error)) {
     return <AuthPageLoader message="Redirecting to login..." />
   }
@@ -205,7 +183,7 @@ function Login() {
   return (
     <AuthCard>
       <Title order={2} ta="center" mb="lg">
-        Login
+        Log in
       </Title>
 
       {error && (
@@ -234,17 +212,10 @@ function Login() {
           />
 
           <Button type="submit" fullWidth loading={loading}>
-            Login
+            Log in
           </Button>
         </Stack>
       </form>
-
-      <Text c="dimmed" size="sm" ta="center" mt="md">
-        Don&apos;t have an account?{' '}
-        <Anchor size="sm" onClick={handleSignup}>
-          Create one
-        </Anchor>
-      </Text>
     </AuthCard>
   )
 }

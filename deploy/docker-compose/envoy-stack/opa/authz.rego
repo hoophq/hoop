@@ -204,7 +204,9 @@ inspect := inspect_decide if inspect_phase == "decide"
 inspect_ai := input.findings.ai_analysis
 
 # status is ok, cached, skipped, unavailable or error, and `reason` narrows
-# unavailable to budget_exhausted, rate_limited or refused. values.risk_level is present
+# unavailable to budget_exhausted, rate_limited or refused. reason
+# model_refused on ok means a model refusal counted as values.risk_level high,
+# with values.refusal_category beside it. values.risk_level is present
 # ONLY for ok and cached, so a classification that never happened cannot read
 # as low. Model prose never arrives: OPA's decision log copies everything sent
 # to it.
@@ -240,6 +242,12 @@ inspect_decide := {"denied": true, "rule": "parse-error", "message": msg} if {
 	inspect_touches_sensitive
 	not inspect_ai_answered
 	msg := sprintf("risk analysis is %v and this statement touches protected data", [inspect_ai.status])
+} else := {"denied": true, "rule": "ai-model-refused", "message": msg} if {
+	# The model refused to classify the statement. The decision log keeps
+	# it under its own rule, as a security event.
+	inspect_ai.reason == "model_refused"
+	category := object.get(inspect_ai, ["values", "refusal_category"], null)
+	msg := sprintf("blocked by policy: the risk model refused this statement (category %v)", [category])
 } else := {"denied": true, "rule": "ai-high-risk", "message": msg} if {
 	# No break-glass exception here. Every psql session in this stack
 	# connects as appuser, so there is no actor to write one against.
@@ -248,4 +256,21 @@ inspect_decide := {"denied": true, "rule": "parse-error", "message": msg} if {
 } else := {"denied": true, "rule": "pii-in-query", "message": msg} if {
 	count(inspect_pii_hits) > 0
 	msg := sprintf("do not put %v in a query; it lands in the database's own logs", [concat(", ", sort(inspect_pii_hits))])
+} else := {"allow": true}
+
+# ============================================================== credentials
+# hoop-inspect asks this rule which pool entry a login gets:
+# credentials.select.opa on the appdb lane of
+# credentials/config-credentials.yaml, at /v1/data/envoy/authz/credential.
+# The lane's statements reach the same rule, so the last branch allows them.
+credential_login if object.get(input, ["metadata", "phase"], "") == "login"
+
+# The lane's `context.access` names the pool entry.
+credential_access := object.get(input, ["context", "access"], "")
+
+credential := {"allow": true, "credential": credential_access} if {
+	credential_login
+	credential_access in {"ro", "rw"}
+} else := {"denied": true, "message": "no credential is mapped to this listener"} if {
+	credential_login
 } else := {"allow": true}

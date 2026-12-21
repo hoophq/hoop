@@ -1,4 +1,4 @@
-import { GUARDRAIL_TEMPLATES_BY_SUBTYPE } from '@/pages/Guardrails/templates'
+import { agentTemplatesForSubtype } from '@/features/GuardrailCatalog/catalog'
 import { MASKING_TEMPLATES } from '@/pages/Features/DataMasking/templates'
 import { AI_ANALYZER_TEMPLATES_BY_SUBTYPE } from '@/pages/Features/AiSessionAnalyzer/templates'
 
@@ -26,7 +26,7 @@ export const FEATURES = [
   },
   {
     feature: 'ai-analyzer',
-    label: 'AI Session Analyzer',
+    label: 'AI Analyzer',
     genericDescription:
       'Reviews every session for suspicious activity. Stops operations that exceed your risk limit.',
     createPath: '/features/ai-session-analyzer/rules/new',
@@ -37,7 +37,7 @@ export const FEATURES = [
 
 // Templates carry the ?template= id in `name`; masking keeps it in `id`.
 function templatesFor(feature, subtype) {
-  if (feature === 'guardrails') return GUARDRAIL_TEMPLATES_BY_SUBTYPE[subtype] ?? []
+  if (feature === 'guardrails') return agentTemplatesForSubtype(subtype)
   if (feature === 'ai-analyzer') return AI_ANALYZER_TEMPLATES_BY_SUBTYPE[subtype] ?? []
   return MASKING_TEMPLATES.map((t) => ({ ...t, name: t.id }))
 }
@@ -66,13 +66,13 @@ function buildCard({ feature, label, genericDescription }, templates, ctx) {
       enabled: true,
       badge: { label: 'Enabled', color: 'green' },
       title: label,
-      description: 'Already enabled for this resource role.',
+      description: 'Already enabled for this Resource Role.',
       cta: { kind: 'list', label: `Go to ${label}` },
     }
   }
   const template = free
     ? templates[0]
-    : templates.find((t) => !configuredNames.has(t.name))
+    : templates.find((t) => !(t.names ?? [t.name]).some((n) => configuredNames.has(n)))
   const locked = gateOk && free && configured
   let cta
   if (!gateOk) cta = { kind: 'list', label: `Go to ${label}` }

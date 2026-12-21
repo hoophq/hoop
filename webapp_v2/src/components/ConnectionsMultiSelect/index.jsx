@@ -23,9 +23,11 @@ export default function ConnectionsMultiSelect({
   value = [],
   onChange,
   label = 'Resource Roles',
-  placeholder = 'Select resource roles...',
+  placeholder = 'Select Resource Roles...',
   required = false,
   disabled = false,
+  description,
+  error,
 }) {
   const { options, loading, hasMore, searchValue, setSearch, loadMore, ensureLoaded } =
     usePaginatedConnections({ pageSize: 50 })
@@ -93,6 +95,8 @@ export default function ConnectionsMultiSelect({
       placeholder={placeholder}
       required={required}
       disabled={disabled}
+      description={description}
+      error={error}
       value={value}
       onChange={onChange}
       options={options}

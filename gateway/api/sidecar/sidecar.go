@@ -111,10 +111,14 @@ func refuseOverCap(c *gin.Context, orgID string, cfg daemon.Config) bool {
 // rule: composition answers an error, and every rule on every other lane stops
 // being delivered with it. The sidecar keeps its last good document and goes
 // on looking healthy while an admin edits rules that no longer reach it.
-func writeSidecarConfiguration(db *gorm.DB, licenseData json.RawMessage, write func(tx *gorm.DB) (*models.Sidecar, error)) (*models.Sidecar, error) {
+//
+// write locks the sidecar row and writes the document; rules then changes the
+// rule bindings of the sidecar it returned, after its mirrors: the lock order
+// (services.maskLockTx) puts the mirrors before the default and mask locks.
+func writeSidecarConfiguration(db *gorm.DB, licenseData json.RawMessage, write func(tx *gorm.DB) (*models.Sidecar, sidecarRules, error)) (*models.Sidecar, error) {
 	var item *models.Sidecar
 	err := db.Transaction(func(tx *gorm.DB) error {
-		sc, err := write(tx)
+		sc, rules, err := write(tx)
 		if err != nil {
 			return err
 		}
@@ -125,6 +129,15 @@ func writeSidecarConfiguration(db *gorm.DB, licenseData json.RawMessage, write f
 			return err
 		}
 		if err := services.CheckSidecarConfigurationLimits(daemon.Config(sc.Configuration), licenseData); err != nil {
+			return err
+		}
+		// The mirrors come first in the lock order, but their error comes
+		// last: a binding error outranks it. The savepoint keeps the
+		// transaction usable for the checks after a mirror error.
+		mirrorErr := tx.Transaction(func(tx *gorm.DB) error {
+			return services.SyncSidecarListenerConnectionsTx(tx, sc)
+		})
+		if err := rules(tx, sc); err != nil {
 			return err
 		}
 		if err := services.ValidateSidecarBindingsForConfiguration(tx, sc); err != nil {
@@ -144,15 +157,25 @@ func writeSidecarConfiguration(db *gorm.DB, licenseData json.RawMessage, write f
 		if err := models.PruneSidecarSlackChannels(tx, sc.OrgID, sc.ID, names); err != nil {
 			return err
 		}
-		// After the checks: a write they refuse never touches connections,
-		// and a binding error outranks a mirror error.
-		if err := services.SyncSidecarListenerConnectionsTx(tx, sc); err != nil {
-			return err
+		if mirrorErr != nil {
+			return mirrorErr
 		}
 		item = sc
 		return nil
 	})
 	return item, err
+}
+
+// sidecarRules changes the rule bindings of a sidecar after its document and
+// mirrors are written: the defaults of its new lanes, or the owner switch.
+type sidecarRules func(tx *gorm.DB, sc *models.Sidecar) error
+
+// bindDefaults is the sidecarRules of an edit: a listener it added gets its
+// protocol's defaults.
+func bindDefaults(prev *models.SidecarConfiguration, licenseData json.RawMessage) sidecarRules {
+	return func(tx *gorm.DB, sc *models.Sidecar) error {
+		return services.BindDefaultsTx(tx, sc, prev, licenseData)
+	}
 }
 
 // answerSidecarWrite maps what writeSidecarConfiguration refused onto a status.
@@ -275,13 +298,30 @@ func Post(c *gin.Context) {
 		CreatedBy:     ctx.UserEmail,
 	}
 
+	licenseData, err := models.GetOrgLicenseData(models.DB, ctx.OrgID)
+	if err != nil {
+		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed reading the organization license")
+		return
+	}
 	err = models.DB.Transaction(func(tx *gorm.DB) error {
-		return services.CreateSidecarWithinSeats(tx, sidecar)
+		// The row and its mirrors, then the defaults: the lock order
+		// (services.maskLockTx).
+		if err := services.CreateSidecarWithinSeats(tx, sidecar); err != nil {
+			return err
+		}
+		// Every listener of a new sidecar is new: each gets its protocol's
+		// default guardrail and mask rule.
+		return services.BindDefaultsTx(tx, sidecar, nil, licenseData)
 	})
 	switch {
 	case err == nil:
+		// With its bindings, as Get answers: the defaults bound above are in
+		// them, and a client that records this answer would miss them.
+		resp := toResponse(*sidecar)
+		bindings, bindingsRead := bindingsBySidecar(ctx.OrgID, sidecar.ID)
+		setBoundRules(&resp, bindings, bindingsRead)
 		c.JSON(http.StatusCreated, openapi.SidecarCreateResponse{
-			SidecarResponse: toResponse(*sidecar),
+			SidecarResponse: resp,
 			Token:           rawKey,
 		})
 	case errors.Is(err, services.ErrSidecarSeatLimit):
@@ -374,10 +414,15 @@ func Get(c *gin.Context) {
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed fetching sidecar")
 		return
 	}
-	resp := toResponse(*item)
-	bindings, bindingsRead := bindingsBySidecar(ctx.OrgID, item.ID)
+	c.JSON(http.StatusOK, Response(ctx.OrgID, *item))
+}
+
+// Response is what GET /sidecars/:nameOrID answers.
+func Response(orgID string, s models.Sidecar) openapi.SidecarResponse {
+	resp := toResponse(s)
+	bindings, bindingsRead := bindingsBySidecar(orgID, s.ID)
 	setBoundRules(&resp, bindings, bindingsRead)
-	c.JSON(http.StatusOK, resp)
+	return resp
 }
 
 // Delete Sidecar
@@ -475,20 +520,25 @@ func Put(c *gin.Context) {
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed reading the organization license")
 		return
 	}
-	item, err := writeSidecarConfiguration(models.DB, licenseData, func(tx *gorm.DB) (*models.Sidecar, error) {
+	item, err := writeSidecarConfiguration(models.DB, licenseData, func(tx *gorm.DB) (*models.Sidecar, sidecarRules, error) {
 		// Locked, so two owner switches cannot both read the old mode and
 		// each skip the half of the switch the other one did.
 		current, err := models.GetSidecarByNameOrIDForUpdate(tx, ctx.OrgID, c.Param("nameOrID"))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// The owner switch deletes rules and resets documents, which a full
 		// replace would do without saying so. PATCH does it and reports it.
 		if usesConfigFile(current.Configuration) != usesConfigFile(models.SidecarConfiguration(cfg)) {
-			return nil, errSwitchNeedsPatch
+			return nil, nil, errSwitchNeedsPatch
 		}
-		return models.UpdateSidecarConfiguration(tx, ctx.OrgID,
+		sc, err := models.UpdateSidecarConfiguration(tx, ctx.OrgID,
 			c.Param("nameOrID"), models.SidecarConfiguration(cfg))
+		if err != nil {
+			return nil, nil, err
+		}
+		// A listener this write added gets its protocol's defaults.
+		return sc, bindDefaults(&current.Configuration, licenseData), nil
 	})
 	if err != nil {
 		answerSidecarWrite(c, err)
@@ -548,35 +598,37 @@ func Patch(c *gin.Context) {
 	// reading the stored document first and racing another writer between the
 	// read and the write.
 	var detached *openapi.SidecarDetachedRules
-	item, err := writeSidecarConfiguration(models.DB, licenseData, func(tx *gorm.DB) (*models.Sidecar, error) {
+	item, err := writeSidecarConfiguration(models.DB, licenseData, func(tx *gorm.DB) (*models.Sidecar, sidecarRules, error) {
 		// Locked, so two owner switches cannot both read the old mode and
 		// each skip the half of the switch the other one did.
 		current, err := models.GetSidecarByNameOrIDForUpdate(tx, ctx.OrgID, c.Param("nameOrID"))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		sc, err := models.PatchSidecarConfiguration(tx, ctx.OrgID, c.Param("nameOrID"), merge, removeLoadFromDisk)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		wasFile, isFile := usesConfigFile(current.Configuration), usesConfigFile(sc.Configuration)
 		if wasFile == isFile {
-			return sc, nil
+			// A listener this patch added gets its protocol's defaults.
+			return sc, bindDefaults(&current.Configuration, licenseData), nil
 		}
 		// A switch of owner. The control-plane rules of this sidecar go: to
 		// the config file, they would no longer apply; from it, the file is
-		// imported again and brings its own.
-		out, err := services.DetachSidecarRulesTx(tx, ctx.OrgID, sc.ID)
-		if err != nil {
-			return nil, err
+		// imported again and brings its own. They go after the mirrors,
+		// under the mask lock (services.maskLockTx).
+		detach := func(tx *gorm.DB, sc *models.Sidecar) error {
+			out, err := services.DetachSidecarRulesTx(tx, ctx.OrgID, sc.ID)
+			detached = toDetachedRules(out)
+			return err
 		}
-		detached = toDetachedRules(out)
 		if isFile {
-			return sc, nil
+			return sc, detach, nil
 		}
 		reset, err := models.ResetSidecarConfigurationTx(tx, ctx.OrgID, sc.ID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// The admin's move: the config file the sidecar reported becomes
 		// the plane's document now, and the next heartbeat serves it. A
@@ -585,15 +637,25 @@ func Patch(c *gin.Context) {
 		// the move: the push would carry the same file and be refused too.
 		report, err := storedReport(current)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if report == nil {
-			return reset, nil
+			return reset, detach, nil
 		}
 		if err := services.CheckSidecarConfigurationLimits(*report, licenseData); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return adoptConfigurationTx(tx, ctx.OrgID, sc.ID, current.Name, *report)
+		adopted, err := services.AdoptSidecarDocumentTx(tx, ctx.OrgID, sc.ID, current.Name, *report)
+		if err != nil {
+			return nil, nil, err
+		}
+		// Each rule of the file becomes a rule item on its feature page,
+		// bound to the listeners that ran it, once the old ones are gone.
+		return adopted, func(tx *gorm.DB, sc *models.Sidecar) error {
+			out, err := services.ImportSidecarFileRulesTx(tx, sc, *report, licenseData, true)
+			detached = toDetachedRules(out)
+			return err
+		}, nil
 	})
 	if err != nil {
 		answerSidecarWrite(c, err)
@@ -779,9 +841,32 @@ func orgLicense(c *gin.Context) json.RawMessage {
 // decode is refused rather than served: a strict decode would refuse the whole
 // of it, at startup or on reload.
 func serveDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.Handshake) (servedDocument, error) {
+	doc, fingerprint, fresh, err := composeDocument(sc, licenseData, hs)
+	if err != nil {
+		return servedDocument{}, err
+	}
+	if fresh {
+		rememberServed(sc, fingerprint, doc)
+	}
+	return doc, nil
+}
+
+// EffectiveDocument is what the handshake serves s, built from the version and
+// capabilities it last reported. It never writes the served cache.
+func EffectiveDocument(s *models.Sidecar, licenseData json.RawMessage) (body []byte, revision string, err error) {
+	caps := []string(s.Capabilities)
+	if caps == nil {
+		caps = []string{}
+	}
+	doc, _, _, err := composeDocument(s, licenseData, daemon.Handshake{Version: derefOrEmpty(s.ReportedVersion), Capabilities: caps})
+	return doc.body, doc.revision, err
+}
+
+// composeDocument reports fresh when the document was not in the cache.
+func composeDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.Handshake) (doc servedDocument, fingerprint [32]byte, fresh bool, err error) {
 	orgID, err := uuid.Parse(sc.OrgID)
 	if err != nil {
-		return servedDocument{}, fmt.Errorf("failed parsing the sidecar organization id: %w", err)
+		return servedDocument{}, fingerprint, false, fmt.Errorf("failed parsing the sidecar organization id: %w", err)
 	}
 	// The rules an admin bound to this sidecar are folded in here, on the way
 	// out, and never stored: the row keeps what an admin authored and the
@@ -790,7 +875,7 @@ func serveDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.Ha
 	// process without restarting it.
 	bound, err := models.ListBoundRulesForSidecar(models.DB, orgID, sc.ID)
 	if err != nil {
-		return servedDocument{}, fmt.Errorf("%w: failed loading the rules bound to this sidecar: %v", services.ErrSidecarRulesUnavailable, err)
+		return servedDocument{}, fingerprint, false, fmt.Errorf("%w: failed loading the rules bound to this sidecar: %v", services.ErrSidecarRulesUnavailable, err)
 	}
 	// The library rules the analyzer levels let the AI apply are served in
 	// rule_library. They come from the organization's guardrail and data
@@ -800,21 +885,21 @@ func serveDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.Ha
 	// entry names are read, and the bound rules are not folded for it.
 	library, err := services.LoadRuleLibraryRowsFor(models.DB, orgID, daemon.Config(sc.Configuration), bound.Analyzers)
 	if err != nil {
-		return servedDocument{}, err
+		return servedDocument{}, fingerprint, false, err
 	}
 	// Everything below is a pure function of what was just loaded, so the
 	// answer served last time stands while its inputs do. The license's
 	// verdict is read now: a lapse is a new input.
-	fingerprint := servedFingerprint(sc, bound, library, licenseData, services.SidecarLicenseState(licenseData), hs)
-	if doc, ok := cachedServed(sc, fingerprint); ok {
-		return doc, nil
+	fingerprint = servedFingerprint(sc, bound, library, licenseData, services.SidecarLicenseState(licenseData), hs)
+	if cached, ok := cachedServed(sc, fingerprint); ok {
+		return cached, fingerprint, false, nil
 	}
 	composed, err := services.ComposeSidecarConfigurationFrom(sc, bound)
 	if err != nil {
-		return servedDocument{}, err
+		return servedDocument{}, fingerprint, false, err
 	}
 	if composed, err = services.FoldRuleLibrary(composed, library); err != nil {
-		return servedDocument{}, err
+		return servedDocument{}, fingerprint, false, err
 	}
 	// A build that does not read approvers gets the held levels under
 	// approval_rule, or a refusal that names the capability
@@ -824,7 +909,7 @@ func serveDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.Ha
 	// a license the build could not use anyway.
 	served := daemon.ServeLevelApprovers(composed, hs)
 	if err := daemon.CheckServable(served, hs); err != nil {
-		return servedDocument{}, services.ErrSidecarCapabilityMissing{Reason: err.Error()}
+		return servedDocument{}, fingerprint, false, services.ErrSidecarCapabilityMissing{Reason: err.Error()}
 	}
 	// The free tier caps rules PER PROCESS, and it counts what the served
 	// document authors -- so bound rules push the count up even though the
@@ -840,15 +925,13 @@ func serveDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.Ha
 	// Answering the handshake with an error instead is the one failure the
 	// sidecar survives: fetchControlPlaneConfig logs it and keeps running.
 	if err := services.CheckSidecarConfigurationLimits(composed, licenseData); err != nil {
-		return servedDocument{}, err
+		return servedDocument{}, fingerprint, false, err
 	}
 	body, err := json.Marshal(servedConfig(models.SidecarConfiguration(served), licenseData))
 	if err != nil {
-		return servedDocument{}, fmt.Errorf("failed encoding the sidecar configuration: %w", err)
+		return servedDocument{}, fingerprint, false, fmt.Errorf("failed encoding the sidecar configuration: %w", err)
 	}
-	doc := servedDocument{body: body, revision: configRevision(body)}
-	rememberServed(sc, fingerprint, doc)
-	return doc, nil
+	return servedDocument{body: body, revision: configRevision(body)}, fingerprint, true, nil
 }
 
 // servedConfig is the document itself: the stored configuration with the
@@ -922,6 +1005,11 @@ func ImportConfiguration(c *gin.Context) {
 	if refuseOverCap(c, sidecar.OrgID, cfg) {
 		return
 	}
+	licenseData, err := models.GetOrgLicenseData(models.DB, sidecar.OrgID)
+	if err != nil {
+		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed reading the organization license")
+		return
+	}
 	// Only a build older than the handshake's local_configuration reaches
 	// this route: a current sidecar reports its file and waits for an admin
 	// (Handshake). The older build fails its boot when the handshake after
@@ -929,7 +1017,12 @@ func ImportConfiguration(c *gin.Context) {
 	var item *models.Sidecar
 	var invalid services.ErrImportedRuleInvalid
 	err = models.DB.Transaction(func(tx *gorm.DB) error {
-		item, err = adoptConfigurationTx(tx, sidecar.OrgID, sidecar.ID, sidecar.Name, cfg)
+		// Locked first, in the lock order (services.maskLockTx): a mask rule
+		// write that binds this sidecar waits for the import.
+		if _, err := models.GetSidecarByNameOrIDForUpdate(tx, sidecar.OrgID, sidecar.ID); err != nil {
+			return err
+		}
+		item, err = services.AdoptSidecarFileTx(tx, sidecar.OrgID, sidecar.ID, sidecar.Name, cfg, licenseData)
 		return err
 	})
 	var unmirrored services.ErrSidecarListenerInvalid
@@ -952,49 +1045,6 @@ func ImportConfiguration(c *gin.Context) {
 	default:
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed importing sidecar configuration")
 	}
-}
-
-// adoptConfigurationTx makes a sidecar's config file the plane-owned
-// configuration: the import of a build that pushed it, or the admin's move of
-// the file a sidecar reported. The caller checked the caps.
-//
-// Each rule of the file becomes a rule item on its feature page, bound to the
-// listeners that ran it. The row keeps the rest; composition folds the items
-// back, so the served document enforces what the file did. The names are
-// picked inside the transaction that writes them, so a writer racing the
-// adoption meets a unique key and not a stale check.
-func adoptConfigurationTx(tx *gorm.DB, orgID, sidecarID, sidecarName string, cfg daemon.Config) (*models.Sidecar, error) {
-	cfg.License = ""
-	// The flag is recorded explicitly off: the plane owns this document.
-	planeOwned := false
-	cfg.LoadFromDisk = &planeOwned
-	stripped, rules, err := services.SplitSidecarConfiguration(sidecarName, cfg,
-		services.ImportedRuleNameTaken(tx, orgID))
-	var check services.ErrImportedRuleNameCheck
-	if errors.As(err, &check) {
-		return nil, err
-	}
-	if err != nil {
-		return nil, services.ErrImportedRuleInvalid{Err: err}
-	}
-	item, err := models.AdoptSidecarConfiguration(tx, orgID, sidecarID, models.SidecarConfiguration(stripped))
-	if err != nil {
-		return nil, err
-	}
-	// Mirrors before rules: a rule binds to a mirror once the bindings move
-	// to connections.
-	if err := services.SyncSidecarListenerConnectionsTx(tx, item); err != nil {
-		return nil, err
-	}
-	if err := services.ImportSidecarRulesTx(tx, orgID, sidecarID, rules); err != nil {
-		return nil, err
-	}
-	// The plane runs the document now and the sidecar stops reporting its
-	// file, so a kept report would read as a second configuration.
-	if err := models.ClearSidecarReportedConfigurationTx(tx, sidecarID); err != nil {
-		return nil, err
-	}
-	return item, nil
 }
 
 // storedReport is the config file a sidecar last reported, nil when it never

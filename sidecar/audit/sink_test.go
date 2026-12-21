@@ -828,3 +828,105 @@ func TestRedactStatementsCoversContentMetadata(t *testing.T) {
 		t.Error("the sink redacted the caller's own map")
 	}
 }
+
+func TestRedactStatementsDropsTheModelProse(t *testing.T) {
+	meta := map[string]string{
+		MetadataAITitle:       "Deletes every order of acme",
+		MetadataAIExplanation: "It deletes rows where customer = 'acme'.",
+		"resource_check":      "Table orders: about 1.2M rows, 180 MB, no indexes",
+		"risk_level":          "high",
+	}
+	ev := Event{Kind: KindStatement, Statement: "DELETE FROM orders WHERE customer = 'acme'", Metadata: meta}
+
+	got := SinkOptions{RedactStatements: true}.Apply(ev).Metadata
+	for _, k := range []string{MetadataAITitle, MetadataAIExplanation} {
+		if _, ok := got[k]; ok {
+			t.Errorf("%s was kept", k)
+		}
+	}
+	if got["resource_check"] != meta["resource_check"] || got["risk_level"] != "high" {
+		t.Errorf("other keys changed: %+v", got)
+	}
+	if len(meta) != 4 {
+		t.Error("the sink rewrote the caller's own map")
+	}
+
+	kept := SinkOptions{}.Apply(ev).Metadata
+	if kept[MetadataAITitle] != meta[MetadataAITitle] || kept[MetadataAIExplanation] != meta[MetadataAIExplanation] {
+		t.Errorf("a sink that records statements dropped the prose: %+v", kept)
+	}
+}
+
+// The model's title as a deny message gives way to the redacted message only
+// under RedactStatements, and no sink writes the redacted message itself.
+func TestRedactStatementsReplacesTheModelDenyMessage(t *testing.T) {
+	ev := Event{Kind: KindViolation, Statement: "DELETE FROM orders WHERE customer = 'acme'",
+		Message: "Deletes every order of acme"}
+	ev.SetRedactedMessage("refused by risk analysis")
+
+	for _, tc := range []struct {
+		redact bool
+		want   string
+	}{{true, "refused by risk analysis"}, {false, "Deletes every order of acme"}} {
+		var buf bytes.Buffer
+		s := NewJSONLSink(&buf, SinkOptions{RedactStatements: tc.redact})
+		if err := s.Write(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+		var line map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &line); err != nil {
+			t.Fatal(err)
+		}
+		if line["message"] != tc.want {
+			t.Errorf("redact %t: message = %v, want %q", tc.redact, line["message"], tc.want)
+		}
+		if !tc.redact && strings.Contains(buf.String(), "refused by risk analysis") {
+			t.Errorf("a sink that records statements wrote the redacted message: %s", buf.String())
+		}
+	}
+
+	plain := Event{Kind: KindViolation, Message: "operator text"}
+	if got := (SinkOptions{RedactStatements: true}).Apply(plain).Message; got != "operator text" {
+		t.Errorf("no redacted message: Message = %q, want it kept", got)
+	}
+	if ev.Message != "Deletes every order of acme" {
+		t.Error("the sink rewrote the caller's event")
+	}
+}
+
+// An MCP resource URI is the identifier and stays readable, except where a
+// credential rides: its user info, query and fragment.
+func TestRedactStatementsCoversResourceURICredentials(t *testing.T) {
+	for uri, keep := range map[string]string{
+		"https://svc:hunter2@api.example/v1/doc?token=abc123#frag": "@api.example/v1/doc?sha256:",
+		"secret://db/password?key=abc123":                          "secret://db/password?sha256:",
+		"file:///srv/public/readme.md":                             "file:///srv/public/readme.md",
+		"https://api.example/team@x/doc":                           "https://api.example/team@x/doc",
+		// a WHATWG parser finds user info in each of these
+		"https:/\x09/svc:hunter2@api.example/doc":       `"mcp.resource":"sha256:`,
+		"https:\x5c\x5csvc:hunter2@api.example/doc":     `"mcp.resource":"sha256:`,
+		"https:svc:hunter2@api.example/doc":             `"mcp.resource":"sha256:`,
+		"https:///svc:hunter2@api.example/doc?x=abc123": `"mcp.resource":"sha256:`,
+		"https:svc:hunter2@api.example/a://b":           `"mcp.resource":"sha256:`,
+		"file:///srv/@team/report":                      "file:///srv/@team/report",
+	} {
+		var buf bytes.Buffer
+		sink := NewJSONLSink(&buf, SinkOptions{RedactStatements: true})
+		meta := map[string]string{inspect.MetadataMCPResource: uri}
+		if err := sink.Write(context.Background(), Event{Kind: KindStatement, Statement: uri, Metadata: meta}); err != nil {
+			t.Fatal(err)
+		}
+		line := buf.String()
+		for _, secret := range []string{"hunter2", "abc123", "frag"} {
+			if strings.Contains(line, secret) {
+				t.Errorf("%s: %q written in the clear:\n%s", uri, secret, line)
+			}
+		}
+		if !strings.Contains(line, keep) {
+			t.Errorf("%s: want %q kept:\n%s", uri, keep, line)
+		}
+		if meta[inspect.MetadataMCPResource] != uri {
+			t.Errorf("%s: the sink redacted the caller's own map", uri)
+		}
+	}
+}

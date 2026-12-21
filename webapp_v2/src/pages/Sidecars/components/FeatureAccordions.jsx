@@ -51,7 +51,7 @@ function RuleRow({ rule, onEdit }) {
       )}
       <SourceBadge source={rule.source} />
       {onEdit && (
-        <Button variant="subtle" size="compact-xs" leftSection={<SquarePen size={14} />} onClick={onEdit}>
+        <Button variant="subtle" size="sm" leftSection={<SquarePen size={14} />} onClick={onEdit}>
           Edit
         </Button>
       )}
@@ -77,7 +77,7 @@ function AddAction({ blocked, onAdd }) {
     )
   }
   return (
-    <Button variant="subtle" size="compact-xs" leftSection={<CirclePlus size={14} />} onClick={onAdd}>
+    <Button variant="subtle" size="sm" leftSection={<CirclePlus size={14} />} onClick={onAdd}>
       Add
     </Button>
   )
@@ -119,7 +119,6 @@ export default function FeatureAccordions({
   config,
   boundRules,
   defaultsOnly = false,
-  flush = false,
   actions,
 }) {
   const features = featureList(listener, config, boundRules, { defaultsOnly })
@@ -131,7 +130,6 @@ export default function FeatureAccordions({
     <Stack gap="sm">
       <Accordion
         variant="filled"
-        radius={flush ? 0 : 'md'}
         multiple
         classNames={{ item: classes.item, control: classes.control, label: classes.label, panel: classes.panel, content: classes.content }}
       >

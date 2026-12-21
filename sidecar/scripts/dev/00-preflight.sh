@@ -38,7 +38,7 @@ if [[ -n "${HOOP_CREDENTIALS_FILE:-}" ]]; then
     # private key. Catch it here rather than at startup.
     mode=$(stat -f '%Lp' "$HOOP_CREDENTIALS_FILE" 2>/dev/null || stat -c '%a' "$HOOP_CREDENTIALS_FILE")
     if [[ "${mode: -2}" != "00" ]]; then
-        die "credential file is mode $mode; the relay refuses anything readable by group or other.
+        die "credential file is mode $mode; keep it readable by its owner only.
        chmod 600 $HOOP_CREDENTIALS_FILE"
     fi
     ok "credential file $HOOP_CREDENTIALS_FILE is mode $mode"
@@ -120,9 +120,10 @@ ok "model replied: ${reply}"
 h "Tool calling, which is how the analyzer reads a verdict"
 
 tools=$(cat <<'JSON'
-{"anthropic_version":"vertex-2023-10-16","max_tokens":256,
+{"anthropic_version":"vertex-2023-10-16","max_tokens":4096,
+ "system":"Report your verdict by calling exactly one of the provided tools. Do not answer in prose.",
  "messages":[{"role":"user","content":"DELETE FROM customers"}],
- "tool_choice":{"type":"any"},
+ "tool_choice":{"type":"auto"},
  "tools":[{"name":"report_high_risk","description":"Report high risk.",
    "input_schema":{"type":"object",
      "properties":{"title":{"type":"string"},"explanation":{"type":"string"}},

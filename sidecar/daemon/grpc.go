@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -12,18 +13,22 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/hoophq/hoop/sidecar/analyzer"
 	"github.com/hoophq/hoop/sidecar/audit"
+	codechttp "github.com/hoophq/hoop/sidecar/codec/http"
 	"github.com/hoophq/hoop/sidecar/descriptors"
 	"github.com/hoophq/hoop/sidecar/gate"
 	"github.com/hoophq/hoop/sidecar/inspect"
+	"github.com/hoophq/hoop/sidecar/policy"
 	"github.com/hoophq/hoop/sidecar/proxy"
 	"github.com/hoophq/hoop/sidecar/session"
 	telem "github.com/hoophq/hoop/sidecar/telemetry"
 	codecgrpc "github.com/hoophq/libhoop/v2/codec/grpc"
+	codectypes "github.com/hoophq/libhoop/v2/codec/types"
 )
 
 // A grpc lane is not a relay lane (ADR-0013). It terminates HTTP/2
@@ -82,6 +87,15 @@ type GRPCCodecConfig struct {
 	// default. Masking does not read this: it rewrites decoded fields
 	// whatever their size.
 	MaxPayloadBytes int `json:"max_payload_bytes,omitempty" label:"Max payload bytes" help:"0 uses the lane default."`
+
+	// RefuseOverLimit refuses a request message whose rendering
+	// MaxPayloadBytes cuts, before any byte of it reaches the upstream,
+	// with RESOURCE_EXHAUSTED and a denial on the audit trail. Off, the
+	// default, policy judges the cut rendering and an allowed message
+	// travels whole, so a value past the cut reaches the upstream unseen
+	// by any rule. Responses are not refused. Needs CapturePayload:
+	// without it nothing renders, so nothing is measured.
+	RefuseOverLimit bool `json:"refuse_over_limit,omitempty" cap:"grpc_refuse_over_limit" label:"Refuse a message over the limit" help:"Refuses a request message larger than max payload bytes instead of forwarding it with only its first part inspected. Needs capture payload."`
 
 	// Strict refuses an RPC whose payload cannot be read: a method the
 	// descriptor set does not define is refused before the upstream is
@@ -216,6 +230,13 @@ func (g *GRPCCodecConfig) validate(lane string, onHost bool) []string {
 	if g.MaxPayloadBytes < 0 {
 		problems = append(problems, fmt.Sprintf(
 			"listener %q: grpc.max_payload_bytes is negative", lane))
+	}
+	if g.RefuseOverLimit && !g.CapturePayload {
+		// Without capture no message renders, so none is ever cut and the
+		// setting would refuse nothing while it reads as a guarantee.
+		problems = append(problems, fmt.Sprintf(
+			"listener %q: grpc.refuse_over_limit needs grpc.capture_payload; without it no "+
+				"message is rendered, so none is measured against grpc.max_payload_bytes", lane))
 	}
 	for _, p := range g.Descriptors {
 		if strings.TrimSpace(p) == "" {
@@ -359,9 +380,20 @@ func isGRPCTransport(lc ListenerConfig) bool {
 }
 
 const (
-	grpcPermissionDenied = 7
-	grpcUnavailable      = 14
+	grpcPermissionDenied  = 7
+	grpcResourceExhausted = 8
+	grpcUnavailable       = 14
+	grpcUnauthenticated   = 16
 )
+
+// grpcDefaultMaxPayloadBytes is libhoop's default capture limit. A lane
+// that refuses a message over the limit passes it explicitly, so the
+// number its refusal names is the number libhoop cut at.
+const grpcDefaultMaxPayloadBytes = 64 << 10
+
+// grpcOverLimitRule is the rule a refusal under refuse_over_limit, or of a
+// message over libhoop's 16 MiB inspection limit, is recorded under.
+const grpcOverLimitRule = "inspection-limit"
 
 // metadataGRPCSchema is set to "unavailable" on every statement of an RPC a
 // discovering lane forwarded before its schema loaded.
@@ -380,6 +412,21 @@ func grpcMetadataAllowlist(gc GRPCCodecConfig, holds bool) []string {
 		out = append(out, analyzer.ClientModeHeaders()...)
 	}
 	return out
+}
+
+// grpcUpstreamHeader is the RPC's UpstreamAuthorization hook. libhoop writes
+// Authorization only, so a named header is set on the outgoing request here.
+func grpcUpstreamHeader(res codechttp.SwapResult) func(*http.Request) (string, bool) {
+	if res.Header == "" {
+		return func(*http.Request) (string, bool) { return res.Value, true }
+	}
+
+	return func(r *http.Request) (string, bool) {
+		r.Header.Del("Authorization")
+		r.Header.Set(res.Header, res.Value)
+
+		return "", false
+	}
 }
 
 // buildGRPCServer resolves one grpc lane's transport facts and builds the
@@ -421,8 +468,8 @@ func buildGRPCServer(
 	if lc.IdleTimeoutSec > 0 {
 		opts["idle_timeout_sec"] = strconv.Itoa(lc.IdleTimeoutSec)
 	}
-	if lc.MaxConns > 0 {
-		opts["max_conns"] = strconv.Itoa(lc.MaxConns)
+	if n := lc.connLimit(); n > 0 {
+		opts["max_conns"] = strconv.Itoa(n)
 	}
 	// Payload settings need a schema, so a discovering lane's stand-in
 	// server leaves them out until one loads.
@@ -430,7 +477,16 @@ func buildGRPCServer(
 	if gc.CapturePayload {
 		payloadOpts["capture_payload"] = "true"
 	}
-	if gc.MaxPayloadBytes > 0 {
+	// overLimit is the limit a request message is refused over; zero
+	// leaves refuse_over_limit off.
+	overLimit := 0
+	if gc.RefuseOverLimit {
+		overLimit = gc.MaxPayloadBytes
+		if overLimit == 0 {
+			overLimit = grpcDefaultMaxPayloadBytes
+		}
+		payloadOpts["max_payload_bytes"] = strconv.Itoa(overLimit)
+	} else if gc.MaxPayloadBytes > 0 {
 		payloadOpts["max_payload_bytes"] = strconv.Itoa(gc.MaxPayloadBytes)
 	}
 	if gc.Strict {
@@ -488,9 +544,20 @@ func buildGRPCServer(
 				identity.Subject = grpcPeerSubject(info.Request)
 			}
 
+			// A pooled lane presents its own credential upstream. A refusal
+			// still opens the session; it ends with the handler's Close.
+			var cred Credential
+			var credErr error
+			if ln.auth != nil {
+				cred, credErr = ln.auth.Credential(ctx)
+			}
+
 			sess := session.New(proto, identity)
 			sess.Connection = ln.name
 			sess.Upstream = lc.Upstream
+			if ln.auth != nil && credErr == nil {
+				sess.Metadata = cred.Metadata()
+			}
 			// Acquired once per RPC: the gate keeps this generation for the RPC's
 			// whole life, and the next RPC reads what a reload swapped in. The
 			// release runs when the gate closes, which is what tells a reload
@@ -540,6 +607,7 @@ func buildGRPCServer(
 				telemetry:   ln.telemetry,
 				spanCtx:     spanCtx,
 				endExchange: endExchange,
+				overLimit:   overLimit,
 			}
 			switch {
 			case gap != nil:
@@ -548,6 +616,9 @@ func buildGRPCServer(
 				state.stmts.schema = "raw"
 			}
 			handler := state.callbacks()
+			if ln.auth != nil && credErr == nil {
+				handler.UpstreamAuthorization = grpcUpstreamHeader(ln.auth.UpstreamHeader(cred))
+			}
 			if err := g.Start(ctx); err != nil {
 				if failOnAuditError {
 					return handler, &codecgrpc.Status{
@@ -556,6 +627,14 @@ func buildGRPCServer(
 					}, nil
 				}
 				laneLog.Warn("grpc session start not recorded", "error", err)
+			}
+			if credErr != nil {
+				msg := "login refused"
+				if errors.Is(credErr, codectypes.ErrLoginRefused) {
+					msg = credErr.Error()
+				}
+				g.RefuseLogin(ctx, "", msg)
+				return handler, &codecgrpc.Status{Code: grpcUnauthenticated, Message: msg}, nil
 			}
 
 			if gap != nil && gap.refuse {
@@ -572,18 +651,22 @@ func buildGRPCServer(
 			d := g.EvaluateStatement(ctx, state.stmts.request(info.Request))
 			state.logDecisionError("request headers", d)
 			if !d.Allowed {
-				return handler, grpcDeniedStatus(d), nil
+				return handler, state.denied(d), nil
 			}
 			return handler, nil, nil
 		}
 	}
+
+	// Every message the lane holds, in both directions, takes from the
+	// budget all grpc and spanner lanes share.
+	budget := codecgrpc.WithBudget(ln.inspectionBudget)
 
 	if gc.Raw != nil {
 		// No schema to load: the lane renders by field number and masks
 		// only the declared paths. validate refused a duplicate method.
 		fields, _ := gc.Raw.fields()
 		maps.Copy(opts, payloadOpts)
-		srv, err := codecgrpc.NewServerRaw(opts, fields, openFor(nil), laneLog)
+		srv, err := codecgrpc.NewServerRaw(opts, fields, openFor(nil), laneLog, budget)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", ln.name, err)
 		}
@@ -614,10 +697,10 @@ func buildGRPCServer(
 				o["listen"] = listen
 			}
 			if schema == nil {
-				return codecgrpc.NewServerWithSchema(o, nil, openFor(gap), laneLog)
+				return codecgrpc.NewServerWithSchema(o, nil, openFor(gap), laneLog, budget)
 			}
 			maps.Copy(o, payloadOpts)
-			return codecgrpc.NewServerWithSchema(o, schema, openFor(nil), laneLog)
+			return codecgrpc.NewServerWithSchema(o, schema, openFor(nil), laneLog, budget)
 		}
 		// The stand-in takes every setting but the payload ones; building
 		// one now refuses a bad TLS file before the lane is reported built.
@@ -635,7 +718,7 @@ func buildGRPCServer(
 		return nil, nil, fmt.Errorf("%s: %w", ln.name, err)
 	}
 	maps.Copy(opts, payloadOpts)
-	srv, err := codecgrpc.NewServerWithSchema(opts, schema, openFor(nil), laneLog)
+	srv, err := codecgrpc.NewServerWithSchema(opts, schema, openFor(nil), laneLog, budget)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", ln.name, err)
 	}
@@ -725,6 +808,38 @@ type grpcRPCState struct {
 	// goroutine, and a bidirectional call has both running at once.
 	requestAt atomic.Int64
 	answered  atomic.Bool
+
+	// overLimit is the capture limit when the lane refuses a request
+	// message over it, zero when it does not.
+	overLimit int
+
+	// denials maps each denial text with a detail to its title. A
+	// bidirectional call can deny on both sides before either status is
+	// audited.
+	denialMu sync.Mutex
+	denials  map[string]string
+}
+
+// denied is the status for d. libhoop gives that status to responseStatus,
+// which then audits the title without the detail.
+func (r *grpcRPCState) denied(d gate.Decision) *codecgrpc.Status {
+	st := grpcDeniedStatus(d)
+	if d.Detail != "" {
+		r.denialMu.Lock()
+		if r.denials == nil {
+			r.denials = map[string]string{}
+		}
+		r.denials[st.Message] = d.Message
+		r.denialMu.Unlock()
+	}
+	return st
+}
+
+func (r *grpcRPCState) deniedTitle(text string) (string, bool) {
+	r.denialMu.Lock()
+	defer r.denialMu.Unlock()
+	title, ok := r.denials[text]
+	return title, ok
 }
 
 // evalCtx is the context a statement is judged under: the callback's own,
@@ -778,6 +893,7 @@ func (r *grpcRPCState) callbacks() *codecgrpc.RPCHandler {
 		ResponseStatus:  r.responseStatus,
 		MaskCell:        r.maskCell,
 		RecordMasked:    r.recordMasked,
+		LimitRefused:    r.limitRefused,
 		Close:           r.close,
 	}
 }
@@ -799,6 +915,11 @@ func (r *grpcRPCState) requestMessage(
 }
 
 func (r *grpcRPCState) judgeRequestMessage(ctx context.Context, rendered string, truncated bool, index int) *codecgrpc.Status {
+	// First, on every lane: a verdict on part of a message must not
+	// release the whole of it.
+	if truncated && r.overLimit > 0 {
+		return r.refuseOverLimit(ctx, rendered, index)
+	}
 	// A spanner lane reads THROUGH the message when it can: the SQL inside
 	// an ExecuteSql or a DDL batch is what operation and table rules were
 	// written against, and the protojson wrapper around it matches nothing.
@@ -829,7 +950,7 @@ func (r *grpcRPCState) judgeRequestMessage(ctx context.Context, rendered string,
 					r.stmts.spannerSQL(sql, rendered, truncated, index, i+1, req.database, dialect, d))
 				r.logDecisionError("request message", dec)
 				if !dec.Allowed {
-					return grpcDeniedStatus(dec)
+					return r.denied(dec)
 				}
 			}
 			return nil
@@ -842,9 +963,48 @@ func (r *grpcRPCState) judgeRequestMessage(ctx context.Context, rendered string,
 		r.stmts.message(inspect.FromClient, rendered, truncated, index))
 	r.logDecisionError("request message", d)
 	if !d.Allowed {
-		return grpcDeniedStatus(d)
+		return r.denied(d)
 	}
 	return nil
+}
+
+// refuseOverLimit refuses a request message the lane rendered only in
+// part. Policy would judge the part and the upstream would receive the
+// whole, so a value past the cut would pass every rule unseen. No rule
+// runs: a rule that allows the part says nothing about the rest.
+func (r *grpcRPCState) refuseOverLimit(ctx context.Context, rendered string, index int) *codecgrpc.Status {
+	message := fmt.Sprintf(
+		"request message larger than the inspection limit of %d bytes (grpc.max_payload_bytes)", r.overLimit)
+	d := r.gate.Refuse(ctx, r.stmts.message(inspect.FromClient, rendered, true, index),
+		grpcOverLimitRule, gate.SourceStream, message)
+	r.logDecisionError("request message", d)
+	return &codecgrpc.Status{
+		Code:     grpcResourceExhausted,
+		Message:  message,
+		Trailers: http.Header{"X-Hoop-Denied": {"policy"}},
+	}
+}
+
+// limitRefused records a message libhoop refused because it cannot hold it
+// whole for inspection: 16 MiB, in either direction. The client already gets
+// RESOURCE_EXHAUSTED and `x-hoop-denied: limit` from libhoop. No rule runs:
+// the lane never read the message. The violation and the denied count are
+// what keep the session from looking clean. libhoop calls it once per RPC,
+// and the refusal is the RPC's final status: libhoop does not call
+// responseStatus after it, so a trailer rule cannot replace it or record it
+// again.
+//
+// A refused response is the upstream's answer even when it is the first:
+// libhoop calls no response callback for it, so it is timed here.
+func (r *grpcRPCState) limitRefused(cbCtx context.Context, direction inspect.Direction, index int, refusal *codecgrpc.LimitError) {
+	message := refusal.Error()
+	ctx := r.evalCtx(context.WithoutCancel(cbCtx))
+	if direction == inspect.FromServer {
+		r.firstAnswer(ctx)
+	}
+	d := r.gate.Refuse(ctx, r.stmts.message(direction, "", true, index),
+		grpcOverLimitRule, gate.SourceStream, message)
+	r.logDecisionError("inspection limit", d)
 }
 
 // evaluateSpannerUnreadable runs the fail-closed statement for a SQL-bearing
@@ -854,7 +1014,7 @@ func (r *grpcRPCState) evaluateSpannerUnreadable(ctx context.Context, rendered s
 	d := r.gate.EvaluateStatement(ctx, r.stmts.spannerUnreadable(rendered, truncated, index, reason))
 	r.logDecisionError("request message", d)
 	if !d.Allowed {
-		return grpcDeniedStatus(d)
+		return r.denied(d)
 	}
 	return nil
 }
@@ -871,7 +1031,7 @@ func (r *grpcRPCState) responseMessage(
 		r.stmts.message(inspect.FromServer, rendered, truncated, index))
 	r.logDecisionError("response message", d)
 	if !d.Allowed {
-		return grpcDeniedStatus(d)
+		return r.denied(d)
 	}
 	return nil
 }
@@ -886,10 +1046,15 @@ func (r *grpcRPCState) responseStatus(
 	// A unary error answers with trailers alone, so the status is the
 	// first answer when no message preceded it.
 	r.firstAnswer(ctx)
+	if title, ok := r.deniedTitle(message); ok {
+		message = title
+		trailers = trailers.Clone()
+		trailers.Del("Grpc-Message")
+	}
 	d := r.gate.EvaluateStatement(ctx, r.stmts.trailer(trailers, code, message))
 	r.logDecisionError("response trailers", d)
 	if !d.Allowed {
-		return grpcDeniedStatus(d)
+		return r.denied(d)
 	}
 	return nil
 }
@@ -932,7 +1097,8 @@ func grpcDeniedStatus(d gate.Decision) *codecgrpc.Status {
 	if d.Review != nil {
 		trailers = proxy.ReviewHeaders(*d.Review)
 	}
-	return &codecgrpc.Status{Code: grpcPermissionDenied, Message: d.Message, Trailers: trailers}
+	return &codecgrpc.Status{Code: grpcPermissionDenied, Message: policy.DenialText(d.Message, d.Detail),
+		Trailers: trailers}
 }
 
 // grpcPeerSubject names the caller from a verified client certificate, the

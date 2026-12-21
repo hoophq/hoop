@@ -12,7 +12,7 @@ import { Search } from 'lucide-react'
 import Button from '@/components/Button'
 import PageLoader from '@/components/PageLoader'
 import EmptyState from '@/layout/EmptyState'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import Badge from '@/components/Badge'
 import Modal from '@/components/Modal'
 import TextInput from '@/components/TextInput'
@@ -210,11 +210,11 @@ function UserFormModal({ opened, onClose, formType, user, groups, isLocalAuth, o
             </>
           )}
           <Group justify="flex-end" gap="sm">
-            <Button variant="outline" color="gray" type="button" onClick={onClose}>
+            <Button variant="outline" type="button" onClick={onClose}>
               Cancel
             </Button>
             <Button type="submit" loading={saving}>
-              {formType === 'create' ? 'Create' : 'Update'}
+              {formType === 'create' ? 'Add user' : 'Save'}
             </Button>
           </Group>
         </Stack>
@@ -228,7 +228,7 @@ function UserFormModal({ opened, onClose, formType, user, groups, isLocalAuth, o
 export default function Users() {
   const [users, setUsers] = useState([])
   const [total, setTotal] = useState(0)
-  // The user count of the org without filters. The "Invite Users" promo is
+  // The user count of the org without filters. The "Invite users" promo is
   // about the org, not about what the current filter returns.
   const [orgTotal, setOrgTotal] = useState(0)
   const [page, setPage] = useState(1)
@@ -370,7 +370,7 @@ export default function Users() {
   }
 
   if (showLoader) return <PageLoader />
-  if (error) return <PageLoader error={error} />
+  if (error) return <PageLoader error h={300} message="Failed to load Users." />
 
   const filtered = Boolean(email || status)
   const totalPages = Math.ceil(total / PAGE_SIZE)
@@ -379,18 +379,18 @@ export default function Users() {
     <>
       <Stack gap="xl">
         <Group justify="space-between" align="flex-start">
-          <Stack gap="xs">
+          <Stack gap="sm">
             <Title order={1}>Users</Title>
-            <Text c="dimmed" size="lg">
-              {`${total} ${total === 1 ? 'Member' : 'Members'}`}
+            <Text c="dimmed" size="md">
+              Invite people and manage their access.
             </Text>
           </Stack>
           <Group gap="sm">
-            <Button variant="outline" color="gray" loading={exporting} onClick={handleExport}>
+            <Button variant="outline" loading={exporting} onClick={handleExport}>
               Export CSV
             </Button>
-            {orgTotal !== 1 && (
-              <Button onClick={handleAdd}>Add User</Button>
+            {orgTotal > 1 && (
+              <Button pill onClick={handleAdd}>Add user</Button>
             )}
           </Group>
         </Group>
@@ -426,54 +426,82 @@ export default function Users() {
           ) : (
             <EmptyState
               title="No users yet"
-              description="Add your first user to get started."
-              action={{ label: 'Add User', onClick: handleAdd }}
+              description="Add a user to give them access to Hoop."
+              action={{ label: 'Add user', onClick: handleAdd }}
+              docsUrl={docsUrl.clients.webApp.userManagement}
+              docsLabel="Users documentation"
             />
           )
         ) : (
           <>
-            <Table>
-              <Table.Thead>
-                <Table.Tr>
-                  <Table.Th>Name</Table.Th>
-                  <Table.Th>Email</Table.Th>
-                  <Table.Th>Groups</Table.Th>
-                  <Table.Th>Status</Table.Th>
-                  <Table.Th>Last login</Table.Th>
-                  <Table.Th w={80} />
-                </Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
+            <Text size="sm" c="dimmed">{`${total} ${total === 1 ? 'member' : 'members'}`}</Text>
+            <SimpleTable legacyStandalone>
+              <SimpleTable.Thead>
+                <SimpleTable.Tr>
+                  <SimpleTable.Th>Name</SimpleTable.Th>
+                  <SimpleTable.Th>Email</SimpleTable.Th>
+                  <SimpleTable.Th>Groups</SimpleTable.Th>
+                  <SimpleTable.Th>Status</SimpleTable.Th>
+                  <SimpleTable.Th>Slack</SimpleTable.Th>
+                  <SimpleTable.Th>Last login</SimpleTable.Th>
+                  <SimpleTable.Th w={80} />
+                </SimpleTable.Tr>
+              </SimpleTable.Thead>
+              <SimpleTable.Tbody>
                 {users.map((user) => (
-                  <Table.Tr key={user.id}>
-                    <Table.Td>{user.name ?? '—'}</Table.Td>
-                    <Table.Td>{user.email ?? '—'}</Table.Td>
-                    <Table.Td>
-                      <Text size="sm" c="dimmed">
-                        {(user.groups ?? []).join(', ') || '—'}
-                      </Text>
-                    </Table.Td>
-                    <Table.Td>
+                  <SimpleTable.Tr key={user.id}>
+                    <SimpleTable.Td>{user.name ?? '—'}</SimpleTable.Td>
+                    <SimpleTable.Td>{user.email ?? '—'}</SimpleTable.Td>
+                    <SimpleTable.Td>
+                      {(() => {
+                        const list = user.groups ?? []
+                        if (list.length === 0) return <Text size="sm" c="dimmed">—</Text>
+                        const maxVisible = 3
+                        const visible = list.slice(0, maxVisible).join(', ')
+                        const rest = list.length - maxVisible
+                        if (rest <= 0) return <Text size="sm" c="dimmed">{visible}</Text>
+                        const preview = list.slice(maxVisible, maxVisible + 20).join(', ')
+                        const suffix = rest > 20 ? `, … (+${rest - 20} more)` : ''
+                        return (
+                          <Group gap={6} wrap="nowrap">
+                            <Text size="sm" c="dimmed">{visible}</Text>
+                            <Tooltip label={preview + suffix} multiline maw={360}>
+                              <Badge variant="light" color="gray" tag chip>+{rest} more</Badge>
+                            </Tooltip>
+                          </Group>
+                        )
+                      })()}
+                    </SimpleTable.Td>
+                    <SimpleTable.Td>
                       <Badge variant={statusVariant(user.status)}>
                         {user.status ?? '—'}
                       </Badge>
-                    </Table.Td>
-                    <Table.Td>
+                    </SimpleTable.Td>
+                    <SimpleTable.Td>
+                      {user.slack_id ? (
+                        <Tooltip label={`Slack ID ${user.slack_id}`}>
+                          <Text size="sm" span>Connected</Text>
+                        </Tooltip>
+                      ) : (
+                        <Text size="sm" c="dimmed">Not connected</Text>
+                      )}
+                    </SimpleTable.Td>
+                    <SimpleTable.Td>
                       {user.last_login_at ? (
                         <Tooltip label={formatFullDate(user.last_login_at)}>
                           <Text size="sm" span>{formatRelativeTime(user.last_login_at)}</Text>
                         </Tooltip>
                       ) : '—'}
-                    </Table.Td>
-                    <Table.Td>
-                      <Button variant="subtle" color="gray" size="sm" onClick={() => handleEdit(user)}>
+                    </SimpleTable.Td>
+                    <SimpleTable.Td>
+                      <Button variant="subtle" size="sm" onClick={() => handleEdit(user)}>
                         Edit
                       </Button>
-                    </Table.Td>
-                  </Table.Tr>
+                    </SimpleTable.Td>
+                  </SimpleTable.Tr>
                 ))}
-              </Table.Tbody>
-            </Table>
+              </SimpleTable.Tbody>
+            </SimpleTable>
 
             {totalPages > 1 && (
               <Group justify="center">
@@ -484,15 +512,15 @@ export default function Users() {
             {orgTotal === 1 && (
               <Stack flex={1} mih="30vh" align="center" py="xxl">
                 <Stack flex={1} align="center" justify="center" gap="lg">
-                  <Text size="sm" c="dimmed" ta="center" maw={400}>
-                    Invite users and setup team-based permissions and approval workflows for secure resource access
+                  <Text size="sm" c="dimmed" ta="center">
+                    Invite users and set up team permissions and approvals for Resource access.
                   </Text>
-                  <Button onClick={handleAdd}>Invite Users</Button>
+                  <Button onClick={handleAdd}>Invite users</Button>
                 </Stack>
                 <Text mt="auto" size="sm" c="dimmed" ta="center">
-                  {'Need more information? Check out '}
+                  {'Need more information? Check out our '}
                   <Anchor href={docsUrl.clients.webApp.userManagement} target="_blank" size="sm">
-                    User Management documentation
+                    Users documentation
                   </Anchor>
                   {'.'}
                 </Text>

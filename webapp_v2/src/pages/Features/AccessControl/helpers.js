@@ -51,6 +51,14 @@ export function allGroups(userGroups, connections) {
   return [...names].sort((a, b) => a.localeCompare(b))
 }
 
+// The group search on the list: a case-insensitive "contains" on the name.
+// A blank term matches every group.
+export function matchesGroupName(name, term) {
+  const needle = (term ?? '').trim().toLowerCase()
+  if (!needle) return true
+  return (name ?? '').toLowerCase().includes(needle)
+}
+
 // Orgs reach thousands of resource roles, so every list on the page is paged.
 export const GROUPS_PAGE_SIZE = 20
 export const PANEL_PAGE_SIZE = 10

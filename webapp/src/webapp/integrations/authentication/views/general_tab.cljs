@@ -1,7 +1,7 @@
 (ns webapp.integrations.authentication.views.general-tab
   (:require
    ["@radix-ui/themes" :refer [Box Grid Heading Text]]
-   ["lucide-react" :refer [BookLock GlobeLock KeyRound Shield]]
+   ["lucide-react" :refer [BookLock GlobeLock KeyRound Server Shield]]
    [re-frame.core :as rf]
    [reagent.core :as r]
    [webapp.components.callout-link :as callout-link]
@@ -9,9 +9,9 @@
    [webapp.config :as config]
    [webapp.integrations.authentication.views.providers.form-fields :as provider-forms]))
 
-(defn icon-component [icon-path selected?]
+(defn icon-component [icon-path _selected?]
   (r/as-element [:figure {:class "w-5"}
-                 [:img {:class (when selected? "invert")
+                 [:img {:alt ""
                         :src (str config/webapp-url icon-path)}]]))
 
 (defn identity-provider-grid []
@@ -31,6 +31,8 @@
                                                                  (= @selected-provider "jumpcloud")]}
                        {:id "okta" :name "Okta" :icon [icon-component "/icons/identity-providers/okta.svg"
                                                        (= @selected-provider "okta")]}
+                       ;; No logo file yet: an icon, as "Other" has.
+                       {:id "pingfederate" :name "PingFederate" :icon [:> Server {:size 20}]}
                        {:id "other" :name "Other" :icon [:> GlobeLock {:size 20}]}]]
          ^{:key (:id provider)}
          [selection-card/selection-card
@@ -53,7 +55,7 @@
         "Choose how to authenticate and manage users."]
 
        [callout-link/main {:href (get-in config/docs-url [:setup :configuration :identity-providers])
-                           :text "Learn more about IDPs"}]]
+                           :text "Read the identity provider docs"}]]
 
       [:> Box {:class "space-y-radix-4" :grid-column "span 5 / span 5"}
        ;; Local authentication card

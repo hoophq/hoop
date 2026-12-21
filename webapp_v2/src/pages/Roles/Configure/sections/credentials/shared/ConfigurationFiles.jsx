@@ -124,11 +124,11 @@ export default function ConfigurationFiles({ connection, hideRoleInfo }) {
 
   return (
     <Stack gap="xl">
-      <Stack gap="xs">
+      <Stack gap="xsAlt">
         <Title order={4}>Configuration files</Title>
         <Text size="sm" c="dimmed">
           Add values from your configuration file and use them as an
-          environment variable in your resource role.
+          environment variable in your Resource Role.
         </Text>
       </Stack>
 
@@ -176,11 +176,11 @@ export default function ConfigurationFiles({ connection, hideRoleInfo }) {
           )
         })}
         <Group gap="sm">
-          <Button variant="light" leftSection={<Plus size={14} />} onClick={addEmptyRow}>
+          <Button variant="secondary" leftSection={<Plus size={14} />} onClick={addEmptyRow}>
             Add
           </Button>
           {canRemove && (
-            <Button variant="light" color="gray" onClick={removeLastRow}>
+            <Button variant="secondary" onClick={removeLastRow}>
               Remove
             </Button>
           )}

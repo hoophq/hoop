@@ -1,6 +1,6 @@
-import { useEffect } from 'react'
-import { Group, Paper, Stack, Text } from '@mantine/core'
-import { Info, Plus, Trash2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Box, Collapse, Group, Paper, Stack, Text } from '@mantine/core'
+import { ChevronDown, ChevronRight, Info, Plus, Trash2 } from 'lucide-react'
 import ActionIcon from '@/components/ActionIcon'
 import Alert from '@/components/Alert'
 import Button from '@/components/Button'
@@ -14,23 +14,25 @@ import SidecarTargetPicker from '@/components/SidecarTargetPicker'
 import Switch from '@/components/Switch'
 import TagsInput from '@/components/TagsInput'
 import TextInput from '@/components/TextInput'
+import Tooltip from '@/components/Tooltip'
+import { describeRule } from '@/features/GuardrailCatalog/catalog'
+import { useAgentsEnabled } from '@/modes/agents'
 import { useUserStore } from '@/stores/useUserStore'
 import { docsUrl } from '@/utils/docsUrl'
-import { AGENT_GUARDRAIL_TYPES, AGENT_HALF_DIFFERS, agentSkipsMessage } from '@/utils/ruleSupport'
-import { ENTITY_TYPES, GUARDRAIL_ACTIONS, MCP_TOOL_LISTS } from '@/pages/sidecarRuleVocabulary'
+import {
+  AGENT_GUARDRAIL_TYPES,
+  AGENT_HALF_DIFFERS,
+  agentSkipsMessage,
+  guardrailDirections,
+  showsAgentFields,
+} from '@/utils/ruleSupport'
+import { ENTITY_TYPES, GUARDRAIL_ACTIONS, MCP_RULE_LISTS, mcpListKey } from '@/pages/sidecarRuleVocabulary'
 import { useGuardrailsStore } from '../store'
 import { AGENT_DLP_REQUIRED } from '../helpers'
 import { emptyRule } from './useGuardrailEditor'
 
-// One form for agents and sidecars. The sidecar vocabulary is the superset;
-// an option one engine does not run carries a RuleSupportTag.
-
-// Only the agent checks results, with its two engines; every other type is
-// a statement rule, so Results stays visible but cannot be picked.
-const directionsFor = (type) => [
-  { value: 'input', label: 'Statements (requests)' },
-  { value: 'output', label: 'Results (responses)', disabled: !AGENT_GUARDRAIL_TYPES.includes(type) },
-]
+// One form for agents and sidecars. An option one engine does not run carries
+// a RuleSupportTag; without agents there is one engine, so no tag.
 
 const TypeOption = ({ option }) => (
   <TaggedOption option={option} tagged={!AGENT_GUARDRAIL_TYPES.includes(option.value)} side="sidecar" />
@@ -38,24 +40,41 @@ const TypeOption = ({ option }) => (
 const DirectionOption = ({ option }) => <TaggedOption option={option} tagged={option.value === 'output'} side="agent" />
 const ActionOption = ({ option }) => <TaggedOption option={option} tagged={option.value === 'defer'} side="sidecar" />
 
-function RuleEditor({ rule, index, onChange, onRemove, removable, types, operations }) {
+function RuleEditor({ rule, index, onChange, onRemove, removable, types, operations, agents }) {
   const type = types.find((t) => t.value === rule.type) ?? types[0]
   const set = (patch) => onChange({ ...rule, ...patch })
   const has = (field) => type?.fields.includes(field)
   const output = rule.direction === 'output'
+  // Read once: a stored Results rule keeps its Checks field after a switch.
+  const [wasOutput] = useState(output)
+  const checks = agents || wasOutput
   const scope = type?.scope ?? operations
+  const mcp = MCP_RULE_LISTS[type?.value]
+  const list = rule.mcpList === 'allow' ? 'allow' : 'deny'
+  const mcpKey = mcpListKey(type?.value, list)
+  const sentence = describeRule(rule)
+  const scoped = rule.type !== 'operation' && !output
+  // Open when a stored rule already sets one of the advanced fields.
+  const [advanced, setAdvanced] = useState(
+    () => Boolean(rule.action) || rule.require_table_match || (scoped && rule.operations?.length > 0),
+  )
 
   return (
-    <Paper p="md" radius="md" withBorder>
+    <Paper p="md" withBorder>
       <Stack gap="md">
-        <Group justify="space-between" align="center">
-          <Text size="xs" fw={600} c="dimmed" tt="uppercase">
-            {`Rule ${index + 1}`}
-          </Text>
+        <Group justify="space-between" align="center" wrap="nowrap">
+          <Stack gap={2} miw={0}>
+            <Text size="xs" fw={600} c="dimmed" tt="uppercase">
+              {`Rule ${index + 1}`}
+            </Text>
+            {sentence && <Text size="sm">{sentence}</Text>}
+          </Stack>
           {removable && (
-            <ActionIcon variant="subtle" color="gray" onClick={onRemove} aria-label="Remove rule">
-              <Trash2 size={16} />
-            </ActionIcon>
+            <Tooltip label="Remove rule">
+              <ActionIcon variant="subtle" color="gray" onClick={onRemove} aria-label="Remove rule">
+                <Trash2 size={16} />
+              </ActionIcon>
+            </Tooltip>
           )}
         </Group>
 
@@ -81,22 +100,25 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, types, operati
               // every other, so it does not survive the switch between them.
               if ((rule.type === 'operation') !== (next === 'operation')) patch.operations = []
               const nextScope = types.find((t) => t.value === next)?.scope
-              if (nextScope) patch.operations = (patch.operations ?? rule.operations).filter((op) => nextScope.includes(op))
+              if (nextScope)
+                patch.operations = (patch.operations ?? rule.operations).filter((op) => nextScope.includes(op))
               set(patch)
             }}
-            renderOption={TypeOption}
+            renderOption={agents ? TypeOption : undefined}
             allowDeselect={false}
             w={200}
           />
-          <Select
-            label="Checks"
-            data={directionsFor(rule.type)}
-            value={rule.direction}
-            onChange={(v) => set({ direction: v ?? 'input' })}
-            renderOption={DirectionOption}
-            allowDeselect={false}
-            w={290}
-          />
+          {checks && (
+            <Select
+              label="Checks"
+              data={guardrailDirections(rule.type, checks)}
+              value={rule.direction}
+              onChange={(v) => set({ direction: v ?? 'input' })}
+              renderOption={DirectionOption}
+              allowDeselect={false}
+              w={290}
+            />
+          )}
         </Group>
 
         {has('operations') && (
@@ -133,18 +155,11 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, types, operati
             />
           </Group>
         )}
-        {has('require_table_match') && (
-          <Switch
-            checked={rule.require_table_match}
-            onChange={(e) => set({ require_table_match: e.currentTarget.checked })}
-            label="Also deny statements whose tables could not be determined"
-          />
-        )}
         {has('words') && (
           <TagsInput
             label="Words"
             placeholder="pg_sleep"
-            description="Case-insensitive on sidecars, case-sensitive on agents."
+            description={agents ? 'Case-insensitive on sidecars, case-sensitive on agents.' : 'Case-insensitive.'}
             value={rule.words}
             onChange={(v) => set({ words: v })}
           />
@@ -168,7 +183,7 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, types, operati
             clearable
           />
         )}
-        {has('resources') && (
+        {has('resources') && !mcp && (
           <TagsInput
             label="Resources"
             placeholder="/admin/**"
@@ -195,63 +210,92 @@ function RuleEditor({ rule, index, onChange, onRemove, removable, types, operati
             clearable
           />
         )}
-        {has('tools') && (
+        {mcp && (
           <Group align="flex-end" gap="sm" wrap="nowrap">
             <Select
-              label="Tools"
-              data={MCP_TOOL_LISTS}
-              value={rule.mcpList}
+              label={mcp.label}
+              data={mcp.lists}
+              value={list}
               // A rule sets one list, so the globs move to the one picked.
               onChange={(v) => {
-                const next = v ?? 'tools'
-                if (next !== rule.mcpList) set({ mcpList: next, [next]: rule[rule.mcpList], [rule.mcpList]: [] })
+                const next = v ?? 'deny'
+                if (next === list) return
+                const to = mcpListKey(type.value, next)
+                set({ mcpList: next, [to]: rule[mcpKey], [mcpKey]: [] })
               }}
               allowDeselect={false}
-              w={220}
+              w={240}
             />
             <TagsInput
-              label="Tool names"
-              placeholder={rule.mcpList === 'allow' ? 'get_*' : '*delete*'}
-              description="* matches any run of characters; case counts. A denied tool is also left out of tools/list."
-              value={rule[rule.mcpList]}
-              onChange={(v) => set({ [rule.mcpList]: v })}
+              label={mcp.names}
+              placeholder={mcp.placeholder[list]}
+              description={mcp.description}
+              value={rule[mcpKey]}
+              onChange={(v) => set({ [mcpKey]: v })}
               flex={1}
             />
           </Group>
         )}
 
-        {rule.type !== 'operation' && !output && (
-          <MultiSelect
-            label={<TaggedLabel text="Only for these operations (optional)" side="sidecar" />}
-            placeholder="Every operation"
-            data={scope}
-            value={rule.operations}
-            onChange={(v) => set({ operations: v })}
-            searchable
-            clearable
-          />
-        )}
+        <TextInput
+          label="Denial message"
+          placeholder="destructive statements are not permitted on this lane"
+          value={rule.message}
+          onChange={(e) => set({ message: e.currentTarget.value })}
+        />
 
-        <Group align="flex-end" gap="sm" wrap="nowrap">
-          <TextInput
-            label="Denial message"
-            placeholder="destructive statements are not permitted on this lane"
-            value={rule.message}
-            onChange={(e) => set({ message: e.currentTarget.value })}
-            flex={1}
-          />
-          {!output && (
-            <Select
-              label="On a match"
-              data={GUARDRAIL_ACTIONS}
-              value={rule.action}
-              onChange={(v) => set({ action: v ?? '' })}
-              renderOption={ActionOption}
-              allowDeselect={false}
-              w={280}
-            />
-          )}
-        </Group>
+        <Box>
+          <Button
+            variant="subtle"
+            px={0}
+            size="sm"
+            leftSection={advanced ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+            onClick={() => setAdvanced((v) => !v)}
+            aria-expanded={advanced}
+          >
+            Advanced
+          </Button>
+        </Box>
+        <Collapse in={advanced}>
+          <Stack gap="md">
+            {has('require_table_match') && (
+              <Switch
+                checked={rule.require_table_match}
+                onChange={(e) => set({ require_table_match: e.currentTarget.checked })}
+                label="Also deny statements whose tables could not be determined"
+              />
+            )}
+            {scoped && (
+              <MultiSelect
+                label={
+                  agents ? (
+                    <TaggedLabel text="Only for these operations (optional)" side="sidecar" />
+                  ) : (
+                    'Only for these operations (optional)'
+                  )
+                }
+                placeholder="Every operation"
+                data={scope}
+                value={rule.operations}
+                onChange={(v) => set({ operations: v })}
+                searchable
+                clearable
+              />
+            )}
+
+            {!output && (
+              <Select
+                label="On a match"
+                data={GUARDRAIL_ACTIONS}
+                value={rule.action}
+                onChange={(v) => set({ action: v ?? '' })}
+                renderOption={agents ? ActionOption : undefined}
+                allowDeselect={false}
+                w={280}
+              />
+            )}
+          </Stack>
+        </Collapse>
       </Stack>
     </Paper>
   )
@@ -276,8 +320,12 @@ export default function GuardrailFields({ editor }) {
     agentBlocked,
     agentBound,
     agentHalfDiffers,
+    listenerBlocked,
   } = editor
   const isFreeLicense = useUserStore((s) => s.isFreeLicense)
+  // Read once: clearing a binding while editing must not hide its section.
+  const [hadAgentBindings] = useState(agentBound)
+  const agentsEnabled = showsAgentFields(useAgentsEnabled(), hadAgentBindings)
   // Agents enforce guardrails through a DLP provider; sidecars need none.
   const hasRedactCredentials = useUserStore((s) => s.hasRedactCredentials)
   const attributeOptions = useGuardrailsStore((s) => s.attributes).map((a) => a.name)
@@ -308,53 +356,55 @@ export default function GuardrailFields({ editor }) {
         </Stack>
       </SectionRow>
 
-      <SectionRow
-        title="Associate Resource Roles"
-        description={
-          hasRedactCredentials
-            ? 'Agent traffic. Select the resource roles where this guardrail applies.'
-            : AGENT_DLP_REQUIRED
-        }
-      >
-        <ConnectionsMultiSelect
-          value={connectionIds}
-          onChange={setConnectionIds}
-          disabled={!hasRedactCredentials}
-        />
-      </SectionRow>
+      {agentsEnabled && (
+        <>
+          <SectionRow
+            title="Associate Resource Roles"
+            description={
+              hasRedactCredentials
+                ? 'Agent traffic. Select the Resource Roles where this guardrail applies.'
+                : AGENT_DLP_REQUIRED
+            }
+          >
+            <ConnectionsMultiSelect
+              value={connectionIds}
+              onChange={setConnectionIds}
+              disabled={!hasRedactCredentials}
+            />
+          </SectionRow>
 
-      <SectionRow
-        title="Attribute configuration"
-        description={
-          hasRedactCredentials
-            ? 'Agent traffic. Select which attributes apply this guardrail.'
-            : AGENT_DLP_REQUIRED
-        }
-      >
-        <MultiSelect
-          label="Attributes"
-          placeholder="Select attributes..."
-          data={attributeOptions}
-          value={attributes}
-          onChange={setAttributes}
-          disabled={!hasRedactCredentials}
-          searchable
-          clearable
-        />
-      </SectionRow>
+          <SectionRow
+            title="Attribute configuration"
+            description={
+              hasRedactCredentials ? 'Agent traffic. Select which attributes apply this guardrail.' : AGENT_DLP_REQUIRED
+            }
+          >
+            <MultiSelect
+              label="Attributes"
+              placeholder="Select attributes..."
+              data={attributeOptions}
+              value={attributes}
+              onChange={setAttributes}
+              disabled={!hasRedactCredentials}
+              searchable
+              clearable
+            />
+          </SectionRow>
+        </>
+      )}
 
       <SectionRow
         title="Distribute to listeners"
         description="Pick these first: the rule types below narrow to what every listener you choose can run."
       >
-        <SidecarTargetPicker value={targets} onChange={setTargets} />
+        <SidecarTargetPicker value={targets} onChange={setTargets} listenerBlocked={listenerBlocked} />
       </SectionRow>
 
       <SectionRow
         title="Configure rules"
         description="Evaluated in order. The first rule that denies wins."
         callout={
-          <DocsBtnCallOut text="See our docs for every rule type" href={docsUrl.sidecar.policyRules} variant="indigo" />
+          <DocsBtnCallOut text="See our docs for every rule type" href={docsUrl.sidecar.policyRules} />
         }
       >
         <Stack gap="md">
@@ -378,13 +428,14 @@ export default function GuardrailFields({ editor }) {
               index={i}
               types={types}
               operations={operations}
+              agents={agentsEnabled}
               removable={rules.length > 1}
               onChange={(next) => setRules(rules.map((r, j) => (j === i ? next : r)))}
               onRemove={() => setRules(rules.filter((_, j) => j !== i))}
             />
           ))}
           <Button
-            variant="light"
+            variant="secondary"
             leftSection={<Plus size={16} />}
             onClick={() => setRules([...rules, emptyRule()])}
             disabled={isFreeLicense && rules.length >= 1}

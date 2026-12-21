@@ -17,6 +17,8 @@ import (
 
 	"github.com/hoophq/hoop/sidecar/analyzer"
 	"github.com/hoophq/hoop/sidecar/gate"
+	"github.com/hoophq/hoop/sidecar/inspect"
+	"github.com/hoophq/hoop/sidecar/policy"
 )
 
 // controlPlaneReviewsPath files a statement for human approval.
@@ -193,6 +195,19 @@ func WithLocalReviewer(r LocalReviewer) Option {
 	return func(o *setupOptions) { o.localReviewer = r }
 }
 
+// WithLocalReviewerFirst files the human holds of the named listeners with
+// the WithLocalReviewer reviewer even when a control plane is configured, as
+// long as the lanes come from the local file (the plane answered
+// load_from_disk). A plane that serves the lanes keeps its approvers.
+//
+// Only for the CLI's built-in demo, whose data is public and invented: the
+// free plan always runs logged in, and the demo shows the hold at the
+// terminal. Never pass it for a real config: there the plane's approvers
+// decide. Without WithLocalReviewer it does nothing.
+func WithLocalReviewerFirst(listeners ...string) Option {
+	return func(o *setupOptions) { o.localFirst = append(o.localFirst, listeners...) }
+}
+
 // holdRefusal is why a lane that holds statements cannot be built, or "".
 //
 // Two refusals, both at build rather than in Config.Validate for the reason
@@ -201,8 +216,16 @@ func WithLocalReviewer(r LocalReviewer) Option {
 // names none. Without one, a level a person approves needs a local reviewer,
 // or there is nowhere to file the review at all. A level the approval agent
 // decides needs neither.
-func holdRefusal(cfg *Config, la *LaneAnalyzerConfig, ac *analyzerDeps) string {
+func holdRefusal(cfg *Config, listener string, la *LaneAnalyzerConfig, ac *analyzerDeps) string {
 	if !humanHolds(la) {
+		return ""
+	}
+	if ac.filesLocally(listener) {
+		if la.reserves() {
+			return fmt.Sprintf("the analyzer block sets spend_approval_on %q and this "+
+				"sidecar files approvals at the terminal; the terminal approver "+
+				"releases one statement at once", la.SpendApprovalOn)
+		}
 		return ""
 	}
 	if holdsWithoutAPlane(cfg, la, ac) {
@@ -273,6 +296,7 @@ type reviewFiling struct {
 	level                     analyzer.RiskLevel
 	handoff                   bool
 	principal                 string
+	opaApproval               *policy.OPAApproval
 }
 
 // fileReview runs one POST /api/sidecars/reviews.
@@ -312,6 +336,9 @@ func (cp *controlPlane) fileReview(ctx context.Context, f reviewFiling) (analyze
 			req["principal"] = f.principal
 		}
 	}
+	if f.opaApproval != nil {
+		req["opa_approval"] = f.opaApproval
+	}
 	// Only when set, so a lane that does not reserve sends the body it
 	// always sent.
 	if f.reserve {
@@ -329,16 +356,109 @@ func (cp *controlPlane) fileReview(ctx context.Context, f reviewFiling) (analyze
 	switch resp.StatusCode {
 	case http.StatusRequestEntityTooLarge:
 		return out, fmt.Errorf("the control plane at %s refused the statement as too "+
-			"large for an approval request: %s", cp.url, controlPlaneMessage(raw))
+			"large for an approval request: %s", cp.url, ErrorMessage(raw))
 	case http.StatusUnprocessableEntity:
 		// The plane authorizes each review against the configuration it
 		// stored for this sidecar, so a listener whose approval_rule or
 		// approvers were edited locally, or a rule with no reviewers,
 		// lands here.
 		return out, fmt.Errorf("the control plane at %s refused an approval request for listener %q "+
-			"under %s: %s", cp.url, f.listener, under, controlPlaneMessage(raw))
+			"under %s: %s", cp.url, f.listener, under, ErrorMessage(raw))
 	}
 	return cp.reviewAnswer(resp, raw)
+}
+
+// buildOPAHoldHandler resolves an OPA decide-phase `hold: true` verdict by
+// filing an approval request carrying the OPA-selected approvers, notify, and
+// escalation policy. Respects the lane's return vs wait mode and fails closed
+// on any filing or polling error.
+func buildOPAHoldHandler(lane string, la *LaneAnalyzerConfig, ac *analyzerDeps) func(context.Context, inspect.Statement, *policy.EvalContext, policy.OPAApproval) policy.Verdict {
+	return func(ctx context.Context, stmt inspect.Statement, ec *policy.EvalContext, ap policy.OPAApproval) policy.Verdict {
+		level := analyzer.RiskHigh
+		if ec != nil {
+			if f, ok := ec.Findings[analyzer.Source]; ok {
+				if raw, ok := f.Values["risk_level"].(string); ok && analyzer.RiskLevel(raw).Valid() {
+					level = analyzer.RiskLevel(raw)
+				}
+			}
+		}
+		returnMode := la != nil && (la.ApprovalMode == analyzer.ReviewReturn || la.ReviewMode == analyzer.ReviewReturn)
+		reserve := la != nil && la.SpendApprovalOn == "accepted"
+		mode := string(analyzer.ReviewHold)
+		if returnMode {
+			mode = string(analyzer.ReviewReturn)
+		}
+
+		resolve := func() policy.Verdict {
+			if ac == nil || ac.cp == nil {
+				return policy.Verdict{Denied: true, Message: "statement held by policy; no approval backend configured", Rule: "opa", Source: policy.SourceOPA}
+			}
+			if err := ctx.Err(); err != nil {
+				return policy.Verdict{Denied: true, Message: "the connection ended before the approval request was filed", Rule: "opa", Source: policy.SourceOPA}
+			}
+			res, err := ac.cp.fileReview(ctx, reviewFiling{
+				listener:    lane,
+				statement:   stmt.Text,
+				level:       level,
+				reserve:     reserve,
+				opaApproval: &ap,
+			})
+			if err != nil {
+				return policy.Verdict{Denied: true, Message: "statement held for human approval: " + err.Error(), Rule: "opa", Source: policy.SourceOPA, Err: err}
+			}
+			release := func(res analyzer.ReviewResult) policy.Verdict {
+				reserved := res.Status == "PROCESSING"
+				if ctx.Err() != nil {
+					if reserved && res.ID != "" {
+						_, _ = ac.cp.settleReview(context.Background(), res.ID, false)
+					}
+					return policy.Verdict{Denied: true, Message: "connection closed while waiting for approval", Rule: "opa", Source: policy.SourceOPA}
+				}
+				return policy.Verdict{Review: &policy.Review{ID: res.ID, Status: res.Status, Reserved: reserved}}
+			}
+			if res.Forward {
+				return release(res)
+			}
+			msg := ap.Reason
+			if msg == "" {
+				msg = "statement held for human approval"
+			}
+			if res.ID != "" {
+				msg = fmt.Sprintf("%s (approval %s)", msg, res.ID)
+			}
+			if returnMode || res.Status != "PENDING" {
+				return policy.Verdict{Denied: true, Message: msg, Rule: "opa", Source: policy.SourceOPA}
+			}
+			deadline := time.NewTimer(30 * time.Minute)
+			defer deadline.Stop()
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return policy.Verdict{Denied: true, Message: "connection closed while waiting for approval", Rule: "opa", Source: policy.SourceOPA}
+				case <-deadline.C:
+					return policy.Verdict{Denied: true, Message: msg + ": timed out waiting for approval", Rule: "opa", Source: policy.SourceOPA}
+				case <-ticker.C:
+					claim, cerr := ac.cp.claimReview(ctx, res.ID, reserve)
+					if cerr != nil {
+						return policy.Verdict{Denied: true, Message: "failed checking approval status: " + cerr.Error(), Rule: "opa", Source: policy.SourceOPA, Err: cerr}
+					}
+					if claim.Forward {
+						return release(claim)
+					}
+					if claim.Status != "PENDING" {
+						return policy.Verdict{Denied: true, Message: fmt.Sprintf("approval %s %s", res.ID, strings.ToLower(claim.Status)), Rule: "opa", Source: policy.SourceOPA}
+					}
+				}
+			}
+		}
+
+		if ec.RequestReview(policy.ReviewRequest{Mode: mode, ModeSource: "opa", Resolve: resolve}) {
+			return policy.Allow()
+		}
+		return resolve()
+	}
 }
 
 // claimReview runs one POST /api/sidecars/reviews/<id>/claim: what a waiting
@@ -372,7 +492,7 @@ func (cp *controlPlane) claimReview(ctx context.Context, reviewID string, reserv
 		// path still works against it.
 		return out, fmt.Errorf("the control plane at %s has no approval request %s to claim; "+
 			"a control plane older than this sidecar cannot answer a waiting hold: %s",
-			cp.url, reviewID, controlPlaneMessage(raw))
+			cp.url, reviewID, ErrorMessage(raw))
 	}
 	out, err = cp.reviewAnswer(resp, raw)
 	if err != nil {
@@ -401,7 +521,7 @@ func (cp *controlPlane) settleReview(ctx context.Context, reviewID string, accep
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		return "", fmt.Errorf("the control plane at %s has no approval request %s to settle: %s",
-			cp.url, reviewID, controlPlaneMessage(raw))
+			cp.url, reviewID, ErrorMessage(raw))
 	}
 	out, err := cp.reviewAnswer(resp, raw)
 	if err != nil {
@@ -570,7 +690,7 @@ func (cp *controlPlane) ListReviews(ctx context.Context, status string, limit in
 		// which refuses a sidecar token. A wrong token reads the same.
 		return nil, fmt.Errorf("%w, or it rejected the token", ErrPlaneTooOld)
 	case http.StatusBadRequest:
-		return nil, fmt.Errorf("the control plane refused the list: %s", controlPlaneMessage(raw))
+		return nil, fmt.Errorf("the control plane refused the list: %s", ErrorMessage(raw))
 	}
 	return nil, cp.reviewError(resp, raw)
 }
@@ -626,7 +746,7 @@ func (cp *controlPlane) reviewError(resp *http.Response, raw []byte) error {
 		// reviews: it is running as a gateway, not as a control plane.
 		// Startup cannot catch this, because the handshake works.
 		return fmt.Errorf("the gateway at %s does not serve sidecar approvals; "+
-			"require_approval needs a control plane: %s", cp.url, controlPlaneMessage(raw))
+			"require_approval needs a control plane: %s", cp.url, ErrorMessage(raw))
 	}
 
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
@@ -637,7 +757,7 @@ func (cp *controlPlane) reviewError(resp *http.Response, raw []byte) error {
 			cp.url, resp.Header.Get("Location"))
 	}
 	return fmt.Errorf("the control plane at %s answered %s: %s",
-		cp.url, resp.Status, controlPlaneMessage(raw))
+		cp.url, resp.Status, ErrorMessage(raw))
 }
 
 // decodeReview reads the answer.

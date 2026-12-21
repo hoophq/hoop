@@ -162,6 +162,12 @@ func (r *catchAll5xxResponseBodyWriter) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
+// Unwrap lets http.ResponseController reach the connection, e.g. to set a
+// read deadline.
+func (r *catchAll5xxResponseBodyWriter) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
 func sentryCatchAll5xxMiddleware(c *gin.Context) {
 	defer c.Next()
 
@@ -265,6 +271,7 @@ func (a *Api) AuditMiddleware() gin.HandlerFunc {
 		auditCtx := storagev2.ParseContext(c)
 		httpMethod := c.Request.Method
 		httpPath := c.Request.URL.Path
+		httpRoute := c.FullPath()
 		clientIP := c.ClientIP()
 		httpStatus := arw.Status()
 		var errorMessage string
@@ -295,6 +302,7 @@ func (a *Api) AuditMiddleware() gin.HandlerFunc {
 				httpMethod,
 				httpStatus,
 				httpPath,
+				httpRoute,
 				clientIP,
 				audit.ResourceType(resourceType),
 				audit.Action(action),

@@ -173,10 +173,10 @@ export default function EnvironmentVariables({ connection, availableSources, hid
 
   return (
     <Stack gap="xl">
-      <Stack gap="xs">
+      <Stack gap="xsAlt">
         <Title order={4}>Environment variables</Title>
         <Text size="sm" c="dimmed">
-          Include environment variables to be used in your resource role.
+          Include environment variables to be used in your Resource Role.
         </Text>
       </Stack>
 
@@ -258,11 +258,11 @@ export default function EnvironmentVariables({ connection, availableSources, hid
           )
         })}
         <Group gap="sm">
-          <Button variant="light" leftSection={<Plus size={14} />} onClick={addEmptyRow}>
+          <Button variant="secondary" leftSection={<Plus size={14} />} onClick={addEmptyRow}>
             Add key/value
           </Button>
           {canRemove && (
-            <Button variant="light" color="gray" onClick={removeLastRow}>
+            <Button variant="secondary" onClick={removeLastRow}>
               Remove
             </Button>
           )}

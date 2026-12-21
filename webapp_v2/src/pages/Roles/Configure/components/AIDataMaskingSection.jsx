@@ -45,7 +45,7 @@ export default function AIDataMaskingSection() {
               {'Enable AI Data Masking by upgrading your plan.'}
             </Alert>}
           <Button
-            variant="default"
+            variant="secondary"
             size="sm"
             leftSection={<ArrowUpRight size={14} />}
             component="a"
@@ -53,17 +53,17 @@ export default function AIDataMaskingSection() {
             target="_blank"
             rel="noopener noreferrer"
           >
-            Learn more about AI Data Masking
+            Read the AI Data Masking docs
           </Button>
           {redactProvider === 'mspresidio' &&
             <Button
-              variant="default"
+              variant="secondary"
               size="sm"
               leftSection={<ExternalLink size={14} />}
               component="a"
               href="/ai-data-masking"
             >
-              Go to AI Data Masking Management
+              Go to AI Data Masking
             </Button>}
         </Stack>
       }

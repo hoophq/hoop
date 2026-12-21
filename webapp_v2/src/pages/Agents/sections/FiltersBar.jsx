@@ -32,12 +32,11 @@ export default function FiltersBar({ filters, versions, onChange }) {
     <Group gap="xs" wrap="wrap">
       {hasFilters(filters) && (
         <Button
-          variant="light"
-          color="gray"
+          variant="secondary"
           size="sm"
           onClick={() => onChange({ ...DEFAULT_FILTERS, sort: filters.sort })}
         >
-          Clear Filters
+          Clear filters
         </Button>
       )}
       <TextInput

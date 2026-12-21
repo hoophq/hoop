@@ -1,7 +1,7 @@
 import { Group, Stack, Text, UnstyledButton } from '@mantine/core'
-import { ChevronDown, LogOut, MessageCircleQuestion } from 'lucide-react'
-import { useNavigate } from 'react-router-dom'
+import { ChevronDown, Link2, LogOut, MessageCircleQuestion } from 'lucide-react'
 import ActionMenu from '@/components/ActionMenu'
+import { useSlackConnect } from '@/features/SlackConnect/useSlackConnect'
 import { useAuthStore } from '@/stores/useAuthStore'
 import { useUserStore } from '@/stores/useUserStore'
 import { getUserDisplayName } from '@/utils/user'
@@ -10,14 +10,9 @@ import { UserAvatar } from './UserAvatar'
 import classes from './Header.module.css'
 
 export function UserMenu() {
-  const navigate = useNavigate()
   const { user, gatewayVersion, analyticsTracking } = useUserStore()
-  const { logout } = useAuthStore()
-
-  const handleLogout = () => {
-    logout()
-    navigate('/login')
-  }
+  const signOut = useAuthStore((s) => s.signOut)
+  const { canConnect: canConnectSlack, openModal: openSlackConnect } = useSlackConnect()
 
   // Intercom is booted with custom_launcher_selector pointing at this id, so
   // clicking the item opens the messenger. Without analytics the messenger is
@@ -54,6 +49,16 @@ export function UserMenu() {
         </Stack>
       </ActionMenu.Label>
 
+      {canConnectSlack && (
+        <ActionMenu.Item
+          className={classes.menuItem}
+          leftSection={<Link2 size={16} aria-hidden="true" />}
+          onClick={openSlackConnect}
+        >
+          Connect Slack
+        </ActionMenu.Item>
+      )}
+
       <ActionMenu.Item
         id="intercom-support-trigger"
         className={classes.menuItem}
@@ -67,7 +72,7 @@ export function UserMenu() {
         danger
         className={classes.menuItem}
         leftSection={<LogOut size={16} aria-hidden="true" />}
-        onClick={handleLogout}
+        onClick={signOut}
       >
         Log out
       </ActionMenu.Item>

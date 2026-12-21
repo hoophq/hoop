@@ -30,6 +30,8 @@ export default function PaginatedMultiSelect({
   placeholder,
   required = false,
   disabled = false,
+  description,
+  error,
   value = [],
   onChange,
   options = [],
@@ -101,7 +103,7 @@ export default function PaginatedMultiSelect({
             className={classes.skeleton}
             height={10}
             width={110}
-            radius="xl"
+            radius="var(--hoop-badge-radius)"
           />
         )}
       </Pill>
@@ -125,6 +127,8 @@ export default function PaginatedMultiSelect({
           label={label}
           required={required}
           disabled={disabled}
+          description={description}
+          error={error}
           onClick={() => combobox.openDropdown()}
         >
           <Pill.Group>
@@ -135,6 +139,7 @@ export default function PaginatedMultiSelect({
                 placeholder={value.length === 0 ? placeholder : ''}
                 disabled={disabled}
                 onFocus={() => combobox.openDropdown()}
+                onBlur={() => combobox.closeDropdown()}
                 onChange={(event) => {
                   combobox.openDropdown()
                   onSearchChange?.(event.currentTarget.value)

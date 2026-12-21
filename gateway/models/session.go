@@ -130,7 +130,16 @@ type SessionOption struct {
 	Verb   string
 	// Input is a case-insensitive LIKE pattern matched anywhere in the session
 	// input.
-	Input     string
+	Input string
+	// TagSelector keeps the sessions whose connection, by name, currently has
+	// the tags it selects. Same syntax as the connection tag_selector; blank
+	// is unset.
+	TagSelector string
+	// SidecarID and Listener read metadata.sidecar, and keep sidecar sessions
+	// only. Denied keeps sessions with at least one guardrails_info entry.
+	SidecarID string
+	Listener  string
+	Denied    bool
 	Offset    int
 	Limit     int
 	CountMode SessionCountMode
@@ -451,6 +460,15 @@ const (
 	sessionListDateRangeCondition      = `s.created_at BETWEEN @start_date AND @end_date`
 )
 
+// Literal predicates: index_sessions_sidecar and index_sessions_denied are
+// partial, and a bind parameter hides the value the planner must prove.
+const (
+	sessionListSidecarOriginCondition = `s.origin = '` + proto.SessionOriginSidecar + `'`
+	sessionListSidecarIDCondition     = `s.metadata->'sidecar'->>'id' = @sidecar_id`
+	sessionListListenerCondition      = `s.metadata->'sidecar'->>'listener' = @listener`
+	sessionListDeniedCondition        = `s.guardrails_info @> '[{}]'::jsonb`
+)
+
 // Status and verb are emitted as one literal per enum label, never compared to
 // a bind parameter: under a generic plan a parameter hides the value, and the
 // planner then cannot prove the predicate of the partial index_sessions_open.
@@ -488,6 +506,38 @@ func ValidateSessionInputFilter(v string) error {
 		return errors.New("must be valid UTF-8 without NUL bytes")
 	}
 	return nil
+}
+
+// MaxSessionListTagSelectorLength and MaxSessionListTagSelectorConditions
+// bound the tag selector: each condition adds a tag lookup per connection.
+const (
+	MaxSessionListTagSelectorLength     = 1024
+	MaxSessionListTagSelectorConditions = 16
+)
+
+// ValidateSessionTagSelector reports why v cannot be a session tag selector.
+// NUL is refused here: PostgreSQL text cannot hold it, so it would fail in the
+// query instead of as a bad option.
+func ValidateSessionTagSelector(v string) error {
+	switch {
+	case len(v) > MaxSessionListTagSelectorLength:
+		return fmt.Errorf("must be at most %d bytes, got %d", MaxSessionListTagSelectorLength, len(v))
+	case !utf8.ValidString(v) || strings.ContainsRune(v, 0):
+		return errors.New("must be valid UTF-8 without NUL bytes")
+	}
+	// Blank segments are formatting noise to parseTagSelector, so they do
+	// not count.
+	n := 0
+	for _, segment := range strings.Split(v, ",") {
+		if strings.TrimSpace(segment) != "" {
+			n++
+		}
+	}
+	if n > MaxSessionListTagSelectorConditions {
+		return fmt.Errorf("must have at most %d conditions, got %d", MaxSessionListTagSelectorConditions, n)
+	}
+	_, err := parseTagSelector(v)
+	return err
 }
 
 // sessionInputPattern makes v a LIKE pattern that matches it anywhere. Only %
@@ -587,6 +637,39 @@ type sessionListShape struct {
 	sessionConditions []string
 }
 
+// sessionListTagSelectorCondition mirrors the tag_selector clause of
+// ListConnections: every condition must hold for a connection of the org
+// with the session's connection name.
+const sessionListTagSelectorCondition = `s.connection IN (
+			SELECT c.name FROM private.connections c
+			WHERE c.org_id = @org_id AND NOT EXISTS (
+				SELECT 1 FROM json_to_recordset((@tag_selector)::JSON) AS tsk(key TEXT, op TEXT, val TEXT)
+				WHERE NOT EXISTS (
+					SELECT 1 FROM private.connection_tags_association cta
+					JOIN private.connection_tags ct ON ct.id = cta.tag_id
+					WHERE cta.connection_id = c.id
+					AND ct.key = tsk.key
+					AND CASE
+						WHEN tsk.op = '=' THEN ct.value = tsk.val
+						WHEN tsk.op = '!=' THEN ct.value != tsk.val
+						ELSE false
+					END
+				)
+			)
+		)`
+
+// hasTagSelectorConditions reports whether selector holds a condition. A
+// selector of blank segments selects nothing to filter on, as in
+// ListConnections. An invalid one counts: ListSessions rejects it first.
+func hasTagSelectorConditions(selector string) bool {
+	for _, segment := range strings.Split(selector, ",") {
+		if strings.TrimSpace(segment) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func newSessionListShape(isAuditorOrAdmin bool, opt SessionOption) sessionListShape {
 	sh := sessionListShape{
 		isAdmin: isAuditorOrAdmin,
@@ -620,8 +703,8 @@ func newSessionListShape(isAuditorOrAdmin bool, opt SessionOption) sessionListSh
 	if len(opt.JiraIssueKey) > 0 {
 		sh.sessionConditions = append(sh.sessionConditions, sessionListJiraCondition)
 	}
-	// The guard keyed off start_date alone; end_date is defaulted to now by the
-	// caller whenever start_date is set.
+	// The guard keyed off start_date alone; the caller fills the open end of the
+	// range (sessionapi.DefaultDateRange).
 	if opt.StartDate.Valid {
 		sh.sessionConditions = append(sh.sessionConditions, sessionListDateRangeCondition)
 	}
@@ -635,6 +718,21 @@ func newSessionListShape(isAuditorOrAdmin bool, opt SessionOption) sessionListSh
 	}
 	if opt.Input != "" {
 		sh.sessionConditions = append(sh.sessionConditions, sessionListInputCondition)
+	}
+	if hasTagSelectorConditions(opt.TagSelector) {
+		sh.sessionConditions = append(sh.sessionConditions, sessionListTagSelectorCondition)
+	}
+	if opt.SidecarID != "" || opt.Listener != "" {
+		sh.sessionConditions = append(sh.sessionConditions, sessionListSidecarOriginCondition)
+	}
+	if opt.SidecarID != "" {
+		sh.sessionConditions = append(sh.sessionConditions, sessionListSidecarIDCondition)
+	}
+	if opt.Listener != "" {
+		sh.sessionConditions = append(sh.sessionConditions, sessionListListenerCondition)
+	}
+	if opt.Denied {
+		sh.sessionConditions = append(sh.sessionConditions, sessionListDeniedCondition)
 	}
 	sh.needsReviews = !sh.isAdmin || sh.reviewStatusActive || sh.approverActive
 
@@ -728,6 +826,13 @@ func ListSessions(orgID string, userId string, isAuditorOrAdmin bool, opt Sessio
 	if err := ValidateSessionInputFilter(opt.Input); err != nil {
 		return nil, fmt.Errorf("invalid input filter: %w", err)
 	}
+	if err := ValidateSessionTagSelector(opt.TagSelector); err != nil {
+		return nil, fmt.Errorf("invalid tag selector filter: %w", err)
+	}
+	tagSelectorJSON, err := parseTagSelector(opt.TagSelector)
+	if err != nil {
+		return nil, err
+	}
 
 	sessionList := &SessionList{Items: []Session{}}
 	// Prepare lowercase jira issue keys array
@@ -754,6 +859,9 @@ func ListSessions(orgID string, userId string, isAuditorOrAdmin bool, opt Sessio
 		"start_date":            opt.StartDate,
 		"end_date":              opt.EndDate,
 		"input_pattern":         sessionInputPattern(opt.Input),
+		"tag_selector":          tagSelectorJSON,
+		"sidecar_id":            opt.SidecarID,
+		"listener":              opt.Listener,
 		"user_id":               userId,
 		// One more row than the caller asked for: its presence is what proves
 		// there is a next page, without a second query and without relying on
@@ -823,12 +931,14 @@ func ListSessions(orgID string, userId string, isAuditorOrAdmin bool, opt Sessio
 			OFFSET @offset
 		)
 		-- metadata.sidecar.ai_decisions holds up to 256 KiB per session and only
-		-- the details page shows it, so the list leaves it out.
+		-- the details page shows it, so the list leaves it out. The same for the
+		-- ai_analysis steps: the list reads only its action (the verdict).
 		SELECT
 			s.id, s.org_id, s.connection, s.connection_type, s.connection_subtype, s.connection_tags, s.verb, s.recording_format, s.labels, s.exit_code,
 			s.user_id, s.user_name, s.user_email, s.status, s.metadata #- '{sidecar,ai_decisions}' AS metadata, s.integrations_metadata, s.metrics, s.session_batch_id,
-			s.machine_identity_id, s.identity_type, s.correlation_id,
+			s.machine_identity_id, s.identity_type, s.correlation_id, s.origin,
 			metrics->>'event_size' AS blob_stream_size, s.blob_input_id, s.blob_stream_id, s.guardrails_info,
+			s.ai_analysis #- '{steps}' AS ai_analysis,
 			octet_length(b.blob_stream::text) - 4 AS blob_input_size,
 			c.resource_name,
 			CASE

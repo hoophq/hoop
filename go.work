@@ -1,6 +1,6 @@
-go 1.26.10
+go 1.26.12
 
-toolchain go1.26.10
+toolchain go1.26.12
 
 use (
 	./agent
@@ -9,14 +9,19 @@ use (
 	./gateway
 	./sidecar
 	./sidecar/analyzer/vertex
+	./sidecar/auth
 	./sidecar/cmd
 	./sidecar/codec/wasm
 	./sidecar/config/yaml
 	./sidecar/descriptors/gcs
 	./sidecar/ica
+	./sidecar/identity/krb5
+	./sidecar/identity/sds
+	./sidecar/identity/spiffe
 	./sidecar/lexer/conformance
 	./sidecar/mcp
 	./sidecar/mcpgateway
+	./sidecar/openshell
 	./sidecar/pii/alcatraz
 	./sidecar/store/sqlite
 	./sidecar/telemetry/otlp

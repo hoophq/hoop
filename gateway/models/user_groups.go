@@ -5,6 +5,7 @@ import (
 
 	"github.com/hoophq/hoop/common/log"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type UserGroup struct {
@@ -43,22 +44,17 @@ func GetUserGroupsByUserID(userID string) ([]UserGroup, error) {
 	return userGroups, nil
 }
 
+const userGroupInsertBatchSize = 500
+
 func InsertUserGroups(userGroups []UserGroup) error {
 	if len(userGroups) == 0 {
 		return nil
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
-		for _, ug := range userGroups {
-			err := tx.Exec(`
-				INSERT INTO private.user_groups (org_id, user_id, name)
-				VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
-				ug.OrgID, ug.UserID, ug.Name,
-			).Error
-			if err != nil {
-				return err
-			}
-		}
-		return nil
+		return tx.Table("private.user_groups").
+			Select("org_id", "user_id", "name").
+			Clauses(clause.OnConflict{DoNothing: true}).
+			CreateInBatches(&userGroups, userGroupInsertBatchSize).Error
 	})
 }
 

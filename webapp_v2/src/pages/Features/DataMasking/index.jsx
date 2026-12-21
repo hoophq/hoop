@@ -7,7 +7,6 @@ import { useUserStore } from '@/stores/useUserStore'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
 import { useRuleTrafficFilter } from '@/hooks/useRuleTrafficFilter'
 import EmptyState from '@/layout/EmptyState'
-import FullBleed from '@/layout/FullBleed'
 import { useAgentsEnabled } from '@/modes/agents'
 import Alert from '@/components/Alert'
 import PageLoader from '@/components/PageLoader'
@@ -19,15 +18,26 @@ import SidecarListenerFilter from '@/components/SidecarListenerFilter'
 import { boundRuleNames } from '@/pages/Sidecars/config'
 import { RULE_KIND_DATAMASKING, TRAFFIC_AGENT, TRAFFIC_SIDECAR } from '@/utils/ruleTraffic'
 import { useDataMaskingStore } from './store'
-import RuleListItem from './components/RuleListItem'
-import DataMaskingPromotion from './components/DataMaskingPromotion'
+import RuleRow from './components/RuleRow'
+import DataMaskingEmptyState from './sections/DataMaskingEmptyState'
 import { RULE_DRIVEN_PROVIDERS } from './helpers'
+import Table from '@/components/Table'
+import { countsTowardFreePlan } from '@/features/MaskingCatalog/catalog'
 
 const FREE_LICENSE_LIMIT_MESSAGE =
-  'Your organization has reached Live Data Masking free usage limits. Upgrade to Enterprise to keep your sensitive data protected.'
+  'Your organization has reached Data Masking free usage limits. Upgrade to Enterprise to keep your sensitive data protected.'
 
 const AGENT_PROVIDER_REQUIRED =
   'Masking rules for agent resources need a DLP provider. Sidecars mask without one.'
+
+// The columns of the Data Masking table. RuleRow (components/RuleRow.jsx)
+// fills them.
+const RULE_COLUMNS = [
+  { key: 'toggle', label: 'Resource Roles', width: 'max-content', labelHidden: true, control: 'toggle' },
+  { key: 'name', label: 'Name', width: 'minmax(0, 2fr)' },
+  { key: 'types', label: 'Info Types', width: 'minmax(0, 1.5fr)' },
+  { key: 'actions', label: 'Actions', width: 'max-content', align: 'end', labelHidden: true },
+]
 
 function uniqueSorted(values) {
   return [...new Set(values)].sort((a, b) => a.localeCompare(b))
@@ -90,7 +100,7 @@ export default function DataMasking() {
     return rules
   }, [list, matches, sidecars, target, role, attribute])
 
-  const atFreeLimit = isFreeLicense && list.length >= 1
+  const atFreeLimit = isFreeLicense && list.filter(countsTowardFreePlan).length >= 1
   const activeFilterCount =
     (role ? 1 : 0) + (attribute ? 1 : 0) + (target ? 1 : 0) + (traffic.active ? 1 : 0)
 
@@ -105,19 +115,7 @@ export default function DataMasking() {
 
   if (listStatus === 'error') {
     return (
-      <PageLoader error h={300} message="Failed to load Live Data Masking rules." />
-    )
-  }
-
-  if (list.length === 0 && !mixed) {
-    return (
-      <FullBleed>
-        <DataMaskingPromotion
-          redactProvider={redactProvider}
-          providerRequired={!sidecarRules}
-          onConfigure={goCreate}
-        />
-      </FullBleed>
+      <PageLoader error h={300} message="Failed to load Data Masking rules." />
     )
   }
 
@@ -125,14 +123,16 @@ export default function DataMasking() {
     <Stack gap="xl">
       <Group justify="space-between" align="flex-start">
         <Stack gap="sm">
-          <Title order={1}>Live Data Masking</Title>
+          <Title order={1}>Data Masking</Title>
           <Text size="md" c="dimmed">
-            Automatically mask sensitive data in real-time at the protocol layer
+            Mask sensitive data in real time at the protocol layer.
           </Text>
         </Stack>
-        <Button onClick={goCreate} disabled={atFreeLimit}>
-          Create new rule
-        </Button>
+        {list.length > 0 && (
+          <Button pill onClick={goCreate} disabled={atFreeLimit}>
+            Create new rule
+          </Button>
+        )}
       </Group>
 
       {atFreeLimit && (
@@ -160,7 +160,7 @@ export default function DataMasking() {
               <AsyncValueFilter
                 icon={Rotate3d}
                 label="Resource Role"
-                placeholder="Search resource roles"
+                placeholder="Search Resource Roles"
                 selected={selectedRole}
                 onSelect={setSelectedRole}
                 onClear={() => setSelectedRole(null)}
@@ -186,26 +186,25 @@ export default function DataMasking() {
       )}
 
       {list.length === 0 ? (
-        <EmptyState
-          compact
-          title="No Live Data Masking rules yet"
-          description="Create one for your resource roles or sidecar listeners."
+        <DataMaskingEmptyState
+          agentRules={agentsEnabled && agentRules}
+          sidecarRules={sidecarRules}
+          redactProvider={redactProvider}
+          onCreate={goCreate}
         />
       ) : filteredRules.length === 0 ? (
         <EmptyState
           compact
-          title="No Live Data Masking rules match your filters"
+          title="No Data Masking rules match your filters"
           description={`Try clearing the ${activeFilterCount > 1 ? 'filters' : 'filter'} above.`}
         />
       ) : (
-        <Box>
-          {filteredRules.map((rule, idx) => (
-            <RuleListItem
+        <Table columns={RULE_COLUMNS} aria-label="Data Masking rules">
+          {filteredRules.map((rule) => (
+            <RuleRow
               key={rule.id}
               rule={rule}
               traffic={traffic.trafficOf(rule)}
-              isFirst={idx === 0}
-              isLast={idx === filteredRules.length - 1}
               onConfigure={(id) =>
                 navigate(`/features/data-masking/edit/${id}`)
               }
@@ -214,7 +213,7 @@ export default function DataMasking() {
               }
             />
           ))}
-        </Box>
+        </Table>
       )}
     </Stack>
   )

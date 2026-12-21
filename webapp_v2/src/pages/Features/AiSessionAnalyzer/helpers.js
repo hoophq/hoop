@@ -1,3 +1,34 @@
+import { TRAFFIC_AGENT, TRAFFIC_SIDECAR } from '@/utils/ruleTraffic'
+
+// The empty state's line on what a rule reaches, for the traffics an admin can create.
+export function ruleHint(traffics) {
+  const targets = [
+    traffics.includes(TRAFFIC_SIDECAR) && 'sidecar listeners',
+    traffics.includes(TRAFFIC_AGENT) && 'Resource Roles',
+  ].filter(Boolean)
+  if (targets.length === 0) return 'A rule tells AI Analyzer what to do with risky commands.'
+  return `A rule tells AI Analyzer what to do with risky commands on your ${targets.join(' and ')}.`
+}
+
+// True when every rule the admin can create is an agent rule, which needs the
+// gateway provider. A sidecar rule carries its own.
+export function needsProviderFirst(traffics) {
+  return traffics.length > 0 && traffics.every((t) => t === TRAFFIC_AGENT)
+}
+
+const LEVEL_ACTIONS = {
+  [TRAFFIC_SIDECAR]: 'allow, warn, hold for approval or block',
+  [TRAFFIC_AGENT]: 'allow, block or require an access request',
+}
+
+// The actions one traffic offers; Warn is sidecar only, so two traffics name none.
+export function levelActionsHint(traffics) {
+  const only = traffics.length === 1 ? LEVEL_ACTIONS[traffics[0]] : null
+  return only
+    ? `Set the action for each risk level: ${only}.`
+    : 'Set the action for each risk level, from allowing a command to blocking it.'
+}
+
 // The three risk tiers, in render order. `recommended` is pre-selected on a new
 // rule and carries the "Recommended" badge.
 export const RISK_LEVELS = [
@@ -33,7 +64,7 @@ export const RISK_LEVELS = [
 export const REQUIRE_ACCESS_REQUEST = 'require_access_request'
 
 export const FREE_LICENSE_LIMIT_MESSAGE =
-  'Your organization has reached AI Session Analyzer free usage limits. Upgrade to Enterprise to keep your sensitive data protected.'
+  'Your organization has reached AI Analyzer free usage limits. Upgrade to Enterprise to keep your sensitive data protected.'
 
 // The API still returns the deprecated flat `<tier>_risk_action` alongside the
 // nested `<tier>_risk`, so both are read, newest shape first.
@@ -90,4 +121,45 @@ export function formToPayload({
     custom_prompt: prompt || null,
     agentic,
   }
+}
+
+// Access request types the gateway checks on a command, before the analyzer
+// runs (accessrequest.OnReceive, models.expandAccessTypes). A "jit" rule gates
+// opening a connection, not a command, so it does not take a command first.
+const COMMAND_ACCESS_TYPES = new Set(['command', 'jit_command'])
+
+// For each selected resource role, the access request rules that take its
+// commands before the analyzer does. A rule covers a role when it names the
+// role or shares an attribute with it, as services.GetRuleForConnection reads
+// it. Returns [{ connectionName, rules: [{ rule, byName, attributes }] }] in
+// selection order, only for covered roles, rules sorted by name. `byName` and
+// `attributes` (the shared ones) tell the admin what to remove from the rule.
+export function accessRequestOverlap(connectionNames, accessRequestRules, attributes) {
+  const commandRules = (accessRequestRules ?? []).filter((rule) =>
+    COMMAND_ACCESS_TYPES.has(rule.access_type),
+  )
+  if (commandRules.length === 0) return []
+
+  const attributesByConnection = new Map()
+  for (const attribute of attributes ?? []) {
+    for (const name of attribute.connection_names ?? []) {
+      if (!attributesByConnection.has(name)) attributesByConnection.set(name, new Set())
+      attributesByConnection.get(name).add(attribute.name)
+    }
+  }
+
+  return [...new Set(connectionNames ?? [])]
+    .map((connectionName) => {
+      const roleAttributes = attributesByConnection.get(connectionName) ?? new Set()
+      const rules = commandRules
+        .map((rule) => ({
+          rule,
+          byName: (rule.connection_names ?? []).includes(connectionName),
+          attributes: (rule.attributes ?? []).filter((name) => roleAttributes.has(name)),
+        }))
+        .filter((match) => match.byName || match.attributes.length > 0)
+        .sort((a, b) => a.rule.name.localeCompare(b.rule.name))
+      return { connectionName, rules }
+    })
+    .filter((entry) => entry.rules.length > 0)
 }

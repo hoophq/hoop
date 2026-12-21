@@ -27,7 +27,7 @@ export default function PlaybackControls({
   const shown = scrub ?? Math.min(time, duration)
 
   return (
-    <Paper variant="muted" radius={0} p="md">
+    <Paper variant="muted" p="md">
       <Stack gap="xs">
         <Slider
           aria-label="Playback position"
@@ -65,10 +65,9 @@ export default function PlaybackControls({
             <Group gap={4} wrap="nowrap" role="group" aria-label="Playback speed">
               {SPEEDS.map((value) => (
                 <Button
+                  size="sm"
                   key={value}
-                  size="compact-xs"
-                  color="gray"
-                  variant={value === speed ? 'filled' : 'light'}
+                  variant={value === speed ? 'primary' : 'secondary'}
                   aria-pressed={value === speed}
                   onClick={() => onSpeed(value)}
                 >

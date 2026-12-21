@@ -29,10 +29,11 @@ The root shipped zero dependencies until the decoders moved to libhoop. They
 produce the `Statement` a policy evaluates, so this module cannot describe its
 own inputs without naming their types.
 
-**Go 1.26.10.** Every module here declares `go 1.26.10`, so an older toolchain
+**Go 1.26.12.** Every module here declares `go 1.26.12`, so an older toolchain
 refuses the build instead of miscompiling it. The repo's `go.work` pins the
 same version. 1.26.10 is the first release whose `crypto/x509` refuses the
-compromised eMudhra intermediates (ENG-847).
+compromised eMudhra intermediates (ENG-847); 1.26.12 adds the later standard
+library security fixes (ENG-1400).
 
 ```go
 import (
@@ -183,8 +184,8 @@ go build -o hoop-inspect .
 ./hoop-inspect -version
 ```
 
-Go 1.26.10 or newer builds it. Below that the module's own `go` directive stops
-the build with `requires go >= 1.26.10`, and `GOTOOLCHAIN=auto` (the default)
+Go 1.26.12 or newer builds it. Below that the module's own `go` directive stops
+the build with `requires go >= 1.26.12`, and `GOTOOLCHAIN=auto` (the default)
 fetches the right one rather than failing.
 
 As a container, with the `sidecar` tree as the build context. From the repo
@@ -231,15 +232,44 @@ touches rules (guardrails, masking, pii, OPA, a listener's analyzer block,
 the `license` key) is applied in place, logged as `config file configuration
 applied` with a generation number. Connections already open drain under the
 rules they were accepted with; new connections run the new rules, and
-nothing rebinds or drops. An edit beyond the rules (listeners, audit, admin,
-log_level, the top-level analyzer section, adding `control_plane_url`) logs
-`restart to apply it` once and the process keeps serving what it had; a file
-that does not load keeps the running rules, is retried on the next tick, and
-warns once until it loads again. gRPC, Spanner and SSH lanes swap rules the
-same way, per RPC or per connection; turning masking on or off on one of them
-is the exception and logs `restart to apply it`, because it is a server option
-fixed at build. ADR-0014 records the boundary; the control plane's heartbeat
-applies the same one.
+nothing rebinds or drops. gRPC, Spanner and SSH lanes swap rules the same
+way, per RPC or per connection; turning masking on or off on one of them is
+the exception and logs `restart to apply it`, because it is a server option
+fixed at build.
+
+The sidecar starts a listener added to the file in place: the socket binds,
+the log says `listener started`, and `/stats` lists it. It stops a listener
+whose name is gone: the socket closes and every connection on it with it,
+and the log says `listener stopped`. The other lanes keep their sockets and
+connections. Every lane kind but `ica` starts this way and every lane kind
+stops this way, unix sockets included (the sidecar binds the path on add
+and unlinks it on remove).
+Added lanes bind before anything else in the document moves, so a listener
+that cannot bind (a port another process holds, a socket path the process
+cannot write) refuses the whole document: no lane starts, no rule swaps,
+the running lanes keep serving, and the log names the listener and the
+error. The sidecar tries the same document again on each tick, so the
+lane starts once the address is free or the file it needs is mounted; a
+restart does not help, because startup stops on the same listener. A
+listener whose engine did not bind within ten seconds is the exception and
+is not tried again. Six edits to the listener set stay
+restart-bound, and the log names the listener: editing a running
+listener's own fields (address, upstream, protocol, TLS, a grpc lane's
+`descriptors`); renaming one, which is a remove and an add on one address;
+adding an `ica` listener, because its engine loads the runtime for minutes
+before it binds; adding any listener to a process that runs an `ica` lane,
+because `/readyz` and the drain of such a process need it to serve `ica`
+alone; adding or changing listeners that share one `name`,
+because a lane is started and stopped by its name; and adding or removing a
+listener while any listener has no `name`, because unnamed lanes are keyed
+by position and an insert would rename the ones after it.
+
+An edit beyond that (audit, admin, log_level, the top-level analyzer
+section, adding `control_plane_url`) logs `restart to apply it` once and
+the process keeps serving what it had; a file that does not load keeps the
+running rules, is retried on the next tick, and warns once until it loads
+again. ADR-0014 records the boundary; the control plane's heartbeat applies
+the same one.
 
 `SIGHUP` is a forced reload: the document runs even when its bytes did not
 move. It also re-reads the license file, which is watched on the same ten
@@ -476,16 +506,46 @@ than merged: two authorities for one fact is the same mistake as a field
 written in two spellings. The pushed document drops `control_plane_url` and
 `license`: the URL is connection metadata this process already resolved, and
 the license belongs to the organization, which serves its own on every
-handshake. A first handshake that fails stops
-startup, since there is nothing to serve yet.
+handshake. There is nothing to serve before the first handshake answers, so
+the boot retries a plane that is down: a refused connection, a timeout, a
+5xx, or a success or 5xx whose body was cut. The wait before each attempt is
+drawn from zero to a ceiling that doubles from 1 s to 30 s, and each attempt
+logs a warning. One 5-minute deadline bounds every request and wait of the
+boot; after it the process stops as it would have on the first failure. Any
+other answer stops startup at once, also with a cut body: a refused token
+(401), a config the plane cannot build (422), a redirect, a 429, or a
+certificate or TLS handshake this process refuses. A 412 still imports the
+file, and the import requests share the same deadline. A check does not
+retry: `-validate`, `-grpc-discover` and the CLI's Connect page report a
+plane that is down at once. An embedder asks the same with
+`daemon.WithoutBootRetry()`, and stops a retrying boot by cancelling the
+context it passed with `daemon.WithContext(ctx)`. The retry's warnings are
+written before `Run`, as JSON on stderr; `daemon.WithBootLog(w)` sends them
+to another writer. `hoop start sidecar` uses it so that the text format and
+the terminal before the dashboard show them as text, like every other line.
+
+Under Kubernetes, a liveness probe on `admin.listen` fails while the process
+retries, since the admin server binds only after the handshake. Give the
+container a startup probe whose budget covers the retry, or the kubelet
+restarts it after the liveness threshold. The helm chart's startup probe is
+always on, 120 × 5 s.
 
 Once running, a heartbeat repeats the handshake about every minute (each
 wait is drawn from 48 to 72 seconds, so a fleet started together does not
 stay in step). It keeps the
 plane's last-seen fresh and picks up edits, applying them under the same
-boundary as a file edit: rule-only drift swaps in place, logged as
-`configuration applied` with a generation number; drift beyond the rules
-logs `restart to apply it`. A failed heartbeat changes nothing, because
+boundary as a file edit: rule-only drift swaps in place, a listener added
+or removed starts or stops in place, both logged as `configuration applied`
+with a generation number; drift beyond that logs `restart to apply it`. A
+listener that cannot bind refuses the document, and the sidecar page shows
+`refused` with the reason, which names the host: one sidecar row stands
+for every pod, and the address may be held on one of them only. That pod
+keeps its last rules and tries the document again on each heartbeat until
+the listener starts or the configuration changes. Each pod applies an edit
+on its own heartbeat, so pods of one deployment can differ for about a
+minute. `applied` says the sidecar bound the listener; the Service, Envoy
+or network policy that routes to its port is outside the sidecar. A failed
+heartbeat changes nothing, because
 losing the phone line home must not take the data path down with it.
 ADR-0014 records the boundary.
 
@@ -513,6 +573,32 @@ that names the key. On a heartbeat it keeps running its last rules and
 reports `refused`. The sidecar page shows `refused`, the version and the
 reason until a document applies; `not_applied` there is the shape of a boot
 crash-loop.
+
+**A resource pattern that matches no request as written (ENG-1239).** An
+older sidecar loaded a rule such as `resources: ["/repro.v1.*/Upload"]`, and
+the rule matched only a path holding that literal `*`, so it did not deny the
+calls it named (see [Guardrails and OPA](#guardrails-and-opa)). An upgraded
+plane refuses such a pattern at the save, but a document saved before keeps
+it. An upgraded sidecar does not refuse that document: it runs every pattern
+as the older sidecar did, and logs a warning that names each one. A config
+file that holds one is refused at startup and in `-validate`. After the
+upgrade, fix each pattern the sidecar log names.
+
+OpenShell profile rules get the same split, decided by who named the
+profiles. Inline `openshell.profiles` or an `openshell.profiles_file`
+reference in a sidecar config file, and the `hoop start openshell` config,
+are refused when the OpenShell engine starts; the error names the profile,
+the rule and the pattern. Inline `openshell.profiles` or an
+`openshell.profiles_file` reference in a document the plane served load as
+before: each such pattern is warned about once, at start, and once per file
+content when the watcher reloads the profiles file. The plane does not check
+OpenShell profiles at the save, so it cannot refuse one there. A change to the
+`openshell` block itself is not applied by a reload: the sidecar reports that
+a restart is required and keeps the running block. A handover between the
+plane and the config file that keeps the block applies, and the profiles
+file then follows the new owner at its next reload: a reload after a handover
+to the file refuses an edit that adds such a pattern and keeps the running
+profiles.
 
 **Escape hatch.** `PATCH /api/sidecars/<name>` with
 `{"configuration": {"load_from_disk": true}}` hands the sidecar back to its
@@ -568,7 +654,7 @@ prompt, no token, no listener or upstream address — the same line
 |---|---|---|
 | `hoop-sidecar-first-run` | a bare invocation served the default page | port, whether it fell back, how long it stayed up, how many times the page was opened |
 | `hoop-sidecar-started` | every lane built, about to serve | config source and format, license state and type, lane count per protocol, how many lanes enforce / observe / mask / consult OPA / run an analyzer, rule totals, PII entity count, audit sinks |
-| `hoop-sidecar-config-applied` | an edit reached the reloader, from the control plane or the config file | generation, outcome (`applied`, `restart-required`, `refused`), which sections changed, lanes swapped and kept |
+| `hoop-sidecar-config-applied` | an edit reached the reloader, from the control plane or the config file | generation, outcome (`applied`, `restart-required`, `refused`), which sections changed (`guardrails`, `opa`, `mask`, `analyzer`, `pii`, `license`, `listeners`), lanes swapped, kept, added and removed |
 | `hoop-sidecar-usage` | every 15 minutes and at shutdown | connections and statements in the window, denied and masked counts, denials by evaluator kind, analyzer calls, failures and rate-limited statements, audit write failures, per protocol |
 | `hoop-sidecar-stopped` | the process is exiting | reason (`signal`, `listener-failed`, `license-expired`), failure class, uptime |
 | `hoop-sidecar-license-expired` | the term ended under a config the free tier refuses | rule totals that exceeded it, term length, warnings sent |
@@ -1025,7 +1111,7 @@ instead of a port (see [Transport](#transport)), `upstream_tls` encrypts the
 connection to the backend (see [Upstream TLS](#upstream-tls)),
 `idle_timeout_sec` closes an idle connection (leave it unset for interactive
 sessions, since psql idles between keystrokes), and `max_conns` bounds
-concurrency.
+concurrency (see [Connection limit](#connection-limit)).
 
 `identity_header` names the request header an authenticating proxy in front
 sets from a verified credential, and is valid on `http`, `grpc` and `spanner`
@@ -1074,6 +1160,51 @@ under `name`. The sidecar removes the header before the upstream, and the
 token reaches no audit row, no policy input and no analyzer prompt. `http`
 lanes only, and exclusive with `identity_header` and `google_identity`. See
 [A public URL: caller tokens](#a-public-url-caller-tokens).
+
+#### Connection limit
+
+`max_conns` is the number of connections a lane holds open at once. Unset or
+0 uses 200 per listener; -1 is unlimited. A relay lane closes a connection
+past it at accept and logs `connection refused, at capacity` with
+`max_conns` and `refused`: the first refusal at once, then at most one line
+every 10 seconds, with the number refused since the last line. A grpc,
+spanner or ssh lane leaves it in the kernel's accept queue until a slot
+frees. An ica lane ignores it: `ica.max_sessions` (default 32) bounds ICA
+sessions across the process, and an mcp lane refuses a positive value.
+Memory follows open sessions (~0.25 MiB each once it ran a statement), so
+without a limit an overload grows memory until the OOM kill, and the
+restart reconnects every client at once. Older sidecars read unset as
+unlimited: after the upgrade every relay, grpc, spanner and ssh listener
+without `max_conns` takes 200, so set it on a lane that needs more before
+you upgrade. The control plane refuses a value below -1 on save. It stores
+one that a sidecar older than 1.245 imports as sent, and the next save asks
+for -1 or more; a sidecar reads one as -1 and warns, except on an ica lane.
+
+Size a listener from this table (ENG-1191: one sidecar with three listeners,
+postgres, mysql and http, small statements and bodies, a model at about
+0.8 s). CPU is 0.6 mCPU per request per second with the analyzer off and
+1.6 mCPU per model call per second with it on; keep it under 70% of the
+limit. Memory is 20 MiB, plus 0.07 MiB per session that never ran a
+statement, plus 0.25 MiB per session that did; keep it under two thirds of
+the limit, because the Go heap grows past its live size between
+collections. When the container has a memory limit, the sidecar sets its Go
+memory limit to 90% of it, unless `GOMEMLIMIT` is set; with no limit, it sets
+none. The limit is the smallest cgroup memory limit visible between the
+process cgroup and the root of the cgroup mount that shows it. Set
+`max_conns` on every relay, grpc, spanner and ssh listener, at the sessions
+the memory limit allows. The grpc and spanner listeners also share an
+inspection budget: see "The inspection budget".
+
+| Load per sidecar (3 listeners) | CPU request / limit | Memory request / limit | `max_conns` per listener |
+|---|---|---|---|
+| Analyzer off, ≤ 250 req/s, ≤ 500 open sessions | 200m / 500m | 128Mi / 256Mi | 200 |
+| Analyzer off, ≤ 500 req/s, ≤ 1,200 open sessions | 350m / 500m | 256Mi / 512Mi | 400 |
+| Analyzer on, ≤ 100 model calls/s, ≤ 500 open sessions | 200m / 500m | 128Mi / 256Mi | 200 |
+| Analyzer on, ≤ 200 model calls/s, ≤ 1,200 open sessions | 350m / 500m | 256Mi / 512Mi | 400 |
+
+Above the last rows, add a replica where the sidecar is shared, or raise the
+limits where it runs in the app's pod. Nothing above 500m / 512Mi was
+measured.
 
 ### 2. Know how a listener inherits
 
@@ -1147,7 +1278,7 @@ outright:
   analyzer returns before it has a status, so there is no finding and no
   annotation to notice.
 - An `analyzer.provider` the binary does not link, naming what it does link.
-- A credential file readable by group or other, naming its mode.
+- A credential file that group can write or other can read, naming its mode.
 - An `http` block on a non-HTTP lane, or `authorization` in its header
   allowlist.
 
@@ -1187,10 +1318,51 @@ never the signature.
 The admin listener (`admin.listen`) serves `GET /healthz`, `GET /readyz` and
 one authenticated write, the ICA `POST /v1/drain`. It serves
 no audit data and no lane rules, so a platform can probe it. A workspace that
-reaches it learns whether the process is up, and from `/readyz` the names of
-the lanes that are not ready yet (`not ready: <lanes>`, 503) or, with
-`admin.ica_readiness_json`, the ICA inspection state (`status`,
-`inspection_enabled`, `graphics_bypassed`, `protocol_validation_enabled`).
+reaches it learns whether the process is up, and from `/readyz` the process
+status as JSON, or, with `admin.ica_readiness_json`, the ICA inspection state
+(`status`, `inspection_enabled`, `graphics_bypassed`,
+`protocol_validation_enabled`).
+
+`/healthz` answers `200 ok` while the process runs, also while the boot
+retries its control plane handshake. `/readyz` answers 200 when a config is
+loaded and every lane serves, else 503. Probes read the status code; the body
+is for the person who reads it:
+
+```json
+{
+  "status": "ready",
+  "process_running": true,
+  "pid": 7,
+  "valid_license": true,
+  "config_loaded": true,
+  "lanes_open": true,
+  "control_plane_enabled": true,
+  "connected_to_control_plane": false,
+  "control_plane": {"last_handshake": "2026-11-23T17:40:12Z", "error": "unreachable"},
+  "lanes": [{"name": "paymentsdb", "protocol": "postgres", "state": "open"}]
+}
+```
+
+- `reason`, set on a 503: `waiting_for_control_plane` (no config yet, the
+  plane has not answered), `starting` (the config is not loaded yet),
+  `lanes_not_open` (a lane does not serve; `lanes` names it) or `stopping`
+  (the process is shutting down and takes no new traffic; `/healthz` stays
+  200 until it exits).
+- A lane's `state` is `open`, `starting` (not bound yet), `not_ready` (the
+  lane says it cannot serve: an ICA engine still loading or draining, a gRPC
+  lane without its schema, an MCP lane not bound) or `closed` (it stopped
+  accepting).
+- `control_plane.error` is the last failed handshake: `unreachable`,
+  `timeout`, `server_error`, `no_config` or `refused`. It is empty after a
+  success. `boot_attempts` counts the failed requests of the boot.
+- A control plane lost after the config loaded never makes `/readyz` 503:
+  the lanes keep serving the last good config, and only the body says so.
+- The body holds codes and lane names, never an error's text, a URL, a
+  token or a license.
+
+Earlier releases answered `/readyz` with plain text (`ready`, or
+`not ready: <lanes>`), and counted a lane ready before it bound. A script
+that read the text reads `status` and `lanes` now.
 
 The read routes, `/stats`, `/metrics`, `/config`, `/events` and `/api/*`,
 have no authentication: whoever reaches them reads the audit trail and each
@@ -1210,9 +1382,15 @@ moved to that port.
 
 `HOOP_SIDECAR_HEALTH_LISTEN` binds one more listener with `/healthz` and
 `/readyz` only, for a deployment that probes a port other than
-`admin.listen`. It is an environment variable and not a config key. A bind
-failure stops the process, like a lane that cannot bind, and a port another
-listener of the config binds is refused at startup.
+`admin.listen`. It is an environment variable and not a config key. It binds
+when the process starts, before the config is known, so it answers while the
+boot waits for its control plane: `/healthz` 200, `/readyz` 503 with
+`waiting_for_control_plane` and the boot's attempts. `admin.listen` comes
+from the config and binds only after the handshake; a probe on it reads a
+refused connection until then, which a startup probe counts as not started.
+`-validate` and `-grpc-discover` do not bind it. A bind failure stops the
+process, like a lane that cannot bind, and a port another listener of the
+config binds is refused at startup.
 
 The audit trail also leaves the process through `audit.file`, the control
 plane copy (see "Connecting it to a Control Plane") and OTLP (see
@@ -1365,6 +1543,23 @@ included, and `exclude` with nothing else to narrow is refused. A control
 plane serves `any` and `exclude` only to a sidecar that reports
 `analyzer_trigger_items`.
 
+On a postgres, mysql, mssql, oracle, clickhouse or spanner lane, a statement with only
+comments and semicolons (a driver's `-- ping`) is not classified, as if the
+trigger did not select it. A MySQL `/*! */`, MariaDB `/*M! */` or TiDB
+`/*T! */` comment runs, so it is classified.
+
+**A block tells the client why.** The client's error carries the model's
+title and explanation. Postgres puts the explanation in the `ErrorResponse`
+detail, which psql prints as `DETAIL`. Every other protocol sends
+`<title>: <explanation>` in its one error text. A lane `message` replaces
+both. The audit record's deny message is the title alone; the explanation
+goes only to `metadata.ai_explanation` (see the audit record). A sink that
+redacts statements records `refused by risk analysis` in place of the
+title: `audit.redact_statements`, and OTLP events by default. A verdict
+cached from a statement with other values sends `refused by risk analysis`
+and no explanation: the model's text can quote the other statement.
+MySQL cuts the text to 511 bytes and Oracle to 242, what their clients keep.
+
 **What the block may override.** `send`, `fail_open`, `timeout_sec`,
 `max_input_bytes`, `max_calls`, `rate_limit` and `cache` all default to the
 top-level value and replace it when the block names them; `rate_limit` and
@@ -1399,6 +1594,161 @@ count when it grants again. The usage event counts throttled statements as
 
 A sidecar older than 1.198.0 cannot decode `rate_limit`, so the control plane
 refuses to serve a document that carries it to one.
+
+**`resource_check: true` gives the model the database's own estimates.** On
+a postgres, mysql, mssql, mongodb or clickhouse lane, before a select, insert, update or delete
+that the trigger selects, the sidecar reads the size and indexes of each
+table the statement names, on the client's own connection. On postgres, and
+on mysql for a select, it also reads the `EXPLAIN` plan (never `ANALYZE`); on
+mongodb, the winning plan of `explain` with `queryPlanner` verbosity. The prompt then
+carries lines such as `Table orders: about 12M rows, 3.1 GB, indexes: ...`
+and the plan, so one SELECT can rate low on a small table and high on a large
+unindexed one.
+
+- On postgres, the check is one write, read-only and local to its own transaction:
+  `transaction_read_only`, `lock_timeout` and `statement_timeout` bound it to
+  500 ms. Past that the sidecar sends a CancelRequest on a new connection; an
+  upstream that does not finish within 2 s more has the client connection
+  closed.
+- It runs only on an idle connection: no open transaction, nothing in
+  flight. Otherwise the model gets the cached size and indexes, without a
+  plan.
+- Each lane keeps its own cache. Size and indexes are cached 30 s per
+  database, current role and table; a plan per the same scope and the
+  statement's shape. A lock or timeout error is not cached. The verdict cache
+  key includes the check.
+- The scope does not name the server, because a lane has one upstream. A
+  DNS name that spreads connections over servers with different data, such
+  as ClickHouse shards with local tables, mixes their facts in one cache.
+- The shape drops comments and spacing; an optimizer hint (`/*+ ... */`)
+  stays. It also drops each literal whose value cannot change the plan: a
+  value that `UPDATE ... SET` assigns or an `INSERT`'s own `VALUES` list
+  holds, and a string or integer compared with `=`, `<>` or `!=` to, or
+  listed in `IN` after, a column that a valid, whole unique index covers
+  alone. That column must stand outside any expression (`w - id` keeps its
+  literal) and be bare or carry the table's name or alias, in a
+  `SELECT`, `UPDATE` or `DELETE` that reads one table without children: no
+  join, subquery, `VALUES` or function in `FROM`.
+  So `WHERE id = 1` and `WHERE id = 2` share one plan. The literal must be
+  the whole value, with an optional `::type`: in `'f' AND x` or `1 + x` the
+  planner can fold it into another plan. Other literals stay: a range or a
+  skewed column changes the plan's row estimate.
+- A statement whose strings read differently under
+  `standard_conforming_strings = off` is keyed by its exact text. A
+  statement on a table with a rewrite rule (or a view), or with 8 tables or
+  more, keeps all its literals. A statement over 16 KiB is keyed by its
+  exact text.
+- A shared plan can show 1 row where the statement's own values give 0,
+  such as `id = 5 AND id = 6` or a value that a `CHECK` constraint excludes.
+- Only an existing relation's schema-qualified name, or a name one relation
+  in the database has, is cached: the search path and the role can change
+  without the sidecar seeing it. Other names get a check each time, and no
+  facts while the connection is busy. A same-named table created in another
+  schema is seen when the entry expires.
+- A statement that names `role`, `authorization`, `set_config`, `reset` or
+  `discard` stops cache use until the next check reads the current role.
+- A session with temporary tables keeps its own cache. A temporary table
+  that a function creates is seen at the connection's next check.
+- A session that may change a planner setting keeps its own cache, new at
+  each change: `SET` or `RESET` of a setting other than the search path,
+  role, time zone, timeouts, transaction and client settings; `DISCARD`;
+  `set_config`; such a startup parameter. A setting that a function
+  changes is not seen.
+- A view or foreign table is named as such, without a size.
+- A statement with `$n` parameters gets a generic plan, with the parameter
+  types the client sent, on PostgreSQL 12 or later.
+- On mysql, the check runs on MySQL 5.7.20 or later (never MariaDB, TiDB or
+  Vitess), before a `COM_QUERY` only, when the last OK packet shows
+  autocommit on and no open transaction. A failed `SET` of its limits gives
+  no facts and ends the check on that connection. Sizes come from
+  `information_schema.TABLES`, indexes from `information_schema.STATISTICS`.
+  During the check `lock_wait_timeout` is 1 s, `transaction_read_only` is on
+  and `max_execution_time` is 400 ms; all three are restored after. The plan
+  is read for a select only, because `EXPLAIN` runs the statement's functions
+  and subqueries; it runs as a prepared statement whose text exists only if
+  both limits hold, so it cannot run a second statement or write. The catalog
+  read ignores `sql_select_limit`. MySQL has no cancel, so an upstream that does not
+  answer within 2.5 s has the client connection closed. A temporary table is
+  named as such, without a size. The session keeps the check's user
+  variables (`@_hoop_chk_*`), set to `NULL`.
+- On mssql, the check is one SQL batch before a SQL batch only: outside a
+  transaction (`metadata["mssql.transaction"]` is `0`), with MARS off, on
+  TDS 7.2 or later. Sizes come from `sys.partitions` and
+  `sys.allocation_units`, indexes from `sys.indexes`, which needs SQL Server
+  2017 or later. A server error other than a lock or a timeout ends the
+  check on that connection. The read runs in `sp_executesql` with `SET ROWCOUNT 0`,
+  which ends with it, and leaves `@@IDENTITY` as it was. It reads no plan:
+  `SHOWPLAN` changes the session. It reads nothing while
+  `IMPLICIT_TRANSACTIONS` is on. Past 500 ms the sidecar sends an attention
+  and drains the reply. A temporary table or synonym is named as such,
+  without a size. A table in another database or on a linked server gets
+  no line: the catalog views are the current database's.
+- On mongodb, the check is one write of pipelined commands, sent when no
+  reply is owed: an `explain`, and per collection a `$collStats` aggregate
+  and a `listIndexes` (the built-in `read` role allows all three). Each
+  carries `comment: "hoop sidecar resource check"`, the client's
+  `$readPreference` and `apiVersion`, no session or transaction field, and a
+  share of 400 ms as `maxTimeMS`. It runs before `find`, `aggregate`
+  without `$out` or `$merge`, `count`, `distinct`, `update`, `delete` and
+  `findAndModify`; not before an insert, a command in `explain`, or one with
+  `$where`, `$function` or `$accumulator`: a plan's trial run executes them.
+  A write of more than one statement, or over 64 KiB, gets no plan. The plan
+  has no row or cost estimates. A view is named as such, without a size.
+- On mongodb, facts and plans are cached per user: the name a SCRAM, PLAIN
+  or X.509 login gave, once the server accepted it. A connection without a
+  login shares one cache. Another mechanism, a login step sent with
+  `moreToCome` (the server does not answer it), a second login or a
+  `logout` keeps the connection's own cache. A plan is keyed by
+  the command without its session fields, each value replaced by its type,
+  except a `"$field"` path and the values of `key`, `localField`,
+  `foreignField`, `connectFromField`, `connectToField`, `from`, `coll`,
+  `limit`, `skip`, `size`, `$exists`, `$regex`, `$options` and `$type`, and
+  every value under a sort, a projection or a regex. A command with `hint` or `collation`, a view, a
+  partial, sparse or wildcard index, a collection with 8 indexes or more, or 8
+  collections keep every value.
+- On clickhouse (native protocol), the check is one query, sent when no
+  reply or Pong is owed, before a `Query` without external tables: a select,
+  update or delete, or an insert that reads. Sizes, the primary key and the
+  partition key come from `system.tables`, which every user can read.
+  Skipping indexes are not read: `system.data_skipping_indices` needs a
+  grant.
+- On clickhouse, the check reads no plan. `EXPLAIN` runs parts of the
+  statement while it plans: scalar and `IN` subqueries, SQL functions, a
+  view's query, and calls that reach outside the server.
+- On clickhouse, the check sends no settings, because a readonly user refuses
+  them. Past 500 ms the sidecar sends a Cancel packet and drains the reply.
+  Facts are cached per database and user. After `USE`, any `SET` or a
+  temporary table, the connection keeps its own cache.
+- On mysql and mssql nothing is cached: the database a name resolves in and
+  a temporary table that hides it can change without the sidecar seeing it.
+- A statement that reads the previous result gets no check, and neither do
+  the others in the same client write: on mysql `ROW_COUNT()`,
+  `FOUND_ROWS()`, `@@warning_count`, `@@error_count`, `GET DIAGNOSTICS`,
+  `last_query_cost`, `optimizer_trace`, `profiling`, `session_status`,
+  `status_by_thread`, and `SHOW` with `WARNINGS`, `ERRORS`, `STATUS` or
+  `PROFILE`; on mssql `@@ROWCOUNT`, `ROWCOUNT_BIG()`, `@@ERROR`,
+  `@@FETCH_STATUS` and `@@CURSOR_ROWS`. Words count outside literals, quoted
+  names and comments (inside a mysql `/*!` comment too); a text with an
+  unterminated literal or comment gets no check. On mysql the scan follows
+  the session's `NO_BACKSLASH_ESCAPES` and reads `"..."` with and without
+  `ANSI_QUOTES`. A session status counter
+  still counts the check's own statements.
+- Every check of a client write runs before its first statement, so a write
+  that changes what a later name resolves to gets no check: on mysql, a write
+  of more than one statement where one starts with `USE`, `CREATE`, `DROP`,
+  `ALTER`, `RENAME`, `TRUNCATE`, `CALL` or `EXECUTE`, or names `sql_mode`; on mssql, a batch with `USE`, `CREATE`,
+  `DROP`, `ALTER` or `TRUNCATE` before a select, insert, update, delete,
+  merge or `EXEC`.
+- A MySQL prepared statement (`COM_STMT_*`) and an MSSQL RPC request get no
+  check.
+- The prompt block is capped at 2 KiB. A check needs room in the lane's
+  `max_calls` and `rate_limit` but spends neither.
+- A failed or partial check classifies as without it and logs `resource
+  check failed`, `resource check incomplete` or `resource check cancelled`
+  with the SQLSTATE or error number. Every statement it sends starts with
+  `/* hoop sidecar resource check */`.
+- Other protocols accept the field and do nothing. A control plane serves it
+  only to a sidecar that reports `analyzer_resource_check`.
 
 **A request with no body is still classified.** On a REST API the path is
 the operation: `GET /api/v1/namespaces/prod/secrets/db-root` says what a
@@ -1460,6 +1810,52 @@ has already happened, and read-side exposure is masking's job.
 A classifier that denies whenever its provider has an outage takes the
 database down with it. Set it false where the classification is a compliance
 requirement, and accept that a provider outage then stops traffic.
+
+**A model refusal counts as `high`.** A model can decline to classify a
+statement: Anthropic answers `stop_reason: refusal`, Gemini a block reason
+or a safety stop (not a recitation or personal-data stop), OpenAI a refusal
+or `content_filter`. The high level's action then applies,
+and the trail records `ai_status: model_refused` with the title `Model
+refused to classify this statement (category: cyber)`. A `high: defer` lane
+hands the refusal to Rego with its category (see [Reporting instead of
+denying](#reporting-instead-of-denying)).
+
+- On a lane with `fail_open: false`, or one that holds for approval, a
+  refused statement passes only on an explicit decision. An `allow` or
+  `warn` high level blocks it. `defer` forwards it only when Rego allows
+  it: an OPA error, an undefined decision or a decision the gate phase
+  skipped denies it, whatever OPA's `fail_open` says. `require_approval`
+  forwards it only when a person approves.
+- Upgrading changes three outcomes, because a refusal used to be an `error`.
+  On a `fail_open: true` lane, `high: block` now blocks a refusal it used
+  to allow. On a `fail_open: false` lane, `high: defer` now forwards a
+  refusal that Rego explicitly allows, where it used to deny. On a lane
+  that holds for approval, a refusal used to be denied; now it files an
+  approval request, and the statement runs if a person approves. The usage
+  event no longer counts a refusal among the analyzer's failures.
+- OPA records the refusal only when its decision logging is on.
+- Beside other `ai_analysis` rules on the lane, the policy reads the
+  refusal and the trail records it, whatever the other rules answered.
+- `require_approval` files the refusal for a person. The terminal reviewer
+  sees the title; a Control Plane approval request shows the risk level and
+  the statement, not the title. The
+  approval agent and the hand-off agent are not asked: the agent rejects,
+  and the hand-off applies its most restrictive allowed action. AI rules
+  apply nothing.
+- A refusal is never cached, so a resent statement asks the model again,
+  within `max_calls` and `rate_limit`.
+- A cached verdict answers later statements of its shape with no model
+  call, so a value that would make the model refuse passes at the cached
+  level.
+- Only a refusal the provider's API reports is detected. A model that
+  declines in prose, or a 400 from a content filter, stays an `error`.
+- The category is Anthropic's `stop_details.category`, an open set that
+  can be empty. Gemini and OpenAI send none.
+- The relay does not turn on Anthropic's server-side fallbacks, so a
+  refusal reaches the analyzer as a refusal.
+- A `block` decides in the sidecar, as it does for any high verdict. A level
+  that defers or forwards reaches the decide-phase OPA where the lane has
+  one.
 
 **`send: redacted` rewrites every detected value as its entity class** before
 the statement leaves the process. A relay whose job is keeping taxpayer ids
@@ -1547,7 +1943,12 @@ An `approvers.<level>` entry has these keys:
 |---|---|
 | `type` | `human` or `ai_agent`. Required |
 | `groups` | who may approve a `human` level. Empty: the administrators |
+| `owners` | when true, the sidecar's owners may approve a `human` level, beside any `groups`. With `groups` empty, only the owners approve. Default delivery is Slack direct messages, with no organization default channel |
 | `routing` | AI routing of a `human` level's approval request; see below. The alternative to `groups` |
+| `notify` | how the approvers of a `human` level with `groups` are told; see below. `routing` has its own |
+| `escalate` | after `after_sec` seconds (60 to 604800) with no decision, adds `groups` to the review and sends their members a Slack direct message |
+| `all_groups_must_approve` | when true, every approver group (including `owners` when set) must approve before the statement is released, matching Access Request Rules |
+| `min_approvals` | number of approver groups that must approve (default 1; refused beside `all_groups_must_approve` or above the group count) |
 | `prompt` | replaces the approval agent's guidance on an `ai_agent` level |
 
 A `human` level files its approval request with the risk level and no
@@ -1569,6 +1970,12 @@ These are refused at load, by `-validate`, and by the control plane at save:
 | `prompt` on a `human` level | no agent reads it |
 | a blank entry in `groups` | it matches no group |
 | `groups` and `routing` on one entry | they are alternatives |
+| `notify` and `routing` on one entry | a level with routing sets `routing.notify` |
+| `notify` on an `ai_agent` level | nobody would tell those people |
+| `owners` and `routing` on one entry | they are alternatives |
+| `owners` on an `ai_agent` level | nobody would ask those people |
+| `escalate` on an `ai_agent` level, delay out of range, or empty/blank `escalate.groups` | invalid escalation |
+| `all_groups_must_approve` or `min_approvals` on `ai_agent`, both set together, or `min_approvals` above the group count | invalid approval count |
 | a blank entry in `routing.candidates` or in a `channels_candidates` | it matches no group or channel |
 | `approvers.<level>` on a level whose action does not hold | nothing is held |
 
@@ -1662,6 +2069,64 @@ cannot read `routing`, and the control plane refuses to serve it a block that
 sets one, naming the capability. There is no downgrade: static `groups` or an
 `approval_rule` would page other people.
 
+**Telling the approvers of fixed groups (`notify`).** A `human` level with
+`groups` posts its approval request in the listener's Slack channels, or in
+the organization default channel. `notify` changes who is told, with no AI
+agent:
+
+```yaml
+      approvers:
+        high:
+          type: human
+          groups: [payments-approvers]
+          notify:
+            slack: {delivery: dm}
+```
+
+It has the keys of `routing.notify`, and nothing selects among them:
+
+| `delivery` | Who is told |
+|---|---|
+| `dm` (default) | every active or invited user of the groups, by direct message. No channel gets a post, also when no user can be reached |
+| `channel` | every channel in `channels_candidates` that is a channel of the listener, or the default channel. With none: the channels a level without `notify` posts to |
+| `both` | both |
+
+A user with no Slack ID is not reached, and the approval request records it.
+The groups still decide who may approve: `notify` changes only who is told.
+
+The sidecar does nothing with `notify`. A sidecar that reports
+`analyzer_level_approvers` and not `analyzer_approver_notify` is served the
+block without it, and the control plane still acts on it. A sidecar that
+cannot read `approvers` is refused a block that sets `notify`: under the
+`approval_rule` its hold would post in a channel.
+
+**Sidecar owners as approvers (`owners`).** Setting `owners: true` on a `human`
+level lets the sidecar's owners approve its held statements, beside any
+`groups` on the same entry. With `groups` empty, only the owners approve (not
+the administrators).
+
+An owner level defaults to Slack direct messages and never uses the
+organization default channel. When `notify.slack` sets `delivery: channel` or
+`both` with `channels_candidates` from the listener's Slack channels, each
+named channel receives a one-line notice that a review is waiting for the
+owner, with no statement and no buttons.
+
+The sidecar does nothing with `owners`. A sidecar that reports
+`analyzer_level_approvers` and not `analyzer_approver_owners` is served the
+block without it, and the control plane still acts on it. A sidecar that
+cannot read `approvers` is refused a block that sets `owners`.
+
+**Escalating unanswered approval requests (`escalate`).** Setting
+`escalate: {after_sec: 900, groups: [risk]}` on a `human` level adds those
+groups to a pending review when nobody decides within `after_sec` seconds and
+notifies their members by Slack direct message (never a channel). Reviews
+that were already decided or expired are not escalated.
+
+The sidecar does nothing with `escalate`. A sidecar that reports
+`analyzer_level_approvers` and not `analyzer_approver_escalate` is served the
+block without it, and the control plane still runs the escalation. A sidecar
+that cannot read `approvers` is refused a block that sets `escalate`.
+
 **The approval agent (`type: ai_agent`).** The lane's own provider and model
 decide in the sidecar, at once, with no wait and no poll. Nothing is filed
 with the control plane: the decision is recorded in the statement's audit
@@ -1742,8 +2207,8 @@ otherwise none, and only administrators approve. So no one approves a level
 on an older sidecar that they could not approve on a new one: more
 oversight, not less. A block with `approvers` and no `approval_rule` is
 refused to such a sidecar, naming the capability and the release that adds
-it. So is a block whose `approvers` set `routing`, with or without an
-`approval_rule`.
+it. So is a block whose `approvers` set `routing`, `notify`, `owners`,
+`escalate`, `all_groups_must_approve` or `min_approvals`, with or without an `approval_rule`.
 
 **Handing off to the AI agent (`ai-handoff`).** The analyzer classifies the
 statement as before, then a second model turn, the hand-off agent, selects
@@ -2051,7 +2516,12 @@ request, and an approval request nobody decided expires after the 30-minute
 wait. A control plane,
 when one is configured, always wins: its approvers decide, and the
 terminal never releases a statement the plane governs. An embedder offers the
-same with `daemon.WithLocalReviewer`.
+same with `daemon.WithLocalReviewer`. One exception: the CLI's built-in demo
+(the `hoop start sidecar` setup screen's Demo) passes
+`daemon.WithLocalReviewerFirst` for the listener that fronts hoop's demo
+database or the CLI's invented API, so its AI step is approved at the
+terminal while the free plan runs logged in. It applies only while the lanes
+come from the local file; a plane that serves the lanes keeps its approvers.
 
 **The approval runs last.** The lane files the approval request only after
 every other evaluator allowed the statement, the decide-phase OPA call
@@ -2138,6 +2608,7 @@ answer before the client reads it:
 | http 4xx | given back (`APPROVED`) |
 | grpc `invalid_argument`, `not_found`, `already_exists`, `permission_denied`, `resource_exhausted`, `failed_precondition`, `aborted`, `out_of_range`, `unimplemented`, `unauthenticated` | given back |
 | any other final status, or a grpc response message | spent (`EXECUTED`) |
+| the relay's own refusal of a later message, such as a grpc message over the 16 MiB inspection limit (`resource_exhausted`, `x-hoop-denied: limit`) | spent |
 | none: the connection ends first | spent |
 
 A 5xx spends the approval because the upstream may have done the work before
@@ -2252,7 +2723,7 @@ the 403; grpc sends the same keys, lowercase, as trailing metadata beside
 
 | Field | Value |
 |---|---|
-| `X-Hoop-Denied` | `review`; any other denial says `policy` |
+| `X-Hoop-Denied` | `review`; `limit` for a grpc message over the 16 MiB inspection limit; any other denial says `policy` |
 | `X-Hoop-Approval-Id` | the approval id |
 | `X-Hoop-Approval-Status` | the plane's status, such as `PENDING` or `REJECTED`; absent when the sidecar could not read it |
 | `X-Hoop-Review-Id`, `X-Hoop-Review-Status` | the same values under the earlier names, kept for existing clients |
@@ -2383,6 +2854,7 @@ A hold needs `grpc.capture_payload`:
 without it no message reaches the analyzer. The http consequences apply:
 
 - A message larger than `grpc.max_payload_bytes` denies without filing.
+  With `grpc.refuse_over_limit` it is refused before the hold.
 - A message carrying a request id, a nonce or a transaction id never matches
   twice. Metadata is not filed, so a trace header does not break a match.
 - The request headers reach the upstream before the gate decides; the message
@@ -2512,13 +2984,31 @@ curl -s localhost:19002/config | python3 -m json.tool   # what each lane sends
 Verdicts land in the audit trail as `metadata.risk_level`, which rolls up to a
 session's highest risk in `GET /api/sessions` and `GET /api/stats`. Beside it,
 `metadata.ai_status` records what the analyzer did: `ok`, `cached`, `skipped`,
-`budget_exhausted`, `rate_limited`, `refused` or `error`. It merges most-degraded-wins across
+`model_refused`, `budget_exhausted`, `rate_limited`, `refused` or `error`.
+`refused` is `send: refuse`; `model_refused` is the model declining to
+classify. It merges most-degraded-wins across
 evaluators, so a second analyzer that succeeded cannot hide the first one's
-outage. `metadata.ai_rule` names what produced the level — the LISTENER name
+outage. A `model_refused` wins over every other status, because it stands for
+high and the policy must see it. `metadata.ai_rule` names what produced the level — the LISTENER name
 for an analyzer block, the rule name for the deprecated rule form — and
 merges as a unit with `risk_level`, so the name always belongs to the level
 shown. All three field names are unchanged from the rule-form era, so
 dashboards and policies keyed on them keep working.
+
+`metadata.ai_title` and `metadata.ai_explanation` hold the model's title and
+reasoning, from the analyzer whose level the record shows, after the
+detector redacts them as it does the agents' reasons. A build with no
+detector records neither. A sink with `audit.redact_statements` drops both:
+the model can quote the statement. For the same reason it records
+`refused by risk analysis` as the deny message of a block in place of the
+title. A verdict cached from a statement with other values records neither.
+On a lane with `resource_check`, `metadata.resource_check` holds the block the
+model read, after the same detector. `resource_check_status` is `ran`,
+`partial`, `cancelled`, `failed`, `cached` or `skipped`, `resource_check_ms`
+is the check query's time, and `resource_check_reason` says why it did not
+run or ran in part. A `cached` plan can come from another statement of the
+same shape. An index definition that is not plain names is withheld from the
+record.
 
 `ai_status` and `ai_rule` are the analyzer's OWN audit vocabulary, not the
 finding it publishes to policy. The trail keeps the specific word, because an
@@ -2526,10 +3016,11 @@ operator tuning `max_calls`, one tuning `rate_limit` and one tuning
 `send: refuse` are chasing different things. The finding maps all three onto
 the generic `unavailable` and
 puts the word in `reason`, so a Rego author never has to learn this package's
-statuses to write a policy.
+statuses to write a policy. A model refusal is `ok` at high risk, with reason
+`model_refused`.
 
 **Credentials never appear in the config.** `credentials_file` is a path; the
-file must not be readable by group or other; the material is held in a type
+file must not be writable by group or readable by other; the material is held in a type
 that refuses to print through `%v`, `%#v`, JSON or `slog`; and `/config`
 reports the endpoint host only. An endpoint URL carrying userinfo or a query
 string is refused at startup, because that view sits beside a read interface
@@ -2539,10 +3030,10 @@ to the audit trail.
 
 | `provider` | Model | Credential | Extra keys |
 |---|---|---|---|
-| `anthropic` | Claude | Anthropic API key | |
+| `anthropic` | Claude | Anthropic API key | `effort` |
 | `openai` | any Chat Completions endpoint | API key | |
 | `gemini` | Gemini | Google API key | `api: developer` (default) or `api: vertex` (express mode, global); `thinking_level`, `thinking_budget` |
-| `vertex` | Claude, Gemini, or a Model Garden open model | GCP identity | `project`, `region`, `publisher: anthropic` (default), `publisher: google` or `publisher: openapi`; with `publisher: google`, also `thinking_level`, `thinking_budget`, `labels` |
+| `vertex` | Claude, Gemini, or a Model Garden open model | GCP identity | `project`, `region`, `publisher: anthropic` (default), `publisher: google` or `publisher: openapi`; with `publisher: anthropic`, also `effort`; with `publisher: google`, also `thinking_level`, `thinking_budget`, `labels` |
 
 **The model Hoop hosts.** Analysis works without an LLM of your own: Hoop
 hosts a small model. Statement text, which can contain PII, is then sent to
@@ -2632,7 +3123,7 @@ analyzer:
   top_p: 0.9
   top_k: 40
   seed: 7
-  max_output_tokens: 1024        # the default
+  max_output_tokens: 1024        # the default; 4096 for Claude
   max_retries: 2
   timeout_sec: 15
 ```
@@ -2649,6 +3140,14 @@ Setting both keys is refused, because Google rejects a request with both.
 Both apply to `provider: gemini` and to `provider: vertex` with `publisher:
 google`; any other publisher refuses them.
 
+Claude Sonnet 5.5 and Opus 5.5 think by default, and `max_output_tokens`
+covers the thinking as well as the tool call, which is why the Claude
+default is 4096. `effort` (`low`, `medium`, `high`, `xhigh`, `max`) is sent
+as `output_config.effort`; `low` is the usual setting for one tool call.
+A Claude model without effort answers a set value with a 400. It applies to
+`provider: anthropic` and to `provider: vertex` with `publisher: anthropic`;
+any other publisher refuses it.
+
 **Sampling.** `temperature` (0 to 2), `top_p` (0 to 1), `top_k` (1 or more)
 and `seed` go to whichever API the provider speaks, under that API's own
 field name. A provider whose API has no field for one refuses it at startup
@@ -2663,14 +3162,19 @@ rather than send a setting that does nothing:
 Gemini 3 and later models accept `temperature`, `top_p` and `top_k` and
 ignore them; Google steers determinism to `thinking_level` instead. That is
 not checked, because the model name is the only signal and it changes with
-every release. Some Claude models refuse `temperature` and `top_p` together;
-that answer comes from the API.
+every release. Claude Sonnet 5.5 and Opus 5.5 refuse `temperature`, `top_p`
+and `top_k`, and some earlier Claude models refuse `temperature` and `top_p`
+together; that answer comes from the API. Anthropic says to omit the three
+on Haiku 5.5 too.
 
 These narrow a model's answer; they do not make two calls agree. The verdict
 cache does: two statements of one shape share one verdict for `ttl_sec`,
-with no second call. Structured output is already fixed: every provider is
-forced to call one of three risk tools, so the verdict is an enum.
-`max_output_tokens` caps the length of that tool call, not its shape.
+with no second call. Structured output is already fixed: every provider
+offers three risk tools and reads the verdict only from which one the model
+called, so the verdict is an enum. Claude is told to call one, not forced
+(`tool_choice: auto`), because Claude Sonnet 5.5 and Opus 5.5 refuse a
+forced call; a reply without a call fails as "called no risk tool".
+`max_output_tokens` caps the length of that reply, not its shape.
 
 **Retries.** `max_retries` re-sends a classification after a 408, 429, 500,
 502, 503 or 504, waiting about 250 ms, then twice as long each time (at most
@@ -2961,8 +3465,8 @@ the block is the configuration, so `-validate` and the plane can check it.
 Every signal carries the resource `service.name=hoop-sidecar` (override it
 under `resource`), `service.version`, `service.instance.id` (the same
 install id usage analytics derives), `host.name`, `hoop.sidecar.runtime`
-and `hoop.schema.version=1.1`, with the schema URL
-`https://hoop.dev/schemas/sidecar-telemetry/1.1`. An attribute or series
+and `hoop.schema.version=1.2`, with the schema URL
+`https://hoop.dev/schemas/sidecar-telemetry/1.2`. An attribute or series
 added bumps the minor; one renamed or removed bumps the major, because a
 dashboard written against the old name goes dark.
 
@@ -2972,7 +3476,7 @@ dashboard written against the old name goes dark.
 |---|---|---|
 | `hoop.sidecar.connections` | counter | `hoop.lane`, `hoop.protocol` |
 | `hoop.sidecar.connections.active` | gauge | `hoop.lane`, `hoop.protocol` |
-| `hoop.sidecar.statements` | counter | `hoop.lane`, `hoop.protocol`, `hoop.direction`, `hoop.operation`, `hoop.verdict` (`allow`/`deny`), `hoop.deny.source` (denials: the rule type, `opa`, `analyzer`, `review`, `audit`, `stream`, `identity`, `placement`) |
+| `hoop.sidecar.statements` | counter | `hoop.lane`, `hoop.protocol`, `hoop.direction`, `hoop.operation`, `hoop.verdict` (`allow`/`deny`), `hoop.deny.source` (denials: the rule type, `opa`, `analyzer`, `review`, `audit`, `stream`, `identity`, `placement`, `credential`) |
 | `hoop.sidecar.statement.duration` | histogram, seconds | `hoop.lane`, `hoop.protocol`, `hoop.stage`, `hoop.engine`, `hoop.pairing`, `hoop.outcome` |
 | `hoop.sidecar.masked_values` | counter | `hoop.lane`, `hoop.protocol` |
 | `hoop.sidecar.audit.errors` | counter | `hoop.lane` |
@@ -2982,6 +3486,7 @@ dashboard written against the old name goes dark.
 | `hoop.sidecar.analyzer.statements` | counter | `hoop.analyzer`, `hoop.status`, `hoop.risk_level`, `hoop.action` |
 | `hoop.sidecar.session_events.sent`, `.dropped` | counter | the control plane copy's counters |
 | `hoop.sidecar.config.generation` | gauge | reloads applied since start |
+| `hoop.sidecar.control_plane.handshakes` | counter | `hoop.handshake.kind` (`boot`, `heartbeat`), `hoop.outcome` (`ok`, `unreachable`, `no_config`, `error`) |
 
 No metric carries a principal, a session id, a table or statement text:
 those are unbounded, and they belong on the span and the log record below.
@@ -3018,13 +3523,27 @@ Other stages carry `hoop.outcome` as `allow` or `deny`. Two queries worth
 having, in PromQL after the collector's Prometheus exporter:
 
 ```
-histogram_quantile(0.99, sum by (le, hoop_lane, hoop_stage) (rate(hoop_sidecar_statement_duration_seconds_bucket[5m])))
+histogram_quantile(0.99, sum by (le, hoop_lane, hoop_stage, service_version) (rate(hoop_sidecar_statement_duration_seconds_bucket[5m])))
 sum by (hoop_lane) (rate(hoop_sidecar_statement_duration_seconds_sum{hoop_stage="policy"}[5m]))
   / sum by (hoop_lane) (rate(hoop_sidecar_statement_duration_seconds_sum[5m]))
 ```
 
-The first is p99 per lane and stage; the second is the share of a lane's
-time the sidecar itself costs.
+The first is p99 per lane, stage and version; the second is the share of a
+lane's time the sidecar itself costs.
+
+The bucket bounds, in seconds: 0.00005, 0.0001, 0.00025, 0.0005, 0.001,
+0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300
+and 600. A local policy stage takes microseconds and lands in the first
+bucket. A quantile interpolates inside its bucket, so a stage under 50µs
+reads between 0 and 50µs; `_sum` over `_count` gives its mean.
+
+Older builds start the bounds at 0.001. During a rollout the bounds under
+1ms count only upgraded sidecars, so a quantile summed over versions is
+wrong: equal traffic at 20µs from old and new builds reads p95 about
+950µs. For this reason the first query keeps `service_version` in its `by`
+clause. That label exists only when the collector turns resource attributes
+into labels; without it, read only the bounds from 1ms up until every
+sidecar runs the new bounds.
 
 ### Traces
 
@@ -3054,6 +3573,14 @@ under the same redaction as the statement), each metadata key as
 `hoop.meta.<key>`, and `hoop.review.id` when a review was filed. A record
 written under a sampled span carries its trace and span id.
 
+A failed control plane handshake is a log record too, with events on: body
+`control_plane_handshake`, severity `WARN`, and `hoop.handshake.kind` and
+`hoop.outcome`, nothing else. The error text stays in the sidecar's own log:
+it can carry the plane's response body or a redirect location. The record
+is not an audit event and is not counted in `events_sent`. The plane cannot
+report its own outage; its sidecars can, from the counter above and this
+record.
+
 The record goes through the same redaction as the audit file and the plane
 copy. `hoop.statement` is a `sha256:` fingerprint unless `statement_text:
 true`, because the collector is a new place audit data leaves the process;
@@ -3061,9 +3588,14 @@ the file keeps the text under the audit block's own setting. The sink never
 fails a write and never blocks a statement: a bounded queue
 (`events.queue_size`, default 4096) drops the oldest record when the
 collector falls behind, and `GET /stats` reports `telemetry.events_sent`
-and `telemetry.events_dropped`. The audit file stays the record of truth.
+and `telemetry.events_dropped`. `events_sent` counts records handed to the
+queue and `events_dropped` those the full queue evicted before export, so
+`events_sent - events_dropped` is "accepted and not evicted here": it
+includes records still queued and records whose export failed or the
+collector refused. Neither counter shows successful delivery. The audit
+file stays the record of truth.
 
-Alerts live in the backend. Three worth having:
+Alerts live in the backend. Four worth having:
 
 ```
 # denials on a lane, per minute
@@ -3072,6 +3604,8 @@ sum by (hoop_lane) (rate(hoop_sidecar_statements_total{hoop_verdict="deny"}[5m])
 sum by (hoop_analyzer) (rate(hoop_sidecar_analyzer_request_duration_seconds_count{hoop_outcome!="ok"}[5m])) > 0
 # the audit trail is dropping records
 rate(hoop_sidecar_audit_errors_total[5m]) > 0
+# the control plane is not answering this sidecar
+sum by (service_instance_id) (rate(hoop_sidecar_control_plane_handshakes_total{hoop_outcome!="ok"}[5m])) > 0
 ```
 
 and, on the log records, a `violation` burst for one `hoop.principal`, which
@@ -3489,6 +4023,161 @@ such as a number at a path declared a string, refuse the response
 (`INTERNAL`). The listener form turns `raw` on; `string_fields` is set in the
 config file.
 
+**A rendering over `max_payload_bytes`.** `max_payload_bytes` (64 KiB
+unless set) cuts the rendering that policy, the analyzer and the audit trail
+read. It does not cut the message. By default the lane judges the first part
+and forwards the whole message, so a value after the cut reaches the
+upstream unseen by any rule. OPA can refuse such a message on
+`input.http.body_truncated`; a local rule cannot do it reliably.
+`refuse_over_limit` refuses it:
+
+```yaml
+    grpc:
+      descriptors: /etc/hoop/billing.pb
+      capture_payload: true
+      max_payload_bytes: 65536      # optional: the default
+      refuse_over_limit: true
+```
+
+- A request message whose rendering is longer than the limit does not
+  reach the upstream. The client gets `RESOURCE_EXHAUSTED`,
+  `request message larger than the inspection limit of 65536 bytes (grpc.max_payload_bytes)`,
+  and `x-hoop-denied: policy`.
+- No rule judges the message. The audit trail records a violation under
+  rule `inspection-limit`, with the same message.
+- On a stream, the messages before it reach the upstream. It and the
+  messages after it do not.
+- On a bidirectional stream where the upstream already answered, the client
+  gets the same status. The refused message never reaches the upstream in
+  either case.
+- It measures only the messages the lane renders. A message forwarded
+  before the schema loads (`discover.fail_open`), on a method the
+  descriptors do not define, or that the descriptors cannot decode (lenient
+  lane) is not measured.
+- The limit applies to the rendering (protojson, or the field-number JSON
+  of `raw`), not to the wire bytes. Escaped text makes a rendering longer
+  than its message.
+- `refuse_over_limit` does not refuse responses. A response whose rendering
+  is over the limit is judged on its first part and reaches the client
+  whole. A response over 16 MiB is refused all the same (see below).
+- It needs `capture_payload`: `-validate` refuses it without. It works with
+  `descriptors`, `raw`, `discover` (once the schema loads) and on `spanner`
+  lanes. A control plane serves it only to a sidecar that reports
+  `grpc_refuse_over_limit`.
+
+**A message over the inspection limit.** A grpc or spanner lane holds a
+message whole while it inspects it. The limit is 16 MiB (16777216 bytes)
+per message, in both directions. No setting changes it or turns the
+refusal off.
+
+- The lane holds a request when it has `capture_payload` or `strict`, and
+  a response when it has `capture_payload`, masking or `strict`. It does
+  not refuse a message it does not hold.
+- A lane without `strict` or masking forwards a method the descriptors do
+  not define uninspected, so it does not refuse that method's messages. A
+  strict or masking lane refuses the method before it dials the upstream.
+  A discovering lane holds no message before its schema loads.
+- A bigger message does not reach the other side. On a stream, the
+  messages before it do.
+- The client gets `RESOURCE_EXHAUSTED`,
+  `message of N bytes exceeds the 16777216-byte inspection limit`, and
+  `x-hoop-denied: limit`. Before the upstream answers, the reply is
+  Trailers-Only and `x-hoop-denied` is in its one HEADERS frame; after, it
+  is a trailer. A gRPC client reads both as trailing metadata.
+- On a bidirectional stream where the upstream already answered, the client
+  gets the same status.
+- No rule judges the message, or the status that ends the call: a rule on
+  the response trailers cannot replace the refusal. The audit trail
+  records one violation under rule `inspection-limit`, with the same
+  message and the message's direction. When both directions of a
+  bidirectional call go over the limit, only the first is refused and
+  recorded.
+- The refusal spends the approval the call holds under
+  `spend_approval_on: accepted`, in either direction. It never gives it
+  back.
+- The session end counts it in `denied_count`, so the sidecar's session
+  store lists the session as `denied`. The control plane shows the
+  violation with the session.
+- The sidecar logs one WARN line per refused call,
+  `grpc message refused: the lane cannot hold it for inspection`, with
+  `method` and `direction`, `size` and `limit` for a byte-limit refusal,
+  and `reason` (the message the client gets) always.
+
+**The inspection budget.** All grpc and spanner listeners of one sidecar
+share one budget: the bytes of the messages they hold at one time. A
+message takes its size from the budget before the lane reads it, and gives
+it back when the lane forwards it, or when the call ends.
+
+```yaml
+inspection_budget_bytes: 268435456   # 256 MiB; top level, not per listener
+```
+
+- Without the key, the budget is 50% of the container memory limit: the
+  cgroup limit the Go memory limit reads, found the same way. With no
+  container limit, there is no budget: the lanes fail open and hold
+  messages with no bound on the total, as before the budget. Zero is the
+  same as no key. A negative value is refused.
+- The budget counts the bytes of each message. To capture or mask a
+  message, the lane also decodes it, and a message of many small fields
+  can decode to 10 or more times its size. That memory is not in the
+  budget: size the container for it.
+- A message that does not fit waits for space, up to 30 seconds. The lane
+  does not read it while it waits, so HTTP/2 flow control slows the client
+  or upstream. Messages get space in the order they arrive, so a large
+  message that waits also delays the smaller messages behind it, up to 30
+  seconds. A large message is not starved by small ones.
+- A message that waits 30 seconds is refused like a message over the 16 MiB
+  limit: `RESOURCE_EXHAUSTED`, `x-hoop-denied: limit`, one violation under
+  rule `inspection-limit`. The message is
+  `message of N bytes waited 30s for the B-byte inspection budget`.
+- A message bigger than the whole budget is refused at once:
+  `message of N bytes exceeds the B-byte inspection budget`.
+- At most B / 256 KiB messages wait at one time, and never fewer than 16
+  (a 256 MiB budget: 1024). A message that would wait when that many
+  already wait is refused at once, the same way:
+  `message of N bytes refused: W messages already wait for the B-byte inspection budget`.
+- After the lane reads the header of a message, the rest must keep coming.
+  When no bytes come for 30 seconds, the message is stalled:
+  `message of N bytes stalled for 30s after M bytes`. The whole message
+  must also arrive within 30 seconds plus N at 64 KiB a second (16 MiB:
+  30 s + 256 s), or it is late:
+  `message of N bytes did not arrive in D: M bytes came`. Either way the
+  lane closes the call and gives back the space. A client's message is
+  refused like a message over the 16 MiB limit. An upstream's response
+  fails the call with `UNAVAILABLE` and the same message, with no
+  `x-hoop-denied` and no violation; the lane logs WARN
+  `grpc upstream response stopped` with `method` and `reason`. This
+  applies on every grpc and spanner listener, with or without a budget.
+  The lane allocates a message as its bytes arrive, not when the header
+  gives its size.
+- A call the client cancels stops its wait at once. It is not a violation
+  or a denial, the lane logs no warning, and no rule judges a status for
+  it. A call the lane refused or denied before the client cancels keeps
+  that refusal or denial.
+- With a budget, the lane gives each call (an HTTP/2 stream) a 64 KiB
+  receive window, and each client connection 100 calls at one time and a
+  window large enough for all of them. A call that waits keeps at most
+  64 KiB in the lane, and cannot take the window of a call on the same
+  connection that holds space. Each response from the upstream also has a
+  64 KiB window. The 64 KiB window limits one call to about 64 KiB per
+  round trip: about 6.4 MB/s at 10 ms, 64 KiB/s at 1 s. A gRPC client
+  queues the calls over 100 on one connection, or opens another
+  connection. Without a budget, the lane keeps Go's windows and their
+  throughput.
+- Memory the budget does not count, at most: the windows of the messages
+  that wait, 64 KiB each, so a quarter of the budget (1 MiB under a 4 MiB
+  budget); plus about 6.3 MiB per client connection (100 calls × 64 KiB)
+  and 64 KiB per call on each upstream connection, for bytes that arrive
+  while the lane forwards the message before them.
+- At start, the sidecar logs one INFO line, `grpc inspection budget`, with
+  `source` (`config`, `cgroup` or `none`), `bytes` and `wait`; from the
+  cgroup also `cgroup_limit_bytes`, `cgroup_file` and `percent`; with no
+  budget, `reason`. It logs WARN `grpc inspection budget not set` when it
+  cannot read the cgroup limit. With `GOMEMLIMIT` set, it also logs WARN
+  `cgroup memory limit file skipped` for each limit file it cannot read.
+- A change to the key needs a restart. A control plane serves it only to a
+  sidecar that reports `inspection_budget_bytes`.
+
 The Postgres codec is stateful because one `RowDescription` describes every
 `DataRow` after it, and those land in different TCP reads. That is why the
 registry hands out a factory rather than an instance: two connections sharing
@@ -3904,11 +4593,11 @@ listeners:
 | `listen` | required | `host:port`. An address other than loopback (`127.0.0.1`, `::1`, `localhost`) needs `caller_token`. MCP clients connect to `http://<listen>/mcp`, or `https://` with `downstream_tls`. |
 | `upstream` | required | The MCP endpoint, with its path. `https`, or `http` on loopback. No user, password, query or fragment. A redirect is followed only within its origin. |
 | `upstream_tls` | the host trust store | The CA, the client certificate and the server name for the hop to the upstream. |
-| `idle_timeout_sec` | `1800` | An MCP session with no message for this long ends, with its sidecar session. |
+| `idle_timeout_sec` | `1800` | An MCP session with no message for this long ends, with its sidecar session. The lane checks once a minute. |
 | `caller_token` | none | Admits only callers with a token from a file. See Auth. |
 | `identity_header` | none | The header whose value names the caller. See Auth. |
 | `downstream_tls` | none | `cert_file` and `key_file`: the lane serves MCP clients over TLS. |
-| `guardrails`, `opa` | the top-level blocks | The rules and OPA for this lane. `mcp_tool` rules decide which tools it offers. |
+| `guardrails`, `opa` | the top-level blocks | The rules and OPA for this lane. `mcp_tool`, `mcp_resource` and `mcp_prompt` rules decide which tools, resources and prompts it offers. |
 | `mask` | the top-level block | The mask rules for tool and resource results. See "Masking results". |
 | `analyzer` | none | A model rates each tool call. See "Analyzer". |
 | `mcp_gateway` | none | The upstream transport and the session policy. See "`mcp_gateway` keys". |
@@ -3924,8 +4613,14 @@ It masks these strings of a `tools/call`, `resources/read` and
 - `contents[].text`
 - every string value of `structuredContent`, up to 128 levels deep
 
+and these strings of a `prompts/get` result:
+
+- `messages[].content.text`
+- `messages[].content.resource.text`
+
 Object keys, numbers and every other field are not masked: the client reads
-them as protocol. Prompts and upstream error messages are not masked.
+them as protocol. Prompt descriptions and upstream error messages are not
+masked.
 
 - A rule finds values by entity. The redactor hands the lane a string, not
   its key, so a rule that names `columns` never fires. Validate refuses
@@ -4002,6 +4697,60 @@ A rule edit applies without a restart and ends the open MCP sessions; the
 next session gets the new catalog. A control plane serves an `mcp_tool`
 rule only to a sidecar that reports the type.
 
+#### Resources and prompts: `mcp_resource` and `mcp_prompt`
+
+`mcp_resource` judges a `resources/read` by its URI; `mcp_prompt` judges a
+`prompts/get` by the prompt name. Each sets its deny list (`resources` or
+`prompts`) or `allow`, not both. Globs work as in `mcp_tool`.
+
+```yaml
+guardrails:
+  rules:
+    - {name: no-etc, type: mcp_resource, resources: ["file:///etc/*", "secret://*"]}
+    - {name: reviews-only, type: mcp_prompt, allow: ["review_*"]}
+```
+
+- A URI is judged as sent and with its scheme lowercased, its escapes
+  decoded and its dot segments resolved. A deny matches any form; an allow
+  needs all. So `SECRET://db` matches `secret://*`, and
+  `file:///tmp/../etc/passwd` and `file:///%65tc/passwd` match
+  `file:///etc/*`. A `file:` URI is also judged by its path alone, as
+  `file:///<path>`, whatever its host: `file:/etc/passwd`,
+  `file://localhost/etc/passwd` and `file://fileserver/etc/passwd` match
+  too.
+- A URI is also judged as a WHATWG parser such as Node's `new URL` reads it:
+  outer spaces and controls trimmed, tabs and line breaks removed, `\` read
+  as `/` in `file`, `http(s)`, `ws(s)` and `ftp` URIs, and `file:etc/passwd`
+  read as `file:///etc/passwd`, and `https:host/x` as `https://host/x`.
+- An `mcp_resource` rule can block more than the server would: `%2F` is
+  judged as `/` in any scheme.
+- A deny list is best effort: a server can read one resource by URIs these
+  forms do not cover. The host and the path are compared as sent, so
+  `https://EXAMPLE.com/secret/x`, `https://example.com:443/secret/x`, a
+  percent-encoded host and `https://me@example.com/secret/x` do not match
+  `https://example.com/secret/*`, and `file:///ETC/passwd` does not match
+  `file:///etc/*`. To keep a lane to known URIs, use `allow`: every form
+  must match it, so such a URI is refused.
+- An enforcing rule leaves its denied entries out of `resources/list` and
+  `prompts/list`. With `action: defer` a rule hides nothing, and OPA decides
+  each request: without OPA, a deferring rule denies the request. When a
+  rule can shorten a list, a list result the lane
+  cannot read is withheld with `-32010` and recorded as
+  `mcp_list_unreadable`; the session stays open. A list no rule shortens
+  passes as the server sent it.
+  `resources/templates/list` is not filtered: a read of a templated URI is
+  judged as any read.
+- A denied request gets JSON-RPC error `-32010` with
+  `denied by the hoop sidecar (rule <name>): <message>`. The server never
+  sees it.
+- Params without a string `uri` or `name`, or with keys that differ only in
+  case, are refused as invalid params (`-32602`).
+- Each type reads only its own requests: an `mcp_tool` allow list does not
+  refuse a read or a prompt.
+
+Other rule types and OPA judge these requests too; see the statements
+below.
+
 #### `mcp_gateway` keys
 
 | Key | Default | Effect | The client gets |
@@ -4024,11 +4773,13 @@ is refused too: `-32010`, `tool "x" was not advertised by the server`.
 
 A call these keys refuse, a truncated result and a rug pull reach the sidecar
 session as activities: `mcp.tool_denied`, `mcp.budget_exceeded`,
-`mcp.tools_changed`.
+`mcp.tools_changed`. A refused `sampling/createMessage` or
+`elicitation/create` is `mcp.server_request_denied`.
 
 Each `tools/call` is one statement: `operation: call`, `tables: [<tool>]`,
 the text `<tool>` and its arguments JSON on the next line, and the metadata
-`mcp.method`, `mcp.tool` and `mcp.session`. A call to a SQL tool adds one
+`mcp.method`, `mcp.tool`, `mcp.session` and `text.json_offset` (the byte
+where the arguments start). A call to a SQL tool adds one
 statement per SQL statement; see "SQL tools". These rule types read it:
 
 ```yaml
@@ -4042,11 +4793,18 @@ guardrails:
 
 The metadata names the tool in the audit trail and in OPA's input.
 
+`deny_words_list`, `pattern_match` and `pii` rules read the arguments as the
+client sent them, and again as the server reads them: each JSON string with
+only the escapes JSON requires, key order and whitespace kept. So
+`{"path":"\/etc\/passwd"}` matches the word `/etc/passwd`. A string that holds
+JSON is decoded one level only. The audit keeps the arguments as sent.
+
 Each `tools/list` is one catalog statement: `direction: server`,
 `operation: show`, no tables, one `<name>: <description>` line per tool.
 Rules and OPA judge it too, and a hit ends the session: a
 `deny_words_list` word in a tool description ends it. A `table` rule never
-matches the catalog, `require_table_match` included.
+matches the catalog, `require_table_match` included. They read the catalog
+after `overrides`: a replaced description is what they see.
 
 With `opa`, the lane consults OPA on every call and on the catalog. The
 input for a call, beside the `context` every lane sends:
@@ -4054,8 +4812,43 @@ input for a call, beside the `context` every lane sends:
 ```json
 {"protocol": "mcp", "direction": "client", "operation": "call",
  "tables": ["get_file_contents"], "statement": "get_file_contents\n{\"path\":\"README.md\"}",
- "metadata": {"mcp.method": "tools/call", "mcp.tool": "get_file_contents", "mcp.session": "<id>"}}
+ "metadata": {"mcp.method": "tools/call", "mcp.tool": "get_file_contents", "mcp.session": "<id>", "text.json_offset": "18"}}
 ```
+
+`statement` keeps the arguments as sent. Decode them in Rego; `substring`
+counts characters, not bytes, so strip the tool name instead of using the
+offset. A call without arguments has no `text.json_offset`, so `args` is
+undefined:
+
+```rego
+args := json.unmarshal(trim_prefix(input.statement, concat("", [input.metadata["mcp.tool"], "\n"]))) if {
+	input.metadata["text.json_offset"]
+}
+```
+
+Each `resources/read`, `prompts/get`, `resources/list`,
+`resources/templates/list` and `prompts/list` is one statement,
+`direction: client`, judged by rules and OPA before the server sees it:
+
+| Request | `operation` | Text | Metadata beside `mcp.method` and `mcp.session` |
+|---|---|---|---|
+| `resources/read` | `get` | the URI | `mcp.resource` |
+| `prompts/get` | `get` | the name, its arguments JSON on the next line | `mcp.prompt` |
+| a list | `show` | the method | none |
+
+So a `deny_words_list` or `pattern_match` rule a lane inherits now reads
+URIs and prompt arguments, and a `type: operation` rule with
+`operations: [get]` refuses every read and prompt.
+
+OPA without an answer denies them, as it denies a call, unless
+`opa.fail_open`. A policy that allows only some tools by `mcp.tool` now
+denies these requests too. To keep them open, allow them by method:
+
+```rego
+allow if input.metadata["mcp.method"] in {"resources/list", "resources/templates/list", "resources/read", "prompts/list", "prompts/get"}
+```
+
+The analyzer and a `table` rule skip them.
 
 `opa: {responses: false}` keeps the catalog from OPA. mcpproxy's
 `approval_tools` is refused: a hold comes from the analyzer (see
@@ -4064,10 +4857,13 @@ runs one session through a lane.
 
 One sidecar session per MCP session: it opens on the first message,
 records `initialize` as an activity (client name, version, protocol
-version), one statement per `tools/call` (allowed or denied, with the
-rule) and one `tools/list` catalog statement, and closes on the client
-DELETE or the idle timeout. mcpproxy refusals (a budget, a rug pull) reach
-the session as activities. A rule reload ends the open MCP
+version), one statement per `tools/call`, `resources/read`, `prompts/get`
+and list request (allowed or denied, with the rule) and one `tools/list`
+catalog statement, and closes on the client DELETE or the idle timeout.
+mcpproxy refusals (a budget, a rug pull) reach the session as
+activities. A session the lane ends records `mcp_session_killed` with the
+reason: a rug pull with `on_rug_pull: kill`, a catalog it cannot read, or a
+catalog a rule or OPA denies. A rule reload ends the open MCP
 sessions: a session read its rules when it opened, so the next message on
 it is refused and the client initializes again under the new rules. A
 change to the lane itself (`upstream`, `listen`, the `mcp_gateway` block)
@@ -4249,8 +5045,8 @@ pod that authenticates the caller and sets the header.
 Without `caller_token` or `identity_header`, every caller is `anonymous`, so
 any caller that holds a session id can use that session.
 
-Not supported yet: a verified identity per user (ENG-961), and OAuth login
-of MCP clients.
+Not supported yet: a verified identity per user, and OAuth login of MCP
+clients.
 
 **Lane to upstream.**
 
@@ -4293,13 +5089,15 @@ upstream, such as a GitHub or Stripe key, in that header:
 
 Claude Code sends it with
 `claude mcp add --transport http github http://127.0.0.1:<port>/mcp --header "X-Hoop-Upstream-Authorization: Bearer <token>"`.
+The Cursor CLI (2026.11.22) sends a header value in `mcp.json` as written:
+`${env:GITHUB_PAT}` reaches the lane as that text, not the token.
 
 For a server that needs a token the caller does not hold, or OAuth: run
 the MCP server yourself with its credential, or run a proxy on loopback
 that adds the credential, and point `upstream` at that proxy
 (`http://127.0.0.1:<port>/mcp` is accepted on loopback).
 
-Not supported yet: a token from a file or a secret source (ENG-961), OAuth
+Not supported yet: a token from a file or a secret source (ENG-1228), OAuth
 to the upstream (ENG-958), and AWS SigV4 (ENG-957).
 
 What the lane refuses at validate, and why: a `listen` off loopback
@@ -4312,7 +5110,78 @@ a `passthrough_header` on sse or on a header listed under "Auth"; a
 pasted mcpproxy key the block does not map, such as `allowed_tools` (an
 `mcp_tool` rule instead), `approval_tools`, `command` or `headers`, as
 `unknown field`.
-Sessions live in memory: run one replica, or pin `Mcp-Session-Id` to one.
+
+#### Feature coverage
+
+Which part of MCP each feature reads. A part marked no passes through
+unread.
+
+| Feature | Args | Descriptions | Text | Structured | Resources | Prompts |
+|---|---|---|---|---|---|---|
+| Guardrails | judged | judged | no | no | judged | judged |
+| OPA | judged | judged | no | no | judged | judged |
+| Masking | no | no | masked | masked | masked | masked |
+| SQL rules | judged | no | no | no | no | no |
+| Analyzer | rated | no | no | no | no | no |
+| Approvals | held | no | no | no | no | no |
+| Audit | recorded | recorded | counted | counted | recorded, counted | recorded, counted |
+
+- Args are the arguments of a `tools/call`. SQL rules read the SQL in
+  an `mcp_gateway.sql` argument.
+- Descriptions are the `tools/list` result, after `overrides`. A guardrail
+  hit or an OPA deny there ends the session. `opa: {responses: false}`
+  keeps them from OPA.
+- Text is a result's `content[].text`; Structured is its
+  `structuredContent`.
+- Resources are `resources/read` requests, judged by URI, and their results:
+  the text is masked, a `blob` is not. Prompts are `prompts/get` requests,
+  judged by name and arguments, and their messages.
+- Recorded: one statement per request and one per list. Counted: a `masked`
+  row with the count of masked values, never the text.
+
+The tests that pin each cell:
+
+| Cell | Tests |
+|---|---|
+| Guardrails, arguments | `daemon` TestMCPLaneRuleTypes; `mcpgateway` TestARuleDenialIsAToolError; `policy` TestMCPToolRule |
+| Guardrails, descriptions | `daemon` TestMCPLaneRuleTypes; `mcpgateway` TestADeniedCatalogEndsTheSession, TestAHiddenToolIsAbsentFromTheCatalogAndRefused |
+| Guardrails, resources and prompts | `policy` TestMCPResourceRule, TestMCPPromptRule, TestMCPRuleTypesReadOnlyTheirRequests; `daemon` TestMCPLaneJudgesResourcesAndPrompts, TestMCPLaneRuleTypesOnRequests, TestMCPLaneHidesResourcesAndPromptsRulesDeny; `mcpgateway` TestResourcesAndPromptsAreJudged, TestListsHideWhatRulesDeny, TestAnUnreadableListIsWithheld, TestUnreadableRequestParamsAreRefused |
+| OPA, arguments and descriptions | `daemon` TestMCPLaneConsultsOPA; `mcpgateway` TestADeniedCatalogEndsTheSession |
+| OPA, resources and prompts | `daemon` TestMCPLaneConsultsOPAOnRequests |
+| Masking, `content[].text` | `mcpgateway` TestAToolResultTextIsMasked |
+| Masking, `structuredContent` | `mcpgateway` TestEveryStructuredContentStringIsMasked |
+| Masking, resources | `mcpgateway` TestAResourceReadIsMasked, TestANestedResourceTextIsMasked, TestAResourceBlobIsNotMasked |
+| Masking, prompts | `mcpgateway` TestAPromptIsMasked |
+| SQL rules, arguments | `daemon` TestAnMCPSQLToolCallIsJudgedPerStatement, TestAnMCPSQLArgumentTheLaneCannotReadIsRefused; `e2e` TestMCPSQLArgumentIsJudged |
+| Analyzer, arguments | `daemon` TestMCPLaneAnalyzerRefusesOneCall, TestMCPLaneAnalyzerReadsTheCallAndTheSQLOfASQLTool; `analyzer` TestMCPBuilderSendsTheToolNameAndArguments |
+| Approvals, arguments | `daemon` TestMCPLaneHoldReleasesAnApprovedCall, TestMCPLaneHoldRefusesARejectedCall, TestMCPLaneHoldAnswersAPendingCallWithTheApproval; `mcpgateway` TestAHeldCallAnswersWithinTheRequestTimeout |
+| Audit, arguments | `daemon` TestMCPLaneSessionRecordsOneStatementPerCall |
+| Audit, descriptions | `daemon` TestMCPLaneRecordsHiddenTools |
+| Audit, resources and prompts | `daemon` TestMCPLaneJudgesResourcesAndPrompts |
+| Audit, results and resources | `mcpgateway` TestAToolResultTextIsMasked, TestEveryStructuredContentStringIsMasked, TestAResourceReadIsMasked, TestAPromptIsMasked; `daemon` TestMCPLaneSessionMasksAndRecordsTheCount |
+
+#### Limits
+
+- Remote servers only: `upstream` is `https`, or `http` on loopback, over
+  `streamable-http` or `sse`. A stdio server needs a wrapper that serves it
+  over HTTP.
+- To the upstream the lane sends at most the caller's own token, as
+  `Authorization: Bearer`. Not supported: a key in another header (such as
+  `X-Goog-Api-Key`), a token the caller does not hold, OAuth, AWS SigV4.
+- An `sse` upstream gets no token: `passthrough_header` is refused on it.
+- A held call waits 4 minutes at most.
+- Sessions live in memory: run one replica, or pin `Mcp-Session-Id` to one.
+- Sessions reach the control plane only with the feature flag
+  `experimental.sidecar_session_events` on. The audit file records them
+  either way.
+- A client that never sends `DELETE` keeps its session open until
+  `idle_timeout_sec`.
+- The analyzer and approvals read tool calls only: a `resources/read` or a
+  `prompts/get` is not rated or held.
+- `resources/subscribe`, `resources/unsubscribe` and `completion/complete`
+  reach the server with no statement and no OPA call, also when they name
+  a denied resource or prompt. A resource a tool result embeds or links is
+  not judged by `mcp_resource`.
 
 ### Postgres: trace ids from the startup packet
 
@@ -4447,6 +5316,16 @@ the codec keeps the prepare's text against that id and attributes the execute
 to it. A prepare the codec never saw — a connection adopted mid-flight — makes
 the execute an `unknown` operation, which a rule naming `unknown` refuses.
 That is the fail-closed direction.
+
+**The analyzer classifies a prepared statement once per connection.** Each
+`COM_STMT_EXECUTE` and `COM_STMT_FETCH` reuses the verdict of its
+`COM_STMT_PREPARE` (`ai_status: cached`), with the hand-off and rule agents'
+decisions, and a new hold still runs. `COM_STMT_CLOSE` and `COM_STMT_RESET`
+run nothing and are not classified. Codecs mark these steps with the
+`sql.prepared` metadata key (`prepare`, `run`, `release`, `reset`). The memo
+keys on the database and the exact text. It keeps the text of every open
+statement, up to 1024 open texts, and the last 256 closed ones; past that, a
+text asks the model again.
 
 **Three negotiated features are refused rather than forwarded**, each with
 `ErrStreamUnsafe`, which the gate turns into a denial regardless of policy:
@@ -5001,6 +5880,13 @@ and bounded is only a body masking must rewrite as one unit; see [Masking
 and PII](#masking-and-pii). Before this, every http lane cut a response at
 8 MiB with a 403 (ENG-946).
 
+**An idle upstream that closes is dialed again.** The lane dials the
+upstream when a client connects. When the upstream closes that connection
+before either side sent a byte, for example at its read-header timeout
+while the analyzer judges the request, the lane dials once more and sends
+the request there. An upstream that answers first (a 408) or closes after a
+request ends the client's connection, as before.
+
 **Normalized resources.** `/users/12345/orders/98765` becomes
 `/users/*/orders/*`, so one rule replaces a regex per endpoint. A short slug
 like `/users/alice` survives intact: merging it with `/users/settings` would
@@ -5406,6 +6292,107 @@ column like a write verb after THEN. `IDENTIFIER(:t)` hides the table from
 table rules; the operation is still read. Table rules miss the table of
 `SHOW TBLPROPERTIES`, `SHOW COLUMNS`, `SHOW PARTITIONS` and `table_changes()`.
 
+## Upstream credentials
+
+A lane with a `credentials` block terminates the client's login and logs in
+upstream with a credential the sidecar holds. The client never holds the
+database password or the API token. The lane asks the client for nothing:
+any login user, with any or no password, on a unix socket or tcp. It does
+not check who the client is. `credentials` is a config-file key, not yet in
+the control plane's form.
+
+`passthrough_users` lists login users the lane relays unchanged, with their
+own password (`integrated` on mssql relays a Windows login). It is valid on
+postgres, mysql, mssql, mongodb and clickhouse, and only with a pool.
+
+A mongodb client sends no credentials, or `authMechanism=PLAIN` in the URI;
+the lane ignores the PLAIN secret. Its SCRAM is relayed only for a
+pass-through user. Oracle credential swap is not supported. Upstream the
+sidecar logs in with whatever the server asks for: SCRAM, MD5, GSSAPI, a
+certificate.
+
+The pool is per lane; the sources it draws from are process-wide:
+
+```yaml
+credentials:                       # top level: which sources this process has
+  secret_files: {dir: /run/hoop-creds}
+  gcp_impersonation: {}            # metadata_host overrides GCE_METADATA_HOST
+  x509: {}
+listeners:
+  - name: appdb
+    protocol: postgres
+    credentials:
+      pool:
+        - {name: rw, source: secret_files, user_file: appdb-rw/user, password_file: appdb-rw/password}
+      select:
+        rules:                     # no match refuses the login
+          - {when: {context.env: prod}, credential: rw}
+    context: {env: prod}
+```
+
+| Source | Entry fields | Presents |
+|---|---|---|
+| `secret_files` | `user` or `user_file`, `password_file`, under `dir`; re-read per login; a password file that group can write or other can read is refused (mount it `0400` or `0440`) | user and password |
+| `gcp_impersonation` | `service_account`, `scopes`; the pod's own token from the metadata server mints one through `iamcredentials.googleapis.com`, cached until 5 minutes before it expires | the account as user, the access token as password (a bearer on http) |
+| `x509` | `cert_file`, `key_file`, loaded per login; `user` defaults to the common name | a client certificate |
+| `spiffe` | `spiffe_id`; an X509-SVID from the Workload API | a client certificate |
+| `kerberos` | `principal`; `credentials.kerberos.cache` or `keytab` | a GSSAPI initiator |
+| `vault` | `path`: a KV path (`secret/data/<name>` on v2, `secret/<name>` on v1) read at every login, with `user_key`/`password_key` (default `user`/`password`) or a literal `user`; or a database engine path (`<mount>/creds/<role>`, with no `data` segment before `creds`; a KV v1 path that ends `creds/<name>` reads as one) that mints a user for the session and revokes its lease when the session ends; not valid on http, grpc, spanner or clickhouse, which cannot revoke it. `credentials.vault` names `addr` (https), `auth` (`kubernetes` with `role`, the pod's service account token; or `token_file`), `ca_file`, `namespace`. A token in the config is refused | user and password |
+| `gcp_secret_manager` | `secret`: `projects/<p>/secrets/<s>/versions/<v>`, read at every login with the pod's Workload Identity; the payload is the password when `user` is set, else a JSON document with `user` and `password` | user and password |
+| `envoy_sds` | `secret`: the name of an Envoy SDS secret. Without `path` it comes from the SDS server at `credentials.envoy_sds.address` (`unix:///<path>`, or `tcp://<host>:<port>` over TLS; `node_id` defaults to `hoop-sidecar`): the sidecar subscribes and keeps the last secret pushed, also while the server is down. With `path` it comes from a file-based SDS file (`.yaml`, `.yml`, `.json`), read at every login; a file that holds an inline key or value and that group can write or other can read is refused | a `tls_certificate`: a client certificate, `user` defaults to the common name. A `generic_secret`: `generic_secret.secret` is the password of `user`; `password_key` and `user_key` name keys of `generic_secret.secrets` instead, with no default |
+
+Without `select.opa` the pool holds one credential, and the rules say when
+the lane presents it: the first match wins, and no match refuses the login.
+A `when` key is `context.<k>`, a key of the lane's `context`; a rule with no
+`when` always matches. A pool of more than one needs `select.opa: true`,
+which asks the lane's OPA endpoint instead: a `login` statement whose
+`input.context` carries `connection` and the lane's `context`, answered with
+`credential` beside `allow`. Rules or OPA, never both.
+
+On an http lane the request's `Authorization` is swapped per request:
+`Bearer` for a credential with no user or a minted token, else `Basic`. An
+entry with `value_file` (`secret_files`) or `value_key` (`vault`; on
+`gcp_secret_manager`, a key of a JSON payload) is written as it is read into
+`header`, `Authorization` when it names none. `header` cannot name a header
+HTTP framing or the sidecar uses (`Host`, `Content-Length`, `Via`,
+`X-Hoop-Review-Mode` and the like). On `envoy_sds`, `header` alone
+writes `generic_secret.secret`, and `value_key` names a key of
+`generic_secret.secrets`. An `x509` or `spiffe` entry is
+offered in the upstream TLS handshake instead, so the lane needs
+`upstream_tls` or an `https` upstream; no header is written. The certificate
+is offered when the lane dials, so it must be the only entry of an http
+pool. A grpc lane
+swaps per RPC with the same header keys; it refuses `x509` and `spiffe`, so
+its client certificate is `upstream_tls.cert_file`. An `envoy_sds` secret
+shows its type only when it is read, so a `tls_certificate` on a lane that
+cannot offer it refuses the login. A spanner lane swaps
+`Authorization` only. The swap removes `Authorization`,
+`Proxy-Authorization` and every `Impersonate-*` before the caller is read,
+so a pooled http lane refuses `google_identity` and an `identity_header`
+that names one of them; `caller_token` is read first and stays valid.
+
+On a database lane a credential that resolves to no user refuses the login.
+Every pooled SQL lane refuses a statement that switches the session's role
+(`SET ROLE`, `RESET ROLE`, `SET SESSION AUTHORIZATION`, `EXECUTE AS`,
+`REVERT` and their dialect forms) ahead of its own rules, observing or not:
+the role the credential gave the session is the sidecar's choice. The guard
+matches statement text, so dynamic SQL and procedural blocks pass it: give
+the pool credential no role membership or impersonate grant it must not use.
+
+The session records the login user the client named as its principal, and
+the metadata keys `credential` and `upstream_user`; on an http lane, the
+credential resolved when the session opened. A pass-through session records
+no credential. A refused login or request is audited as a violation under
+rule `credential`.
+
+`credentials` and `passthrough_users` need the `sidecar/auth` module, the
+credential-swap runtime linked into `hoop-inspect` and `hoop start sidecar`;
+a build without it refuses such a lane at `-validate`, naming the module,
+while the control plane validates the document without linking it. The
+capabilities header lists `credentials.<source>` for what the build links,
+so the plane serves such a lane only to a build that can run it; `-validate`
+refuses one this build cannot.
+
 ## Guardrails and OPA
 
 Two evaluators under two config sections, layered via `policy.Chain{local,
@@ -5431,7 +6418,8 @@ hands every statement to Rego.
 
 **The local rule types.** SQL: `deny_words_list`, `pattern_match` (RE2),
 `operation`, `table`, `procedure`. HTTP: `http_resource`, `http_status`,
-`http_header`. gRPC: `grpc_status`. Cross-protocol: `pii` (see [Masking and
+`http_header`. gRPC: `grpc_status`. MCP: `mcp_tool`, `mcp_resource`,
+`mcp_prompt`. Cross-protocol: `pii` (see [Masking and
 PII](#masking-and-pii)) and `metadata`, which reads `Statement.Metadata`:
 the rule ANDs keys, ORs the values under one key, lowercases both sides and
 compares them for equality; a key the statement lacks never matches. It is
@@ -5478,6 +6466,56 @@ reason in `metadata.parse_error`, so a rule naming `unknown` refuses them.
 
 An HTTP rule never matches a SQL statement and vice versa, so a mixed set
 cannot deny the wrong protocol.
+
+**A resource pattern must be able to match.** `*` stands for one whole
+segment, and `**` only as the trailing `/**`. A gRPC resource is
+`/package.Service/Method`, so the service name is one segment. These forms
+are refused, because a rule holding one would deny nothing it was written
+for:
+
+- a segment that mixes `*` with other text (`/repro.v1.*/Upload`,
+  `/api/v1*/users`). On an http lane, `*.` and an extension of one to five
+  letters (`/reports/*.pdf`) is the exception. That is how the HTTP codec
+  writes a dynamic segment with an extension: `/reports/12345.pdf` arrives as
+  `/reports/*.pdf`. A grpc or spanner lane keeps the method path as the
+  client sent it, so `*` inside a segment is no wildcard there:
+  `/*.Alpha/Upload` matches only a method path that holds that literal `*`,
+  and is refused as a literal `*` beside text is on an http lane;
+- a `**` that does not end the pattern;
+- an empty segment (`/api//users`): the resource arrives with it resolved;
+- in an analyzer trigger and in `match_ignore`, a `.` or `..` segment: they
+  read only the resolved resource.
+
+A config file, `-validate` and the control plane's save refuse such a
+pattern, with the message `http.sql.fields` gives: `resource
+"/repro.v1.*/Upload" matches no request as written`. The check covers the
+`resources` of `http_resource` and `http_header` rules, the same rules in
+`rule_library.guardrails`, an analyzer `trigger.resources` and its `any` and
+`exclude` items, and `match_ignore`. Write `/repro.v1.Alpha/*` or
+`/api/v1/**` instead.
+
+Resources are alternatives. `rule_library` serves every lane, so it keeps a
+`*.ext` pattern, and a library rule keeps every pattern on every lane. The
+sidecar logs a warning for each pattern the lane's check refuses in a
+guardrail written for it, such as `*.ext` on a grpc or spanner lane.
+
+A document the control plane serves is not refused for such a pattern. The
+plane checks on write, so it can serve a document it stored before this
+check, and one shared lane would stop every sidecar. The sidecar runs every
+pattern of that document as the release before this check did, and logs one
+warning for each at startup and once for each new document. Nothing is left
+out: the check also refuses `/api/v1*/users`, which still matches a request
+whose path holds that literal star, and a rule the older sidecar enforced
+keeps enforcing.
+
+In a rule, `.` and `..` segments stay legal, and so does an empty segment
+beside one, or beside a `*` or `/**` that can stand on one: a rule also
+matches the resource before its dot segments resolve, and that form keeps
+`//` (`/admin//**` matches `/admin//../public`). `""` and `//` match the
+root, as `/` does. Any other segment is compared as text, so a rule that
+named a path segment holding a literal `*` beside other text, other than the
+normalized form, matched only a client that sent that star. Such a segment
+can no longer be named in a rule.
 
 **An `http_header` rule reads the request whose intent is in its headers.**
 kubectl fetches a Secret's table view with
@@ -5657,9 +6695,12 @@ the analyzer keys as `ai_analysis`. Every entry has one shape:
 
 - `status` is always set, and is one of `ok`, `cached`, `skipped`,
   `unavailable`, `error`. Only `ok` and `cached` mean the source answered.
-- `reason` narrows a non-ok status where the producer has more to say. The
-  analyzer's `unavailable` carries `budget_exhausted`, `rate_limited` or `refused`.
-- `values` is the producer's own: `risk_level` under `ai_analysis`,
+- `reason` narrows a status where the producer has more to say. The
+  analyzer's `unavailable` carries `budget_exhausted`, `rate_limited` or
+  `refused`. Its `ok` carries `model_refused` when a model refusal stands in
+  for the level.
+- `values` is the producer's own: `risk_level` under `ai_analysis`, plus
+  `refusal_category` (a string or `null`) when the model refused,
   `entities` under `pii`, `words` under `deny_words_list`, `procedure` under
   `procedure`. Read a key only under a source you know writes it.
 - `rule` names what produced the entry: the first configured rule of that
@@ -5729,6 +6770,10 @@ decide := {"denied": true, "rule": "ai-unavailable", "message": msg} if {
 	# the difference between "could not answer" and "never ran".
 	not answered
 	msg := sprintf("risk analysis is %v", [ai.status])
+} else := {"denied": true, "rule": "ai-model-refused", "message": msg} if {
+	# The model refused to classify: a security event, never broken glass.
+	ai.reason == "model_refused"
+	msg := sprintf("the risk model refused this statement (%v)", [object.get(ai.values, "refusal_category", null)])
 } else := {"denied": true, "rule": "ai-high-risk", "message": "blocked by risk analysis"} if {
 	# The determination that used to be `high: block` in sidecar's config.
 	ai.values.risk_level == "high"
@@ -6299,9 +7344,15 @@ Compare MSSQL. TDS 8.0 is TLS-on-connect, so an ordinary
 needs none of this.
 
 MySQL negotiates in-band too, but with the opposite ordering: the server
-greets first, then the client sends a 32-byte `SSLRequest`. `downstream_tls`
-is still refused because the relay does not terminate the client's MySQL TLS;
-the codec also fails closed if an SSLRequest reaches it.
+greets first, then the client sends a 32-byte `SSLRequest`. On a lane
+without a credentials pool, `downstream_tls` is refused because the relay
+does not terminate the client's MySQL TLS, and the codec fails closed if an
+SSLRequest reaches it. With a credentials pool the login driver greets the
+client itself under `caching_sha2_password`, terminates the client's TLS
+after its SSLRequest when `downstream_tls` is set, accepts the client's
+response without reading a password, and logs in upstream with the pool
+credential under the upstream's own plugin; `passthrough_users` are bridged
+to the upstream's plugin as before.
 
 `upstream_tls` is supported. The relay removes `CLIENT_SSL` from the greeting
 it gives the plaintext client, sends its own SSLRequest upstream, verifies the
@@ -6347,10 +7398,10 @@ openssl pkey -in mysql-auth.key -pubout -out mysql-auth.pub
 
 
 The sidecar accepts `downstream_tls` on Postgres, ClickHouse, HTTP, gRPC and
-Spanner lanes and refuses it on every other protocol at startup. ClickHouse
-and HTTP start TLS on the first byte; Postgres uses the in-band exchange
-above. The sidecar loads the keypair at startup, so a bad path fails before
-the first client connection.
+Spanner lanes, and on MySQL with a credentials pool, and refuses it on every
+other protocol at startup. ClickHouse and HTTP start TLS on the first byte;
+Postgres and MySQL use their in-band exchanges above. The sidecar loads the
+keypair at startup, so a bad path fails before the first client connection.
 
 ### GSS encryption draws a refusal
 
@@ -6497,8 +7548,9 @@ Read these before writing a policy against it.
   the request the audit trail already recorded. Key a response-side SQL rule on
   `Result`, not on `Operation`.
 - **PII detection is neither sound nor complete.** A checksum-verified
-  identifier is solid; everything else is a pattern. Detecting a name column
-  takes NER, which this module does not wire, and a caller can split a value
+  identifier is solid; everything else is a pattern. Detecting a name takes
+  the NER model, which runs only with a `pii.ner` block (see [Names, places
+  and organizations](#names-places-and-organizations-ner)), and a caller can split a value
   across two responses. Masking raises the cost of accidental exposure. It
   does not replace withholding access to the table.
 - **The codec decodes HTTP/1.1 only.** An http lane terminates HTTP/2 itself
@@ -6536,6 +7588,11 @@ Read these before writing a policy against it.
   originates it and still inspects. See [Upstream TLS](#upstream-tls).
 - **Statements are not transactions.** The gate evaluates each one
   independently, with no cross-statement session state.
+- **No upstream credential.** A lane forwards the client's own login or
+  `Authorization` header and injects none of its own, so the application holds
+  the key and can skip the sidecar. Exceptions: the `ssh` relay holds stored
+  keys, and `upstream_tls` can hold an mTLS client certificate. Support is
+  coming.
 
 ## Testing
 

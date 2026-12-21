@@ -224,6 +224,10 @@ func (c *Config) guardrailSites() ([]ruleSite, int) {
 	for i, lc := range c.Listeners {
 		add(lc.displayName(i), lc.Guardrails)
 	}
+	if osSites, osTotal := c.openShellGuardrailSites(); osTotal > 0 {
+		sites = append(sites, osSites...)
+		total += osTotal
+	}
 	return sites, total
 }
 
@@ -259,6 +263,12 @@ func (c *Config) maskSites() (sites []ruleSite, total int, problems []string) {
 	for i, lc := range c.Listeners {
 		name := lc.displayName(i)
 		add(name, name+": mask.rules", lc.Mask)
+	}
+	osSites, osTotal, osErrs := c.openShellMaskSites()
+	problems = append(problems, osErrs...)
+	if osTotal > 0 {
+		sites = append(sites, osSites...)
+		total += osTotal
 	}
 	return sites, total, problems
 }

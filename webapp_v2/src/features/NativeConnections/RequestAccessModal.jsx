@@ -37,7 +37,7 @@ function RequestAccessForm({ connectionName, connection, onCancel }) {
           Mantine's stock palette, outside the product's identity. */}
       {jitSec ? (
         <Alert color="sky" icon={<ShieldCheck size={16} />}>
-          {`This resource role has a fixed just-in-time window of ${formatDurationSec(jitSec)}. The credentials are issued once the request is approved.`}
+          {`This Resource Role has a fixed just-in-time window of ${formatDurationSec(jitSec)}. The credentials are issued once the request is approved.`}
         </Alert>
       ) : (
         <Stack gap="xs">
@@ -59,7 +59,7 @@ function RequestAccessForm({ connectionName, connection, onCancel }) {
       )}
 
       <Group justify="flex-end" gap="sm">
-        <Button variant="default" onClick={onCancel} disabled={isRequesting}>
+        <Button variant="secondary" onClick={onCancel} disabled={isRequesting}>
           Cancel
         </Button>
         <Button onClick={submit} loading={isRequesting}>

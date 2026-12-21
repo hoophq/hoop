@@ -61,9 +61,9 @@ type DenyWriter interface {
 // statementDenyWriter renders protocols whose native error must be correlated
 // with the denied request, or that carry the review a denial waits on. Kept
 // optional so existing DenyWriter implementations remain source-compatible.
-// review is nil unless the denial named one.
+// detail is empty and review is nil unless the denial carries one.
 type statementDenyWriter interface {
-	DenyStatement(statement inspect.Statement, message string, review *policy.Review) []byte
+	DenyStatement(statement inspect.Statement, message, detail string, review *policy.Review) []byte
 }
 
 // Config configures a Server.
@@ -84,7 +84,7 @@ type Config struct {
 	UpstreamTLS *tls.Config
 	// MySQLAuthPrivateKey is the stable relay key that MySQL clients pin when
 	// they send an RSA-encrypted password without first requesting a key.
-	// It is used only on a MySQL lane with UpstreamTLS.
+	// It is used only on a MySQL lane with UpstreamTLS or SelectCredential.
 	MySQLAuthPrivateKey *rsa.PrivateKey
 
 	// DownstreamTLS, when non-nil, lets the relay terminate the CLIENT's TLS.
@@ -187,6 +187,19 @@ type Config struct {
 	// that default is the product's decision, not this package's.
 	AllStartupOptions bool
 
+	// SelectCredential terminates the client login on this lane: it
+	// selects the credential the relay logs in upstream with and reads it
+	// from its source. The client is asked for nothing. Nil keeps the
+	// login pass-through, byte for byte. A refusal wraps ErrLoginRefused.
+	// It needs a login driver for the protocol (see LoginFunc), except on
+	// http, grpc and clickhouse, whose codecs swap the credential
+	// themselves.
+	SelectCredential func(ctx context.Context) (Credential, error)
+
+	// PassthroughUsers are the login users a lane with SelectCredential
+	// still relays unchanged, with their own password. Empty means none.
+	PassthroughUsers []string
+
 	// Metrics is handed to every connection's Gate. Optional. See
 	// gate.Config.Metrics for the contract it must meet.
 	Metrics gate.Metrics
@@ -240,6 +253,9 @@ type Server struct {
 	mu      sync.Mutex
 	conns   map[net.Conn]struct{}
 	closing bool
+	// serving is true from the bind until Serve returns. With closing, it
+	// is what Serving reports; the listener stays set after both.
+	serving bool
 
 	active atomic.Int64
 	total  atomic.Int64
@@ -250,6 +266,9 @@ type Server struct {
 	// relay runs, and outside the MaxConns check, because the client
 	// connection that carries them was already admitted; see h2Bridge.
 	bridged atomic.Int64
+
+	// refusals writes the at-capacity line, at most once per interval.
+	refusals refusalLog
 
 	// h2 terminates HTTP/2 on an http lane and feeds it to handle as
 	// HTTP/1.1. Nil on every other protocol.
@@ -297,19 +316,26 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	if cfg.MySQLAuthPrivateKey != nil &&
-		(cfg.Protocol != inspect.MySQL || cfg.UpstreamTLS == nil) {
+	if err := checkLoginConfig(&cfg); err != nil {
+		return nil, err
+	}
+	// The MySQL client leg is the relay's own whenever it terminates the
+	// upstream TLS or the login; both need the RSA key pair.
+	mysqlBridged := cfg.Protocol == inspect.MySQL &&
+		(cfg.UpstreamTLS != nil || cfg.SelectCredential != nil)
+	if cfg.MySQLAuthPrivateKey != nil && !mysqlBridged {
 		return nil, errors.New(
-			"sidecar/proxy: MySQL authentication key requires a MySQL lane with upstream TLS",
+			"sidecar/proxy: MySQL authentication key requires a MySQL lane with upstream TLS or SelectCredential",
 		)
 	}
 	if err := checkCredentialConfig(cfg); err != nil {
 		return nil, err
 	}
 	if cfg.DownstreamTLS != nil && cfg.Protocol != inspect.Postgres &&
-		cfg.Protocol != inspect.ClickHouse && cfg.Protocol != inspect.HTTP {
+		cfg.Protocol != inspect.ClickHouse && cfg.Protocol != inspect.HTTP &&
+		!(cfg.Protocol == inspect.MySQL && cfg.SelectCredential != nil) {
 		return nil, fmt.Errorf(
-			"sidecar/proxy: downstream TLS is terminated on postgres, clickhouse and http lanes, not %s",
+			"sidecar/proxy: downstream TLS is terminated on postgres, clickhouse, http and credential-swapping mysql lanes, not %s",
 			cfg.Protocol,
 		)
 	}
@@ -333,7 +359,7 @@ func NewServer(cfg Config) (*Server, error) {
 		mysqlAuth           *mysqlAuthBridge
 		mysqlHandshakeSlots chan struct{}
 	)
-	if cfg.Protocol == inspect.MySQL && cfg.UpstreamTLS != nil {
+	if mysqlBridged {
 		var err error
 		mysqlAuth, err = newMySQLAuthBridge(cfg.MySQLAuthPrivateKey)
 		if err != nil {
@@ -348,6 +374,7 @@ func NewServer(cfg Config) (*Server, error) {
 		conns:               map[net.Conn]struct{}{},
 		mysqlAuth:           mysqlAuth,
 		mysqlHandshakeSlots: mysqlHandshakeSlots,
+		refusals:            refusalLog{log: cfg.Logger, maxConns: cfg.MaxConns, every: refusalLogEvery},
 	}
 	s.rules.Store(&laneRules{policy: cfg.Policy, masker: cfg.Masker, codecFactory: cfg.CodecFactory,
 		maskScope: cfg.MaskScope})
@@ -362,15 +389,19 @@ func NewServer(cfg Config) (*Server, error) {
 // knows its own error frame, and the writer knows only the shipped
 // protocols by name.
 func (s *Server) writeDenyFrame(g *gate.Gate, target net.Conn, dir inspect.Direction, d gate.Decision, log *slog.Logger) {
-	frame, _ := g.DenyFrame(dir, d.Message)
+	text := policy.DenialText(d.Message, d.Detail)
+	frame, framer := g.DenyFrame(dir, text)
+	if len(frame) == 0 && framer && d.Detail != "" {
+		frame, _ = g.DenyFrame(dir, d.Message)
+	}
 	if len(frame) == 0 && s.cfg.DenyWriter != nil {
 		if d.DeniedStatement != nil {
 			if writer, ok := s.cfg.DenyWriter.(statementDenyWriter); ok {
-				frame = writer.DenyStatement(*d.DeniedStatement, d.Message, d.Review)
+				frame = writer.DenyStatement(*d.DeniedStatement, d.Message, d.Detail, d.Review)
 			}
 		}
 		if len(frame) == 0 {
-			frame = s.cfg.DenyWriter.Deny(s.cfg.Protocol, dir, d.Message)
+			frame = s.cfg.DenyWriter.Deny(s.cfg.Protocol, dir, text)
 		}
 	}
 	writeBeforeClose(target, frame, "deny frame", dir, log)
@@ -470,20 +501,40 @@ func (s *Server) reclaimStaleSocket() error {
 	return nil
 }
 
-// Serve listens and accepts until ctx is cancelled or Close is called.
-func (s *Server) Serve(ctx context.Context) error {
+// Listen binds the configured address without accepting. Serve binds on its
+// own when Listen was not called; a caller that has to know the bind outcome
+// before it commits to the lane (a reload adding a listener) calls Listen
+// first and Serve after. A second call on a bound server is a no-op, and a
+// server that Close ended refuses to bind again.
+func (s *Server) Listen() error {
+	s.mu.Lock()
+	bound, closing := s.listener != nil, s.closing
+	s.mu.Unlock()
+	if bound {
+		return nil
+	}
+	if closing {
+		return net.ErrClosed
+	}
 	if err := s.reclaimStaleSocket(); err != nil {
 		return err
 	}
 
 	ln, err := net.Listen(s.cfg.Network, s.cfg.Listen)
 	if err != nil {
-		return fmt.Errorf("sidecar/proxy: listen %s %s: %w",
-			s.cfg.Network, s.cfg.Listen, err)
+		// net.OpError already reads "listen tcp 0.0.0.0:15432: bind: ...".
+		return fmt.Errorf("sidecar/proxy: %w", err)
 	}
 
 	s.mu.Lock()
+	if s.closing {
+		// Close ran between the check above and the bind: honour it.
+		s.mu.Unlock()
+		_ = ln.Close()
+		return net.ErrClosed
+	}
 	s.listener = ln
+	s.serving = true
 	s.mu.Unlock()
 
 	s.log.Info("hoop-inspect listening",
@@ -492,6 +543,23 @@ func (s *Server) Serve(ctx context.Context) error {
 		"upstream", s.cfg.Upstream,
 		"protocol", string(s.cfg.Protocol),
 		"connection", s.cfg.Connection)
+	return nil
+}
+
+// Serve listens (unless Listen already did) and accepts until ctx is
+// cancelled or Close is called.
+func (s *Server) Serve(ctx context.Context) error {
+	if err := s.Listen(); err != nil {
+		return err
+	}
+	defer func() {
+		s.mu.Lock()
+		s.serving = false
+		s.mu.Unlock()
+	}()
+	s.mu.Lock()
+	ln := s.listener
+	s.mu.Unlock()
 
 	// Close the listener on context cancellation so Accept unblocks.
 	go func() {
@@ -503,6 +571,9 @@ func (s *Server) Serve(ctx context.Context) error {
 		go s.h2.serve()
 	}
 
+	// The accept loop is the only source of refusals, so its exit is when
+	// the last count is written: none can come after it.
+	defer s.refusals.finish()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -522,7 +593,7 @@ func (s *Server) Serve(ctx context.Context) error {
 			// Refuse rather than queue: an unbounded accept queue turns a
 			// connection flood into memory exhaustion, and a closed connection
 			// gives the client a faster, clearer failure.
-			s.log.Warn("connection refused, at capacity", "max_conns", s.cfg.MaxConns)
+			s.refusals.refused()
 			_ = conn.Close()
 			continue
 		}
@@ -551,7 +622,8 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 }
 
-// Addr returns the bound address, or nil before Serve has listened.
+// Addr returns the bound address, or nil before Serve has listened. It stays
+// set after Close; Serving says whether the lane still accepts.
 func (s *Server) Addr() net.Addr {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -559,6 +631,16 @@ func (s *Server) Addr() net.Addr {
 		return nil
 	}
 	return s.listener.Addr()
+}
+
+// Serving reports that the lane is bound (by Listen or Serve) and still
+// accepts: false before the bind, once Close ran, and after Serve returned.
+// Between Listen and Serve the kernel queues connections, so it counts. A
+// health endpoint reads it.
+func (s *Server) Serving() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.serving && !s.closing
 }
 
 // Stats reports counters for a health or metrics endpoint.
@@ -674,6 +756,28 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 	sess.Connection = s.cfg.Connection
 	sess.Upstream = s.cfg.Upstream
 
+	// An http lane swaps per request in its codec; the session names the
+	// credential, and the certificate the credential carries is offered
+	// when the lane dials. A failure here is refused per request by the
+	// codec.
+	upstreamTLS := s.cfg.UpstreamTLS
+
+	if s.cfg.Protocol == inspect.HTTP && s.cfg.SelectCredential != nil {
+		cred, err := s.cfg.SelectCredential(ctx)
+		if err != nil {
+			s.log.Warn("the lane's credential was not resolved for the session record", "error", err)
+		} else {
+			sess.Metadata = cred.Metadata()
+			upstreamTLS = tlsClientConfig(upstreamTLS, cred.Cert)
+
+			if cred.Release != nil {
+				if err := cred.Release(ctx); err != nil {
+					s.log.Warn("credential not released", "credential", cred.Name, "error", err)
+				}
+			}
+		}
+	}
+
 	// Rebuilt, not extended, when the principal changes. slog.With APPENDS,
 	// so extending it with a second "principal" leaves both on every record
 	// and the JSON handler writes the key twice.
@@ -722,10 +826,25 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 		log.Error("gate setup failed", "error", err)
 		return
 	}
-	if err := g.Start(ctx); err != nil {
-		log.Warn("session start not recorded", "error", err)
+	// A lane with SelectCredential and a driver for its protocol
+	// terminates the login, and the driver dials the upstream itself, so
+	// the credential it selects can shape the dial (a client certificate).
+	login, terminates := loginFor(s.cfg.Protocol)
+	terminates = terminates && s.cfg.SelectCredential != nil
+
+	// A terminated login writes session_start after it, so the row names
+	// the login user and the credential. The teardown starts it too,
+	// idempotently: a login that never got that far still leaves a start
+	// before its end.
+	if !terminates {
+		if err := g.Start(ctx); err != nil {
+			log.Warn("session start not recorded", "error", err)
+		}
 	}
 	defer func() {
+		if err := g.Start(ctx); err != nil {
+			log.Warn("session start not recorded", "error", err)
+		}
 		if err := g.Close(ctx); err != nil {
 			log.Warn("session close reported an error", "error", err)
 		}
@@ -735,58 +854,48 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 			"duration", time.Since(sess.StartedAt).String())
 	}()
 
-	upstream, err := s.dialUpstream(ctx)
-	if err != nil {
-		log.Error("upstream dial failed", "upstream", s.cfg.Upstream, "error", err)
-		span.fail(err)
-		if s.cfg.Audit != nil {
-			if aerr := s.cfg.Audit.Write(ctx, audit.ErrorEvent(sess, err)); aerr != nil {
-				// The one audit write that happens outside a Gate, so it
-				// reports its own failure into the same counters.
-				if s.cfg.Metrics != nil {
-					s.cfg.Metrics.AuditError()
-				}
-				if s.cfg.Telemetry != nil {
-					s.cfg.Telemetry.AuditError()
-				}
-			}
-		}
-		return
-	}
-	defer upstream.Close()
-	if s.cfg.Protocol == inspect.MySQL && s.cfg.UpstreamTLS != nil {
-		inspectPacket := func(dir inspect.Direction, data []byte) ([]byte, error) {
-			var d gate.Decision
-			if dir == inspect.FromClient {
-				d = g.Request(ctx, data)
-			} else {
-				d = g.Response(ctx, data)
-			}
-			if d.Err != nil {
-				log.Warn("inspection reported an error during MySQL authentication",
-					"direction", string(dir), "error", d.Err)
-			}
-			if !d.Allowed {
-				s.denied.Add(1)
-				return nil, fmt.Errorf("MySQL authentication denied: %s", d.Message)
-			}
-			return d.Payload, nil
-		}
-		client, upstream, err = negotiateMySQLUpstreamTLS(
-			client,
-			upstream,
-			s.cfg.Upstream,
-			s.cfg.UpstreamTLS,
-			s.cfg.DialTimeout,
-			s.mysqlAuth,
-			inspectPacket,
-		)
+	var upstream net.Conn
+	if !terminates {
+		upstream, err = s.dialUpstreamTLS(ctx, upstreamTLS)
 		if err != nil {
-			log.Debug("MySQL upstream TLS negotiation failed", "error", err)
+			s.dialFailed(ctx, g, sess, span, log, err)
 			return
 		}
-		s.releaseMySQLHandshake()
-		releaseMySQLHandshake = false
+		defer upstream.Close()
+		if s.cfg.Protocol == inspect.MySQL && s.cfg.UpstreamTLS != nil {
+			inspectPacket := func(dir inspect.Direction, data []byte) ([]byte, error) {
+				var d gate.Decision
+				if dir == inspect.FromClient {
+					d = g.Request(ctx, data)
+				} else {
+					d = g.Response(ctx, data)
+				}
+				if d.Err != nil {
+					log.Warn("inspection reported an error during MySQL authentication",
+						"direction", string(dir), "error", d.Err)
+				}
+				if !d.Allowed {
+					s.denied.Add(1)
+					return nil, fmt.Errorf("MySQL authentication denied: %s", d.Message)
+				}
+				return d.Payload, nil
+			}
+			client, upstream, err = negotiateMySQLUpstreamTLS(
+				client,
+				upstream,
+				s.cfg.Upstream,
+				s.cfg.UpstreamTLS,
+				s.cfg.DialTimeout,
+				s.mysqlAuth,
+				inspectPacket,
+			)
+			if err != nil {
+				log.Debug("MySQL upstream TLS negotiation failed", "error", err)
+				return
+			}
+			s.releaseMySQLHandshake()
+			releaseMySQLHandshake = false
+		}
 	}
 
 	// Answer the pgwire pre-startup exchange before the gate sees a byte. It
@@ -802,9 +911,11 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 	// worth an audit event: it is a connection that never became a session.
 	// It closes quietly, the same as a client hanging up mid-handshake.
 	client, startup, negErr := negotiateDownstream(
-		client, s.cfg.Protocol, s.cfg.DownstreamTLS, s.cfg.DialTimeout)
+		client, s.cfg.Protocol, s.cfg.DownstreamTLS, s.cfg.DialTimeout, terminates)
 	if negErr != nil {
-		log.Debug("downstream negotiation failed", "error", negErr)
+		if !errors.Is(negErr, errCancelHandled) {
+			log.Debug("downstream negotiation failed", "error", negErr)
+		}
 		return
 	}
 
@@ -817,14 +928,96 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 	// a policy context that lacks it. An IdentityFn the operator supplied
 	// wins, because it saw a verified subject from the fronting proxy and
 	// this is a client claim.
-	claimedUser, _ := startup.get("user")
 	md := startupMetadata(startup, s.cfg.StartupMetadata, s.cfg.AllStartupOptions)
-	if claimedUser != "" || len(md) > 0 {
-		if err := g.Adopt(claimedUser, md); err != nil {
-			log.Error("startup facts not adopted", "error", err)
+	if terminates {
+		lc := s.newLoginConn(ctx, client, g, log)
+		result, lerr := s.runLogin(ctx, login, lc)
+		if releaseMySQLHandshake {
+			s.releaseMySQLHandshake()
+			releaseMySQLHandshake = false
+		}
+		if lerr != nil {
+			if lc.Upstream != nil {
+				lc.Upstream.Close()
+			}
+			// The driver selected a credential and then failed: it goes
+			// back to its source now, not at the end of a session that
+			// never starts.
+			if result.Credential.Release != nil {
+				if err := result.Credential.Release(ctx); err != nil {
+					log.Warn("credential not released", "credential", result.Credential.Name, "error", err)
+				}
+			}
+			if !errors.Is(lerr, ErrLoginRefused) {
+				log.Debug("login failed", "error", lerr)
+				if result.User == "" && result.Credential.Name == "" {
+					// Never became a session: the client hung up, or
+					// spoke no login. Closes quietly.
+					return
+				}
+				// The driver read the login and then failed on the
+				// relay's side (dial, upstream login). The trail names
+				// the login user, the credential and the failure.
+				if err := g.Adopt(result.User, result.Credential.Metadata()); err != nil {
+					log.Error("login facts not adopted", "error", err)
+					return
+				}
+				log = sessionLog()
+				s.failSession(ctx, g, sess, span, log, lerr)
+				return
+			}
+			// The refusal is the whole session: start, one violation
+			// under rule "credential", end. The driver has already told
+			// the client in its protocol's own frame.
+			if err := g.Adopt(result.User, nil); err != nil {
+				log.Error("login user not adopted", "error", err)
+				return
+			}
+			log = sessionLog()
+			if err := g.Start(ctx); err != nil {
+				log.Warn("session start not recorded", "error", err)
+			}
+			s.denied.Add(1)
+			d := g.RefuseLogin(ctx, result.User, lerr.Error())
+			if d.Err != nil {
+				log.Warn("login refusal not recorded", "error", d.Err)
+			}
+			log.Info("login refused", "message", lerr.Error())
+			return
+		}
+		client, upstream = lc.Client, lc.Upstream
+		defer upstream.Close()
+		if result.Credential.Release != nil {
+			defer func() {
+				if err := result.Credential.Release(ctx); err != nil {
+					log.Warn("credential not released", "credential", result.Credential.Name, "error", err)
+				}
+			}()
+		}
+		if result.Cancel != nil {
+			defer registerCancel(result.Cancel, s.dialUpstream)()
+		}
+		if md == nil {
+			md = map[string]string{}
+		}
+		maps.Copy(md, result.Credential.Metadata())
+		if err := g.Adopt(result.User, md); err != nil {
+			log.Error("login facts not adopted", "error", err)
 			return
 		}
 		log = sessionLog()
+	} else {
+		claimedUser, _ := startup.get("user")
+		if claimedUser != "" || len(md) > 0 {
+			if err := g.Adopt(claimedUser, md); err != nil {
+				log.Error("startup facts not adopted", "error", err)
+				return
+			}
+			log = sessionLog()
+		}
+	}
+	if err := g.Start(ctx); err != nil {
+		log.Warn("session start not recorded", "error", err)
 	}
 
 	log.Info("session opened", "upstream", s.cfg.Upstream)
@@ -846,21 +1039,41 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 	// share one upstream clock: the client pump stamps what it forwards,
 	// the server pump reads the stamp when the answer arrives.
 	clock := newUpstreamClock(s.cfg.Protocol, s.cfg.Telemetry)
+	if s.cfg.Protocol == inspect.HTTP {
+		upstream = newRedialConn(upstream, func() (net.Conn, error) {
+			log.Debug("the upstream closed the connection before the first request; dialing again")
+			c, err := s.dialUpstreamTLS(connCtx, upstreamTLS)
+			if err != nil {
+				s.dialFailed(connCtx, g, sess, span, log, err)
+			}
+			return c, err
+		})
+	}
+	var side *sidePath
+	if g.HasResourceCheck() {
+		side = newSidePath(s, upstream, connCtx, endConn, log)
+		g.AttachSidePath(side)
+	}
 	var wg sync.WaitGroup
 	wg.Add(2)
 
 	go func() {
 		defer wg.Done()
 		defer upstream.Close()
-		s.pump(connCtx, endConn, g, client, upstream, inspect.FromClient, clock, span, log)
+		s.pump(connCtx, endConn, g, client, upstream, inspect.FromClient, clock, span, nil, log)
 	}()
 	go func() {
 		defer wg.Done()
 		defer client.Close()
-		s.pump(connCtx, endConn, g, upstream, client, inspect.FromServer, clock, span, log)
+		s.pump(connCtx, endConn, g, upstream, client, inspect.FromServer, clock, span, side, log)
 	}()
 
 	wg.Wait()
+}
+
+func (s *Server) dialFailed(ctx context.Context, g *gate.Gate, sess *session.Session, span *sessionSpan, log *slog.Logger, err error) {
+	log.Error("upstream dial failed", "upstream", s.cfg.Upstream, "error", err)
+	s.failSession(ctx, g, sess, span, log, err)
 }
 
 // connIdentity is the identity an accepted connection carries before any
@@ -876,15 +1089,44 @@ func (s *Server) connIdentity(c net.Conn) session.Identity {
 	return id
 }
 
+// failSession records a session that ended before its pumps started: a
+// start under whatever identity the gate holds, then the failure. The
+// teardown closes it.
+func (s *Server) failSession(ctx context.Context, g *gate.Gate, sess *session.Session, span *sessionSpan, log *slog.Logger, err error) {
+	span.fail(err)
+	if serr := g.Start(ctx); serr != nil {
+		log.Warn("session start not recorded", "error", serr)
+	}
+	if s.cfg.Audit == nil {
+		return
+	}
+	if aerr := s.cfg.Audit.Write(ctx, audit.ErrorEvent(sess, err)); aerr != nil {
+		// The one audit write that happens outside a Gate, so it
+		// reports its own failure into the same counters.
+		if s.cfg.Metrics != nil {
+			s.cfg.Metrics.AuditError()
+		}
+		if s.cfg.Telemetry != nil {
+			s.cfg.Telemetry.AuditError()
+		}
+	}
+}
+
 // dialUpstream connects to the backend, negotiating TLS when configured.
 //
 // The TLS handshake is protocol-aware: see startTLS. On any TLS failure the
 // raw connection is closed before returning, so a refused handshake does not
 // leak a socket per attempt.
 func (s *Server) dialUpstream(ctx context.Context) (net.Conn, error) {
+	return s.dialUpstreamTLS(ctx, s.cfg.UpstreamTLS)
+}
+
+// dialUpstreamTLS is dialUpstream under tlsCfg, which a login driver may
+// have given a client certificate; nil dials plain.
+func (s *Server) dialUpstreamTLS(ctx context.Context, tlsCfg *tls.Config) (net.Conn, error) {
 	d := &net.Dialer{Timeout: s.cfg.DialTimeout}
 	conn, err := d.DialContext(ctx, "tcp", s.cfg.Upstream)
-	if err != nil || s.cfg.UpstreamTLS == nil || s.cfg.Protocol == inspect.MySQL {
+	if err != nil || tlsCfg == nil || s.cfg.Protocol == inspect.MySQL {
 		return conn, err
 	}
 
@@ -898,7 +1140,7 @@ func (s *Server) dialUpstream(ctx context.Context) (net.Conn, error) {
 		}
 	}
 
-	tc, err := startTLS(conn, s.cfg.Upstream, s.cfg.Protocol, s.cfg.UpstreamTLS)
+	tc, err := startTLS(conn, s.cfg.Upstream, s.cfg.Protocol, tlsCfg)
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -929,6 +1171,7 @@ func (s *Server) pump(
 	dir inspect.Direction,
 	clock *upstreamClock,
 	span *sessionSpan,
+	side *sidePath,
 	log *slog.Logger,
 ) {
 	// A re-framing codec holds rows back until its result set ends. Release
@@ -1007,7 +1250,30 @@ func (s *Server) pump(
 		read = s.reader(src)
 	}
 	for {
+		if side != nil {
+			side.enterRead()
+		}
 		chunk, readErr := read()
+		if side != nil {
+			side.leaveRead()
+			if len(chunk) > 0 {
+				fwd, rest, err := side.divert(chunk)
+				if len(fwd) > 0 {
+					if _, werr := dst.Write(fwd); werr != nil {
+						return
+					}
+				}
+				if err != nil {
+					log.Debug("resource check response unreadable", "error", err)
+					end(errors.New("the upstream sent a resource check response the sidecar could not read"))
+					return
+				}
+				chunk = rest
+			}
+			if readErr != nil {
+				side.abort(endCause(dir, readErr))
+			}
+		}
 		if len(chunk) > 0 {
 			// The server negotiated TLS with US, not with the client, so it
 			// may offer channel binding the client cannot satisfy. Drop that

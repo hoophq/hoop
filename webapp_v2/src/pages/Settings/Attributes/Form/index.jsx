@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { Box, Button, Grid, Group, Stack, Text, Title } from '@mantine/core'
+import { Box, Grid, Group, Stack, Text, Title } from '@mantine/core'
+import Button from '@/components/Button'
 import { useDisclosure } from '@mantine/hooks'
 import { ArrowLeft } from 'lucide-react'
 import PageLoader from '@/components/PageLoader'
@@ -110,8 +111,7 @@ export default function AttributesForm() {
     <Stack gap={0}>
       <Box>
         <Button
-          variant="transparent"
-          color="gray"
+          variant="subtle"
           leftSection={<ArrowLeft size={16} />}
           onClick={() => navigate('/settings/attributes')}
           px={0}
@@ -122,11 +122,16 @@ export default function AttributesForm() {
         </Button>
       </Box>
 
-      <Group justify="space-between" align="center" mb="xxxlAlt">
-        <Title order={1}>{isEdit ? 'Configure Attribute' : 'Create Attribute'}</Title>
+      <Group justify="space-between" align="flex-start" mb="xxxlAlt">
+        <Stack gap="sm">
+          <Title order={1}>{isEdit ? 'Configure Attribute' : 'Create Attribute'}</Title>
+          <Text size="md" c="dimmed">
+            Choose the Resource Roles this attribute applies to.
+          </Text>
+        </Stack>
         <Group gap="sm">
           {isEdit && (
-            <Button variant="subtle" color="red" onClick={openDelete} disabled={saving}>
+            <Button variant="danger-light" onClick={openDelete} disabled={saving}>
               Delete
             </Button>
           )}
@@ -165,8 +170,8 @@ export default function AttributesForm() {
           description="Select which Roles to apply this configuration."
         >
           <MultiSelect
-            label="Connections"
-            placeholder="Select connections…"
+            label="Resource Roles"
+            placeholder="Select Resource Roles…"
             data={availableConnections}
             value={connectionNames}
             onChange={setConnectionNames}
@@ -182,10 +187,10 @@ export default function AttributesForm() {
             {`Are you sure you want to delete the attribute '${attrName}'? This action cannot be undone.`}
           </Text>
           <Group justify="flex-end" gap="sm">
-            <Button variant="subtle" color="gray" onClick={closeDelete}>
+            <Button variant="subtle" onClick={closeDelete}>
               Cancel
             </Button>
-            <Button color="red" onClick={handleDelete} loading={saving}>
+            <Button variant="danger" onClick={handleDelete} loading={saving}>
               Delete
             </Button>
           </Group>

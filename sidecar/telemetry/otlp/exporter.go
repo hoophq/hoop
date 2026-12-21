@@ -100,6 +100,7 @@ const (
 	attrCallKind   = "hoop.analyzer.kind"
 	attrStatus     = "hoop.status"
 	attrAction     = "hoop.action"
+	attrHandshake  = "hoop.handshake.kind"
 
 	// mcp lane messages. The engine bounds the method and the tool.
 	attrMCPMethod   = "hoop.mcp.method"
@@ -133,9 +134,14 @@ const (
 )
 
 // stageBuckets are the statement.duration histogram bounds, in seconds. The
-// top end goes to ten minutes because a review hold runs for minutes and a
-// histogram whose last bucket is 10s would file every approval under +Inf.
-var stageBuckets = []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 600}
+// low end starts at 50µs because a local policy stage takes microseconds;
+// with a first bound of 1ms every policy sample interpolated to p95 0.95ms,
+// about 50 times its cost. Each bound is one more series per stage per lane
+// in a Prometheus backend, so the low end stops at four. The top end goes to
+// ten minutes because a review hold runs for minutes and a histogram whose
+// last bucket is 10s would file every approval under +Inf. A changed bound
+// skews a fleet-wide quantile while old and new builds mix (README, Latency).
+var stageBuckets = []float64{0.00005, 0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300, 600}
 
 // analyzerBuckets fit a model provider's round trip: seconds, not
 // milliseconds, and nothing finer than a quarter second matters.
@@ -167,6 +173,7 @@ type Exporter struct {
 	analyzerRetries    metric.Int64Counter
 	analyzerStatements metric.Int64Counter
 	mcpMessages        metric.Int64Counter
+	handshakes         metric.Int64Counter
 	connections        metric.Int64ObservableCounter
 	active             metric.Int64ObservableGauge
 	sessionSent        metric.Int64ObservableCounter
@@ -302,6 +309,9 @@ func (e *Exporter) buildInstruments() error {
 	e.mcpMessages, err = m.Int64Counter("hoop.sidecar.mcp.messages",
 		metric.WithDescription("Messages an mcp lane judged, by method, tool and decision."), metric.WithUnit("{message}"))
 	collect(err)
+	e.handshakes, err = m.Int64Counter("hoop.sidecar.control_plane.handshakes",
+		metric.WithDescription("Handshakes with the control plane, by kind and outcome."), metric.WithUnit("{handshake}"))
+	collect(err)
 	e.connections, err = m.Int64ObservableCounter("hoop.sidecar.connections",
 		metric.WithDescription("Connections accepted since start."), metric.WithUnit("{connection}"))
 	collect(err)
@@ -322,11 +332,13 @@ func (e *Exporter) buildInstruments() error {
 
 // Lane returns the lane's recorder, building it on first call. A reload
 // asks again by the same name and gets the same recorder, so its counters
-// continue.
+// continue. A name that comes back under another protocol (a listener
+// removed, then added again) gets a new recorder: the old one carries the
+// old protocol attribute.
 func (e *Exporter) Lane(name, protocol string) telemetry.LaneRecorder {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if l, ok := e.lanes[name]; ok {
+	if l, ok := e.lanes[name]; ok && l.protocol == protocol {
 		return l
 	}
 	l := newLane(e, name, protocol)
@@ -373,6 +385,33 @@ func (e *Exporter) AnalyzerOutcome(o telemetry.AnalyzerOutcome) {
 		attribute.String(attrRiskLevel, o.RiskLevel),
 		attribute.String(attrAction, o.Action),
 	)))
+}
+
+// ControlPlaneHandshake counts one handshake. Rare (one a minute) so the
+// attribute set is built per call. A failure is also a WARN log record,
+// sent only when events are on: that is the one signal with a log
+// pipeline, and building one for this record alone would send logs to a
+// collector that may take none. The record carries the kind and the fixed
+// outcome only, never error text (telemetry.Handshake).
+func (e *Exporter) ControlPlaneHandshake(h telemetry.Handshake) {
+	ctx := context.Background()
+	e.handshakes.Add(ctx, 1, metric.WithAttributeSet(attribute.NewSet(
+		attribute.String(attrHandshake, h.Kind),
+		attribute.String(attrOutcome, h.Outcome),
+	)))
+	if h.Outcome == telemetry.HandshakeOK || e.logger == nil {
+		return
+	}
+	var r log.Record
+	r.SetTimestamp(time.Now())
+	r.SetBody(attribute.StringValue("control_plane_handshake"))
+	r.SetSeverity(log.SeverityWarn)
+	r.SetSeverityText("WARN")
+	r.AddAttributes(
+		attribute.String(attrHandshake, h.Kind),
+		attribute.String(attrOutcome, h.Outcome),
+	)
+	e.logger.Emit(ctx, r)
 }
 
 // ObserveProcess registers the callback the observable instruments read on

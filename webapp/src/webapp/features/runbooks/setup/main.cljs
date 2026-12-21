@@ -6,7 +6,6 @@
    [reagent.core :as r]
    [webapp.components.headings :as h]
    [webapp.components.loaders :as loaders]
-   [webapp.features.promotion :as promotion]
    [webapp.features.runbooks.setup.views.configuration-view :as config-view]
    [webapp.features.runbooks.setup.views.empty-state :as empty-state]
    [webapp.features.runbooks.setup.views.runbook-list :as runbook-list]))
@@ -27,8 +26,7 @@
         loading-config? (rf/subscribe [:runbooks-configurations/data-loading])
         active-tab (r/atom "rules")
         params (.-search (.-location js/window))
-        url-tab (r/atom (parse-params params))
-        promotion-seen? (r/atom (boolean (.getItem (.-localStorage js/window) "runbooks-promotion-seen")))]
+        url-tab (r/atom (parse-params params))]
 
     (rf/dispatch [:runbooks/list])
     (rf/dispatch [:runbooks-rules/get-all])
@@ -46,11 +44,6 @@
 
         (cond
           loading? [loaders/page-loading-screen {:full-page false}]
-
-          (not @promotion-seen?)
-          [:> Box {:class "bg-gray-1 h-full"}
-           [promotion/runbooks-promotion {:mode :empty-state
-                                          :on-promotion-seen #(reset! promotion-seen? true)}]]
 
           :else
           [:> Box {:class "flex flex-col bg-white px-4 py-10 sm:px-6 lg:px-20 lg:pt-16 lg:pb-10 h-full"}

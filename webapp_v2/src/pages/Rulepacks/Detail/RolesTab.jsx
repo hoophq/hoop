@@ -1,16 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
-import {
-  Box,
-  Card,
-  Checkbox,
-  Group,
-  Stack,
-  Text,
-} from '@mantine/core'
+import { Box, Card, Group, Stack, Text } from '@mantine/core'
+import Checkbox from '@/components/Checkbox'
 import { ListVideo, Rotate3d, Search, Shapes } from 'lucide-react'
 import Button from '@/components/Button'
 import PageLoader from '@/components/PageLoader'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import TextInput from '@/components/TextInput'
 import ValueFilter from '@/components/ValueFilter'
 import { showSnackbar } from '@/utils/snackbar'
@@ -105,7 +99,7 @@ export default function RolesTab() {
     if (result.ok) {
       showSnackbar({
         level: 'success',
-        text: 'Rulepack applied successfully',
+        text: 'Rulepack applied.',
       })
       return
     }
@@ -114,8 +108,8 @@ export default function RolesTab() {
       level: 'error',
       text:
         missing && missing.length > 0
-          ? `Unknown connections: ${missing.join(', ')}`
-          : 'Failed to apply rulepack',
+          ? `Unknown Resource Roles: ${missing.join(', ')}`
+          : 'Failed to apply rulepack.',
     })
   }
 
@@ -125,7 +119,7 @@ export default function RolesTab() {
   return (
     <Stack gap="md">
       <Group gap="xs" align="flex-start" wrap="wrap">
-        <Box style={{ flex: 1, minWidth: 240 }}>
+        <Box flex={1} miw={240}>
           <TextInput
             placeholder="Search roles"
             value={search}
@@ -166,23 +160,23 @@ export default function RolesTab() {
           <Box p="xl" ta="center">
             <Text size="sm" c="dimmed">
               {anyFilter
-                ? 'No connections match your filters.'
-                : 'No connections available.'}
+                ? 'No Resource Roles match your filters.'
+                : 'No Resource Roles available.'}
             </Text>
           </Box>
         ) : (
-          <Table>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>Role name</Table.Th>
-                <Table.Th>Type</Table.Th>
-                <Table.Th>Resource</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
+          <SimpleTable legacyStandalone>
+            <SimpleTable.Thead>
+              <SimpleTable.Tr>
+                <SimpleTable.Th>Role name</SimpleTable.Th>
+                <SimpleTable.Th>Type</SimpleTable.Th>
+                <SimpleTable.Th>Resource</SimpleTable.Th>
+              </SimpleTable.Tr>
+            </SimpleTable.Thead>
+            <SimpleTable.Tbody>
               {visible.map((connection) => (
-                <Table.Tr key={connection.id ?? connection.name}>
-                  <Table.Td>
+                <SimpleTable.Tr key={connection.id ?? connection.name}>
+                  <SimpleTable.Td>
                     <Group gap="xs" align="center">
                       <Checkbox
                         checked={selectedConnections.has(connection.name)}
@@ -190,26 +184,26 @@ export default function RolesTab() {
                       />
                       <Text size="sm">{connection.name}</Text>
                     </Group>
-                  </Table.Td>
-                  <Table.Td>
+                  </SimpleTable.Td>
+                  <SimpleTable.Td>
                     <Text size="sm">
                       {connection.subtype || connection.type || ''}
                     </Text>
-                  </Table.Td>
-                  <Table.Td>
+                  </SimpleTable.Td>
+                  <SimpleTable.Td>
                     <Text size="sm">{connection.resource_name || ''}</Text>
-                  </Table.Td>
-                </Table.Tr>
+                  </SimpleTable.Td>
+                </SimpleTable.Tr>
               ))}
-            </Table.Tbody>
-          </Table>
+            </SimpleTable.Tbody>
+          </SimpleTable>
         )}
       </Card>
 
       {pending && (
         <Group justify="flex-end" gap="xs">
           <Button
-            variant="default"
+            variant="secondary"
             disabled={applying}
             onClick={resetSelectedConnections}
           >

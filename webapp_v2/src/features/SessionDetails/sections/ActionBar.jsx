@@ -62,12 +62,12 @@ function ReviewActions({ session, className }) {
           </Helper>
         </Group>
       )}
-      <Button variant="light" color="red" onClick={() => setRejecting(true)} disabled={deciding}>
+      <Button variant="danger-light" onClick={() => setRejecting(true)} disabled={deciding}>
         Reject
       </Button>
       <Menu position="top-end" withinPortal>
         <Menu.Target>
-          <Button color="green" loading={deciding} rightSection={<ChevronDown size={16} />}>
+          <Button loading={deciding} rightSection={<ChevronDown size={16} />}>
             Approve
           </Button>
         </Menu.Target>
@@ -205,7 +205,6 @@ function ConnectActions({ session, className }) {
       <Bar className={className}>
         <Helper>{minutes || 'You already have active credentials for this connection.'}</Helper>
         <Button
-          color="green"
           onClick={() => {
             close()
             openConnection(session.connection)
@@ -234,7 +233,6 @@ function ConnectActions({ session, className }) {
           : 'Your access has been approved. Click Connect to obtain credentials.'}
       </Helper>
       <Button
-        color="green"
         onClick={() => {
           close()
           openConnection(session.connection)

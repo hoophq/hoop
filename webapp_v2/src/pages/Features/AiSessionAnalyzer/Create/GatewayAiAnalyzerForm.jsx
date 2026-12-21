@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { Box, Group, Stack, Text, Title } from '@mantine/core'
 import { useDisclosure, useInViewport } from '@mantine/hooks'
-import { ArrowLeft, Info } from 'lucide-react'
+import { ArrowLeft, Info, TriangleAlert } from 'lucide-react'
 import Alert from '@/components/Alert'
 import Button from '@/components/Button'
 import ConnectionNamesMultiSelect from '@/components/ConnectionNamesMultiSelect'
@@ -25,6 +25,7 @@ import {
 } from '../helpers'
 import { findAiAnalyzerTemplate } from '../templates'
 import SectionRow from '../components/SectionRow'
+import AccessRequestOverlap from './sections/AccessRequestOverlap'
 import RiskEvaluation from './sections/RiskEvaluation'
 import SystemPromptPreview from './sections/SystemPromptPreview'
 import classes from './Create.module.css'
@@ -39,6 +40,9 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
   const [deleteOpened, deleteModal] = useDisclosure(false)
 
   const isFreeLicense = useUserStore((s) => s.isFreeLicense)
+  // The agent cannot sign requests to the model Hoop hosts: the connections it
+  // analyzes itself are skipped while the org uses that model.
+  const hostedModel = useAiSessionAnalyzerStore((s) => s.provider?.provider === 'hoop')
 
   const submitting = useAiSessionAnalyzerStore((s) => s.submitting)
   const list = useAiSessionAnalyzerStore((s) => s.list)
@@ -46,6 +50,8 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
   const accessRequestRulesStatus = useAiSessionAnalyzerStore(
     (s) => s.accessRequestRulesStatus,
   )
+  const attributes = useAiSessionAnalyzerStore((s) => s.attributes)
+  const attributesStatus = useAiSessionAnalyzerStore((s) => s.attributesStatus)
   const createRule = useAiSessionAnalyzerStore((s) => s.createRule)
   const updateRule = useAiSessionAnalyzerStore((s) => s.updateRule)
   const deleteRule = useAiSessionAnalyzerStore((s) => s.deleteRule)
@@ -85,7 +91,7 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
     if (ok) {
       showSnackbar({
         level: 'success',
-        text: isEdit ? 'Rule updated successfully!' : 'Rule created successfully!',
+        text: isEdit ? 'Rule updated.' : 'Rule created.',
       })
       navigate(LIST_PATH)
     } else {
@@ -101,7 +107,7 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
     const { ok, error } = await deleteRule(ruleName)
     deleteModal.close()
     if (ok) {
-      showSnackbar({ level: 'success', text: 'Rule deleted successfully!' })
+      showSnackbar({ level: 'success', text: 'Rule deleted.' })
       navigate(LIST_PATH)
     } else {
       showSnackbar({
@@ -116,8 +122,7 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
     <Stack gap={0}>
       <Box>
         <Button
-          variant="transparent"
-          color="gray"
+          variant="subtle"
           leftSection={<ArrowLeft size={16} />}
           onClick={() => navigate(LIST_PATH)}
           px={0}
@@ -149,13 +154,12 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
         data-scrolled={!headerInView || undefined}
       >
         <Title order={2} lts="-0.00625em">
-          {isEdit ? 'Edit AI Session Analyzer rule' : 'Create new AI Session Analyzer rule'}
+          {isEdit ? 'Edit AI Analyzer rule' : 'Create new AI Analyzer rule'}
         </Title>
         <Group gap="sm">
           {isEdit && (
             <Button
-              variant="subtle"
-              color="red"
+              variant="danger-light"
               onClick={deleteModal.open}
               disabled={submitting}
             >
@@ -183,7 +187,7 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
       <Stack gap="xxlAlt">
         <SectionRow
           title="Define details"
-          description="Used to identify your AI Session Analyzer rule in your resources."
+          description="Used to identify your AI Analyzer rule in your Resources."
         >
           <Stack gap="md">
             <TextInput
@@ -211,10 +215,27 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
           title="Roles configuration"
           description="Select which Resources to apply this configuration."
         >
-          <ConnectionNamesMultiSelect
-            value={form.connectionNames}
-            onChange={(values) => setField({ connectionNames: values })}
-          />
+          <Stack gap="sm">
+            <ConnectionNamesMultiSelect
+              value={form.connectionNames}
+              onChange={(values) => setField({ connectionNames: values })}
+            />
+            {hostedModel && (
+              <Alert color="yellow" variant="light" icon={<TriangleAlert size={16} />}>
+                <Text size="sm">
+                  The Hoop model does not analyze HTTP, Kubernetes and MCP connections yet. To analyze them, select
+                  another provider in Configuration.
+                </Text>
+              </Alert>
+            )}
+            <AccessRequestOverlap
+              connectionNames={form.connectionNames}
+              accessRequestRules={accessRequestRules}
+              attributes={attributes}
+              ready={accessRequestRulesStatus === 'success' && attributesStatus === 'success'}
+              failed={accessRequestRulesStatus === 'error' || attributesStatus === 'error'}
+            />
+          </Stack>
         </SectionRow>
 
         <SectionRow
@@ -230,7 +251,7 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
               value={form.customPrompt}
               onChange={(e) => setField({ customPrompt: e.currentTarget.value })}
             />
-            <Alert color="blue" variant="light" icon={<Info size={16} />} radius="md">
+            <Alert color="indigo" variant="light" icon={<Info size={16} />}>
               Hoop prepends a fixed system prompt before your instructions so the
               analyzer always returns a structured low/medium/high grade. This is what
               keeps the actions above reliable.
@@ -249,7 +270,7 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
               onChange={(e) => setField({ agentic: e.currentTarget.checked })}
               label="Agentic analysis (investigate past sessions & resource metadata before classifying)"
             />
-            <Alert color="blue" variant="light" icon={<Info size={16} />} radius="md">
+            <Alert color="indigo" variant="light" icon={<Info size={16} />}>
               {"When enabled, the analyzer runs a tool-calling loop over the user's past sessions and read-only database metadata (query plans, table size, index usage) before assigning a risk level. This is slower but produces a richer, approver-facing analysis."}
             </Alert>
           </Stack>
@@ -269,10 +290,10 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
             {`Are you sure you want to delete the rule "${ruleName}"? This action cannot be undone.`}
           </Text>
           <Group justify="flex-end" gap="sm">
-            <Button variant="subtle" color="gray" onClick={deleteModal.close}>
+            <Button variant="subtle" onClick={deleteModal.close}>
               Cancel
             </Button>
-            <Button color="red" onClick={handleDelete} loading={submitting}>
+            <Button variant="danger" onClick={handleDelete} loading={submitting}>
               Delete
             </Button>
           </Group>
@@ -304,24 +325,30 @@ export default function GatewayAiAnalyzerForm() {
   const fetchAccessRequestRules = useAiSessionAnalyzerStore(
     (s) => s.fetchAccessRequestRules,
   )
+  const fetchAttributes = useAiSessionAnalyzerStore((s) => s.fetchAttributes)
   const fetchList = useAiSessionAnalyzerStore((s) => s.fetchList)
-
-  // Without this the post-save redirect lands on the promotion splash instead
-  // of the rule just created.
-  useEffect(() => {
-    if (template) {
-      localStorage.setItem('ai-session-analyzer-promotion-seen', 'true')
-    }
-  }, [template])
+  const fetchProvider = useAiSessionAnalyzerStore((s) => s.fetchProvider)
 
   // ConnectionNamesMultiSelect loads/paginates its own options, so no
-  // connections fetch here. The rule list backs the free-plan limit check.
+  // connections fetch here. The rule list backs the free-plan limit check;
+  // the provider, the note on connections the Hoop model does not analyze.
   useEffect(() => {
     fetchAccessRequestRules()
+    fetchAttributes()
     fetchList()
+    fetchProvider()
     if (isEdit) fetchActive(ruleName)
     return () => clearActive()
-  }, [isEdit, ruleName, fetchAccessRequestRules, fetchList, fetchActive, clearActive])
+  }, [
+    isEdit,
+    ruleName,
+    fetchAccessRequestRules,
+    fetchAttributes,
+    fetchList,
+    fetchProvider,
+    fetchActive,
+    clearActive,
+  ])
 
   if (isEdit && (activeStatus === 'loading' || activeStatus === 'idle')) {
     return <PageLoader h={400} />

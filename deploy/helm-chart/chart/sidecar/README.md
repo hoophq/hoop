@@ -73,6 +73,33 @@ config:
     api_listen: '127.0.0.1:19002'
 ```
 
+`/readyz` answers 200 once a config is loaded and every lane serves, and its
+JSON body says what is not: `config_loaded`, `lanes_open` with each lane's
+state, `valid_license`, `connected_to_control_plane`. A control plane lost
+after boot shows in the body only; it never makes the pod unready. The
+kubelet never shows a probe's body; read it through a port-forward, which
+stays in the foreground, so run the two commands in two terminals:
+
+```sh
+kubectl port-forward deploy/<deployment> 19000   # terminal 1
+curl -s localhost:19000/readyz                    # terminal 2
+```
+
+`<deployment>` is `<release>-hoopsidecar`, or `<release>` itself when the
+release name already contains `hoopsidecar` (`fullnameOverride` replaces
+both); `kubectl get deploy -l app.kubernetes.io/instance=<release>` prints it.
+
+Under `controlPlane.url`, the admin server binds only after the first
+handshake, so while the sidecar waits for the control plane the probes on
+19000 read a refused connection: the startup probe counts it as not started,
+and the pod is not ready. The chart keeps every probe on 19000, because images
+older than ENG-852 serve no other health port.
+
+The container sets `terminationMessagePolicy: FallbackToLogsOnError`. When the
+relay exits with an error, `kubectl describe pod` shows the end of its log as
+the termination message: a refused token, a config this build cannot load, a
+control plane that did not answer within 5 minutes.
+
 **Lane ports are not declared on the pod.** A `containerPort` is informational
 in Kubernetes, and a lane bound to a unix socket has no port at all.
 
@@ -174,6 +201,11 @@ under `deploy/docker-compose/` binds:
 | `controlPlane.identity` | Authenticate with the pod's service account instead of a token → `HOOP_SIDECAR_IDENTITY_TYPE`. `kubernetes` mounts a projected token with audience `controlPlane.identityAudience` and sets `HOOP_SIDECAR_IDENTITY_TOKEN_FILE` to it; `gcp` reads a Google ID token from the metadata server. The control plane creates the sidecar on first contact; see "Service account identity" below |
 | `controlPlane.identityAudience` | Audience of the identity token. Default: `controlPlane.url`. Set it when one control plane serves several organizations; see "Several organizations on one control plane" below. Under `gcp` → `HOOP_SIDECAR_IDENTITY_AUDIENCE`. Refused without `controlPlane.identity` |
 | `controlPlane.tokenExpirationSeconds` | Lifetime of the projected token under `identity: kubernetes`. Default `3600`. An integer, minimum `600`: the chart refuses to render otherwise. The kubelet rotates it |
+| `spiffe.enabled` | Mount the SPIFFE Workload API socket at `/run/spire/sockets`, for the `spiffe` credential source. Default `false` |
+| `spiffe.socketHostPath` | Reach the socket through a `hostPath` to this directory instead of the `csi.spiffe.io` CSI volume. Empty uses the driver. Refused without `spiffe.enabled` |
+| `credentials.secretMounts` | List of `{name, secretName, mountPath, defaultMode}`: one Secret volume and read-only mount each, for the files a lane's credential pool names. `defaultMode` default `0400`. The chart sets the pod `fsGroup` to 10001 for these mounts, so uid 10001 reads the files, which appear as `0440`; `podSecurityContext.fsGroup` overrides it. All three names required; a `name` used twice, by another mount or an `extraVolumes` entry, is refused |
+| `kerberos.ccache.hostPath`, `kerberos.ccache.secretName` | The Kerberos credential cache the `kerberos` credential source reads: a node path or a Secret (mounted `0400`, read through the same `fsGroup` as `credentials.secretMounts`; a node path gets no `fsGroup`). One of the two, or neither |
+| `kerberos.ccache.mountPath` | Where the cache lands, read-only. Default `/run/krb5` |
 | `analytics.enabled` | Usage analytics to Segment. `false` → `HOOP_SIDECAR_ANALYTICS=off`. Default `true` |
 | `analytics.sidecarId` | Stable install identity → `HOOP_SIDECAR_ID`. Default: the release's full name. Hashed before it is sent |
 | `analytics.hostId` | Machine identity → `HOOP_HOST_ID`. Default: the node name via the downward API. Hashed before it is sent |
@@ -185,6 +217,7 @@ under `deploy/docker-compose/` binds:
 | `service.type` | Default `ClusterIP` |
 | `probe.port` | Where the probes go. Default `19000`, the admin port; setting it skips the render check on `config.admin.listen` |
 | `probe.initialDelaySeconds`, `probe.periodSeconds` | Probe timing |
+| `probe.startupPath`, `probe.startupPeriodSeconds`, `probe.startupFailureThreshold` | The startup probe, always on. Default `/healthz`, every 5 s, 120 failures. The admin server binds only after the first control plane handshake, which the relay retries for up to 5 minutes while the plane is down; keep the budget above that, or the kubelet restarts a relay that is still retrying. ICA deployments set `/readyz` |
 | `service.annotations` | Annotations on the Service |
 | `extraVolumes` / `extraVolumeMounts` | For what the config references by path: CA files, credentials |
 | `nameOverride`, `fullnameOverride` | Change the name chart-owned resources are built from |
@@ -321,9 +354,10 @@ a mounted file is ignored.
 
 ## Environment variables
 
-The relay reads eleven. Ten come from the Secret `sidecar-config`; the
-eleventh is set directly on the container because it defaults to a
-downward-API field, which a Secret cannot express:
+The relay reads eleven, plus `SPIFFE_ENDPOINT_SOCKET` when the socket is
+mounted. Those come from the Secret `sidecar-config`, but the eleventh is set
+directly on the container because it defaults to a downward-API field, which
+a Secret cannot express:
 
 | Variable | From |
 |---|---|
@@ -334,6 +368,7 @@ downward-API field, which a Secret cannot express:
 | `HOOP_SIDECAR_IDENTITY_TYPE` | `controlPlane.identity`: empty, `kubernetes` or `gcp` |
 | `HOOP_SIDECAR_IDENTITY_TOKEN_FILE` | `/var/run/hoop-sidecar/token` when `controlPlane.identity: kubernetes`, else empty |
 | `HOOP_SIDECAR_IDENTITY_AUDIENCE` | `controlPlane.identityAudience` when `controlPlane.identity: gcp`, else empty. Empty means the control plane URL |
+| `SPIFFE_ENDPOINT_SOCKET` | `unix:///run/spire/sockets/agent.sock`, only with `spiffe.enabled` |
 | `HOOP_SIDECAR_ANALYTICS` | `off` when `analytics.enabled: false`, else empty |
 | `HOOP_SIDECAR_ID` | `analytics.sidecarId`, defaulting to the release's full name |
 | `HOOP_SIDECAR_INSTALL_SOURCE` | `analytics.installSource`, else empty |
@@ -364,9 +399,13 @@ ignores `HOOP_SIDECAR_ID`.
 
 Mount secrets holding a credential with `defaultMode: 0400`. Kubernetes writes
 secret files `0644` by default and the relay refuses to read a credential at
-that mode, naming it:
+that mode, naming it. The image runs as uid 10001 and Kubernetes writes the
+file as root, so set `fsGroup`: the file appears as `0440`, which the relay
+reads.
 
 ```yaml
+podSecurityContext:
+  fsGroup: 10001             # uid 10001 reads the file through this group
 extraVolumes:
   - name: vertex-key
     secret:
@@ -429,10 +468,62 @@ Two, both deliberate:
   references CA files and credentials by path, so the chart has to be able to
   put them there.
 
-There is no `spiffe` block. SPIFFE authenticates an agent to the gateway; this
-process does not dial the gateway. It authenticates to a control plane with
-`controlPlane.token` or `controlPlane.identity`, or to nothing at all when it
-runs standalone.
+The `spiffe` block is not the agent chart's. SPIFFE there authenticates an
+agent to the gateway; here it is the Workload API socket, read to present an
+X509-SVID to a database (the `spiffe` credential source). This process
+authenticates to a control plane with `controlPlane.token` or
+`controlPlane.identity`, or to nothing at all when it runs standalone.
+
+## Credential swap on a lane
+
+A lane with `credentials` logs in upstream with a credential it holds (see
+"Upstream credentials" in `sidecar/README.md`). It reads that credential
+from files. The chart puts them there:
+
+```yaml
+credentials:
+  secretMounts:
+    - {name: appdb-rw, secretName: appdb-rw, mountPath: /run/secrets/appdb-rw}
+config:
+  credentials:
+    secret_files: {dir: /run/secrets}
+  listeners:
+    - name: appdb
+      protocol: postgres
+      listen: '0.0.0.0:15432'
+      upstream: appdb.default.svc.cluster.local:5432
+      downstream_tls: {cert_file: /etc/hoop-inspect/tls/tls.crt, key_file: /etc/hoop-inspect/tls/tls.key}
+      context: {env: prod}
+      credentials:
+        pool:
+          - {name: rw, source: secret_files, user_file: /run/secrets/appdb-rw/user, password_file: /run/secrets/appdb-rw/password}
+        select:
+          rules:
+            - {when: {context.env: prod}, credential: rw}
+```
+
+Every entry is mounted read-only at `defaultMode: 0400`. The image runs as
+uid 10001 and Kubernetes writes Secret files as root, so for these mounts
+and `kerberos.ccache.secretName` the chart sets the pod `fsGroup` to 10001:
+uid 10001 reads the files, which appear as `0440`. Set
+`podSecurityContext.fsGroup` to use another group. The relay refuses a
+credential file that group can write or other can read. `extraVolumes` can
+mount the same Secret, but the chart sets no mode and no `fsGroup` for it.
+
+A pool of more than one credential needs `select.opa: true` and an `opa.url`
+on the lane: without OPA a lane presents one credential.
+
+A `kerberos` pool entry reads a credential cache: `kerberos.ccache.hostPath`
+for one a node-level sssd or kinit keeps fresh, `kerberos.ccache.secretName`
+for a long-lived one, either at `kerberos.ccache.mountPath`
+(`/run/krb5`). A keytab is a file: mount it with `credentials.secretMounts`
+and name it in `config.credentials.kerberos.keytab`.
+
+A `spiffe` pool entry needs the Workload API socket: set
+`spiffe.enabled: true`.
+
+What a GitOps reconciler sends the control plane for such a sidecar (lanes,
+Slack channels) is in `RECONCILER.md` beside this file.
 
 ## Service account identity
 

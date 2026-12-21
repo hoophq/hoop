@@ -2,6 +2,7 @@ package sidecartui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -23,14 +24,16 @@ import (
 	_ "github.com/hoophq/hoop/sidecar/mcpgateway"
 )
 
-// validateFile is the validator the CLI injects, minus the license and the
-// reviewer: the free tier, which is what a first config must fit.
+// validateFile is the validator the CLI injects, minus the license: the free
+// tier, which is what a first config must fit. Like the CLI's, it attaches a
+// terminal reviewer, so the demo's require_approval validates.
 func validateFile(path string) (string, error) {
-	cfg, err := configyaml.Load(path)
-	if err != nil {
-		return "", err
-	}
-	det, err := alcatraz.PluginFromConfig(cfg.PII)
+	t := os.Getenv("HOOP_LICENSE")
+	os.Unsetenv("HOOP_LICENSE")
+	defer os.Setenv("HOOP_LICENSE", t)
+	cfg, det, err := daemon.SetupWith(path, configyaml.Load,
+		func(raw json.RawMessage) (daemon.Plugin, error) { return alcatraz.PluginFromConfig(raw) },
+		daemon.WithLocalReviewer(NewReviewer().For))
 	if err != nil {
 		return "", err
 	}
@@ -80,20 +83,50 @@ func TestEveryChoiceDefaultsToAValidConfig(t *testing.T) {
 	}
 }
 
+// DES-268: the wizard writes the catalog's default mask rule, the one the
+// control plane binds: redact on a decoding lane, none on ssh or grpc.
+func TestTheWizardWritesTheCatalogMaskDefault(t *testing.T) {
+	want := map[string]alcatraz.Strategy{"postgres": alcatraz.StrategyRedact, "http": alcatraz.StrategyRedact}
+	for p, strategy := range want {
+		d, err := newDraft(p, noMachine())
+		if err != nil {
+			t.Fatalf("newDraft(%s): %v", p, err)
+		}
+		if len(d.masks) != 1 || d.masks[0].Strategy != strategy || len(d.masks[0].Entities) != 7 ||
+			!slices.Contains(d.masks[0].Entities, "CREDIT_CARD") {
+			t.Errorf("%s masks = %+v, want the catalog default with %s", p, d.masks, strategy)
+		}
+	}
+	for _, p := range []string{"ssh", "grpc", "spanner", "mcp"} {
+		d, err := newDraft(p, noMachine())
+		if err != nil {
+			t.Fatalf("newDraft(%s): %v", p, err)
+		}
+		if len(d.masks) != 0 {
+			t.Errorf("%s masks = %+v, want none", p, d.masks)
+		}
+	}
+}
+
 // The analyzer is on by default only when its key file is there, and the
 // config it then writes must validate with that key.
+// The analyzer is on by default, on the model Hoop hosts: no key file, no
+// URL. A provider whose key file is on this machine is kept instead.
 func TestAnalyzerDefaultsFollowTheKeyFile(t *testing.T) {
 	dir := t.TempDir()
-	d, _ := newDraft("postgres", machine{keyDir: dir})
-	if d.an.on {
-		t.Fatal("analyzer on with no key file")
+	d, _ := newDraft("postgres", machine{keyDir: dir, provider: "anthropic"})
+	if !d.an.on || !d.an.hosted() {
+		t.Fatalf("with no key file: on %v, provider %q, want on with the hosted model", d.an.on, d.an.provider)
+	}
+	if err := validateDraft(t, d); err != nil {
+		t.Errorf("hosted defaults do not validate: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "anthropic.key"), []byte("sk-test"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	d, _ = newDraft("postgres", machine{keyDir: dir})
-	if !d.an.on {
-		t.Fatal("analyzer off although its key file exists")
+	if !d.an.on || d.an.provider != "anthropic" {
+		t.Fatalf("with a key file: on %v, provider %q, want on with anthropic", d.an.on, d.an.provider)
 	}
 	if err := validateDraft(t, d); err != nil {
 		t.Errorf("analyzer config does not validate: %v", err)
@@ -136,8 +169,11 @@ func TestEveryRuleTypeFormBuildsAValidRule(t *testing.T) {
 		policy.MatchHTTPHeader:   {"headers": "x-env=prod|staging"},
 		policy.MatchGRPCStatus:   {"statuses": "UNAVAILABLE"},
 		policy.MatchMetadata:     {"metadata": "grpc.method=DeleteUser|DropTable"},
+		policy.MatchMCPTool:      {"tools": "*delete*"},
+		policy.MatchMCPResource:  {"uris": "file:///etc/*"},
+		policy.MatchMCPPrompt:    {"prompts": "dump_*"},
 	}
-	for _, protocol := range []string{"postgres", "http", "grpc"} {
+	for _, protocol := range []string{"postgres", "http", "grpc", "mcp"} {
 		for _, typ := range ruleTypesFor(protocol, false) {
 			d, _ := newDraft(protocol, noMachine())
 			f := ruleForm(policy.Rule{Type: policy.MatchType(typ)}, protocol, false, true)
@@ -199,6 +235,34 @@ func TestTheMCPToolFormBuildsAValidRule(t *testing.T) {
 	}
 }
 
+// An mcp lane judges resources/read and prompts/get as get, so its rules can
+// name the operation.
+func TestAnMCPLaneOffersGet(t *testing.T) {
+	ops := opsFor("mcp")
+	for _, op := range []string{"call", "get", "show"} {
+		if !slices.Contains(ops, op) {
+			t.Errorf("opsFor(mcp) = %v, want %s", ops, op)
+		}
+	}
+	if slices.Contains(ops, "post") {
+		t.Errorf("opsFor(mcp) = %v offers an HTTP method", ops)
+	}
+}
+
+// A resource URI with a comma survives an edit and a save as one entry.
+func TestAResourceURIWithACommaRoundTrips(t *testing.T) {
+	in := policy.Rule{Name: "r", Type: policy.MatchMCPResource}
+	in.Resources = []string{"secret://db/a,b", "file:///etc/*"}
+	f := ruleForm(in, "mcp", false, false)
+	r, err := ruleFromForm(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(r.Resources, in.Resources) {
+		t.Errorf("resources = %q, want %q", r.Resources, in.Resources)
+	}
+}
+
 func TestMaskFormRoundTrips(t *testing.T) {
 	in := alcatraz.Rule{Name: "cards", Entities: []string{"CREDIT_CARD"}, Strategy: alcatraz.StrategyPartial, KeepLast: 4, MaskChar: '#'}
 	out, err := maskFromForm(maskForm(in, false))
@@ -231,6 +295,59 @@ func TestListenerFormReadsBackAndRefusesABadNumber(t *testing.T) {
 	d.listener.form.byID("max_conns").text = "lots"
 	if _, err := d.listener.value(); err == nil || !strings.Contains(err.Error(), "not a whole number") {
 		t.Errorf("err = %v, want one about the number", err)
+	}
+}
+
+// focusField moves the form's cursor onto the field id, as tab would.
+func focusField(t *testing.T, f *form, id string) {
+	t.Helper()
+	for i, x := range f.fields {
+		if x.id == id {
+			f.store()
+			f.cur = i
+			f.load()
+			return
+		}
+	}
+	t.Fatalf("no field %q", id)
+}
+
+// max_conns takes -1, unlimited, typed or pasted, and refuses a value below
+// it. Another integer field still takes no minus.
+func TestListenerFormTakesMaxConnsMinusOne(t *testing.T) {
+	d, err := newDraft("postgres", noMachine())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.listener.advanced.on = true
+	f := d.listener.form
+
+	focusField(t, f, "max_conns")
+	f.update(wkey("-"))
+	f.update(wkey("1"))
+	l, err := d.listener.value()
+	if err != nil || l.MaxConns != -1 {
+		t.Fatalf("typed -1: MaxConns = %d, err = %v; want -1", l.MaxConns, err)
+	}
+
+	f.input.SetValue("")
+	f.paste(tea.PasteMsg{Content: "-1"})
+	if l, err = d.listener.value(); err != nil || l.MaxConns != -1 {
+		t.Fatalf("pasted -1: MaxConns = %d, err = %v; want -1", l.MaxConns, err)
+	}
+
+	f.input.SetValue("")
+	f.update(wkey("-"))
+	f.update(wkey("2"))
+	if _, err := d.listener.value(); err == nil || !strings.Contains(err.Error(), "Max connections: -2 is below -1") {
+		t.Errorf("-2: err = %v, want a refusal naming the field", err)
+	}
+
+	focusField(t, f, "idle_timeout_sec")
+	f.update(wkey("-"))
+	f.update(wkey("5"))
+	if got := f.byID("idle_timeout_sec").text; got != "5" {
+		t.Errorf("idle_timeout_sec = %q, want the minus dropped", got)
 	}
 }
 
@@ -267,7 +384,7 @@ func drive(t *testing.T, w *wizard, cmd tea.Cmd) wizEvent {
 func TestWizardDemoSaveAndBoot(t *testing.T) {
 	dir := t.TempDir()
 	w := newWizard(noMachine(), validateFile, dir, time.Now)
-	cmd, _ := w.update(wkey("enter")) // Demo is the first row
+	cmd, _ := w.update(wkey("enter")) // the Postgres demo is the first row
 	if w.page != pgOverview {
 		t.Fatalf("page = %v after choosing the demo, want the overview", w.page)
 	}
@@ -290,8 +407,9 @@ func TestWizardDemoSaveAndBoot(t *testing.T) {
 		t.Errorf("the saved demo config does not validate: %v", err)
 	}
 	data, _ := os.ReadFile(path)
-	if v, ok, _ := configyaml.ExtensionValue(data, configyaml.DemoAPIKey); !ok || v == "" {
-		t.Errorf("the demo config does not name the demo API:\n%s", data)
+	// The Postgres demo is the first row.
+	if v, ok, _ := configyaml.ExtensionValue(data, configyaml.DemoPostgresKey); !ok || v == "" {
+		t.Errorf("the demo config does not name the demo database:\n%s", data)
 	}
 
 	cmd, _ = w.update(wkey("enter"))

@@ -124,8 +124,7 @@ function GroupFormFields({ groupName, isEdit }) {
       <Stack gap={0}>
         <Box>
           <Button
-            variant="transparent"
-            color="gray"
+            variant="subtle"
             leftSection={<ArrowLeft size={16} />}
             onClick={() => navigate(LIST_PATH)}
             px={0}
@@ -160,13 +159,12 @@ function GroupFormFields({ groupName, isEdit }) {
           data-scrolled={!headerInView || undefined}
         >
           <Title order={2} lts="-0.00625em">
-            {isEdit ? `Edit group: ${groupName}` : 'Create new access control group'}
+            {isEdit ? `Edit group: ${groupName}` : 'Create a new Access Control group'}
           </Title>
           <Group gap="sm">
             {isEdit && (
               <Button
-                variant="subtle"
-                color="red"
+                variant="danger-light"
                 type="button"
                 onClick={deleteModal.open}
                 disabled={submitting}
@@ -200,7 +198,7 @@ function GroupFormFields({ groupName, isEdit }) {
 
           <SectionRow
             title="Resource Role configuration"
-            description="Select which resource roles this group should have access to."
+            description="Select which Resource Roles this group should have access to."
           >
             <ConnectionsMultiSelect value={connectionIds} onChange={setConnectionIds} />
           </SectionRow>
@@ -228,10 +226,10 @@ function GroupFormFields({ groupName, isEdit }) {
             {`Are you sure you want to delete the group '${groupName}'? This action cannot be undone.`}
           </Text>
           <Group justify="flex-end" gap="sm">
-            <Button variant="subtle" color="gray" onClick={deleteModal.close}>
+            <Button variant="subtle" onClick={deleteModal.close}>
               Cancel
             </Button>
-            <Button color="red" onClick={handleDelete} loading={submitting}>
+            <Button variant="danger" onClick={handleDelete} loading={submitting}>
               Delete
             </Button>
           </Group>

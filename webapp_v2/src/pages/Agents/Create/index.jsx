@@ -1,4 +1,6 @@
-import { Title, TextInput, Button, Stack, Text, Grid } from '@mantine/core'
+import { Title, Stack, Text, Grid, Group } from '@mantine/core'
+import TextInput from '@/components/TextInput'
+import Button from '@/components/Button'
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowLeft, Info, ListOrdered } from 'lucide-react'
@@ -34,7 +36,8 @@ const INSTALL_METHODS = [
   },
 ]
 
-function AgentsCreate() {
+// `onboarding`: Back goes to the previous page and Next continues the onboarding.
+function AgentsCreate({ onboarding = false }) {
   const navigate = useNavigate()
   const { createAgent, loading, agentKey, clearAgentKey, tagsPool, fetchTagsPool } = useAgentStore()
   const [name, setName] = useState('')
@@ -89,7 +92,7 @@ function AgentsCreate() {
               onChange={(e) => setName(e.currentTarget.value)}
               required
               disabled={created}
-              style={{ width: 320 }}
+              w={320}
             />
           </form>
           <Stack gap="xs" w="100%">
@@ -146,16 +149,21 @@ function AgentsCreate() {
       {hoopKey && (
         <DeploymentMain installMethod={installMethod} hoopKey={hoopKey} />
       )}
+
+      {onboarding && hoopKey && (
+        <Group justify="flex-end">
+          <Button onClick={() => navigate('/onboarding/setup')}>Next</Button>
+        </Group>
+      )}
     </Stack>
   )
 
   return (
     <Stack gap="xl">
       <Button
-        variant="transparent"
-        color="gray"
+        variant="subtle"
         leftSection={<ArrowLeft size={16} />}
-        onClick={() => navigate('/agents')}
+        onClick={() => (onboarding ? navigate(-1) : navigate('/agents'))}
         px={0}
         w="fit-content"
       >
@@ -163,9 +171,9 @@ function AgentsCreate() {
       </Button>
 
       <Stack gap="sm">
-        <Title order={1}>Setup new Agent</Title>
+        <Title order={1}>Set up a new Agent</Title>
         <Text size="md" c="dimmed">
-          Follow the steps below to setup a new Agent in your environment
+          Follow the steps below to set up a new Agent in your environment.
         </Text>
       </Stack>
 

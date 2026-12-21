@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,13 @@ import (
 	_ "github.com/hoophq/hoop/sidecar/analyzer/hoop"
 	_ "github.com/hoophq/hoop/sidecar/analyzer/openai"
 	_ "github.com/hoophq/hoop/sidecar/analyzer/vertex"
+	// The credential-swap runtime a credentials block turns on, same rule:
+	// the built-in sources and login drivers stay in sidecar/auth's own
+	// module.
+	_ "github.com/hoophq/hoop/sidecar/auth"
+	// The Envoy SDS credential source, same rule: go-control-plane stays in
+	// sidecar/identity/sds's own module.
+	_ "github.com/hoophq/hoop/sidecar/identity/sds"
 	// The codec plug-in host, same rule: a `plugins` block must not need
 	// the standalone binary. wazero stays in codec/wasm's own module.
 	"github.com/hoophq/hoop/sidecar/codec/wasm"
@@ -151,7 +159,9 @@ registration with --token, which outranks HOOP_SIDECAR_TOKEN. The handshake
 then supplies the whole running config and --config becomes optional. A
 Control Plane holding no configuration leaves the sidecar on its config
 file and shows that file in the web app, so an existing sidecar connects by
-adding the URL and passing the token, nothing else. The plane takes the file
+adding the URL and passing the token, nothing else. At a terminal, a token
+with no config file on a plane that holds nothing opens the setup screen,
+connected: set up a file here, or configure the sidecar in the web app. The plane takes the file
 only when an admin selects "Manage in Hoop"; from then on the plane owns it,
 and listeners still in the file are ignored with a warning. The
 token is shown once when the sidecar is created; a lost one means
@@ -340,25 +350,54 @@ needs a restart.`,
 			daemon.WithControlPlaneToken(sidecarTokenFlag),
 			daemon.WithEntrypoint(analytics.EntrypointCLI),
 			daemon.WithDeprecatedAlias(cmd.CalledAs() == deprecatedSidecarAlias),
+			daemon.WithBootLog(bootLogFor(format, os.Stderr)),
+		}
+		if sidecarValidateFlag {
+			// A check, not a boot: report a plane that is down now, and
+			// leave the health port to the sidecar this pod already runs.
+			setupOpts = append(setupOpts, daemon.WithoutBootRetry())
+		} else {
+			// A boot: answer the probes while the plane is waited for.
+			hl, herr := daemon.ListenHealth()
+			if herr != nil {
+				return herr
+			}
+			defer func() { _ = hl.Close() }()
+			setupOpts = append(setupOpts, daemon.WithHealthListener(hl))
 		}
 		var reviewer *sidecartui.Reviewer
+		var demoLanes []string
 		if format == sidecartui.FormatTUI && sidecartui.Interactive(stdoutTTY, stdinTTY) {
 			reviewer = sidecartui.NewReviewer()
 			setupOpts = append(setupOpts, daemon.WithLocalReviewer(reviewer.For))
 		}
 		var cfg *daemon.Config
 		var det daemon.Plugin
-		setup := func() (err error) {
-			cfg, det, err = daemon.SetupWith(sidecarConfigFlag, configyaml.Load, buildSidecarPlugin, setupOpts...)
+		setup := func(ctx context.Context) (err error) {
+			opts := append(slices.Clip(setupOpts), daemon.WithContext(ctx))
+			// The demo's AI step holds a statement for the person at this
+			// terminal, also when the free plan runs logged in. Read on
+			// every setup: the logged-in first run names the file late.
+			demoLanes = nil
+			if reviewer != nil {
+				if demoLanes = sidecarDemoListeners(sidecarConfigFlag); len(demoLanes) > 0 {
+					opts = append(opts, daemon.WithLocalReviewerFirst(demoLanes...))
+				}
+			}
+			cfg, det, err = daemon.SetupWith(sidecarConfigFlag, configyaml.Load, buildSidecarPlugin, opts...)
 			return err
 		}
-		err = setup()
+		err = setup(cmd.Context())
+		byToken := login == nil && setupByToken(interactive, err)
+		if byToken {
+			login = tokenSidecarLogin()
+		}
 		if login != nil && sidecarConfigFlag == "" && errors.Is(err, daemon.ErrPlaneHasNoConfig) {
 			// Logged in, and nothing to run yet: at a terminal the setup
 			// happens here, connected, and the file stays on this machine.
 			if interactive && !waitOnPlane {
 				boot, ferr := firstRun("", &sidecartui.ManagedPlane{
-					URL: login.URL, Token: login.Token, Name: login.Name, Page: login.Page})
+					URL: login.URL, Token: login.Token, Name: login.Name, Page: login.Page, ByToken: byToken})
 				if ferr != nil || boot == nil {
 					return ferr
 				}
@@ -371,11 +410,13 @@ needs a restart.`,
 					if err := refusePlainPlane(boot.ConfigPath); err != nil {
 						return err
 					}
-					if err := rememberSidecarConfig(login, boot.ConfigPath); err != nil {
-						return err
+					if !byToken {
+						if err := rememberSidecarConfig(login, boot.ConfigPath); err != nil {
+							return err
+						}
 					}
 					sidecarConfigFlag = boot.ConfigPath
-					err = setup()
+					err = setup(cmd.Context())
 				}
 			}
 			if sidecarConfigFlag == "" {
@@ -428,7 +469,8 @@ needs a restart.`,
 			defer running.stop()
 			notes = running.notes
 			if running.ports != nil {
-				demo = &sidecartui.DemoOptions{OpenURL: openBrowser, Ports: *running.ports, Kind: running.kind}
+				demo = &sidecartui.DemoOptions{OpenURL: openBrowser, Ports: *running.ports, Kind: running.kind,
+					Listeners: demoLanes}
 			}
 		}
 
@@ -447,8 +489,16 @@ needs a restart.`,
 			Notes:        notes,
 			Demo:         demo,
 			ControlPlane: plane,
-			OpenURL:      openBrowser,
-		}, func() error { return errors.Join(daemon.Run(cfg, det), running.err()) })
+			// A demo files its holds here while its lanes come from the
+			// file (daemon filesLocally); PlaneOwnsConfig is who owns them
+			// at boot, and the ownership logs move it.
+			LocalApprovals:  demo != nil && len(demoLanes) > 0,
+			PlaneOwnsConfig: !cfg.LanesFromFile(),
+			OpenURL:         openBrowser,
+		}, func() error {
+			daemon.ApplyMemoryLimit(cfg)
+			return errors.Join(daemon.Run(cfg, det), running.err())
+		})
 	},
 }
 
@@ -554,6 +604,50 @@ func prepareSidecarDemo(path string) error {
 	}
 	_, err = sidecardemo.EnsureCA()
 	return err
+}
+
+// sidecarDemoListeners names the listeners of a demo config that forward to
+// the demo's own upstream: hoop's demo database, or the loopback API the CLI
+// serves. The terminal approves their holds (daemon.WithLocalReviewerFirst),
+// also logged in. Any other config names none, and so does a demo config
+// with a listener that forwards elsewhere or has no name: its approvals
+// stay where the rest of the config's go.
+func sidecarDemoListeners(path string) []string {
+	if path == "" || !configyaml.IsYAML(path) {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	addr, ok, err := configyaml.ExtensionValue(data, configyaml.DemoAPIKey)
+	switch {
+	case err != nil:
+		return nil
+	case ok:
+		if _, err := loopbackBind(addr); err != nil {
+			return nil
+		}
+	default:
+		// The key may name another database; only hoop's public demo
+		// database, whose rows are invented, is approved at the terminal.
+		addr, ok, err = configyaml.ExtensionValue(data, configyaml.DemoPostgresKey)
+		if err != nil || !ok || addr != sidecardemo.PGAddr {
+			return nil
+		}
+	}
+	cfg, err := configyaml.Load(path)
+	if err != nil || cfg == nil {
+		return nil
+	}
+	var out []string
+	for _, l := range cfg.Listeners {
+		if l.Upstream != addr || l.Name == "" {
+			return nil
+		}
+		out = append(out, l.Name)
+	}
+	return out
 }
 
 // sidecarDemo is the demo a config names, and the upstream the CLI runs for
@@ -890,6 +984,17 @@ func stoppedByPerson(err error) bool {
 	return false
 }
 
+// bootLogFor is where the boot retry writes its lines: they come before
+// sidecartui.Run converts the daemon's output, so the text format and the
+// terminal before the dashboard get them as text here. JSON stays JSON (nil:
+// the daemon's own stderr), for a pipe or a container that parses it.
+func bootLogFor(format sidecartui.Format, stderr io.Writer) io.Writer {
+	if format == sidecartui.FormatJSON {
+		return nil
+	}
+	return sidecartui.TextWriter(stderr)
+}
+
 // useSidecarLogin points the run at the plane, exactly as if the person had
 // typed its URL and the token.
 func useSidecarLogin(login *savedSidecarLogin) error {
@@ -910,7 +1015,10 @@ func checkControlPlane(planeURL, token string) (*daemon.Config, error) {
 		daemon.WithControlPlaneURL(planeURL),
 		daemon.WithControlPlaneToken(token),
 		daemon.WithEntrypoint(analytics.EntrypointCLI),
-		daemon.WithLocalReviewer(sidecartui.NewReviewer().For))
+		daemon.WithLocalReviewer(sidecartui.NewReviewer().For),
+		// A person waits on the page: a plane that is down is reported
+		// now, not after the boot's retry.
+		daemon.WithoutBootRetry())
 	if err != nil {
 		return nil, err
 	}
@@ -935,7 +1043,8 @@ func validateSidecarConfig(path string) (string, error) {
 	cfg, det, err := daemon.SetupWith(path, configyaml.Load, buildSidecarPlugin,
 		daemon.WithLicense(sidecarLicenseFlag),
 		daemon.WithEntrypoint(analytics.EntrypointCLI),
-		daemon.WithLocalReviewer(sidecartui.NewReviewer().For))
+		daemon.WithLocalReviewer(sidecartui.NewReviewer().For),
+		daemon.WithoutBootRetry())
 	if err != nil {
 		return "", err
 	}

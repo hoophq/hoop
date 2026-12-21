@@ -1,7 +1,8 @@
-import { Checkbox, Stack } from '@mantine/core'
+import { Stack } from '@mantine/core'
+import Checkbox from '@/components/Checkbox'
 import Select from '@/components/Select'
 import TextInput from '@/components/TextInput'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import RuleTableControls from '@/components/RuleTableControls'
 import { makeRowOps } from '@/utils/rowOps'
 import {
@@ -33,28 +34,28 @@ export default function PresetMappingTable({
 
   return (
     <Stack gap="md">
-      <Table>
-        <Table.Thead>
-          <Table.Tr>
-            {selectMode && <Table.Th w={40} />}
-            <Table.Th>Tag</Table.Th>
-            <Table.Th>Jira Field</Table.Th>
-            <Table.Th>Description (Optional)</Table.Th>
-          </Table.Tr>
-        </Table.Thead>
-        <Table.Tbody>
+      <SimpleTable legacyStandalone>
+        <SimpleTable.Thead>
+          <SimpleTable.Tr>
+            {selectMode && <SimpleTable.Th w={40} />}
+            <SimpleTable.Th>Tag</SimpleTable.Th>
+            <SimpleTable.Th>Jira Field</SimpleTable.Th>
+            <SimpleTable.Th>Description (Optional)</SimpleTable.Th>
+          </SimpleTable.Tr>
+        </SimpleTable.Thead>
+        <SimpleTable.Tbody>
           {ops.visible.map((row) => (
-            <Table.Tr key={row.id}>
+            <SimpleTable.Tr key={row.id}>
               {selectMode && (
-                <Table.Td>
+                <SimpleTable.Td>
                   <Checkbox
                     checked={!!row.selected}
                     onChange={() => ops.toggleSelect(row.id)}
                     aria-label="Select rule"
                   />
-                </Table.Td>
+                </SimpleTable.Td>
               )}
-              <Table.Td>
+              <SimpleTable.Td>
                 <Select
                   placeholder="Select tag"
                   data={tagOptions}
@@ -62,8 +63,8 @@ export default function PresetMappingTable({
                   onChange={(v) => ops.patchRow(row.id, { value: v || '' })}
                   comboboxProps={{ withinPortal: true }}
                 />
-              </Table.Td>
-              <Table.Td>
+              </SimpleTable.Td>
+              <SimpleTable.Td>
                 <TextInput
                   placeholder="e.g. customfield_0410"
                   value={row.jira_field}
@@ -71,8 +72,8 @@ export default function PresetMappingTable({
                     ops.patchRow(row.id, { jira_field: e.currentTarget.value })
                   }
                 />
-              </Table.Td>
-              <Table.Td>
+              </SimpleTable.Td>
+              <SimpleTable.Td>
                 <TextInput
                   placeholder="e.g. Environment"
                   value={row.description}
@@ -80,11 +81,11 @@ export default function PresetMappingTable({
                     ops.patchRow(row.id, { description: e.currentTarget.value })
                   }
                 />
-              </Table.Td>
-            </Table.Tr>
+              </SimpleTable.Td>
+            </SimpleTable.Tr>
           ))}
-        </Table.Tbody>
-      </Table>
+        </SimpleTable.Tbody>
+      </SimpleTable>
 
       <RuleTableControls
         onAdd={addPresetRule}

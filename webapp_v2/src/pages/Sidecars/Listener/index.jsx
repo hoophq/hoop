@@ -7,7 +7,7 @@ import Button from '@/components/Button'
 import PageLoader from '@/components/PageLoader'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import { showSnackbar } from '@/utils/snackbar'
-import Callout from '../components/Callout'
+import Callout from '@/components/Callout'
 import FeatureAccordions from '../components/FeatureAccordions'
 import FeatureRules from '../components/FeatureRules'
 import ListenerForm from '../components/ListenerForm'
@@ -24,13 +24,12 @@ import { saveErrorMessage, useListenerEditor } from '../useListenerEditor'
 function Parent({ name, onClick }) {
   return (
     <Button
-      variant="transparent"
-      color="gray"
+      variant="subtle"
+      size="sm"
       leftSection={<ArrowLeft size={16} />}
       onClick={onClick}
       px={0}
       w="fit-content"
-      size="compact-sm"
     >
       {`Back to ${name}`}
     </Button>
@@ -102,6 +101,9 @@ function Editor({ sidecar, index, onDone, onLeave }) {
           <Stack gap="xs">
             <Parent name={sidecar.name} onClick={onDone} />
             <Title order={1}>{isNew ? 'Add listener' : form.name || label}</Title>
+            <Text size="md" c="dimmed">
+              Set the port this Sidecar listens on and where it relays traffic.
+            </Text>
           </Stack>
           <Group gap="sm" wrap="nowrap" flex="0 0 auto">
             {!isNew && (
@@ -111,7 +113,7 @@ function Editor({ sidecar, index, onDone, onLeave }) {
                 </ActionMenu.Item>
               </ActionMenu>
             )}
-            <Button variant="default" onClick={onDone} disabled={saving}>
+            <Button variant="secondary" onClick={onDone} disabled={saving}>
               Cancel
             </Button>
             <Button onClick={handleSave} loading={saving}>
@@ -122,7 +124,7 @@ function Editor({ sidecar, index, onDone, onLeave }) {
 
         <SaveProblems refused={refused} sidecarId={sidecar.id} listeners={sidecar.configuration?.listeners} />
 
-        <Paper withBorder radius="md" p="lg">
+        <Paper withBorder p="lg">
           <ListenerForm
             form={form}
             setField={setField}

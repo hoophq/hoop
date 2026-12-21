@@ -843,7 +843,7 @@ const docTemplate = `{
         },
         "/ai/session-analyzer/providers": {
             "get": {
-                "description": "Get the AI provider configured for the session analyzer feature in the organization",
+                "description": "Get the AI provider of the session analyzer feature in the organization. With none saved, it is the model Hoop hosts.",
                 "produces": [
                     "application/json"
                 ],
@@ -856,12 +856,6 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/openapi.AIProviderResponse"
-                        }
-                    },
-                    "404": {
-                        "description": "Not Found",
-                        "schema": {
-                            "$ref": "#/definitions/openapi.HTTPError"
                         }
                     },
                     "500": {
@@ -917,7 +911,7 @@ const docTemplate = `{
                 }
             },
             "delete": {
-                "description": "Delete the AI provider configured for the session analyzer feature in the organization",
+                "description": "Delete the AI provider saved for the session analyzer feature in the organization. The org then uses the model Hoop hosts.",
                 "produces": [
                     "application/json"
                 ],
@@ -1188,7 +1182,7 @@ const docTemplate = `{
         },
         "/ai/session-analyzer/system-prompt": {
             "get": {
-                "description": "Returns the read-only system prompt that the gateway prepends before any custom_prompt configured on a rule",
+                "description": "Returns the read-only system prompt that the gateway prepends before any custom_prompt configured on a rule, and the default prompts of a sidecar rule",
                 "produces": [
                     "application/json"
                 ],
@@ -3661,6 +3655,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.HTTPError"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/openapi.HTTPError"
                         }
@@ -8693,6 +8693,74 @@ const docTemplate = `{
                 }
             }
         },
+        "/scim/token": {
+            "get": {
+                "description": "Whether SCIM 2.0 provisioning has an active bearer token.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "SCIM"
+                ],
+                "summary": "Get SCIM Token Status",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.SCIMTokenStatus"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.HTTPError"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "Generates a new SCIM 2.0 bearer token for the organization, replacing any previous token. The plaintext token is returned once.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "SCIM"
+                ],
+                "summary": "Create or Rotate SCIM Token",
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.SCIMTokenCreated"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.HTTPError"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "description": "Revokes the organization's SCIM 2.0 bearer token.",
+                "tags": [
+                    "SCIM"
+                ],
+                "summary": "Delete SCIM Token",
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.HTTPError"
+                        }
+                    }
+                }
+            }
+        },
         "/search": {
             "get": {
                 "description": "Performs a search for connections and runbooks based on the provided criteria.",
@@ -9302,8 +9370,14 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Filter by connection's name",
+                        "description": "Filter by connection's name, case-sensitive. % matches any characters and _ one character (e.g. %-prd-%, URL-encoded as %25-prd-%25)",
                         "name": "connection",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "Filter by the current tags of the session's connection, supports '=' and '!=' (e.g. key1=value1,key2!=value2). All conditions must match.",
+                        "name": "tag_selector",
                         "in": "query"
                     },
                     {
@@ -11091,6 +11165,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/openapi.HTTPError"
                         }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.HTTPError"
+                        }
                     }
                 }
             }
@@ -12171,6 +12251,110 @@ const docTemplate = `{
                 }
             }
         },
+        "/sidecars/{nameOrID}/owners": {
+            "get": {
+                "description": "The people responsible for the sidecar, by email, and whether each email matches one user.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Sidecars"
+                ],
+                "summary": "Get Sidecar Owners",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Name or UUID of the sidecar",
+                        "name": "nameOrID",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.SidecarOwners"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.HTTPError"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.HTTPError"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "description": "Replace the owners of the sidecar. An empty list removes them all. An owner is an email; the user with that email can sign in later.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Sidecars"
+                ],
+                "summary": "Set Sidecar Owners",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Name or UUID of the sidecar",
+                        "name": "nameOrID",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "The request body resource",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/openapi.SidecarOwnersRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.SidecarOwners"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.HTTPError"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.HTTPError"
+                        }
+                    },
+                    "422": {
+                        "description": "Unprocessable Entity",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.HTTPError"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.HTTPError"
+                        }
+                    }
+                }
+            }
+        },
         "/sidecars/{nameOrID}/slack-channels": {
             "get": {
                 "description": "Where the reviews of each listener of the sidecar are posted in Slack.",
@@ -12903,6 +13087,62 @@ const docTemplate = `{
                 }
             }
         },
+        "/users/self/slack/link": {
+            "get": {
+                "description": "Whether the user has a Slack user, and whether the user can link one with a one-time code.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "User Management"
+                ],
+                "summary": "Get Own Slack Link",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.UserSlackLink"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.HTTPError"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "Make the one-time code the user sends to the Hoop bot in Slack as ` + "`" + `/hoop link \u003ccode\u003e` + "`" + `. Hoop links the Slack user that sends it. A new code replaces the user's previous one.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "User Management"
+                ],
+                "summary": "Create Own Slack Link Code",
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.UserSlackLinkCode"
+                        }
+                    },
+                    "412": {
+                        "description": "Precondition Failed",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.HTTPError"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.HTTPError"
+                        }
+                    }
+                }
+            }
+        },
         "/users/{emailOrID}": {
             "get": {
                 "description": "Get user by email or subject id",
@@ -13363,7 +13603,6 @@ const docTemplate = `{
         "openapi.AIProviderRequest": {
             "type": "object",
             "required": [
-                "model",
                 "provider"
             ],
             "properties": {
@@ -13378,7 +13617,7 @@ const docTemplate = `{
                     "example": "https://api.openai.com/v1"
                 },
                 "model": {
-                    "description": "Model to use",
+                    "description": "Model to use. Required, except for hoop: the model Hoop hosts, with no api_url or api_key",
                     "type": "string",
                     "example": "gpt-4o"
                 },
@@ -13386,6 +13625,7 @@ const docTemplate = `{
                     "description": "Name for the AI provider",
                     "type": "string",
                     "enum": [
+                        "hoop",
                         "openai",
                         "anthropic",
                         "azure-openai",
@@ -13706,6 +13946,18 @@ const docTemplate = `{
             "properties": {
                 "prompt": {
                     "description": "The read-only system prompt the gateway prepends before any custom_prompt configured on a rule",
+                    "type": "string"
+                },
+                "sidecar_approval_prompt": {
+                    "description": "The sidecar approval agent's default prompt",
+                    "type": "string"
+                },
+                "sidecar_guidance": {
+                    "description": "The sidecar's default risk guidance. A sidecar rule's prompt replaces it for that rule only",
+                    "type": "string"
+                },
+                "sidecar_handoff_prompt": {
+                    "description": "The sidecar hand-off agent's default prompt",
                     "type": "string"
                 }
             }
@@ -15672,6 +15924,12 @@ const docTemplate = `{
         "openapi.ConnectionPatch": {
             "type": "object",
             "properties": {
+                "access_max_duration": {
+                    "description": "Maximum duration in seconds for JIT access sessions on this connection. Null clears it.",
+                    "type": "integer",
+                    "x-nullable": true,
+                    "example": 3600
+                },
                 "access_mode_connect": {
                     "description": "Toggle Port Forwarding\n* enabled - Enable to perform port forwarding for this connection\n* disabled - Disable port forwarding for this connection",
                     "type": "string",
@@ -15742,6 +16000,16 @@ const docTemplate = `{
                         "tier": "frontend"
                     }
                 },
+                "force_approve_groups": {
+                    "description": "Groups that can force approve requests for this connection",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "sre-team"
+                    ]
+                },
                 "guardrail_rules": {
                     "description": "The guard rail association id rules",
                     "type": "array",
@@ -15773,6 +16041,12 @@ const docTemplate = `{
                     "description": "MCPOAuthFlowID adopts a completed MCP OAuth login into a durable grant\nfor this connection. Write-only, and only meaningful for the \"mcpproxy\"\nsubtype. See Connection.MCPOAuthFlowID for the full rationale.\n\nPATCH needs it for the same reason POST and PUT do, and more urgently:\nre-authorizing an EXISTING connection is the only way to replace a\ncredential the provider has expired, and the edit screen speaks PATCH.\nWithout this the browser could obtain a fresh token but never hand over\nthe flow that owns its refresh token, so every re-authorization would\nfreeze another token destined to expire exactly like the last one.",
                     "type": "string",
                     "example": "7c8a1234-5678-9abc-def0-123456789abc"
+                },
+                "min_review_approvals": {
+                    "description": "Minimum number of approvals required to execute this connection. Null clears it.",
+                    "type": "integer",
+                    "x-nullable": true,
+                    "example": 2
                 },
                 "redact_types": {
                     "description": "Redact Types is a list of info types that will used to redact the output of the connection.\nPossible values are described in the DLP documentation: https://cloud.google.com/sensitive-data-protection/docs/infotypes-reference",
@@ -16351,6 +16625,11 @@ const docTemplate = `{
                         "pii"
                     ]
                 },
+                "catalog_default": {
+                    "description": "True on a catalog default mask rule the control plane bound to a new\nlistener, while its sidecar rules are unedited. The free plan does not\ncount it toward its one rule.",
+                    "type": "boolean",
+                    "readOnly": true
+                },
                 "connection_ids": {
                     "description": "The connections that this rule applies to",
                     "type": "array",
@@ -16395,6 +16674,11 @@ const docTemplate = `{
                     "description": "The minimal detection score threshold for the entities to be masked.",
                     "type": "number",
                     "example": 0.6
+                },
+                "sidecar_default": {
+                    "description": "True when the sidecar half is the catalog default's, unedited. Another\nmask rule bound to the same listener displaces it there.",
+                    "type": "boolean",
+                    "readOnly": true
                 },
                 "sidecar_spec": {
                     "description": "SidecarSpec is this rule in the SIDECAR's own vocabulary, which the\ngateway's fields above do not share: entities OR column names, a strategy (redact, mask,\npartial, hash) and a keep_last. It holds the mask block the listener\nreceives: {\"rules\": [...]}.\n\nOmitted on a rule no sidecar runs.",
@@ -16989,6 +17273,11 @@ const docTemplate = `{
                         "production",
                         "pii"
                     ]
+                },
+                "catalog_default": {
+                    "description": "True on a catalog default guardrail the control plane bound to a new\nlistener, while its sidecar rules are unedited. The free plan does not\ncount it toward its one rule.",
+                    "type": "boolean",
+                    "readOnly": true
                 },
                 "connection_ids": {
                     "description": "List of connection IDs that this guardrail applies to",
@@ -19326,6 +19615,11 @@ const docTemplate = `{
                     "type": "boolean",
                     "readOnly": true,
                     "example": false
+                },
+                "viewer_is_owner": {
+                    "description": "True when the caller is an owner of the review's sidecar and the review allows owners to approve",
+                    "type": "boolean",
+                    "readOnly": true
                 }
             }
         },
@@ -19545,11 +19839,12 @@ const docTemplate = `{
                     "readOnly": true
                 },
                 "mode": {
-                    "description": "ai: the AI selected the groups. static: the AI routing fell back, every candidate got the approval request",
+                    "description": "ai: the AI selected the groups. static: the AI routing fell back, every candidate got the approval request. groups: the level has static groups and notify, and no AI was asked",
                     "type": "string",
                     "enum": [
                         "ai",
-                        "static"
+                        "static",
+                        "groups"
                     ],
                     "readOnly": true,
                     "example": "ai"
@@ -20614,6 +20909,43 @@ const docTemplate = `{
                 }
             }
         },
+        "openapi.SCIMTokenCreated": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "rotated_at": {
+                    "type": "string"
+                },
+                "scim_base_url": {
+                    "type": "string",
+                    "example": "https://hoop.example.com/api/scim/v2"
+                },
+                "token": {
+                    "type": "string",
+                    "example": "hscim_..."
+                }
+            }
+        },
+        "openapi.SCIMTokenStatus": {
+            "type": "object",
+            "properties": {
+                "configured": {
+                    "type": "boolean"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "rotated_at": {
+                    "type": "string"
+                },
+                "scim_base_url": {
+                    "type": "string",
+                    "example": "https://hoop.example.com/api/scim/v2"
+                }
+            }
+        },
         "openapi.SSHServerConfig": {
             "type": "object",
             "properties": {
@@ -21514,6 +21846,22 @@ const docTemplate = `{
                     "type": "string",
                     "format": "uuid",
                     "example": "0CD7F941-2BB8-4F9F-93B0-11620D4652AB"
+                },
+                "origin": {
+                    "description": "The product surface that started this session. Absent for sessions\ncreated before this value was recorded.",
+                    "type": "string",
+                    "enum": [
+                        "cli",
+                        "webapp",
+                        "api",
+                        "mcp",
+                        "runbooks",
+                        "proxymanager",
+                        "agent",
+                        "sidecar",
+                        "unknown"
+                    ],
+                    "example": "cli"
                 },
                 "recording_format": {
                     "description": "How to render the event stream. Absent for recordings created before\nthis field was persisted; clients should keep their legacy viewer.\n* pty - terminal output, replay it with a terminal emulator\n* exec - plain text output of a command without a TTY\n* rdp - RDP frames\n* raw - protocol bytes, do not interpret them as terminal output\n* ssh - hoop SSH frames; pty channels carry terminal output",
@@ -22450,6 +22798,116 @@ const docTemplate = `{
                 }
             }
         },
+        "openapi.SidecarOPAApproval": {
+            "type": "object",
+            "properties": {
+                "all_groups_must_approve": {
+                    "type": "boolean"
+                },
+                "distinct_approvers": {
+                    "type": "boolean"
+                },
+                "escalate": {
+                    "$ref": "#/definitions/openapi.SidecarOPAEscalate"
+                },
+                "force_groups": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "groups": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "min_approvals": {
+                    "type": "integer"
+                },
+                "notify": {
+                    "$ref": "#/definitions/openapi.SidecarOPANotify"
+                },
+                "owners": {
+                    "type": "boolean"
+                },
+                "reason": {
+                    "type": "string"
+                }
+            }
+        },
+        "openapi.SidecarOPAEscalate": {
+            "type": "object",
+            "properties": {
+                "after_sec": {
+                    "type": "integer"
+                },
+                "groups": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "openapi.SidecarOPANotify": {
+            "type": "object",
+            "properties": {
+                "channels": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "delivery": {
+                    "type": "string"
+                }
+            }
+        },
+        "openapi.SidecarOwner": {
+            "type": "object",
+            "properties": {
+                "email": {
+                    "description": "The email of the owner, in lowercase",
+                    "type": "string",
+                    "example": "ana@example.com"
+                },
+                "matched": {
+                    "description": "True when exactly one active or invited user has this email",
+                    "type": "boolean"
+                }
+            }
+        },
+        "openapi.SidecarOwners": {
+            "type": "object",
+            "properties": {
+                "owners": {
+                    "description": "The owners, in the order they were set",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/openapi.SidecarOwner"
+                    }
+                }
+            }
+        },
+        "openapi.SidecarOwnersRequest": {
+            "type": "object",
+            "required": [
+                "owners"
+            ],
+            "properties": {
+                "owners": {
+                    "description": "The emails of the owners, in order. An empty list removes them all",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "ana@example.com"
+                    ]
+                }
+            }
+        },
         "openapi.SidecarPatchRequest": {
             "type": "object",
             "required": [
@@ -22634,6 +23092,14 @@ const docTemplate = `{
                     "description": "The sidecar listener the statement arrived on, at most 1024 bytes",
                     "type": "string",
                     "example": "appdb"
+                },
+                "opa_approval": {
+                    "description": "Approval policy returned by a post-analyzer OPA decide rule (` + "`" + `hold: true` + "`" + `).\nAccepted only when the listener's composed configuration enables OPA and\nsets this risk_level to defer.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/openapi.SidecarOPAApproval"
+                        }
+                    ]
                 },
                 "payload": {
                     "description": "The statement to approve, base64 encoded",
@@ -23424,6 +23890,39 @@ const docTemplate = `{
                     "description": "Free text detail. Required when origin is \"other\", ignored and stored as\nnull for every other option.",
                     "type": "string",
                     "example": "Saw it in a conference talk"
+                }
+            }
+        },
+        "openapi.UserSlackLink": {
+            "type": "object",
+            "properties": {
+                "available": {
+                    "description": "True when the user can link a Slack user with a one-time code: the\nSlack integration runs",
+                    "type": "boolean"
+                },
+                "linked": {
+                    "description": "True when the user has a Slack user",
+                    "type": "boolean"
+                }
+            }
+        },
+        "openapi.UserSlackLinkCode": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "description": "The one-time code",
+                    "type": "string",
+                    "example": "K7P29QXD"
+                },
+                "command": {
+                    "description": "The command to send in Slack",
+                    "type": "string",
+                    "example": "/hoop link K7P29QXD"
+                },
+                "expires_at": {
+                    "description": "When the code stops working",
+                    "type": "string",
+                    "example": "2026-01-01T10:10:00Z"
                 }
             }
         },

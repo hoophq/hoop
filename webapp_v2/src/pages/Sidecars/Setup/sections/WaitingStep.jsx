@@ -91,10 +91,10 @@ export default function WaitingStep({ sidecar, onConnected, onGone, onDelete, on
             {`The sidecar "${sidecar?.name}" was created and its token shown. Deleting it revokes that token; keeping it leaves the sidecar in the list as Waiting.`}
           </Text>
           <Group justify="flex-end" mt="xs">
-            <Button variant="default" onClick={onKeep} disabled={deleting}>
+            <Button variant="secondary" onClick={onKeep} disabled={deleting}>
               Keep and go to list
             </Button>
-            <Button color="red" onClick={onDelete} loading={deleting}>
+            <Button variant="danger" onClick={onDelete} loading={deleting}>
               Delete sidecar
             </Button>
           </Group>
@@ -104,7 +104,7 @@ export default function WaitingStep({ sidecar, onConnected, onGone, onDelete, on
       <Box className={classes.box} data-connected={connected || undefined} p="md">
         <Group wrap="nowrap" gap="md" align="center">
           {connected ? (
-            <ThemeIcon size={32} radius="xl" color="green" variant="light" flex="0 0 auto">
+            <ThemeIcon size={32} color="green" variant="light" flex="0 0 auto">
               <Check size={18} aria-hidden="true" />
             </ThemeIcon>
           ) : (
@@ -127,9 +127,8 @@ export default function WaitingStep({ sidecar, onConnected, onGone, onDelete, on
 
           {!connected && !gone && (
             <Button
+              variant="danger-light"
               size="sm"
-              color="red"
-              variant="light"
               leftSection={<X size={16} aria-hidden="true" />}
               onClick={() => setConfirmOpen(true)}
               flex="0 0 auto"

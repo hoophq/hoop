@@ -34,6 +34,7 @@ type recSession struct {
 	deny      map[string]string
 	hide      map[string]bool
 	held      map[string]bool
+	denyList  string
 	mask      func(string) (string, []string, int, error)
 	recordErr error
 	calls     []string
@@ -64,7 +65,25 @@ func (s *recSession) ToolCall(ctx context.Context, tool string, args []byte) dae
 	return daemon.MCPVerdict{Allowed: true}
 }
 
-func (s *recSession) Hidden(tool string) bool { return s.hide[tool] }
+func (s *recSession) Hidden(tool string) bool        { return s.hide[tool] }
+func (s *recSession) HiddenResource(uri string) bool { return s.hide[uri] }
+func (s *recSession) HiddenPrompt(name string) bool  { return s.hide[name] }
+func (s *recSession) HidesFrom(string) bool          { return len(s.hide) > 0 }
+
+// Request denies the method, or the URI or prompt it names, when deny holds
+// it.
+func (s *recSession) Request(_ context.Context, req daemon.MCPRequest) daemon.MCPVerdict {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, strings.TrimSpace(req.Method+" "+req.Name))
+	s.seen = append(s.seen, req.Name, string(req.Args))
+	for _, k := range []string{req.Method, req.Name} {
+		if rule, ok := s.deny[k]; ok && k != "" {
+			return daemon.MCPVerdict{Message: "not allowed", Rule: rule}
+		}
+	}
+	return daemon.MCPVerdict{Allowed: true}
+}
 
 func (s *recSession) ToolList(_ context.Context, tools []daemon.MCPToolInfo, hidden []string) daemon.MCPVerdict {
 	names := make([]string, 0, len(tools))
@@ -75,6 +94,9 @@ func (s *recSession) ToolList(_ context.Context, tools []daemon.MCPToolInfo, hid
 		s.seen = append(s.seen, tl.Name, tl.Description)
 	}
 	s.acts = append(s.acts, "tools/list:"+strings.Join(names, ",")+" hidden:"+strings.Join(hidden, ","))
+	if s.denyList != "" {
+		return daemon.MCPVerdict{Message: s.denyList}
+	}
 	return daemon.MCPVerdict{Allowed: true}
 }
 
@@ -136,6 +158,7 @@ type testLane struct {
 	deny      map[string]string
 	hide      map[string]bool
 	held      map[string]bool
+	denyList  string
 	mask      func(string) (string, []string, int, error)
 	recordErr error
 	sessions  []*recSession
@@ -146,7 +169,7 @@ func (l *testLane) open(_ context.Context, c daemon.MCPCaller) (daemon.MCPLaneSe
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.callers = append(l.callers, c)
-	s := &recSession{id: fmt.Sprintf("sidecar-%d", len(l.sessions)+1), deny: l.deny, hide: l.hide, held: l.held, mask: l.mask, recordErr: l.recordErr}
+	s := &recSession{id: fmt.Sprintf("sidecar-%d", len(l.sessions)+1), deny: l.deny, hide: l.hide, held: l.held, denyList: l.denyList, mask: l.mask, recordErr: l.recordErr}
 	l.sessions = append(l.sessions, s)
 	return s, nil
 }
@@ -353,6 +376,26 @@ func TestAHiddenToolIsAbsentFromTheCatalogAndRefused(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(acts, "\n"), "hidden:delete_customer") {
 		t.Fatalf("the catalog statement does not name the hidden tool: %v", acts)
+	}
+}
+
+// A tools/list a rule or OPA denies ends the MCP session and its sidecar
+// session.
+func TestADeniedCatalogEndsTheSession(t *testing.T) {
+	ln := &testLane{denyList: "deny word in a description"}
+	_, url := startLane(t, daemon.MCPGatewayConfig{}, ln.open)
+	c := &client{url: url}
+	c.init(t)
+	body := c.list(t)
+	if !strings.Contains(body, "-32010") || !strings.Contains(body, "tool catalog denied: deny word in a description") || strings.Contains(body, `"echo"`) {
+		t.Fatalf("denied catalog: %s", body)
+	}
+	waitFor(t, "the sidecar session to close", func() bool { _, _, closed := ln.session(0).snapshot(); return closed })
+	if _, acts, _ := ln.session(0).snapshot(); !strings.Contains(strings.Join(acts, "\n"), "mcp_session_killed") {
+		t.Fatalf("activities: %v", acts)
+	}
+	if code, _ := c.post(t, `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`); code != 404 {
+		t.Fatalf("message after the kill: %d, want 404", code)
 	}
 }
 
@@ -925,4 +968,36 @@ func TestARefusedRequestClosesItsConnection(t *testing.T) {
 	if _, err := r.ReadByte(); err != io.EOF {
 		t.Fatalf("the connection stayed open after a refusal: %v", err)
 	}
+}
+
+// The daemon reads a non-nil Addr as proof of the bind, and closes a lane a
+// reload gave up on: Addr is nil until Serve binds, and a Serve that runs
+// after Close binds nothing.
+func TestALaneClosedBeforeServeDoesNotBind(t *testing.T) {
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := probe.Addr().String()
+	probe.Close()
+
+	srv, err := mcpgateway.Build(daemon.MCPGatewayLane{Name: "u", Listen: addr,
+		Upstream: "http://127.0.0.1:1/mcp", Transport: daemon.MCPTransportStreamableHTTP})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := srv.Addr(); a != nil {
+		t.Fatalf("Addr = %v before Serve bound", a)
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Serve(context.Background()); err != nil {
+		t.Fatalf("Serve after Close = %v, want nil", err)
+	}
+	held, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("the closed lane holds its port: %v", err)
+	}
+	held.Close()
 }

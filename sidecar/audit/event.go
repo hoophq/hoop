@@ -150,7 +150,15 @@ type Event struct {
 
 	// Metadata carries deployment-specific fields.
 	Metadata map[string]string `json:"metadata,omitempty"`
+
+	// redactedMessage replaces Message under RedactStatements. SinkOptions
+	// clears it, so no sink stores or sends it.
+	redactedMessage string
 }
+
+// SetRedactedMessage sets the text a sink that redacts statements records in
+// place of Message. Empty keeps Message.
+func (ev *Event) SetRedactedMessage(msg string) { ev.redactedMessage = msg }
 
 // Sink persists events.
 //
@@ -334,6 +342,16 @@ const MetadataSSHEnvValue = "ssh.env_value"
 // WHAT was touched answers nothing. What a user typed or set is redacted,
 // because that is where the regulated values live.
 var contentMetadataKeys = []string{MetadataSSHEnvValue}
+
+// MetadataAITitle and MetadataAIExplanation carry the analyzer model's title
+// and reasoning. Both can quote the statement, so a sink that redacts
+// statements drops them.
+const (
+	MetadataAITitle       = "ai_title"
+	MetadataAIExplanation = "ai_explanation"
+)
+
+var proseMetadataKeys = []string{MetadataAITitle, MetadataAIExplanation}
 
 // MaskedEvent records that response data was rewritten.
 func MaskedEvent(s *session.Session, entities []string, count int) Event {

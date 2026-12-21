@@ -1,9 +1,22 @@
 // Constants and transforms for Live Data Masking rules.
 import { ENTITY_TYPES } from '@/pages/sidecarRuleVocabulary'
+import { maskingAgentBlockers } from '@/utils/ruleSupport'
 
 // Providers whose masking is driven by data-masking rules, so the org can be
 // sent straight into the create flow.
 export const RULE_DRIVEN_PROVIDERS = ['mspresidio', 'alcatraz']
+
+export const AGENT_PROVIDER_REQUIRED =
+  'Needs a rule-driven DLP provider (Microsoft Presidio or alcatraz). Sidecars mask without one.'
+
+// The analyzer confidence, in percent, a new rule's agent half starts at.
+export const NEW_RULE_THRESHOLD = 85
+
+// The agent's entity groups: one per named entity rule. Column rules are the sidecar's.
+export const agentEntities = (rules) =>
+  rules
+    .filter((r) => r.name.trim() !== '' && maskingAgentBlockers(r).length === 0)
+    .map((r) => ({ name: r.name.trim().toUpperCase(), entity_types: r.entities }))
 
 // Preset categories: key -> { text, values[] }
 export const PRESET_DEFINITIONS = {
@@ -136,6 +149,18 @@ export function getPresetValues(presetKey) {
   return PRESET_DEFINITIONS[presetKey]?.values ?? []
 }
 
+// Without agents, only what the sidecar detector loads. An entity the rule
+// already has stays listed, so it can still be removed.
+export const entityOptionsFor = (agents, selected = []) =>
+  agents ? ENTITY_OPTIONS : [...new Set([...ENTITY_TYPES, ...selected])].sort()
+
+// Without agents, only the presets the sidecar detector can fill whole: a
+// partial fill would read as no preset, and an empty one would clear the rule.
+export const presetOptionsFor = (agents) =>
+  agents
+    ? PRESET_OPTIONS
+    : PRESET_OPTIONS.filter((o) => getPresetValues(o.value).every((v) => ENTITY_TYPES.includes(v)))
+
 // The preset whose entities are exactly `entities`, for the quick-fill select.
 export function presetFor(entities) {
   const set = new Set(entities)
@@ -162,6 +187,25 @@ export function targetProtocols(targets, sidecars) {
     const lane = byId.get(t.sidecar_id)?.configuration?.listeners?.find((l) => l.name === t.listener_name)
     return (lane?.protocol ?? '').toLowerCase()
   })
+}
+
+// The rules a save sends, or the form error that stops it. A rule with only
+// custom entity types has no entity group: its one rule row stays blank, and
+// the API refuses a group with no entity types.
+export function rulesToSave(rules, customEntities) {
+  const half = customEntities.findIndex((c) => (c.name.trim() === '') !== (c.regex.trim() === ''))
+  if (half !== -1) return { error: `Custom entity ${half + 1} needs a name and a regex, or remove it.` }
+  const hasCustom = customEntities.some((c) => c.name.trim() !== '')
+  const unnamed = rules.findIndex((r) => r.name.trim() === '' && (r.entities.length > 0 || r.columns.length > 0))
+  if (unnamed !== -1) return { error: `Rule ${unnamed + 1} needs a name, or remove it.` }
+  const named = rules.filter((r) => r.name.trim() !== '')
+  if (named.length === 0 && !hasCustom) return { error: 'Give every rule a name, or remove it.' }
+  const empty = named.find((r) => (r.match === 'columns' ? r.columns : r.entities).length === 0)
+  if (empty) {
+    const what = empty.match === 'columns' ? 'a column' : 'an entity type'
+    return { error: `Rule ${rules.indexOf(empty) + 1} needs ${what}, or remove it.` }
+  }
+  return { rules: named }
 }
 
 export const MATCHES = [

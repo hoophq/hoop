@@ -43,17 +43,17 @@ runs:
 
     # GOPRIVATE keeps the private modules off proxy.golang.org and
     # sum.golang.org; the credential rewrite lets the direct fetch
-    # authenticate as the token. GOPRIVATE lists two entries because the
+    # authenticate as the token. GOPRIVATE lists explicit entries because the
     # pattern matches whole path elements, so libhoop does not cover
-    # libhoop-ica, and a hoophq/* glob would also send every public hoophq
-    # module around the proxy. sidecar/ica links libhoop-ica (the Citrix ICA
-    # engine), so the token must be able to read it.
+    # libhoop-ica or hoop-openshell, and a hoophq/* glob would also send every public
+    # hoophq module around the proxy. sidecar/ica links libhoop-ica and
+    # sidecar/openshell links hoop-openshell, so the token must be able to read them.
     - name: Authenticate private modules
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.token }}
       run: |
-        echo "GOPRIVATE=github.com/hoophq/libhoop,github.com/hoophq/libhoop-ica" >> "$GITHUB_ENV"
+        echo "GOPRIVATE=github.com/hoophq/libhoop,github.com/hoophq/libhoop-ica,github.com/hoophq/hoop-openshell" >> "$GITHUB_ENV"
         git config --global url."https://x-access-token:${GH_TOKEN}@github.com/hoophq/".insteadOf "https://github.com/hoophq/"
 
     # When this PR's branch is also open as a hoophq/libhoop PR, build against

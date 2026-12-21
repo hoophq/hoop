@@ -62,11 +62,11 @@ function AddLicenseModal({ opened, onClose }) {
     try {
       const serverInfo = await authService.getServerInfo()
       setServerInfo(serverInfo)
-      showSnackbar({ level: 'success', text: 'License updated successfully' })
+      showSnackbar({ level: 'success', text: 'License updated.' })
     } catch {
       showSnackbar({
         level: 'info',
-        text: 'License updated successfully',
+        text: 'License updated.',
         description: 'Reload the page to unlock Enterprise features.',
       })
     } finally {
@@ -94,11 +94,11 @@ function AddLicenseModal({ opened, onClose }) {
         />
 
         <Group justify="flex-end" gap="md">
-          <Button variant="subtle" color="gray" onClick={handleClose}>
+          <Button variant="subtle" onClick={handleClose}>
             Cancel
           </Button>
           <Button
-            variant="default"
+            variant="secondary"
             rightSection={<ExternalLink size={14} />}
             onClick={handleTalkToSales}
           >

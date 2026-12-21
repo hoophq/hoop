@@ -45,13 +45,17 @@ const FONT_SIZES = {
 const SIZE_DEFAULT = { size: 'md' }
 
 export const InputTheme = Input.extend({
-  classNames: { wrapper: classes.wrapper },
+  classNames: { wrapper: classes.wrapper, input: classes.input },
   defaultProps: SIZE_DEFAULT,
+  // Every field takes its corners from the theme, whatever `radius` a call
+  // site passes: Mantine writes that prop inline, and these vars run after it.
   vars: (_theme, props) => {
+    const radius = { '--input-radius': 'var(--hoop-field-radius)' }
     const fz = FONT_SIZES[props.size]
-    if (!fz) return { wrapper: {} }
+    if (!fz) return { wrapper: radius }
     return {
       wrapper: {
+        ...radius,
         '--input-height': `var(--hoop-control-height-${props.size})`,
         '--input-fz': fz,
         // Multiline inputs (MultiSelect, TagsInput, PillsInput, Textarea)
@@ -85,9 +89,9 @@ export const PillsInputTheme = PillsInput.extend({ defaultProps: SIZE_DEFAULT })
 // arrived with a 1px border and nothing to lift it off the form. Over a field
 // it overlaps, it read as part of the page rather than above it.
 //
-// `md` is the same step the app's three Menu call sites already pass by hand
-// (SourceMenu, ActionMenu, OriginSurvey). One extension here means no call
-// site has to remember it, and every floating surface in the app agrees.
+// `float` (src/theme.js) is the shadow Menu and Popover take too. One
+// extension here means no call site has to remember it, and every floating
+// surface in the app agrees.
 //
 // The transition is Mantine's own `fade` -- it already declares it -- given a
 // duration instead of the 0ms it ships with. 0ms means the panel is simply
@@ -100,7 +104,7 @@ export const PillsInputTheme = PillsInput.extend({ defaultProps: SIZE_DEFAULT })
 // extension would otherwise introduce.
 export const ComboboxTheme = Combobox.extend({
   defaultProps: {
-    shadow: 'md',
+    shadow: 'float',
     transitionProps: { transition: 'fade', duration: 120 },
   },
 })
@@ -109,6 +113,9 @@ export const ComboboxTheme = Combobox.extend({
 // to match the section headings they sit under. Four Create forms each carried
 // a private CSS-module copy of this rule before it moved here.
 export const InputWrapperTheme = Input.Wrapper.extend({
+  // A bare Input.Wrapper (around a SegmentedControl, a custom control) gets the
+  // field size too, so its description matches every other field's.
+  defaultProps: SIZE_DEFAULT,
   styles: { label: { fontWeight: 700 } },
   vars: (_theme, props) => {
     const fz = FONT_SIZES[props.size]

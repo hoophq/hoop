@@ -1,11 +1,13 @@
 import { useState } from 'react'
 import { Group, Image, Stack, Text } from '@mantine/core'
-import { ArrowRightFromLine, ArrowRightToLine, ChevronDown, ChevronRight, CirclePlus, Pencil, Search } from 'lucide-react'
+import { ArrowRightFromLine, ArrowRightToLine, ChevronDown, ChevronRight, Plus, Search } from 'lucide-react'
 import ActionIcon from '@/components/ActionIcon'
+import Tooltip from '@/components/Tooltip'
 import Badge from '@/components/Badge'
 import Button from '@/components/Button'
-import Table from '@/components/Table'
+import SimpleTable from '@/components/SimpleTable'
 import TextInput from '@/components/TextInput'
+import EmptyState from '@/layout/EmptyState'
 import { useConnectionIconGetter } from '@/utils/connectionIcons'
 import { protocolInfo } from '../config'
 import { listenerPolicies } from '../features'
@@ -42,8 +44,8 @@ function PoliciesCell({ listener, config, boundRules }) {
   const { features, inheritedOnly } = listenerPolicies(listener, config, boundRules)
   if (features.length > 0) return <FeaturePills compact features={features} />
   return (
-    <Text size="xs" fw={500} c="var(--hoop-text-faint)">
-      {inheritedOnly ? 'Inherited policy' : 'No policies configured'}
+    <Text size="sm" c="dimmed">
+      {inheritedOnly ? 'Inherited rules' : 'No rules'}
     </Text>
   )
 }
@@ -96,90 +98,93 @@ export default function ListenersTable({ sidecar, onAdd, onEdit }) {
   return (
     <Stack gap="md">
       <Group justify="space-between" align="center">
-        <Group gap="lgAlt" align="center">
-          <Group gap="smAlt" align="baseline">
-            <Text size="sm" fw={700}>
-              Listeners
-            </Text>
-            <Text size="xs" fw={500} c="var(--hoop-text-faint)">
-              {`${listeners.length} ${listeners.length === 1 ? 'Listener' : 'Listeners'}`}
-            </Text>
-          </Group>
-          {listeners.length > 0 && (
-            <TextInput
-              size="xs"
-              placeholder="Search Listeners"
-              aria-label="Search listeners"
-              leftSection={<Search size={16} aria-hidden="true" />}
-              value={query}
-              onChange={(e) => setQuery(e.currentTarget.value)}
-              w={200}
-            />
-          )}
+        <Group gap="sm" align="baseline">
+          {/* Same weight as the other sections of the card (Global settings, Features). */}
+          <Text fw={600}>Listeners</Text>
+          <Text size="sm" c="dimmed">
+            {`${listeners.length} ${listeners.length === 1 ? 'listener' : 'listeners'}`}
+          </Text>
         </Group>
-        {editable && (
-          <Button variant="light" size="xs" leftSection={<CirclePlus size={16} />} onClick={onAdd}>
-            Add Listener
+        {/* One create button: in the empty state while there are none. */}
+        {editable && listeners.length > 0 && (
+          <Button variant="secondary" size="sm" leftSection={<Plus size={16} />} onClick={onAdd}>
+            Add listener
           </Button>
         )}
       </Group>
 
+      {listeners.length > 0 && (
+        <TextInput
+          placeholder="Search listeners"
+          aria-label="Search listeners"
+          leftSection={<Search size={16} aria-hidden="true" />}
+          value={query}
+          onChange={(e) => setQuery(e.currentTarget.value)}
+          w={280}
+        />
+      )}
+
       {listeners.length === 0 ? (
-        <Text size="sm" c="dimmed">
-          {editable
-            ? 'No listeners yet. A sidecar needs at least one to start.'
-            : 'No listeners here. A connected sidecar reads them from its own config file.'}
-        </Text>
+        <EmptyState
+          compact
+          title="No listeners yet"
+          description={
+            editable
+              ? 'A Sidecar needs at least one listener to start.'
+              : 'A connected Sidecar reads its listeners from its own config file.'
+          }
+          action={editable ? { label: 'Add listener', onClick: onAdd } : undefined}
+        />
       ) : rows.length === 0 ? (
-        <Text size="sm" c="dimmed">
-          {`No listener matches "${query.trim()}".`}
-        </Text>
+        <EmptyState compact title="No listeners match your search" description="Try clearing the search above." />
       ) : (
-        <Table scrollable verticalSpacing="md">
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th aria-label="Expand" w={40} />
-              <Table.Th>Name</Table.Th>
-              <Table.Th>Protocol</Table.Th>
-              <Table.Th>Listen</Table.Th>
-              <Table.Th>Upstream</Table.Th>
-              <Table.Th>Policies</Table.Th>
-              {editable && <Table.Th aria-label="Actions" w={96} />}
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
+        <SimpleTable legacyStandalone scrollable>
+          <SimpleTable.Thead>
+            <SimpleTable.Tr>
+              <SimpleTable.Th aria-label="Expand" w={40} />
+              <SimpleTable.Th>Name</SimpleTable.Th>
+              <SimpleTable.Th>Protocol</SimpleTable.Th>
+              <SimpleTable.Th>Listen</SimpleTable.Th>
+              <SimpleTable.Th>Upstream</SimpleTable.Th>
+              <SimpleTable.Th>Policies</SimpleTable.Th>
+              {editable && <SimpleTable.Th aria-label="Actions" w={96} />}
+            </SimpleTable.Tr>
+          </SimpleTable.Thead>
+          <SimpleTable.Tbody>
             {/* An array of two rows, not a fragment, so both stay direct
                 children of Tbody (pages/Settings/AuditLogs does the same). */}
             {rows.map(({ listener, index, label }) => {
               const open = expanded.has(index)
               return [
-                <Table.Tr key={`${label}-${index}`}>
-                  <Table.Td>
-                    <ActionIcon
-                      variant="subtle"
-                      color="gray"
-                      onClick={() => toggle(index)}
-                      aria-expanded={open}
-                      aria-label={`${open ? 'Hide' : 'Show'} details for ${label}`}
-                    >
-                      {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                    </ActionIcon>
-                  </Table.Td>
-                  <Table.Td miw={140}>
+                <SimpleTable.Tr key={`${label}-${index}`}>
+                  <SimpleTable.Td>
+                    <Tooltip label={`${open ? 'Hide' : 'Show'} details for ${label}`}>
+                      <ActionIcon
+                        variant="subtle"
+                        color="gray"
+                        onClick={() => toggle(index)}
+                        aria-expanded={open}
+                        aria-label={`${open ? 'Hide' : 'Show'} details for ${label}`}
+                      >
+                        {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                      </ActionIcon>
+                    </Tooltip>
+                  </SimpleTable.Td>
+                  <SimpleTable.Td miw={140}>
                     {/* An unnamed lane shows the name the daemon gives it, so
                         the row matches its own audit rows and log lines. */}
                     <Text size="sm" fw={600} c={listener.name ? undefined : 'dimmed'}>
                       {label}
                     </Text>
-                  </Table.Td>
-                  <Table.Td miw={140}>
+                  </SimpleTable.Td>
+                  <SimpleTable.Td miw={140}>
                     <ProtocolChip protocol={listener.protocol} getIcon={getIcon} />
-                  </Table.Td>
+                  </SimpleTable.Td>
                   {/* A floor, not a cap: past it the whole table scrolls. */}
-                  <Table.Td miw={170}>
+                  <SimpleTable.Td miw={170}>
                     <AddressChip value={listener.listen} inbound />
-                  </Table.Td>
-                  <Table.Td miw={200}>
+                  </SimpleTable.Td>
+                  <SimpleTable.Td miw={200}>
                     <Group gap="xs" wrap="nowrap">
                       <AddressChip value={listener.upstream} />
                       {/* A lane that accepts any upstream certificate must not look like one that checks. */}
@@ -189,34 +194,29 @@ export default function ListenersTable({ sidecar, onAdd, onEdit }) {
                         </Badge>
                       )}
                     </Group>
-                  </Table.Td>
-                  <Table.Td miw={150}>
+                  </SimpleTable.Td>
+                  <SimpleTable.Td miw={150}>
                     <PoliciesCell listener={listener} config={config} boundRules={sidecar.bound_rules} />
-                  </Table.Td>
+                  </SimpleTable.Td>
                   {editable && (
-                    <Table.Td>
-                      <Button
-                        variant="subtle"
-                        size="compact-sm"
-                        leftSection={<Pencil size={14} />}
-                        onClick={() => onEdit(index)}
-                      >
+                    <SimpleTable.Td>
+                      <Button variant="secondary" size="sm" onClick={() => onEdit(index)}>
                         Edit
                       </Button>
-                    </Table.Td>
+                    </SimpleTable.Td>
                   )}
-                </Table.Tr>,
+                </SimpleTable.Tr>,
                 open && (
-                  <Table.Tr key={`${label}-${index}-details`}>
-                    <Table.Td colSpan={columnCount} p={0}>
-                      <FeatureRules flush sidecar={sidecar} listener={listener} editable={editable} />
-                    </Table.Td>
-                  </Table.Tr>
+                  <SimpleTable.Tr key={`${label}-${index}-details`}>
+                    <SimpleTable.Td colSpan={columnCount} p={0}>
+                      <FeatureRules sidecar={sidecar} listener={listener} editable={editable} />
+                    </SimpleTable.Td>
+                  </SimpleTable.Tr>
                 ),
               ]
             })}
-          </Table.Tbody>
-        </Table>
+          </SimpleTable.Tbody>
+        </SimpleTable>
       )}
     </Stack>
   )
