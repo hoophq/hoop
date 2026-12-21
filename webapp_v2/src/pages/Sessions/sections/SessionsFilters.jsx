@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { Group } from '@mantine/core'
-import { Blocks, CheckCheck, CircleDot, Rotate3d, Search, Ticket, User } from 'lucide-react'
+import { Blocks, Calendar, CheckCheck, CircleDot, Rotate3d, Search, Ticket, User } from 'lucide-react'
 import AsyncValueFilter from '@/components/AsyncValueFilter'
 import Button from '@/components/Button'
-import DatePickerInput from '@/components/DatePickerInput'
+import DateRangeFilter from '@/components/DateRangeFilter'
 import TextInput from '@/components/TextInput'
 import ValueFilter from '@/components/ValueFilter'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
@@ -109,16 +109,12 @@ export default function SessionsFilters({ filters, setFilters, users, clear }) {
         onSelect={(label) => setFilters({ 'review.status': APPROVALS[label] })}
         onClear={() => setFilters({ 'review.status': '' })}
       />
-      <DatePickerInput
-        type="range"
-        placeholder="Period"
-        aria-label="Period"
-        w={240}
+      <DateRangeFilter
+        icon={Calendar}
+        label="Period"
         value={[isoToDay(filters.start_date), isoToDay(filters.end_date)]}
-        onChange={([start, end]) => {
-          if (start && !end) return
-          setFilters({ start_date: dayToIso(start, false) ?? '', end_date: dayToIso(end, true) ?? '' })
-        }}
+        onChange={([start, end]) => setFilters({ start_date: dayToIso(start, false), end_date: dayToIso(end, true) })}
+        onClear={() => setFilters({ start_date: '', end_date: '' })}
       />
       <SubmitField
         key={`jira:${filters.jira_issue_key ?? ''}`}

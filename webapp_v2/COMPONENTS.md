@@ -928,6 +928,17 @@ import TagsInput from '@/components/TagsInput'
 
 ---
 
+### `DateRangeFilter`
+The `ValueFilter` trigger for a date range: it opens a range calendar and shows the picked days (`DD/MM/YYYY - DD/MM/YYYY`). `value` is `[start, end]` as `YYYY-MM-DD` or null; `onChange` gets a complete range only, the first click is held until the second.
+
+```jsx
+import DateRangeFilter from '@/components/DateRangeFilter'
+
+<DateRangeFilter icon={Calendar} label="Period" value={[start, end]} onChange={setRange} onClear={() => setRange([null, null])} />
+```
+
+---
+
 ### `AsyncValueFilter`
 Async counterpart of `ValueFilter` for **paginated, server-searched** option sources (e.g. orgs with thousands of connections). Same trigger/skeleton, but the option list is fed page-by-page and infinite-scrolls (Mantine `useIntersection` sentinel). Presentational/controlled — pair it with a data hook like `usePaginatedConnections`. `onSelect` receives the full option object. An option may carry an optional `iconUrl`, rendered as a 16px image before its label — that is how the Resource Role filter shows connection-type icons.
 ```jsx
