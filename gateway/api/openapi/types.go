@@ -386,6 +386,44 @@ type SidecarUpdateRequest struct {
 	Configuration json.RawMessage `json:"configuration" binding:"required" swaggertype:"object"`
 }
 
+// SidecarYAMLResponse is the configuration Hoop stores for a sidecar, as
+// YAML, and the revision a save names.
+type SidecarYAMLResponse struct {
+	// The stored configuration written as YAML by the sidecar's renderer. It
+	// has no comments and no anchors: Hoop keeps the configuration as data.
+	YAML string `json:"yaml" example:"listeners:\n  - name: pg-prod\n    protocol: postgres\n"`
+	// Names the stored configuration. A save sends it back, and is refused
+	// with 409 when the configuration changed since.
+	Revision string `json:"revision" example:"4c3f0e5a9b1d2c7e8f6a5b4c3d2e1f00"`
+}
+
+type SidecarYAMLRequest struct {
+	// The configuration as YAML, at most 1 MiB. Keys that start with "x-"
+	// are dropped and anchors are resolved, as the sidecar reads its file.
+	YAML string `json:"yaml" example:"listeners:\n  - name: pg-prod\n    protocol: postgres\n"`
+	// The revision GET /sidecars/{nameOrID}/configuration/yaml answered.
+	Revision string `json:"revision" binding:"required" example:"4c3f0e5a9b1d2c7e8f6a5b4c3d2e1f00"`
+}
+
+type SidecarYAMLCheckRequest struct {
+	// The configuration as YAML, at most 1 MiB.
+	YAML string `json:"yaml" example:"listeners:\n  - name: pg-prod\n    protocol: postgres\n"`
+}
+
+type SidecarYAMLCheckResponse struct {
+	// Each problem a save of this YAML would be refused for, as the save
+	// answers it. Empty when there is none.
+	Problems []string `json:"problems" example:"pg-prod: max_conns -2 is below -1"`
+}
+
+// SidecarYAMLConflict refuses a save made against a configuration that
+// changed since it was loaded.
+type SidecarYAMLConflict struct {
+	Message string `json:"message" example:"the configuration changed since it was loaded; load it again and apply the change to it"`
+	// The revision Hoop stores now.
+	Revision string `json:"revision" example:"9a8b7c6d5e4f30211203f4e5d6c7b8a9"`
+}
+
 type SidecarPatchRequest struct {
 	// A partial daemon configuration. Only the keys present are updated; the
 	// rest of the stored document is left unchanged. load_from_disk false

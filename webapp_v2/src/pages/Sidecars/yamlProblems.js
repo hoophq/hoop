@@ -5,7 +5,8 @@
 // Four rules, first match wins:
 //   1. a YAML syntax error names its line ("yaml: line 7: ...");
 //   2. an unknown key goes to the first line that sets that key;
-//   3. a problem that starts with a listener's name goes to that listener's
+//   3. a problem that starts with a listener's name, bare ("pg: ...") or as
+//      the gateway quotes it ('listener "pg": ...'), goes to that listener's
 //      `name:` line;
 //   4. anything else has no line and shows above the text.
 
@@ -78,7 +79,12 @@ export function placeProblems(text, problems) {
       // The longest name first, so "pg-replica" is not read as "pg".
       const owner = [...names.keys()]
         .sort((a, b) => b.length - a.length)
-        .find((name) => message.startsWith(`${name}:`) || message.startsWith(`${name} `))
+        .find(
+          (name) =>
+            message.startsWith(`${name}:`) ||
+            message.startsWith(`${name} `) ||
+            message.startsWith(`listener "${name}"`),
+        )
       if (owner) line = names.get(owner)
     }
     if (line && line >= 1 && line <= lines.length) lined.push({ line, message })

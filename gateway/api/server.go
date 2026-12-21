@@ -349,6 +349,25 @@ func (api *Api) buildSidecarRoutes(r *apiroutes.Router) {
 		api.AuditMiddleware(),
 		api.TrackRequest(analytics.EventUpdateSidecar),
 		apisidecar.Patch)
+	// The YAML editor (experimental.sidecar_config_editor). The save counts
+	// as an update, as PUT does. The check stores nothing and runs after
+	// each pause in typing, so it is neither audited nor counted: the audit
+	// middleware would store every text typed.
+	r.GET("/sidecars/:nameOrID/configuration/yaml",
+		apiroutes.AdminOnlyAccessRole,
+		r.AuthMiddleware,
+		api.AuditMiddleware(),
+		apisidecar.GetYAML)
+	r.PUT("/sidecars/:nameOrID/configuration/yaml",
+		apiroutes.AdminOnlyAccessRole,
+		r.AuthMiddleware,
+		api.AuditMiddleware(),
+		api.TrackRequest(analytics.EventUpdateSidecar),
+		apisidecar.PutYAML)
+	r.POST("/sidecars/:nameOrID/configuration/check",
+		apiroutes.AdminOnlyAccessRole,
+		r.AuthMiddleware,
+		apisidecar.CheckYAML)
 	r.DELETE("/sidecars/:nameOrID",
 		apiroutes.AdminOnlyAccessRole,
 		r.AuthMiddleware,

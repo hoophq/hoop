@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/hoophq/hoop/common/featureflag"
 	"github.com/hoophq/hoop/common/log"
+	"github.com/hoophq/hoop/gateway/analytics"
 	"github.com/hoophq/hoop/gateway/api/apiroutes"
 	"github.com/hoophq/hoop/gateway/api/httputils"
 	"github.com/hoophq/hoop/gateway/api/openapi"
@@ -71,6 +72,48 @@ func recordHandshake(sc *models.Sidecar, req openapi.SidecarHandshakeRequest, se
 	if firstCheckIn {
 		liveevents.Publish(sc.OrgID, liveevents.Event{Type: liveevents.SidecarCheckedIn, ID: sc.ID})
 	}
+}
+
+// refusedRevision is the served revision a handshake reports refused for
+// the first time, or "" when it reports no new refusal. prev is the row as
+// it was before this handshake recorded.
+//
+// A sidecar reports "refused" on each heartbeat while it keeps the old
+// document, so only the first report of a document counts: the stored
+// outcome was not refused yet, or the document was served at the last
+// check-in (RecordSidecarHandshake sets served_revision_at and last_seen_at
+// to the same NOW when the served revision changes). Pods that share one
+// sidecar row check in apart, so a refusal can count again when another
+// pod checks in right after a new document was served.
+func refusedRevision(prev *models.Sidecar, lastOutcome string) string {
+	served := derefOrEmpty(prev.ServedRevision)
+	if lastOutcome != "refused" || served == "" {
+		return ""
+	}
+	if derefOrEmpty(prev.LastOutcome) == "refused" {
+		newDocument := prev.ServedRevisionAt != nil && prev.LastSeenAt != nil &&
+			prev.ServedRevisionAt.Equal(*prev.LastSeenAt)
+		if !newDocument {
+			return ""
+		}
+	}
+	return served
+}
+
+// trackRefusal counts a document a sidecar refused, once per document
+// (refusedRevision). TrackEvent: the handshake carries no user.
+func trackRefusal(prev *models.Sidecar, lastOutcome string) {
+	revision := refusedRevision(prev, lastOutcome)
+	if revision == "" {
+		return
+	}
+	trackClient := analytics.New()
+	defer trackClient.Close()
+	trackClient.TrackEvent(analytics.EventSidecarConfigRefused, map[string]any{
+		"org-id":     prev.OrgID,
+		"sidecar-id": prev.ID,
+		"revision":   revision,
+	})
 }
 
 // refuseOverCap answers 422 when a configuration authors more rules than the
@@ -182,6 +225,29 @@ func bindDefaults(prev *models.SidecarConfiguration, licenseData json.RawMessage
 // An over-cap document and a broken binding are the admin's to fix and read
 // 422; a check that could not run is ours and reads 500.
 func answerSidecarWrite(c *gin.Context, err error) {
+	refusal := sidecarWriteRefusal(err)
+	switch {
+	case refusal.status == http.StatusInternalServerError:
+		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed writing sidecar configuration")
+	case refusal.problems != nil:
+		c.JSON(refusal.status, openapi.SidecarConfigError{Message: refusal.message, Problems: refusal.problems})
+	default:
+		c.JSON(refusal.status, gin.H{"message": refusal.message})
+	}
+}
+
+// writeRefusal is how a refused write answers: its status, its message, and
+// the sidecar's own problems when its validation refused it.
+type writeRefusal struct {
+	status   int
+	message  string
+	problems []string
+}
+
+// sidecarWriteRefusal classifies what writeSidecarConfiguration refused. The
+// YAML check reads the same classification, so a text it passes is a text
+// the save stores, and a problem it lists is the one the save answers.
+func sidecarWriteRefusal(err error) writeRefusal {
 	var overCap services.ErrSidecarConfigOverCap
 	var broken services.ErrSidecarBindingBroken
 	var configInvalid services.ErrSidecarConfigInvalid
@@ -192,35 +258,42 @@ func answerSidecarWrite(c *gin.Context, err error) {
 	var inUse models.ErrSidecarConnectionInUse
 	var importInvalid services.ErrImportedRuleInvalid
 	var unusable errReportUnusable
+	unprocessable := func(e error) writeRefusal {
+		return writeRefusal{status: http.StatusUnprocessableEntity, message: e.Error()}
+	}
 	switch {
 	case errors.Is(err, models.ErrNotFound):
-		c.JSON(http.StatusNotFound, gin.H{"message": "sidecar not found"})
+		return writeRefusal{status: http.StatusNotFound, message: "sidecar not found"}
 	case errors.As(err, &importInvalid):
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": importInvalid.Error()})
+		return unprocessable(importInvalid)
 	case errors.As(err, &unusable):
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": unusable.Error()})
+		return unprocessable(unusable)
 	case errors.Is(err, services.ErrImportedRuleConflict):
-		c.JSON(http.StatusConflict, gin.H{"message": services.ErrImportedRuleConflict.Error()})
+		return writeRefusal{status: http.StatusConflict, message: services.ErrImportedRuleConflict.Error()}
 	case errors.As(err, &configInvalid):
-		c.JSON(http.StatusUnprocessableEntity, openapi.SidecarConfigError{Message: configInvalid.Error(), Problems: configInvalid.Problems})
+		problems := configInvalid.Problems
+		if problems == nil {
+			problems = []string{}
+		}
+		return writeRefusal{status: http.StatusUnprocessableEntity, message: configInvalid.Error(), problems: problems}
 	case errors.As(err, &overCap):
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": overCap.Error()})
+		return unprocessable(overCap)
 	case errors.As(err, &broken):
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": broken.Error()})
+		return unprocessable(broken)
 	case errors.As(err, &missing):
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": missing.Error()})
+		return unprocessable(missing)
 	case errors.As(err, &invalid):
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": invalid.Error()})
+		return unprocessable(invalid)
 	case errors.Is(err, errSwitchNeedsPatch):
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": err.Error()})
+		return unprocessable(err)
 	case errors.As(err, &unmirrored):
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": unmirrored.Error()})
+		return unprocessable(unmirrored)
 	case errors.As(err, &nameTaken):
-		c.JSON(http.StatusConflict, gin.H{"message": nameTaken.Error()})
+		return writeRefusal{status: http.StatusConflict, message: nameTaken.Error()}
 	case errors.As(err, &inUse):
-		c.JSON(http.StatusConflict, gin.H{"message": inUse.Error()})
+		return writeRefusal{status: http.StatusConflict, message: inUse.Error()}
 	default:
-		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed writing sidecar configuration")
+		return writeRefusal{status: http.StatusInternalServerError, message: err.Error()}
 	}
 }
 
@@ -506,13 +579,9 @@ func Put(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
 		return
 	}
-	cfg, err := services.ParseSidecarConfiguration(req.Configuration)
+	cfg, err := decodeDocument(req.Configuration)
 	if err != nil {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": err.Error()})
-		return
-	}
-	if cfg.License != "" {
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": licenseIsNotASidecarKey})
 		return
 	}
 	licenseData, err := models.GetOrgLicenseData(models.DB, ctx.OrgID)
@@ -520,40 +589,70 @@ func Put(c *gin.Context) {
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed reading the organization license")
 		return
 	}
-	item, err := writeSidecarConfiguration(models.DB, licenseData, func(tx *gorm.DB) (*models.Sidecar, sidecarRules, error) {
+	item, err := replaceConfiguration(models.DB, ctx.OrgID, c.Param("nameOrID"), cfg, licenseData, nil)
+	if err != nil {
+		answerSidecarWrite(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, writtenResponse(ctx.OrgID, item))
+}
+
+// decodeDocument is the decode a full replace runs before it writes: the
+// strict decode, and no license.
+func decodeDocument(raw json.RawMessage) (daemon.Config, error) {
+	cfg, err := services.ParseSidecarConfiguration(raw)
+	if err != nil {
+		return cfg, err
+	}
+	if cfg.License != "" {
+		return cfg, errors.New(licenseIsNotASidecarKey)
+	}
+	return cfg, nil
+}
+
+// replaceConfiguration is the write of a full replace: cfg replaces the
+// stored document, through writeSidecarConfiguration's checks, and a
+// listener it adds gets its protocol's defaults. PUT /sidecars/:nameOrID and
+// the YAML editor both write through it, and the YAML check runs it in a
+// transaction it rolls back. guard, when set, runs on the locked row before
+// the write, and its error refuses it.
+func replaceConfiguration(db *gorm.DB, orgID, nameOrID string, cfg daemon.Config, licenseData json.RawMessage,
+	guard func(current *models.Sidecar) error) (*models.Sidecar, error) {
+	return writeSidecarConfiguration(db, licenseData, func(tx *gorm.DB) (*models.Sidecar, sidecarRules, error) {
 		// Locked, so two owner switches cannot both read the old mode and
 		// each skip the half of the switch the other one did.
-		current, err := models.GetSidecarByNameOrIDForUpdate(tx, ctx.OrgID, c.Param("nameOrID"))
+		current, err := models.GetSidecarByNameOrIDForUpdate(tx, orgID, nameOrID)
 		if err != nil {
 			return nil, nil, err
+		}
+		if guard != nil {
+			if err := guard(current); err != nil {
+				return nil, nil, err
+			}
 		}
 		// The owner switch deletes rules and resets documents, which a full
 		// replace would do without saying so. PATCH does it and reports it.
 		if usesConfigFile(current.Configuration) != usesConfigFile(models.SidecarConfiguration(cfg)) {
 			return nil, nil, errSwitchNeedsPatch
 		}
-		sc, err := models.UpdateSidecarConfiguration(tx, ctx.OrgID,
-			c.Param("nameOrID"), models.SidecarConfiguration(cfg))
+		sc, err := models.UpdateSidecarConfiguration(tx, orgID, nameOrID, models.SidecarConfiguration(cfg))
 		if err != nil {
 			return nil, nil, err
 		}
 		// A listener this write added gets its protocol's defaults.
 		return sc, bindDefaults(&current.Configuration, licenseData), nil
 	})
-	if err != nil {
-		answerSidecarWrite(c, err)
-		return
-	}
-	// With its bindings and runtime columns, as Get answers: the page replaces
-	// its record with this, and the owner-switch dialog reads it. The write
-	// returns only the configuration columns.
-	if full, err := models.GetSidecarByNameOrID(models.DB, ctx.OrgID, item.ID); err == nil {
+}
+
+// writtenResponse is what a write answers: the sidecar with its bindings and
+// runtime columns, as Get answers. The page replaces its record with this,
+// and the owner-switch dialog reads it. The write returns only the
+// configuration columns.
+func writtenResponse(orgID string, item *models.Sidecar) openapi.SidecarResponse {
+	if full, err := models.GetSidecarByNameOrID(models.DB, orgID, item.ID); err == nil {
 		item = full
 	}
-	resp := toResponse(*item)
-	bindings, bindingsRead := bindingsBySidecar(ctx.OrgID, item.ID)
-	setBoundRules(&resp, bindings, bindingsRead)
-	c.JSON(http.StatusOK, resp)
+	return Response(orgID, *item)
 }
 
 // Patch Sidecar Configuration
@@ -787,6 +886,7 @@ func Handshake(c *gin.Context) {
 		return
 	}
 	recordHandshake(sidecar, req, served.revision, capabilities)
+	trackRefusal(sidecar, req.LastOutcome)
 	c.Header(licenseManagedHeader, "true")
 	c.Header(daemon.ConfigRevisionHeader, served.revision)
 	offerSessionEvents(c, sidecar)

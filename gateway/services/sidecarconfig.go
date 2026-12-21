@@ -472,7 +472,9 @@ func CheckComposedSidecarConfiguration(db *gorm.DB, sc *models.Sidecar) error {
 		return err
 	}
 	if err := validateComposedMasks(composed); err != nil {
-		return ErrSidecarBindingBroken{Reason: err.Error()}
+		var problems maskProblems
+		errors.As(err, &problems)
+		return ErrSidecarBindingBroken{Reason: err.Error(), Problems: problems}
 	}
 	return CheckSidecarCapabilities(sc, composed)
 }
@@ -549,10 +551,16 @@ func validateComposedMasks(cfg daemon.Config) error {
 		}
 	}
 	if len(problems) > 0 {
-		return errors.New(strings.Join(problems, "; "))
+		return maskProblems(problems)
 	}
 	return nil
 }
+
+// maskProblems is validateComposedMasks's refusal: one problem per rule, each
+// starting with its listener, joined as one message.
+type maskProblems []string
+
+func (p maskProblems) Error() string { return strings.Join(p, "; ") }
 
 // effectiveMask is the block a lane runs, as the daemon resolves it: the
 // lane's own when it sets `rules` (an explicit `enabled: false` is `rules:

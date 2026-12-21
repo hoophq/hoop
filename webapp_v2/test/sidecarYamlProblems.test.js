@@ -57,6 +57,12 @@ describe('placeProblems', () => {
     expect(lined).toEqual([{ line: 13, message: 'billing: max_conns -2 is below -1' }])
   })
 
+  it('reads the listener name the gateway quotes', () => {
+    const message = 'listener "pg-prod": entity "EMAIL_ADDRESS" is masked by both "a" and "b"'
+    const { lined } = placeProblems(RENDERED, [message])
+    expect(lined).toEqual([{ line: 7, message }])
+  })
+
   it('prefers the longest listener name', () => {
     const text = 'listeners:\n  - name: pg\n  - name: pg-replica\n'
     const { lined } = placeProblems(text, ['pg-replica: upstream is required'])
