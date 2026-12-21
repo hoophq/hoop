@@ -38,7 +38,7 @@ if [[ -n "${HOOP_CREDENTIALS_FILE:-}" ]]; then
     # private key. Catch it here rather than at startup.
     mode=$(stat -f '%Lp' "$HOOP_CREDENTIALS_FILE" 2>/dev/null || stat -c '%a' "$HOOP_CREDENTIALS_FILE")
     if [[ "${mode: -2}" != "00" ]]; then
-        die "credential file is mode $mode; the relay refuses anything readable by group or other.
+        die "credential file is mode $mode; keep it readable by its owner only.
        chmod 600 $HOOP_CREDENTIALS_FILE"
     fi
     ok "credential file $HOOP_CREDENTIALS_FILE is mode $mode"

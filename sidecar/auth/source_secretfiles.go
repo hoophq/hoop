@@ -71,8 +71,8 @@ func (s *secretFilesSource) Credential(_ context.Context, e daemon.CredentialEnt
 }
 
 // read returns a file's content with surrounding whitespace removed, the
-// newline an editor or `echo` leaves above all. secret refuses a mode that
-// lets group or other read it. Symlinks are followed on both the directory
+// newline an editor or `echo` leaves above all. secret refuses a mode wider
+// than owner and group read. Symlinks are followed on both the directory
 // and the file, and the file has to land inside the directory: a Kubernetes
 // mount links through ..data inside the directory, which passes; a link
 // that leaves it reads a file the block never put in reach, and is refused.
@@ -112,8 +112,8 @@ func readSecretFile(path string, secret bool) (string, error) {
 		return "", fmt.Errorf("%s is a directory", path)
 	}
 	if secret {
-		if mode := info.Mode().Perm(); mode&0o077 != 0 {
-			return "", fmt.Errorf("%s is readable by group or other (mode %04o); mount it 0400", path, mode)
+		if err := privateMode(path, info.Mode()); err != nil {
+			return "", err
 		}
 	}
 	raw, err := io.ReadAll(io.LimitReader(fh, maxSecretFileBytes+1))
@@ -124,4 +124,14 @@ func readSecretFile(path string, secret bool) (string, error) {
 		return "", fmt.Errorf("%s holds more than %d bytes", path, maxSecretFileBytes)
 	}
 	return string(bytes.TrimSpace(raw)), nil
+}
+
+// privateMode refuses a secret file group can write or run, or other can
+// reach. Group read passes: a Kubernetes fsGroup adds it to a 0400 file.
+func privateMode(path string, mode os.FileMode) error {
+	if perm := mode.Perm(); perm&0o037 != 0 {
+		return fmt.Errorf("%s is writable or executable by group, or open to other (mode %04o); mount it 0400 or 0440", path, perm)
+	}
+
+	return nil
 }

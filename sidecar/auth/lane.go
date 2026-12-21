@@ -32,7 +32,9 @@ type laneAuth struct {
 	// certProblem is why a certificate credential cannot be offered on this
 	// lane; empty when it can.
 	certProblem string
-	log         *slog.Logger
+	// needsUser is set on a lane that logs in once, with a user.
+	needsUser bool
+	log       *slog.Logger
 }
 
 // buildLaneAuth builds a lane's upstream login. Every error is a config
@@ -56,6 +58,7 @@ func buildLaneAuth(lc daemon.ListenerConfig, name string, deps daemon.AuthDeps,
 		rules:       lc.Credentials.Select.Rules,
 		context:     lc.Context,
 		certProblem: lc.CertificateProblem(),
+		needsUser:   !lc.SwapsPerRequest(),
 		log:         laneLog,
 	}
 	for _, e := range lc.Credentials.Pool {
@@ -91,6 +94,16 @@ func (a *laneAuth) Credential(ctx context.Context) (daemon.Credential, error) {
 
 	if cred.Cert != nil && a.certProblem != "" {
 		return a.refuse("credential", fmt.Errorf("credential %q: %s", entry.Name, a.certProblem))
+	}
+
+	// An http lane offers the certificate when it dials and selects again
+	// per request: a second entry would ride this one's TLS identity.
+	if cred.Cert != nil && a.proto == inspect.HTTP && len(a.pool) > 1 {
+		return a.refuse("credential", fmt.Errorf("credential %q: a certificate credential must be the only entry of an http pool, which holds %d", entry.Name, len(a.pool)))
+	}
+
+	if a.needsUser && cred.User == "" && cred.Cert == nil && cred.GSS == nil {
+		return a.refuse("credential", fmt.Errorf("credential %q: the credential holds no user (user or user_key), and a %s listener logs in with one", entry.Name, a.proto))
 	}
 
 	cred.Name = entry.Name
@@ -207,16 +220,85 @@ func messageOr(msg, fallback string) string {
 	return msg
 }
 
+// The parts of the boundary pattern, each a regexp fragment under (?is).
+const (
+	// blank holds the control characters too: T-SQL reads them as white space.
+	blank       = `[\x00-\x20]`
+	dashComment = `--[^\r\n]*[\r\n]`
+	hashComment = `#[^\r\n]*[\r\n]`
+	// blockComment is loose on purpose: it also spans a nested comment.
+	blockComment = `/\*.*?\*/`
+	// execComment is either end of a MySQL executable comment: the server
+	// runs what is between them.
+	execComment = `/\*m?!\d*|\*/`
+)
+
+// oneOf is the regexp that matches any one of the parts.
+func oneOf(parts []string) string {
+	return `(?:` + strings.Join(parts, `|`) + `)`
+}
+
+// boundaryPattern is the text a dialect refuses: a statement that starts
+// with a role switch, through leading comments, or a switch the dialect
+// accepts in any position.
+func boundaryPattern(proto inspect.Protocol) string {
+	comments := []string{dashComment, blockComment}
+
+	switch proto {
+	case inspect.MySQL:
+		comments = append(comments, hashComment, execComment)
+	case inspect.ClickHouse:
+		comments = append(comments, hashComment)
+	}
+
+	// filler is what the dialect skips. gap parts two keywords, and skip
+	// is a gap that may be empty.
+	filler := oneOf(append(comments, blank))
+	gap := filler + `+`
+	skip := filler + `*`
+
+	// SET [scope] setting, and RESET setting.
+	scopes := []string{`local`, `session`}
+	settings := []string{`role\b`, `session` + gap + `authorization\b`}
+
+	starts := []string{`exec(?:ute)?` + gap + `as\b`, `revert\b`}
+
+	var anywhere []string
+
+	switch proto {
+	case inspect.Postgres:
+		// Both are also plain settings: SET "role" TO x, set_config('role', ...).
+		names := `(?:role|session_authorization)`
+		settings = append(settings, `session_authorization\b`, `"`+names+`"`)
+		anywhere = append(anywhere, `\bset_config"?`+skip+`\(`+skip+`'`+names+`'`)
+	case inspect.MySQL, inspect.ClickHouse:
+		scopes = append(scopes, `default`)
+	case inspect.MSSQL:
+		// The codec passes a whole batch as one text, so a switch after
+		// the first statement is matched too.
+		starts = append(starts, `setuser\b`)
+		anywhere = append(anywhere,
+			`\bexec(?:ute)?`+gap+`as`+gap+`(?:login|user)`+skip+`=`,
+			`[^\w.@#$]setuser`+skip+`n?'`)
+	}
+
+	scope := `(?:` + oneOf(scopes) + gap + `)?`
+	starts = append(starts, `(?:set|reset)`+gap+scope+oneOf(settings))
+
+	return `(?is)` + oneOf(append(anywhere, `^`+skip+oneOf(starts)))
+}
+
 // credentialBoundaryRule is the guardrail every pooled SQL lane runs ahead
 // of its own: under a swapped credential the database role is the sidecar's
 // choice, and a statement that switches it would hand the client a role
-// nobody mapped. Anchored at the statement start, through leading comments,
-// so a column named revert is not a match.
-var credentialBoundaryRule = policy.Rule{
-	Name:    "credential_boundary",
-	Type:    policy.MatchPattern,
-	Pattern: `(?is)^\s*(?:(?:--[^\n]*\n|/\*.*?\*/)\s*)*(?:set\s+(?:local\s+|session\s+)?role\b|reset\s+role\b|set\s+session\s+authorization\b|execute\s+as\b|revert\b)`,
-	Message: "this listener logs in with a credential of its own; changing the session's role or authorization is not permitted",
+// nobody mapped. It matches text, best effort: dynamic SQL passes it.
+func credentialBoundaryRule(proto inspect.Protocol) policy.Rule {
+	return policy.Rule{
+		Name:    "credential_boundary",
+		Type:    policy.MatchPattern,
+		Pattern: boundaryPattern(proto),
+		Message: "this listener logs in with a credential of its own; changing the session's role or authorization is not permitted",
+	}
 }
 
 // credentialBoundary prepends the boundary rule to a pooled lane's policy,
@@ -228,10 +310,10 @@ func credentialBoundary(pol policy.Evaluator, proto inspect.Protocol) policy.Eva
 	default:
 		return pol
 	}
-	rules, err := policy.NewRules([]policy.Rule{credentialBoundaryRule})
+	rules, err := policy.NewRules([]policy.Rule{credentialBoundaryRule(proto)})
 	if err != nil {
-		// The pattern is a constant; a compile failure is a programmer
-		// error, not a config one.
+		// The pattern is built from constants; a compile failure is a
+		// programmer error, not a config one.
 		panic("sidecar/auth: credential boundary rule: " + err.Error())
 	}
 	if pol == nil {

@@ -422,7 +422,7 @@ type GCPSecretManagerSourceConfig struct {
 
 // SecretFilesSourceConfig reads a user and a password from files under Dir,
 // re-read on every login so a rotated secret is picked up without a
-// restart. A password file readable by group or other is refused.
+// restart. A password file group can write or other can read is refused.
 type SecretFilesSourceConfig struct {
 	Dir string `json:"dir,omitempty"`
 }
@@ -2238,6 +2238,14 @@ func (c *Config) validateLaneAuth(l ListenerConfig, name string) []string {
 			}
 			problems = append(problems, validatePoolEntry(c.Credentials, l, e, name+": "+where)...)
 		}
+
+		// Lane problems, reported once and not per entry.
+		for _, problem := range []string{poolCallerProblem(l), poolCertificateProblem(l)} {
+			if problem != "" {
+				pf("%s", problem)
+			}
+		}
+
 		sel := l.Credentials.Select
 
 		if n := len(l.Credentials.Pool); n > 1 && !sel.OPA {
@@ -2300,7 +2308,7 @@ func validatePoolEntry(sources *CredentialSourcesConfig, l ListenerConfig, e Cre
 		problems = append(problems, where+": "+fmt.Sprintf(format, args...))
 	}
 	p := inspect.Protocol(l.Protocol)
-	perRequest := p == inspect.HTTP || isGRPCTransport(l)
+	perRequest := l.SwapsPerRequest()
 
 	problems = append(problems, validateEntryHeader(l, e, where)...)
 

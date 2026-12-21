@@ -3,6 +3,7 @@ package sds
 import (
 	"context"
 	"crypto/x509"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -456,9 +457,9 @@ func TestFileBasedSDS(t *testing.T) {
 		{"yaml", "a.yaml", inlineYAML, 0o600, "api", "s3cret", "", ""},
 		{"yml", "a.yml", inlineYAML, 0o400, "api", "s3cret", "", ""},
 		{"json", "a.json", string(inlineJSON), 0o600, "api", "from-json", "", ""},
-		{"an inline secret in an open file", "open.yaml", inlineYAML, 0o644, "api", "", "", "open.yaml is readable by group or other (mode 0644)"},
+		{"an inline secret in an open file", "open.yaml", inlineYAML, 0o644, "api", "", "", "open.yaml is writable or executable by group, or open to other (mode 0644)"},
 		{"an open file naming a private key", "cert.yaml", certYAML(privateKey), 0o644, "client", "", "from-file", ""},
-		{"a key file readable by others", "open-key.yaml", certYAML(openKey), 0o644, "client", "", "", "open-key.pem is readable by group or other (mode 0644)"},
+		{"a key file readable by others", "open-key.yaml", certYAML(openKey), 0o644, "client", "", "", "open-key.pem is writable or executable by group, or open to other (mode 0644)"},
 		{"an environment variable", "env.yaml", "resources:\n  - " + secretType + "\n    name: api\n    generic_secret:\n      secret: {environment_variable: SDS_TEST_TOKEN}\n", 0o644, "api", "from-env", "", ""},
 		{"no secret of that name", "other.yaml", inlineYAML, 0o600, "ghost", "", "", `holds no secret named "ghost"`},
 		{"a validation context", "ca.yaml", "resources:\n  - " + secretType + "\n    name: api\n    validation_context:\n      trusted_ca: {filename: " + certFile + "}\n", 0o600, "api", "", "", `secret "api" is not a tls_certificate or a generic_secret`},
@@ -492,6 +493,47 @@ func TestFileBasedSDS(t *testing.T) {
 			}
 			if cred.Password != tc.password || cred.User != tc.user || (tc.user != "") != (cred.Cert != nil) {
 				t.Fatalf("credential = %+v", cred)
+			}
+		})
+	}
+
+	// Group read passes: a Kubernetes fsGroup mounts a 0400 Secret file 0440.
+	for mode, read := range map[os.FileMode]bool{
+		0o400: true,
+		0o440: true,
+		0o640: true,
+		0o444: false,
+		0o460: false,
+		0o644: false,
+	} {
+		t.Run(fmt.Sprintf("mode %04o", mode), func(t *testing.T) {
+			inlineFile := filepath.Join(dir, fmt.Sprintf("inline-%04o.yaml", mode))
+			writeFile(t, inlineFile, inlineYAML, mode)
+
+			keyFile := filepath.Join(dir, fmt.Sprintf("key-%04o.pem", mode))
+			writeFile(t, keyFile, string(keyPEM), mode)
+
+			keyRef := filepath.Join(dir, fmt.Sprintf("key-%04o.yaml", mode))
+			writeFile(t, keyRef, certYAML(keyFile), 0o644)
+
+			s := newSource(t, daemon.EnvoySDSSourceConfig{})
+
+			for _, f := range []struct{ path, secret, checked string }{
+				{inlineFile, "api", inlineFile},
+				{keyRef, "client", keyFile},
+			} {
+				e := entry("file", f.secret)
+				e.Path = f.path
+
+				_, err := s.Credential(context.Background(), e)
+				if read && err != nil {
+					t.Fatalf("%s: %v", f.path, err)
+				}
+
+				want := fmt.Sprintf("%s is writable or executable by group, or open to other (mode %04o); mount it 0400 or 0440", f.checked, mode)
+				if !read && (err == nil || !strings.Contains(err.Error(), want)) {
+					t.Fatalf("%s: err = %v, want %q", f.path, err, want)
+				}
 			}
 		})
 	}

@@ -129,7 +129,7 @@ if ! out=$("$BIN" -validate -config "$CONFIG" 2>&1); then
     case "$out" in
         *"could not mint"*) die "The credential is the problem. Run ./00-preflight.sh to see
        whether Vertex is reachable at all from this machine." ;;
-        *"readable by group or other"*) die "chmod 600 your credential file." ;;
+        *"by group, or open to other"*) die "chmod 600 your credential file." ;;
         *"not linked"*) die "This binary was built without the vertex provider. Build from
        sidecar/cmd, which links all three." ;;
         *) die "See the message above." ;;

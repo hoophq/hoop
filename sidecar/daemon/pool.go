@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/hoophq/hoop/sidecar/analyzer"
+	codechttp "github.com/hoophq/hoop/sidecar/codec/http"
 	"github.com/hoophq/hoop/sidecar/inspect"
 )
 
@@ -33,6 +35,63 @@ func validateRuleKey(key string) bool {
 func (e CredentialEntry) WritesHeaderValue() bool {
 	return e.ValueFile != "" || e.ValueKey != "" || (e.Source == SourceEnvoySDS && e.Header != "")
 }
+
+// SwapsPerRequest reports a lane that swaps a header per request: http and
+// grpc. Every other lane logs in once, with a user.
+func (l ListenerConfig) SwapsPerRequest() bool {
+	return inspect.Protocol(l.Protocol) == inspect.HTTP || isGRPCTransport(l)
+}
+
+// poolHidesCaller reports a pooled lane whose caller header the swap
+// removes before the codec reads it. A caller_token lane reads it first.
+func poolHidesCaller(l ListenerConfig) bool {
+	return l.HasPool() && !l.authenticatesCaller() && codechttp.SwapRemoves(l.credentialHeader())
+}
+
+// poolCallerProblem says why a pooled http lane cannot name its caller; ""
+// when it can.
+func poolCallerProblem(l ListenerConfig) string {
+	if !poolHidesCaller(l) {
+		return ""
+	}
+
+	reader, header := "identity_header", strings.TrimSpace(l.IdentityHeader)
+	if l.GoogleIdentity != nil {
+		reader, header = "google_identity", "Authorization"
+	}
+
+	return fmt.Sprintf("%s reads the caller from header %q, which the credentials pool removes before the caller is read; "+
+		"use caller_token, or an identity_header the pool does not remove", reader, header)
+}
+
+// poolCertificateProblem says why an http lane's pool cannot hold a
+// certificate credential beside another; "" when it can.
+func poolCertificateProblem(l ListenerConfig) string {
+	if inspect.Protocol(l.Protocol) != inspect.HTTP || !l.HasPool() {
+		return ""
+	}
+
+	pool := l.Credentials.Pool
+	if len(pool) < 2 {
+		return ""
+	}
+
+	for _, e := range pool {
+		if e.Source != SourceX509 && e.Source != SourceSPIFFE {
+			continue
+		}
+
+		return fmt.Sprintf("credentials.pool holds %d credentials, and %q is a certificate (source %s): "+
+			"an http listener offers its certificate once per upstream connection and selects a credential per request; "+
+			"a certificate credential must be the only entry of the pool", len(pool), e.Name, e.Source)
+	}
+
+	return ""
+}
+
+// credentialDestinations are the reserved headers an upstream reads its
+// credential from, so a pool entry can write them.
+var credentialDestinations = []string{"authorization", "proxy-authorization", "cookie"}
 
 // validateEntryHeader checks header, value_file and value_key of a pool
 // entry against its source and its lane. where names the entry.
@@ -72,9 +131,15 @@ func validateEntryHeader(l ListenerConfig, e CredentialEntry, where string) []st
 	switch {
 	case !isHeaderName(e.Header):
 		pf("header %q is not a header name", e.Header)
-	case h == l.credentialHeader():
+	case h == l.credentialHeader() && !poolHidesCaller(l):
 		// An identity_header lane would record the secret as the principal.
+		// poolCallerProblem reports a caller header the swap always removes.
 		pf("header %q is the header this listener reads its caller from; pick another", e.Header)
+	case analyzer.IsClientModeHeader(h):
+		// newHTTPCodec captures it on every lane.
+		pf("header %q is one the sidecar captures to read the review mode, so the secret would reach the audit trail, policy and the analyzer; pick another", e.Header)
+	case slices.Contains(reservedCallerTokenHeaders, h) && !slices.Contains(credentialDestinations, h):
+		pf("header %q is a header HTTP framing or the sidecar already uses; pick another", e.Header)
 	case l.HTTP.captures(h):
 		// The gate decodes the head after the swap.
 		pf("http.headers lists %q, the header this credential is written into, so the secret would reach the audit trail, policy and the analyzer; remove it from http.headers", h)

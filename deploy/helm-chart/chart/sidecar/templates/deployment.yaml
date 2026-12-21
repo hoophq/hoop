@@ -49,9 +49,9 @@ spec:
       {{- with .Values.runtimeClassName }}
       runtimeClassName: {{ . | quote }}
       {{- end }}
-      {{- with .Values.podSecurityContext }}
+      {{- with (include "hoopsidecar.podSecurityContext" .) }}
       securityContext:
-        {{- toYaml . | nindent 8 }}
+        {{- . | nindent 8 }}
       {{- end }}
       {{- with (include "hoopsidecar.serviceAccountName" .) }}
       serviceAccountName: {{ . }}

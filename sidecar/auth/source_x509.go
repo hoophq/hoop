@@ -46,8 +46,8 @@ func loadClientCertificate(certFile, keyFile string) (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	if mode := info.Mode().Perm(); mode&0o077 != 0 {
-		return nil, fmt.Errorf("%s is readable by group or other (mode %04o); mount it 0400", keyFile, mode)
+	if err := privateMode(keyFile, info.Mode()); err != nil {
+		return nil, err
 	}
 	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {

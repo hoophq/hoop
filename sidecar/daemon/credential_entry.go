@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -108,10 +109,17 @@ func ValidateVaultEntry(e CredentialEntry) error {
 	return nil
 }
 
-// VaultIsDynamic reports a database secrets engine path, whose answer is a
-// leased user rather than a stored secret.
+// VaultIsDynamic reports a database engine path, <mount>/creds/<role> with
+// no data segment before creds. A KV v1 path ending creds/<name> also matches.
 func VaultIsDynamic(path string) bool {
-	return strings.Contains("/"+path, "/creds/")
+	segments := strings.FieldsFunc(path, func(r rune) bool { return r == '/' })
+
+	n := len(segments)
+	if n < 3 || segments[n-2] != "creds" {
+		return false
+	}
+
+	return !slices.Contains(segments[:n-2], "data")
 }
 
 // ValidateGCPSecretManagerEntry checks a gcp_secret_manager entry.

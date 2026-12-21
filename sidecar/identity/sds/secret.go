@@ -47,7 +47,7 @@ func find(resources []*anypb.Any, name string) (*tlsv3.Secret, error) {
 
 // resolve reads every data source of a secret. inline, when set, runs before
 // an inline private value is accepted: file-based SDS uses it to refuse a
-// file that holds one and is readable by group or other.
+// file that holds one and is open wider than owner and group read.
 func resolve(sec *tlsv3.Secret, inline func() error) (material, error) {
 	switch {
 	case sec.GetTlsCertificate() != nil:
@@ -158,7 +158,7 @@ func dataSources(sec *tlsv3.Secret) []*corev3.DataSource {
 }
 
 // readData reads one data source. private marks a key or a secret value: its
-// file must be unreadable by group and other, and an inline one runs inline.
+// file must pass privateMode, and an inline one runs inline.
 func readData(ds *corev3.DataSource, private bool, inline func() error) ([]byte, error) {
 	var data []byte
 
@@ -241,11 +241,11 @@ func readFile(path string) ([]byte, os.FileMode, error) {
 	return data, info.Mode(), nil
 }
 
-// privateMode refuses a file readable by group or other, as ssh(1) demands
-// of a key. The text is the one sidecar/auth uses for its own files.
+// privateMode refuses a file group can write or run, or other can reach;
+// a Kubernetes fsGroup adds group read. The check and text are sidecar/auth's.
 func privateMode(path string, mode os.FileMode) error {
-	if perm := mode.Perm(); perm&0o077 != 0 {
-		return fmt.Errorf("%s is readable by group or other (mode %04o); mount it 0400", path, perm)
+	if perm := mode.Perm(); perm&0o037 != 0 {
+		return fmt.Errorf("%s is writable or executable by group, or open to other (mode %04o); mount it 0400 or 0440", path, perm)
 	}
 
 	return nil

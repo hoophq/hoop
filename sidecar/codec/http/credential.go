@@ -212,10 +212,15 @@ func (r SwapResult) header() string {
 // the client wrote (User, Group, Uid, Extra-*): riding a credential that
 // holds the impersonate verb, it would let the client act as anyone.
 func (r SwapResult) drops(name string) bool {
+	return strings.EqualFold(name, r.header()) || SwapRemoves(name)
+}
+
+// SwapRemoves reports a field the swap removes from every head, whatever
+// the credential writes. Validation refuses a caller read from one.
+func SwapRemoves(name string) bool {
 	const impersonate = "Impersonate-"
 
-	return strings.EqualFold(name, r.header()) ||
-		strings.EqualFold(name, defaultSwapHeader) ||
+	return strings.EqualFold(name, defaultSwapHeader) ||
 		strings.EqualFold(name, "Proxy-Authorization") ||
 		(len(name) > len(impersonate) && strings.EqualFold(name[:len(impersonate)], impersonate))
 }

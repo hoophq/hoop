@@ -73,8 +73,24 @@ func writeMode(t *testing.T, path, content string, mode os.FileMode) {
 	}
 }
 
+// secretFileModes maps a mode to whether a secret file at it is read. Group
+// read passes: a Kubernetes fsGroup mounts a 0400 Secret file 0440.
+var secretFileModes = map[os.FileMode]bool{
+	0o400: true,
+	0o440: true,
+	0o640: true,
+	0o444: false,
+	0o460: false,
+	0o644: false,
+}
+
+// refusedMode is how the error for a refused mode ends.
+func refusedMode(mode os.FileMode) string {
+	return fmt.Sprintf("open to other (mode %04o); mount it 0400 or 0440", mode)
+}
+
 // secret_files reads the user and the password per login, under the
-// directory alone, trimmed, and refuses a password anyone else can read.
+// directory alone, trimmed, and refuses a password open beyond group read.
 func TestSecretFilesSource(t *testing.T) {
 	dir := t.TempDir()
 	writeMode(t, filepath.Join(dir, "rw", "user"), "app_rw\n", 0o644)
@@ -111,7 +127,7 @@ func TestSecretFilesSource(t *testing.T) {
 		entry daemon.CredentialEntry
 		want  string
 	}{
-		"world readable":   {daemon.CredentialEntry{Name: "o", User: "u", PasswordFile: "open/password"}, "readable by group or other (mode 0644)"},
+		"world readable":   {daemon.CredentialEntry{Name: "o", User: "u", PasswordFile: "open/password"}, refusedMode(0o644)},
 		"outside the dir":  {daemon.CredentialEntry{Name: "o", User: "u", PasswordFile: "../etc/passwd"}, "is outside credentials.secret_files.dir"},
 		"absolute outside": {daemon.CredentialEntry{Name: "o", User: "u", PasswordFile: "/etc/passwd"}, "is outside credentials.secret_files.dir"},
 		"missing":          {daemon.CredentialEntry{Name: "o", User: "u", PasswordFile: "rw/none"}, "no such file"},
@@ -129,6 +145,26 @@ func TestSecretFilesSource(t *testing.T) {
 			}
 		})
 	}
+
+	for mode, read := range secretFileModes {
+		t.Run(fmt.Sprintf("mode %04o", mode), func(t *testing.T) {
+			writeMode(t, filepath.Join(dir, "mode", "password"), "pw-m", mode)
+
+			cred, err := src.Credential(ctx, daemon.CredentialEntry{Name: "o", User: "u", PasswordFile: "mode/password"})
+			if read {
+				if err != nil || cred.Password != "pw-m" {
+					t.Fatalf("credential = %+v, %v", cred, err)
+				}
+
+				return
+			}
+
+			if err == nil || !strings.Contains(err.Error(), refusedMode(mode)) {
+				t.Fatalf("err = %v, want %q", err, refusedMode(mode))
+			}
+		})
+	}
+
 	big := strings.Repeat("a", maxSecretFileBytes+1)
 	writeMode(t, filepath.Join(dir, "big"), big, 0o400)
 	if _, err := src.Credential(ctx, daemon.CredentialEntry{Name: "o", User: "u", PasswordFile: "big"}); err == nil || !strings.Contains(err.Error(), "more than") {
@@ -158,7 +194,7 @@ func TestSecretFilesSourceReadsAValueFile(t *testing.T) {
 	}
 
 	for name, tc := range map[string]struct{ file, want string }{
-		"world readable": {"open/key", "readable by group or other (mode 0644)"},
+		"world readable": {"open/key", refusedMode(0o644)},
 		"empty":          {"empty/key", "value_file empty/key is empty"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -335,8 +371,8 @@ func TestGCPImpersonationCacheIsKeyedByAccountAndScopes(t *testing.T) {
 	}
 }
 
-// x509 loads the pair per login, refuses a readable key and defaults the
-// user to the certificate's common name.
+// x509 loads the pair per login, refuses a key open beyond group read and
+// defaults the user to the certificate's common name.
 func TestX509Source(t *testing.T) {
 	cert, key := tlsKeypairFiles(t)
 	if err := os.Chmod(key, 0o600); err != nil {
@@ -357,12 +393,22 @@ func TestX509Source(t *testing.T) {
 	if cred, _ = src.Credential(ctx, daemon.CredentialEntry{Name: "svc", User: "named", CertFile: cert, KeyFile: key}); cred.User != "named" {
 		t.Fatalf("user = %q", cred.User)
 	}
-	if err := os.Chmod(key, 0o644); err != nil {
-		t.Fatal(err)
+
+	for mode, read := range secretFileModes {
+		if err := os.Chmod(key, mode); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := src.Credential(ctx, daemon.CredentialEntry{Name: "svc", CertFile: cert, KeyFile: key})
+		if read && err != nil {
+			t.Fatalf("a key at %04o: %v", mode, err)
+		}
+
+		if !read && (err == nil || !strings.Contains(err.Error(), refusedMode(mode))) {
+			t.Fatalf("a key at %04o: err = %v, want %q", mode, err, refusedMode(mode))
+		}
 	}
-	if _, err := src.Credential(ctx, daemon.CredentialEntry{Name: "svc", CertFile: cert, KeyFile: key}); err == nil || !strings.Contains(err.Error(), "readable by group or other") {
-		t.Fatalf("an open key: %v", err)
-	}
+
 	if _, err := src.Credential(ctx, daemon.CredentialEntry{Name: "svc", CertFile: cert}); err == nil || !strings.Contains(err.Error(), "cert_file and key_file are required") {
 		t.Fatalf("no key: %v", err)
 	}
