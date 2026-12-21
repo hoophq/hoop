@@ -1,111 +1,87 @@
 # lead
 
-A Claude Code plugin to lead a hoop project end to end, spec first.
+A Claude Code plugin for spec-driven work on a hoop feature.
 
-The team workflow in `.claude/` runs one **ticket**: `/shape` cuts tickets, `/build-ticket` takes
-one to a draft PR, the `qa` agent judges it, `/evidence` proves it. `lead` runs the **project**
-around those tickets: what to build and why, who decides, what proves it, how it gets reviewed,
-and whether anyone uses it after it ships.
+The spec is born early, full of gaps. The work is to fill them. Each filled gap is evidence. When
+no gap is left, evidence holds the decision and the build starts.
 
-It is opt-in. It changes nothing in `.claude/settings.json` and no team skill.
+It is opt-in. It changes nothing in `.claude/settings.json` and no team skill. The build stays
+with the team's own loop: `/shape` cuts tickets, `/build-ticket` builds each one.
 
-```
- discover                      propose                build                    follow-up
-┌────────┐  ┌─────────────┐   ┌──────┐  ┌─────────┐  ┌────────┐  ┌────────┐   ┌──────────┐
-│ start  │→ │ investigate │ → │ spec │→ │ present │→ │ /shape │→ │ review │ → │ followup │
-│ (brief)│  │ bench       │   └──────┘  └─────────┘  │ /build │  └────────┘   └──────────┘
-└────────┘  │ proto       │    gate +    answers     │ -ticket│   map +        metric,
-            └─────────────┘    cold read  verbatim   └────────┘   guide        verdict, close
-                         status: every project, sorted by what only you can unblock
-```
+## Three skills
 
-## Commands
-
-| Command | Does | Writes |
+| Command | Fills | With |
 |---|---|---|
-| `/lead:start <Linear project \| idea>` | Reads the project, gathers signals, looks at the code | `brief.md`: problem, evidence, success metric, people, unknowns |
-| `/lead:investigate <question>` | Answers one question with a source on every claim | `research/<topic>.md` |
-| `/lead:bench <question>` | Measures, with the decision rule written before the first run | `bench/<topic>.md` and a harness one command runs again |
-| `/lead:proto <idea> [n]` | Builds 2 to 4 throwaway variants in parallel, one named difference each | `proto/<topic>.md` with a capture of each and the way to run it |
-| `/lead:spec` | EARS requirements with permanent IDs, must-never, external behaviour, the hoop sweep | `spec.md`, gated, read cold, approved in the approver's words |
-| `/lead:present <part> [for <person>]` | One page with the decision asked first; records the answers that come back | a page, a draft message |
-| `/lead:review` | Author: the review map and the reviewer guide in the PR | PR description |
-| `/lead:review <PR>` | Reviewer: answers the risk questions with evidence | findings, and what was not reviewed |
-| `/lead:review stats` | Measures review latency | a dated baseline |
-| `/lead:followup` | Reads the success metric after release; verdict done, iterate or stop; close-out | `followup/<date>.md` |
-| `/lead:status` | Every project you lead: phase, next step, who you wait on, what is late | a table, drafts |
+| `/lead:spec` | The spec itself: the problem and its number, the gaps, the decision, the requirements, the deliveries. `/lead:spec page` makes the one-page version. | What the user says, and the code |
+| `/lead:market` | `Market` and `Our product` | How each product in the market does it, against what hoop's code has, lacks, allows and prevents |
+| `/lead:proto` | `Proposals` | Two to four proposals that differ in one named dimension, each with a throwaway prototype and its capture |
 
-## One thread from the problem to the number
+## One spec, two readers
 
-The success metric is written in the brief before any code. Each requirement of the spec gets a
-permanent ID. Each ticket's `Definition of done` item starts with the ID it proves. The test that
-proves it carries the ID in its name. The reviewer guide lists ID, test and evidence image. The
-follow-up reads the same metric the brief named.
+| | `spec.md`, for agents | `page.md`, for people |
+|---|---|---|
+| Size | No limit | One page, 400 words |
+| Holds | Everything: full sources, rejected proposals, constraints, requirements | The decision, the strongest arguments, what is open |
+| Evidence | Cited in full: file, command, link, date | Shown: the capture, the number, the short table |
+| Written by | The skills, as gaps close | Made from the spec. Nobody edits it by hand. |
+
+The spec is the single source of truth. The page says nothing the spec does not hold: a page whose
+spec changed is stale, and the check refuses it.
+
+## The spec
+
+| Section | Holds |
+|---|---|
+| Problem | Who has the pain, and the number that will say it worked |
+| Market | Does the feature exist? Who does it, how, standard or differentiator |
+| Our product | What hoop has, what is missing, what its architecture allows and prevents |
+| Proposals | Two to four ways, each with its prototype, cost and what it proves |
+| Decision | The chosen proposal and its arguments, each one pointing at evidence. The user's. |
+| Requirements | What must be true, testable, each with a permanent ID |
+| Constraints | hoop's own: old sidecars, old agents, the deploy window, flags, migrations |
+| Deliveries | Small deliveries, the thinnest complete flow first. Each requirement is in exactly one. |
+| Open | The gaps: what is not known, what fills it, what it blocks |
+| Evidence | One row for each thing a claim points at: a source, code, a capture, a measure, a person's words |
+
+The user decides. Other people are sources: they unblock, explain the business, react to a flow.
+Their words are evidence. Nobody else approves the spec.
 
 ## What is enforced, not asked
 
-| Gate | How |
+| Status | The gate refuses the spec unless |
 |---|---|
-| A spec that goes to a person has every section, EARS requirements with unique IDs, no vague word, each must-never row proven by a requirement, no assumed third-party behaviour, and every hoop constraint answered | `scripts/validate_spec.py`, exit 1 |
-| An approval cannot be written on a spec that does not pass, and an approved spec has no blocking question | the same script |
-| Every edit of a `ready` or `approved` spec runs the gate | `hooks/spec-gate.sh` (PostToolUse) |
-| A new session knows where each project stands | `hooks/session-status.sh` (SessionStart) |
-| The review map uses hoop's own risk areas and questions | `scripts/pr_map.py` |
+| `open` | Every ID is unique, every evidence reference exists, every evidence file is on disk, a closed gap names its evidence |
+| `decided` | It has a number, the market, our product, two proposals or more, a chosen one, arguments that cite evidence, no gap that blocks the decision, and the user's own words |
+| `ready` | Requirements are testable (EARS, no vague word), every constraint is answered, every requirement is in exactly one delivery, no gap blocks the build |
 
-Tests: `python3 scripts/validate_spec_test.py`, `python3 scripts/pr_map_test.py`,
+`scripts/validate_spec.py` is the gate, and `--next` prints what to do next.
+`scripts/check_page.py` checks the page: its size, its stamp, that every line of a list cites
+evidence the spec holds, that its decision is the spec's, and that its images exist. A hook runs
+both on every edit. The `cold-reader` agent reads what a script cannot: is the page clear, what
+can be cut, does the spec contradict the code.
+
+Tests: `python3 scripts/validate_spec_test.py`, `python3 scripts/check_page_test.py`,
 `bash hooks/hooks_test.sh`.
-
-## The dossier
-
-One project, one folder of markdown in `${LEAD_HOME:-$HOME/lead}/<slug>/`, mirrored as Linear
-documents on the project. It never goes in this repository: the repo is public and a dossier holds
-customer names. `references/dossier.md` is the contract every skill reads first.
-
-## Why review has its own skill
-
-Baseline, measured with `scripts/pr_stats.py hoophq/hoop 120` on 2026-12-21, for the 120 pull
-requests merged from 2026-11-10 to 2026-12-21:
-
-| Measure | p50 | p90 |
-|---|---|---|
-| Lines changed | 700 | 2,927 |
-| Ready to first human review | 15.0 h | 96.5 h |
-| Ready to merge | 24.5 h | 143.2 h |
-
-- 114 of 120 had a human review. None had a formal change request.
-- A PR over 3,000 lines waits 15.0 h for its first review and merges in 24.0 h. A PR of 51 to 300
-  lines waits 7.7 h and merges in 21.6 h.
-
-The numbers do not say why. They say where to look: the wait before the first review, and what a
-reviewer can check in a 700-line change. `/lead:review` works on both: the author writes down what
-to read and what needs judgment, so the reviewer starts sooner and reads less. Run the stats again
-after a month of use.
 
 ## Install
 
-- **Your account, every surface**: upload this folder at claude.ai/customize/plugins. Cloud
-  sessions load it when they start.
+- **Your account, every surface**: upload this folder at claude.ai/customize/plugins.
 - **One local session**: `claude --plugin-dir .claude/plugins/lead`
-- **The team, later**: publish it to the organization library, where `design-md` and
-  `guia-prototipo` already are.
 
-Needs `python3` (standard library only) and, for `/lead:review`, the `gh` CLI. Linear holds the
-record; without it the dossier is local only, and the skills say so.
+Needs `python3`, standard library only.
 
-## Limits
+## Not decided yet
 
-- The dossier's mirror in Linear is done by the model through the Linear connector, not by a
-  script. Check `STATE.md`, "Documents", after the first project.
-- `sidecar/daemon/` counts as "Sidecar config" as a whole in the review map. That is wider than
-  the files that hold `cap:` tags.
-- `/lead:followup` reads the metric where the brief says it is. If this session cannot reach that
-  place, it says "not readable from here" and stops.
+- Where a spec folder is kept so that other people and other sessions reach it. Today it is a
+  folder on the machine, `${LEAD_HOME:-$HOME/lead}/<slug>/`, and a cloud session loses it when it
+  ends.
+- How the page is published.
+- Where the build runs so that agents can start the stack and test.
 
 ## Credits
 
 The spec method adapts ideas from
 [tlc-spec-driven](https://github.com/tech-leads-club/agent-skills/tree/main/packages/skills-catalog/skills/(development)/tlc-spec-driven)
-by Felipe Rodrigues (Tech Leads Club, CC-BY-4.0): EARS requirements that start with their ID, the
-must-never and external-behaviour tables, answers and approvals recorded verbatim, a cold read
-before approval, and deterministic gates before a human reviews. The text, the scripts and the
-hoop rules here are new.
+by Felipe Rodrigues (Tech Leads Club, CC-BY-4.0): EARS requirements that start with their ID,
+decisions recorded in the person's words, a cold read before the build, vertical slices, and
+deterministic gates before a human reviews. The text, the scripts and the hoop rules here are new.

@@ -1,10 +1,8 @@
 {
   "name": "lead",
-  "version": "0.1.0",
-  "description": "Lead a hoop project end to end, spec first: brief, research, benchmarks, prototypes, an approved spec, pull requests that are cheap to review, and a follow-up on real use. Sits above /shape and /build-ticket.",
+  "version": "0.2.0",
+  "description": "Spec-driven work for a hoop feature: one spec that starts with gaps and ends as the evidence behind the decision, market research against our own product, proposals with prototypes, and a one-page version for people. Sits above /shape and /build-ticket.",
   "network": {
-    "hosts": [
-      "api.github.com"
-    ]
+    "hosts": []
   }
 }

@@ -1,35 +1,70 @@
 <!-- lead:spec -->
-# <Project>: specification
+# <Feature>: spec
 
-**Status**: draft
+**Status**: open
 
 ## Problem
 
-<2 or 3 sentences: the pain, who has it, why now. The detail stays in brief.md.>
+<Who has the pain, how often, and what it costs them. No solution here.>
 
-## Success metric
+**Number**: <what is counted, the target and the date, and where it is read>
 
-<The number, its target and date, and where it is read: an event name, a query, a count.>
+## Market
 
-## Out of scope
+<One line: the feature exists in the market, exists in part, or does not exist.>
 
-| Item | Reason |
-|---|---|
-| <item> | <why it is excluded> |
+| Who | How they do it | Standard or differentiator | Evidence |
+|---|---|---|---|
+| <product> | <the mechanism, not the marketing> | <standard, differentiator or absent> | E1 |
 
-## Must never
+## Our product
 
-| # | Must never | Requirement |
+| | What | Evidence |
 |---|---|---|
-| N1 | <the harm, as the person said it> | <the ID whose test fails if it happens> |
+| Have | <what exists today that the feature can stand on> | E1 |
+| Missing | <what the feature needs and hoop does not have> | E1 |
+| Allows | <what our architecture makes possible that the market's does not> | |
+| Prevents | <what our architecture makes hard or impossible> | |
 
-## External behavior
+## Proposals
 
-| Behavior relied on | Verified by | Evidence |
-|---|---|---|
-| <what the third party does, and what it does besides> | <sandbox, test, production, doc, vendor support or assumed> | <date and command, link, or quote> |
+### P1: <name>
 
-## Hoop constraints
+- **What**: <one paragraph: what a user gets, and how it works>
+- **Differs in**: <the one dimension that separates the proposals>
+- **Prototype**: <the evidence ID of its capture, or "not built - reason">
+- **Cost**: <S, M or L; the modules; the riskiest contract it touches>
+- **Proves**: <what the prototype showed>
+- **Does not prove**: <what it leaves open>
+
+### P2: <name>
+
+- **What**: <one paragraph>
+- **Differs in**: <the same dimension, the other value>
+- **Prototype**: <the evidence ID of its capture, or "not built - reason">
+- **Cost**: <S, M or L; the modules; the riskiest contract it touches>
+- **Proves**: <what the prototype showed>
+- **Does not prove**: <what it leaves open>
+
+## Decision
+
+**Chosen**: <the proposal number, when the decision is made>
+
+- A1 <one argument for the chosen proposal, one sentence> - <evidence IDs>
+
+**Rejected**:
+
+- <proposal number>: <why not> - <evidence IDs>
+
+## Requirements
+
+- **ABC-01** WHEN <trigger> THE <system> SHALL <response with a value a test can assert>
+- **ABC-02** IF <unwanted condition> THEN THE <system> SHALL <response>
+- **ABC-03** WHILE <state> THE <system> SHALL <behaviour during that state>
+- **ABC-04** WHERE <flag or capability is present> THE <system> SHALL <behaviour>
+- **ABC-05** THE <system> SHALL <invariant that always holds>
+
+## Constraints
 
 | Dimension | Answer | Requirement |
 |---|---|---|
@@ -41,33 +76,27 @@
 | Migration | <yes or no> | |
 | Env var | <name, or no> | |
 | API | <routes and roles, or no> | |
-| Analytics event | <the event that feeds the success metric> | |
+| Analytics event | <the event that feeds the number> | |
 | License | <free tier, Enterprise, or both> | |
 | Roles | <standard, admin, auditor: who can do what> | |
 | Journeys | <the journey file it changes, or none> | |
 | ADR | <needed or not, and why> | |
 | Docs | <what a user must read to use this> | |
 
-## Requirements
+## Deliveries
 
-### <Story title> (P1)
+| # | Delivery | Requirements | Flag |
+|---|---|---|---|
+| D1 | <the thinnest complete flow, end to end> | <requirement IDs> | <flag name, or none> |
 
-- **ABC-01** WHEN <trigger> THE <system> SHALL <response with a concrete value>
-- **ABC-02** IF <unwanted condition> THEN THE <system> SHALL <response>
-- **ABC-03** WHILE <state> THE <system> SHALL <behaviour during that state>
-- **ABC-04** WHERE <flag or capability is present> THE <system> SHALL <behaviour>
-- **ABC-05** THE <system> SHALL <invariant that always holds>
+## Open
 
-## Open questions
-
-| # | Question | Owner | Default if no answer | Blocks |
+| # | Gap | Filled by | Blocks | Status |
 |---|---|---|---|---|
-| Q1 | <a decision that belongs to a person> | <name> | <what you do without an answer> | <yes or no> |
+| G1 | <what is not known> | <market, proto, code, measure, or ask a named person> | <decision, build or nothing> | open |
 
-## Answers
+## Evidence
 
-- Q1 <the question in a few words>: <name>, <YYYY-MM-DD>: "<their words, verbatim>" - <the ID it changes>
-
-## Sources
-
-- <brief.md, research, bench and proto files, ticket IDs>
+| # | Shows | Kind | Where |
+|---|---|---|---|
+| E1 | <one line: what it shows> | <source, code, capture, measure or words> | <link and date; file:line; a file in evidence/; "their words" - name, date> |

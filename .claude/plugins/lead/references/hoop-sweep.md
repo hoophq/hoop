@@ -1,6 +1,6 @@
 # The hoop sweep
 
-Each row of `## Hoop constraints` in a spec answers one of these. An answer is a decision with its
+Each row of `## Constraints` in a spec answers one of these. An answer is a decision with its
 requirement ID, or `n/a - <reason>`. A blank is not an answer. Look each one up in the code before
 you ask a person: the repo `CLAUDE.md`, `gateway/CLAUDE.md` and `sidecar/CLAUDE.md` hold the rules.
 
@@ -14,7 +14,7 @@ you ask a person: the repo `CLAUDE.md`, `gateway/CLAUDE.md` and `sidecar/CLAUDE.
 | Migration | Needed? The next free number, and `down 1` rolls back. | `gateway/migrations/` |
 | Env var | Added, removed or renamed? The Helm chart and `.env.sample` change in the same PR. | `gateway/CLAUDE.md` |
 | API | Which routes, which role on each, audit, and the OpenAPI docs regenerated. | `gateway/CLAUDE.md`; `make generate-openapi-docs` |
-| Analytics event | Which event feeds the success metric? A new one is a requirement. A removed or renamed one names its dashboard and its successor. | `gateway/analytics/events.go` |
+| Analytics event | Which event feeds the spec's number? A new one is a requirement. A removed or renamed one names its dashboard and its successor. | `gateway/analytics/events.go` |
 | License | Free tier, Enterprise or both? What does a user without the license see? | `.claude/skills/build-ticket/SKILL.md`, autonomous mode |
 | Roles | Standard, admin, auditor: who can read, who can change. | `gateway/api/server.go`, `buildRoutes()` |
 | Journeys | Does it change a step or a default of a journey? Then its file changes in the same PR. | `journeys/README.md` |

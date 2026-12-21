@@ -1,24 +1,13 @@
 {
-  "description": "lead: the spec gate on every edit of a spec, and the open dossiers at session start.",
+  "description": "lead: the gate on every edit of a spec or of its page.",
   "hooks": {
-    "SessionStart": [
-      {
-        "matcher": "startup|resume|compact",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-status.sh\""
-          }
-        ]
-      }
-    ],
     "PostToolUse": [
       {
         "matcher": "Edit|Write",
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/spec-gate.sh\""
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.sh\""
           }
         ]
       }

@@ -1,113 +1,124 @@
 ---
 name: spec
-description: Write the specification of a hoop project before any code - testable requirements in EARS form with permanent IDs, what must never happen, the third-party behaviour it relies on, and hoop's own constraints (old sidecars, old agents, flags, migrations) - pass a deterministic gate, have it read cold, and record each approval in the approver's words. Use after /lead:start, when the unknowns are closed, and before /shape. Use it also to change an approved spec.
-argument-hint: [project]
+description: Create or advance the spec of a hoop feature - the one document every decision of the project stands on. It starts with gaps, says what fills each one (market research, prototypes, the code, a person), checks that evidence holds the decision, turns the chosen proposal into testable requirements and small deliveries, and makes the one-page version for people. Use to start a feature, to see what to do next on one, to record a decision, to prepare the build, or to make the page.
+argument-hint: [feature, Linear project or folder] [page]
 ---
 
-# Specify
+# The spec
 
-Input: a dossier with a brief. Output: `spec.md`, approved by the people the brief names, ready for
-`/shape`.
+The spec is born early, full of gaps. The work is to fill them. Each filled gap is evidence. When
+no gap is left, evidence holds the decision and the build starts.
 
-Read `${CLAUDE_PLUGIN_ROOT}/references/dossier.md` first, then load the dossier.
+Read `${CLAUDE_PLUGIN_ROOT}/references/files.md` first: the files, the three statuses, the kinds
+of evidence and the rules. Then find the spec. What you do depends on where it stands.
 
-The spec freezes what must be true. It does not say how to build it.
+## No spec yet: start it
 
-## 1. Check that the ground is ready
+1. Make the folder and `spec.md` from `${CLAUDE_PLUGIN_ROOT}/templates/spec.md`.
+2. Fill `## Problem` from what the user said and, for a Linear project, from the project, its
+   issues and its customer requests. No solution in it. The `**Number**` says what is counted, the
+   target, the date and where it is read. If nobody knows the number, that is gap `G1`.
+3. Fill `## Our product` now. It needs only reading: the modules, what exists, the journey file
+   (`journeys/`), the past PRs that tried it. Each line gets an evidence row of kind `code`.
+4. List the gaps in `## Open`. For each: what is not known, what fills it, what it blocks.
 
-Read `brief.md`. Each unknown that closes with `investigate`, `bench` or `proto` is `closed`, or
-the user accepts it open: then it becomes a row of `## Open questions`. If the brief has no success
-metric, stop and say so. Do not invent one.
+   | Filled by | When |
+   |---|---|
+   | `market` | Does it exist out there, and how do they do it? Run `/lead:market`. |
+   | `proto` | It must be seen to be judged: a flow, a screen, a behaviour. Run `/lead:proto`. |
+   | `code` | Reading hoop answers it. Do it now. |
+   | `measure` | A number answers it. Write the rule that decides before the first run. |
+   | `ask <person>` | Only a person knows: a business fact, a way out of a block, a reaction to a flow. |
 
-## 2. Draft
+5. Report the gaps, the ones that block the decision first, each with its next action. Stop there.
 
-From `${CLAUDE_PLUGIN_ROOT}/templates/spec.md`. Keep its first line: the gate finds the spec by it.
-
-- **Requirements** use EARS. One behaviour, one ID, one `SHALL`, a value a test can assert.
-
-  | Pattern | Form | For |
-  |---|---|---|
-  | Event | WHEN `<trigger>` THE `<system>` SHALL `<response>` | A response to an event |
-  | State | WHILE `<state>` THE `<system>` SHALL `<response>` | Behaviour during a state |
-  | Optional | WHERE `<flag or capability>` THE `<system>` SHALL `<response>` | Behind a flag or a license |
-  | Unwanted | IF `<condition>` THEN THE `<system>` SHALL `<response>` | Errors, limits, a refused request |
-  | Always | THE `<system>` SHALL `<response>` | An invariant |
-
-- **IDs**: a prefix of 2 to 5 letters for the project, then a number: `LSH-01`. Permanent.
-- An edge case is a requirement: empty, huge, concurrent, unauthorised, the dependency is down.
-- **Out of scope** names what a reader would expect and will not get.
-
-## 3. The hoop sweep
-
-Read `${CLAUDE_PLUGIN_ROOT}/references/hoop-sweep.md`. Fill each row of `## Hoop constraints` from
-the code, with the requirement that carries it, or `n/a - <reason>`. Ask the user about the feature
-flag: that decision is theirs.
-
-## 4. Ask what must never happen
-
-Once, with your own list as the recommendation: a user sees data that is not theirs, a released
-sidecar refuses its config, a query runs unmasked, a session is lost. Each one is a row of
-`## Must never` with the requirement whose test fails if it happens.
-
-## 5. Verify what the outside does
-
-Each third-party behaviour the spec relies on is a row of `## External behavior`, with how it is
-known: `sandbox`, `test`, `production`, `doc` or `vendor support`. An `assumed` row does not pass
-the gate: verify it with `/lead:investigate`, or make it a blocking open question.
-
-## 6. Ask the decisions
-
-Facts you look up. Decisions you ask. Put every gray area that belongs to the user in one message,
-each with your recommendation. Write each reply in `## Answers` in the turn it arrives: the words,
-verbatim, with name and date, and the requirement it changes.
-
-A decision that belongs to another person is a row of `## Open questions` with its owner, your
-default and whether it blocks. `/lead:present spec` carries it to that person.
-
-## 7. Pass the gate
+## Status open: fill gaps
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/validate_spec.py" "<dossier>/spec.md"
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/validate_spec.py" --next "<folder>/spec.md"
 ```
 
-Fix until it exits 0. Then set `**Status**: ready`. From here a hook runs the gate on every edit.
+It prints what stands before `decided`, and the open gaps. Then:
 
-Then read the request and the brief again, one sentence at a time. Each sentence lands on a
-requirement, an `Out of scope` row or an open question. A sentence that lands nowhere is the
-requirement that goes missing.
+- Close every `code` gap yourself.
+- For a `market` or a `proto` gap, say the command to run. Run it when the user says so.
+- For an `ask` gap, draft the question: two lines, with what you already know and the one thing
+  you need. The user sends it. When the answer comes, write it in `## Evidence` as `words`,
+  verbatim, with name and date, and close the gap.
+- A gap closes as `closed - E<n>`. A gap with no evidence is not closed.
+- New gaps appear as old ones close. Add them. That is the spec working.
 
-## 8. Have it read cold
+## No gap blocks the decision: the user decides
 
-Call the `lead:cold-reader` agent with the path of `spec.md` and nothing else: not the chat, not
-your reasons. Close each finding as fixed, contested with a `file:line`, or raised as an open
-question. One round.
+Show the proposals side by side: what each is, its capture, its cost, what it proves. Give your
+recommendation, each reason with its evidence ID. Then stop. The decision is the user's.
 
-## 9. Present, and stop
+When the user decides, write in `## Decision`:
 
-Show the spec: the blocking questions first, then the defaults you picked for the user to correct.
-Approval belongs to the people the brief names. When one approves, write
-`**Approved**: <YYYY-MM-DD> - <name>: "<their words>"` under the title. When the last one approved
-and no question blocks, set `**Status**: approved` and `Phase: build`. Save.
+- `**Chosen**: P<n>`,
+- one line for each argument, `- A1 <argument> - E2, E5`. An argument with no evidence is an
+  opinion: find the evidence or drop the argument,
+- each other proposal under `**Rejected**:`, with why not,
 
-Never write an approval nobody gave. The gate refuses an approval on a spec that does not pass.
+and under the title, `**Decided**: <YYYY-MM-DD> - <name>: "<their words>"`. Set
+`**Status**: decided`. The hook runs the gate.
 
-## 10. Hand to the build
+## Status decided: prepare the build
 
-Run `/shape` on the Linear project, with the spec as the source. Tell it:
+1. **Requirements**, for the chosen proposal only, in EARS form. One behaviour, one ID, one
+   `SHALL`, a value a test can assert.
 
-- each `Definition of done` item starts with the requirement ID it proves,
-- each ticket's `Constraints` come from `## Hoop constraints`,
-- each requirement is proven by a test whose name carries its ID.
+   | Pattern | Form |
+   |---|---|
+   | Event | WHEN `<trigger>` THE `<system>` SHALL `<response>` |
+   | State | WHILE `<state>` THE `<system>` SHALL `<response>` |
+   | Optional | WHERE `<flag or capability>` THE `<system>` SHALL `<response>` |
+   | Unwanted | IF `<condition>` THEN THE `<system>` SHALL `<response>` |
+   | Always | THE `<system>` SHALL `<response>` |
 
-Then check that every ID is in exactly one ticket:
+   The ID is a prefix of 2 to 5 letters and a number: `LSH-01`. An edge case is a requirement:
+   empty, huge, concurrent, unauthorised, the dependency is down.
+2. **Constraints**: read `${CLAUDE_PLUGIN_ROOT}/references/hoop-sweep.md` and answer each row from
+   the code, or `n/a - <reason>`. The feature flag is the user's call: ask.
+3. **Deliveries**: cut the requirements into small deliveries, so that no PR is large at the end.
+   - `D1` is the thinnest complete flow, end to end. Each later delivery widens it.
+   - One delivery is one PR a person reads in one sitting. Cut by flow, never by layer.
+   - A delivery that cannot stand alone goes behind a feature flag.
+   - Each requirement is in exactly one delivery.
+4. **Read it cold**: call the `lead:cold-reader` agent with the path of `spec.md` and nothing else.
+   Close each finding: fixed, contested with a `file:line`, or a new gap.
+5. Set `**Status**: ready`. The hook runs the gate.
+6. **Hand to the build**: run `/shape` with the spec as the source. One ticket for each delivery.
+   Each `Definition of done` item starts with the requirement ID it proves. The ticket's
+   `Constraints` come from `## Constraints`. Then `/build-ticket`, one ticket at a time.
 
-```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/validate_spec.py" --ids "<dossier>/spec.md"
-```
+## The page
 
-An ID in no ticket is a requirement nobody builds. Then `/build-ticket`, one worktree per ticket.
+`/lead:spec page` makes `page.md`: the spec for a person, on one page. Make it at any status. For
+an open spec it says what is not decided yet and what blocks it.
 
-## Changing an approved spec
+1. Write it from `${CLAUDE_PLUGIN_ROOT}/templates/page.md`, with the spec as the only source.
+2. Rules for the text:
+   - Each sentence carries a fact, a number or a decision. A sentence the reader can lose goes.
+   - No adjective without a number: not "fast", but "2 ms".
+   - The result, never the process: not what you tried.
+   - Evidence is shown, not described: the capture, the number, the short table.
+   - Each line of a list ends with its evidence, as `[E2]`.
+   - Write for a reader who has two minutes and no context, in their language.
+3. Stamp it, then check it:
 
-A changed requirement needs its approver's words again, as a new `## Answers` line. A removed
-requirement keeps its ID: move it to `Out of scope` with the reason and who agreed. Never renumber.
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/check_page.py" --stamp "<folder>/spec.md"
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/check_page.py" "<folder>/spec.md" "<folder>/page.md"
+   ```
+
+4. Call the `lead:cold-reader` agent with the path of `page.md` and nothing else. It says what it
+   did not understand and what it would cut. Fix the page. When the fix is a fact, fix the spec
+   first and make the page again.
+
+Never edit the page to say something the spec does not. Change the spec, then make the page again.
+
+## Changing a decision
+
+Set `**Status**: open`, add the gap that reopened it, and decide again with a new `**Decided**`
+line. The old line stays under it. Never renumber.
