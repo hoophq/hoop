@@ -5,6 +5,7 @@ package daemon
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -37,5 +38,38 @@ func TestWriteFileAtomicKeepsTheOwner(t *testing.T) {
 	}
 	if got := readFile(t, path); got != "new\n" {
 		t.Errorf("file = %q", got)
+	}
+}
+
+// fakeInfo is a FileInfo whose owner is someone else.
+type fakeInfo struct {
+	os.FileInfo
+	sys *syscall.Stat_t
+}
+
+func (f fakeInfo) Sys() any { return f.sys }
+
+// A process that cannot give the new file the old one's owner writes
+// nothing: a rename would hand the config file to the sidecar's user. Runs
+// as any user but root, which can give any owner.
+func TestKeepOwnerRefusesAnOwnerItCannotGive(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can give any owner")
+	}
+	tmp, err := os.CreateTemp(t.TempDir(), "new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tmp.Close()
+	st, err := tmp.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := fakeInfo{FileInfo: st, sys: &syscall.Stat_t{Uid: 4242424, Gid: 4242424}}
+	if err := keepOwner(tmp, other); err == nil || !strings.Contains(err.Error(), "cannot keep its owner") {
+		t.Fatalf("err = %v, want the refusal", err)
+	}
+	if err := keepOwner(tmp, st); err != nil {
+		t.Fatalf("same owner: err = %v", err)
 	}
 }

@@ -166,17 +166,34 @@ function el(tag, cls, txt) {
 }
 
 async function api(method, path, body) {
-  const res = await fetch(path, {
-    method,
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    cache: 'no-store',
-  });
+  let res;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      cache: 'no-store',
+    });
+  } catch (e) {
+    throw new Error('no answer');
+  }
+  lost = false;
   if (res.status === 401) {
     expired();
     throw new Error('unauthorized');
   }
   return { status: res.status, body: await res.json() };
+}
+
+// failed is every request that did not get an answer: the sidecar stopped,
+// or the port-forward dropped. Said once, in the alert, never swallowed.
+let lost = false;
+function failed(err) {
+  if (err && err.message === 'unauthorized') return;
+  lost = true;
+  show('bad', 'The sidecar does not answer.',
+    'Nothing was saved. Check that the sidecar still runs with --edit, then try again.');
+  update();
 }
 
 function expired() {
@@ -254,7 +271,7 @@ function renderCheck() {
   box.replaceChildren();
   const host = $('host');
   host.replaceChildren();
-  if (!check) { box.append(el('span', 'badge off', 'Checking')); return; }
+  if (!check) { box.append(el('span', 'badge off', lost ? 'Not checked' : 'Checking')); return; }
   if (check.problem) {
     const what = el('div', 'what');
     what.append(el('span', 'badge bad', 'Problem'));
@@ -309,7 +326,7 @@ function schedule() {
   check = null;
   update();
   clearTimeout(timer);
-  timer = setTimeout(() => runCheck().catch(() => {}), 700);
+  timer = setTimeout(() => runCheck().catch(failed), 700);
 }
 
 async function doSave() {
@@ -333,7 +350,7 @@ async function doSave() {
       b.diff);
   } else if (b.problem) {
     show('bad', 'Not saved, nothing written.', b.problem.message);
-    runCheck().catch(() => {});
+    runCheck().catch(failed);
   } else if (b.diff) {
     show('bad', 'Not saved, nothing written. ' + b.error + '.',
       'Download the new file and apply it where this file comes from, such as its ConfigMap or Git.',
@@ -356,10 +373,10 @@ text.addEventListener('keydown', (e) => {
   }
   if ((e.metaKey || e.ctrlKey) && e.key === 's') {
     e.preventDefault();
-    if (!save.disabled) doSave().catch(() => {});
+    if (!save.disabled) doSave().catch(failed);
   }
 });
-save.addEventListener('click', () => doSave().catch(() => {}));
+save.addEventListener('click', () => doSave().catch(failed));
 window.addEventListener('beforeunload', (e) => { if (dirty()) e.preventDefault(); });
 
 (async () => {
@@ -377,8 +394,8 @@ window.addEventListener('beforeunload', (e) => { if (dirty()) e.preventDefault()
   $('where').textContent = location.host;
   text.value = file.lf;
   update();
-  runCheck().catch(() => {});
-})().catch(() => {});
+  runCheck().catch(failed);
+})().catch(failed);
 </script>
 </body>
 </html>
