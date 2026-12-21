@@ -35,6 +35,8 @@ const (
 	sandboxLocalAnnot      = "hoop.dev/local-state"
 	sandboxWorkdirAnnot    = "hoop.dev/workdir"
 	sandboxPushRuleName    = "hoop_repo_push"
+	sandboxRegistryRule    = "hoop_package_registries"
+	sandboxRepoReadRule    = "hoop_repo_read"
 	sandboxStateDir        = "/tmp/.hoop"
 )
 
@@ -275,7 +277,10 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 	policy := t.policy
 	if hasGitHub {
 		applySandboxRepoPushRule(policy, t.repo)
+	} else {
+		applySandboxRepoReadRule(policy, t.repo)
 	}
+	applySandboxRegistryRule(policy)
 
 	notes := sandboxAgentNotes(t.repo, hasGitHub, resourceHints)
 	devcfg, err := collectSandboxDevConfig(filepath.Join(payload, "claude"), t.repo.Workdir(), notes)
@@ -304,7 +309,7 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 		fmt.Fprintf(out, "Claude Code config: left on this Mac: %s.\n", strings.Join(devcfg.Skipped, "; "))
 	}
 	if !hasGitHub {
-		fmt.Fprintln(out, "Warning: the host has no GitHub token, so private clones and git push fail. Ask the admin to run `hoop sandbox host github`.")
+		fmt.Fprintln(out, "The host has no GitHub token: the sandbox clones public repositories only, and cannot push.\nYou bring work back with git fetch over SSH. For private repositories, ask the admin to run `hoop sandbox host github`.")
 	}
 
 	env := sandboxSessionEnv(t.agent, t.routes)
@@ -374,6 +379,8 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 		ModelProviders: len(t.providers),
 		Routes:         t.routes,
 		GitHub:         hasGitHub,
+		Registries:     true,
+		RepoRead:       !hasGitHub,
 		Resources:      len(resources),
 		Repo:           t.repo,
 	}
@@ -409,9 +416,11 @@ func sandboxAgentNotes(r *sandboxRepo, hasGitHub bool, resources []string) strin
 	var b strings.Builder
 	b.WriteString("# Remote sandbox (written by hoop)\n\n")
 	fmt.Fprintf(&b, "You run in a remote Linux sandbox, not on the developer's machine. The repository %s is at %s, on branch %s.\n", r.Slug(), r.Workdir(), r.BranchLabel())
-	b.WriteString("The developer gets your work through git only: commit it and push the branch. Files you leave uncommitted stay in the sandbox.\n")
 	if hasGitHub {
+		b.WriteString("The developer gets your work through git only: commit it and push the branch. Files you leave uncommitted stay in the sandbox.\n")
 		b.WriteString("`git push` and `gh` work without a token: the sandbox adds the credential. You can push to this repository only.\n")
+	} else {
+		b.WriteString("The developer gets your work through git only: commit it on a branch. `git push` and `gh` are not available here; the developer fetches the branch from this sandbox. Files you leave uncommitted stay in the sandbox.\n")
 	}
 	b.WriteString("Network access is limited by policy. A refused connection is the policy, not a bug to work around.\n")
 	if len(resources) > 0 {
@@ -427,6 +436,60 @@ func applySandboxRepoPushRule(policy *openshell.SandboxPolicy, r *sandboxRepo) {
 		policy.NetworkPolicies = map[string]types.NetworkPolicyRule{}
 	}
 	policy.NetworkPolicies[sandboxPushRuleName] = sandboxRepoPushRule(r)
+}
+
+func applySandboxRepoReadRule(policy *openshell.SandboxPolicy, r *sandboxRepo) {
+	if policy.NetworkPolicies == nil {
+		policy.NetworkPolicies = map[string]types.NetworkPolicyRule{}
+	}
+	policy.NetworkPolicies[sandboxRepoReadRule] = sandboxRepoReadOnlyRule(r)
+}
+
+// sandboxRepoReadOnlyRule lets git clone and fetch the repository without a
+// credential, when the host has no GitHub token. It works for a public
+// repository only.
+func sandboxRepoReadOnlyRule(r *sandboxRepo) types.NetworkPolicyRule {
+	repo := "/" + r.Slug() + ".git"
+	allow := func(method, path string) types.L7Rule {
+		return types.L7Rule{Allow: &types.L7Allow{Method: method, Path: path}}
+	}
+	return types.NetworkPolicyRule{
+		Name: sandboxRepoReadRule,
+		Endpoints: []types.PolicyNetworkEndpoint{
+			{Host: "github.com", Port: 443, Protocol: "rest", Enforcement: types.NetworkEnforcementModeEnforce, Rules: []types.L7Rule{
+				allow("GET", repo+"/info/refs*"), allow("POST", repo+"/git-upload-pack"),
+			}},
+		},
+		Binaries: []types.PolicyNetworkBinary{{Path: "/usr/bin/git"}},
+	}
+}
+
+func applySandboxRegistryRule(policy *openshell.SandboxPolicy) {
+	if policy.NetworkPolicies == nil {
+		policy.NetworkPolicies = map[string]types.NetworkPolicyRule{}
+	}
+	policy.NetworkPolicies[sandboxRegistryRule] = sandboxPackageRegistryRule()
+}
+
+// sandboxPackageRegistryRule lets the package managers of the sandbox image
+// read from the public npm, PyPI and Go module registries. Reads only: no
+// publish, and no npm audit (a POST).
+func sandboxPackageRegistryRule() types.NetworkPolicyRule {
+	read := []types.L7Rule{
+		{Allow: &types.L7Allow{Method: "GET", Path: "**"}},
+		{Allow: &types.L7Allow{Method: "HEAD", Path: "**"}},
+	}
+	var eps []types.PolicyNetworkEndpoint
+	for _, host := range []string{"registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "proxy.golang.org", "sum.golang.org"} {
+		eps = append(eps, types.PolicyNetworkEndpoint{Host: host, Port: 443, Protocol: "rest", Enforcement: types.NetworkEnforcementModeEnforce, Rules: read})
+	}
+	return types.NetworkPolicyRule{
+		Name:      sandboxRegistryRule,
+		Endpoints: eps,
+		// npm runs on node, pip on python3. Paths are those of the Hoop
+		// sandbox image (deploy/sandbox/claude).
+		Binaries: []types.PolicyNetworkBinary{{Path: "/usr/local/bin/node"}, {Path: "/usr/bin/python3.11"}, {Path: "/usr/local/go/bin/go"}},
+	}
 }
 
 // sandboxRepoPushRule lets git push to the cloned repository only, and gh
@@ -771,6 +834,23 @@ func printSandboxDetachSummary(ctx context.Context, out io.Writer, client *opens
 	if !ok {
 		return
 	}
+	if !sandboxHostHasGitHub(ctx, client, workspace) {
+		// Nothing can push: the developer fetches over the sandbox's SSH host.
+		src := name + ":" + t.repo.Workdir()
+		get := fmt.Sprintf("git fetch %s %s:%s && git switch %s", src, branch, branch, branch)
+		if branch == t.repo.Branch {
+			get = fmt.Sprintf("git pull --ff-only %s %s", src, branch)
+		}
+		switch {
+		case branch == "HEAD":
+			fmt.Fprintf(out, "The sandbox is on a detached HEAD at %s: ask %s to create a branch.\n", head, t.agent.DisplayName)
+		case dirty > 0:
+			fmt.Fprintf(out, "Branch %s at %s: %s. Ask %s to commit, then bring it here over SSH:\n  hoop sandbox ssh-config    (once per sandbox)\n  %s\n", branch, head, sandboxPendingWork(0, dirty), t.agent.DisplayName, get)
+		default:
+			fmt.Fprintf(out, "Branch %s at %s. Bring it here over SSH:\n  hoop sandbox ssh-config    (once per sandbox)\n  %s\n", branch, head, get)
+		}
+		return
+	}
 	get := fmt.Sprintf("git fetch origin %s && git switch %s", branch, branch)
 	if branch == t.repo.Branch {
 		get = "git pull --ff-only origin " + branch
@@ -783,6 +863,23 @@ func printSandboxDetachSummary(ctx context.Context, out io.Writer, client *opens
 	default:
 		fmt.Fprintf(out, "Branch %s at %s: %s. Ask %s to commit and push, then:\n  %s\n", branch, head, sandboxPendingWork(ahead, dirty), t.agent.DisplayName, get)
 	}
+}
+
+// sandboxHostHasGitHub reports whether the host holds a GitHub token. On an
+// error it says yes, which keeps the push hint.
+func sandboxHostHasGitHub(ctx context.Context, client *openshell.Client, workspace string) bool {
+	listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	providers, err := client.Providers().ListAll(listCtx, workspace)
+	if err != nil {
+		return true
+	}
+	for _, p := range providers {
+		if p.Name == sandboxGitHubProvider {
+			return true
+		}
+	}
+	return false
 }
 
 // parseSandboxGitStatus reads the output of sandboxStatusScript.

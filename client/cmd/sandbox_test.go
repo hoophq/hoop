@@ -100,6 +100,42 @@ func TestCheckClaudeSandboxPolicy(t *testing.T) {
 	if err := checkSandboxPolicy(claude, newConfig(), version, 1, nil); err != nil {
 		t.Fatalf("rejects policy for isolated Claude sandbox: %v", err)
 	}
+
+	registries := sandboxPolicyExpectation{ModelProviders: 1, Registries: true}
+	withRegistries := newConfig()
+	applySandboxRegistryRule(withRegistries.Policy)
+	if err := checkSandboxPolicyWith(claude, withRegistries, version, registries); err != nil {
+		t.Fatalf("rejects the package registry rule: %v", err)
+	}
+	if err := checkSandboxPolicy(claude, withRegistries, version, 1, nil); err == nil {
+		t.Error("accepts a package registry rule that was not asked for")
+	}
+	if err := checkSandboxPolicyWith(claude, newConfig(), version, registries); err == nil {
+		t.Error("accepts a policy without the package registry rule")
+	}
+	wider := newConfig()
+	applySandboxRegistryRule(wider.Policy)
+	rule := wider.Policy.NetworkPolicies[sandboxRegistryRule]
+	rule.Endpoints[0].Rules = append(rule.Endpoints[0].Rules, types.L7Rule{Allow: &types.L7Allow{Method: "PUT", Path: "**"}})
+	if err := checkSandboxPolicyWith(claude, wider, version, registries); err == nil {
+		t.Error("accepts a registry rule that allows writes")
+	}
+
+	repo := &sandboxRepo{Owner: "octocat", Name: "hello"}
+	readOnly := sandboxPolicyExpectation{ModelProviders: 1, RepoRead: true, Repo: repo}
+	withRead := newConfig()
+	applySandboxRepoReadRule(withRead.Policy, repo)
+	if err := checkSandboxPolicyWith(claude, withRead, version, readOnly); err != nil {
+		t.Fatalf("rejects the clone rule: %v", err)
+	}
+	if err := checkSandboxPolicyWith(claude, newConfig(), version, readOnly); err == nil {
+		t.Error("accepts a policy without the clone rule")
+	}
+	other := newConfig()
+	applySandboxRepoReadRule(other.Policy, &sandboxRepo{Owner: "octocat", Name: "other"})
+	if err := checkSandboxPolicyWith(claude, other, version, readOnly); err == nil {
+		t.Error("accepts a clone rule for another repository")
+	}
 	for _, tc := range []struct {
 		name   string
 		mutate func(*openshell.SandboxConfig)

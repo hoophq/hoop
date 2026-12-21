@@ -137,8 +137,11 @@ type sandboxPolicyExpectation struct {
 	ModelProviders int
 	Routes         []sandboxListenerRoute
 	GitHub         bool
-	Resources      int
-	Repo           *sandboxRepo
+	Registries     bool
+	// RepoRead expects the credential-free clone rule of Repo.
+	RepoRead  bool
+	Resources int
+	Repo      *sandboxRepo
 }
 
 func checkSandboxPolicy(agent sandboxAgentSpec, config *openshell.SandboxConfig, applied uint32, expectedProviders int, routes []sandboxListenerRoute) error {
@@ -163,7 +166,7 @@ func checkSandboxPolicyWith(agent sandboxAgentSpec, config *openshell.SandboxCon
 	if want.GitHub && want.Repo != nil {
 		pushRules = 1
 	}
-	providerCount, githubCount, resourceCount, matchedRoutes, pushCount := 0, 0, 0, 0, 0
+	providerCount, githubCount, resourceCount, matchedRoutes, pushCount, registryCount, readCount := 0, 0, 0, 0, 0, 0, 0
 	seenHosts := make(map[string]bool, len(agent.AllowedHosts))
 	for key, rule := range config.Policy.NetworkPolicies {
 		if strings.HasPrefix(key, "_provider_") {
@@ -193,6 +196,20 @@ func checkSandboxPolicyWith(agent sandboxAgentSpec, config *openshell.SandboxCon
 			pushCount++
 			continue
 		}
+		if key == sandboxRepoReadRule && want.RepoRead && want.Repo != nil {
+			if !sandboxPushRuleMatches(rule, sandboxRepoReadOnlyRule(want.Repo)) {
+				return errors.New("effective policy for cloning the repository does not match")
+			}
+			readCount++
+			continue
+		}
+		if key == sandboxRegistryRule && want.Registries {
+			if !sandboxPushRuleMatches(rule, sandboxPackageRegistryRule()) {
+				return errors.New("effective policy for the package registries does not match")
+			}
+			registryCount++
+			continue
+		}
 		route, ok := expectedRoutes[key]
 		if !ok {
 			return fmt.Errorf("unexpected network policy rule %q", key)
@@ -210,6 +227,12 @@ func checkSandboxPolicyWith(agent sandboxAgentSpec, config *openshell.SandboxCon
 	}
 	if resourceCount != want.Resources {
 		return fmt.Errorf("expected %d resource rule(s), got %d", want.Resources, resourceCount)
+	}
+	if want.RepoRead && want.Repo != nil && readCount != 1 {
+		return errors.New("effective policy has no clone rule for the repository")
+	}
+	if want.Registries && registryCount != 1 {
+		return errors.New("effective policy has no package registry rule")
 	}
 	if pushCount != pushRules {
 		return errors.New("effective policy has no git push rule for the repository")
