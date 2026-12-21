@@ -158,6 +158,14 @@ jobs:
       - name: Test
         run: make test-rust
 
+      # Releases build --locked against agentrs/Cargo.libhoop.lock. It must
+      # keep every version Cargo.lock locks, so a Cargo.lock bump alone fails
+      # here, where no credentials are needed. The fixtures run first.
+      - name: Test the libhoop lock check
+        run: agentrs/cargo-libhoop_test.sh
+      - name: libhoop lock covers Cargo.lock
+        run: agentrs/cargo-libhoop check-lock
+
   rust-test-libhoop:
     name: Rust Unit Test (libhoop)
     runs-on: ubuntu-latest
