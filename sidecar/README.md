@@ -305,19 +305,24 @@ read, and each upstream accepts a TCP connection within 2 s. A TLS file
 that cannot be read is a problem, because the listener would fail at bind;
 an upstream that does not answer is shown and does not block. Save is on
 only for a text with no problem. It writes the file in one rename (a
-temporary file in the same folder, the mode kept, a symlink followed) and
-re-reads it as `SIGHUP` does, so the outcome is the same: applied in place,
-`restart to apply it`, or the running config kept with its reason. If the
-file changed on disk since the page read it, save refuses and shows the
-diff. If the file cannot be written (a read-only mount, a ConfigMap), save
-writes nothing, shows the diff and offers the new file as a download, to
-apply where the file comes from.
+temporary file in the same folder, the mode and the owner kept, a symlink
+followed, CRLF line ends kept) and re-reads it as `SIGHUP` does, so the
+outcome is the same: applied in place, `restart to apply it`, or the running
+config kept with its reason. If the file changed on disk since the page read
+it, save refuses and shows the diff. If the file cannot be written (the
+process cannot write it, a read-only mount, a ConfigMap, a single-file bind
+mount that a rename cannot replace), save writes nothing, shows the diff and
+offers the new file as a download, to apply where the file comes from.
 
 The listener speaks plain HTTP. Keep it on loopback and reach it through
 `kubectl port-forward` or an SSH tunnel; any other address logs a warning.
-`--edit` is refused with `--validate`, `--migrate` and `--codec-test`, which
-exit before the page starts, and by a sidecar whose control plane owns its
-config: edit that config in the web app.
+The session cookie is named for the port (`hoop_sidecar_edit_9094`), so
+two sidecars on one host keep their own. `--edit` is refused with
+`--validate`, `--migrate` and `--codec-test`, which exit before the page
+starts, and by a sidecar that connects to a control plane (logged in, or by
+a token): it takes its config from the plane, and under a plane `SIGHUP`
+does not re-read the file. The refusal comes before the login and the
+handshake, so the plane receives nothing. Edit that config in the web app.
 
 ### Connecting it to a Control Plane
 

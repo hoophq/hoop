@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -48,6 +49,8 @@ const EditListenDefault = "127.0.0.1:9094"
 const (
 	// editCookie carries the token after the link's first load, so the
 	// token leaves the address bar and the page's own requests carry it.
+	// serve appends the port: a browser keys cookies by host alone, and two
+	// sidecars on one host must not replace each other's.
 	editCookie = "hoop_sidecar_edit"
 	// editHostTimeout bounds each upstream dial of the host checks.
 	editHostTimeout = 2 * time.Second
@@ -62,22 +65,31 @@ const (
 var editPage []byte
 
 // WithConfigEditor turns on the config edit page on listen, a host:port.
-// SetupWith refuses it for a process with no config file, and for one whose
-// listeners a control plane serves: the page edits the file, and a file the
-// process does not run is not worth editing.
+// SetupWith refuses it for a process with no config file, and for one that
+// connects to a control plane: the page edits a file the process reloads on
+// its own, as SIGHUP does, and under a plane SIGHUP does not reload the file.
 func WithConfigEditor(listen string) Option {
 	return func(o *setupOptions) { o.editListen = listen }
 }
 
-// checkEditable is that refusal.
-func checkEditable(cfg *Config) error {
-	if cfg.configPath == "" {
+// checkEditable is that refusal. It runs before the handshake, so a start it
+// refuses sends nothing to the plane: an empty plane would import the file.
+func checkEditable(path string, local *Config, planeFlag string) error {
+	if path == "" {
 		return errors.New("the config edit page edits a config file, and this sidecar was started without one")
 	}
-	if !cfg.LanesFromFile() {
-		planeURL, _, _ := cfg.ControlPlane()
-		return fmt.Errorf("the config edit page edits the config file, and the control plane at %s owns "+
-			"this sidecar's configuration; edit it in the web app", planeURL)
+	fileURL := ""
+	if local != nil {
+		fileURL = local.ControlPlaneURL
+	}
+	planeURL, source, err := resolveControlPlaneURL(planeFlag, fileURL)
+	if err != nil {
+		return err
+	}
+	if planeURL != "" {
+		return fmt.Errorf("the config edit page needs a sidecar that runs its config file on its own, and "+
+			"this one connects to the control plane at %s (%s); run it without a control plane, "+
+			"or edit its configuration in the web app", planeURL, source)
 	}
 	return nil
 }
@@ -106,6 +118,9 @@ type editServer struct {
 	hostTimeout time.Duration
 	write       func(path string, data []byte) error
 
+	// cookie is the cookie's name: editCookie and the port.
+	cookie string
+
 	// saveMu serializes saves: two tabs that save at once must not both
 	// pass the compare against the file on disk.
 	saveMu sync.Mutex
@@ -121,6 +136,7 @@ func newEditServer(cfg *Config, rl *reloader, log *slog.Logger) *editServer {
 		dial:        d.DialContext,
 		hostTimeout: editHostTimeout,
 		write:       writeFileAtomic,
+		cookie:      editCookie,
 	}
 }
 
@@ -157,6 +173,9 @@ func (s *editServer) serve(ctx context.Context, addr string) error {
 	}()
 
 	bound := ln.Addr().String()
+	if _, port, err := net.SplitHostPort(bound); err == nil {
+		s.cookie = editCookie + "_" + port
+	}
 	if !isLoopbackAddr(bound) {
 		s.log.Warn("the config edit page listens beyond this host, and the page, its token and the config file travel in plain HTTP",
 			"listen", bound,
@@ -239,7 +258,7 @@ func (s *editServer) exchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name:     editCookie,
+		Name:     s.cookie,
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
@@ -254,7 +273,7 @@ func (s *editServer) authorized(r *http.Request) bool {
 	if token := bearerToken(r); token != "" {
 		return s.match(token)
 	}
-	if c, err := r.Cookie(editCookie); err == nil {
+	if c, err := r.Cookie(s.cookie); err == nil {
 		return s.match(c.Value)
 	}
 	return false
@@ -542,7 +561,10 @@ func (s *editServer) reach(ctx context.Context, u *editUpstream) {
 	start := time.Now()
 	conn, err := s.dial(ctx, "tcp", u.Address)
 	if err != nil {
-		if ctx.Err() != nil {
+		// The dialer can see the deadline a moment before ctx reports it,
+		// and then says "i/o timeout": the same fact, one message.
+		var ne net.Error
+		if ctx.Err() != nil || (errors.As(err, &ne) && ne.Timeout()) {
 			u.Error = "no answer within " + strconv.FormatFloat(s.hostTimeout.Seconds(), 'f', -1, 64) + " s"
 			return
 		}
@@ -565,6 +587,9 @@ func editTLSFiles(doc *Config) []editTLSFile {
 	if doc.Trust != nil {
 		add("", "trust.ca_file", doc.Trust.CAFile)
 	}
+	if doc.Credentials != nil && doc.Credentials.Vault != nil {
+		add("", "credentials.vault.ca_file", doc.Credentials.Vault.CAFile)
+	}
 	for i, lc := range doc.Listeners {
 		name := lc.displayName(i)
 		for _, t := range []struct {
@@ -579,6 +604,14 @@ func editTLSFiles(doc *Config) []editTLSFile {
 			add(name, t.key+".key_file", t.tls.KeyFile)
 		}
 		add(name, "mysql_auth_key_file", lc.MySQLAuthKeyFile)
+		if lc.Credentials != nil {
+			for _, e := range lc.Credentials.Pool {
+				if e.Source == SourceX509 {
+					add(name, "credentials "+e.Name+".cert_file", e.CertFile)
+					add(name, "credentials "+e.Name+".key_file", e.KeyFile)
+				}
+			}
+		}
 	}
 	return out
 }
@@ -784,7 +817,7 @@ func (s *editServer) save(w http.ResponseWriter, r *http.Request) {
 
 // writeFileAtomic replaces path with data in one rename: a reader, the file
 // watcher included, sees the old file or the new one, never a part. The new
-// file takes the old one's permissions. A symlink is followed, so the file
+// file takes the old one's permissions and owner. A symlink is followed, so the file
 // it names is replaced and the link stays.
 //
 // Every failure leaves the file as it was, and its message names the path
@@ -798,6 +831,14 @@ func writeFileAtomic(path string, data []byte) error {
 	if err != nil {
 		return fmt.Errorf("%s cannot be read: %s", path, errCause(err))
 	}
+	// The rename needs only the folder, so the file is opened for writing
+	// first: a file this process cannot write stays as it is, whatever the
+	// folder allows. The open changes nothing.
+	f, err := os.OpenFile(target, os.O_WRONLY, 0)
+	if err != nil {
+		return fmt.Errorf("%s cannot be written: %s", path, errCause(err))
+	}
+	_ = f.Close()
 	dir := filepath.Dir(target)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(target)+".edit-*")
 	if err != nil {
@@ -817,6 +858,9 @@ func writeFileAtomic(path string, data []byte) error {
 	if err := tmp.Chmod(st.Mode().Perm()); err != nil {
 		return fmt.Errorf("%s cannot be written: %s", path, errCause(err))
 	}
+	if err := keepOwner(tmp, st); err != nil {
+		return fmt.Errorf("%s cannot be written: %w", path, err)
+	}
 	if err := tmp.Sync(); err != nil {
 		return fmt.Errorf("%s cannot be written: %s", path, errCause(err))
 	}
@@ -824,6 +868,10 @@ func writeFileAtomic(path string, data []byte) error {
 		return fmt.Errorf("%s cannot be written: %s", path, errCause(err))
 	}
 	if err := os.Rename(name, target); err != nil {
+		if errors.Is(err, syscall.EBUSY) {
+			return fmt.Errorf("%s cannot be written: it is a mount point, such as a single-file bind mount, "+
+				"and a rename cannot replace it; mount its folder instead", path)
+		}
 		return fmt.Errorf("%s cannot be written: %s", path, errCause(err))
 	}
 	done = true

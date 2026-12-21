@@ -238,7 +238,16 @@ function cursor() {
   $('cursor').textContent = 'Ln ' + before.length + ', Col ' + (before[before.length - 1].length + 1);
 }
 
-function dirty() { return file && text.value !== file.text; }
+function dirty() { return file && text.value !== file.lf; }
+
+// A textarea holds LF line ends only. A file written with CRLF gets them
+// back on the way out, so a save changes only what was edited.
+function opened(doc) {
+  doc.crlf = doc.text.includes('\r\n');
+  doc.lf = doc.text.replace(/\r\n/g, '\n');
+  return doc;
+}
+function outgoing() { return file && file.crlf ? text.value.replace(/\n/g, '\r\n') : text.value; }
 
 function renderCheck() {
   const box = $('config-check');
@@ -290,7 +299,7 @@ function update() {
 async function runCheck() {
   const seq = ++checking;
   const body = text.value;
-  const res = await api('POST', '/api/check', { text: body });
+  const res = await api('POST', '/api/check', { text: outgoing() });
   if (seq !== checking) return;
   check = Object.assign(res.body, { text: body });
   update();
@@ -305,10 +314,11 @@ function schedule() {
 
 async function doSave() {
   save.disabled = true;
-  const res = await api('PUT', '/api/file', { text: text.value, etag: file.etag });
+  const sent = outgoing();
+  const res = await api('PUT', '/api/file', { text: sent, etag: file.etag });
   const b = res.body;
   if (b.written) {
-    file = { path: file.path, name: file.name, text: text.value, etag: b.etag };
+    file = opened({ path: file.path, name: file.name, version: file.version, text: sent, etag: b.etag });
     const r = b.reload || {};
     if (r.outcome === 'applied' || r.outcome === 'unchanged') {
       show('ok', 'Saved ' + file.path + '. The sidecar applied it.', b.summary || '');
@@ -327,7 +337,7 @@ async function doSave() {
   } else if (b.diff) {
     show('bad', 'Not saved, nothing written. ' + b.error + '.',
       'Download the new file and apply it where this file comes from, such as its ConfigMap or Git.',
-      b.diff, { name: file.name, text: text.value });
+      b.diff, { name: file.name, text: sent });
   } else {
     show('bad', 'Not saved, nothing written.', b.error || '');
   }
@@ -361,11 +371,11 @@ window.addEventListener('beforeunload', (e) => { if (dirty()) e.preventDefault()
     show('bad', 'Failed to read the config file.', res.body.error || '');
     return;
   }
-  file = res.body;
+  file = opened(res.body);
   $('path').textContent = file.path;
   $('version').textContent = file.version;
   $('where').textContent = location.host;
-  text.value = file.text;
+  text.value = file.lf;
   update();
   runCheck().catch(() => {});
 })().catch(() => {});

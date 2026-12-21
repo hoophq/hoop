@@ -211,6 +211,13 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 			return nil, nil, err
 		}
 	}
+	if o.editListen != "" {
+		// Refused here, before the handshake and before anything binds: a
+		// page that cannot edit what runs stops the start, not a log line.
+		if err := checkEditable(path, local, o.planeURL); err != nil {
+			return nil, nil, err
+		}
+	}
 	ctx := o.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -253,14 +260,7 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 	cfg.logWriter = o.logWriter
 	cfg.onReady = o.onReady
 	cfg.configPath = path
-	if o.editListen != "" {
-		// Refused here, before anything binds, rather than in Run: a page
-		// that cannot edit what runs must stop the start, not log a line.
-		if err := checkEditable(cfg); err != nil {
-			return nil, nil, err
-		}
-		cfg.editListen = o.editListen
-	}
+	cfg.editListen = o.editListen
 	setConfigFormat(cfg, path)
 	cfg.lic = resolveLicenseFor(cfg.cp, o.licenseFlag, cfg.License)
 	if cfg.lic.State() == license.StateInvalid {

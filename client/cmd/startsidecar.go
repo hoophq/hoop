@@ -180,8 +180,9 @@ and a request without it reads and writes nothing. Save checks the text
 and what only this host can check (each TLS file is readable, each upstream
 answers), writes the file in one rename and reloads it as SIGHUP does. If
 the file cannot be written, the page shows the diff and offers the new
-file as a download. A sidecar whose control plane owns its config refuses
---edit.`,
+file as a download. --edit needs a sidecar that runs its file on its
+own: a run that connects to a control plane (logged in, or by a token)
+refuses it before it logs in, since the plane owns that config.`,
 	Example: `  hoop start sidecar
   hoop start sidecar --login
   hoop start sidecar --no-login
@@ -823,6 +824,12 @@ type sidecarLoginRun struct {
 
 // errFreePlanLogsIn refuses --no-login on the free plan, which always runs
 // identified.
+// errEditLogsIn: --edit edits a file the sidecar reloads on its own, and a
+// logged-in sidecar takes its config from the plane.
+var errEditLogsIn = errors.New("--edit needs a sidecar that runs its config file on its own, and this run " +
+	"logs in to a control plane, which takes the config. Run it with a license (--license or " +
+	license.EnvVar + "), or edit the configuration in the web app")
+
 var errFreePlanLogsIn = errors.New("the free plan runs logged in, so it knows whose sidecar this is: " +
 	"drop --no-login and approve the code it shows, or run with a license " +
 	"(--license, " + license.EnvVar + " or the config file's \"license\" key)")
@@ -914,6 +921,11 @@ func resolveSidecarLogin(cmd *cobra.Command, args []string, canChoose bool) (log
 	})
 	if err != nil {
 		return nil, "", false, err
+	}
+	// Refused before the login: a login hands the config file to the plane,
+	// and the person would approve a code only to see the start refused.
+	if wanted && sidecarEditFlag {
+		return nil, "", false, errEditLogsIn
 	}
 	if !wanted {
 		// A token with no plane named anywhere is a token from the hosted

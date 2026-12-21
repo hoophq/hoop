@@ -12,10 +12,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -470,6 +472,11 @@ func TestEditServeLogsTheLinkAndServesIt(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("GET %s = %d, want 200", link, resp.StatusCode)
 	}
+	// The cookie names the port: two sidecars on one host keep their own.
+	u, _ := url.Parse(link)
+	if c := resp.Cookies(); len(c) != 1 || c[0].Name != editCookie+"_"+u.Port() {
+		t.Errorf("cookies = %+v, want %s_%s", c, editCookie, u.Port())
+	}
 	bare := link[:strings.Index(link, "?")]
 	resp, err = http.Get(bare)
 	if err != nil {
@@ -539,16 +546,45 @@ func TestConfigEditorOption(t *testing.T) {
 		t.Errorf("editListen = %q, want %s", cfg.editListen, EditListenDefault)
 	}
 
-	if err := checkEditable(&Config{}); err == nil || !strings.Contains(err.Error(), "without one") {
+	if err := checkEditable("", nil, ""); err == nil || !strings.Contains(err.Error(), "without one") {
 		t.Errorf("no config file: err = %v", err)
 	}
-	owned := &Config{configPath: path, cp: &controlPlane{url: "https://cp.example.com"}}
-	if err := checkEditable(owned); err == nil || !strings.Contains(err.Error(), "edit it in the web app") {
-		t.Errorf("a plane that owns the config: err = %v", err)
+	local, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	disk := &Config{configPath: path, cp: &controlPlane{url: "https://cp.example.com", diskMode: true}}
-	if err := checkEditable(disk); err != nil {
-		t.Errorf("a plane that delegates to the file: err = %v, want the page", err)
+	if err := checkEditable(path, local, ""); err != nil {
+		t.Errorf("a standalone file: err = %v, want the page", err)
+	}
+	t.Setenv(ControlPlaneURLEnv, "https://cp.example.com")
+	if err := checkEditable(path, local, ""); err == nil || !strings.Contains(err.Error(), "https://cp.example.com") {
+		t.Errorf("a plane in the environment: err = %v", err)
+	}
+	t.Setenv(ControlPlaneURLEnv, "")
+	local.ControlPlaneURL = "https://key.example.com"
+	if err := checkEditable(path, local, ""); err == nil || !strings.Contains(err.Error(), "control_plane_url") {
+		t.Errorf("a plane in the config key: err = %v", err)
+	}
+}
+
+// A refused start sends nothing to the plane: an empty plane would import
+// the file on the handshake, and the refusal must come first.
+func TestConfigEditorRefusesAPlaneBeforeTheHandshake(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusPreconditionFailed)
+	}))
+	defer srv.Close()
+	t.Setenv(ControlPlaneURLEnv, srv.URL)
+	path := writeConfig(t, reloadBase)
+	_, _, err := SetupWith(path, LoadConfig, nil, WithControlPlaneToken("hsc_x"), WithoutBootRetry(),
+		WithConfigEditor(EditListenDefault))
+	if err == nil || !strings.Contains(err.Error(), "the config edit page needs a sidecar that runs its config file on its own") {
+		t.Fatalf("err = %v, want the refusal", err)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("the plane got %d requests, want none", n)
 	}
 }
 
@@ -616,4 +652,62 @@ func (b *lockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// YED-55 covers each TLS file the config names, the credential sources'
+// files too.
+func TestEditTLSFilesListsCredentialFiles(t *testing.T) {
+	doc := &Config{
+		Credentials: &CredentialSourcesConfig{Vault: &VaultSourceConfig{CAFile: "/v/ca.pem"}, X509: &X509SourceConfig{}},
+		Listeners: []ListenerConfig{{Name: "api", Credentials: &CredentialsConfig{Pool: []CredentialEntry{
+			{Name: "svc", Source: SourceX509, CertFile: "/c.pem", KeyFile: "/k.pem"},
+			{Name: "ro", Source: SourceSecretFiles, PasswordFile: "p"},
+		}}}},
+	}
+	var got []string
+	for _, f := range editTLSFiles(doc) {
+		got = append(got, f.Listener+"|"+f.Field+"|"+f.Path)
+	}
+	want := []string{
+		"|credentials.vault.ca_file|/v/ca.pem",
+		"api|credentials svc.cert_file|/c.pem",
+		"api|credentials svc.key_file|/k.pem",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("files:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// The dialer can report the deadline as "i/o timeout" before ctx does: the
+// page shows one message for the one fact.
+func TestEditReachNamesADialerTimeoutAsTheTimeout(t *testing.T) {
+	ed, _, _, _ := testEditServer(t, reloadBase)
+	ed.hostTimeout = 2 * time.Second
+	ed.dial = func(context.Context, string, string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}
+	}
+	u := editUpstream{Address: "h:5432"}
+	ed.reach(context.Background(), &u)
+	if u.OK || u.Error != "no answer within 2 s" {
+		t.Errorf("upstream = %+v, want the timeout message", u)
+	}
+}
+
+// A file the process cannot write stays as it is, even when its folder
+// takes a new file: a rename would replace it.
+func TestWriteFileAtomicRefusesAFileItCannotWrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes a read-only file")
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("old\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	err := writeFileAtomic(path, []byte("new\n"))
+	if err == nil || !strings.Contains(err.Error(), "cannot be written") {
+		t.Fatalf("err = %v, want the refusal", err)
+	}
+	if got := readFile(t, path); got != "old\n" {
+		t.Errorf("file = %q, want it as it was", got)
+	}
 }
