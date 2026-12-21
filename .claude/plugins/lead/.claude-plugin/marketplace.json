@@ -1,0 +1,16 @@
+{
+  "name": "lead-local",
+  "owner": {
+    "name": "local"
+  },
+  "metadata": {
+    "description": "The lead plugin, installed from a folder on this machine"
+  },
+  "plugins": [
+    {
+      "name": "lead",
+      "source": "./",
+      "description": "Spec-driven work for a hoop feature: one spec that starts with gaps and ends as the evidence behind the decision, market research against our own product, proposals with prototypes, and a one-page version for people."
+    }
+  ]
+}
