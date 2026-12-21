@@ -1013,6 +1013,12 @@ where
                     .pin_client(&frame)
                     .context("pin Client Confirm Active")?;
                 if patched.is_some() {
+                    // A Confirm Active answers the Demand Active. One sent
+                    // first would leave the real one, after it, unpinned.
+                    anyhow::ensure!(
+                        server_pinned,
+                        "client sent a Confirm Active before the server's Demand Active"
+                    );
                     client_pinned = true;
                 }
                 server_framed
@@ -1864,5 +1870,45 @@ mod capability_intercept_tests {
         let update = server_frame(1004, share_data(PDUTYPE2_UPDATE, 0x00));
         assert!(reject_pre_gate_graphics(&update, 1004).is_err());
         assert!(reject_pre_gate_graphics(&update, IO_CHANNEL_ID).is_ok());
+    }
+
+    #[tokio::test]
+    async fn confirm_active_before_demand_active_fails_closed() {
+        let pinner = pinner();
+        let mut w = wire();
+        w.client_peer
+            .write_all(&pinner.confirm_active)
+            .await
+            .unwrap();
+        // The server answers only once it sees a Confirm Active, so a relay
+        // that forwards the early one would then pin both sides.
+        let demand_active = pinner.demand_active.clone();
+        let mut server_peer = w.server_peer;
+        let server = tokio::spawn(async move {
+            let mut first = [0u8; 1];
+            if server_peer.read_exact(&mut first).await.is_ok() {
+                server_peer.write_all(&demand_active).await.unwrap();
+            }
+            server_peer
+        });
+
+        let err = within(intercept_guarded_capabilities(
+            &mut w.client,
+            &mut w.server,
+            &pinner,
+            IO_CHANNEL_ID,
+        ))
+        .await
+        .expect_err("a Confirm Active before the Demand Active must end the session");
+        assert!(
+            format!("{err:#}").contains("before the server's Demand Active"),
+            "{err:#}"
+        );
+
+        drop(w.server);
+        assert!(
+            relayed(server.await.unwrap()).await.is_empty(),
+            "the early Confirm Active must not reach the server"
+        );
     }
 }
