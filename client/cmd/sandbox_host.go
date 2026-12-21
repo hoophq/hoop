@@ -16,19 +16,18 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	openshell "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
+	"github.com/hoophq/hoop/client/cmd/styles"
 	configyaml "github.com/hoophq/hoop/sidecar/config/yaml"
 	"github.com/hoophq/hoop/sidecar/daemon"
 	hoopopenshell "github.com/hoophq/hoop/sidecar/openshell"
@@ -59,7 +58,7 @@ type sandboxHostConfig struct {
 
 func hostSandboxStack(cfg sandboxHostConfig) sandboxStackSpec {
 	profiles := cfg.Profiles
-	return sandboxStackSpec{GatewayName: sandboxHostGatewayName, Dir: "host", BindAddress: "0.0.0.0", ServerNames: cfg.Addresses, Profiles: &profiles}
+	return sandboxStackSpec{GatewayName: sandboxHostGatewayName, Dir: "host", BindAddress: "0.0.0.0", ServerNames: cfg.Addresses, Profiles: &profiles, Hosted: true}
 }
 
 var sandboxHostFlags = struct {
@@ -75,7 +74,7 @@ func newSandboxHostCmd() *cobra.Command {
 	host := &cobra.Command{
 		Use:   "host",
 		Short: "Run sandboxes on this Linux host for remote developers",
-		Long: `Turn a Linux host with Docker into a remote sandbox host.
+		Long: `Turn a Linux host with Docker and systemd into a remote sandbox host.
 
 The host runs the OpenShell gateway, the Hoop middleware and, with
 --sidecar-config, a Hoop Sidecar that holds database credentials. An admin
@@ -90,14 +89,20 @@ a client certificate from ` + "`hoop sandbox host enroll`" + `; it holds no cred
 	initCmd := &cobra.Command{
 		Use:   "init",
 		Short: "Start the sandbox host services, or restart them with new settings",
-		Long: `Download OpenShell, create the host PKI, and start the OpenShell gateway on
-port 17671 of every interface, the Hoop middleware, and the Hoop Sidecar.
+		Long: `Download OpenShell, create the host PKI, and install systemd user units for
+the OpenShell gateway (port 17671 on every interface), the Hoop middleware
+and the Hoop Sidecar. The units start at boot, restart after a crash, and
+restart sandboxes that a reboot stopped. They need lingering on for this
+account: sudo loginctl enable-linger <user>.
 
-Safe to re-run: it reuses the PKI and the saved flags. Re-run it after a reboot.
+Safe to re-run: it reuses the PKI and the saved flags, and restarts only the
+services whose settings changed.
 
 --sidecar-config names a Hoop Sidecar config. Each listener must listen on
 127.0.0.1; it becomes a resource that every sandbox on this host can reach
-through OpenShell, from the client binary of its protocol only.
+through OpenShell, from the client binary of its protocol only. A license or
+control plane token goes in ~/.hoop/sandbox/host/sidecar.env (HOOP_LICENSE=...);
+without one the sidecar runs the free plan.
 
 --profiles names a middleware profiles file that replaces the built-in
 masking of model traffic. It must define the profile ` + sandboxDLPProfile + `. Pass
@@ -144,25 +149,37 @@ The certificate names the developer and expires in one year.`,
 		Short:        "Show the sandbox host services",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, _ := loadSandboxHostConfig()
-			return runSandboxStackStatus(cmd, hostSandboxStack(cfg), sandboxHostFlags.Output)
-		},
+		RunE:         runSandboxHostStatus,
 	}
 	statusCmd.Flags().StringVarP(&sandboxHostFlags.Output, "output", "o", "table", "Output format. One of: (table|json)")
 
 	stopCmd := &cobra.Command{
 		Use:          "stop",
 		Short:        "Stop the sandbox host services",
-		Long:         "Stop the gateway, middleware and sidecar. Running sandboxes stop answering until the next `hoop sandbox host init`.",
+		Long:         "Stop the gateway, middleware and sidecar, and keep them off at boot. Sandboxes stop answering until the next `hoop sandbox host init`.",
+		Example:      "  hoop sandbox host stop",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, _ := loadSandboxHostConfig()
-			return runSandboxStackStop(cmd, hostSandboxStack(cfg))
-		},
+		RunE:         runSandboxHostStop,
 	}
-	host.AddCommand(initCmd, githubCmd, enrollCmd, statusCmd, stopCmd)
+
+	runCmd := &cobra.Command{
+		Use:          "run <gateway|middleware|sidecar>",
+		Short:        "Run one host service in the foreground, for its systemd unit",
+		Hidden:       true,
+		Args:         cobra.ExactArgs(1),
+		SilenceUsage: true,
+		RunE:         runSandboxHostService,
+	}
+	resumeCmd := &cobra.Command{
+		Use:          "resume",
+		Short:        "Restart the sandboxes a host restart stopped",
+		Hidden:       true,
+		Args:         cobra.NoArgs,
+		SilenceUsage: true,
+		RunE:         runSandboxHostResume,
+	}
+	host.AddCommand(initCmd, githubCmd, enrollCmd, statusCmd, stopCmd, runCmd, resumeCmd)
 	return host
 }
 
@@ -250,12 +267,18 @@ func runSandboxHostInit(cmd *cobra.Command, _ []string) error {
 			return err
 		}
 	}
-
-	stack := hostSandboxStack(cfg)
-	if err := ensureSandboxStack(ctx, out, stack); err != nil {
+	if err := checkSandboxSystemd(ctx); err != nil {
 		return err
 	}
-	paths, err := resolveSandboxStackPaths(stack)
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+		return err
+	}
+
+	paths, _, err := prepareSandboxStack(ctx, out, hostSandboxStack(cfg))
 	if err != nil {
 		return err
 	}
@@ -266,17 +289,21 @@ func runSandboxHostInit(cmd *cobra.Command, _ []string) error {
 	if _, err := writeFileAtomicIfChanged(filepath.Join(paths.LocalDir, sandboxHostConfigFile), append(raw, '\n'), 0o600); err != nil {
 		return err
 	}
+	stopSandboxHostLegacyProcesses(out, paths)
 
-	if cfg.SidecarConfig != "" {
-		if err := restartSandboxHostSidecar(ctx, paths, cfg.SidecarConfig, listeners); err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "Hoop Sidecar running with %s (log %s).\n", cfg.SidecarConfig, paths.SidecarLog)
-	} else if pid, ok := readLocalPID(paths.SidecarPID); ok {
-		if _, err := stopLocalProcess(pid, "start sidecar", 5*time.Second); err != nil {
-			return fmt.Errorf("stop the Hoop Sidecar (pid %d): %w", pid, err)
-		}
-		removeLocalPIDIfMatches(paths.SidecarPID, pid)
+	restarted, err := installSandboxHostUnits(ctx, paths, sandboxHostUnits(paths, cfg, exe), exe)
+	if err != nil {
+		return err
+	}
+	for _, u := range restarted {
+		fmt.Fprintf(out, "Started %s.\n", u)
+	}
+	var addrs []string
+	for _, l := range listeners {
+		addrs = append(addrs, l.Listen)
+	}
+	if err := waitSandboxHostReady(ctx, paths, addrs); err != nil {
+		return err
 	}
 
 	client, err := newSandboxClient(sandboxHostGatewayName)
@@ -301,13 +328,14 @@ func runSandboxHostInit(cmd *cobra.Command, _ []string) error {
 Sandbox host ready at %s.
 
 Next steps on this host:
-  1. Model credential, a Claude account (needs a terminal):
-       hoop sandbox init claude --gateway %s --image <image> --auth anthropic=login
-     or an Anthropic API key: the same with --auth anthropic=api-key
+  1. Model credential, an Anthropic API key (needs a terminal):
+       hoop sandbox init claude --gateway %s --image <image> --auth anthropic=api-key
+     or a Claude account: the same with --auth anthropic=login
   2. GitHub token (needs a terminal):  hoop sandbox host github
   3. Each developer runs `+"`hoop sandbox enroll --request`"+` and sends you a line to run here.
 
-Open TCP port %d to developers. Re-run this command after a reboot.
+Open TCP port %d to developers, or to 35.235.240.0/20 for a Google IAP
+tunnel. The services start at boot. Status: hoop sandbox host status
 `, endpoint, sandboxHostGatewayName, sandboxLocalGatewayPort)
 	return nil
 }
@@ -352,62 +380,6 @@ func loadSandboxHostListeners(path string) ([]daemon.ListenerConfig, error) {
 		out = append(out, l)
 	}
 	return out, nil
-}
-
-func restartSandboxHostSidecar(ctx context.Context, paths localSandboxPaths, configPath string, listeners []daemon.ListenerConfig) error {
-	if pid, ok := readLocalPID(paths.SidecarPID); ok {
-		if outcome, err := stopLocalProcess(pid, "start sidecar", 5*time.Second); err != nil || outcome == localStopFailed {
-			return fmt.Errorf("stop the running Hoop Sidecar (pid %d): %w", pid, err)
-		}
-		removeLocalPIDIfMatches(paths.SidecarPID, pid)
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	args := []string{"start", "sidecar", "--config", configPath, "--log-format", "json"}
-	// A license or token from the admin's environment wins. Without one the
-	// sidecar runs the free plan standalone instead of waiting for a login.
-	if os.Getenv("HOOP_LICENSE") == "" && os.Getenv(daemon.SidecarTokenEnv) == "" {
-		args = append(args, "--free-standalone")
-	}
-	logFile, err := os.OpenFile(paths.SidecarLog, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	defer logFile.Close()
-	c := exec.Command(exe, args...)
-	c.Stdout, c.Stderr, c.Stdin = logFile, logFile, nil
-	detachSandboxProcess(c)
-	if err := c.Start(); err != nil {
-		return fmt.Errorf("start the Hoop Sidecar: %w", err)
-	}
-	exited := make(chan error, 1)
-	go func() { exited <- c.Wait() }()
-	if _, err := writeFileAtomicIfChanged(paths.SidecarPID, []byte(strconv.Itoa(c.Process.Pid)+"\n"), 0o600); err != nil {
-		return err
-	}
-	deadline := time.Now().Add(20 * time.Second)
-	for _, l := range listeners {
-		for {
-			conn, err := net.DialTimeout("tcp", l.Listen, 500*time.Millisecond)
-			if err == nil {
-				_ = conn.Close()
-				break
-			}
-			select {
-			case <-exited:
-				return fmt.Errorf("the Hoop Sidecar exited (see %s):\n%s", paths.SidecarLog, tailLogFile(paths.SidecarLog, 12))
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(200 * time.Millisecond):
-			}
-			if time.Now().After(deadline) {
-				return fmt.Errorf("the Hoop Sidecar does not listen on %s (see %s)", l.Listen, paths.SidecarLog)
-			}
-		}
-	}
-	return nil
 }
 
 var sandboxResourceNameRE = regexp.MustCompile(`[^a-z0-9-]+`)
@@ -767,4 +739,156 @@ func ensureSandboxServerCertNames(paths localSandboxPaths) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// stopSandboxHostLegacyProcesses stops processes that a host init before the
+// systemd units started, so they free their ports.
+func stopSandboxHostLegacyProcesses(out io.Writer, paths localSandboxPaths) {
+	for _, proc := range []struct{ pidPath, match string }{
+		{paths.GatewayPID, "openshell-gateway"},
+		{paths.MiddlewarePID, "start openshell"},
+		{paths.SidecarPID, "start sidecar"},
+	} {
+		if pid, ok := readLocalPID(proc.pidPath); ok {
+			if outcome, err := stopLocalProcess(pid, proc.match, 5*time.Second); err == nil && outcome == localStopStopped {
+				fmt.Fprintf(out, "Stopped process %d started by an older host init.\n", pid)
+			}
+			removeLocalPIDIfMatches(proc.pidPath, pid)
+		}
+	}
+}
+
+func sandboxHostPaths() (localSandboxPaths, sandboxHostConfig, error) {
+	cfg, err := loadSandboxHostConfig()
+	if err != nil {
+		return localSandboxPaths{}, cfg, err
+	}
+	paths, err := resolveSandboxStackPaths(hostSandboxStack(cfg))
+	return paths, cfg, err
+}
+
+// runSandboxHostService runs one service in the foreground for its unit.
+func runSandboxHostService(cmd *cobra.Command, args []string) error {
+	paths, cfg, err := sandboxHostPaths()
+	if err != nil {
+		return fmt.Errorf("read the host config: %w. Run `hoop sandbox host init` first", err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	switch args[0] {
+	case "gateway":
+		stateHome, err := ensureLocalGatewayRuntimeStateDir(paths.StateDir)
+		if err != nil {
+			return err
+		}
+		return execSandboxService(paths.BinPath, sandboxGatewayArgs(paths), sandboxGatewayEnv(stateHome))
+	case "middleware":
+		return execSandboxService(exe, sandboxMiddlewareArgs(paths), nil)
+	case "sidecar":
+		if cfg.SidecarConfig == "" {
+			return errors.New("the host config names no sidecar config: run `hoop sandbox host init --sidecar-config <file>`")
+		}
+		sargs := []string{"start", "sidecar", "--config", cfg.SidecarConfig, "--log-format", "json"}
+		// A license or token from sidecar.env wins. Without one the sidecar
+		// runs the free plan standalone instead of waiting for a login.
+		if os.Getenv("HOOP_LICENSE") == "" && os.Getenv(daemon.SidecarTokenEnv) == "" {
+			sargs = append(sargs, "--free-standalone")
+		}
+		return execSandboxService(exe, sargs, nil)
+	}
+	return fmt.Errorf("unknown service %q: use gateway, middleware or sidecar", args[0])
+}
+
+// runSandboxHostResume starts again the sandboxes a host restart left in
+// Error. A sandbox the developer stopped stays stopped.
+func runSandboxHostResume(cmd *cobra.Command, _ []string) error {
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	out := cmd.OutOrStdout()
+	deadline := time.Now().Add(3 * time.Minute)
+	for !localGatewayHealthy(ctx, sandboxHostGatewayName) {
+		if time.Now().After(deadline) {
+			return errors.New("the OpenShell gateway did not answer within 3 minutes")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+	client, err := newSandboxClient(sandboxHostGatewayName)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	listCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	sbs, err := client.Sandboxes().ListAll(listCtx, sandboxHostWorkspace, openshell.ListOptions{LabelSelector: sandboxManagedSelector})
+	cancel()
+	if err != nil {
+		return fmt.Errorf("list sandboxes: %w", err)
+	}
+	var errs []error
+	for _, sb := range sbs {
+		if sb.Status.Phase != types.SandboxError {
+			continue
+		}
+		if err := resumeSandbox(ctx, out, client, sandboxHostWorkspace, sb); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", sb.Name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func runSandboxHostStatus(cmd *cobra.Command, _ []string) error {
+	format := strings.ToLower(strings.TrimSpace(sandboxHostFlags.Output))
+	if format != "table" && format != "json" {
+		return fmt.Errorf("--output must be table or json, got %q", sandboxHostFlags.Output)
+	}
+	paths, cfg, err := sandboxHostPaths()
+	if err != nil {
+		return fmt.Errorf("read the host config: %w. Run `hoop sandbox host init` first", err)
+	}
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	units := writeSandboxUnitStatus(ctx, sandboxHostUnitNames(cfg.SidecarConfig != ""))
+	gwHealthy := localGatewayHealthy(ctx, sandboxHostGatewayName)
+	endpoint := fmt.Sprintf("https://%s:%d", firstNonEmpty(cfg.Addresses...), sandboxLocalGatewayPort)
+	if format == "json" {
+		svc := map[string]any{}
+		for _, u := range units {
+			svc[u[0]] = map[string]string{"state": u[1], "enabled": u[2]}
+		}
+		enc := json.NewEncoder(cmd.OutOrStdout())
+		enc.SetEscapeHTML(false)
+		return enc.Encode(map[string]any{
+			"endpoint": endpoint, "profiles": sandboxProfilesLabel(cfg.Profiles), "sidecar_config": cfg.SidecarConfig,
+			"gateway_healthy": gwHealthy, "services": svc, "audit_log": paths.AuditLog,
+		})
+	}
+	w := cmd.OutOrStdout()
+	fmt.Fprintln(w, styles.RenderTable([]string{"SERVICE", "STATE", "AT BOOT"}, units))
+	gw := "not answering"
+	if gwHealthy {
+		gw = "answering"
+	}
+	fmt.Fprintf(w, "Gateway %s: %s. Model traffic masking: %s.\nAudit log: %s\n", endpoint, gw, sandboxProfilesLabel(cfg.Profiles), paths.AuditLog)
+	return nil
+}
+
+func runSandboxHostStop(cmd *cobra.Command, _ []string) error {
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	var errs []error
+	for _, n := range sandboxHostUnitNames(true) {
+		if out, err := systemctlUser(ctx, "disable", "--now", n+".service"); err != nil && !strings.Contains(out, "does not exist") && !strings.Contains(out, "not loaded") {
+			errs = append(errs, fmt.Errorf("stop %s: %w: %s", n, err, out))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), "Sandbox host services stopped. Run `hoop sandbox host init` to start them again.")
+	return nil
 }

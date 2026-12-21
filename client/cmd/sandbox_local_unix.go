@@ -105,3 +105,9 @@ func verifyOwnedPrivateDir(dir string) error {
 	}
 	return nil
 }
+
+// execSandboxService replaces this process with a host service, so its unit
+// tracks the service itself.
+func execSandboxService(bin string, args, env []string) error {
+	return syscall.Exec(bin, append([]string{bin}, args...), append(os.Environ(), env...))
+}

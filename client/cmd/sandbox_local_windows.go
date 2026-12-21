@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"time"
@@ -21,3 +22,7 @@ func terminateStartedChild(proc *os.Process, _ <-chan error, _ time.Duration) {
 }
 
 func verifyOwnedPrivateDir(_ string) error { return nil }
+
+func execSandboxService(_ string, _, _ []string) error {
+	return errors.New("the sandbox host runs on Linux only")
+}

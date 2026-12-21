@@ -113,6 +113,8 @@ type sandboxStackSpec struct {
 	// Profiles pins the middleware's profiles file: "" is the built-in
 	// default. nil leaves the choice to HOOP_OPENSHELL_CONFIG.
 	Profiles *string
+	// Hosted is the shared host: systemd user units run the processes.
+	Hosted bool
 }
 
 var localSandboxStack = sandboxStackSpec{GatewayName: sandboxLocalGatewayName, Dir: "local", BindAddress: "127.0.0.1"}
@@ -788,49 +790,66 @@ func ensureLocalSandboxStack(ctx context.Context, out io.Writer) error {
 	return ensureSandboxStack(ctx, out, localSandboxStack)
 }
 
-func ensureSandboxStack(ctx context.Context, out io.Writer, stack sandboxStackSpec) error {
+// sandboxStackChanges says which inputs of the running processes changed.
+type sandboxStackChanges struct {
+	PKI, TOML, Profiles bool
+}
+
+// prepareSandboxStack writes everything the processes read: binaries, PKI,
+// gateway config, client bundle and the profiles pin.
+func prepareSandboxStack(ctx context.Context, out io.Writer, stack sandboxStackSpec) (localSandboxPaths, sandboxStackChanges, error) {
+	var ch sandboxStackChanges
 	paths, err := resolveSandboxStackPaths(stack)
 	if err != nil {
-		return err
+		return paths, ch, err
 	}
 	for _, dir := range []string{paths.LocalDir, paths.StateDir, paths.LogsDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("create local sandbox directory %s: %w", dir, err)
+			return paths, ch, fmt.Errorf("create local sandbox directory %s: %w", dir, err)
 		}
 	}
 
 	if _, err := ensureLocalOpenShellBinaries(ctx, out, paths); err != nil {
-		return err
+		return paths, ch, err
 	}
 	dockerEnv, err := detectLocalDocker(ctx)
 	if err != nil {
-		return err
+		return paths, ch, err
 	}
-	pkiChanged, err := ensureLocalSandboxPKI(paths)
-	if err != nil {
-		return err
+	if ch.PKI, err = ensureLocalSandboxPKI(paths); err != nil {
+		return paths, ch, err
 	}
 	sansChanged, err := ensureSandboxServerCertNames(paths)
 	if err != nil {
-		return err
+		return paths, ch, err
 	}
-	pkiChanged = pkiChanged || sansChanged
-	tomlChanged, err := writeFileAtomicIfChanged(paths.GatewayTOML, []byte(renderLocalGatewayTOML(paths, dockerEnv)), 0o600)
-	if err != nil {
-		return err
+	ch.PKI = ch.PKI || sansChanged
+	if ch.TOML, err = writeFileAtomicIfChanged(paths.GatewayTOML, []byte(renderLocalGatewayTOML(paths, dockerEnv)), 0o600); err != nil {
+		return paths, ch, err
 	}
 	if _, err := ensureLocalOpenShellClientBundle(paths); err != nil {
-		return err
+		return paths, ch, err
 	}
 
 	// The middleware reloads a changed profiles file on its own; a different
 	// file needs a restart.
-	profilesChanged := false
 	if stack.Profiles != nil {
-		if profilesChanged, err = writeFileAtomicIfChanged(paths.MiddlewareCfg, []byte(*stack.Profiles+"\n"), 0o600); err != nil {
-			return err
+		if ch.Profiles, err = writeFileAtomicIfChanged(paths.MiddlewareCfg, []byte(*stack.Profiles+"\n"), 0o600); err != nil {
+			return paths, ch, err
 		}
 	}
+	return paths, ch, nil
+}
+
+func ensureSandboxStack(ctx context.Context, out io.Writer, stack sandboxStackSpec) error {
+	if stack.Hosted {
+		return errors.New("the host stack runs under systemd: use `hoop sandbox host init`")
+	}
+	paths, ch, err := prepareSandboxStack(ctx, out, stack)
+	if err != nil {
+		return err
+	}
+	pkiChanged, tomlChanged, profilesChanged := ch.PKI, ch.TOML, ch.Profiles
 
 	if !pkiChanged && !tomlChanged && !profilesChanged && localMiddlewareHealthy(ctx) && localGatewayHealthy(ctx, paths.Stack.GatewayName) {
 		return nil
@@ -954,23 +973,9 @@ func startLocalGatewayProcess(ctx context.Context, paths localSandboxPaths) erro
 	if err != nil {
 		return err
 	}
-	dbURL := "sqlite://" + filepath.Join(paths.StateDir, "gateway.db") + "?mode=rwc"
 
-	cmd := exec.Command(paths.BinPath,
-		"--config", paths.GatewayTOML,
-		"--name", paths.Stack.GatewayName,
-		"--bind-address", paths.Stack.BindAddress,
-		"--port", strconv.Itoa(sandboxLocalGatewayPort),
-		"--db-url", dbURL,
-		"--tls-cert", paths.ServerCert,
-		"--tls-key", paths.ServerKey,
-		"--tls-client-ca", paths.CACert,
-		"--enable-mtls-auth", "true",
-	)
-	cmd.Env = append(os.Environ(),
-		"XDG_STATE_HOME="+stateHome,
-		"OPENSHELL_TELEMETRY_ENABLED=false",
-	)
+	cmd := exec.Command(paths.BinPath, sandboxGatewayArgs(paths)...)
+	cmd.Env = append(os.Environ(), sandboxGatewayEnv(stateHome)...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.Stdin = nil
@@ -1011,6 +1016,25 @@ func startLocalGatewayProcess(ctx context.Context, paths localSandboxPaths) erro
 		}
 	}
 	return fmt.Errorf("timed out waiting for local OpenShell gateway on 127.0.0.1:%d (see %s):\n%s", sandboxLocalGatewayPort, paths.GatewayLog, tailLogFile(paths.GatewayLog, 12))
+}
+
+// sandboxGatewayArgs are the openshell-gateway flags of a stack.
+func sandboxGatewayArgs(paths localSandboxPaths) []string {
+	return []string{
+		"--config", paths.GatewayTOML,
+		"--name", paths.Stack.GatewayName,
+		"--bind-address", paths.Stack.BindAddress,
+		"--port", strconv.Itoa(sandboxLocalGatewayPort),
+		"--db-url", "sqlite://" + filepath.Join(paths.StateDir, "gateway.db") + "?mode=rwc",
+		"--tls-cert", paths.ServerCert,
+		"--tls-key", paths.ServerKey,
+		"--tls-client-ca", paths.CACert,
+		"--enable-mtls-auth", "true",
+	}
+}
+
+func sandboxGatewayEnv(stateHome string) []string {
+	return []string{"XDG_STATE_HOME=" + stateHome, "OPENSHELL_TELEMETRY_ENABLED=false"}
 }
 
 func removeLocalPIDIfMatches(path string, expectedPID int) {

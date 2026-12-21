@@ -9,18 +9,20 @@ All sandbox traffic leaves through OpenShell policy. The model credential, the G
 - Ubuntu 24.04, amd64 or arm64, kernel 6.2 or later (Landlock ABI 3).
 - 2 vCPU and 8 GB run one developer with two sandboxes. A build inside each sandbox needs more.
 - 50 GB disk.
-- Inbound: TCP 17671 from developers. SSH from the admin.
+- systemd. The host services run as user units of the account that runs `host init`.
+- Inbound: TCP 17671 from developers, or from 35.235.240.0/20 for a Google IAP tunnel. SSH from the admin.
 - Outbound TCP 443: `api.anthropic.com`, `platform.claude.com`, `claude.ai`, `github.com`, `api.github.com`, `codeload.github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`, Docker Hub, `quay.io`, Ubuntu mirrors, and the databases the sidecar reaches.
 
 ## Set up the host
 
 Every step runs over `ssh <host> '<command>'` without a terminal, except steps 6 and 7.
 
-1. Install Docker and git, and let your user run Docker. Open a new SSH session after it.
+1. Install Docker and git, let your user run Docker, and turn on lingering so the host services start at boot. Open a new SSH session after it.
 
    ```sh
    sudo apt-get update && sudo apt-get install -y docker.io git
    sudo usermod -aG docker "$USER"
+   sudo loginctl enable-linger "$USER"
    ```
 
 2. Install hoop from its image. Use the tag of a release, or `<PR>.0.0-g<sha>` for a pull request build.
@@ -55,23 +57,23 @@ Every step runs over `ssh <host> '<command>'` without a terminal, except steps 6
              - {credential: rw}
    ```
 
-   Put the user name and password in `/etc/hoop-sandbox/creds/appdb/{user,password}`, mode 0600, owned by the user that runs hoop.
+   Put the user name and password in `/etc/hoop-sandbox/creds/appdb/{user,password}`, mode 0600, owned by the user that runs hoop. A license or control plane token goes in `~/.hoop/sandbox/host/sidecar.env` (`HOOP_LICENSE=...`); without one the sidecar runs the free plan.
 
-5. Start the host services. Give the address developers use: a DNS name or an IP address.
+5. Start the host services. Give the address developers use: a DNS name or an IP address. For a Google IAP tunnel, give `localhost`.
 
    ```sh
    hoop sandbox host init --address <address> [--sidecar-config /etc/hoop-sandbox/sidecar.yaml] [--profiles /etc/hoop-sandbox/profiles.yaml]
    ```
 
-   Run it again after a reboot. It keeps the PKI, the saved flags and every enrollment. `--profiles` changes the masking of model traffic; see [Masking of model traffic](#masking-of-model-traffic).
+   It installs systemd user units: they start at boot, restart after a crash, and restart the sandboxes a reboot stopped. Run it again to apply new flags or a new hoop binary; it keeps the PKI, the saved flags and every enrollment. `hoop sandbox host status` shows the units. `--profiles` changes the masking of model traffic; see [Masking of model traffic](#masking-of-model-traffic).
 
-6. Model credential, in a terminal (`ssh -t`):
+6. Model credential, in a terminal (`ssh -t`). An Anthropic API key:
 
    ```sh
-   hoop sandbox init claude --gateway hoop-host --image hoophq/sandbox-claude:<tag> --auth anthropic=login
+   hoop sandbox init claude --gateway hoop-host --image hoophq/sandbox-claude:<tag> --auth anthropic=api-key
    ```
 
-   It runs `claude setup-token` in the image and prints a link. Open the link in any browser, sign in with the Claude account, and paste the code back. After the code, hoop shows no more output: the token goes to OpenShell and is never drawn on the terminal. For an Anthropic API key, use `--auth anthropic=api-key`; it asks for the key with hidden input.
+   It asks for the key with hidden input. For a Claude account, use `--auth anthropic=login`: it runs `claude setup-token` in the image and prints a link. Open the link in any browser, sign in, and paste the code back. Either way the secret goes to OpenShell and is never drawn on the terminal.
 
 7. GitHub token, in a terminal: `hoop sandbox host github` asks for the token with hidden input.
 
@@ -92,6 +94,16 @@ Every step runs over `ssh <host> '<command>'` without a terminal, except steps 6
    ```
 
 If the host address changes, run `hoop sandbox host init --address <new>` on the host and `hoop sandbox enroll --address <new>` on each developer's machine.
+
+### Google IAP tunnel
+
+The host needs no public IP. Each developer needs `roles/iap.tunnelResourceAccessor` on the VM, and keeps a tunnel open while they work:
+
+```sh
+gcloud compute start-iap-tunnel <vm> 17671 --local-host-port=localhost:27671 --zone <zone> --project <project>
+```
+
+Any free local port works. Enroll with the local end: `hoop sandbox enroll hoopsbx1.... --address localhost:27671`. The host certificate always accepts `localhost`.
 
 ## Use it
 
