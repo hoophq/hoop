@@ -7,10 +7,12 @@ import Tooltip from '@/components/Tooltip'
 import classes from '../Runbooks.module.css'
 
 const LOGO = '/images/ai-session-analyzer-logo.svg'
+// The thinking card and its verdict share one width, so the card does not jump.
+const CARD = { w: 523, maw: 'calc(100% - 2 * var(--mantine-spacing-sm))', shadow: 'xl' }
 
 export function AnalyzerThinking() {
   return (
-    <Paper className={classes.floatBottom} p="lgAlt" shadow="float" withBorder role="status" maw={400}>
+    <Paper className={classes.floatBottom} p="lgAlt" withBorder role="status" {...CARD}>
       <Group gap="sm" wrap="nowrap">
         <Image src={LOGO} alt="" w={40} h={40} />
         <Stack gap={2}>
@@ -29,7 +31,7 @@ export function AnalyzerBlocked({ title, explanation }) {
   const [dismissed, setDismissed] = useState(false)
   if (dismissed) return null
   return (
-    <Paper className={classes.floatBottom} p="lgAlt" shadow="float" withBorder role="alert" maw={523}>
+    <Paper className={classes.floatBottom} p="lgAlt" withBorder role="alert" {...CARD}>
       <Group gap="sm" wrap="nowrap" align="flex-start">
         <Image src={LOGO} alt="" w={40} h={40} />
         <Stack gap="xs" flex={1}>
