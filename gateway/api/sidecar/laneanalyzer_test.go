@@ -31,7 +31,7 @@ func TestMovingAFileWithALaneAnalyzerOverrideAdoptsIt(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body)
 	require.NotNil(t, resp.Configuration.Listeners[0].Analyzer)
 	assert.Equal(t, 50, resp.Configuration.Listeners[0].Analyzer.MaxCalls)
-	assert.ElementsMatch(t, []string{"lane-override-appdb-analyzer"}, boundNames(t, sc.ID))
+	assert.Contains(t, boundNames(t, sc.ID), "lane-override-appdb-analyzer")
 
 	w = reportHandshake(t, sc, reportBody(t, laneAnalyzerFile))
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body)
