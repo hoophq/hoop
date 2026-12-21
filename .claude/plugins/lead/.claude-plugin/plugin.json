@@ -1,0 +1,10 @@
+{
+  "name": "lead",
+  "version": "0.1.0",
+  "description": "Lead a hoop project end to end, spec first: brief, research, benchmarks, prototypes, an approved spec, pull requests that are cheap to review, and a follow-up on real use. Sits above /shape and /build-ticket.",
+  "network": {
+    "hosts": [
+      "api.github.com"
+    ]
+  }
+}
