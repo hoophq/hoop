@@ -15,6 +15,7 @@ import {
 } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import classes from './CodeEditor.module.css'
+import { textEchoes } from './echoes'
 
 // Colors are theme variables, so the editor follows the theme like any
 // other component. The editor's own chrome (gutter, cursor, selection,
@@ -49,8 +50,8 @@ function diagnostics(doc, problems) {
  * each line a problem names. CodeMirror 6 underneath; the page passes text
  * in and gets text out, and never sees an editor object.
  *
- * `value` is read once at mount and again whenever it differs from the
- * editor's own text, so a page can reset the text (after a save, a reload)
+ * `value` is read once at mount and again whenever the page sets a text the
+ * editor did not send, so a page can reset the text (after a save, a reload)
  * without remounting. `problems` is `[{ line, message }]`, line from 1.
  */
 export default function CodeEditor({
@@ -67,6 +68,7 @@ export default function CodeEditor({
   const view = useRef(null)
   const onChangeRef = useRef(onChange)
   const editable = useRef(new Compartment())
+  const echoes = useRef(textEchoes())
 
   useEffect(() => {
     onChangeRef.current = onChange
@@ -92,7 +94,10 @@ export default function CodeEditor({
         editable.current.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
         EditorView.contentAttributes.of(label ? { 'aria-label': label } : {}),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) onChangeRef.current?.(update.state.doc.toString())
+          if (!update.docChanged) return
+          const text = update.state.doc.toString()
+          echoes.current.sent(text)
+          onChangeRef.current?.(text)
         }),
       ],
     })
@@ -109,7 +114,13 @@ export default function CodeEditor({
     const v = view.current
     if (!v || value == null) return
     const current = v.state.doc.toString()
-    if (current !== value) v.dispatch({ changes: { from: 0, to: current.length, insert: value } })
+    if (current === value) {
+      echoes.current.inSync()
+      return
+    }
+    // An older text this editor sent: newer keys are already in it.
+    if (echoes.current.isEcho(value)) return
+    v.dispatch({ changes: { from: 0, to: current.length, insert: value } })
   }, [value])
 
   useEffect(() => {

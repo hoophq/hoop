@@ -173,8 +173,9 @@ import CodeSnippet from '@/components/CodeSnippet'
 ### `CodeEditor`
 An editable code field: line numbers, YAML colors, undo, and a red underline
 on each line a problem names, with the problem on hover. CodeMirror 6 inside;
-the page passes text in and gets text out. `value` resets the text whenever it
-differs from the editor's own (after a save or a reload). `problems` is
+the page passes text in and gets text out. `value` resets the text when the
+page sets a text the editor did not send (after a save or a reload); a late
+echo of the editor's own text does not undo newer keys. `problems` is
 `[{ line, message }]`, line from 1; a line past the end is dropped. List the
 problems in words beside it too: an underline is not the only signal. Used by
 the sidecar YAML editor.
