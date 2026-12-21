@@ -58,62 +58,73 @@ func configRevision(body []byte) string {
 // It also sets the sidecar's mirrors online; the sidecarmirrorstatus job sets
 // them offline when the handshakes stop.
 func recordHandshake(sc *models.Sidecar, req openapi.SidecarHandshakeRequest, servedRevision string, capabilities []string) {
-	firstCheckIn, err := models.RecordSidecarHandshake(models.DB, sc.ID,
+	before, err := models.RecordSidecarHandshake(models.DB, sc.ID,
 		req.Version, req.AppliedRevision, req.LastOutcome, req.LastError, servedRevision, capabilities)
 	if err != nil {
 		log.With("sidecar", sc.ID).Warnf("failed recording the sidecar handshake, reason=%v", err)
 		return
+	}
+	// Only a document the plane serves can be refused: a sidecar on its own
+	// file is served none (servedRevision is empty).
+	if servedRevision != "" {
+		trackRefusal(sc, before, req.LastOutcome)
 	}
 	if err := models.MarkSidecarConnectionsOnline(models.DB, sc.OrgID, sc.ID); err != nil {
 		log.With("sidecar", sc.ID).Warnf("%v", err)
 	}
 	// The setup wizard waits for the first check-in. A heartbeat would reach
 	// every admin's stream, which is open on every page, once a minute per pod.
-	if firstCheckIn {
+	if before.FirstCheckIn {
 		liveevents.Publish(sc.OrgID, liveevents.Event{Type: liveevents.SidecarCheckedIn, ID: sc.ID})
 	}
 }
 
 // refusedRevision is the served revision a handshake reports refused for
-// the first time, or "" when it reports no new refusal. prev is the row as
-// it was before this handshake recorded.
+// the first time, or "" when it reports no new refusal. before is the row as
+// it was before this handshake recorded (RecordSidecarHandshake).
 //
 // A sidecar reports "refused" on each heartbeat while it keeps the old
 // document, so only the first report of a document counts: the stored
-// outcome was not refused yet, or the document was served at the last
-// check-in (RecordSidecarHandshake sets served_revision_at and last_seen_at
-// to the same NOW when the served revision changes). Pods that share one
-// sidecar row check in apart, so a refusal can count again when another
-// pod checks in right after a new document was served.
-func refusedRevision(prev *models.Sidecar, lastOutcome string) string {
-	served := derefOrEmpty(prev.ServedRevision)
+// outcome was not refused yet, or the document was served at the previous
+// check-in. Pods that share one sidecar row check in apart, so a refusal can
+// count again when another pod checks in right after a new document was
+// served.
+func refusedRevision(before models.SidecarCheckInBefore, lastOutcome string) string {
+	served := derefOrEmpty(before.ServedRevision)
 	if lastOutcome != "refused" || served == "" {
 		return ""
 	}
-	if derefOrEmpty(prev.LastOutcome) == "refused" {
-		newDocument := prev.ServedRevisionAt != nil && prev.LastSeenAt != nil &&
-			prev.ServedRevisionAt.Equal(*prev.LastSeenAt)
-		if !newDocument {
-			return ""
-		}
+	if derefOrEmpty(before.LastOutcome) == "refused" && !before.ServedAtLastCheckIn {
+		return ""
 	}
 	return served
 }
 
 // trackRefusal counts a document a sidecar refused, once per document
 // (refusedRevision). TrackEvent: the handshake carries no user.
-func trackRefusal(prev *models.Sidecar, lastOutcome string) {
-	revision := refusedRevision(prev, lastOutcome)
+func trackRefusal(sc *models.Sidecar, before models.SidecarCheckInBefore, lastOutcome string) {
+	revision := refusedRevision(before, lastOutcome)
 	if revision == "" {
 		return
 	}
+	trackRefused(sc, revision)
+}
+
+// trackRefused sends EventSidecarConfigRefused. A variable, so a test reads
+// what a handshake sends.
+var trackRefused = func(sc *models.Sidecar, revision string) {
 	trackClient := analytics.New()
 	defer trackClient.Close()
-	trackClient.TrackEvent(analytics.EventSidecarConfigRefused, map[string]any{
-		"org-id":     prev.OrgID,
-		"sidecar-id": prev.ID,
+	trackClient.TrackEvent(analytics.EventSidecarConfigRefused, refusedProps(sc, revision))
+}
+
+// refusedProps are EventSidecarConfigRefused's properties.
+func refusedProps(sc *models.Sidecar, revision string) map[string]any {
+	return map[string]any{
+		"org-id":     sc.OrgID,
+		"sidecar-id": sc.ID,
 		"revision":   revision,
-	})
+	}
 }
 
 // refuseOverCap answers 422 when a configuration authors more rules than the
@@ -589,7 +600,7 @@ func Put(c *gin.Context) {
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed reading the organization license")
 		return
 	}
-	item, err := replaceConfiguration(models.DB, ctx.OrgID, c.Param("nameOrID"), cfg, licenseData, nil)
+	item, err := replaceConfiguration(models.DB, ctx.OrgID, c.Param("nameOrID"), cfg, licenseData, replaceOptions{})
 	if err != nil {
 		answerSidecarWrite(c, err)
 		return
@@ -610,14 +621,24 @@ func decodeDocument(raw json.RawMessage) (daemon.Config, error) {
 	return cfg, nil
 }
 
+// replaceOptions are what the YAML editor adds to a full replace.
+type replaceOptions struct {
+	// guard runs on the locked row before the write, and its error refuses
+	// it.
+	guard func(current *models.Sidecar) error
+	// laneMasks refuses a listener's own mask rule for an entity a rule
+	// bound to it masks (services.CheckLaneMasksAgainstBound). Not on the
+	// forms' PUT: it keeps its answers while the editor's flag is off.
+	laneMasks bool
+}
+
 // replaceConfiguration is the write of a full replace: cfg replaces the
 // stored document, through writeSidecarConfiguration's checks, and a
 // listener it adds gets its protocol's defaults. PUT /sidecars/:nameOrID and
 // the YAML editor both write through it, and the YAML check runs it in a
-// transaction it rolls back. guard, when set, runs on the locked row before
-// the write, and its error refuses it.
+// transaction it rolls back.
 func replaceConfiguration(db *gorm.DB, orgID, nameOrID string, cfg daemon.Config, licenseData json.RawMessage,
-	guard func(current *models.Sidecar) error) (*models.Sidecar, error) {
+	opts replaceOptions) (*models.Sidecar, error) {
 	return writeSidecarConfiguration(db, licenseData, func(tx *gorm.DB) (*models.Sidecar, sidecarRules, error) {
 		// Locked, so two owner switches cannot both read the old mode and
 		// each skip the half of the switch the other one did.
@@ -625,8 +646,8 @@ func replaceConfiguration(db *gorm.DB, orgID, nameOrID string, cfg daemon.Config
 		if err != nil {
 			return nil, nil, err
 		}
-		if guard != nil {
-			if err := guard(current); err != nil {
+		if opts.guard != nil {
+			if err := opts.guard(current); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -640,7 +661,16 @@ func replaceConfiguration(db *gorm.DB, orgID, nameOrID string, cfg daemon.Config
 			return nil, nil, err
 		}
 		// A listener this write added gets its protocol's defaults.
-		return sc, bindDefaults(&current.Configuration, licenseData), nil
+		rules := bindDefaults(&current.Configuration, licenseData)
+		if !opts.laneMasks {
+			return sc, rules, nil
+		}
+		return sc, func(tx *gorm.DB, sc *models.Sidecar) error {
+			if err := rules(tx, sc); err != nil {
+				return err
+			}
+			return services.CheckLaneMasksAgainstBound(tx, sc)
+		}, nil
 	})
 }
 
@@ -886,7 +916,6 @@ func Handshake(c *gin.Context) {
 		return
 	}
 	recordHandshake(sidecar, req, served.revision, capabilities)
-	trackRefusal(sidecar, req.LastOutcome)
 	c.Header(licenseManagedHeader, "true")
 	c.Header(daemon.ConfigRevisionHeader, served.revision)
 	offerSessionEvents(c, sidecar)

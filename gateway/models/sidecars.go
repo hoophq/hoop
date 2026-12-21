@@ -711,13 +711,16 @@ func SidecarNameIsDeleted(db *gorm.DB, orgID, name string) (bool, error) {
 // which the plane did serve, ends it whatever the sidecar reports: the
 // sidecar never received the document it names and holds nothing about it.
 //
-// firstCheckIn reports a sidecar that had never handshaken before.
-func RecordSidecarHandshake(db *gorm.DB, sidecarID, version, appliedRevision, lastOutcome, lastError, servedRevision string, capabilities []string) (firstCheckIn bool, err error) {
+// It answers the row's report columns as they were before this handshake:
+// the caller's row may not carry them (a token's lookup selects only the
+// configuration columns).
+func RecordSidecarHandshake(db *gorm.DB, sidecarID, version, appliedRevision, lastOutcome, lastError, servedRevision string, capabilities []string) (before SidecarCheckInBefore, err error) {
 	if capabilities == nil {
 		capabilities = []string{}
 	}
 	err = db.Raw(`
-	WITH before AS (SELECT last_seen_at FROM private.sidecars WHERE id = @id)
+	WITH before AS (SELECT last_seen_at, last_outcome, served_revision, served_revision_at
+		FROM private.sidecars WHERE id = @id)
 	UPDATE private.sidecars SET
 		last_seen_at = NOW(),
 		reported_version = NULLIF(@version, ''),
@@ -734,12 +737,29 @@ func RecordSidecarHandshake(db *gorm.DB, sidecarID, version, appliedRevision, la
 		served_revision = NULLIF(@served, ''),
 		capabilities = @capabilities
 	WHERE id = @id
-	RETURNING (SELECT b.last_seen_at IS NULL FROM before b)`, map[string]any{
+	RETURNING (SELECT b.last_seen_at IS NULL FROM before b) AS first_check_in,
+		(SELECT b.last_outcome FROM before b) AS last_outcome,
+		(SELECT b.served_revision FROM before b) AS served_revision,
+		(SELECT b.served_revision_at IS NOT NULL AND b.served_revision_at = b.last_seen_at FROM before b)
+			AS served_at_last_check_in`, map[string]any{
 		"version": version, "applied": appliedRevision, "outcome": lastOutcome, "error": lastError,
 		"served": servedRevision, "capabilities": pq.StringArray(capabilities), "id": sidecarID,
 		"not_served": SidecarOutcomeNotServed,
-	}).Scan(&firstCheckIn).Error
-	return firstCheckIn, err
+	}).Scan(&before).Error
+	return before, err
+}
+
+// SidecarCheckInBefore is a sidecar row's report columns as they were before
+// a handshake recorded.
+type SidecarCheckInBefore struct {
+	// FirstCheckIn reports a sidecar that had never handshaken before.
+	FirstCheckIn   bool    `gorm:"column:first_check_in"`
+	LastOutcome    *string `gorm:"column:last_outcome"`
+	ServedRevision *string `gorm:"column:served_revision"`
+	// ServedAtLastCheckIn reports that the served revision changed at the
+	// previous check-in: the same statement set served_revision_at and
+	// last_seen_at to one NOW.
+	ServedAtLastCheckIn bool `gorm:"column:served_at_last_check_in"`
 }
 
 // SidecarOutcomeNotServed is the last_outcome RecordSidecarServeRefusal

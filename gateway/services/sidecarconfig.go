@@ -556,6 +556,118 @@ func validateComposedMasks(cfg daemon.Config) error {
 	return nil
 }
 
+// CheckLaneMasksAgainstBound refuses a mask rule the stored document sets on
+// a listener for an entity that a mask rule bound to that listener also
+// masks. validateComposedMasks cannot see it: composition replaces a
+// listener's own mask block with its bound rules (foldSidecarRules), so the
+// document's rule would never reach the sidecar and nothing would say so. A
+// column rule is not compared: its entity is a label. The rules compared are
+// the ones the handshake serves: an unedited default another bound rule
+// displaces is left out.
+func CheckLaneMasksAgainstBound(db *gorm.DB, sc *models.Sidecar) error {
+	orgID, err := uuid.Parse(sc.OrgID)
+	if err != nil {
+		return fmt.Errorf("failed parsing the sidecar organization id: %w", err)
+	}
+	bound, err := models.ListBoundRulesForSidecar(db, orgID, sc.ID)
+	if err != nil {
+		return fmt.Errorf("%w: failed loading the rules bound to this sidecar: %v", ErrSidecarRulesUnavailable, err)
+	}
+	byLane := map[string][]models.BoundRule{}
+	for _, b := range bound.Masking {
+		byLane[b.ListenerName] = append(byLane[b.ListenerName], b)
+	}
+	cfg := daemon.Config(sc.Configuration)
+	var problems []string
+	for _, l := range cfg.Listeners {
+		rules := byLane[l.Name]
+		if len(rules) == 0 {
+			continue
+		}
+		block := effectiveMask(cfg.Mask, l.Mask)
+		if block == nil {
+			continue
+		}
+		own := maskRuleEntities(block.Rules)
+		for _, b := range withoutDisplacedDefaults(rules) {
+			var spec struct {
+				Rules json.RawMessage `json:"rules"`
+			}
+			if err := json.Unmarshal(b.Spec, &spec); err != nil {
+				continue // the shape is the plugin's; the write gate of the rule owns it
+			}
+			for _, theirs := range maskRuleEntities(spec.Rules) {
+				for _, mine := range own {
+					if shared := sharedEntities(mine.entities, theirs.entities); len(shared) > 0 {
+						problems = append(problems, fmt.Sprintf(
+							"listener %q: mask rule %q masks %s, which the bound rule %q already masks; "+
+								"Hoop serves the bound rules in place of this listener's own, so remove %s here "+
+								"or unbind %q", l.Name, mine.name, strings.Join(shared, ", "), b.RuleName,
+							pluralThem(len(shared)), b.RuleName))
+					}
+				}
+			}
+		}
+	}
+	if len(problems) > 0 {
+		return ErrSidecarBindingBroken{Reason: strings.Join(problems, "; "), Problems: problems}
+	}
+	return nil
+}
+
+// laneMaskRule is one mask rule's name and the entity types it detects.
+type laneMaskRule struct {
+	name     string
+	entities []string
+}
+
+// maskRuleEntities reads the detector rules of a mask block, as the masker
+// reads them: the deprecated `entity` spelling counts, and a column rule is
+// left out. A block this build cannot read yields none.
+func maskRuleEntities(raw json.RawMessage) []laneMaskRule {
+	var rules []struct {
+		Name     string   `json:"name"`
+		Entity   string   `json:"entity"`
+		Entities []string `json:"entities"`
+		Columns  []string `json:"columns"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &rules) != nil {
+		return nil
+	}
+	out := make([]laneMaskRule, 0, len(rules))
+	for _, r := range rules {
+		if len(r.Columns) > 0 {
+			continue
+		}
+		ents := r.Entities
+		if r.Entity != "" {
+			ents = append([]string{r.Entity}, ents...)
+		}
+		if len(ents) > 0 {
+			out = append(out, laneMaskRule{name: r.Name, entities: ents})
+		}
+	}
+	return out
+}
+
+// sharedEntities lists the entities of a that b also names, in a's order.
+func sharedEntities(a, b []string) []string {
+	var out []string
+	for _, e := range a {
+		if slices.Contains(b, e) && !slices.Contains(out, e) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func pluralThem(n int) string {
+	if n == 1 {
+		return "it"
+	}
+	return "them"
+}
+
 // maskProblems is validateComposedMasks's refusal: one problem per rule, each
 // starting with its listener, joined as one message.
 type maskProblems []string

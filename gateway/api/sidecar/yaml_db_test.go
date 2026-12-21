@@ -7,13 +7,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/hoophq/hoop/common/featureflag"
 	"github.com/hoophq/hoop/gateway/api/openapi"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/storagev2"
+	"github.com/hoophq/hoop/sidecar/daemon"
 	"github.com/hoophq/hoop/sidecar/license/licensetest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -181,6 +181,42 @@ func TestTheYAMLCheckListsEachProblem(t *testing.T) {
 	assert.Empty(t, storedListeners(t, sc.ID))
 }
 
+// YED-16: the text sets a mask rule for an entity a rule bound to the
+// listener masks. Composition serves the bound rules in place of the
+// listener's own, so the save is refused rather than the rule dropped.
+func TestAMaskRuleOverABoundRuleIsRefused(t *testing.T) {
+	startSwitchDB(t)
+	licenseSwitchOrg(t)
+	sc := newSidecar(t, "yaml-overlap")
+	w := callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: yamlLane, Revision: getYAML(t, sc.ID).Revision})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, []string{"appdb"}, maskTargets(t, maskDefault))
+
+	mine := yamlLane + `    mask:
+      rules:
+        - name: mine
+          entities: [BR_CPF, EMAIL_ADDRESS]
+          strategy: redact
+`
+	problems := checkProblems(t, sc.ID, mine)
+	require.Len(t, problems, 1)
+	assert.True(t, strings.HasPrefix(problems[0], `listener "appdb": mask rule "mine" masks EMAIL_ADDRESS, which the bound rule "hoop-default"`), problems[0])
+
+	loaded := getYAML(t, sc.ID)
+	w = callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: mine, Revision: loaded.Revision})
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+	assert.Equal(t, loaded, getYAML(t, sc.ID), "nothing is stored")
+
+	// A rule for entities the bound rule does not mask passes.
+	other := strings.Replace(mine, "[BR_CPF, EMAIL_ADDRESS]", "[BR_CPF]", 1)
+	assert.Empty(t, checkProblems(t, sc.ID, other))
+
+	// The forms keep their answer: the check is the editor's.
+	w, _ = callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[{"name":"appdb","protocol":"postgres",
+		"listen":"127.0.0.1:15432","upstream":"db:5432","mask":{"rules":[{"name":"mine","entities":["EMAIL_ADDRESS"],"strategy":"redact"}]}}]}`)
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
 // YED-08: a text over 1 MiB is refused before anything reads it.
 func TestAYAMLTextOverOneMiBIsRefused(t *testing.T) {
 	startSwitchDB(t)
@@ -253,30 +289,94 @@ func TestYAMLSavedProps(t *testing.T) {
 // YED-13: a refusal counts once per served document.
 func TestRefusedRevision(t *testing.T) {
 	str := func(s string) *string { return &s }
-	seen := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
-	earlier := seen.Add(-time.Minute)
 	for _, tc := range []struct {
 		name    string
-		prev    models.Sidecar
+		before  models.SidecarCheckInBefore
 		outcome string
 		want    string
 	}{
-		{"applied", models.Sidecar{ServedRevision: str("r2"), LastOutcome: str("applied")}, "applied", ""},
-		{"the first refusal of a document", models.Sidecar{ServedRevision: str("r2"), LastOutcome: str("applied"),
-			LastSeenAt: &seen, ServedRevisionAt: &seen}, "refused", "r2"},
-		{"the first refusal, served before the last check-in", models.Sidecar{ServedRevision: str("r2"),
-			LastOutcome: str("unchanged"), LastSeenAt: &seen, ServedRevisionAt: &earlier}, "refused", "r2"},
-		{"the same refusal repeated", models.Sidecar{ServedRevision: str("r2"), LastOutcome: str("refused"),
-			LastSeenAt: &seen, ServedRevisionAt: &earlier}, "refused", ""},
-		{"a new document refused after a refusal", models.Sidecar{ServedRevision: str("r3"), LastOutcome: str("refused"),
-			LastSeenAt: &seen, ServedRevisionAt: &seen}, "refused", "r3"},
-		{"after the plane refused to serve", models.Sidecar{ServedRevision: str("r2"),
+		{"applied", models.SidecarCheckInBefore{ServedRevision: str("r2"), LastOutcome: str("applied")}, "applied", ""},
+		{"the first refusal of a document", models.SidecarCheckInBefore{ServedRevision: str("r2"),
+			LastOutcome: str("applied"), ServedAtLastCheckIn: true}, "refused", "r2"},
+		{"the first refusal, served before the last check-in", models.SidecarCheckInBefore{ServedRevision: str("r2"),
+			LastOutcome: str("unchanged")}, "refused", "r2"},
+		{"the same refusal repeated", models.SidecarCheckInBefore{ServedRevision: str("r2"),
+			LastOutcome: str("refused")}, "refused", ""},
+		{"a new document refused after a refusal", models.SidecarCheckInBefore{ServedRevision: str("r3"),
+			LastOutcome: str("refused"), ServedAtLastCheckIn: true}, "refused", "r3"},
+		{"after the plane refused to serve", models.SidecarCheckInBefore{ServedRevision: str("r2"),
 			LastOutcome: str(models.SidecarOutcomeNotServed)}, "refused", "r2"},
-		{"nothing served yet", models.Sidecar{LastOutcome: str("applied")}, "refused", ""},
-		{"a build too old to report", models.Sidecar{ServedRevision: str("r2")}, "", ""},
+		{"nothing served yet", models.SidecarCheckInBefore{LastOutcome: str("applied")}, "refused", ""},
+		{"a build too old to report", models.SidecarCheckInBefore{ServedRevision: str("r2")}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, refusedRevision(&tc.prev, tc.outcome))
+			assert.Equal(t, tc.want, refusedRevision(tc.before, tc.outcome))
 		})
 	}
+}
+
+// tokenHandshake runs the handshake with the row SidecarAuthMiddleware loads
+// for a token: the configuration columns only.
+func tokenHandshake(t *testing.T, sc *models.Sidecar, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	row, err := models.GetSidecarByKeyHash(models.DB, models.HashAPIKey("hsc_"+sc.Name))
+	require.NoError(t, err)
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/sidecars/handshake", bytes.NewReader([]byte(body)))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("sidecar-auth", row)
+	Handshake(c)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	return w
+}
+
+// YED-13, through the handshake a token sidecar makes: one event per
+// document it refuses, with the revision it was served.
+func TestARefusedDocumentIsCountedOnce(t *testing.T) {
+	startSwitchDB(t)
+	sc := newSidecar(t, "yaml-refused")
+	var sent []string
+	orig := trackRefused
+	trackRefused = func(got *models.Sidecar, revision string) {
+		assert.Equal(t, sc.ID, got.ID)
+		sent = append(sent, revision)
+	}
+	t.Cleanup(func() { trackRefused = orig })
+	lanes := func(names ...string) string {
+		var out []string
+		for i, n := range names {
+			out = append(out, `{"name":"`+n+`","protocol":"grpc","listen":"127.0.0.1:1`+string(rune('0'+i))+`443","upstream":"api:50051"}`)
+		}
+		return `{"listeners":[` + strings.Join(out, ",") + `]}`
+	}
+	put := func(cfg string) {
+		w, _ := callAdmin(t, Put, http.MethodPut, sc.ID, cfg)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	}
+	served := func(w *httptest.ResponseRecorder) string { return w.Header().Get(daemon.ConfigRevisionHeader) }
+
+	put(lanes("a"))
+	r1 := served(tokenHandshake(t, sc, `{"version":"1.300.0"}`))
+	require.NotEmpty(t, r1)
+	tokenHandshake(t, sc, `{"version":"1.300.0","applied_revision":"`+r1+`","last_outcome":"applied"}`)
+
+	// A new document is served, and the sidecar refuses it.
+	put(lanes("a", "b"))
+	r2 := served(tokenHandshake(t, sc, `{"version":"1.300.0","applied_revision":"`+r1+`","last_outcome":"unchanged"}`))
+	require.NotEqual(t, r1, r2)
+	refused := `{"version":"1.300.0","applied_revision":"` + r1 + `","last_outcome":"refused","last_error":"x"}`
+	tokenHandshake(t, sc, refused)
+	assert.Equal(t, []string{r2}, sent, "the first report of a refusal counts")
+	tokenHandshake(t, sc, refused)
+	assert.Equal(t, []string{r2}, sent, "the same refusal repeated does not count again")
+
+	// Another document, refused in its turn.
+	put(lanes("a", "c"))
+	r3 := served(tokenHandshake(t, sc, refused))
+	require.NotEqual(t, r2, r3)
+	assert.Equal(t, []string{r2}, sent, "a report made as r3 is served is about r2")
+	tokenHandshake(t, sc, refused)
+	assert.Equal(t, []string{r2, r3}, sent)
 }

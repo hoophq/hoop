@@ -182,7 +182,8 @@ func checkYAML(db *gorm.DB, orgID, nameOrID, text string) ([]string, error) {
 		return nil, fmt.Errorf("failed reading the organization license: %w", err)
 	}
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if _, err := replaceConfiguration(tx, orgID, nameOrID, cfg, licenseData, fileOwnedGuard); err != nil {
+		if _, err := replaceConfiguration(tx, orgID, nameOrID, cfg, licenseData,
+			replaceOptions{guard: fileOwnedGuard, laneMasks: true}); err != nil {
 			return err
 		}
 		return errCheckOnly
@@ -297,7 +298,8 @@ func PutYAML(c *gin.Context) {
 		}
 		return nil
 	}
-	item, err := replaceConfiguration(models.DB, ctx.OrgID, c.Param("nameOrID"), cfg, licenseData, guard)
+	item, err := replaceConfiguration(models.DB, ctx.OrgID, c.Param("nameOrID"), cfg, licenseData,
+		replaceOptions{guard: guard, laneMasks: true})
 	var changed errRevisionChanged
 	switch {
 	case errors.As(err, &changed):
