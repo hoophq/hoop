@@ -7,11 +7,13 @@ import PageLoader from '@/components/PageLoader'
 import { useLiveEvent } from '@/hooks/useLiveEvent'
 import { LIVE_EVENTS } from '@/services/liveEvents'
 import { useSidecarStore } from '@/stores/useSidecarStore'
+import { useUserStore } from '@/stores/useUserStore'
 import { showSnackbar } from '@/utils/snackbar'
 import SidecarDetails from '../components/SidecarDetails'
 import { listenerPath } from '../listeners'
 import DeleteSidecarModal from '../sections/DeleteSidecarModal'
 import HostedAnalyzerNotice from '../sections/HostedAnalyzerNotice'
+import { YAML_EDITOR_FLAG } from '../useYamlEditor'
 
 // /sidecars/:id — the details card on its own page, and the listener controls.
 // The request, its error and its cancellation live in useSidecarStore; this
@@ -31,6 +33,7 @@ export default function SidecarDetailsPage() {
   const deleteSidecar = useSidecarStore((s) => s.deleteSidecar)
   const refreshSidecar = useSidecarStore((s) => s.refreshSidecar)
   const fetchOwners = useSidecarStore((s) => s.fetchOwners)
+  const yamlEditor = useUserStore((s) => Boolean(s.featureFlags?.[YAML_EDITOR_FLAG]))
 
   // Each check-in of this sidecar re-reads it, so a sidecar started after the
   // page opened shows its file without a reload.
@@ -108,6 +111,7 @@ export default function SidecarDetailsPage() {
               editable
               showOwners
               onDelete={() => setDeleting(true)}
+              onEditYaml={yamlEditor ? () => navigate(`/sidecars/${encodeURIComponent(selected.id)}/yaml`) : undefined}
               listenerActions={{
                 onAdd: () => navigate(`/sidecars/${encodeURIComponent(selected.id)}/listeners/new`),
                 onEdit: (index) => navigate(listenerPath(selected.id, listeners[index], index)),

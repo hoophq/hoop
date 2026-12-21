@@ -1,0 +1,128 @@
+import { useEffect, useRef } from 'react'
+import { Box } from '@mantine/core'
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import { HighlightStyle, bracketMatching, indentOnInput, syntaxHighlighting } from '@codemirror/language'
+import { yaml } from '@codemirror/lang-yaml'
+import { lintGutter, setDiagnostics } from '@codemirror/lint'
+import { Compartment, EditorState } from '@codemirror/state'
+import {
+  EditorView,
+  drawSelection,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers,
+} from '@codemirror/view'
+import { tags } from '@lezer/highlight'
+import classes from './CodeEditor.module.css'
+
+// Colors are theme variables, so the editor follows the theme like any
+// other component. The editor's own chrome (gutter, cursor, selection,
+// problem marks) is styled in CodeEditor.module.css.
+const highlight = HighlightStyle.define([
+  { tag: [tags.propertyName, tags.definition(tags.propertyName)], color: 'var(--mantine-color-indigo-7)' },
+  { tag: [tags.string, tags.special(tags.string)], color: 'var(--mantine-color-text)' },
+  { tag: [tags.number, tags.bool, tags.null], color: 'var(--mantine-color-teal-8)' },
+  { tag: [tags.comment, tags.lineComment], color: 'var(--mantine-color-dimmed)', fontStyle: 'italic' },
+  { tag: [tags.punctuation, tags.separator, tags.operator], color: 'var(--mantine-color-dimmed)' },
+  { tag: [tags.labelName, tags.meta], color: 'var(--mantine-color-violet-7)' },
+])
+
+const LANGUAGES = { yaml }
+
+// The problems as CodeMirror diagnostics: one per problem that has a line,
+// spanning the whole line. A line past the end of the text is dropped: the
+// text changed under a check that was still running.
+function diagnostics(doc, problems) {
+  return (problems ?? [])
+    .filter((p) => Number.isInteger(p.line) && p.line >= 1 && p.line <= doc.lines)
+    .map((p) => {
+      const line = doc.line(p.line)
+      // From the first character, so the indent is not underlined.
+      const from = line.from + (line.text.length - line.text.trimStart().length)
+      return { from: Math.min(from, line.to), to: line.to, severity: 'error', message: p.message }
+    })
+}
+
+/**
+ * A code editor: line numbers, syntax colors, undo, and a problem mark on
+ * each line a problem names. CodeMirror 6 underneath; the page passes text
+ * in and gets text out, and never sees an editor object.
+ *
+ * `value` is read once at mount and again whenever it differs from the
+ * editor's own text, so a page can reset the text (after a save, a reload)
+ * without remounting. `problems` is `[{ line, message }]`, line from 1.
+ */
+export default function CodeEditor({
+  value,
+  onChange,
+  problems,
+  language = 'yaml',
+  readOnly = false,
+  label,
+  minHeight = 320,
+  maxHeight,
+}) {
+  const host = useRef(null)
+  const view = useRef(null)
+  const onChangeRef = useRef(onChange)
+  const editable = useRef(new Compartment())
+
+  useEffect(() => {
+    onChangeRef.current = onChange
+  }, [onChange])
+
+  useEffect(() => {
+    const lang = LANGUAGES[language]
+    const state = EditorState.create({
+      doc: value ?? '',
+      extensions: [
+        lineNumbers(),
+        highlightActiveLineGutter(),
+        highlightActiveLine(),
+        drawSelection(),
+        history(),
+        indentOnInput(),
+        bracketMatching(),
+        lintGutter(),
+        syntaxHighlighting(highlight),
+        keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+        EditorState.tabSize.of(2),
+        lang ? lang() : [],
+        editable.current.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
+        EditorView.contentAttributes.of(label ? { 'aria-label': label } : {}),
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged) onChangeRef.current?.(update.state.doc.toString())
+        }),
+      ],
+    })
+    view.current = new EditorView({ state, parent: host.current })
+    return () => {
+      view.current?.destroy()
+      view.current = null
+    }
+    // The editor is built once; value, readOnly and problems are pushed below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [language])
+
+  useEffect(() => {
+    const v = view.current
+    if (!v || value == null) return
+    const current = v.state.doc.toString()
+    if (current !== value) v.dispatch({ changes: { from: 0, to: current.length, insert: value } })
+  }, [value])
+
+  useEffect(() => {
+    view.current?.dispatch({
+      effects: editable.current.reconfigure([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
+    })
+  }, [readOnly])
+
+  useEffect(() => {
+    const v = view.current
+    if (!v) return
+    v.dispatch(setDiagnostics(v.state, diagnostics(v.state.doc, problems)))
+  }, [problems, value])
+
+  return <Box ref={host} className={classes.root} mih={minHeight} mah={maxHeight} data-readonly={readOnly || undefined} />
+}

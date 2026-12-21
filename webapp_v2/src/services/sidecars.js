@@ -53,6 +53,18 @@ export const sidecarsService = {
   slackChannels: (nameOrId) => api.get(`/sidecars/${encodeURIComponent(nameOrId)}/slack-channels`),
   updateSlackChannels: (nameOrId, body) =>
     api.put(`/sidecars/${encodeURIComponent(nameOrId)}/slack-channels`, body),
+  // The YAML editor (experimental.sidecar_config_editor). `getYaml` answers
+  // `{ yaml, revision }`: the stored document written as YAML, and the
+  // revision a save must name. `checkYaml` runs the save's checks and stores
+  // nothing: `{ problems: [] }`. `putYaml` answers the sidecar as `update`
+  // does; 409 with `{ message, revision }` when the document changed since
+  // `revision`, 422 with `{ message, problems }` when a check refuses it, and
+  // 413 for a text over 1 MiB. A gateway older than the editor answers 404.
+  getYaml: (nameOrId) => api.get(`/sidecars/${encodeURIComponent(nameOrId)}/configuration/yaml`),
+  checkYaml: (nameOrId, yaml, config) =>
+    api.post(`/sidecars/${encodeURIComponent(nameOrId)}/configuration/check`, { yaml }, config),
+  putYaml: (nameOrId, { yaml, revision }) =>
+    api.put(`/sidecars/${encodeURIComponent(nameOrId)}/configuration/yaml`, { yaml, revision }),
   getOwners: (nameOrId) => api.get(`/sidecars/${encodeURIComponent(nameOrId)}/owners`),
   putOwners: (nameOrId, owners) => api.put(`/sidecars/${encodeURIComponent(nameOrId)}/owners`, { owners }),
   // A sidecar started with no token shows a code; approving it creates the
