@@ -3,6 +3,7 @@ package apisidecar
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -215,6 +216,121 @@ func TestAMaskRuleOverABoundRuleIsRefused(t *testing.T) {
 	w, _ = callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[{"name":"appdb","protocol":"postgres",
 		"listen":"127.0.0.1:15432","upstream":"db:5432","mask":{"rules":[{"name":"mine","entities":["EMAIL_ADDRESS"],"strategy":"redact"}]}}]}`)
 	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
+// YED-01, YED-04: the text the editor loads saves back to the same document.
+func TestAnUnchangedYAMLSaveStoresTheSameDocument(t *testing.T) {
+	startSwitchDB(t)
+	licenseSwitchOrg(t)
+	sc := newSidecar(t, "yaml-roundtrip")
+	w, _ := callAdmin(t, Put, http.MethodPut, sc.ID, `{"log_level":"debug",
+		"guardrails":{"rules":[{"name":"no-drop","type":"deny_words_list","words":["drop"]}]},
+		"listeners":[
+			{"name":"appdb","protocol":"postgres","listen":"127.0.0.1:15432","upstream":"db:5432","max_conns":10,
+			 "mask":{"rules":[{"name":"ids","entities":["BR_CPF"],"strategy":"redact"}]}},
+			{"name":"api","protocol":"grpc","listen":"127.0.0.1:18443","upstream":"api:50051"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	before, err := models.GetSidecarByNameOrID(models.DB, switchOrgID, sc.ID)
+	require.NoError(t, err)
+
+	loaded := getYAML(t, sc.ID)
+	w = callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: loaded.YAML, Revision: loaded.Revision})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	after, err := models.GetSidecarByNameOrID(models.DB, switchOrgID, sc.ID)
+	require.NoError(t, err)
+	want, err := json.Marshal(before.Configuration)
+	require.NoError(t, err)
+	got, err := json.Marshal(after.Configuration)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(want), string(got))
+	assert.Equal(t, loaded, getYAML(t, sc.ID), "the revision names the document, so it does not move")
+}
+
+// A row stored before the license moved to the organization can carry one.
+// The editor does not show it, so the admin's unchanged text saves.
+func TestTheYAMLEditorLeavesAStoredLicenseOut(t *testing.T) {
+	startSwitchDB(t)
+	sc := newSidecar(t, "yaml-legacy")
+	w, _ := callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[{"name":"appdb","protocol":"postgres","listen":"127.0.0.1:15432","upstream":"db:5432"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, models.DB.Exec(`UPDATE private.sidecars SET configuration = jsonb_set(configuration, '{license}', '"SIGNED"') WHERE id = ?`, sc.ID).Error)
+
+	loaded := getYAML(t, sc.ID)
+	assert.NotContains(t, loaded.YAML, "license")
+	assert.NotContains(t, loaded.YAML, "SIGNED")
+	w = callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: loaded.YAML, Revision: loaded.Revision})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	row, err := models.GetSidecarByNameOrID(models.DB, switchOrgID, sc.ID)
+	require.NoError(t, err)
+	assert.Empty(t, row.Configuration.License)
+}
+
+// YED-16 reads the mask a listener runs: the top-level block it inherits,
+// and the deprecated `entity` spelling.
+func TestAnInheritedOrSingularMaskRuleOverABoundRuleIsRefused(t *testing.T) {
+	startSwitchDB(t)
+	licenseSwitchOrg(t)
+	sc := newSidecar(t, "yaml-overlap-forms")
+	w := callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: yamlLane, Revision: getYAML(t, sc.ID).Revision})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, []string{"appdb"}, maskTargets(t, maskDefault))
+
+	inherited := `mask:
+  rules:
+    - name: top
+      entities: [EMAIL_ADDRESS]
+      strategy: redact
+` + yamlLane
+	problems := checkProblems(t, sc.ID, inherited)
+	require.Len(t, problems, 1)
+	assert.Contains(t, problems[0], `listener "appdb": mask rule "top" masks EMAIL_ADDRESS`)
+
+	singular := yamlLane + `    mask:
+      rules:
+        - name: one
+          entity: PHONE_NUMBER
+          strategy: redact
+`
+	problems = checkProblems(t, sc.ID, singular)
+	require.Len(t, problems, 1)
+	assert.Contains(t, problems[0], `listener "appdb": mask rule "one" masks PHONE_NUMBER`)
+
+	column := yamlLane + `    mask:
+      rules:
+        - name: col
+          entity: EMAIL_ADDRESS
+          columns: [email]
+          strategy: redact
+`
+	assert.Empty(t, checkProblems(t, sc.ID, column), "a column rule's entity is a label")
+}
+
+// YED-08: a body over the limit is refused before the audit middleware
+// reads it, and a chunked one is cut at the limit.
+func TestLimitYAMLBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var read int
+	var readErr error
+	engine := gin.New()
+	engine.POST("/check", LimitYAMLBody, func(c *gin.Context) {
+		body, err := io.ReadAll(c.Request.Body)
+		read, readErr = len(body), err
+		c.Status(http.StatusOK)
+	})
+
+	big := bytes.Repeat([]byte("x"), maxYAMLBody+1)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/check", bytes.NewReader(big)))
+	assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
+	assert.Zero(t, read, "nothing after it reads the body")
+
+	req := httptest.NewRequest(http.MethodPost, "/check", io.MultiReader(bytes.NewReader(big)))
+	req.ContentLength = -1
+	engine.ServeHTTP(httptest.NewRecorder(), req)
+	assert.LessOrEqual(t, read, maxYAMLBody)
+	var tooLarge *http.MaxBytesError
+	assert.ErrorAs(t, readErr, &tooLarge)
 }
 
 // YED-08: a text over 1 MiB is refused before anything reads it.

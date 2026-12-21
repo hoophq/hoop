@@ -358,15 +358,19 @@ func (api *Api) buildSidecarRoutes(r *apiroutes.Router) {
 		r.AuthMiddleware,
 		api.AuditMiddleware(),
 		apisidecar.GetYAML)
+	// LimitYAMLBody before the audit middleware, which stores the body it
+	// reads: an oversized text is refused before it is read.
 	r.PUT("/sidecars/:nameOrID/configuration/yaml",
 		apiroutes.AdminOnlyAccessRole,
 		r.AuthMiddleware,
+		apisidecar.LimitYAMLBody,
 		api.AuditMiddleware(),
 		api.TrackRequest(analytics.EventUpdateSidecar),
 		apisidecar.PutYAML)
 	r.POST("/sidecars/:nameOrID/configuration/check",
 		apiroutes.AdminOnlyAccessRole,
 		r.AuthMiddleware,
+		apisidecar.LimitYAMLBody,
 		apisidecar.CheckYAML)
 	r.DELETE("/sidecars/:nameOrID",
 		apiroutes.AdminOnlyAccessRole,

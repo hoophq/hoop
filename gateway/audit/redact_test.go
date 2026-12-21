@@ -200,3 +200,25 @@ func TestRedactNonStringValues(t *testing.T) {
 	assert.Equal(t, []string{"a", "b"}, result["tags"])
 	assert.Equal(t, "[REDACTED]", result["secret"])
 }
+
+// ENG-1465: the sidecar YAML editor sends its configuration as one text.
+func TestRedactYAMLText(t *testing.T) {
+	text := `license: '{"payload":"SIGNED"}'
+listeners:
+  - name: pg
+    protocol: postgres
+`
+	out := Redact(map[string]any{"yaml": text, "revision": "r1"})
+	assert.Equal(t, "r1", out["revision"])
+	assert.NotContains(t, out["yaml"], "SIGNED")
+	assert.Contains(t, out["yaml"], "license: '[REDACTED]'")
+	assert.Contains(t, out["yaml"], "name: pg", "the rest of the text is kept")
+
+	nested := Redact(map[string]any{"yaml": "listeners:\n  - name: pg\n    http:\n      token: abc\n"})
+	assert.NotContains(t, nested["yaml"], "abc", "any depth, as for JSON keys")
+
+	anchored := Redact(map[string]any{"yaml": "x-lic: &lic SIGNED\nlicense: *lic\n"})
+	assert.NotContains(t, anchored["yaml"], "SIGNED", "the anchor an alias names is redacted too")
+
+	assert.Equal(t, yamlUnparsed, Redact(map[string]any{"yaml": "license: SIGNED\n  bad: [\n"})["yaml"])
+}

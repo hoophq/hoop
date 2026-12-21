@@ -19,6 +19,13 @@ export function problemsOf(error) {
   return null
 }
 
+// A gateway without the editor's routes answers 404 with no message: the
+// router's own answer (YED-12). The editor's routes answer a 404 with one
+// ("sidecar not found").
+export function routeMissing(error) {
+  return error?.response?.status === 404 && !error?.response?.data?.message
+}
+
 /**
  * The YAML editor's state for one sidecar: the stored document as YAML, the
  * admin's text, the problems of the last check, and the save.
@@ -28,7 +35,7 @@ export function problemsOf(error) {
  * the problems on screen are always the current text's.
  *
  * `load.status` is `loading`, `ready`, `missing` (the gateway has no editor
- * routes: it answered 404) or `error`. `check.status` is `checking`, `done`
+ * routes: one answered 404 with no message, at load or later) or `error`. `check.status` is `checking`, `done`
  * or `failed` (the check could not run; the text was not judged).
  */
 export function useYamlEditor(sidecarId) {
@@ -53,7 +60,7 @@ export function useYamlEditor(sidecarId) {
       adopt(data)
       setLoad({ status: 'ready' })
     } catch (error) {
-      setLoad({ status: error?.response?.status === 404 ? 'missing' : 'error', error })
+      setLoad({ status: routeMissing(error) ? 'missing' : 'error', error })
     }
   }, [sidecarId, adopt])
 
@@ -72,6 +79,12 @@ export function useYamlEditor(sidecarId) {
         if (id === generation.current) setCheck({ status: 'done', problems: data?.problems ?? [] })
       } catch (error) {
         if (id !== generation.current || controller.signal.aborted) return
+        // The routes went away under the page: a gateway older than the
+        // editor took the request.
+        if (routeMissing(error)) {
+          setLoad({ status: 'missing', error })
+          return
+        }
         const problems = error?.response?.status === 413 ? [TOO_LARGE] : null
         setCheck(problems ? { status: 'done', problems } : { status: 'failed', problems: [], error })
       }
@@ -92,6 +105,10 @@ export function useYamlEditor(sidecarId) {
       adopt(data)
       return { ok: true }
     } catch (error) {
+      if (routeMissing(error)) {
+        setLoad({ status: 'missing', error })
+        return { ok: false }
+      }
       if (error?.response?.status === 409) {
         setConflict({ revision: error.response.data?.revision, message: error.response.data?.message })
         return { ok: false }
@@ -115,7 +132,8 @@ export function useYamlEditor(sidecarId) {
     reload,
     text,
     setText,
-    dirty: load.status === 'ready' && text !== base.yaml,
+    // Also when the routes went away under the page, so the text is kept.
+    dirty: (load.status === 'ready' || load.status === 'missing') && text !== base.yaml,
     check,
     saving,
     save,

@@ -65,9 +65,14 @@ func documentRevision(cfg models.SidecarConfiguration) (string, error) {
 	return configRevision(raw), nil
 }
 
-// renderDocument is the stored document as YAML, with its revision.
+// renderDocument is the stored document as YAML, with its revision. The
+// revision names the document as stored.
 func renderDocument(cfg models.SidecarConfiguration) (openapi.SidecarYAMLResponse, error) {
 	doc := daemon.Config(cfg)
+	// A row written before the license moved to the organization can carry
+	// one, and a save refuses it: shown, it would refuse the admin's
+	// unchanged text for a line they never wrote. toResponse drops it too.
+	doc.License = ""
 	text, err := sidecaryaml.Render(&doc, sidecaryaml.RenderOptions{})
 	if err != nil {
 		return openapi.SidecarYAMLResponse{}, err
@@ -87,6 +92,21 @@ func yamlEditorOff(c *gin.Context, orgID string) bool {
 	c.JSON(http.StatusPreconditionFailed, gin.H{"message": "the YAML editor is off for this organization (" +
 		featureflag.FlagSidecarConfigEditor + ")"})
 	return true
+}
+
+// LimitYAMLBody refuses, with 413, a request larger than the editor's routes
+// read, before a later middleware reads it: the audit middleware stores the
+// body it reads. A chunked body is cut at the same limit, and bindYAML
+// answers 413 for it.
+func LimitYAMLBody(c *gin.Context) {
+	if c.Request.ContentLength > maxYAMLBody {
+		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"message": yamlTooLarge})
+		return
+	}
+	if c.Request.Body != nil {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxYAMLBody)
+	}
+	c.Next()
 }
 
 // bindYAML reads a request that carries a text, refusing a text over

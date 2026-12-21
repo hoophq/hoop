@@ -1,6 +1,10 @@
 package audit
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"gopkg.in/yaml.v3"
+)
 
 // redactKeys are request payload keys that must be redacted before storing.
 //
@@ -26,6 +30,10 @@ func Redact(m map[string]any) map[string]any {
 			out[k] = redactedPlaceholder
 			continue
 		}
+		if text, ok := v.(string); ok && k == yamlTextKey {
+			out[k] = redactYAMLText(text)
+			continue
+		}
 		switch val := v.(type) {
 		case map[string]any:
 			out[k] = Redact(val)
@@ -49,4 +57,50 @@ func Redact(m map[string]any) map[string]any {
 		}
 	}
 	return out
+}
+
+// yamlTextKey is the request key that carries a configuration as YAML text
+// (the sidecar YAML editor). Its keys are not JSON keys, so Redact reads the
+// text and redacts in it the keys redactKeys names.
+const yamlTextKey = "yaml"
+
+// yamlUnparsed stands for a text that does not parse: it can hold a key
+// redactKeys names, and no key can be found in it.
+const yamlUnparsed = "[REDACTED: the YAML text does not parse]"
+
+// redactYAMLText is text with the value of each key redactKeys names, at any
+// depth, replaced. An alias a redacted key points to has its anchor redacted
+// too, so the value is not kept where it was written.
+func redactYAMLText(text string) string {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+		return yamlUnparsed
+	}
+	redactYAMLNode(&doc)
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return yamlUnparsed
+	}
+	return string(out)
+}
+
+func redactYAMLNode(n *yaml.Node) {
+	if n.Kind != yaml.MappingNode {
+		for _, c := range n.Content {
+			redactYAMLNode(c)
+		}
+		return
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		value := n.Content[i+1]
+		if _, ok := redactKeys[n.Content[i].Value]; !ok {
+			redactYAMLNode(value)
+			continue
+		}
+		if value.Kind == yaml.AliasNode && value.Alias != nil {
+			*value.Alias = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: redactedPlaceholder, Anchor: value.Alias.Anchor}
+			continue
+		}
+		n.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: redactedPlaceholder}
+	}
 }

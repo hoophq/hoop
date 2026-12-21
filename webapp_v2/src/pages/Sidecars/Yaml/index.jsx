@@ -85,11 +85,25 @@ function Editor({ sidecar, onLeave }) {
   if (editor.load.status === 'missing') {
     return (
       <Stack gap="xl">
+        <DownloadModal
+          opened={downloading}
+          onClose={() => setDownloading(false)}
+          name={sidecar.name}
+          text={editor.text}
+        />
         <Parent name={sidecar.name} onClick={onLeave} />
         <Callout icon={Info} tone="info">
-          <Text size="sm">
-            The YAML editor is not on this gateway yet. Edit the configuration with the forms on the sidecar page.
-          </Text>
+          <Stack gap="sm" align="flex-start">
+            <Text size="sm">
+              The YAML editor is not on this gateway yet. Edit the configuration with the forms on the sidecar page.
+            </Text>
+            {/* The routes went away after the admin typed: keep their text. */}
+            {editor.dirty && (
+              <Button variant="secondary" size="sm" leftSection={<Download size={16} />} onClick={() => setDownloading(true)}>
+                Download your text
+              </Button>
+            )}
+          </Stack>
         </Callout>
       </Stack>
     )
