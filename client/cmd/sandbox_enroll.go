@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -48,31 +49,48 @@ This machine keeps the gateway address and the client certificate only. The
 model, GitHub and database credentials stay on the host.
 
 When the host gets a new address, run it with --address and no line: it keeps
-the certificate. The admin first runs ` + "`hoop sandbox host init --address`" + ` there.`,
-		Example:      "  hoop sandbox enroll --request\n  hoop sandbox enroll hoopsbx1.eyJ2Ijox...\n  hoop sandbox enroll --address 203.0.113.7",
+the certificate. The admin first runs ` + "`hoop sandbox host init --address`" + ` there.
+Through a tunnel, give the local end: --address localhost:<port>. The host
+certificate always accepts localhost.`,
+		Example:      "  hoop sandbox enroll --request\n  hoop sandbox enroll hoopsbx1.eyJ2Ijox...\n  hoop sandbox enroll --address 203.0.113.7\n  hoop sandbox enroll --address localhost:27671",
 		Args:         cobra.MaximumNArgs(1),
 		SilenceUsage: true,
 		RunE:         runSandboxEnroll,
 	}
 	cmd.Flags().StringVar(&sandboxEnrollFlags.Name, "name", sandboxDefaultRemoteGateway, "Local name for the remote gateway")
-	cmd.Flags().StringVar(&sandboxEnrollFlags.Address, "address", "", "New DNS name or IP address of the sandbox host")
+	cmd.Flags().StringVar(&sandboxEnrollFlags.Address, "address", "", "New address of the sandbox host: a DNS name or IP address, with an optional port")
 	cmd.Flags().BoolVar(&sandboxEnrollFlags.Request, "request", false, "Make a key pair and print the request for the host admin")
 	return cmd
 }
 
-// sandboxEndpointWithHost returns endpoint with its host replaced and its
-// port kept.
-func sandboxEndpointWithHost(endpoint, host string) (string, error) {
-	host = strings.TrimSpace(host)
-	if host == "" || strings.ContainsAny(host, "/: \t") {
-		return "", fmt.Errorf("invalid --address %q: give a DNS name or an IP address, without a scheme or port", host)
+// sandboxEndpointWithHost returns endpoint with its host replaced. A port in
+// address replaces the old port, so a tunnel on any local port works;
+// otherwise the old port stays.
+func sandboxEndpointWithHost(endpoint, address string) (string, error) {
+	address = strings.TrimSpace(address)
+	invalid := fmt.Errorf("invalid --address %q: give a DNS name or an IP address, with an optional port, without a scheme", address)
+	host, port := address, ""
+	if h, p, err := net.SplitHostPort(address); err == nil {
+		n, perr := strconv.Atoi(p)
+		if perr != nil || n < 1 || n > 65535 {
+			return "", invalid
+		}
+		host, port = h, p
+	}
+	if host == "" || strings.ContainsAny(host, "/[] \t") || (strings.Contains(host, ":") && net.ParseIP(host) == nil) {
+		return "", invalid
 	}
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Host == "" {
 		return "", fmt.Errorf("invalid gateway address %q", endpoint)
 	}
-	if port := u.Port(); port != "" {
+	if port == "" {
+		port = u.Port()
+	}
+	if port != "" {
 		u.Host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		u.Host = "[" + host + "]"
 	} else {
 		u.Host = host
 	}
@@ -100,7 +118,9 @@ func runSandboxEnrollAddress(cmd *cobra.Command, name string) error {
 		return err
 	}
 	meta["gateway_endpoint"] = endpoint
-	meta["gateway_host"] = strings.TrimSpace(sandboxEnrollFlags.Address)
+	if u, perr := url.Parse(endpoint); perr == nil {
+		meta["gateway_host"] = u.Hostname()
+	}
 	out, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
 		return err
@@ -130,7 +150,7 @@ func checkSandboxEnrollGateway(cmd *cobra.Command, name, endpoint string) error 
 		if u, perr := url.Parse(endpoint); perr == nil && u.Port() != "" {
 			port = u.Port()
 		}
-		return fmt.Errorf("reach the sandbox host at %s: %w.\nCheck that port %s is open to this machine, and that the admin added this address with `hoop sandbox host init --address`", endpoint, err, port)
+		return fmt.Errorf("reach the sandbox host at %s: %w.\nCheck that port %s is open to this machine or that your tunnel runs, and that the admin added this address with `hoop sandbox host init --address`", endpoint, err, port)
 	}
 	return nil
 }

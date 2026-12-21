@@ -192,11 +192,19 @@ func mustJSON(t *testing.T, v any) []byte {
 }
 
 func TestSandboxEndpointWithHost(t *testing.T) {
-	got, err := sandboxEndpointWithHost("https://192.0.2.1:17671", "203.0.113.7")
-	if err != nil || got != "https://203.0.113.7:17671" {
-		t.Fatalf("got %q, %v", got, err)
+	for addr, want := range map[string]string{
+		"203.0.113.7":     "https://203.0.113.7:17671",
+		"localhost:27671": "https://localhost:27671",
+		"sbx.example.com": "https://sbx.example.com:17671",
+		"[::1]:27671":     "https://[::1]:27671",
+		"::1":             "https://[::1]:17671",
+	} {
+		got, err := sandboxEndpointWithHost("https://192.0.2.1:17671", addr)
+		if err != nil || got != want {
+			t.Errorf("%q: got %q, %v; want %q", addr, got, err, want)
+		}
 	}
-	for _, bad := range []string{"", "https://x", "x:1", "a b"} {
+	for _, bad := range []string{"", "https://x", "x:0", "x:70000", "x:abc", "a b", "x:1:2", ":1"} {
 		if _, err := sandboxEndpointWithHost("https://192.0.2.1:17671", bad); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
