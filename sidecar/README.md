@@ -317,7 +317,11 @@ offers the new file as a download, to apply where the file comes from.
 The listener speaks plain HTTP. Keep it on loopback and reach it through
 `kubectl port-forward` or an SSH tunnel; any other address logs a warning.
 The session cookie is named for the port (`hoop_sidecar_edit_9094`), so
-two sidecars on one host keep their own. `--edit` is refused with
+two sidecars on one host keep their own. A browser keys cookies by host,
+not by port: while the process runs, it also sends the cookie to any other
+HTTP service on `127.0.0.1` that it opens. This is an accepted risk, the
+same as Jupyter's: the listener is loopback and the token dies with the
+process. Run with `--edit` only while you edit. `--edit` is refused with
 `--validate`, `--migrate` and `--codec-test`, which exit before the page
 starts, and by a sidecar that connects to a control plane (logged in, or by
 a token): it takes its config from the plane, and under a plane `SIGHUP`
