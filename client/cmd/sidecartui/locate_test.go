@@ -42,6 +42,11 @@ func TestProblemsPointAtTheLineToFix(t *testing.T) {
 		{"a value of the wrong type", strings.Replace(twoListeners, "listen: 127.0.0.1:18080", "listen: [1]", 1), 5, ""},
 		{"a top-level key path", "audit:\n  query_max_bytes: -1\n" + strings.TrimPrefix(twoListeners, "log_level: info\n"), 2, ""},
 		{"a repeated key", twoListeners + "log_level: debug\n", 14, ""},
+		{"a mistyped alias", strings.NewReplacer("upstream: 127.0.0.1:1\n", "upstream: &up 127.0.0.1:1 # not *upx\n",
+			"upstream: 127.0.0.1:5432", "upstream: *upx").Replace(twoListeners), 10, "unknown anchor 'upx' referenced"},
+		{"a list left open", strings.Replace(twoListeners, "listen: 127.0.0.1:18080", `listen: ["127.0.0.1:18080"`, 1), 5, ""},
+		{"a list with junk before ]", strings.Replace(twoListeners, "listen: 127.0.0.1:18080", `listen: ["127.0.0.1:18080"##]`, 1), 5, ""},
+		{"a map left open", strings.Replace(twoListeners, "listen: 127.0.0.1:18080", `listen: {a: 1`, 1), 5, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := configyaml.LoadYAMLBytes([]byte(tc.text))

@@ -79,6 +79,8 @@ func ek(s string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: tea.KeyEnd}
 	case "ctrl+s":
 		return tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl}
+	case "tab":
+		return tea.KeyPressMsg{Code: tea.KeyTab}
 	}
 	return tea.KeyPressMsg{Code: []rune(s)[0], Text: s}
 }
@@ -172,6 +174,43 @@ func TestTheDashboardOffersEditConfigOnlyForAFile(t *testing.T) {
 	}
 	if m = send(t, m, ek("e")); m.edit == nil {
 		t.Fatal("e did not open the editor")
+	}
+}
+
+// YED-40 on a narrow screen: the other hints give way before e and q do.
+func TestANarrowScreenKeepsEditConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sidecar.yaml")
+	writeFile(t, path, editorConfig)
+	m, _ := editModel(t, path)
+	for _, w := range []int{60, 80} {
+		for _, sec := range []tab{tabLogs, tabWire} {
+			m.width, m.height = w, 14
+			m.menuFocus, m.tab, m.deniedOnly = false, sec, sec == tabWire
+			row := ansi.Strip(m.hints())
+			if !strings.Contains(row, "e edit config") || !strings.Contains(row, "q quit") || strings.Contains(row, "…") {
+				t.Errorf("width %d, section %d: the hint row is %q", w, sec, row)
+			}
+			if ansi.StringWidth(row) > w {
+				t.Errorf("width %d: the hint row is %d cells wide", w, ansi.StringWidth(row))
+			}
+		}
+	}
+}
+
+// The tab key types spaces, as YAML indents; a pasted tab stays a tab, and
+// shows as →.
+func TestAPastedTabStaysATab(t *testing.T) {
+	m, _, _ := openOn(t, editorConfig)
+	m = send(t, m, ek("tab"))
+	if got := m.edit.buf.String(); !strings.HasPrefix(got, "  # payments") {
+		t.Errorf("tab typed %q", got[:12])
+	}
+	m = send(t, m, tea.PasteMsg{Content: "a\tb"})
+	if got := m.edit.buf.String(); !strings.HasPrefix(got, "  a\tb# payments") {
+		t.Errorf("the paste landed as %q", got[:16])
+	}
+	if out := screen(m); !strings.Contains(out, "a→b# payments") {
+		t.Errorf("the tab does not show as →:\n%s", out)
 	}
 }
 
@@ -391,6 +430,9 @@ func TestAFileChangedOnDiskIsNotWrittenOver(t *testing.T) {
 	m = send(t, m, ek("r"))
 	if m.edit.conflict != nil || m.edit.buf.String() != theirs || m.edit.dirty() {
 		t.Errorf("r did not load the file from disk: %q", m.edit.buf.String())
+	}
+	if out := flat(screen(m)); !strings.Contains(out, "Loaded "+path+" from disk. Your edits were dropped.") {
+		t.Errorf("r does not say it dropped the edits:\n%s", out)
 	}
 }
 

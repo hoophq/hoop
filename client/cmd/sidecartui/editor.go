@@ -266,7 +266,8 @@ func saveConfig(path string, text, base []byte, yamlText bool, c *configCheck, w
 // is followed to the file it names, which is the file the sidecar reads. A
 // file without write permission is not replaced: a rename in a writable
 // folder would replace it anyway, and the permission is the owner saying
-// no. The new file keeps the old one's permissions.
+// no. The new file keeps the old one's permissions, and its owner and group
+// (keepOwner).
 func writeConfigFile(path string, text []byte) error {
 	target, err := filepath.EvalSymlinks(path)
 	if err != nil {
@@ -283,7 +284,7 @@ func writeConfigFile(path string, text []byte) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return replaceFile(target, text, fi.Mode().Perm())
+	return replaceFileWith(target, text, fi.Mode().Perm(), keepOwner(fi))
 }
 
 // saved applies a save's outcome to the editor.
@@ -340,8 +341,9 @@ func (e *editor) reload() tea.Cmd {
 	}
 	e.buf = newTextBuf(string(c.disk))
 	e.base = c.disk
+	cmd := e.changed()
 	e.note, e.noteDanger = "Loaded "+e.path+" from disk. Your edits were dropped.", false
-	return e.changed()
+	return cmd
 }
 
 // seeLog shows the sidecar's answer to a save: the reload it ran on the
@@ -442,7 +444,8 @@ func (e *editor) key(k tea.KeyPressMsg, h int) (cmd tea.Cmd, done bool) {
 		b.del()
 		return e.changed(), false
 	case "tab":
-		b.insert("\t")
+		// YAML indents with spaces only.
+		b.insert("  ")
 		return e.changed(), false
 	default:
 		if k.Text != "" && k.Mod&(tea.ModCtrl|tea.ModAlt|tea.ModMeta|tea.ModSuper|tea.ModHyper) == 0 {

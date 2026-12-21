@@ -478,14 +478,7 @@ needs a restart.`,
 		// Connected to a control plane, approvals are decided there; the
 		// dashboard's Approvals section links to them instead.
 		plane, _, _ := cfg.ControlPlane()
-		// With no control plane the file is the one owner of the
-		// configuration, so the dashboard edits it (e), checked as the
-		// boot checks it.
-		var editPath string
-		var checkText func([]byte) (string, error)
-		if plane == "" && sidecarConfigFlag != "" {
-			editPath, checkText = sidecarConfigFlag, checkSidecarConfigText(sidecarConfigFlag)
-		}
+		editPath, checkText := sidecarEditTarget(plane, sidecarConfigFlag)
 		return sidecartui.Run(format, sidecartui.Options{
 			Version:      daemon.Version,
 			AuditFile:    cfg.Audit.File,
@@ -1063,6 +1056,18 @@ func validateSidecarConfig(path string) (string, error) {
 	}
 	return fmt.Sprintf("%d %s · %s", len(lanes), noun,
 		strings.TrimPrefix(daemon.LimitsSummary(cfg.Licensing()), "limits: ")), nil
+}
+
+// sidecarEditTarget is the file the dashboard edits (e) and the check its
+// text gets, or "" and nil for no editor. Only a process with no control
+// plane re-reads its file on an edit; under a plane, a file in disk mode is
+// read again only when the plane answers, so a save would not apply as a
+// file edit does.
+func sidecarEditTarget(plane, configPath string) (string, func([]byte) (string, error)) {
+	if plane != "" || configPath == "" {
+		return "", nil
+	}
+	return configPath, checkSidecarConfigText(configPath)
 }
 
 // checkSidecarConfigText is the config editor's check: validateSidecarConfig,

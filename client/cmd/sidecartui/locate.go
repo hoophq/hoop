@@ -53,6 +53,8 @@ var (
 	yamlLine = regexp.MustCompile(`yaml: (?:unmarshal errors:\s*)?line (\d+):`)
 	// leadLine is that same line at the start of a tidied message.
 	leadLine = regexp.MustCompile(`^(?:unmarshal errors:\s*)?line \d+:\s*`)
+	// unknownAnchor is yaml.v3's alias with no anchor, which names no line.
+	unknownAnchor = regexp.MustCompile(`unknown anchor '([^']+)' referenced`)
 	// listenerIndex is how a listener with no name is named in a problem.
 	listenerIndex = regexp.MustCompile(`listener\[(\d+)\]`)
 	// token is a quoted string or a run of the characters a key path, a
@@ -85,6 +87,9 @@ func tidyProblem(msg string) string {
 // ("pg: no protocol") or a value (a TLS file's path), and the text is
 // searched for each, inside the named listener first.
 func problemLine(text []byte, yamlText bool, msg string, err error) int {
+	if m := unknownAnchor.FindStringSubmatch(err.Error()); m != nil {
+		return aliasLine(text, m[1])
+	}
 	if m := yamlLine.FindStringSubmatch(err.Error()); m != nil {
 		n, _ := strconv.Atoi(m[1])
 		if strings.Contains(m[0], "unmarshal errors") {
@@ -167,7 +172,47 @@ func syntaxLine(text []byte) int {
 	if err == nil || !errors.As(err, &at) || at.GetToken() == nil {
 		return 0
 	}
-	return at.GetToken().Position.Line
+	tk := at.GetToken()
+	if open := unclosedFlow(tk); open != nil {
+		return open.Position.Line
+	}
+	return tk.Position.Line
+}
+
+// unclosedFlow is the [ or { before tk that nothing closes, nil when each
+// one is closed. A list left open fails at the token after it, often on the
+// next line; the line to fix is the one that opens it.
+func unclosedFlow(tk *goccytoken.Token) *goccytoken.Token {
+	depth := 0
+	for t := tk.Prev; t != nil; t = t.Prev {
+		switch t.Type {
+		case goccytoken.SequenceEndType, goccytoken.MappingEndType:
+			depth++
+		case goccytoken.SequenceStartType, goccytoken.MappingStartType:
+			if depth == 0 {
+				return t
+			}
+			depth--
+		}
+	}
+	return nil
+}
+
+// aliasLine is the first line that uses the alias *name outside a comment,
+// 0 when none does.
+func aliasLine(text []byte, name string) int {
+	use := regexp.MustCompile(`(?:^|[\s\[{,])\*` + regexp.QuoteMeta(name) + `(?:[\s,\]}]|$)`)
+	for i, l := range strings.Split(string(text), "\n") {
+		loc := use.FindStringIndex(strings.TrimRight(l, "\r"))
+		if loc == nil {
+			continue
+		}
+		if c := strings.Index(l, "#"); c == 0 || (c > 0 && c < loc[0] && strings.ContainsAny(l[c-1:c], " \t")) {
+			continue
+		}
+		return i + 1
+	}
+	return 0
 }
 
 // lineAt is the line, counted from 1, that holds byte off of text.

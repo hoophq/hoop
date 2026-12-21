@@ -66,8 +66,9 @@ func (b *textBuf) String() string {
 func (b *textBuf) line() []rune { return b.lines[b.row] }
 
 // insert types s at the cursor. A newline in s splits the line, so a paste
-// of several lines lands as it was copied. A tab is two spaces: YAML refuses
-// a tab in indentation, and a tab typed by habit would make the file fail.
+// of several lines lands as it was copied. Every other rune lands as it is,
+// a tab too: the tab key types spaces (editor.key), and a pasted value keeps
+// its bytes.
 func (b *textBuf) insert(s string) {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
@@ -75,7 +76,6 @@ func (b *textBuf) insert(s string) {
 		if i > 0 {
 			b.splitLine("")
 		}
-		part = strings.ReplaceAll(part, "\t", "  ")
 		rs := []rune(part)
 		l := b.line()
 		nl := make([]rune, 0, len(l)+len(rs))
@@ -222,6 +222,11 @@ func cellWidth(r rune) int {
 // the screen, so it shows as one visible replacement cell instead, and the
 // file keeps the byte.
 func shownRune(r rune) rune {
+	if r == '\t' {
+		// A tab stays a tab in the file (a pasted value may hold one), and
+		// shows as one cell, so YAML's "tab in indentation" has a mark.
+		return '→'
+	}
 	if r == utf8.RuneError || r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || isBidiControl(r) {
 		return '�'
 	}

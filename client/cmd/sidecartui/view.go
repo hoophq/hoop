@@ -181,11 +181,6 @@ func (m model) hints() string {
 		}
 		keys = append(keys, keyHint{"←/esc", "sections"}, keyHint{"q", "quit"})
 	}
-	if m.canEdit() && !m.confirmQuit && m.modal == "" {
-		keys = withEditKey(keys)
-	}
-	line := hintLine(keys)
-
 	var flags []string
 	if m.tab == tabWire && m.deniedOnly {
 		flags = append(flags, badge("denied only", colDanger))
@@ -193,6 +188,14 @@ func (m model) hints() string {
 	if q := m.search.Value(); q != "" {
 		flags = append(flags, badge("/"+q, colPrimary))
 	}
+	if m.canEdit() && !m.confirmQuit && m.modal == "" {
+		room := m.width
+		if len(flags) > 0 {
+			room -= lipgloss.Width(strings.Join(flags, " ")) + 1
+		}
+		keys = withEditKey(keys, room)
+	}
+	line := hintLine(keys)
 
 	if len(flags) > 0 {
 		f := strings.Join(flags, " ")
@@ -207,13 +210,23 @@ func (m model) hints() string {
 func (m model) canEdit() bool { return m.configPath != "" && m.check != nil }
 
 // withEditKey puts "e edit config" in a row of hints, before quit when the
-// row ends with it, so a narrow screen cuts other hints first.
-func withEditKey(keys []keyHint) []keyHint {
+// row ends with it. When the row is wider than room, the other hints go
+// first, from the left, so e and q stay on a narrow screen.
+func withEditKey(keys []keyHint, room int) []keyHint {
 	edit := keyHint{"e", "edit config"}
 	if n := len(keys); n > 0 && keys[n-1][0] == "q" {
-		return append(append(keys[:n-1:n-1], edit), keys[n-1])
+		keys = append(append(keys[:n-1:n-1], edit), keys[n-1])
+	} else {
+		keys = append(keys, edit)
 	}
-	return append(keys, edit)
+	for i := 0; lipgloss.Width(hintLine(keys)) > room && i < len(keys); {
+		if k := keys[i][0]; k == "e" || k == "q" {
+			i++
+			continue
+		}
+		keys = append(keys[:i:i], keys[i+1:]...)
+	}
+	return keys
 }
 
 // content is the section on the right: a list beside the selected row's

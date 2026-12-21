@@ -72,3 +72,17 @@ func TestTheEditorCheckKeepsTheProcessLogger(t *testing.T) {
 		t.Error("the check left its own logger as the process default")
 	}
 }
+
+// The dashboard edits the file only when no control plane runs the process:
+// only then does the sidecar re-read its file on an edit.
+func TestTheEditorIsOfferedOnlyWithoutAControlPlane(t *testing.T) {
+	if path, check := sidecarEditTarget("https://plane.example", "sidecar.yaml"); path != "" || check != nil {
+		t.Errorf("under a control plane the editor got %q", path)
+	}
+	if path, check := sidecarEditTarget("", ""); path != "" || check != nil {
+		t.Errorf("with no config file the editor got %q", path)
+	}
+	if path, check := sidecarEditTarget("", "sidecar.yaml"); path != "sidecar.yaml" || check == nil {
+		t.Errorf("standalone with a file: path %q, check set %v", path, check != nil)
+	}
+}
