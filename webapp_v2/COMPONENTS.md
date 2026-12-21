@@ -170,6 +170,21 @@ import CodeSnippet from '@/components/CodeSnippet'
 <CodeSnippet code={mcpConfigJson} variant="gray" />
 ```
 
+### `CodeEditor`
+An editable code field: line numbers, YAML colors, undo, and a red underline
+on each line a problem names, with the problem on hover. CodeMirror 6 inside;
+the page passes text in and gets text out. `value` resets the text whenever it
+differs from the editor's own (after a save or a reload). `problems` is
+`[{ line, message }]`, line from 1; a line past the end is dropped. List the
+problems in words beside it too: an underline is not the only signal. Used by
+the sidecar YAML editor.
+```jsx
+import CodeEditor from '@/components/CodeEditor'
+
+<CodeEditor label="Configuration" value={text} onChange={setText}
+  problems={[{ line: 4, message: 'appdb: upstream is required' }]} minHeight={480} />
+```
+
 ### Tables: which one
 
 **Every list or table of items is a `Table` or a `List`.** No page builds its

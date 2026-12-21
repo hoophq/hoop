@@ -10,8 +10,10 @@ and zero false positives.
 
 ## The path
 
-1. Add a listener (web, API or `hoop start sidecar`), or move a sidecar's
-   config file to Hoop: every listener of the file is new to the plane.
+1. Add a listener (web forms, the sidecar's "Edit as YAML" page, API or
+   `hoop start sidecar`), or move a sidecar's config file to Hoop: every
+   listener of the file is new to the plane. The YAML page lists the bound
+   rules beside the text after the save; they are not in the text.
 2. The control plane binds the protocol's default mask rule to it. The TUI
    writes the same rule into the config file.
 3. Optional: Data Masking > Create. Pick a template from the gallery (filter

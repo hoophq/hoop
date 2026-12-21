@@ -12,6 +12,7 @@ import Badge from '@/components/Badge';
 import Button from '@/components/Button';
 import Checkbox from '@/components/Checkbox';
 import Code from '@/components/Code';
+import CodeEditor from '@/components/CodeEditor';
 import CodeSnippet from '@/components/CodeSnippet';
 import ConfirmDialog from '@/components/ConfirmDialog';
 import DatePickerInput from '@/components/DatePickerInput';
@@ -288,6 +289,29 @@ function Status() {
 
 // ---------------------------------------------------------------- structure
 
+const EDITOR_TEXT = `listeners:
+  - name: appdb
+    protocol: postgres
+    listen: 0.0.0.0:15432
+    upstrem: db:5432
+`;
+
+// CodeEditor: a problem on line 5 is underlined, and named beside it.
+function CodeEditorExample() {
+  const [text, setText] = useState(EDITOR_TEXT);
+  const problems = text.includes('upstrem:')
+    ? [{ line: text.split('\n').findIndex((l) => l.includes('upstrem:')) + 1, message: 'unknown field "upstrem"' }]
+    : [];
+  return (
+    <Stack gap="xs">
+      <CodeEditor label="CodeEditor" value={text} onChange={setText} problems={problems} minHeight={160} />
+      <Text size="sm" c="dimmed">
+        {problems.length ? `Line ${problems[0].line}: ${problems[0].message}` : 'No problems found'}
+      </Text>
+    </Stack>
+  );
+}
+
 function Structure() {
   const [page, setPage] = useState(2);
   const [modal, { open: openModal, close: closeModal }] = useDisclosure(false);
@@ -325,6 +349,7 @@ function Structure() {
           <Code>inline code</Code>
           <Code variant="accent">session.created</Code>
         </Group>
+        <CodeEditorExample />
       </SubSection>
 
       <SubSection title="Tabs, steps and accordion">

@@ -22,7 +22,7 @@ import classes from './CodeEditor.module.css'
 const highlight = HighlightStyle.define([
   { tag: [tags.propertyName, tags.definition(tags.propertyName)], color: 'var(--mantine-color-indigo-7)' },
   { tag: [tags.string, tags.special(tags.string)], color: 'var(--mantine-color-text)' },
-  { tag: [tags.number, tags.bool, tags.null], color: 'var(--mantine-color-teal-8)' },
+  { tag: [tags.number, tags.bool, tags.null], color: 'var(--mantine-color-green-8)' },
   { tag: [tags.comment, tags.lineComment], color: 'var(--mantine-color-dimmed)', fontStyle: 'italic' },
   { tag: [tags.punctuation, tags.separator, tags.operator], color: 'var(--mantine-color-dimmed)' },
   { tag: [tags.labelName, tags.meta], color: 'var(--mantine-color-violet-7)' },
