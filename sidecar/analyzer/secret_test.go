@@ -3,6 +3,7 @@ package analyzer_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -109,6 +110,38 @@ func TestReadSecretFileRefusesLoosePermissions(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), material) {
 		t.Errorf("the error leaked the credential: %v", err)
+	}
+}
+
+// Group read passes, as a Kubernetes fsGroup leaves a 0400 Secret file 0440.
+func TestReadSecretFileModes(t *testing.T) {
+	for _, tc := range []struct {
+		mode    os.FileMode
+		refused bool
+	}{
+		{0o400, false},
+		{0o440, false},
+		{0o640, false},
+		{0o444, true},
+		{0o460, true},
+		{0o660, true},
+	} {
+		t.Run(fmt.Sprintf("%04o", tc.mode), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "key")
+
+			if err := os.WriteFile(path, []byte(material), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.Chmod(path, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err := analyzer.ReadSecretFile(path)
+			if refused := errors.Is(err, analyzer.ErrCredentialPerms); refused != tc.refused {
+				t.Errorf("refused = %v (%v), want %v", refused, err, tc.refused)
+			}
+		})
 	}
 }
 

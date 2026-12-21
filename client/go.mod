@@ -29,7 +29,7 @@ require (
 	github.com/hoophq/hoop/sidecar v0.0.0
 	github.com/hoophq/hoop/sidecar/analyzer/vertex v0.0.0-00010101000000-000000000000
 	github.com/hoophq/hoop/sidecar/codec/wasm v0.0.0-00010101000000-000000000000
-	github.com/hoophq/hoop/sidecar/config/yaml v0.0.0-00010101000000-000000000000
+	github.com/hoophq/hoop/sidecar/config/yaml v0.0.0
 	github.com/hoophq/hoop/sidecar/descriptors/gcs v0.0.0-00010101000000-000000000000
 	github.com/hoophq/hoop/sidecar/ica v0.0.0
 	github.com/hoophq/hoop/sidecar/mcpgateway v0.0.0
@@ -99,10 +99,13 @@ require (
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/cloudwego/base64x v0.1.6 // indirect
+	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
 	github.com/coreos/go-oidc/v3 v3.20.0 // indirect
 	github.com/cyphar/filepath-securejoin v0.6.1 // indirect
 	github.com/daulet/tokenizers v1.27.0 // indirect
 	github.com/emirpasic/gods v1.18.1 // indirect
+	github.com/envoyproxy/go-control-plane/envoy v1.37.0 // indirect
+	github.com/envoyproxy/protoc-gen-validate v1.3.3 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/fxamacker/cbor/v2 v2.9.1 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.13 // indirect
@@ -196,6 +199,7 @@ require (
 	github.com/pjbgf/sha1cd v0.6.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/pkg/sftp v1.13.11 // indirect
+	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/quic-go/quic-go v0.59.1 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
@@ -287,6 +291,8 @@ require (
 require (
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/fatih/color v1.19.0 // indirect
+	github.com/hoophq/hoop/sidecar/auth v0.0.0
+	github.com/hoophq/hoop/sidecar/identity/sds v0.0.0
 	github.com/hoophq/hoop/sidecar/mcp v0.0.0
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/mattn/go-colorable v0.1.14 // indirect
@@ -331,3 +337,7 @@ replace github.com/hoophq/hoop/sidecar/ica => ../sidecar/ica
 replace github.com/hoophq/hoop/sidecar/codec/wasm => ../sidecar/codec/wasm
 
 replace github.com/hoophq/hoop/sidecar/telemetry/otlp => ../sidecar/telemetry/otlp
+
+replace github.com/hoophq/hoop/sidecar/auth => ../sidecar/auth
+
+replace github.com/hoophq/hoop/sidecar/identity/sds => ../sidecar/identity/sds

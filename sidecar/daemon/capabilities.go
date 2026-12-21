@@ -95,6 +95,9 @@ const (
 
 	capabilityRulePrefix     = "rule:"
 	capabilityProtocolPrefix = "protocol:"
+	// capabilityCredentialsPrefix marks a credential source a pool entry
+	// may name, and the top-level block that configures it.
+	capabilityCredentialsPrefix = "credentials."
 )
 
 // baselineCapabilities is the rule and protocol vocabulary of the builds
@@ -188,9 +191,17 @@ var valueCapabilities = []string{CapabilityAddressURL, CapabilityPIINER, Capabil
 // cap-tagged field of the config, every rule type and every protocol it
 // links, every behaviour it has and every value form it reads. Sorted, so
 // two builds that decode the same document send the same header.
+//
+// A credential source's block (credentials.spiffe, credentials.kerberos) is
+// the exception: the header lists it from the registry, not from the tag,
+// so a build that decodes the key but did not link the module never claims
+// it, as protocol:ica is listed only with an engine.
 func SidecarCapabilities() []string {
 	var out []string
 	for _, f := range capFields() {
+		if strings.HasPrefix(f.name, capabilityCredentialsPrefix) {
+			continue
+		}
 		out = append(out, f.name)
 	}
 	out = append(out, behaviourCapabilities...)
@@ -202,6 +213,9 @@ func SidecarCapabilities() []string {
 	// not list a lane that checkICA would refuse at startup (ica.go).
 	for _, p := range ServableProtocols() {
 		out = append(out, capabilityProtocolPrefix+p)
+	}
+	for _, s := range credentialSourceNames() {
+		out = append(out, capabilityCredentialsPrefix+s)
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
@@ -309,6 +323,16 @@ func CheckServable(cfg Config, hs Handshake) error {
 			}
 			if served.laneAnalyzes(l) {
 				need(where, "runs an analyzer on an mcp listener", CapabilityMCPAnalyzer)
+			}
+		}
+		// A pool entry's source is linked per build, like a protocol: the
+		// field cap says the build decodes the key, this says it can serve
+		// what the key names.
+		if l.Credentials != nil {
+			for _, e := range l.Credentials.Pool {
+				if e.Source != "" {
+					need(where, fmt.Sprintf("draws credential %q from %s", e.Name, e.Source), capabilityCredentialsPrefix+e.Source)
+				}
 			}
 		}
 		// A plug-in protocol is no build's: the header never lists it, and
