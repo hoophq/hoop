@@ -35,7 +35,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/validate_spec.py" --next "<folder>/spec.m
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/validate_spec.py" "<folder>/spec.md"          # the gate
 ```
 
-A hook runs the gate on every edit of a spec or a page.
+Run the gate yourself after each change of Status. A hook also runs it on every edit of a spec or
+a page, but not every session loads a plugin's hooks: never count on the hook alone.
 
 ## Evidence
 

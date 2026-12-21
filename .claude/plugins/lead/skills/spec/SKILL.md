@@ -61,7 +61,7 @@ When the user decides, write in `## Decision`:
 - each other proposal under `**Rejected**:`, with why not,
 
 and under the title, `**Decided**: <YYYY-MM-DD> - <name>: "<their words>"`. Set
-`**Status**: decided`. The hook runs the gate.
+`**Status**: decided`, then run the gate and fix what it prints.
 
 ## Status decided: prepare the build
 
@@ -87,7 +87,7 @@ and under the title, `**Decided**: <YYYY-MM-DD> - <name>: "<their words>"`. Set
    - Each requirement is in exactly one delivery.
 4. **Read it cold**: call the `lead:cold-reader` agent with the path of `spec.md` and nothing else.
    Close each finding: fixed, contested with a `file:line`, or a new gap.
-5. Set `**Status**: ready`. The hook runs the gate.
+5. Set `**Status**: ready`, then run the gate and fix what it prints.
 6. **Hand to the build**: run `/shape` with the spec as the source. One ticket for each delivery.
    Each `Definition of done` item starts with the requirement ID it proves. The ticket's
    `Constraints` come from `## Constraints`. Then `/build-ticket`, one ticket at a time.

@@ -56,8 +56,8 @@ Their words are evidence. Nobody else approves the spec.
 
 `scripts/validate_spec.py` is the gate, and `--next` prints what to do next.
 `scripts/check_page.py` checks the page: its size, its stamp, that every line of a list cites
-evidence the spec holds, that its decision is the spec's, and that its images exist. A hook runs
-both on every edit. The `cold-reader` agent reads what a script cannot: is the page clear, what
+evidence the spec holds, that its decision is the spec's, and that its images exist. The skills
+run both. A hook also runs them on every edit, where the session loads plugin hooks. The `cold-reader` agent reads what a script cannot: is the page clear, what
 can be cut, does the spec contradict the code.
 
 Tests: `python3 scripts/validate_spec_test.py`, `python3 scripts/check_page_test.py`,
