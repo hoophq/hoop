@@ -15,7 +15,8 @@ and zero false positives.
 2. The control plane binds the protocol's default mask rule to it. The TUI
    writes the same rule into the config file.
 3. Optional: Data Masking > Create. Pick a template from the gallery (filter
-   by region or compliance). One click adds it; Customize opens the form.
+   by region or compliance). Pick listeners, and Resource Roles when the org
+   runs agents. One click adds it; Customize opens the form with the same picks.
    The gallery leaves out the default (title "Hoop"): the plane binds it. A
    template the org has shows "Added" beside its title.
 
@@ -105,6 +106,7 @@ None of them is bound by default. Each one fits one market.
 | A write is refused when a lane's rules claim one entity twice, or one the detector does not run. | `TestValidateComposedMasks` |
 | An admin rule on a free sidecar takes the default's slot. | `TestTheAdminsRuleTakesTheFreeSlotFromTheDefault` |
 | The gallery leaves out the default. | `webapp_v2/test/maskingCatalog.test.js` |
+| Picked Resource Roles get the template's types; types Presidio cannot detect are named. | `webapp_v2/test/maskingCatalog.test.js` |
 | The gallery selects no listener for the admin. | `webapp_v2/src/pages/Features/DataMasking/Gallery/index.jsx` |
 | An unedited default does not count toward the free plan; an edit makes it count (REST and MCP). | `gateway/api/sidecar/masking_defaults_db_test.go`, `gateway/api/mcpserver/rules_sidecar_db_test.go`, `gateway/services/sidecardefaults_mask_test.go` |
 | The TUI writes the catalog default. | `client/cmd/sidecartui/wizard_test.go` |

@@ -3659,6 +3659,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/openapi.HTTPError"
                         }
                     },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.HTTPError"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -15918,6 +15924,12 @@ const docTemplate = `{
         "openapi.ConnectionPatch": {
             "type": "object",
             "properties": {
+                "access_max_duration": {
+                    "description": "Maximum duration in seconds for JIT access sessions on this connection. Null clears it.",
+                    "type": "integer",
+                    "x-nullable": true,
+                    "example": 3600
+                },
                 "access_mode_connect": {
                     "description": "Toggle Port Forwarding\n* enabled - Enable to perform port forwarding for this connection\n* disabled - Disable port forwarding for this connection",
                     "type": "string",
@@ -15988,6 +16000,16 @@ const docTemplate = `{
                         "tier": "frontend"
                     }
                 },
+                "force_approve_groups": {
+                    "description": "Groups that can force approve requests for this connection",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "sre-team"
+                    ]
+                },
                 "guardrail_rules": {
                     "description": "The guard rail association id rules",
                     "type": "array",
@@ -16019,6 +16041,12 @@ const docTemplate = `{
                     "description": "MCPOAuthFlowID adopts a completed MCP OAuth login into a durable grant\nfor this connection. Write-only, and only meaningful for the \"mcpproxy\"\nsubtype. See Connection.MCPOAuthFlowID for the full rationale.\n\nPATCH needs it for the same reason POST and PUT do, and more urgently:\nre-authorizing an EXISTING connection is the only way to replace a\ncredential the provider has expired, and the edit screen speaks PATCH.\nWithout this the browser could obtain a fresh token but never hand over\nthe flow that owns its refresh token, so every re-authorization would\nfreeze another token destined to expire exactly like the last one.",
                     "type": "string",
                     "example": "7c8a1234-5678-9abc-def0-123456789abc"
+                },
+                "min_review_approvals": {
+                    "description": "Minimum number of approvals required to execute this connection. Null clears it.",
+                    "type": "integer",
+                    "x-nullable": true,
+                    "example": 2
                 },
                 "redact_types": {
                     "description": "Redact Types is a list of info types that will used to redact the output of the connection.\nPossible values are described in the DLP documentation: https://cloud.google.com/sensitive-data-protection/docs/infotypes-reference",

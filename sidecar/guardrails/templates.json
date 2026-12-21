@@ -15,10 +15,36 @@
     {
       "id": "gdpr",
       "label": "GDPR"
+    }
+  ],
+  "purposes": [
+    {
+      "id": "data_loss",
+      "label": "Data loss"
     },
     {
-      "id": "best_practices",
-      "label": "Best practices"
+      "id": "data_exfiltration",
+      "label": "Data exfiltration"
+    },
+    {
+      "id": "data_exposure",
+      "label": "Data exposure"
+    },
+    {
+      "id": "privileged_access",
+      "label": "Privileged access"
+    },
+    {
+      "id": "code_execution",
+      "label": "Code execution"
+    },
+    {
+      "id": "prompt_injection",
+      "label": "Prompt injection"
+    },
+    {
+      "id": "downtime",
+      "label": "Downtime and cost"
     }
   ],
   "templates": [
@@ -39,10 +65,10 @@
         "mssql",
         "oracle"
       ],
+      "purpose": "data_loss",
       "compliance": [
         "soc2",
-        "hipaa",
-        "best_practices"
+        "hipaa"
       ],
       "sidecar": {
         "rules": [
@@ -64,7 +90,7 @@
             {
               "type": "pattern_match",
               "words": [],
-              "pattern_regex": "(?i)^\\s*(UPDATE|DELETE)\\s+\\S+(?!.*\\bWHERE\\b).*"
+              "pattern_regex": "(?i)^\\s*(?:UPDATE|DELETE)\\b(?:(?:[^\\w;']|'[^']*(?:'|(?-m:$)))+(?:[^\\Ww]\\w*|w(?:[^\\Wh]\\w*|h(?:[^\\We]\\w*|e(?:[^\\Wr]\\w*|r(?:[^\\We]\\w*|e\\w+)?)?)?)?))*(?:[^\\w;']|'[^']*(?:'|(?-m:$)))*(?:;|(?-m:$))"
             }
           ]
         },
@@ -89,12 +115,12 @@
         "oracle",
         "clickhouse"
       ],
+      "purpose": "data_loss",
       "default": true,
       "compliance": [
         "soc2",
         "hipaa",
-        "pci_dss",
-        "best_practices"
+        "pci_dss"
       ],
       "sidecar": {
         "rules": [
@@ -137,6 +163,7 @@
       "protocols": [
         "postgres"
       ],
+      "purpose": "data_exfiltration",
       "compliance": [
         "soc2",
         "hipaa"
@@ -181,6 +208,7 @@
         "oracle",
         "clickhouse"
       ],
+      "purpose": "privileged_access",
       "compliance": [
         "soc2",
         "hipaa"
@@ -233,6 +261,7 @@
       "protocols": [
         "mysql"
       ],
+      "purpose": "data_exfiltration",
       "compliance": [
         "soc2",
         "hipaa"
@@ -271,12 +300,12 @@
       "protocols": [
         "mongodb"
       ],
+      "purpose": "data_loss",
       "default": true,
       "compliance": [
         "soc2",
         "hipaa",
-        "pci_dss",
-        "best_practices"
+        "pci_dss"
       ],
       "sidecar": {
         "rules": [
@@ -318,10 +347,10 @@
       "protocols": [
         "mongodb"
       ],
+      "purpose": "data_loss",
       "compliance": [
         "soc2",
-        "hipaa",
-        "best_practices"
+        "hipaa"
       ],
       "agent": {
         "input": {
@@ -346,6 +375,7 @@
       "protocols": [
         "mongodb"
       ],
+      "purpose": "code_execution",
       "agent": {
         "input": {
           "rules": [
@@ -373,11 +403,11 @@
       "protocols": [
         "dynamodb"
       ],
+      "purpose": "data_loss",
       "compliance": [
         "soc2",
         "hipaa",
-        "pci_dss",
-        "best_practices"
+        "pci_dss"
       ],
       "agent": {
         "input": {
@@ -405,16 +435,14 @@
       "protocols": [
         "dynamodb"
       ],
-      "compliance": [
-        "best_practices"
-      ],
+      "purpose": "downtime",
       "agent": {
         "input": {
           "rules": [
             {
               "type": "pattern_match",
               "words": [],
-              "pattern_regex": "(?i)\\bScan\\b(?!.*\\bFilterExpression\\b)"
+              "pattern_regex": "(?i)\\bScan\\b(?:\\W+(?:[^\\Wf]\\w*|f(?:[^\\Wi]\\w*|i(?:[^\\Wl]\\w*|l(?:[^\\Wt]\\w*|t(?:[^\\We]\\w*|e(?:[^\\Wr]\\w*|r(?:[^\\We]\\w*|e(?:[^\\Wx]\\w*|x(?:[^\\Wp]\\w*|p(?:[^\\Wr]\\w*|r(?:[^\\We]\\w*|e(?:[^\\Ws]\\w*|s(?:[^\\Ws]\\w*|s(?:[^\\Wi]\\w*|i(?:[^\\Wo]\\w*|o(?:[^\\Wn]\\w*|n\\w+)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?))*\\W*(?-m:$)"
             }
           ]
         },
@@ -431,6 +459,7 @@
       "protocols": [
         "dynamodb"
       ],
+      "purpose": "data_loss",
       "agent": {
         "input": {
           "rules": [
@@ -460,6 +489,7 @@
         "mssql",
         "oracle"
       ],
+      "purpose": "downtime",
       "compliance": [
         "soc2",
         "hipaa"
@@ -502,6 +532,7 @@
       "protocols": [
         "oracle"
       ],
+      "purpose": "data_exfiltration",
       "compliance": [
         "soc2",
         "hipaa"
@@ -539,6 +570,7 @@
       "protocols": [
         "mssql"
       ],
+      "purpose": "code_execution",
       "compliance": [
         "soc2",
         "hipaa"
@@ -580,6 +612,7 @@
       "protocols": [
         "mssql"
       ],
+      "purpose": "data_exfiltration",
       "compliance": [
         "soc2",
         "hipaa"
@@ -617,11 +650,11 @@
       "protocols": [
         "cassandra"
       ],
+      "purpose": "data_loss",
       "compliance": [
         "soc2",
         "hipaa",
-        "pci_dss",
-        "best_practices"
+        "pci_dss"
       ],
       "agent": {
         "input": {
@@ -650,6 +683,7 @@
       "protocols": [
         "cassandra"
       ],
+      "purpose": "downtime",
       "agent": {
         "input": {
           "rules": [
@@ -673,6 +707,7 @@
       "protocols": [
         "cassandra"
       ],
+      "purpose": "data_loss",
       "agent": {
         "input": {
           "rules": [
@@ -696,11 +731,11 @@
       "protocols": [
         "bigquery"
       ],
+      "purpose": "data_loss",
       "compliance": [
         "soc2",
         "hipaa",
-        "pci_dss",
-        "best_practices"
+        "pci_dss"
       ],
       "agent": {
         "input": {
@@ -730,16 +765,14 @@
       "protocols": [
         "bigquery"
       ],
-      "compliance": [
-        "best_practices"
-      ],
+      "purpose": "downtime",
       "agent": {
         "input": {
           "rules": [
             {
               "type": "pattern_match",
               "words": [],
-              "pattern_regex": "(?i)^\\s*SELECT\\b(?!.*\\bLIMIT\\b)"
+              "pattern_regex": "(?i)^\\s*SELECT\\b(?:(?:[^\\w;']|'[^']*(?:'|(?-m:$)))+(?:[^\\Wl]\\w*|l(?:[^\\Wi]\\w*|i(?:[^\\Wm]\\w*|m(?:[^\\Wi]\\w*|i(?:[^\\Wt]\\w*|t\\w+)?)?)?)?))*(?:[^\\w;']|'[^']*(?:'|(?-m:$)))*(?:;|(?-m:$))"
             }
           ]
         },
@@ -756,6 +789,7 @@
       "protocols": [
         "bigquery"
       ],
+      "purpose": "data_exfiltration",
       "compliance": [
         "soc2",
         "hipaa"
@@ -783,11 +817,11 @@
       "protocols": [
         "redis"
       ],
+      "purpose": "data_loss",
       "compliance": [
         "soc2",
         "hipaa",
-        "pci_dss",
-        "best_practices"
+        "pci_dss"
       ],
       "agent": {
         "input": {
@@ -817,6 +851,7 @@
       "protocols": [
         "redis"
       ],
+      "purpose": "privileged_access",
       "compliance": [
         "soc2",
         "hipaa"
@@ -844,9 +879,7 @@
       "protocols": [
         "redis"
       ],
-      "compliance": [
-        "best_practices"
-      ],
+      "purpose": "downtime",
       "agent": {
         "input": {
           "rules": [
@@ -870,6 +903,7 @@
       "protocols": [
         "claude-code"
       ],
+      "purpose": "code_execution",
       "compliance": [
         "soc2",
         "hipaa"
@@ -897,6 +931,7 @@
       "protocols": [
         "claude-code"
       ],
+      "purpose": "data_exposure",
       "compliance": [
         "hipaa",
         "gdpr"
@@ -924,6 +959,7 @@
       "protocols": [
         "claude-code"
       ],
+      "purpose": "prompt_injection",
       "agent": {
         "input": {
           "rules": [
@@ -952,6 +988,7 @@
       "protocols": [
         "aws-cli"
       ],
+      "purpose": "privileged_access",
       "compliance": [
         "soc2",
         "hipaa"
@@ -979,11 +1016,11 @@
       "protocols": [
         "aws-cli"
       ],
+      "purpose": "data_loss",
       "compliance": [
         "soc2",
         "hipaa",
-        "pci_dss",
-        "best_practices"
+        "pci_dss"
       ],
       "agent": {
         "input": {
@@ -1014,6 +1051,7 @@
       "protocols": [
         "aws-cli"
       ],
+      "purpose": "data_exposure",
       "compliance": [
         "soc2"
       ],
@@ -1041,6 +1079,7 @@
         "kubernetes",
         "kubernetes-eks"
       ],
+      "purpose": "data_loss",
       "compliance": [
         "soc2",
         "hipaa"
@@ -1069,6 +1108,7 @@
         "kubernetes",
         "kubernetes-eks"
       ],
+      "purpose": "code_execution",
       "compliance": [
         "soc2",
         "hipaa"
@@ -1097,6 +1137,7 @@
         "kubernetes",
         "kubernetes-eks"
       ],
+      "purpose": "data_exposure",
       "compliance": [
         "soc2"
       ],
@@ -1124,11 +1165,11 @@
         "kubernetes-eks",
         "aws-cli"
       ],
+      "purpose": "downtime",
       "compliance": [
         "soc2",
         "hipaa",
-        "pci_dss",
-        "best_practices"
+        "pci_dss"
       ],
       "agent": {
         "input": {
@@ -1157,6 +1198,7 @@
       "protocols": [
         "kubernetes-eks"
       ],
+      "purpose": "privileged_access",
       "compliance": [
         "soc2",
         "hipaa"
@@ -1185,6 +1227,7 @@
         "kubernetes-eks",
         "kubernetes"
       ],
+      "purpose": "privileged_access",
       "compliance": [
         "soc2",
         "hipaa"
@@ -1212,6 +1255,7 @@
       "protocols": [
         "git"
       ],
+      "purpose": "data_loss",
       "agent": {
         "input": {
           "rules": [
@@ -1235,6 +1279,7 @@
       "protocols": [
         "git"
       ],
+      "purpose": "data_loss",
       "agent": {
         "input": {
           "rules": [
@@ -1263,6 +1308,7 @@
       "protocols": [
         "git"
       ],
+      "purpose": "data_exposure",
       "agent": {
         "input": {
           "rules": [
@@ -1286,6 +1332,7 @@
       "protocols": [
         "github"
       ],
+      "purpose": "data_loss",
       "agent": {
         "input": {
           "rules": [
@@ -1313,6 +1360,7 @@
       "protocols": [
         "github"
       ],
+      "purpose": "privileged_access",
       "compliance": [
         "soc2"
       ],
@@ -1339,6 +1387,7 @@
       "protocols": [
         "github"
       ],
+      "purpose": "privileged_access",
       "compliance": [
         "soc2",
         "hipaa"
@@ -1367,12 +1416,12 @@
       "protocols": [
         "http"
       ],
+      "purpose": "data_loss",
       "default": true,
       "compliance": [
         "soc2",
         "hipaa",
-        "pci_dss",
-        "best_practices"
+        "pci_dss"
       ],
       "sidecar": {
         "rules": [
@@ -1409,6 +1458,7 @@
       "protocols": [
         "http"
       ],
+      "purpose": "privileged_access",
       "compliance": [
         "soc2",
         "hipaa"
@@ -1455,6 +1505,7 @@
       "protocols": [
         "http"
       ],
+      "purpose": "data_exposure",
       "agent": {
         "input": {
           "rules": []
@@ -1478,6 +1529,7 @@
       "protocols": [
         "ruby-on-rails"
       ],
+      "purpose": "data_loss",
       "agent": {
         "input": {
           "rules": [
@@ -1501,6 +1553,7 @@
       "protocols": [
         "ruby-on-rails"
       ],
+      "purpose": "code_execution",
       "agent": {
         "input": {
           "rules": [
@@ -1524,6 +1577,7 @@
       "protocols": [
         "ruby-on-rails"
       ],
+      "purpose": "data_exposure",
       "agent": {
         "input": {
           "rules": [
@@ -1551,6 +1605,7 @@
       "protocols": [
         "python"
       ],
+      "purpose": "code_execution",
       "agent": {
         "input": {
           "rules": [
@@ -1574,6 +1629,7 @@
       "protocols": [
         "python"
       ],
+      "purpose": "data_exfiltration",
       "agent": {
         "input": {
           "rules": [
@@ -1597,6 +1653,7 @@
       "protocols": [
         "python"
       ],
+      "purpose": "code_execution",
       "agent": {
         "input": {
           "rules": [
@@ -1625,6 +1682,7 @@
       "protocols": [
         "php-artisan"
       ],
+      "purpose": "data_loss",
       "agent": {
         "input": {
           "rules": [
@@ -1653,6 +1711,7 @@
       "protocols": [
         "php-artisan"
       ],
+      "purpose": "code_execution",
       "agent": {
         "input": {
           "rules": [
@@ -1676,6 +1735,7 @@
       "protocols": [
         "php-artisan"
       ],
+      "purpose": "privileged_access",
       "agent": {
         "input": {
           "rules": [
@@ -1703,6 +1763,7 @@
       "protocols": [
         "elixir"
       ],
+      "purpose": "code_execution",
       "agent": {
         "input": {
           "rules": [
@@ -1726,6 +1787,7 @@
       "protocols": [
         "elixir"
       ],
+      "purpose": "downtime",
       "agent": {
         "input": {
           "rules": [
@@ -1754,6 +1816,7 @@
       "protocols": [
         "elixir"
       ],
+      "purpose": "data_loss",
       "agent": {
         "input": {
           "rules": [
@@ -1777,6 +1840,7 @@
       "protocols": [
         "clojure"
       ],
+      "purpose": "code_execution",
       "agent": {
         "input": {
           "rules": [
@@ -1800,6 +1864,7 @@
       "protocols": [
         "clojure"
       ],
+      "purpose": "code_execution",
       "agent": {
         "input": {
           "rules": [
@@ -1828,6 +1893,7 @@
       "protocols": [
         "clojure"
       ],
+      "purpose": "downtime",
       "agent": {
         "input": {
           "rules": [
@@ -1851,6 +1917,7 @@
       "protocols": [
         "nodejs"
       ],
+      "purpose": "code_execution",
       "agent": {
         "input": {
           "rules": [
@@ -1874,6 +1941,7 @@
       "protocols": [
         "nodejs"
       ],
+      "purpose": "data_loss",
       "agent": {
         "input": {
           "rules": [
@@ -1897,6 +1965,7 @@
       "protocols": [
         "nodejs"
       ],
+      "purpose": "code_execution",
       "agent": {
         "input": {
           "rules": [
@@ -1925,6 +1994,7 @@
       "protocols": [
         "ssh"
       ],
+      "purpose": "data_loss",
       "compliance": [
         "soc2",
         "hipaa"
@@ -1965,6 +2035,7 @@
       "protocols": [
         "ssh"
       ],
+      "purpose": "privileged_access",
       "compliance": [
         "soc2",
         "hipaa"
@@ -2017,6 +2088,7 @@
       "protocols": [
         "ssh"
       ],
+      "purpose": "code_execution",
       "compliance": [
         "soc2",
         "hipaa"
@@ -2057,11 +2129,11 @@
       "protocols": [
         "rdp"
       ],
+      "purpose": "data_loss",
       "compliance": [
         "soc2",
         "hipaa",
-        "pci_dss",
-        "best_practices"
+        "pci_dss"
       ],
       "agent": {
         "input": {
@@ -2091,6 +2163,7 @@
       "protocols": [
         "rdp"
       ],
+      "purpose": "privileged_access",
       "compliance": [
         "soc2",
         "hipaa"
@@ -2118,6 +2191,7 @@
       "protocols": [
         "rdp"
       ],
+      "purpose": "privileged_access",
       "compliance": [
         "soc2"
       ],
@@ -2148,6 +2222,7 @@
       "protocols": [
         "clickhouse"
       ],
+      "purpose": "downtime",
       "compliance": [
         "soc2",
         "hipaa"
@@ -2171,6 +2246,7 @@
       "protocols": [
         "clickhouse"
       ],
+      "purpose": "data_exfiltration",
       "compliance": [
         "soc2",
         "hipaa"
@@ -2199,10 +2275,10 @@
         "clickhouse",
         "mongodb"
       ],
+      "purpose": "data_loss",
       "compliance": [
         "soc2",
-        "hipaa",
-        "best_practices"
+        "hipaa"
       ],
       "sidecar": {
         "rules": [
@@ -2225,9 +2301,7 @@
       "protocols": [
         "http"
       ],
-      "compliance": [
-        "best_practices"
-      ],
+      "purpose": "data_exposure",
       "sidecar": {
         "rules": [
           {
@@ -2250,12 +2324,12 @@
       "protocols": [
         "ssh"
       ],
+      "purpose": "data_loss",
       "default": true,
       "compliance": [
         "soc2",
         "hipaa",
-        "pci_dss",
-        "best_practices"
+        "pci_dss"
       ],
       "sidecar": {
         "rules": [
@@ -2280,12 +2354,12 @@
       "protocols": [
         "mcp"
       ],
+      "purpose": "data_loss",
       "default": true,
       "compliance": [
         "soc2",
         "hipaa",
-        "pci_dss",
-        "best_practices"
+        "pci_dss"
       ],
       "sidecar": {
         "rules": [
@@ -2308,6 +2382,7 @@
       "protocols": [
         "mcp"
       ],
+      "purpose": "code_execution",
       "compliance": [
         "soc2",
         "hipaa"
@@ -2335,11 +2410,11 @@
       "protocols": [
         "mcp"
       ],
+      "purpose": "data_loss",
       "compliance": [
         "soc2",
         "hipaa",
-        "pci_dss",
-        "best_practices"
+        "pci_dss"
       ],
       "sidecar": {
         "rules": [
@@ -2363,9 +2438,7 @@
       "protocols": [
         "grpc"
       ],
-      "compliance": [
-        "best_practices"
-      ],
+      "purpose": "data_exposure",
       "sidecar": {
         "rules": [
           {
@@ -2388,9 +2461,7 @@
       "protocols": [
         "grpc"
       ],
-      "compliance": [
-        "best_practices"
-      ],
+      "purpose": "data_exposure",
       "sidecar": {
         "rules": [
           {
@@ -2413,9 +2484,7 @@
         "grpc",
         "spanner"
       ],
-      "compliance": [
-        "best_practices"
-      ],
+      "purpose": "data_exposure",
       "sidecar": {
         "rules": [
           {
@@ -2439,12 +2508,12 @@
       "protocols": [
         "spanner"
       ],
+      "purpose": "data_loss",
       "default": true,
       "compliance": [
         "soc2",
         "hipaa",
-        "pci_dss",
-        "best_practices"
+        "pci_dss"
       ],
       "sidecar": {
         "rules": [
@@ -2467,9 +2536,9 @@
       "protocols": [
         "spanner"
       ],
+      "purpose": "data_loss",
       "compliance": [
-        "soc2",
-        "best_practices"
+        "soc2"
       ],
       "sidecar": {
         "rules": [
@@ -2492,11 +2561,11 @@
       "protocols": [
         "spanner"
       ],
+      "purpose": "data_loss",
       "compliance": [
         "soc2",
         "hipaa",
-        "pci_dss",
-        "best_practices"
+        "pci_dss"
       ],
       "sidecar": {
         "rules": [
@@ -2525,6 +2594,7 @@
         "mongodb",
         "http"
       ],
+      "purpose": "data_exposure",
       "compliance": [
         "pci_dss"
       ],
@@ -2555,6 +2625,7 @@
         "mongodb",
         "http"
       ],
+      "purpose": "data_exposure",
       "compliance": [
         "hipaa",
         "gdpr"
@@ -2588,9 +2659,9 @@
         "http",
         "mcp"
       ],
+      "purpose": "data_exposure",
       "compliance": [
-        "soc2",
-        "best_practices"
+        "soc2"
       ],
       "sidecar": {
         "rules": [

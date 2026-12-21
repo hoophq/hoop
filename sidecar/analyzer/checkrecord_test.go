@@ -56,6 +56,35 @@ func TestTheTrailCarriesTheCheckAndTheProse(t *testing.T) {
 	}
 }
 
+func TestARefusedPlanIsSkippedAndCached(t *testing.T) {
+	ev := recordEvaluator(t, &stubProvider{level: analyzer.RiskLow})
+	chk := mongoOrders()
+	chk.refuse = "MongoDB explains a write of one statement only"
+	run := func(command, text string, op inspect.Operation) map[string]string {
+		return ev.EvaluateWith(mongoStmt(command, text, op, "shop.orders"), &policy.EvalContext{ResourceCheck: chk}).Annotations
+	}
+	run("find", `{"find":"Orders","filter":{"customer":"a"},"$db":"shop"}`, inspect.OpSelect)
+	write := `{"update":"Orders","updates":[{"q":{"customer":"a"},"u":{"$set":{"x":1}},"hint":"_id_"},{"q":{"customer":"b"},"u":{"$set":{"x":2}}}],"$db":"shop"}`
+	for _, want := range []struct {
+		status analyzer.CheckStatus
+		reason string
+	}{
+		{analyzer.CheckSkipped, "plan: MongoDB explains a write of one statement only; cached facts only"},
+		{analyzer.CheckCached, "plan: MongoDB explains a write of one statement only"},
+	} {
+		got := run("update", write, inspect.OpUpdate)
+		if got[analyzer.MetadataResourceCheckStatus] != string(want.status) || got[analyzer.MetadataResourceCheckReason] != want.reason {
+			t.Errorf("status %q, reason %q", got[analyzer.MetadataResourceCheckStatus], got[analyzer.MetadataResourceCheckReason])
+		}
+		if !strings.Contains(got[analyzer.MetadataResourceCheck], "shop.Orders: about 1.2M") {
+			t.Errorf("check text: %q", got[analyzer.MetadataResourceCheck])
+		}
+	}
+	if n := len(chk.checks()); n != 2 {
+		t.Fatalf("%d checks, want the refusal cached", n)
+	}
+}
+
 func TestTheTrailSaysWhyTheCheckDidNotRunFully(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

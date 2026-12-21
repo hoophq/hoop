@@ -52,6 +52,11 @@ type Verdict struct {
 	// trail never records it.
 	Detail string
 
+	// RedactedMessage replaces Message in a sink that redacts statements,
+	// because Message is model text that can quote a value. Empty keeps
+	// Message.
+	RedactedMessage string
+
 	// Rule identifies which rule produced a denial, for audit correlation.
 	// Empty on allow.
 	Rule string

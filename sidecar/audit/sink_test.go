@@ -857,6 +857,43 @@ func TestRedactStatementsDropsTheModelProse(t *testing.T) {
 	}
 }
 
+// The model's title as a deny message gives way to the redacted message only
+// under RedactStatements, and no sink writes the redacted message itself.
+func TestRedactStatementsReplacesTheModelDenyMessage(t *testing.T) {
+	ev := Event{Kind: KindViolation, Statement: "DELETE FROM orders WHERE customer = 'acme'",
+		Message: "Deletes every order of acme"}
+	ev.SetRedactedMessage("refused by risk analysis")
+
+	for _, tc := range []struct {
+		redact bool
+		want   string
+	}{{true, "refused by risk analysis"}, {false, "Deletes every order of acme"}} {
+		var buf bytes.Buffer
+		s := NewJSONLSink(&buf, SinkOptions{RedactStatements: tc.redact})
+		if err := s.Write(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+		var line map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &line); err != nil {
+			t.Fatal(err)
+		}
+		if line["message"] != tc.want {
+			t.Errorf("redact %t: message = %v, want %q", tc.redact, line["message"], tc.want)
+		}
+		if !tc.redact && strings.Contains(buf.String(), "refused by risk analysis") {
+			t.Errorf("a sink that records statements wrote the redacted message: %s", buf.String())
+		}
+	}
+
+	plain := Event{Kind: KindViolation, Message: "operator text"}
+	if got := (SinkOptions{RedactStatements: true}).Apply(plain).Message; got != "operator text" {
+		t.Errorf("no redacted message: Message = %q, want it kept", got)
+	}
+	if ev.Message != "Deletes every order of acme" {
+		t.Error("the sink rewrote the caller's event")
+	}
+}
+
 // An MCP resource URI is the identifier and stays readable, except where a
 // credential rides: its user info, query and fragment.
 func TestRedactStatementsCoversResourceURICredentials(t *testing.T) {

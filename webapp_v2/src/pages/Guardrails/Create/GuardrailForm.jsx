@@ -9,6 +9,7 @@ import Modal from '@/components/Modal'
 import PageLoader from '@/components/PageLoader'
 import { PAGE_PADDING } from '@/layout/PageLayout'
 import { useUserStore } from '@/stores/useUserStore'
+import { decodeTargets } from '@/utils/ruleTargets'
 import { useGuardrailsStore } from '../store'
 import { findTemplate, templateToGuardrail } from '@/features/GuardrailCatalog/catalog'
 import GuardrailFields from './GuardrailFields'
@@ -115,14 +116,19 @@ export default function GuardrailForm() {
   const { id } = useParams()
   const isEdit = Boolean(id)
 
-  // /guardrails/new?template=<id>&connections=<ids> seeds a catalog template
+  // /guardrails/new?template=<id>&connections=<ids>&targets=<json> seeds a catalog template
   // (the gallery's Customize, and the activation-journey cards). An unknown id
   // falls back to the blank form; the URL is the source of truth, so a refresh
   // re-seeds the same template.
   const [searchParams] = useSearchParams()
   const template = isEdit ? null : findTemplate(searchParams.get('template'))
   const templateConnectionIds = (searchParams.get('connections') ?? '').split(',').filter(Boolean)
-  const seededGuardrail = template ? templateToGuardrail(template, { connection_ids: templateConnectionIds }) : null
+  const seededGuardrail = template
+    ? templateToGuardrail(template, {
+        connection_ids: templateConnectionIds,
+        sidecar_targets: decodeTargets(searchParams.get('targets')),
+      })
+    : null
 
   const active = useGuardrailsStore((s) => s.active)
   const activeStatus = useGuardrailsStore((s) => s.activeStatus)

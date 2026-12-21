@@ -11,7 +11,7 @@ import { FRAMEWORKS, catalogRegions, filterTemplates, frameworkLabel, regionLabe
 // Beside a template's title, on its card and in its modal, once the org has it.
 export function AddedBadge() {
   return (
-    <Badge color="indigo" variant="light" size="sm">
+    <Badge color="green" variant="light" size="sm">
       Added
     </Badge>
   )

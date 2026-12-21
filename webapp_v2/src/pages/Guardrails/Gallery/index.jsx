@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Box, Group, ScrollArea, Stack, Text, Title } from '@mantine/core'
 import { ArrowLeft } from 'lucide-react'
 import Button from '@/components/Button'
+import ConnectionsMultiSelect from '@/components/ConnectionsMultiSelect'
 import FreeLicenseCallout from '@/components/FreeLicenseCallout'
 import Modal from '@/components/Modal'
 import PageLoader from '@/components/PageLoader'
@@ -19,8 +20,10 @@ import { useAgentsEnabled } from '@/modes/agents'
 import { usesConfigFile } from '@/pages/Sidecars/config'
 import { useSidecarStore } from '@/stores/useSidecarStore'
 import { useUserStore } from '@/stores/useUserStore'
+import { templateFormParams } from '@/utils/ruleTargets'
 import { showSnackbar } from '@/utils/snackbar'
 import GuardrailForm from '../Create/GuardrailForm'
+import { AGENT_DLP_REQUIRED, AGENT_ONLY_DLP_REQUIRED } from '../helpers'
 import { useGuardrailsStore } from '../store'
 
 // Every listener in the fleet that runs one of the template's protocols: what
@@ -45,14 +48,20 @@ function TemplateModal({ template, onClose, existing, atFreeLimit }) {
   const sidecarsLoading = useSidecarStore((s) => s.loading)
   const createGuardrail = useGuardrailsStore((s) => s.createGuardrail)
   const submitting = useGuardrailsStore((s) => s.submitting)
+  const agents = useAgentsEnabled()
+  const hasRedactCredentials = useUserStore((s) => s.hasRedactCredentials)
   const [picked, setTargets] = useState(null)
+  const [connectionIds, setConnectionIds] = useState([])
   const targets = picked ?? matchingTargets(sidecars, template)
+  // Only a Resource Role can run an agent-only template: without one the
+  // Guardrail protects nothing and still takes the free plan's slot.
+  const missingRole = !template.sidecar && connectionIds.length === 0
   // A listener of another protocol would make the gateway refuse the save.
   const listenerBlocked = useMemo(() => templateListenerBlocked(template), [template])
-  const customize = () => navigate(`/guardrails/new?template=${encodeURIComponent(template.id)}`)
+  const customize = () => navigate(`/guardrails/new?${templateFormParams(template, { targets, connectionIds })}`)
 
   const add = async () => {
-    const { ok, error } = await createGuardrail(templatePayload(template, { targets }))
+    const { ok, error } = await createGuardrail(templatePayload(template, { targets, connectionIds }))
     if (!ok) {
       showSnackbar({
         level: 'error',
@@ -68,18 +77,27 @@ function TemplateModal({ template, onClose, existing, atFreeLimit }) {
     navigate('/guardrails')
   }
 
+  let rolesDescription = template.sidecar ? AGENT_DLP_REQUIRED : AGENT_ONLY_DLP_REQUIRED
+  if (hasRedactCredentials) {
+    rolesDescription = template.sidecar
+      ? 'Agent traffic. The Resource Roles where this Guardrail applies.'
+      : 'Agent traffic. Pick at least one Resource Role to add this Guardrail.'
+  }
+
   let actions
   if (existing) {
     actions = <Button onClick={() => navigate(`/guardrails/edit/${existing.id}`)}>Open Guardrail</Button>
-  } else if (!template.sidecar) {
-    actions = <Button onClick={customize}>Customize</Button>
   } else {
     actions = (
       <>
         <Button variant="secondary" onClick={customize}>
           Customize
         </Button>
-        <Button onClick={add} loading={submitting} disabled={atFreeLimit || sidecarsLoading}>
+        <Button
+          onClick={add}
+          loading={submitting}
+          disabled={atFreeLimit || missingRole || (Boolean(template.sidecar) && sidecarsLoading)}
+        >
           Add Guardrail
         </Button>
       </>
@@ -90,6 +108,15 @@ function TemplateModal({ template, onClose, existing, atFreeLimit }) {
     <Modal opened onClose={onClose} title={template.title} size="lg" scrollAreaComponent={ScrollArea.Autosize}>
       <Stack gap="xl">
         <TemplateDetail template={template} added={Boolean(existing)} />
+        {agents && template.agent && !existing && (
+          <ConnectionsMultiSelect
+            value={connectionIds}
+            onChange={setConnectionIds}
+            required={!template.sidecar}
+            disabled={!hasRedactCredentials}
+            description={rolesDescription}
+          />
+        )}
         {template.sidecar && !existing && (
           <SidecarTargetPicker
             value={targets}

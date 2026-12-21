@@ -5,7 +5,14 @@ import { showSnackbar } from '@/utils/snackbar'
 import { maskingAgentBlockers } from '@/utils/ruleSupport'
 import { DEFAULT_KEEP_LAST, MASK_STRATEGIES, SSH_ONLY_STRATEGY } from '@/pages/sidecarRuleVocabulary'
 import { useDataMaskingStore } from '../store'
-import { normalizeEntityName, rulesToSave, scoreToPercent, targetProtocols } from '../helpers'
+import {
+  NEW_RULE_THRESHOLD,
+  agentEntities,
+  normalizeEntityName,
+  rulesToSave,
+  scoreToPercent,
+  targetProtocols,
+} from '../helpers'
 import { hasMaskingAgentHalf } from '@/utils/ruleTraffic'
 
 const newKey = () => Math.random().toString(36).slice(2)
@@ -45,12 +52,6 @@ function loadRules(stored) {
       }))
   return rules.length > 0 ? rules : [emptyRule()]
 }
-
-// The agent's entity groups: one per named entity rule. Column rules are the sidecar's.
-const agentEntities = (rules) =>
-  rules
-    .filter((r) => r.name.trim() !== '' && maskingAgentBlockers(r).length === 0)
-    .map((r) => ({ name: r.name.trim().toUpperCase(), entity_types: r.entities }))
 
 // Whether the stored agent entity groups are what the loaded list writes.
 // They differ when the API or Terraform set the two halves apart; saving
@@ -119,7 +120,9 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
   )
   // Percent, '' = unset. A new rule starts at 85, also without agents: an agent bound
   // later reads an unset value as 0.5. A stored or template rule keeps its own value.
-  const [scoreThreshold, setThresholdValue] = useState(() => (stored ? scoreToPercent(stored.score_threshold) : 85))
+  const [scoreThreshold, setThresholdValue] = useState(() => 
+    stored ? scoreToPercent(stored.score_threshold) : NEW_RULE_THRESHOLD,
+  )
   // A field the admin cleared stays clear: blank means no confidence filter.
   const [thresholdTouched, setThresholdTouched] = useState(false)
   const setScoreThreshold = (v) => {
@@ -141,12 +144,15 @@ export function useDataMaskingEditor({ rule: stored, id, isEdit, targets: seed =
   // A sidecar-only rule that gains an agent half shows, and saves, the
   // new-rule 85 until the admin edits the field.
   const effectiveThreshold =
-    scoreThreshold === '' && !thresholdTouched && sidecarOnly && writesAgentHalf ? 85 : scoreThreshold
+    scoreThreshold === '' && !thresholdTouched && sidecarOnly && writesAgentHalf
+      ? NEW_RULE_THRESHOLD
+      : scoreThreshold
   const isFreeLicense = useUserStore((s) => s.isFreeLicense)
   // The free plan's agent half takes one entity type per rule.
   const maxEntities = isFreeLicense && writesAgentHalf ? 1 : undefined
-  // Saving a sidecar-only rule bound to agents adds the agent half: say so.
-  const agentHalfDiffers = storedDiffers || (sidecarOnly && agentBound)
+  // Saving a stored sidecar-only rule bound to agents adds the agent half: say
+  // so. A new rule from a template has no stored half to differ from.
+  const agentHalfDiffers = storedDiffers || (Boolean(isEdit) && sidecarOnly && agentBound)
 
   const canSubmit = name.trim() !== '' && !submitting
 

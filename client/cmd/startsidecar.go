@@ -492,7 +492,10 @@ needs a restart.`,
 			LocalApprovals:  demo != nil && len(demoLanes) > 0,
 			PlaneOwnsConfig: !cfg.LanesFromFile(),
 			OpenURL:         openBrowser,
-		}, func() error { return errors.Join(daemon.Run(cfg, det), running.err()) })
+		}, func() error {
+			daemon.ApplyMemoryLimit(cfg)
+			return errors.Join(daemon.Run(cfg, det), running.err())
+		})
 	},
 }
 

@@ -390,8 +390,8 @@ const (
 // number its refusal names is the number libhoop cut at.
 const grpcDefaultMaxPayloadBytes = 64 << 10
 
-// grpcOverLimitRule is the rule a refusal under refuse_over_limit is
-// recorded under.
+// grpcOverLimitRule is the rule a refusal under refuse_over_limit, or of a
+// message over libhoop's 16 MiB inspection limit, is recorded under.
 const grpcOverLimitRule = "inspection-limit"
 
 // metadataGRPCSchema is set to "unavailable" on every statement of an RPC a
@@ -642,12 +642,16 @@ func buildGRPCServer(
 		}
 	}
 
+	// Every message the lane holds, in both directions, takes from the
+	// budget all grpc and spanner lanes share.
+	budget := codecgrpc.WithBudget(ln.inspectionBudget)
+
 	if gc.Raw != nil {
 		// No schema to load: the lane renders by field number and masks
 		// only the declared paths. validate refused a duplicate method.
 		fields, _ := gc.Raw.fields()
 		maps.Copy(opts, payloadOpts)
-		srv, err := codecgrpc.NewServerRaw(opts, fields, openFor(nil), laneLog)
+		srv, err := codecgrpc.NewServerRaw(opts, fields, openFor(nil), laneLog, budget)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", ln.name, err)
 		}
@@ -678,10 +682,10 @@ func buildGRPCServer(
 				o["listen"] = listen
 			}
 			if schema == nil {
-				return codecgrpc.NewServerWithSchema(o, nil, openFor(gap), laneLog)
+				return codecgrpc.NewServerWithSchema(o, nil, openFor(gap), laneLog, budget)
 			}
 			maps.Copy(o, payloadOpts)
-			return codecgrpc.NewServerWithSchema(o, schema, openFor(nil), laneLog)
+			return codecgrpc.NewServerWithSchema(o, schema, openFor(nil), laneLog, budget)
 		}
 		// The stand-in takes every setting but the payload ones; building
 		// one now refuses a bad TLS file before the lane is reported built.
@@ -699,7 +703,7 @@ func buildGRPCServer(
 		return nil, nil, fmt.Errorf("%s: %w", ln.name, err)
 	}
 	maps.Copy(opts, payloadOpts)
-	srv, err := codecgrpc.NewServerWithSchema(opts, schema, openFor(nil), laneLog)
+	srv, err := codecgrpc.NewServerWithSchema(opts, schema, openFor(nil), laneLog, budget)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", ln.name, err)
 	}
@@ -874,6 +878,7 @@ func (r *grpcRPCState) callbacks() *codecgrpc.RPCHandler {
 		ResponseStatus:  r.responseStatus,
 		MaskCell:        r.maskCell,
 		RecordMasked:    r.recordMasked,
+		LimitRefused:    r.limitRefused,
 		Close:           r.close,
 	}
 }
@@ -963,6 +968,28 @@ func (r *grpcRPCState) refuseOverLimit(ctx context.Context, rendered string, ind
 		Message:  message,
 		Trailers: http.Header{"X-Hoop-Denied": {"policy"}},
 	}
+}
+
+// limitRefused records a message libhoop refused because it cannot hold it
+// whole for inspection: 16 MiB, in either direction. The client already gets
+// RESOURCE_EXHAUSTED and `x-hoop-denied: limit` from libhoop. No rule runs:
+// the lane never read the message. The violation and the denied count are
+// what keep the session from looking clean. libhoop calls it once per RPC,
+// and the refusal is the RPC's final status: libhoop does not call
+// responseStatus after it, so a trailer rule cannot replace it or record it
+// again.
+//
+// A refused response is the upstream's answer even when it is the first:
+// libhoop calls no response callback for it, so it is timed here.
+func (r *grpcRPCState) limitRefused(cbCtx context.Context, direction inspect.Direction, index int, refusal *codecgrpc.LimitError) {
+	message := refusal.Error()
+	ctx := r.evalCtx(context.WithoutCancel(cbCtx))
+	if direction == inspect.FromServer {
+		r.firstAnswer(ctx)
+	}
+	d := r.gate.Refuse(ctx, r.stmts.message(direction, "", true, index),
+		grpcOverLimitRule, gate.SourceStream, message)
+	r.logDecisionError("inspection limit", d)
 }
 
 // evaluateSpannerUnreadable runs the fail-closed statement for a SQL-bearing
