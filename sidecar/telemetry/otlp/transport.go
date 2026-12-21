@@ -6,12 +6,32 @@ import (
 
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/hoophq/hoop/sidecar/telemetry"
 )
 
 // propagator is the W3C trace context, also installed as the global in New.
 // Named here so Inject and HTTPTransport work the same before New runs
 // and in a binary where another library swapped the global.
 var propagator = propagation.TraceContext{}
+
+// callerCarrier reads a caller's telemetry.TraceContext as the two headers
+// the W3C propagator asks for, so extracting it copies no http.Header.
+type callerCarrier telemetry.TraceContext
+
+func (c callerCarrier) Get(key string) string {
+	switch key {
+	case "traceparent":
+		return c.Parent
+	case "tracestate":
+		return c.State
+	}
+	return ""
+}
+
+func (callerCarrier) Set(string, string) {}
+
+func (callerCarrier) Keys() []string { return []string{"traceparent", "tracestate"} }
 
 // Inject writes traceparent and tracestate for the span in ctx into h.
 // Nothing is written when ctx carries no valid span context, so a caller

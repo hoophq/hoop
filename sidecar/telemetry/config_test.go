@@ -38,6 +38,8 @@ func TestValidateNamesTheField(t *testing.T) {
 	no(Config{OTLP: OTLPConfig{Endpoint: "x:4317"}, Events: &EventsConfig{QueueSize: -1}}, "events.queue_size")
 	off := false
 	no(Config{OTLP: OTLPConfig{Endpoint: "x:4317"}, Metrics: &MetricsConfig{Enabled: &off}}, "every signal is off")
+	no(Config{OTLP: OTLPConfig{Endpoint: "x:4317"}, Traces: &TracesConfig{CallerContext: true}}, "traces.caller_context needs traces.sample_ratio")
+	ok(Config{OTLP: OTLPConfig{Endpoint: "x:4317"}, Traces: &TracesConfig{SampleRatio: 0.1, CallerContext: true}})
 
 	var absent *Config
 	if problems := absent.Validate(); problems != nil {

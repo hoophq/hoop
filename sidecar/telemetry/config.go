@@ -69,6 +69,14 @@ type TracesConfig struct {
 	// SampleRatio is the share of exchanges traced, 0 to 1. Decided once
 	// per exchange, so every statement of a sampled connection is in.
 	SampleRatio float64 `json:"sample_ratio,omitempty"`
+
+	// CallerContext parents spans on the W3C traceparent (and tracestate)
+	// the caller sends: a gRPC call's hoop.rpc span, and each HTTP
+	// request's hoop.statement span, which then links to its connection's
+	// hoop.session span. The caller's sampled flag then decides, not
+	// SampleRatio. Off by default: it changes what is sampled for a caller
+	// that sends sampled=1. Tagged because the block shipped before it.
+	CallerContext bool `json:"caller_context,omitempty" cap:"telemetry_caller_context"`
 }
 
 // EventsConfig tunes audit events as log records.
@@ -141,6 +149,9 @@ func (c *Config) Validate() []string {
 	if c.Traces != nil && (c.Traces.SampleRatio < 0 || c.Traces.SampleRatio > 1) {
 		add("traces.sample_ratio %v is outside 0..1", c.Traces.SampleRatio)
 	}
+	if c.Traces != nil && c.Traces.CallerContext && c.Traces.SampleRatio == 0 {
+		add("traces.caller_context needs traces.sample_ratio above 0; with no ratio, traces are off")
+	}
 	if c.Events != nil && c.Events.QueueSize < 0 {
 		add("events.queue_size must not be negative")
 	}
@@ -153,6 +164,12 @@ func (c *Config) Validate() []string {
 // MetricsEnabled is true unless metrics.enabled is false.
 func (c *Config) MetricsEnabled() bool {
 	return c != nil && (c.Metrics == nil || c.Metrics.Enabled == nil || *c.Metrics.Enabled)
+}
+
+// CallerContextEnabled is true when traces are on and spans join the
+// caller's trace.
+func (c *Config) CallerContextEnabled() bool {
+	return c.TracesEnabled() && c.Traces.CallerContext
 }
 
 // TracesEnabled is true when a positive sample ratio is set.

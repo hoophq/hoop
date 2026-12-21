@@ -56,6 +56,39 @@ Check for HTTP 200 on `/readyz` before sending traffic. Keep `admin.api_listen` 
 
 Configure [OTLP metrics, traces, events and alerts](https://hoop.dev/docs/setup/configuration/hoop-sidecar/telemetry). Keep the audit file: queue counters do not prove delivery.
 
+### Caller trace context
+
+```yaml
+telemetry:
+  traces:
+    sample_ratio: 0.1               # 0 (default) is off; decided once per connection or RPC
+    caller_context: false           # true: join the caller's W3C traceparent (http and grpc lanes)
+```
+
+**The caller's trace.** `traces.caller_context: true` joins the trace the
+caller sends in a W3C `traceparent` header (and `tracestate`), on http and
+grpc lanes:
+
+- grpc: the `hoop.rpc` span is the caller span's child, and its statements
+  and stages are under it.
+- http: one connection can carry requests from many traces, so each
+  request's `hoop.statement` span is the child of that request's caller
+  span, with a span link to the connection's `hoop.session` span. The
+  session span and the response statements stay in the trace the ratio
+  sampled.
+
+The caller's sampled flag then decides, not `sample_ratio`: a caller that
+sends `sampled=1` is traced at any ratio, and one that sends `sampled=0`
+gets no span. This is why the key is off by default. A missing or malformed
+`traceparent` is ignored, and the ratio decides as before. The key needs
+`sample_ratio` above zero.
+
+The sidecar does not change the request: the upstream gets the caller's
+`traceparent` as the caller sent it, so the upstream's span is a child of
+the caller span, beside the sidecar's spans, in the same trace. The trace
+context is not in the OPA input, the analyzer content or the audit record.
+Database lanes have no header to read and mcp lanes ignore it.
+
 ## Usage analytics
 
 Release builds can report [usage analytics](https://hoop.dev/docs/setup/configuration/hoop-sidecar/telemetry#usage-analytics) apart from OTLP. Set `HOOP_SIDECAR_ANALYTICS=off` to disable them.

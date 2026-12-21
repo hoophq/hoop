@@ -161,6 +161,10 @@ type Exporter struct {
 	// the SDK entirely rather than start a span a sampler would drop.
 	tracer trace.Tracer
 	logger log.Logger
+	// callerContext parents exchange and HTTP statement spans on the
+	// caller's traceparent (traces.caller_context). False with traces off.
+	callerContext bool
+
 	// events is the log processor and the only place a record is dropped,
 	// so it owns the drop counter. Nil when events are off.
 	events *recordQueue
@@ -230,6 +234,7 @@ func New(cfg *telemetry.Config, res telemetry.Resource) (telemetry.Exporter, err
 			sdktrace.WithSpanProcessor(sdktrace.NewBatchSpanProcessor(exp)),
 		)
 		e.tracer = e.tp.Tracer(scopeName)
+		e.callerContext = cfg.CallerContextEnabled()
 	}
 
 	if cfg.EventsEnabled() {

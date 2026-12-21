@@ -122,6 +122,14 @@ type Attr struct {
 	Key, Value string
 }
 
+// TraceContext is the W3C trace context a caller sent: its traceparent and
+// tracestate header values, verbatim. The zero value is no caller trace.
+// The exporter parses it, and uses it only with traces.caller_context on;
+// a value that does not parse is ignored, as if the caller sent none.
+type TraceContext struct {
+	Parent, State string
+}
+
 // Verdict is what a statement's evaluation came to, for the statement
 // counter and the statement span.
 type Verdict struct {
@@ -166,12 +174,16 @@ type LaneRecorder interface {
 	StageRecorder
 
 	// BeginExchange opens the span for one exchange. The returned context
-	// is the one the exchange's statements are judged under.
-	BeginExchange(ctx context.Context, kind ExchangeKind, attrs ...Attr) (context.Context, EndExchange)
+	// is the one the exchange's statements are judged under. caller is the
+	// trace context the client sent with the exchange (a gRPC call's
+	// headers), and the zero value where there is none to read (a byte-path
+	// connection).
+	BeginExchange(ctx context.Context, kind ExchangeKind, caller TraceContext, attrs ...Attr) (context.Context, EndExchange)
 
 	// BeginStatement opens the span for one judged statement and counts
 	// it when ended. stmt is read for its operation, direction and HTTP
-	// detail; its text is never recorded.
+	// detail, the caller's trace context in it included; its text is
+	// never recorded.
 	//
 	// By value, not by pointer: a pointer handed to an interface method
 	// escapes, and the gate would then copy every statement to the heap

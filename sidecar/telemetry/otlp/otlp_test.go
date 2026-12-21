@@ -416,7 +416,7 @@ func TestSpansFormAnExchangeTree(t *testing.T) {
 	exp := mustNew(t, cfg)
 	lane := exp.Lane("api", "grpc")
 
-	ctx, endExchange := lane.BeginExchange(context.Background(), telemetry.ExchangeRPC, telemetry.Attr{Key: "hoop.principal", Value: "alice"})
+	ctx, endExchange := lane.BeginExchange(context.Background(), telemetry.ExchangeRPC, telemetry.TraceContext{}, telemetry.Attr{Key: "hoop.principal", Value: "alice"})
 	stmt := inspect.Statement{Protocol: inspect.GRPC, Direction: inspect.FromClient, Operation: inspect.OpPost, Text: "secret payload",
 		HTTP: &inspect.HTTPDetail{Method: "POST", Path: "/users.v1.Users/Delete", StatusCode: 200}}
 	stmtCtx, endStatement := lane.BeginStatement(ctx, stmt)
@@ -524,7 +524,7 @@ func TestTracesOffCostsNoSpan(t *testing.T) {
 		t.Error("BeginStatement with traces off must return the caller's context")
 	}
 	end(telemetry.Verdict{})
-	ectx, endExchange := lane.BeginExchange(ctx, telemetry.ExchangeSession)
+	ectx, endExchange := lane.BeginExchange(ctx, telemetry.ExchangeSession, telemetry.TraceContext{})
 	if ectx != ctx {
 		t.Error("BeginExchange with traces off must return the caller's context")
 	}

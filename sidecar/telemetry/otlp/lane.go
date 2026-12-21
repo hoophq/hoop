@@ -134,11 +134,31 @@ func (l *lane) spanWanted(ctx context.Context) bool {
 	return !parent.IsValid() || parent.IsSampled()
 }
 
+// callerParent returns ctx with the caller's span context as its remote
+// parent, and true, when the lane joins caller traces and tc parses as W3C
+// trace context. Otherwise it returns ctx and false: an absent or malformed
+// traceparent leaves the span where it was, and the ratio decides as before.
+//
+// With the parent in ctx, spanWanted follows the caller's sampled flag, so
+// an unsampled caller costs a parse and no span: ParentBased would drop the
+// span anyway, and every stage under it sees the same unsampled parent.
+func (l *lane) callerParent(ctx context.Context, tc telemetry.TraceContext) (context.Context, bool) {
+	if !l.e.callerContext || tc.Parent == "" {
+		return ctx, false
+	}
+	sc := trace.SpanContextFromContext(propagator.Extract(context.Background(), callerCarrier(tc)))
+	if !sc.IsValid() {
+		return ctx, false
+	}
+	return trace.ContextWithRemoteSpanContext(ctx, sc), true
+}
+
 // endNothing is the closure returned when no span was opened; one shared
 // value so the hook allocates nothing for it.
 func endNothing(error) {}
 
-func (l *lane) BeginExchange(ctx context.Context, kind telemetry.ExchangeKind, attrs ...telemetry.Attr) (context.Context, telemetry.EndExchange) {
+func (l *lane) BeginExchange(ctx context.Context, kind telemetry.ExchangeKind, caller telemetry.TraceContext, attrs ...telemetry.Attr) (context.Context, telemetry.EndExchange) {
+	ctx, _ = l.callerParent(ctx, caller)
 	if !l.spanWanted(ctx) {
 		return ctx, endNothing
 	}
@@ -160,6 +180,18 @@ func (l *lane) BeginExchange(ctx context.Context, kind telemetry.ExchangeKind, a
 
 func (l *lane) BeginStatement(ctx context.Context, stmt inspect.Statement) (context.Context, telemetry.EndStatement) {
 	direction, operation := stmt.Direction, stmt.Operation
+	// An HTTP request carries its own caller's trace context: one
+	// connection can serve requests from many traces. Its span then joins
+	// that trace and links back to the connection's session span, when
+	// the ratio sampled that one; a link to a span never exported points
+	// at nothing.
+	var session trace.SpanContext
+	if h := stmt.HTTP; h != nil && h.TraceParent != "" {
+		if callerCtx, ok := l.callerParent(ctx, telemetry.TraceContext{Parent: h.TraceParent, State: h.TraceState}); ok {
+			session = trace.SpanContextFromContext(ctx)
+			ctx = callerCtx
+		}
+	}
 	if !l.spanWanted(ctx) {
 		return ctx, func(v telemetry.Verdict) {
 			l.count(direction, operation, v)
@@ -190,8 +222,14 @@ func (l *lane) BeginStatement(ctx context.Context, stmt inspect.Statement) (cont
 	if len(stmt.Tables) > 0 {
 		kvs = append(kvs, attribute.StringSlice(attrTables, stmt.Tables))
 	}
-	ctx, span := l.e.tracer.Start(ctx, "hoop.statement",
-		trace.WithSpanKind(trace.SpanKindInternal), trace.WithAttributes(kvs...))
+	var span trace.Span
+	kind, attrs := trace.WithSpanKind(trace.SpanKindInternal), trace.WithAttributes(kvs...)
+	if session.IsSampled() {
+		ctx, span = l.e.tracer.Start(ctx, "hoop.statement", kind, attrs,
+			trace.WithLinks(trace.Link{SpanContext: session}))
+	} else {
+		ctx, span = l.e.tracer.Start(ctx, "hoop.statement", kind, attrs)
+	}
 	return ctx, func(v telemetry.Verdict) {
 		verdict := telemetry.OutcomeAllow
 		if v.Denied {
