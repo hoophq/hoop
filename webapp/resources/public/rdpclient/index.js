@@ -47,11 +47,12 @@ async function initializeApp(rdpCredential, requestedDesktopWidth = 0, requested
     // on a HiDPI/Retina display forces the browser to upscale the canvas,
     // blurring the whole session.
     //
-    // SECURITY CONTRACT: MAX_DESKTOP_DIM must never exceed the PII guard's
-    // shadow canvas bound (maxCanvasDim in gateway/rdp/piigate.go and
-    // MAX_CANVAS_DIM in the agent guard's canvas.rs — libhoop's
-    // rdp-guard/src/piigate/canvas.rs, stubbed out of OSS builds — both
-    // 4096). Beyond that bound the guard skips redaction FAIL-OPEN, so
+    // SECURITY CONTRACT: MAX_DESKTOP_DIM must never exceed the PII guards'
+    // shadow canvas bound, 4096 in both: maxCanvasDim in
+    // gateway/rdp/piigate.go and MAX_CANVAS_DIM in libhoop's
+    // rdp-guard/src/piigate/canvas.rs (private; an agent built without
+    // libhoop refuses guarded sessions). Beyond the bound the gateway guard
+    // skips redaction FAIL-OPEN and the agent guard ends the session, so
     // oversized displays are scaled down proportionally instead. Keep the
     // three values in lockstep.
     //

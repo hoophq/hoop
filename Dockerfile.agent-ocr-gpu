@@ -166,9 +166,6 @@ ENV WEB_CONCURRENCY=1
 #                      (~4.8GB/worker on an 80GB card), capping how many workers
 #                      fit; kSameAsRequested trades allocation frequency for a
 #                      smaller footprint on VRAM-constrained GPUs.
-#   OCR_GPU_PREPROCESS: 1 enables pinned raw-RGBA upload, CUDA preprocessing,
-#                       ORT I/O binding, and GPU CTC reduction. Pair with
-#                       RDP_OCR_TRANSPORT=raw-rgba on the agent.
 #   OCR_GPU_PREPROCESS: 1 enables persistent pinned/device framebuffer
 #                       storage, CUDA detector preprocessing, ORT I/O binding,
 #                       GPU CTC reduction, and device-side repaint checks.
