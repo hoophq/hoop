@@ -29,12 +29,17 @@ RDP_FRAME_VERSION = 2
 RDP_PATCH_COMPRESSED = 1
 MAX_RDP_FRAME_PATCHES = 256
 MAX_RDP_DECODED_PIXELS = 2 * MAX_DIM * MAX_DIM
-# libhoop rdp-guard/src/piigate/bands.rs MAX_CHUNK_ROWS. split_bands cuts a
-# band of H rows into ceil(H / MAX_OCR_CHUNK_ROWS) chunks whose windows stay in
-# the band, so a frame of height h has at most
-# h * ceil(h / MAX_OCR_CHUNK_ROWS) window rows. Lowering it in libhoop needs a
-# matching change here, or the guard's requests are refused.
+# libhoop rdp-guard/src/piigate/bands.rs MAX_CHUNK_ROWS: split_bands cuts a
+# band taller than MAX_OCR_CHUNK_ROWS + pad into chunks that own at most
+# MAX_OCR_CHUNK_ROWS rows each.
 MAX_OCR_CHUNK_ROWS = 256
+# The guard's band padding: gateway/rdp/analyzer/region.go DefaultBandPadding,
+# which the gateway always sends as pii_band_padding (libhoop bands.rs
+# DEFAULT_BAND_PADDING). A chunk window extends its owned rows by at most this
+# on each side, and each dirty band holds more rows than this unless it ends
+# at the bottom of the frame. Changing either constant in the guard needs a
+# matching change here, or the guard's requests are refused.
+MAX_BAND_PADDING = 24
 
 
 @dataclass(frozen=True)
@@ -399,16 +404,24 @@ def decode_rdp_frame_request(
     )
 
 
+def max_ocr_chunks(height):
+    """Upper bound on the chunks the guard sends for a frame of `height` rows.
+
+    Dirty bands are disjoint and each holds more than MAX_BAND_PADDING rows,
+    except one that ends at the bottom: at most ceil(height / MAX_BAND_PADDING)
+    bands. Splitting the tall ones adds at most one chunk per
+    MAX_OCR_CHUNK_ROWS rows."""
+    return -(-height // MAX_BAND_PADDING) + -(-height // MAX_OCR_CHUNK_ROWS)
+
+
 def _decode_chunks(view, offset, count, height, label):
     """Decodes OCR chunks laid out as the guard lays them out, so one request
     cannot hold the OCR admission slot with many overlapping chunks."""
-    # Owned rows are disjoint, and each chunk owns at least one.
-    if count > height:
+    limit = max_ocr_chunks(height)
+    if count > limit:
         raise RawImageError(
-            f"{label} OCR chunk count {count} exceeds frame height {height}"
+            f"{label} OCR chunk count {count} exceeds {limit} for frame height {height}"
         )
-    window_budget = height * -(-height // MAX_OCR_CHUNK_ROWS)
-    window_rows = 0
     owned_until = 0
     chunks = []
     chunk_size = struct.calcsize("<HHHH")
@@ -432,10 +445,12 @@ def _decode_chunks(view, offset, count, height, label):
                 f"{label} OCR chunks must own disjoint rows in ascending order"
             )
         owned_until = own_y1
-        window_rows += win_y1 - win_y0
-        if window_rows > window_budget:
+        # Owned rows are disjoint, so window rows stay within
+        # height + 2 * MAX_BAND_PADDING * count.
+        if own_y0 - win_y0 > MAX_BAND_PADDING or win_y1 - own_y1 > MAX_BAND_PADDING:
             raise RawImageError(
-                f"{label} OCR chunk windows exceed {window_budget} rows"
+                f"{label} OCR chunk window extends its owned rows by more than "
+                f"{MAX_BAND_PADDING}"
             )
         chunks.append(
             FrameChunk(

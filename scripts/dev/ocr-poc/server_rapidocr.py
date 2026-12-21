@@ -661,14 +661,16 @@ async def ocr_frame_rgba(request: Request):
     except RawImageError as exc:
         return Response(status_code=400, content=str(exc))
 
+    # Read and validate before admission: a slow or invalid upload must not
+    # hold the one slot that serializes GPU work for every session.
+    try:
+        body = await read_bounded_request_body(request)
+        decode_started = time.perf_counter()
+        frame_request = decode_frame_request(body, width, height)
+    except RawImageError as exc:
+        return Response(status_code=400, content=str(exc))
+    decode_ms = (time.perf_counter() - decode_started) * 1000.0
     async with RAW_OCR_ADMISSION:
-        try:
-            body = await read_bounded_request_body(request)
-            decode_started = time.perf_counter()
-            frame_request = decode_frame_request(body, width, height)
-        except RawImageError as exc:
-            return Response(status_code=400, content=str(exc))
-        decode_ms = (time.perf_counter() - decode_started) * 1000.0
         loop = asyncio.get_running_loop()
         try:
             result = await loop.run_in_executor(
@@ -714,14 +716,15 @@ async def ocr_frame_rdp(request: Request):
     except RawImageError as exc:
         return Response(status_code=400, content=str(exc))
 
+    # Read and validate before admission, as in ocr_frame_rgba.
+    try:
+        body = await read_bounded_request_body(request)
+        decode_started = time.perf_counter()
+        frame_request = decode_rdp_frame_request(body, width, height)
+    except RawImageError as exc:
+        return Response(status_code=400, content=str(exc))
+    decode_ms = (time.perf_counter() - decode_started) * 1000.0
     async with RAW_OCR_ADMISSION:
-        try:
-            body = await read_bounded_request_body(request)
-            decode_started = time.perf_counter()
-            frame_request = decode_rdp_frame_request(body, width, height)
-        except RawImageError as exc:
-            return Response(status_code=400, content=str(exc))
-        decode_ms = (time.perf_counter() - decode_started) * 1000.0
         loop = asyncio.get_running_loop()
         try:
             result = await loop.run_in_executor(

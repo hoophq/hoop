@@ -10,6 +10,7 @@ from raw_image import (
     FRAME_MAGIC,
     FRAME_VERSION,
     HEIGHT_HEADER,
+    MAX_BAND_PADDING,
     MAX_DIM,
     MAX_OCR_CHUNK_ROWS,
     MAX_FRAME_PATCHES,
@@ -128,19 +129,33 @@ def split_bands(bands, max_rows, pad):
     return chunks
 
 
+def densest_bands(height, pad):
+    """The most dirty bands the guard can hold: a one-row rect padded at the
+    top, then one-row rects padded on both sides with one clean row between
+    bands (DirtyBands merges touching ones), and a band cut at the bottom."""
+    bands = [(0, pad + 1)]
+    y = pad + 2
+    while y + 2 * pad + 1 <= height:
+        bands.append((y, y + 2 * pad + 1))
+        y += 2 * pad + 2
+    if y < height:
+        bands.append((y, height))
+    return bands
+
+
 @pytest.mark.parametrize(("encode", "decode", "label"), FRAME_FORMATS)
 @pytest.mark.parametrize(
-    ("bands", "pad"),
+    "bands",
     [
-        # Default padding over disjoint dirty bands, one of them split.
-        ([(0, 40), (100, 900), (1000, 1100)], 24),
-        # The largest padding the guard accepts: every window covers almost
-        # the whole band, which is the window-row budget's worst case.
-        ([(0, MAX_DIM)], MAX_DIM - MAX_OCR_CHUNK_ROWS - 1),
+        # Disjoint dirty bands, one of them split.
+        [(0, 40), (100, 900), (1000, 1100)],
+        # A full-frame repaint: the most split chunks.
+        [(0, MAX_DIM)],
+        densest_bands(MAX_DIM, MAX_BAND_PADDING),
     ],
 )
-def test_decode_accepts_ocr_chunks_the_guard_produces(encode, decode, label, bands, pad):
-    chunks = split_bands(bands, MAX_OCR_CHUNK_ROWS, pad)
+def test_decode_accepts_ocr_chunks_the_guard_produces(encode, decode, label, bands):
+    chunks = split_bands(bands, MAX_OCR_CHUNK_ROWS, MAX_BAND_PADDING)
 
     frame = decode(encode(chunks=chunks), 2, MAX_DIM)
 
@@ -148,7 +163,7 @@ def test_decode_accepts_ocr_chunks_the_guard_produces(encode, decode, label, ban
 
 
 @pytest.mark.parametrize(("encode", "decode", "label"), FRAME_FORMATS)
-def test_decode_rejects_chunk_count_above_height_before_reading_chunks(
+def test_decode_rejects_chunk_count_over_the_layout_bound_before_reading_chunks(
     encode, decode, label
 ):
     body = bytearray(encode(chunks=[]))
@@ -156,9 +171,20 @@ def test_decode_rejects_chunk_count_above_height_before_reading_chunks(
 
     with pytest.raises(
         RawImageError,
-        match=rf"^{label} OCR chunk count 65535 exceeds frame height 1$",
+        match=rf"^{label} OCR chunk count 65535 exceeds 2 for frame height 1$",
     ):
         decode(body, 2, 1)
+
+
+@pytest.mark.parametrize(("encode", "decode", "label"), FRAME_FORMATS)
+def test_decode_rejects_one_chunk_per_row(encode, decode, label):
+    chunks = [(row, row + 1, row, row + 1) for row in range(MAX_DIM)]
+
+    with pytest.raises(
+        RawImageError,
+        match=rf"^{label} OCR chunk count {MAX_DIM} exceeds 187 for frame height {MAX_DIM}$",
+    ):
+        decode(encode(chunks=chunks), 2, MAX_DIM)
 
 
 @pytest.mark.parametrize(("encode", "decode", "label"), FRAME_FORMATS)
@@ -177,16 +203,21 @@ def test_decode_rejects_ocr_chunks_that_own_rows_twice_or_out_of_order(
 
 
 @pytest.mark.parametrize(("encode", "decode", "label"), FRAME_FORMATS)
-def test_decode_rejects_ocr_chunk_windows_over_the_row_budget(encode, decode, label):
-    height = 2 * MAX_OCR_CHUNK_ROWS
-    # Rows owned once, but every window is the whole frame: a third one
-    # passes the 2 * height budget.
-    chunks = [(0, height, row, row + 1) for row in range(3)]
+def test_decode_rejects_full_frame_windows(encode, decode, label):
+    # Rows owned once, as a full-frame split owns them, but every window is
+    # the whole frame.
+    chunks = [
+        (0, MAX_DIM, y, y + MAX_OCR_CHUNK_ROWS)
+        for y in range(0, MAX_DIM, MAX_OCR_CHUNK_ROWS)
+    ]
+    assert len(chunks) == 16
 
     with pytest.raises(
-        RawImageError, match=rf"^{label} OCR chunk windows exceed {2 * height} rows$"
+        RawImageError,
+        match=rf"^{label} OCR chunk window extends its owned rows by more than "
+        rf"{MAX_BAND_PADDING}$",
     ):
-        decode(encode(chunks=chunks), 2, height)
+        decode(encode(chunks=chunks), 2, MAX_DIM)
 
 
 def test_decode_rgba_is_zero_copy_top_down_view():
