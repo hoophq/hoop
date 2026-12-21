@@ -29,6 +29,12 @@ RDP_FRAME_VERSION = 2
 RDP_PATCH_COMPRESSED = 1
 MAX_RDP_FRAME_PATCHES = 256
 MAX_RDP_DECODED_PIXELS = 2 * MAX_DIM * MAX_DIM
+# libhoop rdp-guard/src/piigate/bands.rs MAX_CHUNK_ROWS. split_bands cuts a
+# band of H rows into ceil(H / MAX_OCR_CHUNK_ROWS) chunks whose windows stay in
+# the band, so a frame of height h has at most
+# h * ceil(h / MAX_OCR_CHUNK_ROWS) window rows. Lowering it in libhoop needs a
+# matching change here, or the guard's requests are refused.
+MAX_OCR_CHUNK_ROWS = 256
 
 
 @dataclass(frozen=True)
@@ -273,31 +279,7 @@ def decode_frame_request(
         )
         offset = end
 
-    chunks = []
-    chunk_size = struct.calcsize("<HHHH")
-    for _ in range(chunk_count):
-        if len(view) - offset < chunk_size:
-            raise RawImageError("truncated resident OCR chunk")
-        win_y0, win_y1, own_y0, own_y1 = struct.unpack_from(
-            "<HHHH", view, offset
-        )
-        offset += chunk_size
-        if (
-            win_y0 >= win_y1
-            or win_y1 > height
-            or own_y0 >= own_y1
-            or own_y0 < win_y0
-            or own_y1 > win_y1
-        ):
-            raise RawImageError("invalid resident OCR chunk geometry")
-        chunks.append(
-            FrameChunk(
-                win_y0=win_y0,
-                win_y1=win_y1,
-                own_y0=own_y0,
-                own_y1=own_y1,
-            )
-        )
+    chunks, offset = _decode_chunks(view, offset, chunk_count, height, "resident")
 
     if offset != len(view):
         raise RawImageError("resident frame body has trailing bytes")
@@ -405,11 +387,34 @@ def decode_rdp_frame_request(
         )
         offset = end
 
+    chunks, offset = _decode_chunks(view, offset, chunk_count, height, "RDP")
+
+    if offset != len(view):
+        raise RawImageError("RDP frame body has trailing bytes")
+    return RdpFrameRequest(
+        body=view,
+        flags=flags,
+        patches=tuple(patches),
+        chunks=tuple(chunks),
+    )
+
+
+def _decode_chunks(view, offset, count, height, label):
+    """Decodes OCR chunks laid out as the guard lays them out, so one request
+    cannot hold the OCR admission slot with many overlapping chunks."""
+    # Owned rows are disjoint, and each chunk owns at least one.
+    if count > height:
+        raise RawImageError(
+            f"{label} OCR chunk count {count} exceeds frame height {height}"
+        )
+    window_budget = height * -(-height // MAX_OCR_CHUNK_ROWS)
+    window_rows = 0
+    owned_until = 0
     chunks = []
     chunk_size = struct.calcsize("<HHHH")
-    for _ in range(chunk_count):
+    for _ in range(count):
         if len(view) - offset < chunk_size:
-            raise RawImageError("truncated RDP OCR chunk")
+            raise RawImageError(f"truncated {label} OCR chunk")
         win_y0, win_y1, own_y0, own_y1 = struct.unpack_from(
             "<HHHH", view, offset
         )
@@ -421,7 +426,17 @@ def decode_rdp_frame_request(
             or own_y0 < win_y0
             or own_y1 > win_y1
         ):
-            raise RawImageError("invalid RDP OCR chunk geometry")
+            raise RawImageError(f"invalid {label} OCR chunk geometry")
+        if own_y0 < owned_until:
+            raise RawImageError(
+                f"{label} OCR chunks must own disjoint rows in ascending order"
+            )
+        owned_until = own_y1
+        window_rows += win_y1 - win_y0
+        if window_rows > window_budget:
+            raise RawImageError(
+                f"{label} OCR chunk windows exceed {window_budget} rows"
+            )
         chunks.append(
             FrameChunk(
                 win_y0=win_y0,
@@ -430,15 +445,7 @@ def decode_rdp_frame_request(
                 own_y1=own_y1,
             )
         )
-
-    if offset != len(view):
-        raise RawImageError("RDP frame body has trailing bytes")
-    return RdpFrameRequest(
-        body=view,
-        flags=flags,
-        patches=tuple(patches),
-        chunks=tuple(chunks),
-    )
+    return chunks, offset
 
 
 def decode_rgba(

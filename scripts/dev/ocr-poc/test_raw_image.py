@@ -11,6 +11,7 @@ from raw_image import (
     FRAME_VERSION,
     HEIGHT_HEADER,
     MAX_DIM,
+    MAX_OCR_CHUNK_ROWS,
     MAX_FRAME_PATCHES,
     MAX_RDP_DECODED_PIXELS,
     MAX_RDP_FRAME_PATCHES,
@@ -53,14 +54,18 @@ def encode_frame(
     flags=0,
     patch=(0, 0, 2, 1, bytes(range(8))),
     chunk=(0, 1, 0, 1),
+    chunks=None,
 ):
+    chunks = [chunk] if chunks is None else chunks
     x, y, width, height, pixels = patch
     return b"".join(
         (
-            struct.pack("<4sHHHH", FRAME_MAGIC, FRAME_VERSION, flags, 1, 1),
+            struct.pack(
+                "<4sHHHH", FRAME_MAGIC, FRAME_VERSION, flags, 1, len(chunks)
+            ),
             struct.pack("<HHHHI", x, y, width, height, len(pixels)),
             pixels,
-            struct.pack("<HHHH", *chunk),
+            *(struct.pack("<HHHH", *c) for c in chunks),
         )
     )
 
@@ -70,7 +75,9 @@ def encode_rdp_frame(
     flags=0,
     patch=(0, 0, 2, 1, 24, False, bytes(range(6))),
     chunk=(0, 1, 0, 1),
+    chunks=None,
 ):
+    chunks = [chunk] if chunks is None else chunks
     x, y, width, height, bpp, compressed, pixels = patch
     patch_flags = RDP_PATCH_COMPRESSED if compressed else 0
     return b"".join(
@@ -81,7 +88,7 @@ def encode_rdp_frame(
                 RDP_FRAME_VERSION,
                 flags,
                 1,
-                1,
+                len(chunks),
             ),
             struct.pack(
                 "<HHHHHHI",
@@ -94,9 +101,92 @@ def encode_rdp_frame(
                 len(pixels),
             ),
             pixels,
-            struct.pack("<HHHH", *chunk),
+            *(struct.pack("<HHHH", *c) for c in chunks),
         )
     )
+
+
+# Both resident-frame formats share the OCR chunk rules.
+FRAME_FORMATS = [
+    pytest.param(encode_frame, decode_frame_request, "resident", id="rgba-v1"),
+    pytest.param(encode_rdp_frame, decode_rdp_frame_request, "RDP", id="rdp-v2"),
+]
+
+
+def split_bands(bands, max_rows, pad):
+    """libhoop rdp-guard bands.rs split_bands, as (win_y0, win_y1, own_y0, own_y1)."""
+    chunks = []
+    for y0, y1 in bands:
+        if y1 - y0 <= max_rows + pad:
+            chunks.append((y0, y1, y0, y1))
+            continue
+        y = y0
+        while y < y1:
+            own_y1 = min(y + max_rows, y1)
+            chunks.append((max(y - pad, y0), min(own_y1 + pad, y1), y, own_y1))
+            y = own_y1
+    return chunks
+
+
+@pytest.mark.parametrize(("encode", "decode", "label"), FRAME_FORMATS)
+@pytest.mark.parametrize(
+    ("bands", "pad"),
+    [
+        # Default padding over disjoint dirty bands, one of them split.
+        ([(0, 40), (100, 900), (1000, 1100)], 24),
+        # The largest padding the guard accepts: every window covers almost
+        # the whole band, which is the window-row budget's worst case.
+        ([(0, MAX_DIM)], MAX_DIM - MAX_OCR_CHUNK_ROWS - 1),
+    ],
+)
+def test_decode_accepts_ocr_chunks_the_guard_produces(encode, decode, label, bands, pad):
+    chunks = split_bands(bands, MAX_OCR_CHUNK_ROWS, pad)
+
+    frame = decode(encode(chunks=chunks), 2, MAX_DIM)
+
+    assert [(c.win_y0, c.win_y1, c.own_y0, c.own_y1) for c in frame.chunks] == chunks
+
+
+@pytest.mark.parametrize(("encode", "decode", "label"), FRAME_FORMATS)
+def test_decode_rejects_chunk_count_above_height_before_reading_chunks(
+    encode, decode, label
+):
+    body = bytearray(encode(chunks=[]))
+    struct.pack_into("<H", body, 10, 0xFFFF)
+
+    with pytest.raises(
+        RawImageError,
+        match=rf"^{label} OCR chunk count 65535 exceeds frame height 1$",
+    ):
+        decode(body, 2, 1)
+
+
+@pytest.mark.parametrize(("encode", "decode", "label"), FRAME_FORMATS)
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        [(0, 2, 0, 2), (0, 2, 0, 2)],  # the same rows twice
+        [(0, 2, 1, 2), (0, 2, 0, 1)],  # descending
+    ],
+)
+def test_decode_rejects_ocr_chunks_that_own_rows_twice_or_out_of_order(
+    encode, decode, label, chunks
+):
+    with pytest.raises(RawImageError, match=f"^{label} OCR chunks must own disjoint"):
+        decode(encode(chunks=chunks), 2, 2)
+
+
+@pytest.mark.parametrize(("encode", "decode", "label"), FRAME_FORMATS)
+def test_decode_rejects_ocr_chunk_windows_over_the_row_budget(encode, decode, label):
+    height = 2 * MAX_OCR_CHUNK_ROWS
+    # Rows owned once, but every window is the whole frame: a third one
+    # passes the 2 * height budget.
+    chunks = [(0, height, row, row + 1) for row in range(3)]
+
+    with pytest.raises(
+        RawImageError, match=rf"^{label} OCR chunk windows exceed {2 * height} rows$"
+    ):
+        decode(encode(chunks=chunks), 2, height)
 
 
 def test_decode_rgba_is_zero_copy_top_down_view():
