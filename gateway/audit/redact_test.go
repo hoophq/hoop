@@ -220,5 +220,11 @@ listeners:
 	anchored := Redact(map[string]any{"yaml": "x-lic: &lic SIGNED\nlicense: *lic\n"})
 	assert.NotContains(t, anchored["yaml"], "SIGNED", "the anchor an alias names is redacted too")
 
+	aliasKey := Redact(map[string]any{"yaml": "x-k: &k license\n*k : SIGNED\n"})
+	assert.NotContains(t, aliasKey["yaml"], "SIGNED", "a key written as an alias reads as its anchor")
+
 	assert.Equal(t, yamlUnparsed, Redact(map[string]any{"yaml": "license: SIGNED\n  bad: [\n"})["yaml"])
+
+	plain := "# a comment\nlisteners:\n  - name: pg\n"
+	assert.Equal(t, plain, Redact(map[string]any{"yaml": plain})["yaml"], "a text with nothing to redact is kept as sent")
 }

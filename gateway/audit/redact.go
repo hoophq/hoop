@@ -69,14 +69,18 @@ const yamlTextKey = "yaml"
 const yamlUnparsed = "[REDACTED: the YAML text does not parse]"
 
 // redactYAMLText is text with the value of each key redactKeys names, at any
-// depth, replaced. An alias a redacted key points to has its anchor redacted
-// too, so the value is not kept where it was written.
+// depth, replaced. A key written as an alias is read as the anchor it names,
+// as the YAML decoder reads it, and an alias a redacted key points to has its
+// anchor redacted too, so the value is not kept where it was written. A text
+// with nothing to redact is kept as sent.
 func redactYAMLText(text string) string {
 	var doc yaml.Node
 	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
 		return yamlUnparsed
 	}
-	redactYAMLNode(&doc)
+	if !redactYAMLNode(&doc) {
+		return text
+	}
 	out, err := yaml.Marshal(&doc)
 	if err != nil {
 		return yamlUnparsed
@@ -84,23 +88,30 @@ func redactYAMLText(text string) string {
 	return string(out)
 }
 
-func redactYAMLNode(n *yaml.Node) {
+// redactYAMLNode reports whether it redacted anything.
+func redactYAMLNode(n *yaml.Node) bool {
+	redacted := false
 	if n.Kind != yaml.MappingNode {
 		for _, c := range n.Content {
-			redactYAMLNode(c)
+			redacted = redactYAMLNode(c) || redacted
 		}
-		return
+		return redacted
 	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		value := n.Content[i+1]
-		if _, ok := redactKeys[n.Content[i].Value]; !ok {
-			redactYAMLNode(value)
+		key, value := n.Content[i], n.Content[i+1]
+		if key.Kind == yaml.AliasNode && key.Alias != nil {
+			key = key.Alias
+		}
+		if _, ok := redactKeys[key.Value]; !ok {
+			redacted = redactYAMLNode(value) || redacted
 			continue
 		}
+		redacted = true
 		if value.Kind == yaml.AliasNode && value.Alias != nil {
 			*value.Alias = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: redactedPlaceholder, Anchor: value.Alias.Anchor}
 			continue
 		}
 		n.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: redactedPlaceholder}
 	}
+	return redacted
 }

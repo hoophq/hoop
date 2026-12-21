@@ -1,6 +1,7 @@
 package apisidecar
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,18 +95,38 @@ func yamlEditorOff(c *gin.Context, orgID string) bool {
 	return true
 }
 
-// LimitYAMLBody refuses, with 413, a request larger than the editor's routes
-// read, before a later middleware reads it: the audit middleware stores the
-// body it reads. A chunked body is cut at the same limit, and bindYAML
-// answers 413 for it.
+// LimitYAMLBody refuses, with 413, a request whose text is larger than the
+// editor's routes read, before a later middleware reads it: the audit
+// middleware stores the body it reads. It reads the body itself, up to
+// maxYAMLBody, and hands it on unchanged; a body it cannot decode is left to
+// the handler's bind to refuse.
 func LimitYAMLBody(c *gin.Context) {
 	if c.Request.ContentLength > maxYAMLBody {
 		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"message": yamlTooLarge})
 		return
 	}
-	if c.Request.Body != nil {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxYAMLBody)
+	if c.Request.Body == nil {
+		c.Next()
+		return
 	}
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxYAMLBody))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"message": yamlTooLarge})
+			return
+		}
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+		return
+	}
+	var probe struct {
+		YAML string `json:"yaml"`
+	}
+	if json.Unmarshal(body, &probe) == nil && len(probe.YAML) > maxYAMLText {
+		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"message": yamlTooLarge})
+		return
+	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(body))
 	c.Next()
 }
 

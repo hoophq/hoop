@@ -224,7 +224,8 @@ func TestAnUnchangedYAMLSaveStoresTheSameDocument(t *testing.T) {
 	licenseSwitchOrg(t)
 	sc := newSidecar(t, "yaml-roundtrip")
 	w, _ := callAdmin(t, Put, http.MethodPut, sc.ID, `{"log_level":"debug",
-		"guardrails":{"rules":[{"name":"no-drop","type":"deny_words_list","words":["drop"]}]},
+		"guardrails":{"rules":[{"name":"no-drop","type":"deny_words_list",
+			"words":["drop","true","123","yes","~","null","a: b","# not a comment","'quoted'"]}]},
 		"listeners":[
 			{"name":"appdb","protocol":"postgres","listen":"127.0.0.1:15432","upstream":"db:5432","max_conns":10,
 			 "mask":{"rules":[{"name":"ids","entities":["BR_CPF"],"strategy":"redact"}]}},
@@ -306,31 +307,46 @@ func TestAnInheritedOrSingularMaskRuleOverABoundRuleIsRefused(t *testing.T) {
 	assert.Empty(t, checkProblems(t, sc.ID, column), "a column rule's entity is a label")
 }
 
-// YED-08: a body over the limit is refused before the audit middleware
-// reads it, and a chunked one is cut at the limit.
+// YED-08: a text over the limit is refused before the audit middleware
+// reads it, whatever the body's framing; a text within it passes unchanged.
 func TestLimitYAMLBody(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	var read int
-	var readErr error
+	var read []byte
 	engine := gin.New()
 	engine.POST("/check", LimitYAMLBody, func(c *gin.Context) {
-		body, err := io.ReadAll(c.Request.Body)
-		read, readErr = len(body), err
+		read, _ = io.ReadAll(c.Request.Body)
 		c.Status(http.StatusOK)
 	})
+	post := func(body []byte, chunked bool) int {
+		read = nil
+		var r io.Reader = bytes.NewReader(body)
+		if chunked {
+			r = io.MultiReader(r)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/check", r)
+		if chunked {
+			req.ContentLength = -1
+		}
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		return w.Code
+	}
+	text := func(n int) []byte {
+		body, err := json.Marshal(openapi.SidecarYAMLCheckRequest{YAML: "# " + strings.Repeat("x", n-2)})
+		require.NoError(t, err)
+		return body
+	}
 
-	big := bytes.Repeat([]byte("x"), maxYAMLBody+1)
-	w := httptest.NewRecorder()
-	engine.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/check", bytes.NewReader(big)))
-	assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
-	assert.Zero(t, read, "nothing after it reads the body")
+	for _, chunked := range []bool{false, true} {
+		assert.Equal(t, http.StatusRequestEntityTooLarge, post(text(maxYAMLText+1), chunked), "a text over 1 MiB")
+		assert.Nil(t, read, "nothing after it reads the body")
+		assert.Equal(t, http.StatusRequestEntityTooLarge, post(bytes.Repeat([]byte("x"), maxYAMLBody+1), chunked), "a body over the limit")
+		assert.Nil(t, read)
 
-	req := httptest.NewRequest(http.MethodPost, "/check", io.MultiReader(bytes.NewReader(big)))
-	req.ContentLength = -1
-	engine.ServeHTTP(httptest.NewRecorder(), req)
-	assert.LessOrEqual(t, read, maxYAMLBody)
-	var tooLarge *http.MaxBytesError
-	assert.ErrorAs(t, readErr, &tooLarge)
+		within := text(maxYAMLText)
+		assert.Equal(t, http.StatusOK, post(within, chunked))
+		assert.Equal(t, within, read, "the body is handed on unchanged")
+	}
 }
 
 // YED-08: a text over 1 MiB is refused before anything reads it.
