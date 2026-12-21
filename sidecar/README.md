@@ -152,6 +152,7 @@ release pipeline already builds. Nothing extra to compile or ship:
 hoop start sidecar --config config.yaml --validate   # check the config and exit
 hoop start sidecar --config config.yaml              # run
 hoop start sidecar --config config.yaml --license /etc/hoop-inspect/license.json
+hoop start sidecar --config config.yaml --edit       # run, and edit the file in a local page
 ```
 
 The command was named `inspect`. On 1.149.0 and newer that name still works as
@@ -284,6 +285,39 @@ The `license` key is the lowest of the local sources. While `-license` or
 and the process says so once, the same answer a restart would give. Under a
 control plane the file is not the owner: the heartbeat applies edits made
 there, and `SIGHUP` logs that and does nothing.
+
+### Editing the config file in a page (`--edit`)
+
+`hoop start sidecar --config <file> --edit` serves a page that edits that
+file, on a listener of its own: `127.0.0.1:9094`, or the host:port that
+`--edit-listen` names. Without `--edit` the sidecar opens no such listener.
+The log prints its link once, as `config edit page listening` with `url`;
+the TUI shows it on the System tab. The link carries a token: 32 random
+bytes, new at each start, valid until the process stops, and compared in
+constant time. The page trades it for an `HttpOnly`, `SameSite=Strict`
+cookie and drops it from the address bar. A request without the token or
+the cookie gets `401` and reads and writes nothing, on every route.
+
+While you type, the page runs the `--validate` check on the text and the
+checks only this host can run: each TLS file (`trust.ca_file`,
+`upstream_tls` and `downstream_tls` files, `mysql_auth_key_file`) can be
+read, and each upstream accepts a TCP connection within 2 s. A TLS file
+that cannot be read is a problem, because the listener would fail at bind;
+an upstream that does not answer is shown and does not block. Save is on
+only for a text with no problem. It writes the file in one rename (a
+temporary file in the same folder, the mode kept, a symlink followed) and
+re-reads it as `SIGHUP` does, so the outcome is the same: applied in place,
+`restart to apply it`, or the running config kept with its reason. If the
+file changed on disk since the page read it, save refuses and shows the
+diff. If the file cannot be written (a read-only mount, a ConfigMap), save
+writes nothing, shows the diff and offers the new file as a download, to
+apply where the file comes from.
+
+The listener speaks plain HTTP. Keep it on loopback and reach it through
+`kubectl port-forward` or an SSH tunnel; any other address logs a warning.
+`--edit` is refused with `--validate`, `--migrate` and `--codec-test`, which
+exit before the page starts, and by a sidecar whose control plane owns its
+config: edit that config in the web app.
 
 ### Connecting it to a Control Plane
 

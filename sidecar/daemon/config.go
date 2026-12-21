@@ -299,6 +299,11 @@ type Config struct {
 	// creates them on the startup config and the reloader hands them to
 	// every later document.
 	credentialSources map[string]CredentialSource
+
+	// editListen is where the config edit page serves (WithConfigEditor),
+	// empty when it is off. Not a config key: it comes from a flag, so no
+	// control plane can turn it on and no older sidecar ever reads it.
+	editListen string
 }
 
 // piiNER reports whether the pii section sets a ner block, and the backend

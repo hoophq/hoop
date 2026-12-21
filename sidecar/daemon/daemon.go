@@ -104,6 +104,7 @@ type setupOptions struct {
 	health          *HealthListener
 	logWriter       io.Writer
 	onReady         func()
+	editListen      string
 }
 
 // WithoutBootRetry makes a failed first handshake return at once, whatever
@@ -252,6 +253,14 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 	cfg.logWriter = o.logWriter
 	cfg.onReady = o.onReady
 	cfg.configPath = path
+	if o.editListen != "" {
+		// Refused here, before anything binds, rather than in Run: a page
+		// that cannot edit what runs must stop the start, not log a line.
+		if err := checkEditable(cfg); err != nil {
+			return nil, nil, err
+		}
+		cfg.editListen = o.editListen
+	}
 	setConfigFormat(cfg, path)
 	cfg.lic = resolveLicenseFor(cfg.cp, o.licenseFlag, cfg.License)
 	if cfg.lic.State() == license.StateInvalid {
@@ -1412,6 +1421,21 @@ func RunContext(parentCtx context.Context, cfg *Config, det Plugin) error {
 			// admin.listen must not hide read routes that never started.
 			if serr := runAdmin(); serr != nil {
 				log.Error("admin endpoint failed", "error", serr)
+				fail(serr)
+			}
+		}()
+	}
+	if cfg.editListen != "" {
+		ed := newEditServer(cfg, rl, log)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// A bind failure stops the process, as admin.listen does: the
+			// person asked for the page, and a link that never answers is
+			// worse than a start that names the port.
+			if serr := ed.serve(ctx, cfg.editListen); serr != nil {
+				log.Error("config edit page failed", "listen", cfg.editListen, "error", serr,
+					"hint", "choose a free address with --edit-listen")
 				fail(serr)
 			}
 		}()

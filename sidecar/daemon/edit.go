@@ -1,0 +1,831 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"mime"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/hoophq/hoop/sidecar/license"
+)
+
+// This file is the config edit page (`hoop start sidecar --edit`): a page
+// the process serves on a listener of its own, where a person edits the
+// config file's text, sees the checks only this host can run, and saves. A
+// save writes the file in one rename and runs the re-read SIGHUP runs, so a
+// save and a signal reach the same outcome.
+//
+// Nothing in a config document can turn the page on: it comes from a flag,
+// so no control plane serves it and no older sidecar reads it. Every route,
+// the page included, needs the token the start log prints. The page shows
+// the whole file, and a rule pattern can encode business logic; /config on
+// the admin API shows rule names only for that reason.
+
+// EditListenDefault is where the edit page serves when the entry point names
+// no address: loopback, so only this host reaches it.
+const EditListenDefault = "127.0.0.1:9094"
+
+const (
+	// editCookie carries the token after the link's first load, so the
+	// token leaves the address bar and the page's own requests carry it.
+	editCookie = "hoop_sidecar_edit"
+	// editHostTimeout bounds each upstream dial of the host checks.
+	editHostTimeout = 2 * time.Second
+	// editMaxBody bounds a request body. A config file is kilobytes.
+	editMaxBody = 4 << 20
+)
+
+// editPage is the whole page: one HTML file with its style and script
+// inline, so the binary carries it with no JavaScript build step.
+//
+//go:embed edit.html
+var editPage []byte
+
+// WithConfigEditor turns on the config edit page on listen, a host:port.
+// SetupWith refuses it for a process with no config file, and for one whose
+// listeners a control plane serves: the page edits the file, and a file the
+// process does not run is not worth editing.
+func WithConfigEditor(listen string) Option {
+	return func(o *setupOptions) { o.editListen = listen }
+}
+
+// checkEditable is that refusal.
+func checkEditable(cfg *Config) error {
+	if cfg.configPath == "" {
+		return errors.New("the config edit page edits a config file, and this sidecar was started without one")
+	}
+	if !cfg.LanesFromFile() {
+		planeURL, _, _ := cfg.ControlPlane()
+		return fmt.Errorf("the config edit page edits the config file, and the control plane at %s owns "+
+			"this sidecar's configuration; edit it in the web app", planeURL)
+	}
+	return nil
+}
+
+// editServer serves the page and its three routes.
+type editServer struct {
+	// path is the config file, as the process was given it.
+	path string
+	// cfg is the startup config. The check reads what does not change
+	// while the process runs from it: the loader, the detector builder, the
+	// control plane connection, the local reviewer and the plugins list.
+	cfg *Config
+	// rl is the running reloader. The check reads the license and the
+	// detector in force from it, and a save runs its forced re-read.
+	rl  *reloader
+	log *slog.Logger
+
+	// want is the SHA-256 of the token. Both sides are hashed before the
+	// compare, as icaDrainHandler does, so the compare is constant time
+	// whatever length a caller sends.
+	want [sha256.Size]byte
+
+	// dial and hostTimeout are the upstream checks, and write the save;
+	// a test replaces them.
+	dial        func(ctx context.Context, network, addr string) (net.Conn, error)
+	hostTimeout time.Duration
+	write       func(path string, data []byte) error
+
+	// saveMu serializes saves: two tabs that save at once must not both
+	// pass the compare against the file on disk.
+	saveMu sync.Mutex
+}
+
+func newEditServer(cfg *Config, rl *reloader, log *slog.Logger) *editServer {
+	d := &net.Dialer{}
+	return &editServer{
+		path:        cfg.configPath,
+		cfg:         cfg,
+		rl:          rl,
+		log:         log,
+		dial:        d.DialContext,
+		hostTimeout: editHostTimeout,
+		write:       writeFileAtomic,
+	}
+}
+
+// newEditToken is 32 bytes from crypto/rand, new at each start and held only
+// in memory, so it is valid until the process stops.
+func newEditToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// serve binds addr, prints the link and serves until ctx ends.
+func (s *editServer) serve(ctx context.Context, addr string) error {
+	token, err := newEditToken()
+	if err != nil {
+		return fmt.Errorf("config edit page token: %w", err)
+	}
+	s.want = sha256.Sum256([]byte(token))
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("config edit page listener: %w", err)
+	}
+	srv := &http.Server{
+		Handler:           s.handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+
+	bound := ln.Addr().String()
+	if !isLoopbackAddr(bound) {
+		s.log.Warn("the config edit page listens beyond this host, and the page, its token and the config file travel in plain HTTP",
+			"listen", bound,
+			"hint", "listen on 127.0.0.1 and reach it through a port-forward or an SSH tunnel")
+	}
+	// The link carries the token: this line is the one place it is
+	// printed, and it is the way in. It dies with the process.
+	s.log.Info("config edit page listening", "listen", bound, "url", editLink(bound, token), "path", s.path)
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("config edit page: %w", err)
+	}
+	return nil
+}
+
+// editLink is the URL the log prints. An unspecified bind address is
+// reachable on loopback, which is what a person on this host opens.
+func editLink(bound, token string) string {
+	host, port, err := net.SplitHostPort(bound)
+	if err != nil {
+		return "http://" + bound + "/?token=" + token
+	}
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/?token=" + token
+}
+
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// handler checks the token before any route runs, so a request without one
+// reads and writes nothing, whatever path it names.
+func (s *editServer) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.page)
+	mux.HandleFunc("GET /api/file", s.file)
+	mux.HandleFunc("POST /api/check", s.checkRoute)
+	mux.HandleFunc("PUT /api/file", s.save)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Cache-Control", "no-store")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		// The page's script and style are inline (one file, no build
+		// step); everything it fetches is this origin.
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; "+
+			"style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		if r.Method == http.MethodGet && r.URL.Path == "/" && r.URL.Query().Has("token") {
+			s.exchange(w, r)
+			return
+		}
+		if !s.authorized(r) {
+			s.unauthorized(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// exchange is the link's first load: a valid token in the query sets the
+// cookie and serves the page, whose script then drops the query from the
+// address bar. The page is served here rather than through a redirect to
+// "/": a link opened from another site (a log viewer in the browser) is a
+// cross-site navigation, and a SameSite=Strict cookie set on the redirect
+// would not be sent on the request that follows it.
+func (s *editServer) exchange(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if !s.match(token) {
+		s.unauthorized(w, r)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     editCookie,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
+	})
+	s.page(w, r)
+}
+
+// authorized reads the token from an Authorization: Bearer header (curl, a
+// test) or from the cookie the link set.
+func (s *editServer) authorized(r *http.Request) bool {
+	if token := bearerToken(r); token != "" {
+		return s.match(token)
+	}
+	if c, err := r.Cookie(editCookie); err == nil {
+		return s.match(c.Value)
+	}
+	return false
+}
+
+func (s *editServer) match(token string) bool {
+	if token == "" {
+		return false
+	}
+	got := sha256.Sum256([]byte(token))
+	return subtle.ConstantTimeCompare(got[:], s.want[:]) == 1
+}
+
+func (s *editServer) unauthorized(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("WWW-Authenticate", `Bearer realm="hoop-sidecar-edit"`)
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		writeAdminJSON(w, http.StatusUnauthorized, map[string]any{"error": "missing or wrong token"})
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = io.WriteString(w, "Open the link from the sidecar log. Its token changes each time the sidecar starts.\n")
+}
+
+func (s *editServer) page(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(editPage)
+}
+
+// editFileDoc is GET /api/file: the text the page opens, and the etag a save
+// sends back so it never overwrites an edit the page did not see.
+type editFileDoc struct {
+	Path    string `json:"path"`
+	Name    string `json:"name"`
+	Text    string `json:"text"`
+	ETag    string `json:"etag"`
+	Version string `json:"version"`
+}
+
+func (s *editServer) file(w http.ResponseWriter, _ *http.Request) {
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		writeAdminJSON(w, http.StatusInternalServerError, map[string]any{
+			"error": s.path + " cannot be read: " + errCause(err)})
+		return
+	}
+	// JSON would replace invalid bytes, and a save would then write that
+	// replacement into a file nobody edited there.
+	if !utf8.Valid(data) {
+		writeAdminJSON(w, http.StatusInternalServerError, map[string]any{
+			"error": s.path + " is not UTF-8 text, and the page edits text only"})
+		return
+	}
+	writeAdminJSON(w, http.StatusOK, editFileDoc{
+		Path:    s.path,
+		Name:    filepath.Base(s.path),
+		Text:    string(data),
+		ETag:    etagOf(data),
+		Version: Version,
+	})
+}
+
+func etagOf(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// decode reads a JSON body. Requiring the JSON content type keeps a
+// cross-site form from posting here: a browser sends that type only after a
+// preflight this server never answers.
+func decodeEditBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mt != "application/json" {
+		writeAdminJSON(w, http.StatusUnsupportedMediaType, map[string]any{"error": "send the body as application/json"})
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, editMaxBody)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		writeAdminJSON(w, http.StatusBadRequest, map[string]any{"error": "the body is not the JSON this route takes: " + err.Error()})
+		return false
+	}
+	return true
+}
+
+// editProblem is the first thing that keeps a text from being saved. Line
+// is where the page marks it, zero when the message names no line.
+type editProblem struct {
+	Message string `json:"message"`
+	Line    int    `json:"line,omitempty"`
+}
+
+// editTLSFile is one TLS file a lane or the trust section names.
+type editTLSFile struct {
+	Listener string `json:"listener,omitempty"`
+	Field    string `json:"field"`
+	Path     string `json:"path"`
+	OK       bool   `json:"ok"`
+	Error    string `json:"error,omitempty"`
+}
+
+// editUpstream is one lane's upstream, dialed from this host.
+type editUpstream struct {
+	Listener string `json:"listener"`
+	Address  string `json:"address"`
+	OK       bool   `json:"ok"`
+	MS       int64  `json:"ms,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+// editCheck is POST /api/check: the check --validate runs, then the host
+// checks. RanHost is false when the text does not load, since there is then
+// no list of files and upstreams to check.
+type editCheck struct {
+	Summary   string         `json:"summary,omitempty"`
+	Problem   *editProblem   `json:"problem,omitempty"`
+	RanHost   bool           `json:"ran_host"`
+	TLS       []editTLSFile  `json:"tls"`
+	Upstreams []editUpstream `json:"upstreams"`
+}
+
+func (s *editServer) checkRoute(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Text string `json:"text"`
+	}
+	if !decodeEditBody(w, r, &in) {
+		return
+	}
+	writeAdminJSON(w, http.StatusOK, s.check(r.Context(), []byte(in.Text)))
+}
+
+// check runs the check and the host checks on text.
+//
+// An unreadable TLS file is a problem, so Save stays off: -validate does not
+// open the upstream_tls files of a tcp lane (buildServer does, at boot), so
+// the restart a TLS edit needs would fail on it. An unreachable upstream is
+// only reported: a backend down for a minute must not block a rule edit.
+func (s *editServer) check(ctx context.Context, text []byte) editCheck {
+	out := editCheck{TLS: []editTLSFile{}, Upstreams: []editUpstream{}}
+	doc, lanes, err := s.validate(text)
+	if err != nil {
+		out.Problem = &editProblem{Message: err.Error(), Line: problemLine(err.Error(), text)}
+	}
+	if doc == nil {
+		return out
+	}
+	out.RanHost = true
+	out.TLS, out.Upstreams = s.hostChecks(ctx, doc)
+	if out.Problem == nil {
+		for _, f := range out.TLS {
+			if f.OK {
+				continue
+			}
+			where := f.Field
+			if f.Listener != "" {
+				where = f.Listener + ": " + f.Field
+			}
+			out.Problem = &editProblem{
+				Message: fmt.Sprintf("%s %s cannot be read on this host: %s", where, f.Path, f.Error),
+				Line:    lineContaining(text, f.Path),
+			}
+			break
+		}
+	}
+	if out.Problem == nil {
+		noun := "listeners"
+		if len(lanes) == 1 {
+			noun = "listener"
+		}
+		out.Summary = fmt.Sprintf("%d %s · %s", len(lanes), noun, LimitsSummary(doc.lic))
+	}
+	return out
+}
+
+// validate checks text as --validate checks a file, for this process: under
+// the license in force, with its control plane connection, its local
+// reviewer and its running detector, and with no handshake. A check must not
+// reach the plane: a handshake from a draft could import it, and a logged-in
+// free sidecar always has a plane.
+//
+// It returns the document whenever the text loads, with or without an
+// error from the checks after the load, so the host checks still run.
+func (s *editServer) validate(text []byte) (*Config, []LaneInfo, error) {
+	if s.cfg.load == nil {
+		return nil, nil, errors.New("this build retained no config loader, so the page cannot check a text")
+	}
+	// The loader takes a path, and the extension picks the parser. Paths
+	// in the file resolve against the process's working directory, not
+	// the file's folder, so a copy elsewhere checks the same.
+	tmp, err := os.CreateTemp("", "hoop-sidecar-edit-*"+filepath.Ext(s.path))
+	if err != nil {
+		return nil, nil, fmt.Errorf("the check needs a temporary file: %s", errCause(err))
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	_, werr := tmp.Write(text)
+	cerr := tmp.Close()
+	if err := errors.Join(werr, cerr); err != nil {
+		return nil, nil, fmt.Errorf("the check needs a temporary file: %s", errCause(err))
+	}
+	doc, err := s.cfg.load(tmp.Name())
+	if err != nil {
+		return nil, nil, err
+	}
+	if doc.LoadFromDisk != nil {
+		return nil, nil, errors.New(`"load_from_disk" is not a config file key; ` +
+			`it is set on the control plane's sidecar configuration`)
+	}
+	doc.cp = s.cfg.cp
+	doc.localReviewer, doc.localReviewerFirst = s.cfg.localReviewer, s.cfg.localReviewerFirst
+	doc.configPath = s.path
+	doc.load, doc.build = s.cfg.load, s.cfg.build
+
+	basis := s.rl.editBasis(doc.License)
+	doc.lic = basis.lic
+	// The running modules, when the list did not move: loading the same
+	// code again per keystroke would fetch a module URL each time.
+	if samePlugins(doc.Plugins, s.cfg.Plugins) {
+		doc.codecPlugins, doc.codecPluginInfo = s.cfg.codecPlugins, s.cfg.codecPluginInfo
+	}
+	// The running detector, when the pii section did not move: building it
+	// can load a model.
+	det := basis.det
+	if !bytes.Equal(bytes.TrimSpace(basis.piiRaw), bytes.TrimSpace(doc.PII)) {
+		if s.cfg.build == nil {
+			det = nil
+		} else if det, err = s.cfg.build(doc.PII); err != nil {
+			return doc, nil, err
+		}
+	}
+	lanes, err := Validate(doc, det)
+	return doc, lanes, err
+}
+
+func samePlugins(a, b []CodecPluginConfig) bool {
+	ja, errA := json.Marshal(a)
+	jb, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(ja, jb)
+}
+
+// editBasis is what a check borrows from the running process.
+type editBasis struct {
+	lic    license.Status
+	det    Plugin
+	piiRaw []byte
+}
+
+// editBasis reads the license and detector in force. The license is the one
+// a save of a document naming ref would run under, by the rule apply uses:
+// the one in force, unless the file's own key changed and nothing outranks
+// it. An unreadable reference keeps the one in force, as apply does.
+func (r *reloader) editBasis(ref string) editBasis {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b := editBasis{lic: r.lic.get(), det: r.det, piiRaw: r.piiRaw}
+	if ref != r.licRaw && !r.licManaged && r.ownerLicenseApplies() {
+		if next := license.Load(license.Ref{Value: ref, Source: r.licSource}); next.State() != license.StateInvalid {
+			b.lic = next
+		}
+	}
+	return b
+}
+
+// hostChecks reads every TLS file and dials every upstream doc names, the
+// dials in parallel and each bounded by hostTimeout.
+func (s *editServer) hostChecks(ctx context.Context, doc *Config) ([]editTLSFile, []editUpstream) {
+	files := editTLSFiles(doc)
+	for i := range files {
+		files[i].OK, files[i].Error = fileReadable(files[i].Path)
+	}
+	ups := editUpstreams(doc)
+	dctx, cancel := context.WithTimeout(ctx, s.hostTimeout)
+	defer cancel()
+	var wg sync.WaitGroup
+	for i := range ups {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.reach(dctx, &ups[i])
+		}()
+	}
+	wg.Wait()
+	return files, ups
+}
+
+func (s *editServer) reach(ctx context.Context, u *editUpstream) {
+	start := time.Now()
+	conn, err := s.dial(ctx, "tcp", u.Address)
+	if err != nil {
+		if ctx.Err() != nil {
+			u.Error = "no answer within " + strconv.FormatFloat(s.hostTimeout.Seconds(), 'f', -1, 64) + " s"
+			return
+		}
+		u.Error = dialCause(err)
+		return
+	}
+	_ = conn.Close()
+	u.OK = true
+	u.MS = max(time.Since(start).Milliseconds(), 1)
+}
+
+// editTLSFiles lists the TLS files doc names, in the order of the file.
+func editTLSFiles(doc *Config) []editTLSFile {
+	out := []editTLSFile{}
+	add := func(listener, field, path string) {
+		if strings.TrimSpace(path) != "" {
+			out = append(out, editTLSFile{Listener: listener, Field: field, Path: path})
+		}
+	}
+	if doc.Trust != nil {
+		add("", "trust.ca_file", doc.Trust.CAFile)
+	}
+	for i, lc := range doc.Listeners {
+		name := lc.displayName(i)
+		for _, t := range []struct {
+			key string
+			tls *TLSConfig
+		}{{"upstream_tls", lc.UpstreamTLS}, {"downstream_tls", lc.DownstreamTLS}} {
+			if t.tls == nil {
+				continue
+			}
+			add(name, t.key+".ca_file", t.tls.CAFile)
+			add(name, t.key+".cert_file", t.tls.CertFile)
+			add(name, t.key+".key_file", t.tls.KeyFile)
+		}
+		add(name, "mysql_auth_key_file", lc.MySQLAuthKeyFile)
+	}
+	return out
+}
+
+// editUpstreams lists the upstream every lane dials. A lane that names no
+// host:port (an ica lane in CIDR mode, an ssh lane) dials nothing fixed.
+func editUpstreams(doc *Config) []editUpstream {
+	out := []editUpstream{}
+	for i, lc := range doc.Listeners {
+		addr := lc.upstreamAddress()
+		if _, _, err := net.SplitHostPort(addr); err != nil {
+			continue
+		}
+		out = append(out, editUpstream{Listener: lc.displayName(i), Address: addr})
+	}
+	return out
+}
+
+// fileReadable opens path and reads from it: a directory opens, and fails
+// on the read.
+func fileReadable(path string) (bool, string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, errCause(err)
+	}
+	defer f.Close()
+	if _, err := f.Read(make([]byte, 1)); err != nil && !errors.Is(err, io.EOF) {
+		return false, errCause(err)
+	}
+	return true, ""
+}
+
+// errCause is the reason of a file error without the path, which the page
+// shows beside it already: "permission denied", "read-only file system".
+func errCause(err error) string {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err.Error()
+	}
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return le.Err.Error()
+	}
+	return err.Error()
+}
+
+// dialCause is the reason of a dial error without the address.
+func dialCause(err error) string {
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		if dns.IsNotFound {
+			return "no such host"
+		}
+		return dns.Err
+	}
+	var sys *os.SyscallError
+	if errors.As(err, &sys) {
+		return sys.Err.Error()
+	}
+	var op *net.OpError
+	if errors.As(err, &op) && op.Err != nil {
+		return op.Err.Error()
+	}
+	return err.Error()
+}
+
+var (
+	// editLineRe is the line a YAML parse error names: "yaml: line 4: ...".
+	editLineRe = regexp.MustCompile(`\bline (\d+)\b`)
+	// editFieldRe is the key a strict decode refuses.
+	editFieldRe = regexp.MustCompile(`unknown field "([^"]+)"`)
+)
+
+// problemLine is where the page marks a problem: the line a parse error
+// names, or the line of a key the decode refused. Zero when the message
+// names neither, so the page marks nothing rather than a guess.
+func problemLine(msg string, text []byte) int {
+	lines := strings.Split(string(text), "\n")
+	if m := editLineRe.FindStringSubmatch(msg); m != nil {
+		if n, err := strconv.Atoi(m[1]); err == nil && n >= 1 && n <= len(lines) {
+			return n
+		}
+	}
+	if m := editFieldRe.FindStringSubmatch(msg); m != nil {
+		for i, line := range lines {
+			t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
+			if strings.HasPrefix(t, m[1]+":") || strings.HasPrefix(t, `"`+m[1]+`"`) {
+				return i + 1
+			}
+		}
+	}
+	return 0
+}
+
+// lineContaining is the first line holding s, zero when none does.
+func lineContaining(text []byte, s string) int {
+	for i, line := range strings.Split(string(text), "\n") {
+		if strings.Contains(line, s) {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// editSave is PUT /api/file. Written says whether the file changed; every
+// other field says why not, or what the re-read concluded.
+type editSave struct {
+	Written bool         `json:"written"`
+	ETag    string       `json:"etag,omitempty"`
+	Summary string       `json:"summary,omitempty"`
+	Reload  *editReload  `json:"reload,omitempty"`
+	Problem *editProblem `json:"problem,omitempty"`
+	// Stale: the file changed on disk after the page read it.
+	Stale bool   `json:"stale,omitempty"`
+	Error string `json:"error,omitempty"`
+	// Diff is what the save would have changed, for a person to apply
+	// where the file comes from.
+	Diff string `json:"diff,omitempty"`
+}
+
+// editReload is the forced re-read's outcome, in the reloader's vocabulary:
+// applied, restart, refused, unchanged or retry.
+type editReload struct {
+	Outcome string `json:"outcome"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// save checks the text again, writes it in one rename and runs the re-read
+// SIGHUP runs. The reloader's lock is held from the compare to the end of
+// the re-read, so the file watcher cannot read the file between the write
+// and the re-read, and nobody can write it between the compare and the
+// rename through this process.
+func (s *editServer) save(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Text string `json:"text"`
+		ETag string `json:"etag"`
+	}
+	if !decodeEditBody(w, r, &in) {
+		return
+	}
+	text := []byte(in.Text)
+
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	// Outside the reloader's lock: the check can take seconds (it proves
+	// an analyzer credential), and the heartbeat and the file watcher must
+	// not wait on it.
+	chk := s.check(r.Context(), text)
+	if chk.Problem != nil {
+		writeAdminJSON(w, http.StatusUnprocessableEntity, editSave{Problem: chk.Problem})
+		return
+	}
+
+	rl := s.rl
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if rl.planeOwned {
+		writeAdminJSON(w, http.StatusConflict, editSave{
+			Error: "the control plane owns this sidecar's configuration now; edit it in the web app"})
+		return
+	}
+	current, err := os.ReadFile(s.path)
+	if err != nil {
+		writeAdminJSON(w, http.StatusInternalServerError, editSave{Error: s.path + " cannot be read: " + errCause(err)})
+		return
+	}
+	if etagOf(current) != in.ETag {
+		writeAdminJSON(w, http.StatusPreconditionFailed, editSave{
+			Stale: true,
+			Diff:  unifiedDiff(s.path+" (on disk)", s.path+" (this page)", current, text),
+		})
+		return
+	}
+	if err := s.write(s.path, text); err != nil {
+		s.log.Warn("the config edit page could not write the config file; nothing was written",
+			"path", s.path, "error", err)
+		writeAdminJSON(w, http.StatusConflict, editSave{
+			Error: err.Error(),
+			Diff:  unifiedDiff(s.path, s.path+" (edited)", current, text),
+		})
+		return
+	}
+
+	s.log.Info("the config edit page saved the config file; re-reading it", "path", s.path)
+	out := rl.forceReadFile(s.log)
+	if path := strings.TrimSpace(rl.licenseFile().Value); path != "" {
+		rl.pollLicense(s.log, true)
+	}
+	reason := rl.lastReason
+	switch out {
+	case reloadApplied, reloadUnchanged:
+		reason = ""
+	case reloadRetry:
+		reason = "the saved file did not load; the sidecar keeps the running config and reads the file again on its next check"
+	}
+	writeAdminJSON(w, http.StatusOK, editSave{
+		Written: true,
+		ETag:    etagOf(text),
+		Summary: chk.Summary,
+		Reload:  &editReload{Outcome: out.String(), Reason: reason},
+	})
+}
+
+// writeFileAtomic replaces path with data in one rename: a reader, the file
+// watcher included, sees the old file or the new one, never a part. The new
+// file takes the old one's permissions. A symlink is followed, so the file
+// it names is replaced and the link stays.
+//
+// Every failure leaves the file as it was, and its message names the path
+// and the reason: the page shows it beside the download.
+func writeFileAtomic(path string, data []byte) error {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("%s cannot be read: %s", path, errCause(err))
+	}
+	st, err := os.Stat(target)
+	if err != nil {
+		return fmt.Errorf("%s cannot be read: %s", path, errCause(err))
+	}
+	dir := filepath.Dir(target)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(target)+".edit-*")
+	if err != nil {
+		return fmt.Errorf("%s cannot be written: its folder %s takes no new file (%s)", path, dir, errCause(err))
+	}
+	name := tmp.Name()
+	done := false
+	defer func() {
+		if !done {
+			_ = tmp.Close()
+			_ = os.Remove(name)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		return fmt.Errorf("%s cannot be written: %s", path, errCause(err))
+	}
+	if err := tmp.Chmod(st.Mode().Perm()); err != nil {
+		return fmt.Errorf("%s cannot be written: %s", path, errCause(err))
+	}
+	if err := tmp.Sync(); err != nil {
+		return fmt.Errorf("%s cannot be written: %s", path, errCause(err))
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("%s cannot be written: %s", path, errCause(err))
+	}
+	if err := os.Rename(name, target); err != nil {
+		return fmt.Errorf("%s cannot be written: %s", path, errCause(err))
+	}
+	done = true
+	return nil
+}

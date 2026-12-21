@@ -78,6 +78,8 @@ var (
 	sidecarCodecTestFlag  string
 	sidecarLoginFlag      bool
 	sidecarNoLoginFlag    bool
+	sidecarEditFlag       bool
+	sidecarEditListenFlag string
 	// sidecarFreeStandaloneFlag is hidden and internal (ENG-906): a headless
 	// install (Marketplace, a template) has nobody to approve a login code.
 	sidecarFreeStandaloneFlag bool
@@ -169,7 +171,17 @@ registering a new sidecar. A sidecar whose control plane entry says
 "load_from_disk" runs the listeners in its own config file and receives only
 its license; moving that entry either way reaches a running sidecar on its
 next check-in, which applies what a live process can change and logs what
-needs a restart.`,
+needs a restart.
+
+--edit serves a page that edits the config file this run reads, on
+` + daemon.EditListenDefault + ` or the address --edit-listen names. The log
+prints its link once. The link carries a token that changes at each start,
+and a request without it reads and writes nothing. Save checks the text
+and what only this host can check (each TLS file is readable, each upstream
+answers), writes the file in one rename and reloads it as SIGHUP does. If
+the file cannot be written, the page shows the diff and offers the new
+file as a download. A sidecar whose control plane owns its config refuses
+--edit.`,
 	Example: `  hoop start sidecar
   hoop start sidecar --login
   hoop start sidecar --no-login
@@ -178,6 +190,7 @@ needs a restart.`,
   hoop start sidecar --config config.yaml --license /etc/hoop-inspect/license.json
   hoop start sidecar --config config.yaml --validate
   hoop start sidecar --config config.yaml --validate --strict
+  hoop start sidecar --config config.yaml --edit
   HOOP_CONTROL_PLANE_URL=https://cp.example.com hoop start sidecar --token hsc_...`,
 	// A bad config is not a usage error, and dumping the flag list under one
 	// buries the message that says which field is wrong.
@@ -188,6 +201,12 @@ needs a restart.`,
 		// Read before anything starts, so a typo is a usage error and not a
 		// sidecar that came up in a format nobody asked for.
 		logFormat, err := sidecartui.ParseFormat(sidecarLogFormatFlag)
+		if err != nil {
+			cmd.SilenceUsage = false
+			return err
+		}
+
+		editOpt, err := sidecarEditOption(cmd)
 		if err != nil {
 			cmd.SilenceUsage = false
 			return err
@@ -351,6 +370,9 @@ needs a restart.`,
 			daemon.WithEntrypoint(analytics.EntrypointCLI),
 			daemon.WithDeprecatedAlias(cmd.CalledAs() == deprecatedSidecarAlias),
 			daemon.WithBootLog(bootLogFor(format, os.Stderr)),
+		}
+		if editOpt != nil {
+			setupOpts = append(setupOpts, editOpt)
 		}
 		if sidecarValidateFlag {
 			// A check, not a boot: report a plane that is down now, and
@@ -755,6 +777,33 @@ func sidecarBareInvocation(cmd *cobra.Command, args []string) bool {
 	cmd.Flags().VisitAll(seen)
 	cmd.InheritedFlags().VisitAll(seen)
 	return !changed
+}
+
+// sidecarEditOption reads --edit and --edit-listen. It returns no option
+// when --edit is not set, so the sidecar opens no edit listener. A run that
+// exits before the sidecar starts (--validate, --migrate, --codec-test)
+// would print a link that dies at once, so it refuses --edit.
+func sidecarEditOption(cmd *cobra.Command) (daemon.Option, error) {
+	if !sidecarEditFlag {
+		if cmd.Flags().Changed("edit-listen") {
+			return nil, errors.New("--edit-listen needs --edit")
+		}
+		return nil, nil
+	}
+	for _, f := range []string{"validate", "migrate", "codec-test"} {
+		if cmd.Flags().Changed(f) {
+			return nil, fmt.Errorf("--edit cannot be used with --%s: it exits before the edit page starts", f)
+		}
+	}
+	_, port, err := net.SplitHostPort(sidecarEditListenFlag)
+	if err == nil {
+		_, err = strconv.ParseUint(port, 10, 16)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("--edit-listen %q is not a host:port, such as %s", sidecarEditListenFlag,
+			daemon.EditListenDefault)
+	}
+	return daemon.WithConfigEditor(sidecarEditListenFlag), nil
 }
 
 // sidecarLoginRun is what decides whether a run logs in.
@@ -1193,6 +1242,11 @@ func init() {
 	startSidecarCmd.Flags().StringVar(&sidecarMigrateOutFlag, "migrate-out", "",
 		"File --migrate writes to instead of stdout; its extension picks the syntax, "+
 			"defaulting to the input's")
+	startSidecarCmd.Flags().BoolVar(&sidecarEditFlag, "edit", false,
+		"Serve a page that edits the config file and reloads it on save. The log prints its link, "+
+			"which carries a token new at each start")
+	startSidecarCmd.Flags().StringVar(&sidecarEditListenFlag, "edit-listen", daemon.EditListenDefault,
+		"The host:port of the --edit page")
 	startSidecarCmd.Flags().StringVar(&sidecarCodecTestFlag, "codec-test", "",
 		"Path to a codec plug-in module: run the ABI conformance checks over it and "+
 			"the fixture files given as arguments, print the report, and exit")

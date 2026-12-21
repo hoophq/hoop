@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Edit config · Sidecar</title>
+<style>
+/* Values copied from webapp_v2/src/theme.js: this page is served by the
+   sidecar binary and cannot load the web app's theme. */
+:root {
+  --text: #212529;
+  --dimmed: #60646c;
+  --faint: #6f747b;
+  --page: #fbfcfd;
+  --card: #ffffff;
+  --muted: #f2f4f6;
+  --strong: #ebedf0;
+  --border: #cdd1d6;
+  --border-subtle: #e4e6ea;
+  --divider: #ebedf0;
+  --indigo-0: #eaf1ff;
+  --indigo-6: #2c56db;
+  --indigo-7: #1d47c3;
+  --green-0: #e9fbf0;
+  --green-9: #0d5c33;
+  --amber-0: #fff8e1;
+  --amber-9: #7a5a00;
+  --red-0: #ffe9ea;
+  --red-7: #db0f0d;
+  --red-9: #ab0004;
+  --sans: 'Inter Variable', Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', system-ui, sans-serif;
+  --mono: 'JetBrains Mono Variable', 'JetBrains Mono', Menlo, Consolas, monospace;
+  --line: 20px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--page); color: var(--text); font: 14px/1.5 var(--sans); }
+code, .mono { font-family: var(--mono); font-size: 13px; }
+.bar { display: flex; align-items: center; gap: 12px; padding: 10px 24px; border-bottom: 1px solid var(--border-subtle); background: var(--card); }
+.bar .brand { font-weight: 600; }
+.bar .sep { color: var(--faint); }
+.bar .right { margin-left: auto; color: var(--dimmed); }
+main { max-width: 1280px; margin: 0 auto; padding: 32px 24px 24px; display: flex; flex-direction: column; gap: 24px; }
+.head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+h1 { font-size: 28px; line-height: 1.3; margin: 0 0 8px; font-weight: 700; }
+h2 { font-size: 16px; margin: 0; font-weight: 600; }
+h3 { font-size: 13px; margin: 0 0 4px; font-weight: 600; }
+p { margin: 0; }
+.dimmed { color: var(--dimmed); }
+.faint { color: var(--faint); }
+button { font: 600 14px/1 var(--sans); height: 40px; padding: 0 18px; border: 1px solid transparent; border-radius: 0; cursor: pointer; }
+button:focus-visible, textarea:focus-visible { outline: 2px solid var(--indigo-6); outline-offset: 2px; }
+.primary { background: var(--indigo-6); color: #fff; }
+.primary:hover:not(:disabled) { background: var(--indigo-7); }
+.primary:disabled { background: var(--strong); color: var(--faint); cursor: not-allowed; }
+.secondary { background: var(--card); color: var(--text); border-color: var(--border); }
+.secondary:hover { background: var(--muted); }
+.work { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
+.card { background: var(--card); border: 1px solid var(--border); }
+.editor { display: flex; flex-direction: column; }
+.code { position: relative; display: flex; height: 560px; overflow: hidden; }
+.gutter { margin: 0; padding: 12px 8px 12px 12px; min-width: 48px; text-align: right; color: var(--faint); background: var(--muted); border-right: 1px solid var(--border-subtle); font: 13px/var(--line) var(--mono); user-select: none; overflow: hidden; white-space: pre; }
+.gutter .err { color: var(--red-9); font-weight: 600; }
+.mark { position: absolute; left: 0; right: 0; z-index: 0; height: var(--line); background: var(--red-0); pointer-events: none; display: none; }
+.pane { position: relative; flex: 1; display: flex; min-width: 0; }
+textarea { flex: 1; z-index: 1; resize: none; border: 0; border-radius: 0; margin: 0; padding: 12px; font: 13px/var(--line) var(--mono); color: var(--text); background: transparent; white-space: pre; overflow: auto; tab-size: 2; position: relative; }
+.foot { display: flex; justify-content: space-between; padding: 6px 12px; border-top: 1px solid var(--border-subtle); color: var(--faint); font-size: 12px; }
+.checks { padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+.group { display: flex; flex-direction: column; gap: 8px; padding-top: 16px; border-top: 1px solid var(--divider); }
+.group:first-of-type { border-top: 0; padding-top: 0; }
+.rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.rows li { display: flex; flex-direction: column; gap: 2px; }
+.rows .what { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rows .why { font-size: 12px; color: var(--dimmed); padding-left: 2px; overflow-wrap: anywhere; }
+.badge { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 9999px; font: 600 11px/1 var(--sans); white-space: nowrap; }
+.ok { background: var(--green-0); color: var(--green-9); }
+.warn { background: var(--amber-0); color: var(--amber-9); }
+.bad { background: var(--red-0); color: var(--red-9); }
+.off { background: var(--strong); color: var(--dimmed); }
+.problem { color: var(--red-9); overflow-wrap: anywhere; }
+.alert { padding: 12px 16px; border: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: 12px; }
+.alert.ok { background: var(--green-0); border-color: var(--green-0); }
+.alert.warn { background: var(--amber-0); border-color: var(--amber-0); }
+.alert.bad { background: var(--red-0); border-color: var(--red-0); }
+.alert .title { font-weight: 600; color: var(--text); }
+.alert .body { color: var(--text); }
+.diff { color: var(--text); margin: 0; max-height: 320px; overflow: auto; background: var(--card); border: 1px solid var(--border-subtle); font: 12px/18px var(--mono); padding: 8px 0; }
+.diff span { display: block; padding: 0 12px; white-space: pre; }
+.diff .add { background: var(--green-0); }
+.diff .del { background: var(--red-0); }
+.diff .hunk { color: var(--faint); }
+.actions { display: flex; gap: 8px; }
+footer { color: var(--faint); font-size: 12px; }
+[hidden] { display: none !important; }
+@media (max-width: 900px) { .work { grid-template-columns: 1fr; } .head { flex-direction: column; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header class="bar">
+  <span class="brand">hoop</span><span class="sep">/</span><span>Sidecar</span>
+  <span class="badge off" id="version"></span>
+  <span class="right mono" id="where"></span>
+</header>
+<main>
+  <div class="head">
+    <div>
+      <h1>Edit config</h1>
+      <p class="dimmed">Edit <code id="path"></code>, the file this sidecar runs. Save writes it and reloads the sidecar.</p>
+    </div>
+    <button class="primary" id="save" disabled>Save and reload</button>
+  </div>
+
+  <div id="result" class="alert" role="status" hidden>
+    <p class="title" id="result-title"></p>
+    <p class="body" id="result-body"></p>
+    <pre class="diff" id="diff" hidden aria-label="Changes to the file"></pre>
+    <div class="actions" id="result-actions" hidden>
+      <button class="secondary" id="download">Download</button>
+    </div>
+  </div>
+
+  <div class="work">
+    <section class="card editor" aria-label="Config file">
+      <div class="code">
+        <pre class="gutter" id="gutter" aria-hidden="true"></pre>
+        <div class="pane">
+        <div class="mark" id="mark"></div>
+        <textarea id="text" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Config file text"></textarea>
+        </div>
+      </div>
+      <div class="foot"><span id="cursor">Ln 1, Col 1</span><span id="dirty"></span></div>
+    </section>
+
+    <aside class="card checks" aria-label="Checks">
+      <h2>Checks</h2>
+      <div class="group">
+        <h3>Config</h3>
+        <div id="config-check"><span class="badge off">Checking</span></div>
+      </div>
+      <div class="group">
+        <h3>On this host</h3>
+        <p class="dimmed">Checked by this sidecar after each change. A browser cannot check these.</p>
+        <ul class="rows" id="host"></ul>
+      </div>
+    </aside>
+  </div>
+
+  <footer>This page exists while the sidecar runs with --edit. Its link changes at each start.</footer>
+</main>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const text = $('text'), gutter = $('gutter'), mark = $('mark'), save = $('save');
+let file = null;      // what the sidecar last read or wrote: path, text, etag
+let check = null;     // the last check of the editor's text
+let checking = 0;     // sequence, so a slow answer never replaces a newer one
+let timer = 0;
+
+function el(tag, cls, txt) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (txt !== undefined) n.textContent = txt;
+  return n;
+}
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: 'no-store',
+  });
+  if (res.status === 401) {
+    expired();
+    throw new Error('unauthorized');
+  }
+  return { status: res.status, body: await res.json() };
+}
+
+function expired() {
+  save.disabled = true;
+  text.readOnly = true;
+  show('bad', 'This link is no longer valid.',
+    'Open the link from the sidecar log again. It changes each time the sidecar starts.');
+}
+
+function show(kind, title, body, diff, download) {
+  const r = $('result');
+  r.className = 'alert ' + kind;
+  $('result-title').textContent = title;
+  $('result-body').textContent = body || '';
+  $('result-body').hidden = !body;
+  const d = $('diff');
+  d.replaceChildren();
+  d.hidden = !diff;
+  for (const line of (diff || '').split('\n')) {
+    if (line === '') continue;
+    const cls = line.startsWith('@@') ? 'hunk' : line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : '';
+    d.append(el('span', cls, line));
+  }
+  $('result-actions').hidden = !download;
+  if (download) {
+    const btn = $('download');
+    btn.textContent = 'Download ' + download.name;
+    btn.onclick = () => {
+      const a = el('a');
+      a.href = URL.createObjectURL(new Blob([download.text], { type: 'application/octet-stream' }));
+      a.download = download.name;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    };
+  }
+  r.hidden = false;
+}
+
+function lines() {
+  const n = text.value.split('\n').length;
+  const bad = check && check.problem && check.problem.line;
+  gutter.replaceChildren();
+  for (let i = 1; i <= n; i++) {
+    gutter.append(i === bad ? el('span', 'err', '× ' + i) : document.createTextNode(String(i)), document.createTextNode('\n'));
+  }
+  placeMark();
+}
+
+function placeMark() {
+  const bad = check && check.problem && check.problem.line;
+  gutter.scrollTop = text.scrollTop;
+  if (!bad) { mark.style.display = 'none'; return; }
+  mark.style.display = 'block';
+  mark.style.top = (12 + (bad - 1) * 20 - text.scrollTop) + 'px';
+}
+
+function cursor() {
+  const before = text.value.slice(0, text.selectionStart).split('\n');
+  $('cursor').textContent = 'Ln ' + before.length + ', Col ' + (before[before.length - 1].length + 1);
+}
+
+function dirty() { return file && text.value !== file.text; }
+
+function renderCheck() {
+  const box = $('config-check');
+  box.replaceChildren();
+  const host = $('host');
+  host.replaceChildren();
+  if (!check) { box.append(el('span', 'badge off', 'Checking')); return; }
+  if (check.problem) {
+    const what = el('div', 'what');
+    what.append(el('span', 'badge bad', 'Problem'));
+    if (check.problem.line) what.append(el('span', 'faint', 'Line ' + check.problem.line));
+    box.append(what, el('p', 'problem', check.problem.message));
+  } else {
+    const what = el('div', 'what');
+    what.append(el('span', 'badge ok', 'Valid'), el('span', '', check.summary));
+    box.append(what);
+  }
+  const items = (check.tls || []).map((t) => {
+    const where = t.listener ? t.listener + ' · ' + t.field : t.field;
+    return {
+      badge: t.ok ? ['ok', 'Readable'] : ['bad', 'Not readable'],
+      name: t.path, why: t.ok ? where : where + ': ' + t.error,
+    };
+  }).concat((check.upstreams || []).map((u) => ({
+    badge: u.ok ? ['ok', 'Reachable'] : ['warn', 'Unreachable'],
+    name: u.address, why: u.ok ? u.listener + ' · ' + u.ms + ' ms' : u.listener + ': ' + u.error,
+  })));
+  if (!check.ran_host) {
+    host.append(el('li', 'faint', 'These run once the file loads.'));
+  } else if (!items.length) {
+    host.append(el('li', 'faint', 'This file names no TLS file and no upstream.'));
+  }
+  for (const it of items) {
+    const li = el('li');
+    const what = el('div', 'what');
+    what.append(el('span', 'badge ' + it.badge[0], it.badge[1]), el('span', 'mono', it.name));
+    li.append(what, el('span', 'why', it.why));
+    host.append(li);
+  }
+}
+
+function update() {
+  save.disabled = !dirty() || !check || !!check.problem || check.text !== text.value;
+  $('dirty').textContent = dirty() ? 'Modified' : 'Saved';
+  lines();
+  renderCheck();
+}
+
+async function runCheck() {
+  const seq = ++checking;
+  const body = text.value;
+  const res = await api('POST', '/api/check', { text: body });
+  if (seq !== checking) return;
+  check = Object.assign(res.body, { text: body });
+  update();
+}
+
+function schedule() {
+  check = null;
+  update();
+  clearTimeout(timer);
+  timer = setTimeout(() => runCheck().catch(() => {}), 700);
+}
+
+async function doSave() {
+  save.disabled = true;
+  const res = await api('PUT', '/api/file', { text: text.value, etag: file.etag });
+  const b = res.body;
+  if (b.written) {
+    file = { path: file.path, name: file.name, text: text.value, etag: b.etag };
+    const r = b.reload || {};
+    if (r.outcome === 'applied' || r.outcome === 'unchanged') {
+      show('ok', 'Saved ' + file.path + '. The sidecar applied it.', b.summary || '');
+    } else if (r.outcome === 'restart') {
+      show('warn', 'Saved ' + file.path + '. Restart the sidecar to apply it.', r.reason || '');
+    } else {
+      show('bad', 'Saved ' + file.path + ', but the sidecar kept the running config.', r.reason || '');
+    }
+  } else if (b.stale) {
+    show('warn', 'Not saved, nothing written. The file changed on disk after this page read it.',
+      'The diff shows what your text would change in the file on disk now. Copy your change, then reload this page to start from that file.',
+      b.diff);
+  } else if (b.problem) {
+    show('bad', 'Not saved, nothing written.', b.problem.message);
+    runCheck().catch(() => {});
+  } else if (b.diff) {
+    show('bad', 'Not saved, nothing written. ' + b.error + '.',
+      'Download the new file and apply it where this file comes from, such as its ConfigMap or Git.',
+      b.diff, { name: file.name, text: text.value });
+  } else {
+    show('bad', 'Not saved, nothing written.', b.error || '');
+  }
+  update();
+}
+
+text.addEventListener('input', () => { schedule(); cursor(); });
+text.addEventListener('scroll', placeMark);
+text.addEventListener('keyup', cursor);
+text.addEventListener('click', cursor);
+text.addEventListener('keydown', (e) => {
+  if (e.key === 'Tab' && !e.shiftKey) {
+    e.preventDefault();
+    text.setRangeText('  ', text.selectionStart, text.selectionEnd, 'end');
+    schedule();
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key === 's') {
+    e.preventDefault();
+    if (!save.disabled) doSave().catch(() => {});
+  }
+});
+save.addEventListener('click', () => doSave().catch(() => {}));
+window.addEventListener('beforeunload', (e) => { if (dirty()) e.preventDefault(); });
+
+(async () => {
+  // The link's token is in a cookie now; drop it from the address bar.
+  if (location.search) history.replaceState(null, '', '/');
+  const res = await api('GET', '/api/file');
+  if (res.status !== 200) {
+    text.readOnly = true;
+    show('bad', 'Failed to read the config file.', res.body.error || '');
+    return;
+  }
+  file = res.body;
+  $('path').textContent = file.path;
+  $('version').textContent = file.version;
+  $('where').textContent = location.host;
+  text.value = file.text;
+  update();
+  runCheck().catch(() => {});
+})().catch(() => {});
+</script>
+</body>
+</html>

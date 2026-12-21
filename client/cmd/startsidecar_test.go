@@ -383,3 +383,54 @@ func TestBootLogFollowsTheLogFormat(t *testing.T) {
 		}
 	}
 }
+
+func TestSidecarEditOption(t *testing.T) {
+	for _, tt := range []struct {
+		msg     string
+		args    []string
+		on      bool
+		wantErr string
+	}{
+		{msg: "no --edit opens no edit listener"},
+		{msg: "--edit takes the default address", args: []string{"--edit"}, on: true},
+		{msg: "--edit-listen names another address", args: []string{"--edit", "--edit-listen", "127.0.0.1:0"}, on: true},
+		{msg: "--edit-listen without --edit is a usage error", args: []string{"--edit-listen", "127.0.0.1:9095"},
+			wantErr: "--edit-listen needs --edit"},
+		{msg: "--edit with --validate exits before the page starts", args: []string{"--edit", "--validate"},
+			wantErr: "--edit cannot be used with --validate"},
+		{msg: "--edit with --migrate exits before the page starts", args: []string{"--edit", "--migrate"},
+			wantErr: "--edit cannot be used with --migrate"},
+		{msg: "--edit with --codec-test exits before the page starts", args: []string{"--edit", "--codec-test", "m.wasm"},
+			wantErr: "--edit cannot be used with --codec-test"},
+		{msg: "an address with no port is refused", args: []string{"--edit", "--edit-listen", "127.0.0.1"},
+			wantErr: "is not a host:port"},
+		{msg: "a port out of range is refused", args: []string{"--edit", "--edit-listen", "127.0.0.1:70000"},
+			wantErr: "is not a host:port"},
+	} {
+		t.Run(tt.msg, func(t *testing.T) {
+			t.Cleanup(func() { sidecarEditFlag, sidecarEditListenFlag = false, daemon.EditListenDefault })
+			cmd := &cobra.Command{Use: "sidecar"}
+			cmd.Flags().BoolVar(&sidecarEditFlag, "edit", false, "")
+			cmd.Flags().StringVar(&sidecarEditListenFlag, "edit-listen", daemon.EditListenDefault, "")
+			cmd.Flags().Bool("validate", false, "")
+			cmd.Flags().Bool("migrate", false, "")
+			cmd.Flags().String("codec-test", "", "")
+			if err := cmd.ParseFlags(tt.args); err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			opt, err := sidecarEditOption(cmd)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if (opt != nil) != tt.on {
+				t.Fatalf("option set = %v, want %v", opt != nil, tt.on)
+			}
+		})
+	}
+}

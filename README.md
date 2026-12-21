@@ -85,9 +85,12 @@ listeners:
 ```bash
 hoop start sidecar --config config.yaml --validate # check the config, then exit
 hoop start sidecar --config config.yaml           # start
+hoop start sidecar --config config.yaml --edit    # start, and edit the file in a local page
 ```
 
 The free plan runs logged in. On the first run the sidecar prints a link and a code; an admin approves the code in the web app at `https://use.hoop.dev` (or at `HOOP_CONTROL_PLANE_URL`), and the login is saved in `~/.hoop/sidecar/credentials.json`. A run with a license, a token or `--no-login` (which needs a license) does not log in. `hoop start sidecar --help` has the full rules.
+
+`--edit` serves a page on `127.0.0.1:9094` (`--edit-listen` moves it) that edits the config file, checks it on this host, and reloads it on save. The log prints its link, with a token that changes at each start. See the sidecar README, "Editing the config file in a page".
 
 Point your agent at `127.0.0.1:15432` instead of the database. Your agents change one thing: the port in their connection string. The sidecar runs next to your database, not in place of it.
 

@@ -128,6 +128,7 @@ type System struct {
 	AdminAPI        string
 	QueryAPI        bool
 	Watching        string
+	EditPage        string // the --edit page's link, which carries its token
 	Analytics       bool
 	SessionsSink    bool
 	Stopping        string
@@ -282,6 +283,8 @@ func (s *State) ApplyLog(r LogRecord) {
 		s.System.QueryAPI = true
 	case "watching the config file; a rule edit applies without a restart":
 		s.System.Watching = r.Get("path")
+	case "config edit page listening":
+		s.System.EditPage = r.Get("url")
 	case "usage analytics enabled":
 		s.System.Analytics = true
 	case "the control plane takes session events; sending them":

@@ -1,0 +1,619 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// testEditServer is the edit page over a standalone reloader, with a known
+// token, an upstream dial that answers at once, and its log in buf.
+func testEditServer(t *testing.T, raw string) (*editServer, string, string, *bytes.Buffer) {
+	t.Helper()
+	rl, path, buf := testFileReloader(t, raw)
+	ed := newEditServer(rl.running, rl, slog.New(slog.NewTextHandler(buf, nil)))
+	token, err := newEditToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed.want = sha256Sum(token)
+	ed.dial = func(context.Context, string, string) (net.Conn, error) {
+		c, s := net.Pipe()
+		_ = s.Close()
+		return c, nil
+	}
+	return ed, path, token, buf
+}
+
+func sha256Sum(s string) [32]byte { return sha256.Sum256([]byte(s)) }
+
+// call runs one request through the handler, the way a browser or curl
+// would reach it.
+func call(t *testing.T, h http.Handler, method, target, body string, hdr map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	var rd io.Reader
+	if body != "" {
+		rd = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, target, rd)
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func bearer(token string) map[string]string {
+	return map[string]string{"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+}
+
+func saveBody(t *testing.T, text, etag string) string {
+	t.Helper()
+	b, err := json.Marshal(map[string]string{"text": text, "etag": etag})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// YED-52: without a valid token, every route answers 401 and the file is
+// neither read nor written.
+func TestEditPageRefusesARequestWithoutTheToken(t *testing.T) {
+	ed, path, token, _ := testEditServer(t, reloadBase)
+	h := ed.handler()
+	edited := editJSON(t, reloadBase, `"drop table"`, `"truncate"`)
+
+	cases := []struct {
+		name, method, target, body string
+		hdr                        map[string]string
+	}{
+		{"page", "GET", "/", "", nil},
+		{"page, wrong token in the link", "GET", "/?token=" + strings.Repeat("0", 64), "", nil},
+		{"page, empty token in the link", "GET", "/?token=", "", nil},
+		{"file", "GET", "/api/file", "", nil},
+		{"check", "POST", "/api/check", `{"text":"{}"}`, map[string]string{"Content-Type": "application/json"}},
+		{"save", "PUT", "/api/file", saveBody(t, edited, etagOf([]byte(reloadBase))), map[string]string{"Content-Type": "application/json"}},
+		{"save, wrong bearer", "PUT", "/api/file", saveBody(t, edited, etagOf([]byte(reloadBase))), bearer(token[:63] + "x")},
+		{"save, wrong cookie", "PUT", "/api/file", saveBody(t, edited, etagOf([]byte(reloadBase))),
+			map[string]string{"Cookie": editCookie + "=" + token + "x", "Content-Type": "application/json"}},
+		{"a path that does not exist", "GET", "/nope", "", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := call(t, h, c.method, c.target, c.body, c.hdr)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401; body %q", rec.Code, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "drop table") {
+				t.Errorf("a 401 leaked the file: %q", rec.Body.String())
+			}
+			if rec.Header().Get("Set-Cookie") != "" {
+				t.Errorf("a 401 set a cookie: %q", rec.Header().Get("Set-Cookie"))
+			}
+		})
+	}
+	if got := readFile(t, path); got != reloadBase {
+		t.Errorf("a request without the token changed the file:\n%s", got)
+	}
+}
+
+// The link's first load trades the token for a cookie the page's own
+// requests carry: HttpOnly, so the page's script never holds it, and
+// SameSite=Strict, so a request another site starts never carries it.
+func TestEditPageLinkSetsAStrictCookie(t *testing.T) {
+	ed, _, token, _ := testEditServer(t, reloadBase)
+	h := ed.handler()
+
+	rec := call(t, h, "GET", "/?token="+token, "", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<title>") {
+		t.Fatalf("status = %d, want the page; body %.80q", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != editCookie || cookies[0].Value != token {
+		t.Fatalf("cookies = %+v, want %s with the token", cookies, editCookie)
+	}
+	c := cookies[0]
+	if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/" {
+		t.Errorf("cookie = %+v, want HttpOnly, SameSite=Strict, Path=/", c)
+	}
+	for _, hdr := range []string{"Cache-Control", "Referrer-Policy", "Content-Security-Policy", "X-Frame-Options"} {
+		if rec.Header().Get(hdr) == "" {
+			t.Errorf("the page answers without %s", hdr)
+		}
+	}
+
+	file := call(t, h, "GET", "/api/file", "", map[string]string{"Cookie": editCookie + "=" + token})
+	if file.Code != http.StatusOK {
+		t.Fatalf("GET /api/file with the cookie: status %d, body %s", file.Code, file.Body.String())
+	}
+	var doc editFileDoc
+	if err := json.Unmarshal(file.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Text != reloadBase || doc.ETag != etagOf([]byte(reloadBase)) || doc.Name != "config.json" {
+		t.Errorf("file = %+v, want the config file's text and etag", doc)
+	}
+}
+
+// YED-53: 32 random bytes, new at each start.
+func TestEditTokenIsThirtyTwoRandomBytes(t *testing.T) {
+	a, err := newEditToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := newEditToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := hex.DecodeString(a)
+	if err != nil || len(raw) != 32 {
+		t.Fatalf("token %q: %d bytes (%v), want 32", a, len(raw), err)
+	}
+	if a == b {
+		t.Error("two starts drew the same token")
+	}
+	ed := &editServer{want: sha256Sum(a)}
+	if !ed.match(a) || ed.match(b) || ed.match(a[:63]) || ed.match(a+"0") || ed.match("") {
+		t.Error("match accepts a token other than the one drawn")
+	}
+}
+
+// YED-54: a text with no problem is written in one rename and the sidecar
+// applies it as SIGHUP does: here a rule edit, so the lanes swap.
+func TestEditPageSaveWritesTheFileAndReloads(t *testing.T) {
+	ed, path, token, buf := testEditServer(t, reloadBase)
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	edited := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
+
+	rec := call(t, ed.handler(), "PUT", "/api/file", saveBody(t, edited, etagOf([]byte(reloadBase))), bearer(token))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var out editSave
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.Written || out.Reload == nil || out.Reload.Outcome != "applied" || out.ETag != etagOf([]byte(edited)) {
+		t.Fatalf("save = %+v, want written and applied", out)
+	}
+	if got := readFile(t, path); got != edited {
+		t.Errorf("file:\n%s\nwant the saved text", got)
+	}
+	if ed.rl.gen != 1 || ed.rl.view.Load().gen != 1 {
+		t.Errorf("generation = %d, want 1: the save did not reload; log:\n%s", ed.rl.gen, buf)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o640 {
+		t.Errorf("mode = %v, want the old file's 0640", st.Mode().Perm())
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("the folder holds %d entries, want the config file only: a temp file was left", len(entries))
+	}
+
+	// The next tick of the file watcher reads nothing new: the save
+	// recorded the stat it read.
+	before := buf.Len()
+	pollWith(ed.rl, buf)
+	if ed.rl.gen != 1 || strings.Contains(buf.String()[before:], "applied") {
+		t.Errorf("the next tick applied the saved file again:\n%s", buf.String()[before:])
+	}
+}
+
+// A save whose text the reloader cannot apply live says so: a new listener
+// address needs a restart, and the page shows the reason.
+func TestEditPageSaveReportsARestart(t *testing.T) {
+	ed, _, token, _ := testEditServer(t, reloadBase)
+	edited := editJSON(t, reloadBase, `"upstream": "h:5432"`, `"upstream": "h:5433"`)
+
+	rec := call(t, ed.handler(), "PUT", "/api/file", saveBody(t, edited, etagOf([]byte(reloadBase))), bearer(token))
+	var out editSave
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.Written || out.Reload == nil || out.Reload.Outcome != "restart" || out.Reload.Reason == "" {
+		t.Fatalf("save = %+v, want written, restart and a reason", out)
+	}
+}
+
+// A text with a problem is not written, and the page marks its line.
+func TestEditPageRefusesATextWithAProblem(t *testing.T) {
+	ed, path, token, _ := testEditServer(t, reloadBase)
+	broken := editJSON(t, reloadBase, `"log_level": "info"`, `"log_levl": "info"`)
+
+	rec := call(t, ed.handler(), "PUT", "/api/file", saveBody(t, broken, etagOf([]byte(reloadBase))), bearer(token))
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422; body %s", rec.Code, rec.Body.String())
+	}
+	var out editSave
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Written || out.Problem == nil || !strings.Contains(out.Problem.Message, "log_levl") {
+		t.Fatalf("save = %+v, want a problem naming the key", out)
+	}
+	if want := lineContaining([]byte(broken), `"log_levl"`); out.Problem.Line != want {
+		t.Errorf("problem line = %d, want %d", out.Problem.Line, want)
+	}
+	if got := readFile(t, path); got != reloadBase {
+		t.Errorf("a refused save changed the file:\n%s", got)
+	}
+}
+
+// A file edited on disk after the page read it is not overwritten.
+func TestEditPageRefusesAStaleSave(t *testing.T) {
+	ed, path, token, _ := testEditServer(t, reloadBase)
+	theirs := editJSON(t, reloadBase, `"drop table"`, `"drop database"`)
+	editFile(t, path, theirs)
+	mine := editJSON(t, reloadBase, `"drop table"`, `"truncate"`)
+
+	rec := call(t, ed.handler(), "PUT", "/api/file", saveBody(t, mine, etagOf([]byte(reloadBase))), bearer(token))
+	if rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("status = %d, want 412; body %s", rec.Code, rec.Body.String())
+	}
+	var out editSave
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Written || !out.Stale || !strings.Contains(out.Diff, `-      {"name": "r0", "type": "deny_words_list", "words": ["drop database"]}`) {
+		t.Fatalf("save = %+v, want stale with the diff against the file on disk", out)
+	}
+	if got := readFile(t, path); got != theirs {
+		t.Errorf("a stale save overwrote the edit on disk:\n%s", got)
+	}
+}
+
+// YED-56: a file the process cannot write is left as it was, and the answer
+// carries the diff the page shows beside the download.
+func TestEditPageShowsTheDiffWhenTheFileCannotBeWritten(t *testing.T) {
+	ed, path, token, _ := testEditServer(t, reloadBase)
+	ed.write = func(p string, _ []byte) error {
+		return errors.New(p + " cannot be written: read-only file system")
+	}
+	edited := editJSON(t, reloadBase, `"drop table"`, `"truncate"`)
+
+	rec := call(t, ed.handler(), "PUT", "/api/file", saveBody(t, edited, etagOf([]byte(reloadBase))), bearer(token))
+	var out editSave
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Written || !strings.Contains(out.Error, "read-only file system") {
+		t.Fatalf("save = %+v, want not written and the reason", out)
+	}
+	if !strings.Contains(out.Diff, `+      {"name": "r0", "type": "deny_words_list", "words": ["truncate"]}`) {
+		t.Errorf("diff does not show the change:\n%s", out.Diff)
+	}
+	if ed.rl.gen != 0 {
+		t.Error("a save that wrote nothing reloaded")
+	}
+	if got := readFile(t, path); got != reloadBase {
+		t.Errorf("the file changed:\n%s", got)
+	}
+}
+
+// The real write, on a folder that takes no new file. Root writes anyway,
+// so this case runs as an ordinary user only (CI).
+func TestWriteFileAtomicLeavesAReadOnlyFolderAsItWas(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only folder")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("a: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	err := writeFileAtomic(path, []byte("a: 2\n"))
+	if err == nil || !strings.Contains(err.Error(), path+" cannot be written") {
+		t.Fatalf("err = %v, want it to name the file", err)
+	}
+	if got := readFile(t, path); got != "a: 1\n" {
+		t.Errorf("file = %q, want it unchanged", got)
+	}
+}
+
+// A symlinked config file keeps its link: the file it names is replaced.
+func TestWriteFileAtomicFollowsASymlink(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real.yaml")
+	link := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(real, []byte("a: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+	if err := writeFileAtomic(link, []byte("a: 2\n")); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the link was replaced by a file (%v)", err)
+	}
+	if got := readFile(t, real); got != "a: 2\n" {
+		t.Errorf("target = %q, want the new text", got)
+	}
+}
+
+// YED-55: each TLS file is read and each upstream dialed on this host. An
+// unreadable TLS file is a problem, so the page keeps Save off; an
+// unreachable upstream is reported and does not block.
+func TestEditCheckRunsTheHostChecks(t *testing.T) {
+	ed, _, _, _ := testEditServer(t, reloadBase)
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, []byte("not read for content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(t.TempDir(), "absent.pem")
+	ed.dial = func(ctx context.Context, _, addr string) (net.Conn, error) {
+		if addr == "down:5432" {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		c, s := net.Pipe()
+		_ = s.Close()
+		return c, nil
+	}
+	ed.hostTimeout = 50 * time.Millisecond
+
+	twoLanes := `{
+  "listeners": [
+    {"name": "appdb", "protocol": "postgres", "listen": "127.0.0.1:15432", "upstream": "h:5432",
+     "upstream_tls": {"ca_file": "` + ca + `"}},
+    {"name": "billing", "protocol": "postgres", "listen": "127.0.0.1:15433", "upstream": "down:5432"}
+  ],
+  "audit": {"file": "-"}
+}`
+	got := ed.check(context.Background(), []byte(twoLanes))
+	if got.Problem != nil {
+		t.Fatalf("problem = %+v, want none", got.Problem)
+	}
+	if !got.RanHost || len(got.TLS) != 1 || !got.TLS[0].OK || got.TLS[0].Field != "upstream_tls.ca_file" || got.TLS[0].Listener != "appdb" {
+		t.Errorf("tls = %+v, want appdb's CA file readable", got.TLS)
+	}
+	if len(got.Upstreams) != 2 || !got.Upstreams[0].OK || got.Upstreams[1].OK ||
+		got.Upstreams[1].Error != "no answer within 0.05 s" {
+		t.Errorf("upstreams = %+v, want h:5432 reachable and down:5432 timed out", got.Upstreams)
+	}
+	if !strings.HasPrefix(got.Summary, "2 listeners · limits: ") {
+		t.Errorf("summary = %q", got.Summary)
+	}
+
+	unreadable := strings.Replace(twoLanes, ca, missing, 1)
+	got = ed.check(context.Background(), []byte(unreadable))
+	if got.Problem == nil || !strings.Contains(got.Problem.Message, "appdb: upstream_tls.ca_file "+missing+" cannot be read on this host") {
+		t.Fatalf("problem = %+v, want the unreadable CA file named", got.Problem)
+	}
+	if want := lineContaining([]byte(unreadable), missing); got.Problem.Line != want || want == 0 {
+		t.Errorf("problem line = %d, want %d", got.Problem.Line, want)
+	}
+}
+
+// A text that does not load has no files to check; the page says so rather
+// than showing an empty list as a pass.
+func TestEditCheckOfATextThatDoesNotLoad(t *testing.T) {
+	ed, _, _, _ := testEditServer(t, reloadBase)
+	got := ed.check(context.Background(), []byte(`{"listeners": [`))
+	if got.Problem == nil || got.RanHost || got.TLS == nil || got.Upstreams == nil {
+		t.Fatalf("check = %+v, want a problem, no host checks and empty lists", got)
+	}
+}
+
+// YED-50: the link the log prints carries the token and names an address a
+// browser on this host opens.
+func TestEditServeLogsTheLinkAndServesIt(t *testing.T) {
+	ed, _, _, _ := testEditServer(t, reloadBase)
+	buf := &lockedBuffer{}
+	ed.log = slog.New(slog.NewTextHandler(buf, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- ed.serve(ctx, "127.0.0.1:0") }()
+
+	var link string
+	deadline := time.Now().Add(5 * time.Second)
+	for link == "" && time.Now().Before(deadline) {
+		for _, line := range strings.Split(buf.String(), "\n") {
+			if i := strings.Index(line, `url="http://127.0.0.1:`); i >= 0 && strings.Contains(line, "config edit page listening") {
+				link = strings.SplitN(line[i+len(`url="`):], `"`, 2)[0]
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if link == "" {
+		cancel()
+		t.Fatalf("no link logged:\n%s", buf)
+	}
+	if strings.Contains(buf.String(), "travel in plain HTTP") {
+		t.Errorf("a loopback listener warned about plain HTTP:\n%s", buf)
+	}
+	resp, err := http.Get(link)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET %s = %d, want 200", link, resp.StatusCode)
+	}
+	bare := link[:strings.Index(link, "?")]
+	resp, err = http.Get(bare)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("GET %s without the token = %d, want 401", bare, resp.StatusCode)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("serve returned %v after the context ended", err)
+	}
+}
+
+// A port another process holds stops the page with an error, which Run
+// turns into a stop: a link that never answers is worse.
+func TestEditServeFailsOnABusyPort(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ed, _, _, _ := testEditServer(t, reloadBase)
+	if err := ed.serve(context.Background(), ln.Addr().String()); err == nil {
+		t.Fatal("serve bound a port another listener holds")
+	}
+}
+
+func TestEditLinkAndLoopback(t *testing.T) {
+	for _, c := range []struct {
+		bound, link string
+		loopback    bool
+	}{
+		{"127.0.0.1:9094", "http://127.0.0.1:9094/?token=t", true},
+		{"[::1]:9094", "http://[::1]:9094/?token=t", true},
+		{"0.0.0.0:9094", "http://127.0.0.1:9094/?token=t", false},
+		{"[::]:9094", "http://127.0.0.1:9094/?token=t", false},
+		{"10.0.0.5:9094", "http://10.0.0.5:9094/?token=t", false},
+	} {
+		if got := editLink(c.bound, "t"); got != c.link {
+			t.Errorf("editLink(%s) = %s, want %s", c.bound, got, c.link)
+		}
+		if got := isLoopbackAddr(c.bound); got != c.loopback {
+			t.Errorf("isLoopbackAddr(%s) = %v, want %v", c.bound, got, c.loopback)
+		}
+	}
+}
+
+// YED-51 and the refusals: the page is off unless the option is set, and
+// the option is refused where the page would edit a file that does not run.
+func TestConfigEditorOption(t *testing.T) {
+	path := writeConfig(t, reloadBase)
+	cfg, _, err := SetupWith(path, LoadConfig, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.editListen != "" {
+		t.Errorf("editListen = %q without the option, want off", cfg.editListen)
+	}
+	cfg, _, err = SetupWith(path, LoadConfig, nil, WithConfigEditor(EditListenDefault))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.editListen != EditListenDefault {
+		t.Errorf("editListen = %q, want %s", cfg.editListen, EditListenDefault)
+	}
+
+	if err := checkEditable(&Config{}); err == nil || !strings.Contains(err.Error(), "without one") {
+		t.Errorf("no config file: err = %v", err)
+	}
+	owned := &Config{configPath: path, cp: &controlPlane{url: "https://cp.example.com"}}
+	if err := checkEditable(owned); err == nil || !strings.Contains(err.Error(), "edit it in the web app") {
+		t.Errorf("a plane that owns the config: err = %v", err)
+	}
+	disk := &Config{configPath: path, cp: &controlPlane{url: "https://cp.example.com", diskMode: true}}
+	if err := checkEditable(disk); err != nil {
+		t.Errorf("a plane that delegates to the file: err = %v, want the page", err)
+	}
+}
+
+func TestProblemLine(t *testing.T) {
+	text := []byte("log_level: info\nlisteners:\n  - name: a\n    protocl: postgres\n")
+	for _, c := range []struct {
+		msg  string
+		want int
+	}{
+		{"parse yaml: yaml: line 3: mapping values are not allowed", 3},
+		{`config: json: unknown field "protocl"`, 4},
+		{"line 99: out of range", 0},
+		{"listener a: upstream is required", 0},
+	} {
+		if got := problemLine(c.msg, text); got != c.want {
+			t.Errorf("problemLine(%q) = %d, want %d", c.msg, got, c.want)
+		}
+	}
+}
+
+func TestUnifiedDiff(t *testing.T) {
+	a := "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\n"
+	b := "a\nb\nC\nd\ne\nf\ng\nh\ni\nj\nk\nl"
+	want := `--- old
++++ new
+@@ -1,6 +1,6 @@
+ a
+ b
+-c
++C
+ d
+ e
+ f
+@@ -9,3 +9,4 @@
+ i
+ j
+ k
++l
+\ No newline at end of file
+`
+	if got := unifiedDiff("old", "new", []byte(a), []byte(b)); got != want {
+		t.Errorf("diff:\n%s\nwant:\n%s", got, want)
+	}
+	if got := unifiedDiff("old", "new", []byte(a), []byte(a)); got != "" {
+		t.Errorf("diff of equal texts = %q, want empty", got)
+	}
+	if got := unifiedDiff("old", "new", nil, []byte("x\n")); got != "--- old\n+++ new\n@@ -0,0 +1 @@\n+x\n" {
+		t.Errorf("diff from empty = %q", got)
+	}
+}
+
+// lockedBuffer is a log sink a test reads while a server goroutine writes.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}

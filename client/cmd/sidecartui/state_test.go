@@ -326,3 +326,13 @@ func TestSelectionBackgroundSurvivesColors(t *testing.T) {
 		t.Fatalf("the selected row is %d wide, want the full 20", ansi.StringWidth(got))
 	}
 }
+
+func TestStateShowsTheEditPageLink(t *testing.T) {
+	s := NewState(time.Now())
+	feed(s, []string{
+		`{"time":"2026-10-05T12:00:00Z","level":"INFO","msg":"config edit page listening","listen":"127.0.0.1:9094","url":"http://127.0.0.1:9094/?token=abc","path":"/etc/hoop-inspect/config.yaml"}`,
+	})
+	if got := s.System.EditPage; got != "http://127.0.0.1:9094/?token=abc" {
+		t.Fatalf("edit page = %q, want the link from the log", got)
+	}
+}

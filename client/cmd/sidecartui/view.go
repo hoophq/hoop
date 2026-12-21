@@ -750,6 +750,7 @@ func (m model) systemView(w, h, off int) string {
 		{"admin api", on(sys.AdminAPI != "", sys.AdminAPI+stFaint.Render(" · /stats /config /metrics"))},
 		{"query api", on(sys.QueryAPI, sys.AdminAPI+" /api/sessions · /api/events · /api/stats")},
 		{"config watch", on(sys.Watching != "", sys.Watching+stFaint.Render(" · edits apply live, SIGHUP to force"))},
+		{"edit page", on(sys.EditPage != "", sys.EditPage)},
 		{"analytics", on(sys.Analytics, "usage analytics enabled")},
 	}
 	for _, n := range m.notes {

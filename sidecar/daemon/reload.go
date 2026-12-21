@@ -554,15 +554,30 @@ func (r *reloader) hangup(log *slog.Logger) {
 		log.Info("SIGHUP ignored: this process was started without a config file")
 	default:
 		log.Info("SIGHUP received; re-reading the config file", "path", r.configPath)
-		// Forced: the dedupe is dropped so the document runs even when
-		// its bytes did not move.
-		r.lastHandled = nil
-		r.filePending = r.reloadFile(log) == reloadRetry || r.startFailed != ""
+		r.forceReadFile(log)
 	}
 	if path := strings.TrimSpace(r.licenseFile().Value); path != "" {
 		log.Info("SIGHUP received; re-reading the license file", "path", path)
 		r.pollLicense(log, true)
 	}
+}
+
+// forceReadFile is SIGHUP's re-read of the config file the process owns. The
+// edit page's save runs it too, so a save and a signal reach the same
+// outcome. The caller holds mu.
+func (r *reloader) forceReadFile(log *slog.Logger) reloadOutcome {
+	// The stat is taken before the read, so the next tick does not read the
+	// same bytes again. An edit that lands after the read moves the stat
+	// past this one, and that tick reads it.
+	if st, err := os.Stat(r.configPath); err == nil {
+		r.fileSize, r.fileMod = st.Size(), st.ModTime()
+	}
+	// Forced: the dedupe is dropped so the document runs even when its
+	// bytes did not move.
+	r.lastHandled = nil
+	out := r.reloadFile(log)
+	r.filePending = out == reloadRetry || r.startFailed != ""
+	return out
 }
 
 // pollFile is one tick: stat the file, read it when the stat moved or the
