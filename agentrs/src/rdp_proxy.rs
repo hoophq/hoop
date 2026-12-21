@@ -729,19 +729,39 @@ where
     }
 }
 
+/// The capability rewrite a guarded activation applies. `GuardConfig` is the
+/// implementation; tests drive [`intercept_guarded_capabilities`] with a fake.
+trait CapabilityPinner {
+    fn pin_server(&self, frame: &[u8]) -> Result<Option<Vec<u8>>>;
+    fn pin_client(&self, frame: &[u8]) -> Result<Option<Vec<u8>>>;
+}
+
+impl CapabilityPinner for crate::guard::GuardConfig {
+    fn pin_server(&self, frame: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.pin_server_capability_frame(frame)
+    }
+
+    fn pin_client(&self, frame: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.pin_client_capability_frame(frame)
+    }
+}
+
 /// Relays the guarded activation sequence until both capability-bearing PDUs
 /// have been losslessly rewritten: server Demand Active and client Confirm
 /// Active. Every post-Client-Info frame must remain valid X224/MCS while this
 /// runs; malformed input, unsupported/lossy capability encoding, or an
-/// unexpected Fast-Path update fails the guarded session closed.
-async fn intercept_guarded_capabilities<C, S>(
+/// unexpected Fast-Path update fails the guarded session closed. The gate
+/// does not exist yet, so a server Slow-Path graphics update also fails it
+/// closed (see [`reject_pre_gate_graphics`]).
+async fn intercept_guarded_capabilities<C, S, G>(
     client_framed: &mut ironrdp_tokio::TokioFramed<C>,
     server_framed: &mut ironrdp_tokio::TokioFramed<S>,
-    guard: &crate::guard::GuardConfig,
+    guard: &G,
 ) -> Result<()>
 where
     C: AsyncWrite + AsyncRead + Unpin + Send + Sync,
     S: AsyncWrite + AsyncRead + Unpin + Send + Sync,
+    G: CapabilityPinner,
 {
     const MAX_PDUS_PER_DIRECTION: usize = 128;
 
@@ -757,10 +777,12 @@ where
                 let (_, frame) =
                     server_read.context("read server PDU during capability intercept")?;
                 let patched = guard
-                    .pin_server_capability_frame(&frame)
+                    .pin_server(&frame)
                     .context("pin Server Demand Active")?;
                 if patched.is_some() {
                     server_pinned = true;
+                } else {
+                    reject_pre_gate_graphics(&frame)?;
                 }
                 client_framed
                     .write_all(patched.as_deref().unwrap_or(frame.as_ref()))
@@ -777,7 +799,7 @@ where
                 let (_, frame) =
                     client_read.context("read client PDU during capability intercept")?;
                 let patched = guard
-                    .pin_client_capability_frame(&frame)
+                    .pin_client(&frame)
                     .context("pin Client Confirm Active")?;
                 if patched.is_some() {
                     client_pinned = true;
@@ -800,6 +822,43 @@ where
             return Ok(());
         }
     }
+}
+
+/// MCS I/O channel of the Share Control stream. libhoop's capability pinning
+/// and gate use the same id.
+const IO_CHANNEL_ID: u16 = 1003;
+/// `TS_SHARECONTROLHEADER.pduType` low nibble of a Share Data PDU.
+const PDUTYPE_DATAPDU: u16 = 0x7;
+/// Offset of `TS_SHAREDATAHEADER.pduType2` in the Share Control payload:
+/// totalLength, pduType, pduSource (2 each), shareId (4), pad1, streamId (1
+/// each), uncompressedLength (2).
+const PDUTYPE2_OFFSET: usize = 14;
+const PDUTYPE2_UPDATE: u8 = 0x02;
+
+/// Fails a guarded activation closed on a server Slow-Path graphics update.
+///
+/// The gate rejects these once it runs, but it starts only after both
+/// capability PDUs are pinned. Until then this relay is the only check, and
+/// libhoop's pinning returns `None` for every valid non-Demand-Active frame.
+/// The match reads the raw header fields a client acts on, not a full decode,
+/// so a nonstandard version or a compressed body still matches.
+fn reject_pre_gate_graphics(frame: &[u8]) -> Result<()> {
+    let outer: x224::X224<mcs::McsMessage<'_>> =
+        ironrdp_core::decode(frame).context("decode server X224/MCS activation frame")?;
+    let mcs::McsMessage::SendDataIndication(data) = outer.0 else {
+        return Ok(());
+    };
+    if data.channel_id != IO_CHANNEL_ID {
+        return Ok(());
+    }
+    let share = data.user_data.as_ref();
+    if share.len() > PDUTYPE2_OFFSET
+        && u16::from_le_bytes([share[2], share[3]]) & 0x0f == PDUTYPE_DATAPDU
+        && share[PDUTYPE2_OFFSET] == PDUTYPE2_UPDATE
+    {
+        anyhow::bail!("server sent a Slow-Path graphics update before the PII guard was active");
+    }
+    Ok(())
 }
 
 /// If `frame` is an `X224(SendDataRequest)` whose user data is a Client Info
@@ -1150,5 +1209,160 @@ mod perf_flags_tests {
             patch_client_info_frame(&frame).is_none(),
             "a frame whose trailing bytes can't be reproduced must NOT be patched"
         );
+    }
+}
+
+#[cfg(test)]
+mod capability_intercept_tests {
+    use super::*;
+    use std::borrow::Cow;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
+
+    /// Pins exactly the two frames it is given, as libhoop pins the real
+    /// Demand Active and Confirm Active, and returns `None` for the rest.
+    struct FakePinner {
+        demand_active: Vec<u8>,
+        confirm_active: Vec<u8>,
+    }
+
+    impl CapabilityPinner for FakePinner {
+        fn pin_server(&self, frame: &[u8]) -> Result<Option<Vec<u8>>> {
+            Ok((frame == self.demand_active).then(|| frame.to_vec()))
+        }
+
+        fn pin_client(&self, frame: &[u8]) -> Result<Option<Vec<u8>>> {
+            Ok((frame == self.confirm_active).then(|| frame.to_vec()))
+        }
+    }
+
+    fn server_frame(channel_id: u16, user_data: Vec<u8>) -> Vec<u8> {
+        let pdu = mcs::McsMessage::SendDataIndication(mcs::SendDataIndication {
+            initiator_id: 1002,
+            channel_id,
+            user_data: Cow::Owned(user_data),
+        });
+        ironrdp_core::encode_vec(&x224::X224(pdu)).unwrap()
+    }
+
+    fn client_frame(user_data: Vec<u8>) -> Vec<u8> {
+        let pdu = mcs::McsMessage::SendDataRequest(mcs::SendDataRequest {
+            initiator_id: 1007,
+            channel_id: IO_CHANNEL_ID,
+            user_data: Cow::Owned(user_data),
+        });
+        ironrdp_core::encode_vec(&x224::X224(pdu)).unwrap()
+    }
+
+    /// A Share Control header of `pdu_type` (protocol version 1) and a body.
+    fn share_control(pdu_type: u16, body: &[u8]) -> Vec<u8> {
+        let mut pdu = Vec::new();
+        pdu.extend_from_slice(&u16::try_from(6 + body.len()).unwrap().to_le_bytes());
+        pdu.extend_from_slice(&(0x10 | pdu_type).to_le_bytes());
+        pdu.extend_from_slice(&1002u16.to_le_bytes());
+        pdu.extend_from_slice(body);
+        pdu
+    }
+
+    /// A Share Data PDU of `pdu_type2`; `compressed_type` 0x20 is
+    /// PACKET_COMPRESSED.
+    fn share_data(pdu_type2: u8, compressed_type: u8) -> Vec<u8> {
+        let payload = [0x01, 0x00, 0x01, 0x00, 0xaa, 0xbb, 0xcc, 0xdd];
+        let mut body = Vec::new();
+        body.extend_from_slice(&0x0001_03eau32.to_le_bytes()); // shareId
+        body.extend_from_slice(&[0, 1]); // pad1, streamId
+        body.extend_from_slice(&u16::try_from(4 + payload.len()).unwrap().to_le_bytes());
+        body.extend_from_slice(&[pdu_type2, compressed_type]);
+        body.extend_from_slice(&0u16.to_le_bytes()); // compressedLength
+        body.extend_from_slice(&payload);
+        share_control(PDUTYPE_DATAPDU, &body)
+    }
+
+    struct Wire {
+        client_peer: DuplexStream,
+        server_peer: DuplexStream,
+        client: ironrdp_tokio::TokioFramed<DuplexStream>,
+        server: ironrdp_tokio::TokioFramed<DuplexStream>,
+    }
+
+    fn wire() -> Wire {
+        let (client_peer, client) = tokio::io::duplex(64 * 1024);
+        let (server_peer, server) = tokio::io::duplex(64 * 1024);
+        Wire {
+            client_peer,
+            server_peer,
+            client: ironrdp_tokio::TokioFramed::new(client),
+            server: ironrdp_tokio::TokioFramed::new(server),
+        }
+    }
+
+    fn pinner() -> FakePinner {
+        FakePinner {
+            demand_active: server_frame(IO_CHANNEL_ID, share_control(0x1, &[0x11; 12])),
+            confirm_active: client_frame(share_control(0x3, &[0x33; 12])),
+        }
+    }
+
+    /// Returns every byte relayed to a peer once the agent side is closed.
+    async fn relayed(mut peer: DuplexStream) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        peer.read_to_end(&mut bytes).await.unwrap();
+        bytes
+    }
+
+    #[tokio::test]
+    async fn slow_path_update_before_the_gate_fails_closed() {
+        // Plain, then compressed: pduType2 stays readable in both.
+        for compressed_type in [0x00, 0x20] {
+            let pinner = pinner();
+            let mut w = wire();
+            let update = server_frame(IO_CHANNEL_ID, share_data(PDUTYPE2_UPDATE, compressed_type));
+            w.server_peer.write_all(&pinner.demand_active).await.unwrap();
+            w.server_peer.write_all(&update).await.unwrap();
+            // The server then closes, so a relay that lets the update through
+            // ends on EOF instead of waiting for the client.
+            drop(w.server_peer);
+
+            let err = intercept_guarded_capabilities(&mut w.client, &mut w.server, &pinner)
+                .await
+                .expect_err("a Slow-Path update before the gate must end the session");
+            assert!(format!("{err:#}").contains("Slow-Path graphics update"), "{err:#}");
+
+            drop(w.client);
+            assert_eq!(
+                relayed(w.client_peer).await,
+                pinner.demand_active,
+                "no update bytes may reach the client"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn activation_relays_non_graphics_pdus_until_both_sides_are_pinned() {
+        let pinner = pinner();
+        let mut w = wire();
+        // A licensing PDU (SEC_LICENSE_PKT security header), a Monitor Layout
+        // Share Data PDU, and an update on a virtual channel, which the gate
+        // does not treat as Share Data either.
+        let licensing = server_frame(IO_CHANNEL_ID, vec![0x80, 0x00, 0x00, 0x00, 0xff, 0x03]);
+        let monitor_layout = server_frame(IO_CHANNEL_ID, share_data(0x37, 0x00));
+        let channel_data = server_frame(1004, share_data(PDUTYPE2_UPDATE, 0x00));
+        let server_sent = [
+            licensing.as_slice(),
+            monitor_layout.as_slice(),
+            channel_data.as_slice(),
+            pinner.demand_active.as_slice(),
+        ]
+        .concat();
+        w.server_peer.write_all(&server_sent).await.unwrap();
+        w.client_peer.write_all(&pinner.confirm_active).await.unwrap();
+
+        intercept_guarded_capabilities(&mut w.client, &mut w.server, &pinner)
+            .await
+            .expect("activation without graphics must complete");
+
+        drop(w.client);
+        drop(w.server);
+        assert_eq!(relayed(w.client_peer).await, server_sent);
+        assert_eq!(relayed(w.server_peer).await, pinner.confirm_active);
     }
 }
