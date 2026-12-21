@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Box, Group, Indicator, Title } from '@mantine/core'
 import { ChevronDown, Moon, PackagePlus, Play, Search, Sun, X } from 'lucide-react'
 import ActionIcon from '@/components/ActionIcon'
@@ -10,6 +11,46 @@ import classes from '../Runbooks.module.css'
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
 const RUN_SHORTCUT = isMac ? 'cmd + Enter' : 'ctrl + Enter'
+
+// As in CLJS: an icon that opens the field; the field closes on blur when empty.
+function SearchToggle({ value, onChange }) {
+  const [open, setOpen] = useState(false)
+  if (!open && !value) {
+    return (
+      <Tooltip label="Search runbooks">
+        <ActionIcon variant="subtle" color="gray" size="sm" aria-label="Search runbooks" onClick={() => setOpen(true)}>
+          <Search size={16} />
+        </ActionIcon>
+      </Tooltip>
+    )
+  }
+  return (
+    <Box w={240}>
+      <TextInput
+        autoFocus
+        size="xs"
+        aria-label="Search runbooks"
+        placeholder="Search runbooks"
+        value={value}
+        onChange={(e) => onChange(e.currentTarget.value)}
+        onBlur={() => setOpen(false)}
+        rightSectionWidth="var(--hoop-control-height-sm)"
+        rightSectionPointerEvents={value ? 'all' : 'none'}
+        rightSection={
+          value ? (
+            <Tooltip label="Clear search">
+              <ActionIcon variant="subtle" color="gray" size="xs" aria-label="Clear search" onClick={() => onChange('')}>
+                <X size={14} />
+              </ActionIcon>
+            </Tooltip>
+          ) : (
+            <Search size={16} aria-hidden />
+          )
+        }
+      />
+    </Box>
+  )
+}
 
 export default function Toolbar({
   role,
@@ -41,25 +82,7 @@ export default function Toolbar({
         </Button>
       </Group>
       <Group gap="sm" wrap="nowrap">
-        <Box w={240}>
-          <TextInput
-            size="xs"
-            aria-label="Search runbooks"
-            placeholder="Search runbooks"
-            leftSection={<Search size={14} />}
-            value={search}
-            onChange={(e) => onSearch(e.currentTarget.value)}
-            rightSection={
-              search ? (
-                <Tooltip label="Clear search">
-                  <ActionIcon variant="subtle" color="gray" size="xs" aria-label="Clear search" onClick={() => onSearch('')}>
-                    <X size={14} />
-                  </ActionIcon>
-                </Tooltip>
-              ) : null
-            }
-          />
-        </Box>
+        <SearchToggle value={search} onChange={onSearch} />
         <Tooltip label="Theme">
           <ActionIcon
             variant="subtle"
