@@ -73,6 +73,7 @@ with `<ByRuleTraffic>`. See `CLAUDE.md`, "Routing, gates and roles".
 | `/reviews`, `/reviews/:sessionId` | React | Placeholder (control plane page; `NotImplemented`) |
 | `/organization/users` | React | Done — with free-form groups |
 | `/sessions` | React (`experimental.sessions_react`, on by default; off → CLJS) | Done (DES-261) — source and verdict per row, filters in the URL. No ID search or Workflow filter yet |
+| `/runbooks` | React (`experimental.new_runbooks_runner`, off by default; off → CLJS) | Done (ENG-1313) — runner and Parallel Mode (`features/ParallelMode`); opens the React session details |
 | `/login` | React | Done |
 | `/register`, `/signup` | React | Redirect to `/setup` |
 | `/setup` | React | Done (first admin; `/login` once the instance has a user) |
@@ -163,7 +164,7 @@ with `<ByRuleTraffic>`. See `CLAUDE.md`, "Routing, gates and roles".
 /features/machine-identities/*   (decision gate vs React /ai-agents-identities)
 /integrations/authentication
 /client (SQL editor)
-/runbooks (runner)
+/runbooks (runner, with experimental.new_runbooks_runner off)
 ```
 
 `scripts/dev/check-cljs-routes.py` fails when CLJS names a bidi route that
