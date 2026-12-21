@@ -180,45 +180,56 @@ func syntaxLine(text []byte) int {
 	return tk.Position.Line
 }
 
-// unclosedFlow is the [ or { before tk that nothing in the text closes, nil
-// when there is none. A list left open fails at the token after it, often
-// on the next line; the line to fix is the one that opens it. A list that
-// is closed later failed inside, at tk.
+// unclosedFlow is the [ or { nearest before tk that nothing in the text
+// closes, nil when there is none. A list left open fails at the token after
+// it, often on the next line; the line to fix is the one that opens it. A
+// list that is closed later failed inside, at tk. A ] or } closes the
+// nearest open bracket of its own kind, so the } of a map does not close a
+// list left open inside it.
 func unclosedFlow(tk *goccytoken.Token) *goccytoken.Token {
-	depth := 0
-	for t := tk.Prev; t != nil; t = t.Prev {
-		switch t.Type {
-		case goccytoken.SequenceEndType, goccytoken.MappingEndType:
-			depth++
-		case goccytoken.SequenceStartType, goccytoken.MappingStartType:
-			if depth > 0 {
-				depth--
-				continue
-			}
-			if closedLater(t) {
-				return nil
-			}
-			return t
+	first := tk
+	for first.Prev != nil {
+		first = first.Prev
+	}
+	type opener struct {
+		t      *goccytoken.Token
+		before bool
+	}
+	var open []opener
+	var found *goccytoken.Token
+	leftOpen := func(o opener) {
+		if o.before && (found == nil || o.t.Position.Offset > found.Position.Offset) {
+			found = o.t
 		}
 	}
-	return nil
-}
-
-// closedLater is whether a ] or } after open closes it.
-func closedLater(open *goccytoken.Token) bool {
-	depth := 0
-	for t := open.Next; t != nil; t = t.Next {
+	before := true
+	for t := first; t != nil; t = t.Next {
+		if t == tk {
+			before = false
+		}
 		switch t.Type {
 		case goccytoken.SequenceStartType, goccytoken.MappingStartType:
-			depth++
+			open = append(open, opener{t, before})
 		case goccytoken.SequenceEndType, goccytoken.MappingEndType:
-			if depth == 0 {
-				return true
+			kind := goccytoken.SequenceStartType
+			if t.Type == goccytoken.MappingEndType {
+				kind = goccytoken.MappingStartType
 			}
-			depth--
+			for i := len(open) - 1; i >= 0; i-- {
+				if open[i].t.Type == kind {
+					for _, o := range open[i+1:] {
+						leftOpen(o)
+					}
+					open = open[:i]
+					break
+				}
+			}
 		}
 	}
-	return false
+	for _, o := range open {
+		leftOpen(o)
+	}
+	return found
 }
 
 // aliasLine is the line of the first alias *name, 0 when no alias is named

@@ -53,6 +53,10 @@ func TestProblemsPointAtTheLineToFix(t *testing.T) {
 			"listen: [\n      \"127.0.0.1:18080\",\n      \"x\" junk,\n    ]", 1), 7, ""},
 		{"a missing comma in a list on lines of its own", strings.Replace(twoListeners, "listen: 127.0.0.1:18080",
 			"listen: [\n      \"127.0.0.1:18080\"\n      \"x\",\n    ]", 1), 7, ""},
+		{"a list left open inside a map on lines of its own", strings.Replace(twoListeners, "listen: 127.0.0.1:18080",
+			"listen: {a: 1,\n      b: [\"x\", \"y\",\n      c: 2}", 1), 6, ""},
+		{"a map left open inside a list on lines of its own", strings.Replace(twoListeners, "listen: 127.0.0.1:18080",
+			"listen: [\n      {a: 1, b: 2,\n      c\n    ]", 1), 6, ""},
 		{"a bad key inside a map on lines of its own", strings.Replace(twoListeners, "listen: 127.0.0.1:18080",
 			"listen: {\n      a: 1,\n      : bad\n    }", 1), 7, ""},
 	} {
