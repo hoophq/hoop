@@ -14,6 +14,7 @@ import (
 	"github.com/hoophq/hoop/sidecar/audit"
 	"github.com/hoophq/hoop/sidecar/identity/token"
 	"github.com/hoophq/hoop/sidecar/proxy"
+	codecgrpc "github.com/hoophq/libhoop/v2/codec/grpc"
 )
 
 // This file turns a lane into a running server and keeps the one list of
@@ -242,6 +243,9 @@ type laneRuntime struct {
 	// tokens is the caller_token watcher's list; a lane's file joins it in
 	// launch and leaves it in stop.
 	tokens *tokenWatch
+	// inspectionBudget is the budget every grpc and spanner lane shares;
+	// nil is no bound.
+	inspectionBudget *codecgrpc.Budget
 
 	// ctx, wg and fail are the serve side. Run sets them before the first
 	// start: the context every Serve runs under, the group shutdown joins,
@@ -256,6 +260,7 @@ type laneRuntime struct {
 // place; the reloader publishes it to /config afterwards.
 func (rt *laneRuntime) build(ln *lane) (runningLane, error) {
 	ln.metrics = rt.tel.laneMetrics(ln.cfg.Protocol)
+	ln.inspectionBudget = rt.inspectionBudget
 	// One recorder per lane for the process's life: a reload swaps rules
 	// into the server built here, which keeps its recorder.
 	ln.telemetry = rt.otel.lane(ln.name, ln.cfg.Protocol)

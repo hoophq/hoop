@@ -1192,7 +1192,8 @@ memory limit to 90% of it, unless `GOMEMLIMIT` is set; with no limit, it sets
 none. The limit is the smallest cgroup memory limit visible between the
 process cgroup and the root of the cgroup mount that shows it. Set
 `max_conns` on every relay, grpc, spanner and ssh listener, at the sessions
-the memory limit allows.
+the memory limit allows. The grpc and spanner listeners also share an
+inspection budget: see "The inspection budget".
 
 | Load per sidecar (3 listeners) | CPU request / limit | Memory request / limit | `max_conns` per listener |
 |---|---|---|---|
@@ -4101,6 +4102,81 @@ refusal off.
   `grpc message refused: the lane cannot hold it for inspection`, with
   `method` and `direction`, `size` and `limit` for a byte-limit refusal,
   and `reason` (the message the client gets) always.
+
+**The inspection budget.** All grpc and spanner listeners of one sidecar
+share one budget: the bytes of the messages they hold at one time. A
+message takes its size from the budget before the lane reads it, and gives
+it back when the lane forwards it, or when the call ends.
+
+```yaml
+inspection_budget_bytes: 268435456   # 256 MiB; top level, not per listener
+```
+
+- Without the key, the budget is 50% of the container memory limit: the
+  cgroup limit the Go memory limit reads, found the same way. With no
+  container limit, there is no budget: the lanes fail open and hold
+  messages with no bound on the total, as before the budget. Zero is the
+  same as no key. A negative value is refused.
+- The budget counts the bytes of each message. To capture or mask a
+  message, the lane also decodes it, and a message of many small fields
+  can decode to 10 or more times its size. That memory is not in the
+  budget: size the container for it.
+- A message that does not fit waits for space, up to 30 seconds. The lane
+  does not read it while it waits, so HTTP/2 flow control slows the client
+  or upstream. Messages get space in the order they arrive, so a large
+  message that waits also delays the smaller messages behind it, up to 30
+  seconds. A large message is not starved by small ones.
+- A message that waits 30 seconds is refused like a message over the 16 MiB
+  limit: `RESOURCE_EXHAUSTED`, `x-hoop-denied: limit`, one violation under
+  rule `inspection-limit`. The message is
+  `message of N bytes waited 30s for the B-byte inspection budget`.
+- A message bigger than the whole budget is refused at once:
+  `message of N bytes exceeds the B-byte inspection budget`.
+- At most B / 256 KiB messages wait at one time, and never fewer than 16
+  (a 256 MiB budget: 1024). A message that would wait when that many
+  already wait is refused at once, the same way:
+  `message of N bytes refused: W messages already wait for the B-byte inspection budget`.
+- After the lane reads the header of a message, the rest must keep coming.
+  When no bytes come for 30 seconds, the message is stalled:
+  `message of N bytes stalled for 30s after M bytes`. The whole message
+  must also arrive within 30 seconds plus N at 64 KiB a second (16 MiB:
+  30 s + 256 s), or it is late:
+  `message of N bytes did not arrive in D: M bytes came`. Either way the
+  lane closes the call and gives back the space. A client's message is
+  refused like a message over the 16 MiB limit. An upstream's response
+  fails the call with `UNAVAILABLE` and the same message, with no
+  `x-hoop-denied` and no violation; the lane logs WARN
+  `grpc upstream response stopped` with `method` and `reason`. This
+  applies on every grpc and spanner listener, with or without a budget.
+  The lane allocates a message as its bytes arrive, not when the header
+  gives its size.
+- A call the client cancels stops its wait at once. It is not a violation
+  or a denial, the lane logs no warning, and no rule judges a status for
+  it. A call the lane refused or denied before the client cancels keeps
+  that refusal or denial.
+- With a budget, the lane gives each call (an HTTP/2 stream) a 64 KiB
+  receive window, and each client connection 100 calls at one time and a
+  window large enough for all of them. A call that waits keeps at most
+  64 KiB in the lane, and cannot take the window of a call on the same
+  connection that holds space. Each response from the upstream also has a
+  64 KiB window. The 64 KiB window limits one call to about 64 KiB per
+  round trip: about 6.4 MB/s at 10 ms, 64 KiB/s at 1 s. A gRPC client
+  queues the calls over 100 on one connection, or opens another
+  connection. Without a budget, the lane keeps Go's windows and their
+  throughput.
+- Memory the budget does not count, at most: the windows of the messages
+  that wait, 64 KiB each, so a quarter of the budget (1 MiB under a 4 MiB
+  budget); plus about 6.3 MiB per client connection (100 calls × 64 KiB)
+  and 64 KiB per call on each upstream connection, for bytes that arrive
+  while the lane forwards the message before them.
+- At start, the sidecar logs one INFO line, `grpc inspection budget`, with
+  `source` (`config`, `cgroup` or `none`), `bytes` and `wait`; from the
+  cgroup also `cgroup_limit_bytes`, `cgroup_file` and `percent`; with no
+  budget, `reason`. It logs WARN `grpc inspection budget not set` when it
+  cannot read the cgroup limit. With `GOMEMLIMIT` set, it also logs WARN
+  `cgroup memory limit file skipped` for each limit file it cannot read.
+- A change to the key needs a restart. A control plane serves it only to a
+  sidecar that reports `inspection_budget_bytes`.
 
 The Postgres codec is stateful because one `RowDescription` describes every
 `DataRow` after it, and those land in different TCP reads. That is why the
