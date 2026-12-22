@@ -60,9 +60,17 @@ var (
 )
 
 // sandboxRuleSecret matches a long literal given to a secret-named variable or
-// flag. Losing a deny or ask rule makes the sandbox less strict than the Mac,
-// so those stay behind only for this or sandboxSecretText.
+// flag. Losing a deny or ask rule would make the sandbox less strict than the
+// Mac, so one that matches this or sandboxSecretText is widened, not dropped.
 var sandboxRuleSecret = regexp.MustCompile(`(?i)((token|secret|passw(or)?d|api[_-]?key)[\w-]*=|-[\w-]*(token|secret|passw(or)?d|api[_-]?key)[\w-]* +)["']?[\w.~+=-][\w.~+/=-]{15,}`)
+
+var (
+	// sandboxLeadingEnv is one assignment in front of a command. Claude Code
+	// matches deny and ask rules past those, so a widened rule needs none.
+	sandboxLeadingEnv = regexp.MustCompile(`^\w+=("[^"\\]*"|'[^']*'|[^\s"'\\]*) +`)
+	sandboxProgram    = regexp.MustCompile(`^[\w./~][\w./~+-]*$`)
+	sandboxSubcommand = regexp.MustCompile(`^[A-Za-z][A-Za-z_-]*$`)
+)
 
 // sandboxSecretFile matches files never copied from ~/.claude, whatever
 // folder they sit in.
@@ -83,6 +91,8 @@ var sandboxSecretText = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY` +
 type sandboxDevConfig struct {
 	Copied  []string
 	Skipped []string
+	// Widened lists the deny and ask rules that replace ones with a secret.
+	Widened []string
 }
 
 func claudeUserDir() (string, error) {
@@ -115,13 +125,13 @@ func collectSandboxDevConfig(dst, workdir, notes string) (*sandboxDevConfig, err
 		if err := json.Unmarshal(raw, &local); err != nil {
 			res.Skipped = append(res.Skipped, "settings.json (not valid JSON)")
 		} else {
-			var dropped, unenforced []string
-			settings, dropped, unenforced = filterSandboxSettings(local)
+			var dropped []string
+			settings, dropped, res.Widened, err = filterSandboxSettings(local)
+			if err != nil {
+				return nil, err
+			}
 			if len(dropped) > 0 {
 				res.Skipped = append(res.Skipped, "settings.json keys "+strings.Join(dropped, ", ")+" (not known to be safe to copy)")
-			}
-			for _, rules := range unenforced {
-				res.Skipped = append(res.Skipped, "settings.json "+rules+" may hold a secret and DO NOT APPLY in the sandbox")
 			}
 			res.Copied = append(res.Copied, "settings.json")
 		}
@@ -242,9 +252,8 @@ func writeJSONFile(path string, v any) error {
 }
 
 // filterSandboxSettings returns the settings that are safe to copy, and the
-// names, never the values, of the ones left out. unenforced names the deny and
-// ask rules left out.
-func filterSandboxSettings(local map[string]any) (out map[string]any, dropped, unenforced []string) {
+// names, never the values, of the ones left out.
+func filterSandboxSettings(local map[string]any) (out map[string]any, dropped, widened []string, err error) {
 	out = map[string]any{}
 	for k, v := range local {
 		section, isMap := v.(map[string]any)
@@ -261,7 +270,10 @@ func filterSandboxSettings(local map[string]any) (out map[string]any, dropped, u
 			out[k] = env
 		case k == "permissions" && isMap:
 			var lost []string
-			out[k], lost, unenforced = filterSandboxPermissions(section)
+			out[k], lost, widened, err = filterSandboxPermissions(section)
+			if err != nil {
+				return nil, nil, nil, err
+			}
 			dropped = append(dropped, lost...)
 		case slices.Contains(sandboxSettingsKeys, k) && isFlatJSON(v):
 			out[k] = v
@@ -270,41 +282,47 @@ func filterSandboxSettings(local map[string]any) (out map[string]any, dropped, u
 		}
 	}
 	slices.Sort(dropped)
-	return out, dropped, unenforced
+	return out, dropped, widened, nil
 }
 
-func filterSandboxPermissions(local map[string]any) (out map[string]any, dropped, unenforced []string) {
+func filterSandboxPermissions(local map[string]any) (out map[string]any, dropped, widened []string, err error) {
 	out = map[string]any{}
 	for k, v := range local {
 		switch k {
-		case "allow", "ask", "deny":
-			rules, ok := v.([]any)
-			if !ok && v != nil {
-				rules = []any{v}
-			}
+		case "allow":
+			rules, _ := v.([]any)
 			kept := []any{}
 			for _, r := range rules {
-				rule, isText := r.(string)
-				safe := isText && !sandboxSecretText.MatchString(rule) && !sandboxRuleSecret.MatchString(rule)
-				if k == "allow" {
-					safe = safe && (sandboxPlainRule.MatchString(rule) ||
-						sandboxCommandRule.MatchString(rule) && !sandboxFlagValue.MatchString(rule))
-				}
-				if safe {
+				rule, _ := r.(string)
+				if !holdsSandboxSecret(rule) && (sandboxPlainRule.MatchString(rule) ||
+					sandboxCommandRule.MatchString(rule) && !sandboxFlagValue.MatchString(rule)) {
 					kept = append(kept, rule)
 				}
 			}
 			out[k] = kept
-			n := len(rules) - len(kept)
-			if n == 0 {
-				continue
+			if n := len(rules) - len(kept); n > 0 {
+				dropped = append(dropped, fmt.Sprintf("permissions.allow (%s)", plural(n, "rule", "rules")))
 			}
-			lost := fmt.Sprintf("permissions.%s (%s)", k, plural(n, "rule", "rules"))
-			if k == "allow" {
-				dropped = append(dropped, lost)
-			} else {
-				unenforced = append(unenforced, lost)
+		case "ask", "deny":
+			rules, ok := v.([]any)
+			if !ok && v != nil {
+				return nil, nil, nil, fmt.Errorf("settings.json: permissions.%s is not a list: fix it and run again", k)
 			}
+			kept := []any{}
+			for i, r := range rules {
+				rule, ok := r.(string)
+				if !ok {
+					return nil, nil, nil, fmt.Errorf("settings.json: permissions.%s rule %d is not text: fix it and run again", k, i+1)
+				}
+				if holdsSandboxSecret(rule) {
+					if rule, ok = widenSandboxRule(rule); !ok {
+						return nil, nil, nil, fmt.Errorf("settings.json: permissions.%s rule %d holds a secret, and hoop cannot make a rule without it: take the secret out of that rule and run again", k, i+1)
+					}
+					widened = append(widened, "permissions."+k+" "+rule)
+				}
+				kept = append(kept, rule)
+			}
+			out[k] = kept
 		case "defaultMode", "disableBypassPermissionsMode", "disableAutoMode", "blockWritesOutsideWorkingDirectories":
 			if isJSONScalar(v) {
 				out[k] = v
@@ -315,8 +333,35 @@ func filterSandboxPermissions(local map[string]any) (out map[string]any, dropped
 			dropped = append(dropped, "permissions."+k)
 		}
 	}
-	slices.Sort(unenforced)
-	return out, dropped, unenforced
+	slices.Sort(widened)
+	return out, dropped, slices.Compact(widened), nil
+}
+
+func holdsSandboxSecret(s string) bool {
+	return sandboxSecretText.MatchString(s) || sandboxRuleSecret.MatchString(s)
+}
+
+// widenSandboxRule keeps the program and the plain subcommands in front of the
+// secret: Bash(curl -H "Authorization: ...") becomes Bash(curl:*). It reports
+// false when no program is left to name.
+func widenSandboxRule(rule string) (string, bool) {
+	tool, body, _ := strings.Cut(rule, "(")
+	if tool != "Bash" && tool != "PowerShell" {
+		return "", false
+	}
+	body = strings.TrimSuffix(body, ")")
+	for loc := sandboxLeadingEnv.FindStringIndex(body); loc != nil; loc = sandboxLeadingEnv.FindStringIndex(body) {
+		body = body[loc[1]:]
+	}
+	prefix, plain := "", sandboxProgram
+	for word := range strings.SplitSeq(body, " ") {
+		next := strings.TrimPrefix(prefix+" "+word, " ")
+		if !plain.MatchString(word) || holdsSandboxSecret(next) {
+			break
+		}
+		prefix, plain = next, sandboxSubcommand
+	}
+	return tool + "(" + prefix + ":*)", prefix != ""
 }
 
 func isJSONScalar(v any) bool {

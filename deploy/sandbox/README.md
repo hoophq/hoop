@@ -131,13 +131,15 @@ What a new sandbox gets from your folder:
 | `~/.claude/settings.json`: known safe keys, such as `model` and `permissions` | Every other key, including `mcpServers`, hooks, helpers and plugins |
 | Known Claude Code `env` settings, such as `ANTHROPIC_MODEL` | Every other `env` name |
 | `allow` rules on tools, paths and plain commands | `allow` rules on commands with a digit, quote, assignment, URL or flag value |
-| `deny` and `ask` rules | `deny` and `ask` rules that hold a token; hoop says that they do not apply in the sandbox |
+| `deny` and `ask` rules | The token in a `deny` or `ask` rule |
 | `~/.claude/CLAUDE.md`, skills, agents, commands | Files there with a secret-looking name, a token in the text, or `mcpServers` |
 | From `~/.claude.json`: theme, editor mode, verbose, auto-update and notification settings | The rest of `~/.claude.json`, including `mcpServers` |
 
 The scan of file text finds known token formats, not every secret: keep secrets out of `CLAUDE.md`, skills, agents and commands.
 
-hoop lists what it did not copy, by name and never by value. A submodule with uncommitted changes stops the run.
+A `deny` or `ask` rule with a token becomes a wider rule without it, for example `Bash(curl:*)`. The run stops when the rule names no command to keep.
+
+hoop lists what it did not copy or made wider, and never prints a token. A submodule with uncommitted changes stops the run.
 
 ## Masking of model traffic
 

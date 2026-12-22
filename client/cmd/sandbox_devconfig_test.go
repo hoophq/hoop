@@ -14,8 +14,8 @@ import (
 // output and of the report proves that none got through.
 const fakeSecret = "FAKEfake0123456789abcd"
 
-// collectTestDevConfig runs the copy on a temporary HOME holding files.
-func collectTestDevConfig(t *testing.T, files map[string]string) (string, *sandboxDevConfig) {
+// writeTestHome points HOME at a temporary folder holding files.
+func writeTestHome(t *testing.T, files map[string]string) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -33,6 +33,12 @@ func collectTestDevConfig(t *testing.T, files map[string]string) (string, *sandb
 			t.Fatal(err)
 		}
 	}
+}
+
+// collectTestDevConfig runs the copy on a temporary HOME holding files.
+func collectTestDevConfig(t *testing.T, files map[string]string) (string, *sandboxDevConfig) {
+	t.Helper()
+	writeTestHome(t, files)
 	dst := filepath.Join(t.TempDir(), "claude")
 	res, err := collectSandboxDevConfig(dst, "/workspace/r", "# notes\n")
 	if err != nil {
@@ -51,7 +57,7 @@ func collectTestDevConfig(t *testing.T, files map[string]string) (string, *sandb
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report := strings.Join(res.Skipped, "; "); strings.Contains(report, fakeSecret) {
+	if report := strings.Join(append(res.Skipped, res.Widened...), "; "); strings.Contains(report, fakeSecret) {
 		t.Errorf("the report holds a secret: %s", report)
 	}
 	return dst, res
@@ -142,7 +148,7 @@ func TestSandboxDevConfigPermissionRules(t *testing.T) {
 	}
 }
 
-func TestSandboxDevConfigKeepsDenyAndAskRules(t *testing.T) {
+func TestSandboxDevConfigWidensDenyAndAskRules(t *testing.T) {
 	// The allow filter refuses all of these but the kubectl one.
 	strict := []any{
 		"Bash(curl https://example.com/*)", `Bash(git commit -m "wip")`, "Bash(chmod 777 *)",
@@ -152,32 +158,72 @@ func TestSandboxDevConfigKeepsDenyAndAskRules(t *testing.T) {
 	secret := []any{
 		`Bash(curl -H "Authorization: Bearer ` + fakeSecret + `" *)`,
 		"Bash(PGPASSWORD=" + fakeSecret + " psql *)",
-		"Bash(deploy --token " + fakeSecret + ")",
+		`Bash(A="x y" GITHUB_TOKEN='` + fakeSecret + `' python3 run *)`,
+		"Bash(deploy prod --token " + fakeSecret + ")",
 		"Bash(deploy --api-key=" + fakeSecret + ")",
 		"Bash(git clone https://u:" + fakeSecret + "@h *)",
+		"Bash(gh auth ghp_" + fakeSecret + ")",
+		"PowerShell(Connect-It -Token " + fakeSecret + ")",
+	}
+	wide := []any{
+		"Bash(curl:*)", "Bash(psql:*)", "Bash(python3 run:*)", "Bash(deploy prod:*)",
+		"Bash(deploy:*)", "Bash(git clone:*)", "Bash(gh auth:*)", "PowerShell(Connect-It:*)",
 	}
 	raw, err := json.Marshal(map[string]any{"permissions": map[string]any{
 		"allow": strict,
 		"deny":  append(slices.Clone(strict), secret...),
-		"ask":   append(slices.Clone(strict), secret[0]),
+		"ask":   append(slices.Clone(strict), secret...),
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	dst, res := collectTestDevConfig(t, map[string]string{".claude/settings.json": string(raw)})
 	perms, _ := readTestJSON(t, filepath.Join(dst, "settings.json"))["permissions"].(map[string]any)
+	want := append(slices.Clone(strict), wide...)
 	for _, k := range []string{"deny", "ask"} {
-		if got, _ := perms[k].([]any); !slices.Equal(got, strict) {
-			t.Errorf("%s = %v, want %v", k, got, strict)
+		if got, _ := perms[k].([]any); !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", k, got, want)
+		}
+		for _, rule := range wide {
+			if !slices.Contains(res.Widened, "permissions."+k+" "+rule.(string)) {
+				t.Errorf("%s %s is not reported: %q", k, rule, res.Widened)
+			}
 		}
 	}
-	want := []string{
-		"settings.json keys permissions.allow (6 rules) (not known to be safe to copy)",
-		"settings.json permissions.ask (1 rule) may hold a secret and DO NOT APPLY in the sandbox",
-		"settings.json permissions.deny (5 rules) may hold a secret and DO NOT APPLY in the sandbox",
-	}
-	if !slices.Equal(res.Skipped, want) {
+	if want := []string{"settings.json keys permissions.allow (6 rules) (not known to be safe to copy)"}; !slices.Equal(res.Skipped, want) {
 		t.Errorf("skipped = %q, want %q", res.Skipped, want)
+	}
+}
+
+func TestSandboxDevConfigStopsOnARuleItCannotWiden(t *testing.T) {
+	for name, rule := range map[string]any{
+		"first word":         "Bash(ghp_" + fakeSecret + " *)",
+		"only an assignment": "Bash(TOKEN=" + fakeSecret + ")",
+		"escaped quote":      `Bash(TOKEN="a\" b ghp_` + fakeSecret + `" psql *)`,
+		"wildcard":           "Bash(* --token " + fakeSecret + ")",
+		"not a command":      "WebFetch(https://u:" + fakeSecret + "@h)",
+		"not text":           map[string]any{"x": fakeSecret},
+	} {
+		for _, k := range []string{"deny", "ask"} {
+			t.Run(name+" "+k, func(t *testing.T) {
+				raw, err := json.Marshal(map[string]any{"permissions": map[string]any{k: []any{"Bash(ls)", rule}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeTestHome(t, map[string]string{".claude/settings.json": string(raw)})
+				dst := filepath.Join(t.TempDir(), "claude")
+				_, err = collectSandboxDevConfig(dst, "/workspace/r", "")
+				if err == nil {
+					t.Fatal("the run did not stop")
+				}
+				if msg := err.Error(); !strings.Contains(msg, "permissions."+k+" rule 2") || strings.Contains(msg, fakeSecret) {
+					t.Errorf("error = %s", msg)
+				}
+				if _, err := os.Stat(filepath.Join(dst, "settings.json")); err == nil {
+					t.Error("settings.json written")
+				}
+			})
+		}
 	}
 }
 
