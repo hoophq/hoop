@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -46,7 +47,7 @@ func systemdQuote(s string) string {
 	return strconv.Quote(strings.ReplaceAll(s, "%", "%%"))
 }
 
-func renderSandboxServiceUnit(description, exe string, args []string, after []string, logFile string, oneshot bool) string {
+func renderSandboxServiceUnit(description, exe string, args []string, after []string, logFile string, once bool) string {
 	var b strings.Builder
 	b.WriteString("# Written by `hoop sandbox host init`. Changes are overwritten.\n[Unit]\n")
 	fmt.Fprintf(&b, "Description=%s\n", description)
@@ -58,8 +59,9 @@ func renderSandboxServiceUnit(description, exe string, args []string, after []st
 	for _, a := range args {
 		cmdline = append(cmdline, systemdQuote(a))
 	}
-	if oneshot {
-		b.WriteString("Type=oneshot\n")
+	if once {
+		// Not Type=oneshot: the boot would wait until the command ends.
+		b.WriteString("Type=exec\n")
 	} else {
 		b.WriteString("Restart=always\nRestartSec=3\n")
 	}
@@ -91,7 +93,7 @@ func sandboxHostUnits(paths localSandboxPaths, cfg sandboxHostConfig, exe string
 		},
 		{
 			Name: sandboxUnitResume,
-			Text: renderSandboxServiceUnit("Hoop sandbox host: restart sandboxes after a reboot", exe, []string{"sandbox", "host", "resume"},
+			Text: renderSandboxServiceUnit("Hoop sandbox host: recover sandboxes after a restart", exe, []string{"sandbox", "host", "resume"},
 				[]string{svc(sandboxUnitGateway)}, filepath.Join(paths.LogsDir, "resume.log"), true),
 		},
 	}
@@ -247,7 +249,13 @@ func installSandboxHostUnits(ctx context.Context, paths localSandboxPaths, units
 			return restarted, fmt.Errorf("enable %s: %w: %s", svc, err, out)
 		}
 		if u.Name == sandboxUnitResume {
-			continue // it runs at boot only
+			// It runs at boot, and after a gateway restart that may follow a long stop.
+			if slices.Contains(restarted, sandboxUnitGateway) {
+				if out, err := systemctlUser(ctx, "restart", svc); err != nil {
+					return restarted, fmt.Errorf("start %s: %w: %s", svc, err, out)
+				}
+			}
+			continue
 		}
 		fp := u.fingerprint(exeStamp)
 		active, _ := systemctlUser(ctx, "is-active", svc)

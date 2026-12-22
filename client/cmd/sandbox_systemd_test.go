@@ -43,7 +43,7 @@ func TestSandboxHostUnits(t *testing.T) {
 		}
 	}
 	resume := units[3].Text
-	if !strings.Contains(resume, "Type=oneshot\n") || strings.Contains(resume, "Restart=always") {
+	if !strings.Contains(resume, "Type=exec\n") || strings.Contains(resume, "Restart=always") {
 		t.Errorf("resume unit must run once at boot:\n%s", resume)
 	}
 	if !strings.Contains(withSidecar[4].Text, "EnvironmentFile=-"+filepath.Join(paths.LocalDir, "sidecar.env")+"\n") {

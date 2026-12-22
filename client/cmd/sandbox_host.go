@@ -149,11 +149,12 @@ neither line holds a secret.
 
 The certificate names the developer and expires in one year. Enrolling a
 name again replaces its certificate: the old one stops working.`,
+		Example:      "  hoop sandbox host enroll alice --request hoopreq1.MIIB...",
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE:         runSandboxHostEnroll,
 	}
-	enrollCmd.Flags().StringVar(&sandboxHostFlags.Request, "request", "", "Enrollment request from `hoop sandbox enroll --request`")
+	enrollCmd.Flags().StringVar(&sandboxHostFlags.Request, "request", "", "Enrollment request `line` the developer sent you")
 
 	removeCmd := &cobra.Command{
 		Use:   "remove <developer>",
@@ -161,6 +162,7 @@ name again replaces its certificate: the old one stops working.`,
 		Long: `Refuse the developer's certificate from the next call, then delete their
 sandboxes, their Claude and GitHub credentials and their workspace. Work
 that is not pushed is lost.`,
+		Example:      "  hoop sandbox host remove alice",
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE:         runSandboxHostRemove,
@@ -466,8 +468,8 @@ func runSandboxHostService(cmd *cobra.Command, args []string) error {
 	return fmt.Errorf("unknown service %q", args[0])
 }
 
-// runSandboxHostResume starts again the sandboxes a host restart left in
-// Error. A sandbox the developer stopped stays stopped.
+// runSandboxHostResume recovers the sandboxes a host or gateway restart left
+// broken. A sandbox the developer stopped stays stopped.
 func runSandboxHostResume(cmd *cobra.Command, _ []string) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -488,34 +490,41 @@ func runSandboxHostResume(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer client.Close()
-	listCtx, cancel := context.WithTimeout(ctx, time.Minute)
-	workspaces, err := client.Workspaces().ListAll(listCtx)
-	cancel()
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Minute)
+	defer cancel()
+	return sandboxRecovery{
+		List: func(ctx context.Context) (map[string]*openshell.Sandbox, error) {
+			return listDeveloperSandboxes(ctx, client)
+		},
+		Restart: func(ctx context.Context, sb *openshell.Sandbox) error {
+			return restartHostSandbox(ctx, client, sb.Workspace, sb.Name)
+		},
+		Poll: 5 * time.Second, StuckAfter: 90 * time.Second, Settle: time.Minute, Attempts: 3,
+	}.Run(ctx, out)
+}
+
+// listDeveloperSandboxes returns every developer's sandboxes by workspace/name.
+func listDeveloperSandboxes(ctx context.Context, client *openshell.Client) (map[string]*openshell.Sandbox, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	workspaces, err := client.Workspaces().ListAll(ctx)
 	if err != nil {
-		return fmt.Errorf("list workspaces: %w", err)
+		return nil, fmt.Errorf("list workspaces: %w", err)
 	}
-	var errs []error
+	all := map[string]*openshell.Sandbox{}
 	for _, ws := range workspaces {
 		if !strings.HasPrefix(ws.Name, sandboxDeveloperWSPref) {
 			continue
 		}
-		listCtx, cancel := context.WithTimeout(ctx, time.Minute)
-		sbs, err := client.Sandboxes().ListAll(listCtx, ws.Name, openshell.ListOptions{LabelSelector: sandboxManagedSelector})
-		cancel()
+		sbs, err := client.Sandboxes().ListAll(ctx, ws.Name, openshell.ListOptions{LabelSelector: sandboxManagedSelector})
 		if err != nil {
-			errs = append(errs, fmt.Errorf("list sandboxes of %s: %w", ws.Name, err))
-			continue
+			return nil, fmt.Errorf("list sandboxes of %s: %w", ws.Name, err)
 		}
 		for _, sb := range sbs {
-			if sb.Status.Phase != types.SandboxError {
-				continue
-			}
-			if err := resumeSandbox(ctx, out, client, ws.Name, sb); err != nil {
-				errs = append(errs, fmt.Errorf("%s/%s: %w", ws.Name, sb.Name, err))
-			}
+			all[ws.Name+"/"+sb.Name] = sb
 		}
 	}
-	return errors.Join(errs...)
+	return all, nil
 }
 
 func runSandboxHostStatus(cmd *cobra.Command, _ []string) error {
@@ -947,9 +956,12 @@ func runSandboxHostRemove(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("list sandboxes of %s: %w", ws, err)
 	}
+	// A sandbox that OpenShell refuses to delete must not keep the credentials.
+	var errs []error
 	for _, sb := range sbs {
 		if _, err := deleteSandboxIdempotent(opCtx, client.Sandboxes(), ws, sb.Name); err != nil {
-			return fmt.Errorf("delete sandbox %s: %w", sb.Name, err)
+			errs = append(errs, fmt.Errorf("delete sandbox %s: %w", sb.Name, err))
+			continue
 		}
 		fmt.Fprintf(out, "Deleted sandbox %s.\n", sb.Name)
 	}
@@ -959,12 +971,16 @@ func runSandboxHostRemove(cmd *cobra.Command, args []string) error {
 	}
 	for _, p := range providers {
 		if _, err := client.Providers().Delete(opCtx, ws, p.Name, openshell.DeleteOptions{AllowMissing: true}); err != nil {
-			return fmt.Errorf("delete provider %s: %w", p.Name, err)
+			errs = append(errs, fmt.Errorf("delete credential %s: %w", p.Name, err))
+			continue
 		}
 		fmt.Fprintf(out, "Deleted credential %s.\n", p.Name)
 	}
 	if _, err := client.Workspaces().RemoveMember(opCtx, ws, user, openshell.DeleteOptions{AllowMissing: true}); err != nil {
-		return fmt.Errorf("remove %s from %s: %w", user, ws, err)
+		errs = append(errs, fmt.Errorf("remove %s from %s: %w", user, ws, err))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("%s has no access any more, but workspace %s is not empty:\n%w\nRun the same command again to finish", user, ws, err)
 	}
 	if _, err := client.Workspaces().Delete(opCtx, ws, openshell.DeleteOptions{AllowMissing: true}); err != nil {
 		return fmt.Errorf("delete workspace %s: %w", ws, err)

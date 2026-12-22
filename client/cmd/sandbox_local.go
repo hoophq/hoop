@@ -692,6 +692,11 @@ func marshalECPrivateKeyPEM(key *ecdsa.PrivateKey) ([]byte, error) {
 	return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), nil
 }
 
+// renderLocalGatewayTOML leaves gateway_jwt.ttl_secs out, so a sandbox token
+// has no expiry. OpenShell 0.1.11 allows one hour at most and cannot renew an
+// expired token, so a host that is off or asleep for longer loses its running
+// sandboxes. A token still ends when its sandbox stops, starts or is deleted,
+// and works only on the gateway's loopback port.
 func renderLocalGatewayTOML(paths localSandboxPaths, docker localDockerEnv) string {
 	netMode := "host"
 	mwEndpoint := fmt.Sprintf("https://127.0.0.1:%d", sandboxLocalMiddlewarePort)
@@ -711,7 +716,6 @@ signing_key_path = %q
 public_key_path = %q
 kid_path = %q
 gateway_id = %q
-ttl_secs = 3600
 
 [openshell.drivers.docker]
 socket_path = %q

@@ -370,6 +370,9 @@ func TestCheckSandboxCredentialRequest(t *testing.T) {
 		"unknown field": func(r *openshellv1.CreateProviderRequest) {
 			r.Provider.ProtoReflect().SetUnknown(protowire.AppendVarint(protowire.AppendTag(nil, 999, protowire.VarintType), 1))
 		},
+		"unknown provider, no type or credential": func(r *openshellv1.CreateProviderRequest) {
+			r.Provider.Metadata.Name, r.Provider.Type, r.Provider.Credentials = "mine", "", nil
+		},
 		"no provider": func(r *openshellv1.CreateProviderRequest) { r.Provider = nil },
 	} {
 		r := sandboxTestCreate("dev-bob")
