@@ -5,82 +5,40 @@
 
 ## 📝 Description
 
-<!-- Please provide a brief description of the changes in this PR -->
+<!-- What changes for the consumer, and why? -->
 
 ## 📣 User-facing impact
 
-<!-- Optional. One or two sentences, in plain customer language, describing what users
-     gain from this PR — this feeds the public changelog at hoop.dev/docs/changelog.
-     Write "None" if this change is internal-only or gated behind a feature flag.
-     Leave the section untouched to let the changelog generator infer it from the
-     description. -->
+<!-- Required for the public changelog. Keep this heading. Write one or two sentences
+     about what users can do now. Write "None" for internal or flag-gated changes. -->
 
 ## 🔗 Related Issue
 
-<!-- Link to the issue this PR addresses (if applicable) -->
-<!-- Use "Fixes #123" or "Closes #123" to automatically close the issue when this PR is merged -->
-
-Fixes #
+<!-- Ticket ID only, or Fixes #123 for a GitHub issue. No Linear URLs. -->
 
 ## 🚀 Type of Change
 
-<!-- Please mark the relevant option with an "x" -->
+<!-- Check the types that apply. The changelog uses them to group entries. -->
 
-- [ ] 🐛 Bug fix (non-breaking change which fixes an issue)
-- [ ] ✨ New feature (non-breaking change which adds functionality)
-- [ ] 💥 Breaking change (fix or feature that would cause existing functionality to not work as expected)
-- [ ] 📚 Documentation update
-- [ ] 🎨 Style/UI update
-- [ ] ♻️ Code refactor
-- [ ] ⚡ Performance improvement
-- [ ] ✅ Test update
-- [ ] 🔧 Build configuration change
-- [ ] 🧹 Chore
+- [ ] Bug fix
+- [ ] New feature
+- [ ] Breaking change
+- [ ] Documentation update
+- [ ] Style/UI update
+- [ ] Code refactor
+- [ ] Performance improvement
+- [ ] Test update
+- [ ] Build configuration change
+- [ ] Chore
 
 ## 📋 Changes Made
 
-<!-- List the main changes made in this PR -->
-
-- 
-- 
-- 
+<!-- List the main changes. Include any steps users must take. -->
 
 ## 🧪 Testing
 
-<!-- Describe the tests you ran to verify your changes -->
-<!-- Provide instructions so we can reproduce -->
-<!-- Please also list any relevant details for your test configuration -->
-
-### Test Configuration:
-- **Browser(s)**: 
-- **OS**:
-
-### Tests performed:
-- [ ] Unit tests pass
-- [ ] Integration tests pass
-- [ ] Manual testing completed
-
-## 📸 Screenshots (if applicable)
-
-<!-- Add screenshots to help explain your changes -->
-<!-- You can drag and drop images directly into this text area -->
-
-## ✅ Checklist
-
-<!-- Please check off the following items by replacing [ ] with [x] -->
-
-- [ ] My code follows the style guidelines of this project
-- [ ] I have performed a self-review of my own code
-- [ ] I have commented my code, particularly in hard-to-understand areas
-- [ ] My changes generate no new warnings
-- [ ] New and existing unit tests pass locally with my changes
-- [ ] I have checked my code and corrected any misspellings
+<!-- What did you run and observe? Include the command or flow to reproduce it. -->
 
 ## 📄 Additional Notes
 
-<!-- Add any additional notes, concerns, or discussion points here -->
-<!-- Is there anything specific you'd like reviewers to focus on? -->
-
----
-
-<!-- Thank you for contributing to our project! 🙏 --> 
+<!-- For consequential decisions, name the alternative you rejected, why, and any remaining risk. Otherwise omit this section. -->

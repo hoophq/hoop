@@ -11,25 +11,12 @@ cross-module rules; it does not cover this directory's internals. `sidecar/`
 contributes its root module plus one `go.work` entry per nested module below,
 and follows different rules. This file governs everything under `sidecar/`.
 
-The directory was called `hoopinspect/` until the CLI command became
-`hoop start sidecar`. Nothing about the module changed with the name, but two
-packages moved so the tree stops stuttering: the inspection core is
-`sidecar/inspect` (it was the root package) and the assembly that was
-`hoopinspect/sidecar` is `sidecar/daemon`. The binary, its config directory
-and `HOOP_INSPECT_CONFIG` all keep the `hoop-inspect` spelling, because
-renaming those breaks running deployments.
-
-Full documentation is `README.md` here (86 KB, read the section you need, not
-the whole thing).
+Keep the `hoop-inspect` binary and config directory names and `HOOP_INSPECT_CONFIG`
+for existing deployments. Start at `README.md` for setup and links to the operator guides.
 
 ## The invariant: exactly one dependency
 
-`github.com/hoophq/hoop/sidecar` depends on `github.com/hoophq/libhoop`
-and nothing else. It used to depend on nothing at all, and that was the
-product pitch: vendorable without a supply-chain review, readable end to end
-in an afternoon, compilable to `wasip1`. The protocol codecs moving to libhoop
-ended it: this module cannot describe its own inputs without naming the types
-the decoders produce.
+The root module depends only on `github.com/hoophq/libhoop`.
 
 libhoop is PRIVATE, so building or testing here needs
 `GOPRIVATE=github.com/hoophq/libhoop` and credentials for that repository.
@@ -68,7 +55,7 @@ it is removing a directory.
 | `store/sqlite/` | `modernc.org/sqlite`, pure Go because the sidecar is a static binary |
 | `analyzer/vertex/` | `golang.org/x/oauth2`, the only analyzer provider needing one. It wraps the `anthropic`, `gemini` and `openai` encoders from the root under a GCP bearer; the API-key providers stay in the root |
 | `descriptors/gcs/` | `golang.org/x/oauth2`, to read a grpc lane's descriptor set from a `gs://` URL |
-| `mcp/` | `github.com/modelcontextprotocol/go-sdk`, for the review status MCP server an `mcp:` block turns on (ADR-0021) |
+| `mcp/` | `github.com/modelcontextprotocol/go-sdk`, for the review status MCP server |
 | `ica/` | `github.com/hoophq/libhoop-ica`, the Citrix ICA engine a `protocol: ica` lane embeds; registers through `daemon.RegisterICAEngine`, linked into `hoop-inspect` only |
 | `openshell/` | `github.com/hoophq/hoop-openshell`, the NVIDIA OpenShell Supervisor Middleware engine behind `hoop start openshell` |
 | `mcpgateway/` | `github.com/hoophq/mcpproxy`, the engine a `protocol: mcp` lane embeds; registers through `daemon.RegisterMCPGatewayEngine`, linked into `hoop-inspect` and `hoop start sidecar` |
@@ -228,7 +215,7 @@ done
   reusable protocol mechanics live in `libhoop/v2/codec/grpc`; `daemon/`
   injects callbacks that enter `gate.EvaluateStatement`, policy, audit, and
   masking. Adding a registry decoder to `codec/all` would restore the
-  connection-fatal denial and nested-length masking bugs ADR-0013 rejects.
+  connection-fatal denial and nested-length masking bugs.
 
 - **Adding a protocol is not one package.** The codec seam is the smallest
   part of it. A lane also needs a lexer `Dialect` (selected in
@@ -237,8 +224,7 @@ done
   `inspect/wiretypes.go`. Every one of those fails QUIETLY when it is missing:
   the wrong dialect misreads a statement, a missing deny frame closes the
   socket with no message, a missing builder makes `ai_analysis` rules
-  classify nothing. README.md's Protocols section carries the table. A new
-  protocol also needs a label in `daemon/schema.go` `protocolLabels`.
+  classify nothing. Add a label in `daemon/schema.go` `protocolLabels`.
 
 - **ICA is an endpoint lane that embeds an engine and has no codec.** A
   Citrix session carries pixels and no statements, so Validate refuses
@@ -260,15 +246,13 @@ done
 - **Every config field omits its zero value, and a field an older build
   must not receive carries `cap:`.** The control plane serves its own copy
   of `daemon.Config`, and a build that predates a key refuses the whole
-  document over it (ADR-0022). `omitempty` on scalars, pointers, slices and
+  document over it. `omitempty` on scalars, pointers, slices and
   maps; `omitzero` on structs, and on `rules`, where `[]` is an opt-out.
   `TestEveryConfigFieldOmitsItsZeroValue` refuses a field with neither.
   Every new field also gets `cap:"<name>"`, unless it ships in the same
   release as a tagged block around it: omitting the zero value hides an
   unset key, but an older build still refuses the key once an admin sets
-  it. That missing tag let `google_identity`, `trust`, `mcp`, `postgres`
-  and `ssh.relay` crash older sidecars (EVL-338). The header the sidecar
-  sends on its handshake is generated from the tag, and the plane refuses
+  it. The handshake header is generated from the tag, and the plane refuses
   to serve a document that sets it to a build without the entry. `make test-sidecar-compat` (CI job
   `sidecar-compat`) decodes a document with every field set using the
   previous release, and fails on a new field without the tag. A field
@@ -347,9 +331,6 @@ The module root holds no Go files: `go.mod`, this file and `README.md` only.
 
 ## Conventions
 
-- Comments say **why**, at length where the reasoning is not recoverable from
-  the code. This module's comments carry design rationale on purpose; match
-  that register rather than stripping it.
 - Tests use `testing` only. No assertion library, in any module that the root
   can reach.
 - A masking or policy change needs a test that would fail without it. `gate/`
@@ -364,8 +345,7 @@ The module root holds no Go files: `go.mod`, this file and `README.md` only.
   codec and reaches them through an optional interface the gate asserts, as
   it does `Reframer`, or a sentinel in `libhoop/v2/codec/types`. Logic that is
   not about the wire (JSON paths, SQL classification, guardrail matching) goes
-  in a protocol-neutral package, with a thin seam per protocol. The design
-  note and the PR say which pieces are reusable and which are protocol-bound.
+  in a protocol-neutral package, with a thin seam per protocol.
  - **sidecar protocol-specific parsers**: if the code must be added to libhoop, the sidecar parsers must live under `libhoop/v2/*`.
  -  **When adding new sidecar capabilities like guardrails, data masking, AI analyzer**, check if the codec WASM in sidecar plugins has these same capabilities; we must ensure new capabilities like that need to be added to plugins as well.
 
@@ -373,9 +353,7 @@ The module root holds no Go files: `go.mod`, this file and `README.md` only.
 
 Two compose stacks exercise the relay end to end, both outside this directory:
 
-- `deploy/docker-compose/envoy-stack/` : Envoy plus OPA plus the sidecar. It
-  carries more than the Envoy demo, and the parts that do not need Envoy
-  cannot be run on their own today. Splitting it is open work.
+- `deploy/docker-compose/envoy-stack/` : Envoy plus OPA plus the sidecar.
 - `deploy/docker-compose/metabase-stack/` : Metabase against a masked
   warehouse, with an asserting `./demo.sh`.
 
