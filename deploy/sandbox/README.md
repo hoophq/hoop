@@ -203,14 +203,33 @@ For a GitHub token there is no logout: revoke it at [GitHub](https://github.com/
 | Known Claude Code `env` settings, such as `ANTHROPIC_MODEL` | Every other `env` name |
 | `allow` rules on tools, paths and plain commands | `allow` rules on commands with a digit, quote, assignment, URL or flag value |
 | `deny` and `ask` rules | The token in a `deny` or `ask` rule |
-| `~/.claude/CLAUDE.md`, skills, agents, commands | Files there with a secret-looking name, a token in the text, or `mcpServers` |
+| `~/.claude/CLAUDE.md`, `keybindings.json`, skills, agents, commands, output styles, rules, themes. `CLAUDE.md`, `settings.json` and `keybindings.json` can be links to files in your home folder | Files there with a secret-looking name, a token in the text, or `mcpServers` |
+| A skill that is a link to a skill in `~/.claude` or `~/.agents/skills`, as a plain folder | Every other link in these folders |
+| Skills that your organization shares through claude.ai, unless you have a skill of that name | Anthropic's skills from claude.ai |
 | From `~/.claude.json`: theme, editor mode, verbose, auto-update and notification settings | The rest of `~/.claude.json`, including `mcpServers` |
 
-The scan of file text finds known token formats, not every secret: keep secrets out of `CLAUDE.md`, skills, agents and commands.
+The scan of file text finds known token formats, not every secret: keep secrets out of these files.
 
-A `deny` or `ask` rule with a token becomes a wider rule without it, for example `Bash(curl:*)`. The run stops when the rule names no command to keep.
+A `deny` or `ask` rule with a token becomes a wider rule without it, for example `Bash(curl:*)`. When the rule names no command to keep, hoop does not create the sandbox, and a sandbox that exists keeps the setup it has.
 
 hoop lists what it did not copy or made wider, and never prints a token. A submodule with uncommitted changes stops the run.
+
+### Changes to your Claude Code setup
+
+Each `hoop sandbox run claude` also syncs the setup to a sandbox that exists, through the same filters. The rest of the folder does not sync.
+
+| Changed since the last sync | Result in the sandbox |
+|---|---|
+| On your machine only | The change or the deletion is applied |
+| In the sandbox only | The sandbox's version stays |
+| On both sides | Your machine's version wins. The sandbox's version moves to `/tmp/claude/.hoop-setup/kept/<time>/` |
+| A file hoop did not put there | It stays |
+
+- `settings.json` follows these rules for each key, so a `/model` or `/theme` choice made in the sandbox stays. A list, such as `permissions.allow`, counts as one value.
+- A file that a filter starts to refuse counts as deleted on your machine.
+- Claude Code loads changed [skills](https://code.claude.com/docs/en/skills#live-change-detection), commands and [agents](https://code.claude.com/docs/en/sub-agents) in a running session. Claude Code 2.1.345 did the same with `CLAUDE.md` in our tests. A new [`model`](https://code.claude.com/docs/en/settings#when-edits-take-effect) applies from the next session.
+- Nothing comes back to your machine. The settings from `~/.claude.json` are copied once, when the sandbox is created.
+- If the sync fails, hoop prints a warning and attaches anyway. Each file is the old version or the new one, and the next sync finishes the rest.
 
 ## Masking of model traffic
 
