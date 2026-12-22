@@ -1,28 +1,24 @@
-## Development
-
-Start with the sidecar: it is the product, and it needs no gateway, agent or database.
+# Development
 
 ### Sidecar
 
-```sh
-make test-sidecar                               # every module under sidecar/
-cd deploy/docker-compose/envoy-stack && ./run.sh # Envoy + sidecar + Postgres + HTTP service
-```
-
-Building needs the private libhoop modules:
+Use the Go version in [`go.work`](go.work) and Git credentials for the private
+`libhoop` module. The CLI and `hoop-inspect` also need `libhoop-ica`.
 
 ```sh
 export GOPRIVATE=github.com/hoophq/libhoop,github.com/hoophq/libhoop-ica
 go build -o hoop ./client                        # then: ./hoop start sidecar --config config.yaml
+make test-sidecar                               # sidecar modules in go.work
+cd deploy/docker-compose/envoy-stack && ./run.sh # Docker demo with Postgres and HTTP
 ```
 
-`sidecar/CLAUDE.md` has the per-module test commands, and `sidecar/README.md` the config reference. The rest of this file sets up the gateway, which the control plane also runs.
+See the [sidecar guide](sidecar/README.md) for configuration and [tests](sidecar/README.md#testing).
+The control plane runs the gateway binary. The sidecar needs neither a gateway nor an agent.
 
 ### Gateway
 
-To start a gateway development server it requires the following local tools:
+In addition to [Go](https://go.dev/doc/install), install:
 
-- [Go 1.26.12](https://go.dev/doc/install)
 - [Rust](https://www.rust-lang.org/tools/install)
 - [Rust-Cross](https://github.com/cross-rs/cross)
 - [Docker](https://docs.docker.com/engine/install/)
@@ -31,27 +27,14 @@ To start a gateway development server it requires the following local tools:
 - Postgres Server (remote or local)
 - [node / npm](https://nodejs.org/en/download)
 
-### Start a postgres server
+### Start a PostgreSQL server
 
-Start and bootstrap a postgres server in background
-
-```sh
-make run-dev-postgres
-```
-
-> If you already have a postgres server, you don't need to execute this step.
+Run `make run-dev-postgres` unless you already have a server.
 
 ### Start the server
 
-The configuration file to run the development server is located at `.env`.
-
-```sh
-# edit .env file with your favorite editor
-cp .env.sample .env
-```
-
-> The sample configuration file doesn't have a default identity provider. Make sure to configure one to be able to run this project.
-> By default this command will build the agentrs and will run inside the docker
+Copy `.env.sample` to `.env` and configure an identity provider. Then start the
+Docker stack, which builds `agentrs` by default:
 
 ```sh
 make run-dev
@@ -59,11 +42,7 @@ make run-dev
 
 #### Webapp Setup
 
-To build the Webapp into the gateway
-
-```sh
-make build-dev-webapp
-```
+Run `make build-dev-webapp` before `make run-dev` to serve the web app from the gateway.
 
 ### Run more than one stack
 
@@ -100,7 +79,7 @@ HOOPDEV_SLOT=1 make run-dev
 make seed-dev-sessions
 ```
 
-Writes every session kind of the Sessions behavior matrix into the running stack: a user per role, 283 sessions (exec, pty, SSH, wire-proto postgres, httpproxy, RDP, reviews, payloads above 4 MB, a batch, a workflow of 210), and two sidecar sessions sent to `POST /api/sidecars/events`. Two runs write the same rows. It needs `psql`, `AUTH_METHOD=local` and an Enterprise license; no Go. Users, variables and the map from matrix rows to sessions: `scripts/dev/seed-sessions/README.md`.
+Seeds repeatable session data, including sidecar events, using `psql`, `AUTH_METHOD=local` and an Enterprise license. See [users, variables and cases](scripts/dev/seed-sessions/README.md).
 
 ### Seed resources
 
@@ -109,7 +88,7 @@ make seed-dev-resources
 make seed-dev-resources-empty
 ```
 
-The first writes the rows of the Resources behavior matrix: a resource per type family of the setup wizard, a resource with 55 roles, a sidecar mirror, an agent-managed role, tags, attributes, a BigQuery federation config, three AWS Connect jobs, an admin and a standard user. Two runs write the same rows. The second deletes every connection and resource of the organization and its protection profile, for the onboarding. Both need `psql`, `AUTH_METHOD=local` and the stack's agent; no Go. Users and the map from matrix rows to rows: `scripts/dev/seed-resources/README.md`.
+The first command seeds resources, roles, tags and users. **The second deletes all connections, resources and the protection profile for the organization** to exercise onboarding. Both need `psql`, `AUTH_METHOD=local` and the stack's agent. See [users and cases](scripts/dev/seed-resources/README.md).
 
 ### Compare two UIs on one stack
 
@@ -142,12 +121,7 @@ cd webapp_v2 && API_URL=http://127.0.0.1:8109 npm run dev
 
 ### Build Dev Client
 
-By default versioned clients are builded to strict connect via TLS. In order to build a client that permits connecting to remote hosts without TLS, execute the instruction below:
-
-```sh
-# generate binary at $HOME/.hoop/bin/hoop
-make build-dev-client
-```
+Release clients require TLS for remote hosts. For development without TLS, run `make build-dev-client`.
 
 > `make build-dev-client` writes `$HOME/.hoop/bin/hoop`, the path `hoop versions` also manages. `scripts/dev/run-spiffe-agent.sh` still expects `$HOME/.hoop/dev/hoop`; set `HOOP_BIN` to point it at the dev build.
 
@@ -247,7 +221,7 @@ Edit `.env` and change `HOOP_SPIFFE_MODE=enforce` to `HOOP_SPIFFE_MODE=disabled`
 make test-oss
 ```
 
-Fast, no external dependencies. Runs in CI on every PR.
+Includes WASM generation, sidecar modules and codec plug-ins. See the [Makefile](Makefile) for prerequisites.
 
 ### Integration tests
 
@@ -255,27 +229,13 @@ Fast, no external dependencies. Runs in CI on every PR.
 make test-integration
 ```
 
-End-to-end tests under `agent/integration/` that drive the real `controller.Agent` against real upstream servers (Postgres today; SSH and MySQL coming). They live behind the `//go:build integration` tag so they're invisible to `make test-oss`.
-
-Requirements:
-
-- **Docker daemon** running on the host: [testcontainers-go](https://golang.testcontainers.org/) manages the upstream container lifecycle.
-- **Enterprise `libhoop`.** The integration suite drives real protocol proxying, which lives in the private module `github.com/hoophq/libhoop`. Set `GOPRIVATE=github.com/hoophq/libhoop` and give git credentials for the repo; without them the build fails outright rather than degrading to no-op handlers. To run against a local clone at `./libhoop`, use `make libhoop-dev`. CI authenticates with `secrets.GH_TOKEN` in its `Authenticate private modules` step.
-
-CI runs integration tests on every PR via the `Integration Test` job in `.github/workflows/pullrequest.yml`.
+The tests under `agent/integration/` use the `integration` build tag and run the agent against upstream servers in Docker. Start Docker and configure [private module access](#sidecar). To use a clone at `./libhoop`, run `make libhoop-dev`.
 
 ## Swagger / OpenAPI
 
-This project uses [swag](https://github.com/swaggo/swag) to generate the api documentation. Make sure to generate it every time a change is made in the API:
-
-```sh
-make generate-openapi-docs
-```
-
-The gateway will expose the the openapi spec at `/api/openapiv2.json` and `/api/openapiv3.json`. Use your favorite openapi ui to view the documentation:
-
-- https://swagger.io/tools/swagger-ui/
-- https://redocly.github.io/redoc/
+After a gateway route or schema change, run `make generate-openapi-docs` with
+[swag](https://github.com/swaggo/swag) v1.16.3. The gateway serves
+`/api/openapiv2.json` and `/api/openapiv3.json`.
 
 ### Running Migrations
 
@@ -301,37 +261,16 @@ migrate -database 'postgres://hoopdevuser:1a2b3c4d@127.0.0.1:5449/hoopdevdb?sslm
 
 ### How to create a new release
 
-1. After your pull request is merged into the main branch, update your local repository by pulling the latest changes:
-```sh
-git checkout main
-git pull origin main
-```
-
-2. Run the release command:
-```sh
-make publish
-```
-Note: This step requires the GitHub CLI (gh) installed and authenticated with your GitHub account.
-
-3. The release process automatically gathers all commits added since the last release and includes them in 
-the new release notes.
-
-4. Versioning rules `<version>.<minor>.<patch>`
-- VERION (X.0.0) – Increment when you make incompatible API changes.
-- MINOR (0.X.0) – Increment when you add functionality in a backward-compatible way.
-- PATCH (0.0.X) – Increment when you make backward-compatible bug fixes.
+Apply one PR label: `major` for breaking changes, `minor` for new features,
+`patch` for fixes or `skip-release` for changes that need no release.
+[Auto-release](.github/workflows/auto-release.yml) uses the label on merge.
+For a manual release, authenticate `gh`, run `make publish` from current
+`main`, choose the version and review the generated notes before confirming.
 
 ### Development Production Builds
 
-Every new commit in a Pull Request generates a production build for testing purporses.
-The assets are tagged with the following semantic version:
-
-- `{PR_NUMBER}.0.0-{PR_GIT_SHA_SHORT}`
-
-> SHA_SHORT is the first 8 characters of the commit
-
-To test it, access the [releases page](https://github.com/hoophq/hoop/releases) to see all the available assets.
-Make sure to change the version of each asset with the new tag.
+[PR previews](.github/workflows/pullrequest-release.yml) use
+`{PR_NUMBER}.0.0-g{SHORT_SHA}` under `https://releases.hoop.dev/release/`.
 
 ## Building Docker Agent Tools Image
 
@@ -347,7 +286,7 @@ docker buildx build \
   --push .
 ```
 
-### Two image trains (AGPL/SSPL, DEP-66)
+### Two image trains (AGPL/SSPL)
 
 `Dockerfile.tools` builds two trains, selected by the `INCLUDE_LEGACY_MONGO`
 and `INCLUDE_BUILD_HEADERS` build args:
@@ -355,9 +294,6 @@ and `INCLUDE_BUILD_HEADERS` build args:
 - **legacy** (both args default): includes the legacy MongoDB 5.0 shell, which
   is **SSPL-licensed**, and the Python/unixODBC/kernel build headers. Published
   as `hoophq/agent-tools:noble-<date>-<sha>` and consumed by `hoophq/hoopdev`.
-  Its pins stay, except where upstream dropped a version: gcloud 533 → 578,
-  the GKE plugin package renamed to `google-cloud-cli-gke-gcloud-auth-plugin`
-  (578), `postgresql-client-16` 16.14 → 16.16.
 - **clean** (`INCLUDE_LEGACY_MONGO=false`, `INCLUDE_BUILD_HEADERS=false`):
   drops the SSPL shell and relies on `mongosh` (Apache-2.0), drops the build
   headers, and takes newer pins for the bundled CLIs (see the `clean_build_args`
@@ -442,11 +378,7 @@ if a.flags.IsEnabled("experimental.my_feature") {
 
 The agent receives flag updates from the gateway in real-time via gRPC: no polling needed.
 
-**Webapp (ClojureScript):** flags are available in the `/serverinfo` response under `feature_flags`.
-
-### Enabling a flag
-
-An org admin goes to **Settings > Experimental** in the webapp and flips the switch. The change persists to the DB, updates the gateway cache, and broadcasts to all connected agents immediately.
+**Web app:** read `feature_flags` from `/serverinfo`. An organization admin can switch flags at **Settings > Experimental**.
 
 ### Rules
 

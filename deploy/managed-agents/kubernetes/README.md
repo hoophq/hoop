@@ -159,8 +159,7 @@ ConfigMap.
 - **No caller check at the sidecar.** kubectl cannot send `X-Hoop-Token`, so
   the lane admits any caller and the API server's token check is the only
   gate. The public URL exposes the API server: a stranger gets its `401`, or
-  what its anonymous access allows. Rows name `anonymous`. ENG-811 tracks a
-  bearer check at the sidecar.
+  what its anonymous access allows. Rows name `anonymous`.
 - **No session id in rows.** kubectl cannot add a header. Correlate rows by
   time and by `Kubectl-Command`.
 - **Free tier.** One guardrail rule and one mask rule per process, spent on

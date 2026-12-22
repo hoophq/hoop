@@ -163,7 +163,7 @@ Compare with the running CLJS app:
 ## Step 8 — Update the migration docs
 
 After completing the migration:
-1. Update the **Routing Split** table in `CONTEXT_MIGRATION.md` — change the route status to `Done`
-2. Update the **What's Done vs Pending** section in `CONTEXT_MIGRATION.md`
+1. Update the remaining CLJS routes in `CONTEXT_MIGRATION.md`.
+2. Record any new deep-link or bridge contract in the same file.
 3. If any global CLJS component was removed, update the **Global Components** table in `CONTEXT_MIGRATION.md`
 4. Delete the CLJS panel and its bidi entry. `scripts/dev/check-cljs-routes.py` names each CLJS caller that keeps the entry

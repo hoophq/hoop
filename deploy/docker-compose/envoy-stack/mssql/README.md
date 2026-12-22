@@ -219,10 +219,6 @@ Server on Linux cannot accept it: strict encryption is a Windows feature, and
 there. Its TLS is the TDS 7.x kind, negotiated inside `0x12`
 PRELOGIN packets, which `proxy/starttls.go` does not speak.
 
-Closing this means teaching `startTLS` that handshake.
-`libhoop/agent/mssql/net.go` already implements it in `tlsHandshakeConn` and is
-the obvious source.
-
 The client's leg, the one that crosses a real network, runs TDS 8.0 throughout.
 
 ## Extended Protection is not exercised here
@@ -236,20 +232,14 @@ Microsoft's documentation lists the EPA-capable drivers as Windows ODBC, OLE DB
 and SqlClient, and the feature ships off by default even there. A Linux server
 and a Linux client leave EPA unenforced.
 
-So: no EPA, no problem, and no evidence. Against a Windows SQL Server with
-Extended Protection set to **Required**, this topology fails, and a
-configuration flag will not fix it. See the options study for the shape of a
-fix.
+This topology fails on a Windows SQL Server with Extended Protection set
+to **Required**. No configuration flag can fix the channel mismatch.
 
 ## Samba, not an MIT KDC
 
-This stack began with a 40-line MIT KDC that issued valid tickets. SQL Server
-refused each one with error 18452.
-
-The distinction is worth internalising: Kerberos proves who you are, and a
-directory says who you may be. Before SQL Server accepts a principal it
-resolves `DOMAIN\user` to a SID over LDAP, which no KDC can answer. Samba
-provisioned as a DC serves both roles.
+A standalone MIT KDC issued valid tickets but SQL Server refused them with
+error 18452. It also needs LDAP to resolve `DOMAIN\user` to a SID. Samba
+as a domain controller supplies both Kerberos and LDAP.
 
 ## Files
 
