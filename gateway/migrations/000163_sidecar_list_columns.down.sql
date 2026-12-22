@@ -2,6 +2,9 @@ BEGIN;
 
 SET search_path TO private;
 
+DROP TRIGGER IF EXISTS sidecars_set_list_columns ON sidecars;
+DROP FUNCTION IF EXISTS private.sidecars_set_list_columns();
+
 ALTER TABLE sidecars
     DROP COLUMN IF EXISTS configuration_hash,
     DROP COLUMN IF EXISTS configuration_summary,

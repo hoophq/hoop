@@ -4,7 +4,7 @@ SET search_path TO private;
 
 -- ENG-1154. The sidecar list read each configuration whole and computed its
 -- md5 on every call. The database now keeps the hash and a summary of each
--- document as stored columns, written with the document.
+-- document in columns, written with the document by a trigger.
 --
 -- The summary keeps the keys the fleet pages read from the list (GET
 -- /sidecars?view=summary), with the meaning they have in the document:
@@ -19,7 +19,7 @@ SET search_path TO private;
 -- off, mask rules null replaces them with none. To change the summary,
 -- replace these functions and rewrite the column in a new migration.
 --
--- The functions are IMMUTABLE, as a generated column requires.
+-- The functions are IMMUTABLE: the result depends on the document only.
 -- jsonb_build_object and jsonb_agg are only STABLE because of the types
 -- whose text depends on settings, such as timestamptz; they receive only
 -- jsonb and text here.
@@ -103,14 +103,40 @@ LANGUAGE sql IMMUTABLE AS $$
     END
 $$;
 
--- Same hash expression the reads computed, so a hash read before this
--- migration stays equal. Adding the columns rewrites the table once.
+-- Plain nullable columns, not generated ones: ADD COLUMN without a default
+-- changes only the catalog, and a generated column rewrites the table under
+-- an ACCESS EXCLUSIVE lock that stops sidecar login and token auth.
+-- Rows written before this migration keep NULL until the gateway fills them
+-- in small batches after boot (models.BackfillSidecarListColumns); until
+-- then the reads compute the values. configuration_hash IS NULL marks such
+-- a row.
 ALTER TABLE sidecars
-    ADD COLUMN IF NOT EXISTS configuration_hash TEXT
-        GENERATED ALWAYS AS (md5(configuration::text)) STORED,
-    ADD COLUMN IF NOT EXISTS configuration_summary JSONB
-        GENERATED ALWAYS AS (private.sidecar_configuration_summary(configuration)) STORED,
-    ADD COLUMN IF NOT EXISTS reported_configuration_summary JSONB
-        GENERATED ALWAYS AS (private.sidecar_configuration_summary(reported_configuration)) STORED;
+    ADD COLUMN IF NOT EXISTS configuration_hash TEXT NULL,
+    ADD COLUMN IF NOT EXISTS configuration_summary JSONB NULL,
+    ADD COLUMN IF NOT EXISTS reported_configuration_summary JSONB NULL;
+
+-- Same hash expression the reads computed, so a hash read before this
+-- migration stays equal. A row not yet filled gets all three columns; else
+-- only a changed document is computed again.
+CREATE OR REPLACE FUNCTION private.sidecars_set_list_columns() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' OR OLD.configuration_hash IS NULL
+        OR NEW.configuration IS DISTINCT FROM OLD.configuration THEN
+        NEW.configuration_hash := md5(NEW.configuration::text);
+        NEW.configuration_summary := private.sidecar_configuration_summary(NEW.configuration);
+    END IF;
+    IF TG_OP = 'INSERT' OR OLD.configuration_hash IS NULL
+        OR NEW.reported_configuration IS DISTINCT FROM OLD.reported_configuration THEN
+        NEW.reported_configuration_summary := private.sidecar_configuration_summary(NEW.reported_configuration);
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+DROP TRIGGER IF EXISTS sidecars_set_list_columns ON sidecars;
+CREATE TRIGGER sidecars_set_list_columns
+    BEFORE INSERT OR UPDATE OF configuration, reported_configuration ON sidecars
+    FOR EACH ROW EXECUTE FUNCTION private.sidecars_set_list_columns();
 
 COMMIT;
