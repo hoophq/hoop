@@ -42,11 +42,12 @@ function respond(answer, signal) {
   }
   const ours = answer.ours !== false;
   const raw = answer.raw !== undefined ? answer.raw : JSON.stringify(answer.body);
-  return Promise.resolve({
+  const after = answer.delay ? sleep(answer.delay) : Promise.resolve();
+  return after.then(() => ({
     status: answer.status,
     headers: { get: (n) => (ours && n.toLowerCase() === MARK ? '1' : null) },
     text: async () => raw,
-  });
+  }));
 }
 
 const FILE = { path: '/etc/hoop/config.yaml', name: 'config.yaml', text: 'listeners: []\n', etag: 'e1', version: 'test' };
@@ -81,7 +82,7 @@ async function page(routes) {
     window: { addEventListener() {} },
     history: { replaceState() {} },
     location: { search: '?token=t', host: '127.0.0.1:9094', reload() { ctx.reloaded = true; } },
-    URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} },
+    URL: { createObjectURL: (blob) => { ctx.downloaded = blob; return 'blob:x'; }, revokeObjectURL() {} },
     // A hundred times faster: the 700 ms check delay is 7 ms, the 30 s
     // save limit 300 ms.
     setTimeout: (fn, ms) => setTimeout(fn, ms / 100),
@@ -92,6 +93,11 @@ async function page(routes) {
   const p = {
     ids, sent, routes: all,
     title: () => (ids.result.hidden ? '' : ids['result-title'].textContent),
+    body: () => ids['result-body'].textContent,
+    async download() {
+      ids.download.onclick();
+      return ctx.downloaded.text();
+    },
     puts: () => sent.filter((s) => s.key === 'PUT /api/file'),
     asks: () => sent.filter((s) => s.key === 'POST /api/save-outcome'),
     async edit(more = '# edit\n') {
@@ -206,6 +212,13 @@ test('the sidecar\'s own refusals are reported as refusals', async () => {
   assert.match(p.title(), /cannot be written: read-only file system/);
   assert.equal(p.ids.download.hidden, false, 'the new file is offered as a download');
   assert.equal(p.ids.download.textContent, 'Download config.yaml');
+  assert.equal(await p.download(), p.puts()[1].body.text, 'the download holds the text the save sent');
+
+  p.routes['PUT /api/file'] = { status: 412, body: { written: false, stale: true } };
+  await p.save();
+  assert.match(p.title(), /The file changed on disk/);
+  assert.equal(p.ids.diff.hidden, true);
+  assert.doesNotMatch(p.body(), /diff/, 'no diff, so the page does not point at one');
 });
 
 test('a lost save the sidecar could not write still gets the diff and the download', async () => {
@@ -227,6 +240,19 @@ test('a lost save the sidecar could not write still gets the diff and the downlo
   assert.match(p.title(), /cannot be written/);
   assert.equal(p.ids.diff.hidden, true);
   assert.equal(p.ids.download.hidden, false, 'the download needs no diff');
+  await p.edit('# typed after the save\n');
+  assert.equal(await p.download(), p.puts()[1].body.text, 'the download holds the text sent, not what was typed after');
+});
+
+test('the download holds the text the save sent, even when the person typed while it ran', async () => {
+  const p = await page({ 'PUT /api/file': { delay: 120, status: 409, body: { written: false, cannot_write: true, error: 'x cannot be written: read-only file system', diff: '--- a\n+++ b\n' } } });
+  await p.edit();
+  p.ids.save.click();
+  await p.edit('# typed during the save\n');
+  await sleep(150);
+  assert.match(p.title(), /cannot be written/);
+  assert.notEqual(p.ids.text.value, p.puts()[0].body.text);
+  assert.equal(await p.download(), p.puts()[0].body.text);
 });
 
 test('a save of the text on disk says nothing was written', async () => {

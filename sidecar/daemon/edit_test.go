@@ -1065,7 +1065,12 @@ func TestEditSavesKeepsABoundedLedger(t *testing.T) {
 // A remembered answer is small whatever the save sent: a problem can quote
 // a 4 MiB text, and the ledger keeps editSavesKept answers.
 func TestShortAnswerIsBounded(t *testing.T) {
-	big := strings.Repeat("é", editMaxText/2)
+	// "a" first: byte editShortText falls inside an "é", so the cut must
+	// step back to the start of the character.
+	big := "a" + strings.Repeat("é", editMaxText/2)
+	if utf8.RuneStart(big[editShortText]) {
+		t.Fatal("the test text does not put a character across the cut")
+	}
 	a := shortAnswer(editSave{
 		Error: big, Summary: big, Diff: big, ETag: strings.Repeat("e", 64),
 		Problem: &editProblem{Message: big, Line: 3},
@@ -1142,6 +1147,75 @@ func TestEditSaveOutcomeMakesTheDiffAgain(t *testing.T) {
 	}
 	if readFile(t, path) != reloadBase {
 		t.Error("the late copy wrote the file")
+	}
+}
+
+// A stale save asked about late, with its text, and a late copy of it get
+// a diff made again against the file as it is now, with the stale headers.
+func TestEditSaveOutcomeMakesTheStaleDiffAgain(t *testing.T) {
+	ed, path, token, _ := testEditServer(t, reloadBase)
+	edited := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
+	stale := saveWithID(t, edited, "not-the-etag", "stale")
+	if rec := call(t, ed.handler(), "PUT", "/api/file", stale, bearer(token)); rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("PUT stale = %d %s, want 412", rec.Code, rec.Body)
+	}
+	other := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["other"]`)
+	if err := os.WriteFile(path, []byte(other), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"save_id":"stale","text":` + strconv.Quote(edited) + `}`
+	rec := call(t, ed.handler(), "POST", "/api/save-outcome", body, bearer(token))
+	var out struct {
+		Status int      `json:"status"`
+		Answer editSave `json:"answer"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	want := staleDiff(path, []byte(other), []byte(edited))
+	if out.Status != http.StatusPreconditionFailed || !out.Answer.Stale || out.Answer.Diff != want ||
+		!strings.Contains(want, "(on disk)") || !strings.Contains(want, "-") || !strings.Contains(want, "other") {
+		t.Fatalf("outcome = %d %+v, want 412 stale with the diff against the file now:\n%s", out.Status, out.Answer, want)
+	}
+	rec = call(t, ed.handler(), "PUT", "/api/file", stale, bearer(token))
+	var copyOut editSave
+	if err := json.Unmarshal(rec.Body.Bytes(), &copyOut); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusPreconditionFailed || copyOut.Diff != want {
+		t.Errorf("late copy = %d %+v, want 412 with the same diff", rec.Code, copyOut)
+	}
+}
+
+// The ledger keeps editSavesKept saves: a save is still known after
+// editSavesKept-1 later ones, and forgotten after one more.
+func TestEditSavesRemembersTheWholeBound(t *testing.T) {
+	var e editSaves
+	first, _ := e.begin("first")
+	e.finish(first, http.StatusOK, editSave{Written: true})
+	for i := 0; i < editSavesKept-1; i++ {
+		run, _ := e.begin(fmt.Sprint("s", i))
+		e.finish(run, http.StatusOK, editSave{Written: true})
+	}
+	if editSavesKept != 4096 {
+		t.Errorf("editSavesKept = %d; sidecar/README.md promises 4096", editSavesKept)
+	}
+	if run, seen := e.abandon("first"); !seen || !run.answer.Written {
+		t.Fatal("the first save was forgotten inside the bound")
+	}
+	run, _ := e.begin("one more")
+	e.finish(run, http.StatusOK, editSave{Written: true})
+	if _, seen := e.abandon("first"); seen {
+		t.Error("the first save is still known past the bound")
+	}
+}
+
+func TestEditSaveOutcomeRefusesATextOverTheLimit(t *testing.T) {
+	ed, _, token, _ := testEditServer(t, reloadBase)
+	body := `{"save_id":"x","text":"` + strings.Repeat("a", editMaxText+1) + `"}`
+	rec := call(t, ed.handler(), "POST", "/api/save-outcome", body, bearer(token))
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("POST /api/save-outcome = %d, want 413", rec.Code)
 	}
 }
 

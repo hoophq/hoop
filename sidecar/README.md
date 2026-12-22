@@ -324,7 +324,9 @@ own error, JSON or not, is never taken as the outcome. The sidecar
 remembers the last 4096 save ids while it runs. It waits for a save that
 still runs, answers for a save that ran with its outcome, and refuses a save
 that arrives after the page asked, so "not saved" stays true. A browser that
-sends the save again gets the first answer, and nothing runs twice.
+sends the save again gets the first save's outcome, and nothing runs twice.
+A remembered outcome keeps each message to 512 bytes, and its diff is made
+again against the file as it is now.
 
 The listener speaks plain HTTP. Keep it on loopback and reach it through
 `kubectl port-forward` or an SSH tunnel; any other address logs a warning.
