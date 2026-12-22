@@ -97,7 +97,24 @@ Every step runs over `ssh <host> '<command>'` without a terminal. The host needs
 
    The credential goes to the developer's workspace on the host and stays there. hoop does not keep it on the developer's machine. `hoop sandbox logout claude` removes it from the host, see [Sign out](#sign-out).
 
-   Without a GitHub token, sandboxes clone public repositories only and cannot push; developers fetch the work over SSH. Use a fine-grained personal access token, limited to the repositories the developer works on, with Contents and Pull requests set to read and write. For repositories of an organization, set the organization as the token's resource owner; it may have to approve the token first.
+   Without a GitHub token, sandboxes clone public repositories only and cannot push; developers fetch the work over SSH.
+
+### GitHub token
+
+Use a fine-grained personal access token with Contents and Pull requests set to read and write. Select the repositories the developer works on, and each private repository that their builds download as a Go module. For repositories of an organization, set the organization as the token's resource owner; it may have to approve the token first.
+
+GitHub gives the token the same permissions on each selected repository. The sandbox narrows that:
+
+| On | The agent can |
+|---|---|
+| The sandbox's own repository | Read, `git push`, and use its REST API, except to merge a pull request or a branch, or to write a review |
+| Every other repository of the token | Read, and these pull request writes: open, edit, close, reopen, mark as draft or ready, request reviewers, assign, label, comment and edit a comment. The comment, assign and label writes also work on issues |
+
+A person merges and approves. OpenShell does not see whether a review approves or only comments, so every write to a review is refused; comments on a pull request and on its lines work. `git push` can still change the default branch: protect that branch on GitHub.
+
+The second row of the table exists because `gh pr` uses GraphQL, and OpenShell sees the name of a GraphQL write but not its repository. All other GraphQL writes are refused, on the sandbox's own repository too. So `gh pr merge`, `gh pr review`, `gh pr revert`, `gh pr update-branch`, `gh issue create` and `--project` do not work. For the other writes on the sandbox's own repository, use `gh api` with the REST path, for example `gh api repos/<owner>/<repository>/issues -f title=...`.
+
+A sandbox keeps the rules it was made with. `hoop sandbox run` says when they are older than your hoop. To get the current ones, push or fetch the work, run `hoop sandbox delete`, then `hoop sandbox run` again.
 
 ### Idle sandboxes
 
@@ -173,7 +190,8 @@ hoop sandbox run claude
 - The first run makes a sandbox for the repository and branch, clones it at the current commit, and opens Claude Code in it. The next run in the same repository and branch re-attaches.
 - Detach with Ctrl-D, or Ctrl-P then Ctrl-Q. Claude Code keeps running. Closing the terminal or sleeping the machine has the same effect.
 - After a detach, hoop prints the branch and the command that brings it to your machine. With `hoop sandbox login github` the agent pushes a branch; without one, you `git fetch` it from the sandbox over SSH (`hoop sandbox ssh-config` once). Nothing syncs back on its own.
-- npm, pip, Go and Bun download packages from registry.npmjs.org, PyPI and proxy.golang.org, read only. Other hosts are refused. Private Go modules and other registries do not work.
+- npm, pip, Go and Bun download packages from registry.npmjs.org, PyPI and proxy.golang.org, read only. Other hosts and other registries are refused.
+- For private Go modules on GitHub, the [GitHub token](#github-token) must cover their repositories. A full build with private modules is not tested yet. When hoop makes a sandbox, it copies `GOPRIVATE` from Go on your machine, so set it there first: `go env -w GOPRIVATE=github.com/<owner>/<repository>`. Without it, Go sends the names of private modules to proxy.golang.org.
 - After a reboot of the host, sandboxes that were running start again with their files, and Claude Code continues the last conversation.
 - `hoop sandbox list` shows your sandboxes, and which ones the host stopped for being idle, and when.
 - `hoop sandbox list`, and a detach, warn when the branch of a sandbox is merged on GitHub, also by a squash merge, and say if the sandbox still holds work that is not pushed. hoop never deletes it for you. A merge from a fork into its parent counts too. The check sends no token, so it says nothing about private repositories, or when GitHub does not answer (it allows 60 requests an hour for each network address). It also says nothing when the commits in the sandbox are not in the pull request, for example after a rebase elsewhere. hoop keeps an answer for 15 minutes.
@@ -266,7 +284,7 @@ hoop sandbox host init --profiles /etc/hoop-sandbox/profiles.yaml
 
 ## Security model
 
-- Push: each sandbox gets a rule that allows `git push` and the `gh` REST API for its own repository only. GraphQL cannot be limited by path, so the token's own repository list bounds it. Without a token, the rule allows only a credential-free clone of that repository.
+- Push: each sandbox gets a rule that allows `git push` and the `gh` REST API for its own repository only, without merges and reviews. GraphQL allows reads and a fixed list of pull request writes, which work on every repository of the token, see [GitHub token](#github-token). Without a token, the rule allows only a credential-free clone of that repository.
 - Packages: node, python3, go and bun in the image may GET from registry.npmjs.org, pypi.org, files.pythonhosted.org, proxy.golang.org and sum.golang.org. No other method, binary or host.
 - Databases: the sidecar listens on loopback. A sandbox reaches a listener only through the OpenShell rule that hoop adds when it creates the sandbox, from the protocol's client binary only (for example `psql`). The agent cannot change its own policy. Every enrolled developer's sandbox reaches every listener; per-sandbox limits need client identity.
 - Developer access: a client certificate per developer, valid one year. The host accepts only the last certificate it signed for each enrolled name.
