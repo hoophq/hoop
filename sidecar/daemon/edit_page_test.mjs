@@ -208,6 +208,27 @@ test('the sidecar\'s own refusals are reported as refusals', async () => {
   assert.equal(p.ids.download.textContent, 'Download config.yaml');
 });
 
+test('a lost save the sidecar could not write still gets the diff and the download', async () => {
+  const refused = { status: 409, body: { written: false, cannot_write: true, error: '/etc/hoop/config.yaml cannot be written: read-only file system', diff: '--- a\n+++ b\n' } };
+  const p = await page({ 'PUT /api/file': 'network', 'POST /api/save-outcome': done(refused) });
+  await p.edit();
+  await p.save();
+  assert.equal(p.asks()[0].body.text, p.puts()[0].body.text, 'the question carries the text, so the sidecar can make the diff');
+  assert.match(p.title(), /cannot be written: read-only file system/);
+  assert.equal(p.ids.diff.hidden, false);
+  assert.equal(p.ids.download.hidden, false);
+
+  // An answer with the mark and no diff (the file could not be read) still
+  // offers the text.
+  delete refused.body.diff;
+  p.routes['POST /api/save-outcome'] = done(refused);
+  p.routes['PUT /api/file'] = 'network';
+  await p.save();
+  assert.match(p.title(), /cannot be written/);
+  assert.equal(p.ids.diff.hidden, true);
+  assert.equal(p.ids.download.hidden, false, 'the download needs no diff');
+});
+
 test('a save of the text on disk says nothing was written', async () => {
   const p = await page({ 'PUT /api/file': { status: 200, body: { written: false, unchanged: true, etag: 'e2', reload: { outcome: 'unchanged' } } } });
   await p.edit();

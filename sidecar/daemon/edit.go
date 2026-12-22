@@ -758,6 +758,9 @@ type editSave struct {
 	Problem   *editProblem `json:"problem,omitempty"`
 	// Stale: the file changed on disk after the page read it.
 	Stale bool `json:"stale,omitempty"`
+	// CannotWrite: the file could not be written; the page offers its text
+	// as a download.
+	CannotWrite bool `json:"cannot_write,omitempty"`
 	// Abandoned: the page asked for this save's outcome before the save
 	// arrived, so the save was refused when it did.
 	Abandoned bool   `json:"abandoned,omitempty"`
@@ -807,12 +810,14 @@ func (s *editServer) save(w http.ResponseWriter, r *http.Request) {
 		// is what the outcome route reports.
 		status, out := s.saveText(context.WithoutCancel(r.Context()), []byte(in.Text), in.ETag)
 		s.saves.finish(run, status, out)
+		writeAdminJSON(w, status, out)
+		return
 	}
 	if !wait(r.Context(), run.done) {
 		writeAdminJSON(w, http.StatusServiceUnavailable, editSave{Error: "an earlier copy of this save still runs"})
 		return
 	}
-	writeAdminJSON(w, run.status, run.answer)
+	writeAdminJSON(w, run.status, s.withDiff(run.answer, &in.Text))
 }
 
 // saveOutcome is POST /api/save-outcome: what became of a save whose answer
@@ -822,8 +827,15 @@ func (s *editServer) save(w http.ResponseWriter, r *http.Request) {
 func (s *editServer) saveOutcome(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		SaveID string `json:"save_id"`
+		// Text is the text the save sent: a remembered answer keeps no
+		// diff, so the diff is made again from it.
+		Text *string `json:"text"`
 	}
 	if !decodeEditBody(w, r, &in) {
+		return
+	}
+	if in.Text != nil && len(*in.Text) > editMaxText {
+		textTooLarge(w)
 		return
 	}
 	if !validSaveID(in.SaveID) {
@@ -839,7 +851,38 @@ func (s *editServer) saveOutcome(w http.ResponseWriter, r *http.Request) {
 		writeAdminJSON(w, http.StatusOK, map[string]any{"state": "not_received"})
 		return
 	}
-	writeAdminJSON(w, http.StatusOK, map[string]any{"state": "done", "status": run.status, "answer": run.answer})
+	writeAdminJSON(w, http.StatusOK, map[string]any{"state": "done", "status": run.status, "answer": s.withDiff(run.answer, in.Text)})
+}
+
+// withDiff gives a remembered answer that refused a text its diff again,
+// against the file as it is now: what the text would change there. With
+// no text, or a file it cannot read, the answer goes without one.
+func (s *editServer) withDiff(a editSave, text *string) editSave {
+	if a.Diff != "" || !(a.Stale || a.CannotWrite) || text == nil {
+		return a
+	}
+	current, err := os.ReadFile(s.path)
+	if err != nil {
+		return a
+	}
+	if a.Stale {
+		a.Diff = staleDiff(s.path, current, []byte(*text))
+	} else {
+		a.Diff = unwritableDiff(s.path, current, []byte(*text))
+	}
+	return a
+}
+
+// staleDiff is what a text would change in a file that changed on disk
+// after the page read it.
+func staleDiff(path string, current, text []byte) string {
+	return unifiedDiff(path+" (on disk)", path+" (this page)", current, text)
+}
+
+// unwritableDiff is what a text would change in a file that cannot be
+// written, to apply where the file comes from.
+func unwritableDiff(path string, current, text []byte) string {
+	return unifiedDiff(path, path+" (edited)", current, text)
 }
 
 // wait waits for done, at most editSaveWait, and not past ctx.
@@ -901,7 +944,7 @@ func (s *editServer) saveText(ctx context.Context, text []byte, etag string) (in
 	if !unchanged && etagOf(current) != etag {
 		return http.StatusPreconditionFailed, editSave{
 			Stale: true,
-			Diff:  unifiedDiff(s.path+" (on disk)", s.path+" (this page)", current, text),
+			Diff:  staleDiff(s.path, current, text),
 		}
 	}
 	if unchanged {
@@ -911,8 +954,9 @@ func (s *editServer) saveText(ctx context.Context, text []byte, etag string) (in
 			s.log.Warn("the config edit page could not write the config file; nothing was written",
 				"path", s.path, "error", err)
 			return http.StatusConflict, editSave{
-				Error: err.Error(),
-				Diff:  unifiedDiff(s.path, s.path+" (edited)", current, text),
+				Error:       err.Error(),
+				CannotWrite: true,
+				Diff:        unwritableDiff(s.path, current, text),
 			}
 		}
 		s.log.Info("the config edit page saved the config file; re-reading it", "path", s.path)

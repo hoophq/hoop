@@ -16,11 +16,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // testEditServer is the edit page over a standalone reloader, with a known
@@ -778,6 +780,10 @@ func TestConfigEditorNeedsAParser(t *testing.T) {
 	}
 }
 
+// laterSaves is how many saves the ledger tests make after the one they
+// follow: past the 16 outcomes an earlier ledger kept.
+const laterSaves = 33
+
 func saveWithID(t *testing.T, text, etag, id string) string {
 	t.Helper()
 	b, err := json.Marshal(map[string]string{"text": text, "etag": etag, "save_id": id})
@@ -926,7 +932,7 @@ func TestEditSaveFenceOutlivesLaterSaves(t *testing.T) {
 	}
 	edited := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
 	cur := reloadBase
-	for i := 0; i < 2*editDiffsKept+1; i++ {
+	for i := 0; i < laterSaves; i++ {
 		next := edited
 		if cur == edited {
 			next = reloadBase
@@ -1011,9 +1017,8 @@ func TestEditSaveIDIsChecked(t *testing.T) {
 	}
 }
 
-// The ledger remembers editSavesKept saves, fences included, and keeps a
-// diff only on the newest editDiffsKept. It never drops a save that runs:
-// its callers wait on it.
+// The ledger remembers editSavesKept saves, fences included, each as its
+// short answer. It never drops a save that runs: its callers wait on it.
 func TestEditSavesKeepsABoundedLedger(t *testing.T) {
 	var e editSaves
 	running, _ := e.begin("running")
@@ -1034,17 +1039,13 @@ func TestEditSavesKeepsABoundedLedger(t *testing.T) {
 	if run, _ := e.abandon("fence"); !run.answer.Abandoned {
 		t.Error("the fence was dropped while the ledger had room")
 	}
-	diffs := 0
-	for _, run := range e.byID {
+	for id, run := range e.byID {
 		if run.answer.Diff != "" {
-			diffs++
+			t.Fatalf("%s keeps a diff", id)
 		}
 	}
-	if diffs != editDiffsKept {
-		t.Errorf("%d entries keep a diff, want %d", diffs, editDiffsKept)
-	}
-	if run, _ := e.abandon("s0"); !run.answer.Stale || run.answer.Diff != "" || run.status != http.StatusPreconditionFailed {
-		t.Errorf("the oldest save = %d %+v, want its answer without the diff", run.status, run.answer)
+	if run, _ := e.abandon("s0"); !run.answer.Stale || run.status != http.StatusPreconditionFailed {
+		t.Errorf("the oldest save = %d %+v, want its answer", run.status, run.answer)
 	}
 	for i := 0; i < 10; i++ {
 		run, _ := e.begin(fmt.Sprint("t", i))
@@ -1061,9 +1062,92 @@ func TestEditSavesKeepsABoundedLedger(t *testing.T) {
 	}
 }
 
-// A save stays known after its diff is dropped: a question about it gets
+// A remembered answer is small whatever the save sent: a problem can quote
+// a 4 MiB text, and the ledger keeps editSavesKept answers.
+func TestShortAnswerIsBounded(t *testing.T) {
+	big := strings.Repeat("é", editMaxText/2)
+	a := shortAnswer(editSave{
+		Error: big, Summary: big, Diff: big, ETag: strings.Repeat("e", 64),
+		Problem: &editProblem{Message: big, Line: 3},
+		Reload:  &editReload{Outcome: "refused", Reason: big},
+	})
+	b, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) > 3<<10 {
+		t.Errorf("short answer is %d bytes, want under 3 KiB", len(b))
+	}
+	if !utf8.ValidString(a.Error) || !utf8.ValidString(a.Problem.Message) || a.Diff != "" || a.Problem.Line != 3 {
+		t.Errorf("short answer: valid UTF-8 %v, diff %q, line %d", utf8.ValidString(a.Error), a.Diff, a.Problem.Line)
+	}
+	if s := "short"; shortText(s) != s {
+		t.Error("a short message was cut")
+	}
+}
+
+// A file that cannot be written: an outcome asked for after many saves, and
+// a late copy of the save, still carry the diff and the cannot-write mark,
+// so the page shows the diff and offers the download.
+func TestEditSaveOutcomeMakesTheDiffAgain(t *testing.T) {
+	ed, path, token, _ := testEditServer(t, reloadBase)
+	write := ed.write
+	failed := false
+	ed.write = func(p string, b []byte) error {
+		if !failed {
+			failed = true
+			return errors.New(p + " cannot be written: read-only file system")
+		}
+		return write(p, b)
+	}
+	edited := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
+	ro := saveWithID(t, edited, etagOf([]byte(reloadBase)), "ro")
+	if rec := call(t, ed.handler(), "PUT", "/api/file", ro, bearer(token)); rec.Code != http.StatusConflict {
+		t.Fatalf("PUT ro = %d %s, want 409", rec.Code, rec.Body)
+	}
+	cur := reloadBase
+	for i := 0; i < laterSaves; i++ {
+		next := edited
+		if cur == edited {
+			next = reloadBase
+		}
+		if rec := call(t, ed.handler(), "PUT", "/api/file", saveWithID(t, next, etagOf([]byte(cur)), fmt.Sprint("s", i)), bearer(token)); rec.Code != http.StatusOK {
+			t.Fatalf("save %d = %d %s", i, rec.Code, rec.Body)
+		}
+		cur = next
+	}
+	if err := os.WriteFile(path, []byte(reloadBase), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"save_id":"ro","text":` + strconv.Quote(edited) + `}`
+	rec := call(t, ed.handler(), "POST", "/api/save-outcome", body, bearer(token))
+	var out struct {
+		State  string   `json:"state"`
+		Status int      `json:"status"`
+		Answer editSave `json:"answer"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.State != "done" || out.Status != http.StatusConflict || !out.Answer.CannotWrite ||
+		!strings.Contains(out.Answer.Diff, `+`) || !strings.Contains(out.Answer.Diff, "truncate") {
+		t.Fatalf("outcome = %+v, want 409, cannot_write and a diff to the edited text", out)
+	}
+	if _, _, a := outcome(t, ed, token, "ro"); a.Diff != "" || !a.CannotWrite {
+		t.Errorf("outcome with no text = %+v, want cannot_write and no diff", a)
+	}
+	rec = call(t, ed.handler(), "PUT", "/api/file", ro, bearer(token))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"cannot_write":true`) || !strings.Contains(rec.Body.String(), "truncate") {
+		t.Errorf("late copy = %d %s, want 409 with the diff", rec.Code, rec.Body)
+	}
+	if readFile(t, path) != reloadBase {
+		t.Error("the late copy wrote the file")
+	}
+}
+
+// A save stays known after many later saves: a question about it gets
 // its outcome, not "not received", and a late copy of it does not run.
-func TestEditSaveIsRememberedPastTheNewest(t *testing.T) {
+func TestEditSaveIsRememberedAfterLaterSaves(t *testing.T) {
 	ed, path, token, buf := testEditServer(t, reloadBase)
 	edited := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
 	first := saveWithID(t, edited, etagOf([]byte(reloadBase)), "first")
@@ -1071,7 +1155,7 @@ func TestEditSaveIsRememberedPastTheNewest(t *testing.T) {
 		t.Fatalf("first save = %d %s", rec.Code, rec.Body)
 	}
 	cur := edited
-	for i := 0; i < 2*editDiffsKept+1; i++ {
+	for i := 0; i < laterSaves; i++ {
 		next := edited
 		if cur == edited {
 			next = reloadBase

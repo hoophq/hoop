@@ -3,17 +3,17 @@ package daemon
 import (
 	"net/http"
 	"sync"
+	"unicode/utf8"
 )
 
 // editSavesKept is how many save ids the server remembers while it runs:
 // the saves that ran, and the saves the page gave up on before they
-// arrived. Past the newest editDiffsKept an entry keeps no diff, so it is a
-// few hundred bytes. The oldest is forgotten first.
+// arrived. Each keeps shortAnswer, under 3 KiB, so the ledger stays under
+// about 12 MiB. The oldest is forgotten first.
 const editSavesKept = 4096
 
-// editDiffsKept is how many of the newest saves keep their diff, which can
-// be twice the file. An older one answers without it.
-const editDiffsKept = 16
+// editShortText is the most bytes of a message a remembered answer keeps.
+const editShortText = 512
 
 // editSaves holds each save's outcome by the id the page gave it, so a
 // copy of a save and the page's question about a lost answer both get what
@@ -25,7 +25,8 @@ type editSaves struct {
 }
 
 // editSaveRun is one save. status and answer are set before done closes,
-// and never after: trim replaces an entry, it does not change one.
+// and never after. answer is shortAnswer's: the routes that answer from it
+// make the diff again from the text of the request (editServer.withDiff).
 type editSaveRun struct {
 	done   chan struct{}
 	status int
@@ -56,9 +57,9 @@ func (e *editSaves) begin(id string) (run *editSaveRun, first bool) {
 	return run, true
 }
 
-// finish records the save's answer and wakes those that wait on it.
+// finish records the save's answer, short, and wakes those that wait on it.
 func (e *editSaves) finish(run *editSaveRun, status int, answer editSave) {
-	run.status, run.answer = status, answer
+	run.status, run.answer = status, shortAnswer(answer)
 	close(run.done)
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -87,9 +88,8 @@ func (e *editSaves) put(id string, run *editSaveRun) {
 	e.trim()
 }
 
-// trim forgets the oldest finished entries past editSavesKept, and drops
-// the diff of each finished entry past the newest editDiffsKept. A running
-// entry stays whole, since its callers wait on it.
+// trim forgets the oldest finished entries past editSavesKept. A running
+// entry stays, since its callers wait on it.
 func (e *editSaves) trim() {
 	for i := 0; len(e.byID) > editSavesKept && i < len(e.order); {
 		if !isClosed(e.byID[e.order[i]].done) {
@@ -99,16 +99,36 @@ func (e *editSaves) trim() {
 		delete(e.byID, e.order[i])
 		e.order = append(e.order[:i], e.order[i+1:]...)
 	}
-	for i := 0; i < len(e.order)-editDiffsKept; i++ {
-		run := e.byID[e.order[i]]
-		// done first: a running save's answer is still being written.
-		if !isClosed(run.done) || run.answer.Diff == "" {
-			continue
-		}
-		short := &editSaveRun{done: run.done, status: run.status, answer: run.answer}
-		short.answer.Diff = ""
-		e.byID[e.order[i]] = short
+}
+
+// shortAnswer is a with no diff, which can be twice the file, and each
+// message cut to editShortText, since a problem can quote the text.
+func shortAnswer(a editSave) editSave {
+	a.Diff = ""
+	a.Error = shortText(a.Error)
+	a.Summary = shortText(a.Summary)
+	if a.Problem != nil {
+		p := *a.Problem
+		p.Message = shortText(p.Message)
+		a.Problem = &p
 	}
+	if a.Reload != nil {
+		r := *a.Reload
+		r.Reason = shortText(r.Reason)
+		a.Reload = &r
+	}
+	return a
+}
+
+func shortText(s string) string {
+	if len(s) <= editShortText {
+		return s
+	}
+	cut := editShortText
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + " …"
 }
 
 // validSaveID is the page's id: 1 to 64 of A-Z, a-z, 0-9, - and _.

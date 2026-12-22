@@ -267,7 +267,8 @@ function askAboutSave(title) {
 // lost. A save it never got stays refused, so "not saved" stays true.
 async function resolveSave() {
   const p = pending;
-  const res = await api('POST', '/api/save-outcome', { save_id: p.id }, SAVE_WAIT);
+  // The text lets the sidecar make the diff again for a refused save.
+  const res = await api('POST', '/api/save-outcome', { save_id: p.id, text: p.text }, SAVE_WAIT);
   if (!res.ours) {
     unknownSave('The question about the save got HTTP ' + res.status + ', not the sidecar\'s answer');
     return;
@@ -486,12 +487,13 @@ function showSaveAnswer(b, sent) {
     }
   } else if (b.stale) {
     show('warn', 'Not saved, nothing written. The file changed on disk after this page read it.',
-      'The diff shows what your text would change in the file on disk now. Copy your change, then reload this page to start from that file.',
+      (b.diff ? 'The diff shows what your text would change in the file on disk now. ' : '') +
+      'Copy your change, then reload this page to start from that file.',
       b.diff);
   } else if (b.problem) {
     show('bad', 'Not saved, nothing written.', b.problem.message);
     runCheck().catch(failedOn('check'));
-  } else if (b.diff) {
+  } else if (b.cannot_write || b.diff) {
     show('bad', 'Not saved, nothing written. ' + b.error + '.',
       'Download the new file and apply it where this file comes from, such as its ConfigMap or Git.',
       b.diff, { name: file.name, text: sent });
