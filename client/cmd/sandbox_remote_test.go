@@ -300,6 +300,7 @@ func TestSandboxResourceProfile(t *testing.T) {
 func TestCollectSandboxDevConfigFiltersSecrets(t *testing.T) {
 	src := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", src)
+	t.Setenv("HOME", t.TempDir())
 	write := func(rel, data string) {
 		t.Helper()
 		p := filepath.Join(src, rel)
@@ -310,7 +311,7 @@ func TestCollectSandboxDevConfigFiltersSecrets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("settings.json", `{"model":"opus","apiKeyHelper":"/bin/key","hooks":{"Stop":[]},"env":{"FOO":"bar","GITHUB_TOKEN":"x","MY_API_KEY":"y"}}`)
+	write("settings.json", `{"model":"opus","apiKeyHelper":"/bin/key","hooks":{"Stop":[]},"env":{"BASH_MAX_TIMEOUT_MS":"9000","GITHUB_TOKEN":"x","MY_API_KEY":"y"}}`)
 	write("CLAUDE.md", "# mine\n")
 	write("skills/demo/SKILL.md", "demo")
 	write("skills/demo/.env", "SECRET=1")
@@ -333,7 +334,7 @@ func TestCollectSandboxDevConfigFiltersSecrets(t *testing.T) {
 		t.Fatalf("settings = %v", settings)
 	}
 	env, _ := settings["env"].(map[string]any)
-	if env["FOO"] != "bar" || env["GITHUB_TOKEN"] != nil || env["MY_API_KEY"] != nil {
+	if env["BASH_MAX_TIMEOUT_MS"] != "9000" || env["GITHUB_TOKEN"] != nil || env["MY_API_KEY"] != nil {
 		t.Fatalf("env = %v", env)
 	}
 	md, _ := os.ReadFile(filepath.Join(dst, "CLAUDE.md"))

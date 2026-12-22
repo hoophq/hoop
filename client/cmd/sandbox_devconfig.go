@@ -8,24 +8,75 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 )
 
-// Claude Code settings keys that run a program or carry a secret on the
-// developer's machine. In the sandbox a Mac path fails on every tool call,
-// and a secret must not leave the Mac.
-var sandboxDroppedSettings = []string{
-	"apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "otelHeadersHelper",
-	"hooks", "statusLine", "enabledPlugins", "extraKnownMarketplaces", "forceLoginMethod",
-	"forceLoginOrgUUID",
+// sandboxSettingsKeys are the settings.json keys copied to a sandbox. It is an
+// allow list: a key Claude Code adds later stays on the Mac until someone
+// checks it holds no secret (mcpServers does) and runs no program (hooks do).
+// permissions and env have their own filters below.
+var sandboxSettingsKeys = []string{
+	"$schema", "advisorModel", "agent", "alwaysThinkingEnabled", "attribution",
+	"autoCompactEnabled", "autoMemoryEnabled", "autoScrollEnabled", "axScreenReader",
+	"cleanupPeriodDays", "defaultShell", "disableAllHooks", "disableArtifact",
+	"disableAutoMode", "disableBundledSkills", "disableClaudeAiConnectors",
+	"disableRemoteControl", "disableSkillShellExecution", "disableWorkflows",
+	"disabledMcpjsonServers", "editorMode", "effortLevel", "enableAllProjectMcpServers",
+	"enabledMcpjsonServers", "fallbackModel", "fastMode", "fastModePerSessionOptIn",
+	"fileCheckpointingEnabled", "includeCoAuthoredBy", "includeGitInstructions",
+	"language", "model", "outputStyle", "permissionExplainerEnabled",
+	"preferredNotifChannel", "prefersReducedMotion", "respectGitignore",
+	"respondToBashCommands", "showClearContextOnPlanAccept", "showThinkingSummaries",
+	"showTurnDuration", "skillOverrides", "skipDangerousModePermissionPrompt",
+	"spinnerTipsEnabled", "syntaxHighlightingDisabled", "teammateDefaultModel",
+	"terminalProgressBarEnabled", "theme", "tui", "useAutoModeDuringPlan", "verbose", "viewMode",
 }
 
-var sandboxSecretName = regexp.MustCompile(`(?i)(token|secret|passw|credential|api_?key|auth|cookie|session|private)`)
+// sandboxEnvKeys are the settings.json "env" names copied to a sandbox. Any
+// other name can hold a secret: DATABASE_URL and HTTPS_PROXY do not look it.
+var sandboxEnvKeys = []string{
+	"ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_MODEL",
+	"ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_MODEL",
+	"ANTHROPIC_SMALL_FAST_MODEL", "API_TIMEOUT_MS", "BASH_DEFAULT_TIMEOUT_MS",
+	"BASH_MAX_OUTPUT_LENGTH", "BASH_MAX_TIMEOUT_MS", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+	"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+	"CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING", "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+	"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+	"CLAUDE_CODE_EFFORT_LEVEL", "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
+	"CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS", "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+	"CLAUDE_CODE_SUBAGENT_MODEL", "DISABLE_AUTOUPDATER", "DISABLE_AUTO_COMPACT",
+	"DISABLE_ERROR_REPORTING", "DISABLE_TELEMETRY", "DO_NOT_TRACK", "ENABLE_TOOL_SEARCH",
+	"MAX_MCP_OUTPUT_TOKENS", "MAX_THINKING_TOKENS", "MCP_TIMEOUT", "MCP_TOOL_TIMEOUT",
+}
+
+// "Always allow" saves whole commands as permission rules, tokens included.
+// Allow rules on a tool, path, agent or domain are copied. One on a command is
+// copied only as plain words: no digit, quote, assignment, URL, or value given
+// to a flag such as -psecret or --token secret.
+var (
+	sandboxPlainRule   = regexp.MustCompile(`^[\w-]+(\(\))?$|^(Read|Edit|Write|NotebookEdit|Glob|Grep|Agent|Task)\([^)]*\)$|^WebFetch\(domain:[\w.*-]+\)$`)
+	sandboxCommandRule = regexp.MustCompile(`^\w+\([A-Za-z_./* -]+(:\*)?\)$`)
+	sandboxFlagValue   = regexp.MustCompile(`(?i)[( ]-[a-z]{4,}|[( ]-[^ ]*(token|secret|pass|credential|key|auth|header|user)[^ ]* +[^ *]`)
+)
+
+// sandboxRuleSecret matches a long literal given to a secret-named variable or
+// flag. Losing a deny or ask rule makes the sandbox less strict than the Mac,
+// so those stay behind only for this or sandboxSecretText.
+var sandboxRuleSecret = regexp.MustCompile(`(?i)((token|secret|passw(or)?d|api[_-]?key)[\w-]*=|-[\w-]*(token|secret|passw(or)?d|api[_-]?key)[\w-]* +)["']?[\w.~+=-][\w.~+/=-]{15,}`)
 
 // sandboxSecretFile matches files never copied from ~/.claude, whatever
 // folder they sit in.
-var sandboxSecretFile = regexp.MustCompile(`(?i)(^\.env|\.pem$|\.key$|\.p12$|id_rsa|id_ed25519|credentials|\.netrc$|token)`)
+var sandboxSecretFile = regexp.MustCompile(`(?i)(^\.env|\.env$|\.pem$|\.key$|\.p12$|id_rsa|id_ed25519|credentials|^\.(netrc|npmrc|pypirc|pgpass|mcp\.json)$|secrets?\.(json|ya?ml|toml|txt)$|token)`)
+
+// sandboxSecretText matches a literal credential inside a file: known token
+// formats, auth headers, URL passwords and quoted assignments.
+var sandboxSecretText = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY` +
+	`|\b(AKIA|ASIA)[0-9A-Z]{16}\b` +
+	`|\b(gh[pousr]_|github_pat_|glpat-|sk-|xox[a-z]-|lin_api_|npm_|AIza|hf_)[\w-]{20,}` +
+	`|\beyJ[\w-]{10,}\.eyJ[\w-]{10,}` +
+	`|(?i:\b(bearer|basic) +[\w.~+/=-]{16,})` +
+	`|://[^/\s:@]*:[^/\s@${}<>]+@` +
+	`|(?i:(token|secret|passw(or)?d|api[_-]?key)["']?\s*[:=]\s*["'][\w.~+/=-]{16,}["'])`)
 
 // sandboxDevConfig is the developer's user-level Claude Code configuration
 // as it lands in the sandbox, plus what was left behind and why.
@@ -45,7 +96,7 @@ func claudeUserDir() (string, error) {
 	return filepath.Join(home, ".claude"), nil
 }
 
-// collectSandboxDevConfig copies settings.json (without the keys above),
+// collectSandboxDevConfig copies settings.json (only the keys above),
 // CLAUDE.md, skills, agents and commands into dst. notes is appended to the
 // sandbox CLAUDE.md so the agent knows where it runs.
 func collectSandboxDevConfig(dst, workdir, notes string) (*sandboxDevConfig, error) {
@@ -60,26 +111,17 @@ func collectSandboxDevConfig(dst, workdir, notes string) (*sandboxDevConfig, err
 
 	settings := map[string]any{}
 	if raw, err := os.ReadFile(filepath.Join(src, "settings.json")); err == nil {
-		if err := json.Unmarshal(raw, &settings); err != nil {
+		var local map[string]any
+		if err := json.Unmarshal(raw, &local); err != nil {
 			res.Skipped = append(res.Skipped, "settings.json (not valid JSON)")
-			settings = map[string]any{}
 		} else {
-			var dropped []string
-			for _, k := range sandboxDroppedSettings {
-				if _, ok := settings[k]; ok {
-					dropped = append(dropped, k)
-					delete(settings, k)
-				}
-			}
-			if env, ok := settings["env"].(map[string]any); ok {
-				for _, k := range sandboxSecretEnvKeys(env) {
-					delete(env, k)
-					dropped = append(dropped, "env."+k)
-				}
-			}
+			var dropped, unenforced []string
+			settings, dropped, unenforced = filterSandboxSettings(local)
 			if len(dropped) > 0 {
-				sort.Strings(dropped)
-				res.Skipped = append(res.Skipped, "settings.json keys "+strings.Join(dropped, ", ")+" (Mac programs or secrets)")
+				res.Skipped = append(res.Skipped, "settings.json keys "+strings.Join(dropped, ", ")+" (not known to be safe to copy)")
+			}
+			for _, rules := range unenforced {
+				res.Skipped = append(res.Skipped, "settings.json "+rules+" may hold a secret and DO NOT APPLY in the sandbox")
 			}
 			res.Copied = append(res.Copied, "settings.json")
 		}
@@ -89,7 +131,10 @@ func collectSandboxDevConfig(dst, workdir, notes string) (*sandboxDevConfig, err
 	}
 
 	memory, err := os.ReadFile(filepath.Join(src, "CLAUDE.md"))
-	if err == nil {
+	if sandboxSecretText.Match(memory) {
+		res.Skipped = append(res.Skipped, "CLAUDE.md (may hold a secret)")
+		memory = nil
+	} else if err == nil {
 		res.Copied = append(res.Copied, "CLAUDE.md")
 	}
 	memory = append(memory, []byte("\n\n"+notes)...)
@@ -121,9 +166,12 @@ func collectSandboxDevConfig(dst, workdir, notes string) (*sandboxDevConfig, err
 			var local map[string]any
 			if json.Unmarshal(raw, &local) == nil {
 				for _, k := range []string{"theme", "editorMode", "verbose", "autoUpdates", "preferredNotifChannel"} {
-					if v, ok := local[k]; ok {
+					if v, ok := local[k]; ok && isJSONScalar(v) {
 						state[k] = v
 					}
+				}
+				if _, ok := local["mcpServers"]; ok {
+					res.Skipped = append(res.Skipped, ".claude.json key mcpServers (may hold a secret)")
 				}
 			}
 		}
@@ -167,8 +215,17 @@ func copySandboxConfigTree(src, dst string) (int, []string, error) {
 		if err != nil {
 			return err
 		}
+		if sandboxSecretText.Match(raw) || definesMCPServers(path, raw) {
+			skipped = append(skipped, rel+" (may hold a secret)")
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
 		n++
-		return os.WriteFile(filepath.Join(dst, strings.TrimPrefix(path, src)), raw, 0o600)
+		// Skills run their scripts by path, so the executable bit must survive.
+		return os.WriteFile(filepath.Join(dst, strings.TrimPrefix(path, src)), raw, 0o600|info.Mode().Perm()&0o100)
 	})
 	if err != nil && !os.IsNotExist(err) {
 		return 0, nil, err
@@ -184,15 +241,118 @@ func writeJSONFile(path string, v any) error {
 	return os.WriteFile(path, append(raw, '\n'), 0o600)
 }
 
-// sandboxSecretEnvKeys lists the keys of settings.json "env" that look like
-// secrets. A false positive costs a setting; a miss leaks a credential.
-func sandboxSecretEnvKeys(env map[string]any) []string {
-	var keys []string
-	for k := range env {
-		if sandboxSecretName.MatchString(k) {
-			keys = append(keys, k)
+// filterSandboxSettings returns the settings that are safe to copy, and the
+// names, never the values, of the ones left out. unenforced names the deny and
+// ask rules left out.
+func filterSandboxSettings(local map[string]any) (out map[string]any, dropped, unenforced []string) {
+	out = map[string]any{}
+	for k, v := range local {
+		section, isMap := v.(map[string]any)
+		switch {
+		case k == "env" && isMap:
+			env := map[string]any{}
+			for name, val := range section {
+				if slices.Contains(sandboxEnvKeys, name) && isJSONScalar(val) {
+					env[name] = val
+				} else {
+					dropped = append(dropped, "env."+name)
+				}
+			}
+			out[k] = env
+		case k == "permissions" && isMap:
+			var lost []string
+			out[k], lost, unenforced = filterSandboxPermissions(section)
+			dropped = append(dropped, lost...)
+		case slices.Contains(sandboxSettingsKeys, k) && isFlatJSON(v):
+			out[k] = v
+		default:
+			dropped = append(dropped, k)
 		}
 	}
-	slices.Sort(keys)
-	return keys
+	slices.Sort(dropped)
+	return out, dropped, unenforced
+}
+
+func filterSandboxPermissions(local map[string]any) (out map[string]any, dropped, unenforced []string) {
+	out = map[string]any{}
+	for k, v := range local {
+		switch k {
+		case "allow", "ask", "deny":
+			rules, ok := v.([]any)
+			if !ok && v != nil {
+				rules = []any{v}
+			}
+			kept := []any{}
+			for _, r := range rules {
+				rule, isText := r.(string)
+				safe := isText && !sandboxSecretText.MatchString(rule) && !sandboxRuleSecret.MatchString(rule)
+				if k == "allow" {
+					safe = safe && (sandboxPlainRule.MatchString(rule) ||
+						sandboxCommandRule.MatchString(rule) && !sandboxFlagValue.MatchString(rule))
+				}
+				if safe {
+					kept = append(kept, rule)
+				}
+			}
+			out[k] = kept
+			n := len(rules) - len(kept)
+			if n == 0 {
+				continue
+			}
+			lost := fmt.Sprintf("permissions.%s (%s)", k, plural(n, "rule", "rules"))
+			if k == "allow" {
+				dropped = append(dropped, lost)
+			} else {
+				unenforced = append(unenforced, lost)
+			}
+		case "defaultMode", "disableBypassPermissionsMode", "disableAutoMode", "blockWritesOutsideWorkingDirectories":
+			if isJSONScalar(v) {
+				out[k] = v
+				continue
+			}
+			dropped = append(dropped, "permissions."+k)
+		default:
+			dropped = append(dropped, "permissions."+k)
+		}
+	}
+	slices.Sort(unenforced)
+	return out, dropped, unenforced
+}
+
+func isJSONScalar(v any) bool {
+	switch v.(type) {
+	case map[string]any, []any:
+		return false
+	}
+	return true
+}
+
+// isFlatJSON reports a scalar, or a list or object of scalars. A known key
+// that grows a nested form is a new key: it stays behind.
+func isFlatJSON(v any) bool {
+	switch v := v.(type) {
+	case map[string]any:
+		for _, e := range v {
+			if !isJSONScalar(e) {
+				return false
+			}
+		}
+	case []any:
+		return !slices.ContainsFunc(v, func(e any) bool { return !isJSONScalar(e) })
+	}
+	return true
+}
+
+// definesMCPServers reports a JSON file or a Markdown front matter with
+// mcpServers: an agent file can define servers inline, headers and env included.
+func definesMCPServers(path string, raw []byte) bool {
+	text := string(raw)
+	if !strings.EqualFold(filepath.Ext(path), ".json") {
+		rest, ok := strings.CutPrefix(strings.TrimPrefix(text, "\ufeff"), "---")
+		if !ok {
+			return false
+		}
+		text, _, _ = strings.Cut(rest, "\n---")
+	}
+	return strings.Contains(text, "mcpServers")
 }
