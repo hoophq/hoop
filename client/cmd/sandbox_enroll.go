@@ -388,8 +388,8 @@ func runSandboxEnrollRequest(cmd *cobra.Command, name string) error {
 	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
 		return err
 	}
-	fmt.Fprintln(cmd.ErrOrStderr(), "Send this line to the admin of the sandbox host. It holds no secret; the private key stays on this machine.")
-	fmt.Fprintln(cmd.ErrOrStderr(), "The admin runs it on the host with your name, then sends back a line for you to run here.")
+	fmt.Fprintln(cmd.ErrOrStderr(), "Send this line to the admin of the sandbox host. It holds no secret: the\nprivate key stays on this machine.")
+	fmt.Fprintln(cmd.ErrOrStderr(), "The admin runs it on the host with your name, then sends you a line to run here.")
 	fmt.Fprintln(cmd.ErrOrStderr())
 	fmt.Fprintf(cmd.OutOrStdout(), "hoop sandbox host enroll <your-name> --request %s%s\n", sandboxEnrollRequestPrefix, base64.RawURLEncoding.EncodeToString(der))
 	return nil

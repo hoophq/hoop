@@ -105,7 +105,7 @@ use, and signs in there with their own Claude account and GitHub token.`,
 
 	initCmd := &cobra.Command{
 		Use:   "init",
-		Short: "Start the sandbox host services, or restart them with new settings",
+		Short: "Start the sandbox host services, or change their settings",
 		Long: `Download OpenShell, create the host PKI, and install systemd user units for
 the front door (port 17671 on every interface), the OpenShell gateway
 (loopback), the Hoop middleware and the Hoop Sidecar. The units start at boot,
@@ -181,7 +181,7 @@ that is not pushed is lost.`,
 	stopCmd := &cobra.Command{
 		Use:          "stop",
 		Short:        "Stop the sandbox host services",
-		Long:         "Stop the front door, gateway, middleware and sidecar, and keep them off at boot. Sandboxes stop answering until the next `hoop sandbox host init`.",
+		Long:         "Stop the front door, gateway, middleware and sidecar, and keep them off at\nboot. Sandboxes stop answering until the next `hoop sandbox host init`.",
 		Example:      "  hoop sandbox host stop",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
@@ -401,13 +401,13 @@ func runSandboxHostInit(cmd *cobra.Command, _ []string) error {
 	fmt.Fprintf(out, "Model traffic masking: %s.\n", sandboxProfilesLabel(cfg.Profiles))
 	reach := fmt.Sprintf("Open TCP port %d to developers.", sandboxLocalGatewayPort)
 	if cfg.IAP != nil {
-		reach = fmt.Sprintf("Developers reach it through IAP (VM %s, zone %s, project %s): allow TCP %d from 35.235.240.0/20, and give each developer roles/iap.tunnelResourceAccessor.", cfg.IAP.Instance, cfg.IAP.Zone, cfg.IAP.Project, sandboxLocalGatewayPort)
+		reach = fmt.Sprintf("Developers reach it through IAP: VM %s, zone %s, project %s.\nAllow TCP %d from 35.235.240.0/20, and give each developer\nroles/iap.tunnelResourceAccessor.", cfg.IAP.Instance, cfg.IAP.Zone, cfg.IAP.Project, sandboxLocalGatewayPort)
 	}
 	fmt.Fprintf(out, `
 Sandbox host ready: %d developer(s) enrolled, image %s.
 %s
 
-Each developer runs `+"`hoop sandbox enroll --request`"+` and sends you a line to run here.
+Each developer runs `+"`hoop sandbox enroll --request`"+` and sends you a line.
 The services start at boot. Status: hoop sandbox host status
 `, len(devs), cfg.Image, reach)
 	return nil
@@ -887,7 +887,7 @@ func runSandboxHostEnroll(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if again {
-		fmt.Fprintf(cmd.ErrOrStderr(), "%s was enrolled before: the old certificate no longer works. Their sandboxes and credentials are kept.\n", user)
+		fmt.Fprintf(cmd.ErrOrStderr(), "%s was enrolled before: the old certificate no longer works.\nTheir sandboxes and credentials are kept.\n", user)
 	}
 	fp, err := sandboxCAFingerprint(string(caPEM))
 	if err != nil {
@@ -918,7 +918,7 @@ func runSandboxHostRemove(cmd *cobra.Command, args []string) error {
 	}
 	ws := sandboxDeveloperWorkspace(user)
 	if !sandboxHostFlags.Yes {
-		ok, err := confirmSandboxDelete(cmd, fmt.Sprintf("Remove %s and delete every sandbox and credential in %s? Work that is not pushed is lost. [y/N] ", user, ws))
+		ok, err := confirmSandboxDelete(cmd, fmt.Sprintf("Remove %s and delete every sandbox and credential in %s?\nWork that is not pushed is lost. [y/N] ", user, ws))
 		if err != nil {
 			return err
 		}

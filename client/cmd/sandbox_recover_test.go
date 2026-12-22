@@ -123,3 +123,18 @@ func TestSandboxRecoveryIgnoresADeletedSandbox(t *testing.T) {
 		t.Errorf("err %v, restarts %v\n%s", err, h.restarts, out)
 	}
 }
+
+// Right after a boot OpenShell still reports the phase from before it.
+func TestSandboxRecoveryWaitsBeforeItTrustsReady(t *testing.T) {
+	h := &fakeSandboxHost{
+		phases: map[string]types.SandboxPhase{"dev-a/old": types.SandboxReady},
+		onList: func(n int, phases map[string]types.SandboxPhase) {
+			if n == 3 {
+				phases["dev-a/old"] = types.SandboxError
+			}
+		},
+	}
+	if out, err := h.recover(t); err != nil || h.restarts["dev-a/old"] != 1 {
+		t.Errorf("err %v, restarts %v\n%s", err, h.restarts, out)
+	}
+}

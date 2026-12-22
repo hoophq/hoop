@@ -28,7 +28,7 @@ var sandboxLoginFlags = struct {
 func newSandboxLoginCmd() *cobra.Command {
 	login := &cobra.Command{
 		Use:   "login <claude|github>",
-		Short: "Give your remote sandboxes your Claude account or GitHub token",
+		Short: "Store your Claude or GitHub credential on the sandbox host",
 		Long: `Store a credential for your sandboxes on the remote sandbox host. It goes to
 your own workspace there: only your sandboxes use it, and they get a
 placeholder, never the value. Run ` + "`hoop sandbox enroll`" + ` first.
@@ -163,7 +163,7 @@ func runSandboxLogin(cmd *cobra.Command, args []string) error {
 			if _, err := upsertSandboxProviderCredentials(ctx, client.Providers(), profile.Workspace, sandboxGitHubProvider, p.ID, map[string]string{"GITHUB_TOKEN": token}); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "GitHub token saved for %s's sandboxes. They get a placeholder, never the token; sandboxes made before this need `hoop sandbox delete` and a new run.\n", profile.User)
+			fmt.Fprintf(cmd.OutOrStdout(), "GitHub token saved for %s's sandboxes. They get a\nplaceholder, never the token. A sandbox made before this gets it after\n`hoop sandbox delete` and a new run.\n", profile.User)
 			return nil
 		}
 	}
