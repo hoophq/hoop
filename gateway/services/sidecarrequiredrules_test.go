@@ -85,3 +85,16 @@ func TestARequiredRuleOnAFileSidecarIsRefused(t *testing.T) {
 	assert.ErrorContains(t, err, "config file")
 	assert.NoError(t, ValidateSidecarRequiredRules(cfg, nil))
 }
+
+// Decision (a): the hold is for a listener the sidecar was not served yet. A
+// served listener whose rule is unbound, as Terraform replaces a rule, stays.
+func TestAServedListenerStaysServedWhileItsRequiredRuleIsUnbound(t *testing.T) {
+	sc := heldSidecar(
+		models.SidecarRequiredRule{Kind: "guardrail", RuleName: "no-drop", ListenerName: "api"},
+		models.SidecarRequiredRule{Kind: "guardrail", RuleName: "no-drop", ListenerName: "appdb"},
+	)
+	sc.ServedListeners = []string{"appdb"}
+	cfg, err := ComposeSidecarConfigurationFrom(sc, models.SidecarBoundRules{})
+	require.NoError(t, err, "a served listener is kept, so not every listener is held")
+	assert.Equal(t, []string{"appdb"}, servedNames(cfg), "api was never served, so it waits")
+}

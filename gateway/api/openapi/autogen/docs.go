@@ -10867,7 +10867,7 @@ const docTemplate = `{
                 }
             },
             "post": {
-                "description": "Register a sidecar. The token is returned only once in this response and cannot be recovered. required_rules holds a listener out of the served document until each rule named for it is bound to it.",
+                "description": "Register a sidecar. The token is returned only once in this response and cannot be recovered. required_rules holds a listener out of the served document until each rule named for it is bound to it; a listener already served stays served.",
                 "consumes": [
                     "application/json"
                 ],
@@ -11183,7 +11183,7 @@ const docTemplate = `{
         },
         "/sidecars/handshake": {
             "post": {
-                "description": "Authenticated with the hoop-sidecar-token or the hoop-sidecar-identity header, never both. Records the reported version and returns the configuration the sidecar must serve. A sidecar whose stored configuration sets load_from_disk receives only that flag and its license, and runs its own config file. A sidecar that sends local_configuration while no configuration is stored gets that answer too: the control plane stores the report and adopts it only when an admin sends load_from_disk false. Otherwise it answers 412 while no configuration with listeners is assigned, recording nothing: a sidecar that cannot run must not show up as recently seen. Answers 422 when the configuration uses a feature the hoop-sidecar-capabilities header does not list. A listener with a required rule not bound to it is left out; answers 503 while that holds every listener. The answer carries the organization's license in its \"license\" key; the sidecar verifies that signature itself and the license is never stored per sidecar.",
+                "description": "Authenticated with the hoop-sidecar-token or the hoop-sidecar-identity header, never both. Records the reported version and returns the configuration the sidecar must serve. A sidecar whose stored configuration sets load_from_disk receives only that flag and its license, and runs its own config file. A sidecar that sends local_configuration while no configuration is stored gets that answer too: the control plane stores the report and adopts it only when an admin sends load_from_disk false. Otherwise it answers 412 while no configuration with listeners is assigned, recording nothing: a sidecar that cannot run must not show up as recently seen. Answers 422 when the configuration uses a feature the hoop-sidecar-capabilities header does not list. A listener not served before, with a required rule not bound to it, is left out; answers 503 while that holds every listener. The answer carries the organization's license in its \"license\" key; the sidecar verifies that signature itself and the license is never stored per sidecar.",
                 "consumes": [
                     "application/json"
                 ],
@@ -12021,7 +12021,7 @@ const docTemplate = `{
                 }
             },
             "put": {
-                "description": "Replace the configuration a sidecar serves. The sidecar picks it up on its next heartbeat. A change of load_from_disk is refused: use PATCH. required_rules holds a listener out of the served document until each rule named for it is bound to it; omitted keeps the stored list.",
+                "description": "Replace the configuration a sidecar serves. The sidecar picks it up on its next heartbeat. A change of load_from_disk is refused: use PATCH. required_rules holds a listener out of the served document until each rule named for it is bound to it; a listener already served stays served while a rule is replaced. Omitted keeps the stored list.",
                 "consumes": [
                     "application/json"
                 ],
@@ -22609,10 +22609,17 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "required_rules": {
-                    "description": "RequiredRules are the rules each listener must have bound before the\ncontrol plane serves it. A listener with an entry that BoundRules does\nnot match is left out of the served document.",
+                    "description": "RequiredRules are the rules each listener must have bound before the\ncontrol plane serves it the first time. A listener with an entry that\nBoundRules does not match, and not in ServedListeners, is left out of\nthe served document.",
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/openapi.SidecarRuleBinding"
+                    }
+                },
+                "served_listeners": {
+                    "description": "ServedListeners are the listener names of the last document the\nhandshake served this sidecar. RequiredRules does not hold them.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
                     }
                 },
                 "served_revision": {
@@ -22955,7 +22962,7 @@ const docTemplate = `{
                     "example": "payments-sidecar"
                 },
                 "required_rules": {
-                    "description": "Rules each listener must have bound before the control plane serves\nit. A listener with one not bound is left out of the served document.\nThe rules need not exist yet.",
+                    "description": "Rules each listener must have bound before the control plane serves\nit the first time. A listener with one not bound is left out of the\nserved document; once served, it stays served while a rule is\nreplaced. The rules need not exist yet.",
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/openapi.SidecarRuleBinding"
@@ -23075,10 +23082,17 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "required_rules": {
-                    "description": "RequiredRules are the rules each listener must have bound before the\ncontrol plane serves it. A listener with an entry that BoundRules does\nnot match is left out of the served document.",
+                    "description": "RequiredRules are the rules each listener must have bound before the\ncontrol plane serves it the first time. A listener with an entry that\nBoundRules does not match, and not in ServedListeners, is left out of\nthe served document.",
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/openapi.SidecarRuleBinding"
+                    }
+                },
+                "served_listeners": {
+                    "description": "ServedListeners are the listener names of the last document the\nhandshake served this sidecar. RequiredRules does not hold them.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
                     }
                 },
                 "served_revision": {
@@ -23479,7 +23493,7 @@ const docTemplate = `{
                     "type": "object"
                 },
                 "required_rules": {
-                    "description": "Rules each listener must have bound before the control plane serves\nit. A listener with one not bound is left out of the served document.\nThe rules need not exist yet. Omitted keeps the stored list; an empty\nlist clears it.",
+                    "description": "Rules each listener must have bound before the control plane serves\nit the first time. A listener with one not bound is left out of the\nserved document; once served, it stays served while a rule is\nreplaced. The rules need not exist yet. Omitted keeps the stored list;\nan empty list clears it.",
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/openapi.SidecarRuleBinding"

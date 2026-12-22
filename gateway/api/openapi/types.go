@@ -344,8 +344,9 @@ type SidecarRequest struct {
 	// then has no listeners and refuses to start.
 	Configuration json.RawMessage `json:"configuration,omitempty" swaggertype:"object"`
 	// Rules each listener must have bound before the control plane serves
-	// it. A listener with one not bound is left out of the served document.
-	// The rules need not exist yet.
+	// it the first time. A listener with one not bound is left out of the
+	// served document; once served, it stays served while a rule is
+	// replaced. The rules need not exist yet.
 	RequiredRules []SidecarRuleBinding `json:"required_rules,omitempty"`
 }
 
@@ -389,9 +390,10 @@ type SidecarUpdateRequest struct {
 	// document entirely.
 	Configuration json.RawMessage `json:"configuration" binding:"required" swaggertype:"object"`
 	// Rules each listener must have bound before the control plane serves
-	// it. A listener with one not bound is left out of the served document.
-	// The rules need not exist yet. Omitted keeps the stored list; an empty
-	// list clears it.
+	// it the first time. A listener with one not bound is left out of the
+	// served document; once served, it stays served while a rule is
+	// replaced. The rules need not exist yet. Omitted keeps the stored list;
+	// an empty list clears it.
 	RequiredRules *[]SidecarRuleBinding `json:"required_rules,omitempty"`
 }
 
@@ -445,9 +447,13 @@ type SidecarResponse struct {
 	// bound, and a page must not read it as "no rules".
 	BoundRulesUnavailable bool `json:"bound_rules_unavailable,omitempty"`
 	// RequiredRules are the rules each listener must have bound before the
-	// control plane serves it. A listener with an entry that BoundRules does
-	// not match is left out of the served document.
+	// control plane serves it the first time. A listener with an entry that
+	// BoundRules does not match, and not in ServedListeners, is left out of
+	// the served document.
 	RequiredRules []SidecarRuleBinding `json:"required_rules,omitempty"`
+	// ServedListeners are the listener names of the last document the
+	// handshake served this sidecar. RequiredRules does not hold them.
+	ServedListeners []string `json:"served_listeners,omitempty"`
 	// DetachedRules names the rules an owner switch removed, on the PATCH
 	// that switched. Deleted rules came from this sidecar's file; unbound
 	// rules stay for their other targets.

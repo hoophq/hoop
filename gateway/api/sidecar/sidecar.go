@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -247,7 +248,7 @@ const licenseManagedHeader = daemon.LicenseManagedHeader
 // Create Sidecar
 //
 //	@Summary		Create Sidecar
-//	@Description	Register a sidecar. The token is returned only once in this response and cannot be recovered. required_rules holds a listener out of the served document until each rule named for it is bound to it.
+//	@Description	Register a sidecar. The token is returned only once in this response and cannot be recovered. required_rules holds a listener out of the served document until each rule named for it is bound to it; a listener already served stays served.
 //	@Tags			Sidecars
 //	@Accept			json
 //	@Produce		json
@@ -504,7 +505,7 @@ func ClearIdentity(c *gin.Context) {
 // Update Sidecar
 //
 //	@Summary		Update Sidecar
-//	@Description	Replace the configuration a sidecar serves. The sidecar picks it up on its next heartbeat. A change of load_from_disk is refused: use PATCH. required_rules holds a listener out of the served document until each rule named for it is bound to it; omitted keeps the stored list.
+//	@Description	Replace the configuration a sidecar serves. The sidecar picks it up on its next heartbeat. A change of load_from_disk is refused: use PATCH. required_rules holds a listener out of the served document until each rule named for it is bound to it; a listener already served stays served while a rule is replaced. Omitted keeps the stored list.
 //	@Tags			Sidecars
 //	@Accept			json
 //	@Produce		json
@@ -746,7 +747,7 @@ func usesConfigFile(cfg models.SidecarConfiguration) bool {
 // Sidecar Handshake
 //
 //	@Summary		Sidecar Handshake
-//	@Description	Authenticated with the hoop-sidecar-token or the hoop-sidecar-identity header, never both. Records the reported version and returns the configuration the sidecar must serve. A sidecar whose stored configuration sets load_from_disk receives only that flag and its license, and runs its own config file. A sidecar that sends local_configuration while no configuration is stored gets that answer too: the control plane stores the report and adopts it only when an admin sends load_from_disk false. Otherwise it answers 412 while no configuration with listeners is assigned, recording nothing: a sidecar that cannot run must not show up as recently seen. Answers 422 when the configuration uses a feature the hoop-sidecar-capabilities header does not list. A listener with a required rule not bound to it is left out; answers 503 while that holds every listener. The answer carries the organization's license in its "license" key; the sidecar verifies that signature itself and the license is never stored per sidecar.
+//	@Description	Authenticated with the hoop-sidecar-token or the hoop-sidecar-identity header, never both. Records the reported version and returns the configuration the sidecar must serve. A sidecar whose stored configuration sets load_from_disk receives only that flag and its license, and runs its own config file. A sidecar that sends local_configuration while no configuration is stored gets that answer too: the control plane stores the report and adopts it only when an admin sends load_from_disk false. Otherwise it answers 412 while no configuration with listeners is assigned, recording nothing: a sidecar that cannot run must not show up as recently seen. Answers 422 when the configuration uses a feature the hoop-sidecar-capabilities header does not list. A listener not served before, with a required rule not bound to it, is left out; answers 503 while that holds every listener. The answer carries the organization's license in its "license" key; the sidecar verifies that signature itself and the license is never stored per sidecar.
 //	@Tags			Sidecars
 //	@Accept			json
 //	@Produce		json
@@ -804,6 +805,10 @@ func Handshake(c *gin.Context) {
 	// minute per sidecar, and the fleet's size is the database's load.
 	licenseData := orgLicense(c)
 	if usesConfigFile(sidecar.Configuration) {
+		// The plane serves this sidecar no listener of its own.
+		if !recordServedListeners(c, sidecar, nil) {
+			return
+		}
 		// Running fine on its own file, so it is recently seen. The 412
 		// below is for a sidecar that cannot run at all.
 		//
@@ -840,11 +845,30 @@ func Handshake(c *gin.Context) {
 		answerServeError(c, err)
 		return
 	}
+	if !recordServedListeners(c, sidecar, served.listeners) {
+		return
+	}
 	recordHandshake(sidecar, req, served.revision, capabilities)
 	c.Header(licenseManagedHeader, "true")
 	c.Header(daemon.ConfigRevisionHeader, served.revision)
 	offerSessionEvents(c, sidecar)
 	c.Data(http.StatusOK, jsonContentType, served.body)
+}
+
+// recordServedListeners stores the listeners this answer serves when they
+// changed, before the sidecar receives them. A listener served once must read
+// as served at the next handshake, on any replica and after a restart, or a
+// rule unbound in between holds it again and closes its port. A failed write
+// answers 500, which the sidecar survives by keeping its document.
+func recordServedListeners(c *gin.Context, sc *models.Sidecar, names []string) bool {
+	if slices.Equal([]string(sc.ServedListeners), names) {
+		return true
+	}
+	if err := models.RecordSidecarServedListeners(models.DB, sc.ID, names); err != nil {
+		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed recording the listeners served to the sidecar")
+		return false
+	}
+	return true
 }
 
 // jsonContentType is what gin's c.JSON writes; the served document is written
@@ -985,7 +1009,11 @@ func composeDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.
 	if err != nil {
 		return servedDocument{}, fingerprint, false, fmt.Errorf("failed encoding the sidecar configuration: %w", err)
 	}
-	return servedDocument{body: body, revision: configRevision(body)}, fingerprint, true, nil
+	names := make([]string, 0, len(served.Listeners))
+	for _, l := range served.Listeners {
+		names = append(names, l.Name)
+	}
+	return servedDocument{body: body, revision: configRevision(body), listeners: names}, fingerprint, true, nil
 }
 
 // servedConfig is the document itself: the stored configuration with the
@@ -1242,6 +1270,7 @@ func toResponse(s models.Sidecar) openapi.SidecarResponse {
 	resp.IdentitySubject = derefOrEmpty(s.IdentitySubject)
 	resp.Capabilities = s.Capabilities
 	resp.RequiredRules = fromRequiredRules(s.RequiredRules)
+	resp.ServedListeners = s.ServedListeners
 	// Lenient: the page shows what the file runs, and a strict decode would
 	// hide the whole report over one key this gateway does not know.
 	if s.ReportedConfiguration != nil {

@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,8 +18,13 @@ import (
 // that fails leaves it so. A listener with required rules is left out of the
 // served document until each of them is bound to it.
 //
+// The hold applies only to a listener the sidecar was not served yet: one in
+// the last served document (Sidecar.ServedListeners) stays served while a
+// rule is unbound, as Terraform does when it replaces a rule. Holding it then
+// would close a port that serves traffic, for a gap the hold does not cover.
+//
 // The hold is a function of what the handshake already reads, the row and
-// its bindings, so it has no state to release and costs no query.
+// its bindings, so it costs no query.
 
 // requiredRuleKinds are the kinds bound_rules reports.
 var requiredRuleKinds = map[string]bool{"guardrail": true, "datamasking": true, "analyzer": true}
@@ -63,9 +69,9 @@ type ErrSidecarListenersHeld struct{ Reason string }
 func (e ErrSidecarListenersHeld) Error() string { return e.Reason }
 
 // withoutHeldListeners leaves out every listener that has a required rule
-// not bound to it.
-func withoutHeldListeners(cfg daemon.Config, required models.SidecarRequiredRules, bound models.SidecarBoundRules) (daemon.Config, error) {
-	held := heldListeners(required, bound)
+// not bound to it, unless served names it.
+func withoutHeldListeners(cfg daemon.Config, required models.SidecarRequiredRules, served []string, bound models.SidecarBoundRules) (daemon.Config, error) {
+	held := heldListeners(required, served, bound)
 	if len(held) == 0 {
 		return cfg, nil
 	}
@@ -75,6 +81,8 @@ func withoutHeldListeners(cfg daemon.Config, required models.SidecarRequiredRule
 			kept = append(kept, l)
 		}
 	}
+	// A served listener is never held, so the last document this sidecar
+	// was served holds none of its listeners.
 	if len(kept) == 0 && len(cfg.Listeners) > 0 && cfg.OpenShell == nil {
 		names := make([]string, 0, len(held))
 		for name, missing := range held {
@@ -88,9 +96,9 @@ func withoutHeldListeners(cfg daemon.Config, required models.SidecarRequiredRule
 	return cfg, nil
 }
 
-// heldListeners maps each listener with a required rule not bound to it to
-// those rules, as `kind "name"`.
-func heldListeners(required models.SidecarRequiredRules, bound models.SidecarBoundRules) map[string][]string {
+// heldListeners maps each listener with a required rule not bound to it, and
+// not in served, to those rules, as `kind "name"`.
+func heldListeners(required models.SidecarRequiredRules, served []string, bound models.SidecarBoundRules) map[string][]string {
 	if len(required) == 0 {
 		return nil
 	}
@@ -104,7 +112,7 @@ func heldListeners(required models.SidecarRequiredRules, bound models.SidecarBou
 	}
 	held := map[string][]string{}
 	for _, r := range required {
-		if !have[r] {
+		if !have[r] && !slices.Contains(served, r.ListenerName) {
 			held[r.ListenerName] = append(held[r.ListenerName], fmt.Sprintf("%s %q", r.Kind, r.RuleName))
 		}
 	}

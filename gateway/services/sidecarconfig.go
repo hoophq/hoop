@@ -41,13 +41,13 @@ func ComposeSidecarConfiguration(db *gorm.DB, sc *models.Sidecar) (daemon.Config
 // bound rules the caller already read: it reads them once, to decide whether
 // the document it served last time still stands, and folds them only when it
 // does not. Unlike ComposeSidecarConfiguration it leaves out every listener
-// still waiting for a required rule (withoutHeldListeners).
+// not served yet that waits for a required rule (withoutHeldListeners).
 func ComposeSidecarConfigurationFrom(sc *models.Sidecar, bound models.SidecarBoundRules) (daemon.Config, error) {
 	cfg, err := foldSidecarRules(daemon.Config(sc.Configuration), bound.Guardrails, bound.Masking, bound.Analyzers)
 	if err != nil {
 		return cfg, err
 	}
-	return withoutHeldListeners(cfg, sc.RequiredRules, bound)
+	return withoutHeldListeners(cfg, sc.RequiredRules, sc.ServedListeners, bound)
 }
 
 // withoutDisplacedDefaults drops an UNCHANGED catalog default mask rule from

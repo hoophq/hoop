@@ -70,3 +70,14 @@ func PruneSidecarRequiredRulesTx(tx *gorm.DB, orgID, sidecarID string, keep []st
 	WHERE org_id = ? AND id = ? AND required_rules <> '[]'::jsonb`,
 		pq.StringArray(keep), orgID, sidecarID).Error
 }
+
+// RecordSidecarServedListeners stores the listener names of the document the
+// handshake serves. Stored, not cached per replica, so a gateway restart or
+// another replica still keeps a served listener served.
+func RecordSidecarServedListeners(db *gorm.DB, sidecarID string, names []string) error {
+	if names == nil {
+		names = []string{}
+	}
+	return db.Exec(`UPDATE private.sidecars SET served_listeners = ? WHERE id = ?`,
+		pq.StringArray(names), sidecarID).Error
+}

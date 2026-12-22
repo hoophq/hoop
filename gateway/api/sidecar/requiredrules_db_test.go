@@ -146,3 +146,95 @@ func TestARequiredRuleMustNameOneListenerAndAKnownKind(t *testing.T) {
 		assert.Equal(t, http.StatusUnprocessableEntity, w.Code, "%s: %s", name, w.Body.String())
 	}
 }
+
+// forgetServedDocuments drops every replica-local served document, as a
+// gateway restart does.
+func forgetServedDocuments() {
+	servedDocuments.Lock()
+	servedDocuments.m = map[string]servedEntry{}
+	servedDocuments.Unlock()
+}
+
+// Decision (a): Terraform replaces a rule by destroying it, then creating it
+// again. The listener the sidecar runs stays served through that gap, after a
+// gateway restart too. A listener removed and added again is new: it waits.
+func TestAServedListenerStaysServedWhileItsRequiredRuleIsReplaced(t *testing.T) {
+	startSwitchDB(t)
+	sc := newSidecar(t, "replaced")
+
+	w, _ := putSidecarBody(t, sc.ID, `{"configuration":`+twoLanes+`,
+		"required_rules":[{"kind":"datamasking","rule_name":"own","listener_name":"appdb"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	own := `{"name":"own","sidecar_spec":{"rules":[{"name":"own","entities":["BR_CPF"],"strategy":"redact"}]},
+		"sidecar_targets":[{"sidecar_id":"` + sc.ID + `","listener_name":"appdb"}]}`
+	w = callDataMasking(t, apidatamasking.Post, http.MethodPost, "", own)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	var created struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
+
+	w, served := servedListeners(t, sc)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, []string{"api", "appdb"}, served)
+
+	// Destroy: the rule and its binding are gone.
+	w = callDataMasking(t, apidatamasking.Delete, http.MethodDelete, created.ID, "")
+	require.Less(t, w.Code, 300, w.Body.String())
+	forgetServedDocuments()
+
+	w, served = servedListeners(t, sc)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, []string{"api", "appdb"}, served, "appdb was served, so the gap does not close its port")
+	assert.NotContains(t, w.Body.String(), "BR_CPF")
+	row, err := models.GetSidecarByNameOrID(models.DB, switchOrgID, sc.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"api", "appdb"}, []string(row.ServedListeners))
+
+	// Create: the rule is bound again and served with the listener.
+	w = callDataMasking(t, apidatamasking.Post, http.MethodPost, "", own)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created))
+	w, served = servedListeners(t, sc)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, []string{"api", "appdb"}, served)
+	assert.Contains(t, w.Body.String(), "BR_CPF")
+
+	// Removed, served without it, then added again: appdb is new, so it waits.
+	w = callDataMasking(t, apidatamasking.Delete, http.MethodDelete, created.ID, "")
+	require.Less(t, w.Code, 300, w.Body.String())
+	w, _ = callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[
+		{"name":"api","protocol":"postgres","listen":"127.0.0.1:15432","upstream":"db:5432"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	w, served = servedListeners(t, sc)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, []string{"api"}, served)
+	w, _ = putSidecarBody(t, sc.ID, `{"configuration":`+twoLanes+`,
+		"required_rules":[{"kind":"guardrail","rule_name":"not-yet","listener_name":"appdb"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	w, served = servedListeners(t, sc)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, []string{"api"}, served, "appdb was not in the last served document")
+}
+
+// The all-held 503 is for a sidecar none of whose held listeners was served:
+// one served listener keeps the answer a document.
+func TestEveryListenerRequiringAnUnboundRuleIsNot503WhenOneWasServed(t *testing.T) {
+	startSwitchDB(t)
+	sc := newSidecar(t, "oneserved")
+
+	w, _ := callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[
+		{"name":"api","protocol":"postgres","listen":"127.0.0.1:15432","upstream":"db:5432"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	w, served := servedListeners(t, sc)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, []string{"api"}, served)
+
+	w, _ = putSidecarBody(t, sc.ID, `{"configuration":`+twoLanes+`,"required_rules":[
+		{"kind":"guardrail","rule_name":"g","listener_name":"api"},
+		{"kind":"guardrail","rule_name":"g","listener_name":"appdb"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	w, served = servedListeners(t, sc)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, []string{"api"}, served)
+}
