@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -65,7 +66,7 @@ var (
 
 // sandboxRuleSecret matches a long literal given to a secret-named variable or
 // flag. Losing a deny or ask rule would make the sandbox less strict than the
-// Mac, so one that matches this or sandboxSecretText is widened, not dropped.
+// Mac, so one that matches this or holdsSecretText is widened, not dropped.
 var sandboxRuleSecret = regexp.MustCompile(`(?i)((token|secret|passw(or)?d|api[_-]?key)[\w-]*=|-[\w-]*(token|secret|passw(or)?d|api[_-]?key)[\w-]* +)["']?[\w.~+=-][\w.~+/=-]{15,}`)
 
 var (
@@ -98,14 +99,58 @@ func isSandboxSecretFile(label string) bool {
 }
 
 // sandboxSecretText matches a literal credential inside a file: known token
-// formats, auth headers, URL passwords and quoted assignments.
+// formats and URL passwords. holdsSecretText adds auth headers and assignments.
 var sandboxSecretText = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY` +
 	`|\b(AKIA|ASIA)[0-9A-Z]{16}\b` +
 	`|\b(gh[pousr]_|github_pat_|glpat-|sk-|xox[a-z]-|lin_api_|npm_|AIza|hf_)[\w-]{20,}` +
 	`|\beyJ[\w-]{10,}\.eyJ[\w-]{10,}` +
-	`|(?i:\b(bearer|basic) +[\w.~+/=-]{16,})` +
-	`|://[^/\s:@"'` + "`" + `|()\[\]\\]*:[^/\s@${}<>]+@` +
-	`|(?i:(token|secret|passw(or)?d|api[_-]?key)["']?\s*[:=]\s*["'][\w.~+/=-]{16,}["'])`)
+	`|://[^/\s:@"'` + "`" + `|()\[\]\\]*:[^/\s@${}<>]+@`)
+
+var (
+	// sandboxAuthValue matches the credential of an auth header. Group 1 is set
+	// for a header field or a quoted value, and empty in running text.
+	sandboxAuthValue = regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*["']?|["'])?\b(?:bearer|basic) +([\w.~+/=-]{16,})`)
+	// sandboxAssignedSecret matches a quoted literal given to a secret's name.
+	sandboxAssignedSecret = regexp.MustCompile(`(?i)(token|secret|passw(?:or)?d|api[_-]?key)["']?\s*[:=]\s*["']([\w.~+/=-]{16,})["']`)
+	// sandboxPlainWords matches words with marks between them. No digit, no
+	// capital inside a word and no long run of letters: a token has one of them.
+	sandboxPlainWords = regexp.MustCompile(`^([A-Za-z][a-z]{0,19}[._~+/-]+)*([A-Za-z][a-z]{0,19})?$`)
+	// sandboxPlaceholder matches a name that stands for a value, as in
+	// "my-service-api-key".
+	sandboxPlaceholder = regexp.MustCompile(`^(?i:my|your)[_-].*(?i:key|token|secret)$`)
+)
+
+// holdsSecretText reports a literal credential in raw. Running text such as
+// "basic publish/subscribe" and a placeholder are none.
+func holdsSecretText(raw []byte) bool {
+	return sandboxSecretText.Match(raw) ||
+		holdsSecretValue(sandboxAuthValue, raw, func(field, value []byte) bool {
+			return len(field) == 0 && sandboxPlainWords.Match(value)
+		}) ||
+		holdsSecretValue(sandboxAssignedSecret, raw, func(name, value []byte) bool {
+			// A person can choose such words as a password.
+			return !bytes.HasPrefix(bytes.ToLower(name), []byte("passw")) &&
+				sandboxPlaceholder.Match(value) && sandboxPlainWords.Match(value)
+		})
+}
+
+// holdsSecretValue reports a match of re whose groups 1 and 2 are not harmless.
+func holdsSecretValue(re *regexp.Regexp, raw []byte, harmless func(name, value []byte) bool) bool {
+	for {
+		m := re.FindSubmatchIndex(raw)
+		if m == nil {
+			return false
+		}
+		var name []byte
+		if m[2] >= 0 {
+			name = raw[m[2]:m[3]]
+		}
+		if !harmless(name, raw[m[4]:m[5]]) {
+			return true
+		}
+		raw = raw[m[4]:] // A harmless value can hold the start of the next match.
+	}
+}
 
 // sandboxDevConfig is the developer's user-level Claude Code configuration
 // as it lands in the sandbox, plus what was left behind and why.
@@ -187,7 +232,7 @@ func collectSandboxDevConfig(dst, cfg, workdir, notes string) (*sandboxDevConfig
 		if err != nil {
 			return nil, err
 		}
-		if skip == "" && (sandboxSecretText.Match(raw) || definesMCPServers(name, raw)) {
+		if skip == "" && (holdsSecretText(raw) || definesMCPServers(name, raw)) {
 			skip = "(may hold a secret)"
 		}
 		if skip != "" {
@@ -557,7 +602,7 @@ func copySandboxConfigTree(src, dst, label string) (int, []string, error) {
 			switch {
 			case err != nil:
 				it.err = err
-			case sandboxSecretText.Match(raw) || definesMCPServers(it.path, raw):
+			case holdsSecretText(raw) || definesMCPServers(it.path, raw):
 				it.skip = "(may hold a secret)"
 			default:
 				it.err = os.WriteFile(it.dst, raw, it.mode)
@@ -676,7 +721,7 @@ func filterSandboxPermissions(local map[string]any) (out map[string]any, dropped
 }
 
 func holdsSandboxSecret(s string) bool {
-	return sandboxSecretText.MatchString(s) || sandboxRuleSecret.MatchString(s)
+	return holdsSecretText([]byte(s)) || sandboxRuleSecret.MatchString(s)
 }
 
 // widenSandboxRule keeps the program and the plain subcommands in front of the

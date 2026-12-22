@@ -384,6 +384,7 @@ func TestSandboxPluginsSkips(t *testing.T) {
 		{"market headers", testPlugin{market: map[string]any{"source": "url", "url": "https://git.example/m.json", "headers": map[string]any{"X-Key": fakeSecret}}}, "the address of its marketplace may hold a secret"},
 		{"source outside", testPlugin{source: "../../skills"}, "a source path"},
 		{"known program", testPlugin{id: "qodo@qodo"}, "needs the program qodo"},
+		{"known program from another marketplace", testPlugin{id: "qodo@claude-plugins-official"}, "needs the program qodo"},
 		{"no longer listed", testPlugin{listed: map[string]any{"name": "other"}}, "does not list it"},
 		{"odd name", testPlugin{id: "p\x1b[2J@m", path: "HOME/.claude/plugins/cache/m/p/1"}, "a name hoop does not copy"},
 	} {

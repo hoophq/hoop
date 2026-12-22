@@ -30,8 +30,8 @@ const (
 )
 
 // sandboxPluginPrograms names plugins whose skills call a program that no file
-// of the plugin declares.
-var sandboxPluginPrograms = map[string]string{"qodo@qodo": "qodo"}
+// of the plugin declares. The name counts for every marketplace.
+var sandboxPluginPrograms = map[string]string{"qodo": "qodo"}
 
 var (
 	sandboxPluginID    = regexp.MustCompile(`^[A-Za-z0-9][\w.-]*@[A-Za-z0-9][\w.-]*$`)
@@ -148,7 +148,7 @@ func (c *pluginCollector) collect(id string, entries []map[string]any) (sandboxP
 	if why != "" {
 		return skip("%s", why)
 	}
-	if why, err := pluginNeeds(id, dir, entry["entryDeclarations"], listed); why != "" || err != nil {
+	if why, err := pluginNeeds(name, dir, entry["entryDeclarations"], listed); why != "" || err != nil {
 		p.Skip = why
 		return p, err
 	}
@@ -179,7 +179,7 @@ func (c *pluginCollector) collect(id string, entries []map[string]any) (sandboxP
 			header[k] = v
 		}
 	}
-	if raw, err := json.Marshal([]any{sent, listed, header}); err != nil || sandboxSecretText.Match(raw) || !plainPluginSource(listed["source"]) {
+	if raw, err := json.Marshal([]any{sent, listed, header}); err != nil || holdsSecretText(raw) || !plainPluginSource(listed["source"]) {
 		why = "its registry entry may hold a secret"
 	}
 	// Claude Code loads a plugin with a relative source from the marketplace
@@ -249,7 +249,7 @@ func (c *pluginCollector) market(market, plugin string) (catalog, listed map[str
 		return nil, nil, "its marketplace is a folder of this machine"
 	}
 	raw, err := json.Marshal(known["source"])
-	if err != nil || sandboxSecretText.Match(raw) || !plainPluginSource(known["source"]) {
+	if err != nil || holdsSecretText(raw) || !plainPluginSource(known["source"]) {
 		return nil, nil, "the address of its marketplace may hold a secret"
 	}
 	if err := readPluginJSON(filepath.Join(dir, ".claude-plugin", "marketplace.json"), &catalog); err != nil {
@@ -285,8 +285,8 @@ func plainPluginSource(source any) bool {
 }
 
 // pluginNeeds says what a plugin needs besides its files, or "".
-func pluginNeeds(id, dir string, declared ...any) (string, error) {
-	if program := sandboxPluginPrograms[id]; program != "" {
+func pluginNeeds(name, dir string, declared ...any) (string, error) {
+	if program := sandboxPluginPrograms[name]; program != "" {
 		return "needs the program " + program + ", which a sandbox does not have", nil
 	}
 	exists := func(name string) bool {

@@ -243,6 +243,46 @@ func TestSandboxDevConfigStateFields(t *testing.T) {
 	}
 }
 
+func TestHoldsSecretText(t *testing.T) {
+	const b64 = "dXNlcjpGQUtFZmFrZTAxMjM="
+	for text, want := range map[string]bool{
+		// From the reference pages of a public plugin.
+		"(https://github.com/a/b/tree/main/workflow_streams) — basic publish/subscribe, reconnecting subscriber": false,
+		"Basic request/response.":                                 false,
+		"A basic long-running/background_worker":                  false,
+		"Bearer authentication/authorization":                     false,
+		"Authorization: Basic " + b64:                             true,
+		"send basic " + b64 + " to the server":                    true,
+		"send Bearer " + fakeSecret:                               true,
+		"Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4":                 true,
+		`provider "x" { api_key = "my-temporalcloud-api-key" }`:   false,
+		`token: 'your_access_token'`:                              false,
+		`api_key = "my-` + fakeSecret + `-key"`:                   true,
+		`api_key = "QWxhZGRpbjpvcGVuU2Vz"`:                        true,
+		`secret = "correct-horse-battery"`:                        true,
+		`password = "my-very-long-secret"`:                        true,
+		`token = "my-access-token", api_key="` + fakeSecret + `"`: true,
+		"basic publish/then/bearer " + b64:                        true,
+		// Tokens with letters only: base64, base32, and one that looks like words.
+		"bearer QWxhZGRpbjpvcGVuU2Vz":                     true,
+		"bearer mfrggzdfmztwq2lknnwg23tp":                 true,
+		"bearer abcdefghijklmnopqrstuvwxyz":               true,
+		"bearer ABCDEFGHIJKLMNOPQR":                       true,
+		"basic abcd/efgh+ijklMnop":                        true,
+		"basic publish/subscribe, then bearer " + b64:     true,
+		"Authorization: Bearer correct-horse-battery":     true,
+		`"Authorization": "Bearer correct-horse-battery"`: true,
+		"authorization=basic correct-horse-battery":       true,
+		`auth("Bearer correct-horse-battery")`:            true,
+		"key ghp_" + fakeSecret:                           true,
+		"-----BEGIN OPENSSH PRIVATE KEY-----":             true,
+	} {
+		if got := holdsSecretText([]byte(text)); got != want {
+			t.Errorf("%q: %v, want %v", text, got, want)
+		}
+	}
+}
+
 func TestSandboxDevConfigFiles(t *testing.T) {
 	kept := map[string]string{
 		"skills/demo/SKILL.md":  "---\nname: demo\n---\nSend `Authorization: Bearer $TOKEN`. Docs on mcpServers. postgres://u:${PW}@db",
