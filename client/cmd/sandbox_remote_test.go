@@ -339,7 +339,7 @@ func TestCollectSandboxDevConfigFiltersSecrets(t *testing.T) {
 		t.Fatalf("env = %v", env)
 	}
 	md, _ := os.ReadFile(filepath.Join(dst, "CLAUDE.md"))
-	if !strings.Contains(string(md), "# mine") || !strings.Contains(string(md), "# notes") {
+	if string(md) != "# mine\n" {
 		t.Fatalf("CLAUDE.md = %q", md)
 	}
 	if _, err := os.Stat(filepath.Join(dst, "skills", "demo", "SKILL.md")); err != nil {

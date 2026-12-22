@@ -172,14 +172,32 @@ What a new sandbox gets from your folder:
 | Known Claude Code `env` settings, such as `ANTHROPIC_MODEL` | Every other `env` name |
 | `allow` rules on tools, paths and plain commands | `allow` rules on commands with a digit, quote, assignment, URL or flag value |
 | `deny` and `ask` rules | The token in a `deny` or `ask` rule |
-| `~/.claude/CLAUDE.md`, skills, agents, commands | Files there with a secret-looking name, a token in the text, or `mcpServers` |
+| `~/.claude/CLAUDE.md`, `keybindings.json`, skills, agents, commands, output styles, rules, themes | Files there with a secret-looking name, a token in the text, or `mcpServers` |
+| A skill that is a link to a skill in `~/.claude` or `~/.agents/skills`, as a plain folder | Every other link, and skills from claude.ai (`skills/synced`) |
 | From `~/.claude.json`: theme, editor mode, verbose, auto-update and notification settings | The rest of `~/.claude.json`, including `mcpServers` |
 
-The scan of file text finds known token formats, not every secret: keep secrets out of `CLAUDE.md`, skills, agents and commands.
+The scan of file text finds known token formats, not every secret: keep secrets out of these files.
 
-A `deny` or `ask` rule with a token becomes a wider rule without it, for example `Bash(curl:*)`. The run stops when the rule names no command to keep.
+A `deny` or `ask` rule with a token becomes a wider rule without it, for example `Bash(curl:*)`. When the rule names no command to keep, hoop does not create the sandbox, and a sandbox that exists keeps the setup it has.
 
 hoop lists what it did not copy or made wider, and never prints a token. A submodule with uncommitted changes stops the run.
+
+### Changes to your Claude Code setup
+
+Each `hoop sandbox run claude` also syncs the setup to a sandbox that exists, through the same filters. The rest of the folder does not sync.
+
+| Changed since the last sync | Result in the sandbox |
+|---|---|
+| On your machine only | The change or the deletion is applied |
+| In the sandbox only | The sandbox's version stays |
+| On both sides | Your machine's version wins. The sandbox's version moves to `/tmp/claude/.hoop-setup/kept/<time>/` |
+| A file hoop did not put there | It stays |
+
+- `settings.json` follows these rules for each key, so a `/model` or `/theme` choice made in the sandbox stays. A list, such as `permissions.allow`, counts as one value.
+- A file that a filter starts to refuse counts as deleted on your machine.
+- A running session loads changed skills, commands, agents and `CLAUDE.md` on its own. It uses a new `model` from the next session.
+- Nothing comes back to your machine. The settings from `~/.claude.json` are copied once, when the sandbox is created.
+- If the sync fails, hoop prints a warning and attaches anyway.
 
 ## Masking of model traffic
 

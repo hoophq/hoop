@@ -279,8 +279,8 @@ func TestSandboxDevConfigFiles(t *testing.T) {
 			t.Errorf("%s is not reported: %q", rel, res.Skipped)
 		}
 	}
-	if md, _ := os.ReadFile(filepath.Join(dst, "CLAUDE.md")); !strings.Contains(string(md), "# notes") {
-		t.Errorf("CLAUDE.md = %q", md)
+	if md, _ := os.ReadFile(filepath.Join(dst, sandboxNotesFile)); string(md) != "# notes\n" {
+		t.Errorf("notes = %q", md)
 	}
 	for rel, want := range map[string]fs.FileMode{"skills/demo/run.sh": 0o700, "skills/demo/SKILL.md": 0o600} {
 		info, err := os.Stat(filepath.Join(dst, rel))

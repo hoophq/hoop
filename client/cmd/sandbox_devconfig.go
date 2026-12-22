@@ -7,8 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 )
 
 // sandboxSettingsKeys are the settings.json keys copied to a sandbox. It is an
@@ -106,9 +109,9 @@ func claudeUserDir() (string, error) {
 	return filepath.Join(home, ".claude"), nil
 }
 
-// collectSandboxDevConfig copies settings.json (only the keys above),
-// CLAUDE.md, skills, agents and commands into dst. notes is appended to the
-// sandbox CLAUDE.md so the agent knows where it runs.
+// collectSandboxDevConfig writes the sandbox's version of the Mac's setup to
+// dst. It is the only filter: a file it leaves out never leaves the Mac. notes
+// go to a rules file of their own, so CLAUDE.md is the same on both sides.
 func collectSandboxDevConfig(dst, workdir, notes string) (*sandboxDevConfig, error) {
 	res := &sandboxDevConfig{}
 	src, err := claudeUserDir()
@@ -119,48 +122,92 @@ func collectSandboxDevConfig(dst, workdir, notes string) (*sandboxDevConfig, err
 		return nil, err
 	}
 
-	settings := map[string]any{}
-	if raw, err := os.ReadFile(filepath.Join(src, "settings.json")); err == nil {
-		var local map[string]any
-		if err := json.Unmarshal(raw, &local); err != nil {
-			res.Skipped = append(res.Skipped, "settings.json (not valid JSON)")
-		} else {
-			var dropped []string
-			settings, dropped, res.Widened, err = filterSandboxSettings(local)
-			if err != nil {
-				return nil, err
-			}
-			if len(dropped) > 0 {
-				res.Skipped = append(res.Skipped, "settings.json keys "+strings.Join(dropped, ", ")+" (not known to be safe to copy)")
-			}
-			res.Copied = append(res.Copied, "settings.json")
-		}
-	}
-	if err := writeJSONFile(filepath.Join(dst, "settings.json"), settings); err != nil {
+	raw, skip, err := readSandboxConfigFile(src, "settings.json")
+	if err != nil {
 		return nil, err
 	}
-
-	memory, err := os.ReadFile(filepath.Join(src, "CLAUDE.md"))
-	if sandboxSecretText.Match(memory) {
-		res.Skipped = append(res.Skipped, "CLAUDE.md (may hold a secret)")
-		memory = nil
-	} else if err == nil {
-		res.Copied = append(res.Copied, "CLAUDE.md")
-	}
-	memory = append(memory, []byte("\n\n"+notes)...)
-	if err := os.WriteFile(filepath.Join(dst, "CLAUDE.md"), memory, 0o600); err != nil {
-		return nil, err
-	}
-
-	for _, dir := range []string{"skills", "agents", "commands"} {
-		n, skipped, err := copySandboxConfigTree(filepath.Join(src, dir), filepath.Join(dst, dir))
+	var local map[string]any
+	switch {
+	case skip != "":
+		res.Skipped = append(res.Skipped, "settings.json "+skip)
+	case raw != nil && json.Unmarshal(raw, &local) != nil:
+		// No file in dst: the sync then leaves the sandbox's settings alone.
+		res.Skipped = append(res.Skipped, "settings.json (not valid JSON)")
+	default:
+		settings, dropped, widened, err := filterSandboxSettings(local)
 		if err != nil {
 			return nil, err
 		}
-		if n > 0 {
-			res.Copied = append(res.Copied, fmt.Sprintf("%s (%d files)", dir, n))
+		res.Widened = widened
+		if len(dropped) > 0 {
+			res.Skipped = append(res.Skipped, "settings.json keys "+strings.Join(dropped, ", ")+" (not known to be safe to copy)")
+		}
+		if raw != nil {
+			res.Copied = append(res.Copied, "settings.json")
+		}
+		if err := writeJSONFile(filepath.Join(dst, "settings.json"), settings); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, name := range sandboxSetupFiles {
+		raw, skip, err := readSandboxConfigFile(src, name)
+		if err != nil {
+			return nil, err
+		}
+		if skip == "" && (sandboxSecretText.Match(raw) || definesMCPServers(name, raw)) {
+			skip = "(may hold a secret)"
+		}
+		if skip != "" {
+			res.Skipped = append(res.Skipped, name+" "+skip)
+			continue
+		}
+		if raw == nil {
+			continue
+		}
+		res.Copied = append(res.Copied, name)
+		if err := os.WriteFile(filepath.Join(dst, name), raw, 0o600); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, dir := range sandboxSetupDirs {
+		info, err := os.Lstat(filepath.Join(src, dir))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			res.Skipped = append(res.Skipped, dir+" (a link, not a folder)")
+			continue
+		}
+		collect := copySandboxConfigTree
+		if dir == "skills" {
+			collect = copySandboxSkills
+		}
+		n, skipped, err := collect(filepath.Join(src, dir), filepath.Join(dst, dir), dir)
+		if err != nil {
+			return nil, err
 		}
 		res.Skipped = append(res.Skipped, skipped...)
+		if dir == "rules" && os.Remove(filepath.Join(dst, sandboxNotesFile)) == nil {
+			n--
+			res.Skipped = append(res.Skipped, sandboxNotesFile+" (hoop writes its own)")
+		}
+		if n > 0 {
+			res.Copied = append(res.Copied, fmt.Sprintf("%s (%s)", dir, plural(n, "file", "files")))
+		}
+	}
+	if notes != "" {
+		p := filepath.Join(dst, sandboxNotesFile)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(p, []byte(notes), 0o600); err != nil {
+			return nil, err
+		}
 	}
 
 	// A fresh config skips the theme picker, the first-run screens and the
@@ -192,9 +239,118 @@ func collectSandboxDevConfig(dst, workdir, notes string) (*sandboxDevConfig, err
 	return res, nil
 }
 
-func copySandboxConfigTree(src, dst string) (int, []string, error) {
-	n := 0
+// readSandboxConfigFile reads one file of the config folder. It returns nil
+// when there is none, and skip when the file is a link out of the folder.
+func readSandboxConfigFile(src, name string) (raw []byte, skip string, err error) {
+	path := filepath.Join(src, name)
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return nil, "", nil
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if os.IsNotExist(err) {
+		return nil, "(a broken link)", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	root, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return nil, "", err
+	}
+	if !isInsideDir(root, target) {
+		return nil, "(a link that leaves the Claude Code folder)", nil
+	}
+	if sandboxSecretFile.MatchString(filepath.Base(target)) {
+		return nil, "(may hold a secret)", nil
+	}
+	raw, err = os.ReadFile(target)
+	return raw, "", err
+}
+
+// isInsideDir reports path strictly under root. Both must be resolved.
+func isInsideDir(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != "." && filepath.IsLocal(rel)
+}
+
+// copySandboxSkills copies skills/ one entry at a time: a skill can be a link
+// (skill installers keep the files in ~/.agents/skills), and skills/synced
+// belongs to the claude.ai account.
+func copySandboxSkills(src, dst, label string) (int, []string, error) {
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		return 0, nil, err
+	}
+	total := 0
 	var skipped []string
+	for _, e := range entries {
+		from, name := filepath.Join(src, e.Name()), label+"/"+e.Name()
+		switch {
+		case e.Name() == ".trash":
+			continue
+		case e.Name() == "synced":
+			// Anthropic's skills need a license check, and no documented mark tells
+			// them from the account's own.
+			skills, _ := filepath.Glob(filepath.Join(from, "*", "*", "SKILL.md"))
+			skipped = append(skipped, fmt.Sprintf("%s (%s from claude.ai)", name, plural(len(skills), "skill", "skills")))
+			continue
+		case sandboxSecretFile.MatchString(e.Name()):
+			skipped = append(skipped, name+" (may hold a secret)")
+			continue
+		case e.Type()&fs.ModeSymlink != 0:
+			if from = linkedSandboxSkill(src, from); from == "" {
+				skipped = append(skipped, name+" (a link to something other than a skill in the Claude Code folder or ~/.agents/skills)")
+				continue
+			}
+		}
+		n, left, err := copySandboxConfigTree(from, filepath.Join(dst, e.Name()), name)
+		if err != nil {
+			return 0, nil, err
+		}
+		total += n
+		skipped = append(skipped, left...)
+	}
+	return total, skipped, nil
+}
+
+// linkedSandboxSkill resolves a link in skills/. It returns "" unless the
+// target is a skill folder in the config folder or in ~/.agents/skills.
+func linkedSandboxSkill(skills, link string) string {
+	target, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		return ""
+	}
+	if info, err := os.Stat(filepath.Join(target, "SKILL.md")); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	if synced, err := filepath.EvalSymlinks(filepath.Join(skills, "synced")); err == nil && isInsideDir(synced, target) {
+		return ""
+	}
+	roots := []string{filepath.Dir(skills)}
+	if home, err := os.UserHomeDir(); err == nil {
+		roots = append(roots, filepath.Join(home, ".agents", "skills"))
+	}
+	for _, root := range roots {
+		if root, err := filepath.EvalSymlinks(root); err == nil && isInsideDir(root, target) {
+			return target
+		}
+	}
+	return ""
+}
+
+// copySandboxConfigTree copies the files under src. label is the name of src
+// in the report.
+func copySandboxConfigTree(src, dst, label string) (int, []string, error) {
+	type item struct {
+		path, dst, rel string
+		mode           fs.FileMode
+		skip           string
+		err            error
+	}
+	var items []*item
 	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) && path == src {
@@ -202,43 +358,72 @@ func copySandboxConfigTree(src, dst string) (int, []string, error) {
 			}
 			return err
 		}
-		rel, _ := filepath.Rel(filepath.Dir(src), path)
-		if sandboxSecretFile.MatchString(d.Name()) {
-			skipped = append(skipped, rel+" (may hold a secret)")
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() {
+		it := &item{path: path, dst: filepath.Join(dst, strings.TrimPrefix(path, src)), rel: label + strings.TrimPrefix(path, src)}
+		switch {
+		case sandboxSecretFile.MatchString(d.Name()):
+			it.skip = "(may hold a secret)"
+		case path != src && !validSandboxSetupPath(it.rel):
+			it.rel, it.skip = strconv.Quote(it.rel), "(a character hoop does not copy in the name)"
+		case d.IsDir():
 			if d.Name() == ".git" || d.Name() == "node_modules" {
 				return filepath.SkipDir
 			}
-			return os.MkdirAll(filepath.Join(dst, strings.TrimPrefix(path, src)), 0o700)
+			return os.MkdirAll(it.dst, 0o700)
+		case !d.Type().IsRegular():
+			// A symlink can point anywhere on the Mac, including a key file.
+			it.skip = "(not a regular file)"
+		default:
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			// Skills run their scripts by path, so the executable bit must survive.
+			it.mode = 0o600 | info.Mode().Perm()&0o100
 		}
-		// A symlink can point anywhere on the Mac, including a key file.
-		if !d.Type().IsRegular() {
-			skipped = append(skipped, rel+" (not a regular file)")
-			return nil
+		items = append(items, it)
+		if it.skip != "" && d.IsDir() {
+			return filepath.SkipDir
 		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if sandboxSecretText.Match(raw) || definesMCPServers(path, raw) {
-			skipped = append(skipped, rel+" (may hold a secret)")
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		n++
-		// Skills run their scripts by path, so the executable bit must survive.
-		return os.WriteFile(filepath.Join(dst, strings.TrimPrefix(path, src)), raw, 0o600|info.Mode().Perm()&0o100)
+		return nil
 	})
 	if err != nil && !os.IsNotExist(err) {
 		return 0, nil, err
+	}
+
+	// One core scans about 10 MB/s for secrets, and this runs at each attach.
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	for _, it := range items {
+		if it.skip != "" {
+			continue
+		}
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			raw, err := os.ReadFile(it.path)
+			switch {
+			case err != nil:
+				it.err = err
+			case sandboxSecretText.Match(raw) || definesMCPServers(it.path, raw):
+				it.skip = "(may hold a secret)"
+			default:
+				it.err = os.WriteFile(it.dst, raw, it.mode)
+			}
+		})
+	}
+	wg.Wait()
+
+	n := 0
+	var skipped []string
+	for _, it := range items {
+		switch {
+		case it.err != nil:
+			return 0, nil, it.err
+		case it.skip != "":
+			skipped = append(skipped, it.rel+" "+it.skip)
+		default:
+			n++
+		}
 	}
 	return n, skipped, nil
 }

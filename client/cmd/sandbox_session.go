@@ -107,11 +107,6 @@ if [ -s "$in/staged.patch" ]; then git apply --index --whitespace=nowarn "$in/st
 if [ -s "$in/unstaged.patch" ]; then git apply --whitespace=nowarn "$in/unstaged.patch"; fi
 if [ -e "$in/untracked.tar" ]; then tar -xf "$in/untracked.tar" -C "$REPO_DIR"; fi
 if [ -e .gitmodules ]; then git submodule update -q --init --recursive; fi
-cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-if [ -d "$in/claude" ]; then
-	mkdir -p "$cfg"
-	cp -R "$in/claude/." "$cfg/"
-fi
 rm -rf "$in"
 `
 
@@ -149,6 +144,7 @@ func runSandboxRepoSession(ctx context.Context, cmd *cobra.Command, client *open
 			return err
 		}
 		warnSandboxDivergence(out, t.repo, sb)
+		syncSandboxSetupOnAttach(ctx, out, client, workspace, name, t)
 		fmt.Fprintf(out, "Attaching to %s (%s on %s).\n", name, t.agent.DisplayName, t.repo.BranchLabel())
 	case openshell.IsNotFound(err):
 		if err := createRepoSandbox(ctx, out, client, name, t); err != nil {
@@ -285,10 +281,11 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 	}
 	applySandboxRegistryRule(policy)
 
+	// Read before the create: a setup that hoop refuses stops the run here.
 	notes := sandboxAgentNotes(t.repo, hasGitHub, resourceHints)
-	devcfg, err := collectSandboxDevConfig(filepath.Join(payload, "claude"), t.repo.Workdir(), notes)
+	setup, err := loadSandboxSetup(t.agent, t.repo.Workdir(), notes)
 	if err != nil {
-		return fmt.Errorf("read your Claude Code settings: %w", err)
+		return err
 	}
 	if err := writeSandboxSetupVars(filepath.Join(payload, "vars"), t.repo); err != nil {
 		return err
@@ -307,12 +304,6 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 	}
 	if state.LFS {
 		fmt.Fprintln(out, "Not copied: Git LFS objects. LFS files arrive as pointers.")
-	}
-	if len(devcfg.Skipped) > 0 {
-		fmt.Fprintf(out, "Claude Code config: left on this Mac: %s.\n", strings.Join(devcfg.Skipped, "; "))
-	}
-	if len(devcfg.Widened) > 0 {
-		fmt.Fprintf(out, "Claude Code config: these rules held a secret, so the sandbox gets a wider rule without it: %s.\n", strings.Join(devcfg.Widened, "; "))
 	}
 	if !hasGitHub {
 		fmt.Fprintln(out, "You gave no GitHub token: the sandbox clones public repositories only, and cannot push.\nYou bring work back with git fetch over SSH. For private repositories: hoop sandbox login github")
@@ -406,6 +397,9 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 	}
 	if _, err := sandboxExec(sc, "sh "+sandboxStateDir+"/in/setup.sh", nil); err != nil {
 		return fmt.Errorf("set up the repository in the sandbox: %w", err)
+	}
+	if err := setup.sync(out, sandboxSetupSSH(sc)); err != nil {
+		return fmt.Errorf("copy your Claude Code setup to the sandbox: %w", err)
 	}
 	return nil
 }
