@@ -76,6 +76,8 @@ services:
       - OCR_RESIDENT_CACHE_ENTRIES=${OCR_RESIDENT_CACHE_ENTRIES:-128}
       # Detected-line pixel fingerprints retain text/confidence separately.
       - OCR_RESIDENT_RECOGNITION_CACHE_ENTRIES=${OCR_RESIDENT_RECOGNITION_CACHE_ENTRIES:-512}
+      # Host memory for frame bodies being read or waiting for OCR (MiB).
+      - OCR_RESIDENT_UPLOAD_MB=${OCR_RESIDENT_UPLOAD_MB:-256}
     # Give the bundled engine GPUs via the nvidia container runtime.
     deploy:
       resources:

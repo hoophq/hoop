@@ -5,7 +5,10 @@ patches and OCR chunk geometry so the sidecar can decode and composite them
 directly into its GPU-resident framebuffer.
 """
 
+import asyncio
 import struct
+from collections import deque
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 
 import numpy as np
@@ -180,30 +183,40 @@ async def read_exact_request_body(request, expected: int) -> bytearray:
 
 
 
-async def read_bounded_request_body(
+def upload_reservation_bytes(
     request, limit: int = MAX_FRAME_REQUEST_BYTES
-) -> bytearray:
-    """Streams a variable-size request body without ever allocating over `limit`."""
+) -> int:
+    """Bytes to reserve for a variable-size body: its declared length, else `limit`."""
+    declared = _declared_body_length(request, limit)
+    return limit if declared is None else declared
+
+
+def _declared_body_length(request, limit: int) -> int | None:
     declared_header = request.headers.get("content-length")
     transfer_encoding = request.headers.get("transfer-encoding")
     if declared_header is not None and transfer_encoding is not None:
         raise RawImageError(
             "content-length and transfer-encoding cannot both be set"
         )
+    if declared_header is None:
+        return None
+    try:
+        declared = int(declared_header, 10)
+    except ValueError as exc:
+        raise RawImageError("invalid content-length header") from exc
+    if declared < 0:
+        raise RawImageError("invalid content-length header")
+    if declared > limit:
+        raise RawImageError(f"frame body exceeds {limit} bytes")
+    return declared
 
-    if declared_header is not None:
-        try:
-            declared = int(declared_header, 10)
-        except ValueError as exc:
-            raise RawImageError("invalid content-length header") from exc
-        if declared < 0:
-            raise RawImageError("invalid content-length header")
-        if declared > limit:
-            raise RawImageError(f"frame body exceeds {limit} bytes")
-        body = bytearray(declared)
-    else:
-        declared = None
-        body = bytearray()
+
+async def read_bounded_request_body(
+    request, limit: int = MAX_FRAME_REQUEST_BYTES
+) -> bytearray:
+    """Streams a variable-size request body without ever allocating over `limit`."""
+    declared = _declared_body_length(request, limit)
+    body = bytearray() if declared is None else bytearray(declared)
 
     offset = 0
     async for chunk in request.stream():
@@ -225,6 +238,70 @@ async def read_bounded_request_body(
             f"frame body length is {offset}, declared content-length is {declared}"
         )
     return body
+
+
+class UploadBudget:
+    """Bounds the request-body bytes that concurrent uploads hold at once.
+
+    Hold a reservation from before the first body byte until the response, so
+    a body that waits for the GPU slot still counts. Waiters are served in
+    arrival order, so small bodies cannot starve a large one.
+    """
+
+    def __init__(self, capacity: int, max_request: int = MAX_FRAME_REQUEST_BYTES):
+        if capacity < max_request:
+            raise ValueError(
+                f"upload budget of {capacity} bytes is below one {max_request}-byte request"
+            )
+        self.capacity = capacity
+        self._used = 0
+        self._waiters = deque()
+
+    @property
+    def used(self) -> int:
+        return self._used
+
+    @asynccontextmanager
+    async def reserve(self, size: int):
+        if not 0 <= size <= self.capacity:
+            # A larger request would wait forever.
+            raise ValueError(f"reservation of {size} bytes exceeds {self.capacity}")
+        if self._waiters or self._used + size > self.capacity:
+            waiter = (size, asyncio.get_running_loop().create_future())
+            self._waiters.append(waiter)
+            try:
+                await waiter[1]
+            except BaseException:
+                if waiter[1].cancelled():
+                    with suppress(ValueError):
+                        self._waiters.remove(waiter)
+                    self._wake()
+                else:
+                    # Granted, then cancelled before it resumed.
+                    self._release(size)
+                raise
+        else:
+            self._used += size
+        try:
+            yield
+        finally:
+            self._release(size)
+
+    def _release(self, size: int) -> None:
+        self._used -= size
+        self._wake()
+
+    def _wake(self) -> None:
+        while self._waiters:
+            size, future = self._waiters[0]
+            if future.done():
+                self._waiters.popleft()
+                continue
+            if self._used + size > self.capacity:
+                return
+            self._waiters.popleft()
+            self._used += size
+            future.set_result(None)
 
 
 def decode_frame_request(

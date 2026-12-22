@@ -22,11 +22,13 @@ from raw_image import (
     RDP_PATCH_COMPRESSED,
     WIDTH_HEADER,
     RawImageError,
+    UploadBudget,
     decode_frame_request,
     decode_rdp_frame_request,
     decode_rgba,
     read_bounded_request_body,
     read_exact_request_body,
+    upload_reservation_bytes,
     validate_content_type,
     validate_frame_content_type,
     validate_rdp_frame_content_type,
@@ -584,3 +586,107 @@ def test_bounded_body_rejects_declared_and_streamed_overflow():
     streamed = FakeRequest({}, [b"1234", b"56789"])
     with pytest.raises(RawImageError, match="exceeds 8 bytes"):
         asyncio.run(read_bounded_request_body(streamed, limit=8))
+
+
+class HeldUpload:
+    """One resident-frame upload that holds its body until `finish` is set."""
+
+    def __init__(self, budget, headers, limit):
+        self.headers = headers
+        self.reading = False
+        self.finish = asyncio.Event()
+        self.task = asyncio.create_task(self._run(budget, limit))
+
+    async def stream(self):
+        self.reading = True
+        yield bytes(int(self.headers.get("content-length", "1")))
+
+    async def _run(self, budget, limit):
+        async with budget.reserve(upload_reservation_bytes(self, limit)):
+            await read_bounded_request_body(self, limit)
+            await self.finish.wait()
+
+
+async def settle():
+    for _ in range(10):
+        await asyncio.sleep(0)
+
+
+def test_upload_budget_bounds_bodies_held_at_once():
+    async def run():
+        budget = UploadBudget(300, max_request=200)
+        uploads = [
+            HeldUpload(budget, {"content-length": "150"}, 200) for _ in range(4)
+        ]
+        await settle()
+        assert [u.reading for u in uploads] == [True, True, False, False]
+        assert budget.used == 300
+
+        uploads[0].finish.set()
+        await settle()
+        assert [u.reading for u in uploads] == [True, True, True, False]
+
+        for upload in uploads:
+            upload.finish.set()
+        await asyncio.gather(*(u.task for u in uploads))
+        assert all(u.reading for u in uploads)
+        assert budget.used == 0
+
+    asyncio.run(run())
+
+
+def test_upload_budget_serves_waiters_in_arrival_order():
+    async def run():
+        budget = UploadBudget(300, max_request=300)
+        first = HeldUpload(budget, {"content-length": "200"}, 300)
+        await settle()
+        # No content-length: the reservation is the whole 300-byte limit.
+        chunked = HeldUpload(budget, {}, 300)
+        await settle()
+        small = HeldUpload(budget, {"content-length": "50"}, 300)
+        await settle()
+        assert (first.reading, chunked.reading, small.reading) == (True, False, False)
+
+        first.finish.set()
+        await settle()
+        assert (chunked.reading, small.reading) == (True, False)
+
+        chunked.finish.set()
+        small.finish.set()
+        await asyncio.gather(first.task, chunked.task, small.task)
+        assert small.reading
+        assert budget.used == 0
+
+    asyncio.run(run())
+
+
+def test_upload_budget_cancelled_waiter_frees_its_place():
+    async def run():
+        budget = UploadBudget(300, max_request=200)
+        holder = HeldUpload(budget, {"content-length": "200"}, 200)
+        await settle()
+        cancelled = HeldUpload(budget, {"content-length": "200"}, 200)
+        await settle()
+        small = HeldUpload(budget, {"content-length": "100"}, 200)
+        await settle()
+        assert not small.reading
+
+        cancelled.task.cancel()
+        await settle()
+        assert small.reading
+        assert budget.used == 300
+
+        holder.finish.set()
+        small.finish.set()
+        await asyncio.gather(holder.task, small.task)
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled.task
+        assert not cancelled.reading
+        assert budget.used == 0
+
+    asyncio.run(run())
+
+
+def test_upload_budget_refuses_a_capacity_below_one_request():
+    with pytest.raises(ValueError, match="below one 200-byte request"):
+        UploadBudget(199, max_request=200)

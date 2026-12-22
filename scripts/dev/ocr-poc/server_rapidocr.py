@@ -62,6 +62,7 @@ from raw_image import (
     HEIGHT_HEADER,
     WIDTH_HEADER,
     RawImageError,
+    UploadBudget,
     decode_frame_request,
     decode_rdp_frame_request,
     decode_rgba,
@@ -69,6 +70,7 @@ from raw_image import (
     read_bounded_request_body,
     read_exact_request_body,
     rgba_body_length,
+    upload_reservation_bytes,
     validate_content_type,
     validate_frame_content_type,
     validate_rdp_frame_content_type,
@@ -436,6 +438,11 @@ else:
 # cannot multiply pinned host/device allocations in its executor.
 RAW_OCR_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="raw-ocr")
 RAW_OCR_ADMISSION = asyncio.Semaphore(1)
+# Resident frame bodies are read before admission, so a slow upload does not
+# hold the GPU slot. This budget bounds the host memory those bodies hold.
+RESIDENT_UPLOAD_BUDGET = UploadBudget(
+    _positive_int_env("OCR_RESIDENT_UPLOAD_MB", 256) << 20
+)
 
 async def _reap_resident_frames():
     interval = min(30.0, max(0.1, RESIDENT_STORE.ttl_seconds / 2))
@@ -661,36 +668,56 @@ async def ocr_frame_rgba(request: Request):
     except RawImageError as exc:
         return Response(status_code=400, content=str(exc))
 
-    # Read and validate before admission: a slow or invalid upload must not
-    # hold the one slot that serializes GPU work for every session.
+    return await _process_resident_frame(
+        request,
+        decode_frame_request,
+        width,
+        height,
+        session_key,
+        sequence,
+        request_started,
+    )
+
+
+async def _process_resident_frame(
+    request, decode, width, height, session_key, sequence, request_started
+):
     try:
-        body = await read_bounded_request_body(request)
-        decode_started = time.perf_counter()
-        frame_request = decode_frame_request(body, width, height)
+        reservation = upload_reservation_bytes(request)
     except RawImageError as exc:
         return Response(status_code=400, content=str(exc))
-    decode_ms = (time.perf_counter() - decode_started) * 1000.0
-    async with RAW_OCR_ADMISSION:
-        loop = asyncio.get_running_loop()
+    # Read and validate before admission: a slow or invalid upload must not
+    # hold the one slot that serializes GPU work for every session. The
+    # reservation lasts until the response, as the frame views the body.
+    async with RESIDENT_UPLOAD_BUDGET.reserve(reservation):
         try:
-            result = await loop.run_in_executor(
-                RAW_OCR_EXECUTOR,
-                RESIDENT_STORE.process,
-                session_key,
-                sequence,
-                width,
-                height,
-                frame_request,
-            )
-        except ResidentSequenceError as exc:
-            return _sequence_conflict(exc)
-        except ResidentCapacityError as exc:
-            return Response(status_code=507, content=str(exc))
-        except (ValueError, OverflowError) as exc:
+            body = await read_bounded_request_body(request)
+            decode_started = time.perf_counter()
+            frame_request = decode(body, width, height)
+        except RawImageError as exc:
             return Response(status_code=400, content=str(exc))
-        result["request_ms"] = (time.perf_counter() - request_started) * 1000.0
-        result.setdefault("stages", {})["transport_decode_ms"] = decode_ms
-        return result
+        decode_ms = (time.perf_counter() - decode_started) * 1000.0
+        async with RAW_OCR_ADMISSION:
+            loop = asyncio.get_running_loop()
+            try:
+                result = await loop.run_in_executor(
+                    RAW_OCR_EXECUTOR,
+                    RESIDENT_STORE.process,
+                    session_key,
+                    sequence,
+                    width,
+                    height,
+                    frame_request,
+                )
+            except ResidentSequenceError as exc:
+                return _sequence_conflict(exc)
+            except ResidentCapacityError as exc:
+                return Response(status_code=507, content=str(exc))
+            except (ValueError, OverflowError) as exc:
+                return Response(status_code=400, content=str(exc))
+    result["request_ms"] = (time.perf_counter() - request_started) * 1000.0
+    result.setdefault("stages", {})["transport_decode_ms"] = decode_ms
+    return result
 
 
 @app.post("/ocr/frame/rdp")
@@ -716,35 +743,15 @@ async def ocr_frame_rdp(request: Request):
     except RawImageError as exc:
         return Response(status_code=400, content=str(exc))
 
-    # Read and validate before admission, as in ocr_frame_rgba.
-    try:
-        body = await read_bounded_request_body(request)
-        decode_started = time.perf_counter()
-        frame_request = decode_rdp_frame_request(body, width, height)
-    except RawImageError as exc:
-        return Response(status_code=400, content=str(exc))
-    decode_ms = (time.perf_counter() - decode_started) * 1000.0
-    async with RAW_OCR_ADMISSION:
-        loop = asyncio.get_running_loop()
-        try:
-            result = await loop.run_in_executor(
-                RAW_OCR_EXECUTOR,
-                RESIDENT_STORE.process,
-                session_key,
-                sequence,
-                width,
-                height,
-                frame_request,
-            )
-        except ResidentSequenceError as exc:
-            return _sequence_conflict(exc)
-        except ResidentCapacityError as exc:
-            return Response(status_code=507, content=str(exc))
-        except (ValueError, OverflowError) as exc:
-            return Response(status_code=400, content=str(exc))
-        result["request_ms"] = (time.perf_counter() - request_started) * 1000.0
-        result.setdefault("stages", {})["transport_decode_ms"] = decode_ms
-        return result
+    return await _process_resident_frame(
+        request,
+        decode_rdp_frame_request,
+        width,
+        height,
+        session_key,
+        sequence,
+        request_started,
+    )
 
 
 @app.delete("/ocr/frame/rgba")
