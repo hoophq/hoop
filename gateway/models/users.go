@@ -224,6 +224,18 @@ func UpdateUser(user *User) error {
 	return DB.Save(&user).Error
 }
 
+// UpdateUserSubject replaces the subject of the user, only while it is still
+// oldSubject. It returns gorm.ErrRecordNotFound when no row matches.
+func UpdateUserSubject(db *gorm.DB, userID, oldSubject, newSubject string) error {
+	res := db.Exec(`
+		UPDATE private.users SET subject = ?, updated_at = NOW()
+		WHERE id = ? AND subject = ?`, newSubject, userID, oldSubject)
+	if res.Error == nil && res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return res.Error
+}
+
 // LinkUserSlackID stores slackID on the user when the user has none and no
 // user of the org has it. It reports whether it stored it.
 func LinkUserSlackID(db *gorm.DB, orgID, userID, slackID string) (bool, error) {

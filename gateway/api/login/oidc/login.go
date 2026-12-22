@@ -266,6 +266,16 @@ func (h *handler) LoginCallback(c *gin.Context) {
 			c.Redirect(http.StatusTemporaryRedirect, redirectErrorURL)
 			return
 		}
+		if ctx.UserStatus == string(types.UserStatusActive) && ctx.UserSubject != uinfo.Subject {
+			ctx, err = linkMultiTenantSubject(ctx, uinfo)
+			if err != nil {
+				login.Outcome = fmt.Sprintf("failed linking multi tenant user subject=%s, email=%s, reason=%v",
+					uinfo.Subject, uinfo.Email, err)
+				log.With("multitenant", true).Warn(login.Outcome)
+				c.Redirect(http.StatusTemporaryRedirect, redirectErrorURL)
+				return
+			}
+		}
 		if ctx.UserStatus != string(types.UserStatusActive) {
 			isNewUser, err = registerMultiTenantUser(uinfo, login.SlackID)
 			if err != nil {
@@ -326,6 +336,39 @@ func recordLogin(uinfo idptypes.ProviderUserInfo) {
 	if err := models.RecordUserLogin(models.DB, uinfo.Subject); err != nil {
 		log.With("sub", uinfo.Subject, "email", uinfo.Email).Warnf("failed recording last login, reason=%v", err)
 	}
+}
+
+// linkMultiTenantSubject returns the context of the active user the token's
+// subject belongs to. The callback found ctx by email, under another subject:
+// the user was activated before the first sign-in (the subject is still the
+// email), or signs in with another method. Every request looks the user up by
+// the token's subject, so without a link each one is a 401 and the web app
+// logs in again, in a loop.
+func linkMultiTenantSubject(ctx *models.Context, uinfo idptypes.ProviderUserInfo) (*models.Context, error) {
+	// The email can be on a user of another org too: the subject's own row wins.
+	owner, err := models.GetUserContext(uinfo.Subject)
+	if err != nil {
+		return nil, fmt.Errorf("failed fetching user by subject, reason=%v", err)
+	}
+	if !owner.IsEmpty() {
+		if owner.UserStatus != string(types.UserStatusActive) {
+			return nil, fmt.Errorf("the user of this subject is %s", owner.UserStatus)
+		}
+		return owner, nil
+	}
+	// The email is the only proof of who this is: an unverified one would hand
+	// the account to anyone who signs up with it.
+	if uinfo.EmailVerified == nil || !*uinfo.EmailVerified {
+		return nil, fmt.Errorf("the identity provider did not verify the email")
+	}
+	if err := models.UpdateUserSubject(models.DB, ctx.UserID, ctx.UserSubject, uinfo.Subject); err != nil {
+		return nil, fmt.Errorf("failed updating the user subject, reason=%v", err)
+	}
+	log.With("multitenant", true, "org", ctx.OrgID, "email", uinfo.Email).
+		Infof("linked user to a new subject, from=%s, to=%s", ctx.UserSubject, uinfo.Subject)
+	linked := *ctx
+	linked.UserSubject = uinfo.Subject
+	return &linked, nil
 }
 
 func registerMultiTenantUser(uinfo idptypes.ProviderUserInfo, slackID string) (isNewUser bool, err error) {
