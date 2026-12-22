@@ -180,64 +180,86 @@ func syntaxLine(text []byte) int {
 		return 0
 	}
 	tk := at.GetToken()
-	if open := unclosedFlow(tk); open != nil {
-		return open.Position.Line
+	if c := missingCloser(goccylexer.Tokenize(string(text)), tk.Position); c != nil {
+		return c.Position.Line
 	}
 	return tk.Position.Line
 }
 
-// unclosedFlow is the [ or { that tk is inside and that the text leaves
-// open, nil when there is none. A list left open fails at the token after
-// it, often on a later line; the line to fix is the one that opens it. A
-// list that is closed later failed inside, at tk.
+// missingCloser is the token after which a [ or { that the parse stopped
+// inside is missing its closer, nil when that bracket is closed and the
+// parse failed inside it, where it stopped.
 //
 // The first ] or } after the bracket, at its own depth, decides. Of the
-// same kind, it closes the bracket. Of the other kind it is one of two
+// same kind, it closes the bracket. None: the closer is missing, and its
+// place is after the last token before the stop; for a list left open on
+// one line, that is the list's own line. Of the other kind it is one of two
 // mistakes the text cannot tell apart: this bracket's closer is missing, or
 // that one is in the wrong place. When the bracket is on the line parsing
 // stopped at, or the line before, and a bracket around it is of the
-// closer's kind, the bracket is the line; otherwise the line parsing
+// closer's kind, the bracket's line is the one; otherwise the line parsing
 // stopped at is.
-func unclosedFlow(tk *goccytoken.Token) *goccytoken.Token {
-	open := enclosing(tk)
+//
+// The walk is over the lexer's tokens of the whole text. The parser's own
+// token links are not, because it inserts tokens (an implicit null for a
+// key with no value yet) that link to no earlier token.
+func missingCloser(toks goccytoken.Tokens, stop *goccytoken.Position) *goccytoken.Token {
+	at := len(toks)
+	for i, t := range toks {
+		if t.Position.Line > stop.Line || (t.Position.Line == stop.Line && t.Position.Column >= stop.Column) {
+			at = i
+			break
+		}
+	}
+	// A bracket the parse stopped on is open where it stopped.
+	from := at - 1
+	if at < len(toks) && isFlowStart(toks[at]) {
+		from = at
+	}
+	open := enclosing(toks, from)
 	if len(open) == 0 {
 		return nil
 	}
 	o := open[0]
 	depth := 0
-	for t := o.Next; t != nil; t = t.Next {
+	for _, t := range toks[o+1:] {
 		switch {
 		case isFlowStart(t):
 			depth++
 		case isFlowEnd(t) && depth > 0:
 			depth--
 		case isFlowEnd(t):
-			if closes(t, o) || o.Position.Line < tk.Position.Line-1 {
+			if closes(t, toks[o]) || toks[o].Position.Line < stop.Line-1 {
 				return nil
 			}
-			for _, outer := range enclosing(o) {
-				if closes(t, outer) {
-					return o
+			for _, outer := range enclosing(toks, o-1) {
+				if closes(t, toks[outer]) {
+					return toks[o]
 				}
 			}
 			return nil
 		}
 	}
-	return o
+	last := at - 1
+	for last > o && toks[last].Type == goccytoken.CommentType {
+		last--
+	}
+	return toks[max(last, o)]
 }
 
-// enclosing is the brackets open at tk, nearest first.
-func enclosing(tk *goccytoken.Token) []*goccytoken.Token {
-	var open []*goccytoken.Token
+// enclosing is the positions of the brackets still open after toks[from],
+// that one included, nearest first.
+func enclosing(toks goccytoken.Tokens, from int) []int {
+	var open []int
 	depth := 0
-	for t := tk.Prev; t != nil; t = t.Prev {
-		switch {
+	for i := from; i >= 0; i-- {
+		switch t := toks[i]; {
 		case isFlowEnd(t):
 			depth++
 		case isFlowStart(t) && depth > 0:
 			depth--
 		case isFlowStart(t):
-			open = append(open, t)
+			open = append(open, i)
 		}
 	}
 	return open

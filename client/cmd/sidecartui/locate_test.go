@@ -3,6 +3,7 @@ package sidecartui
 import (
 	"encoding/json"
 	"errors"
+	"math/rand"
 	"strings"
 	"testing"
 
@@ -59,7 +60,11 @@ func TestProblemsPointAtTheLineToFix(t *testing.T) {
 			"listen: [\n      {a: 1, b: 2,\n      c\n    ]", 1), 6, ""},
 		{"a stray { inside a map on lines of its own", strings.Replace(twoListeners, "listen: 127.0.0.1:18080",
 			"listen: {a: 1,\n      b{: 2}", 1), 6, ""},
-		{"a list on line 1 left open before a comment", "x-a: [\n  {a: 1},\n  {b: 2}\n# the listeners\n" + twoListeners, 1, ""},
+		{"a list left open after its last item, before a comment", "x-a: [\n  {a: 1},\n  {b: 2}\n# the listeners\n" + twoListeners, 3, ""},
+		{"a [ typed inside a value of a map on lines of its own", strings.Replace(twoListeners, "listen: 127.0.0.1:18080",
+			"listen: {a: 1,\n      b: the [value}", 1), 6, ""},
+		{"a map typed inside a map on lines of its own", strings.Replace(twoListeners, "listen: 127.0.0.1:18080",
+			"listen: {a: 1,\n      b: 2, labels: {team: x}", 1), 6, ""},
 		{"a bad key inside a map on lines of its own", strings.Replace(twoListeners, "listen: 127.0.0.1:18080",
 			"listen: {\n      a: 1,\n      : bad\n    }", 1), 7, ""},
 	} {
@@ -140,5 +145,83 @@ func TestTidyProblemDropsWhatTheScreenSays(t *testing.T) {
 		if got := tidyProblem(in); got != want {
 			t.Errorf("tidyProblem(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// flowConfig writes lists and maps on lines of their own, where a bracket
+// typed or deleted is hardest to place.
+const flowConfig = `# payments sidecar: fronts the billing API
+log_level: info
+
+x-readonly: &readonly
+  - {name: no-admin, type: http_resource,
+     resources: ["/admin/**", "/private/**"],
+     message: the admin API is not reachable}
+  - name: no-writes
+    type: http_resource
+    resources: [
+      "/write/**",
+      "/delete/**"
+    ]
+x-extra: {
+  a: [1, 2],
+  b: {c: d}
+}
+
+listeners:
+  - name: api   # the billing API
+    protocol: http
+    listen: 127.0.0.1:18082
+    upstream: 127.0.0.1:19102
+    guardrails: {rules: *readonly}
+`
+
+// One character typed, replaced or deleted anywhere in the text: most of
+// the syntax errors that make are marked on the edited line or next to it.
+// The rate guards the line rules against a change that fixes one case and
+// moves many others: 91.5% when written, 85.6% for the rule before it.
+func TestMostEditsAreMarkedNearTheirLine(t *testing.T) {
+	if _, err := configyaml.LoadYAMLBytes([]byte(flowConfig)); err != nil {
+		t.Fatalf("the seed fails: %v", err)
+	}
+	rng := rand.New(rand.NewSource(1468))
+	alphabet := []rune("[]{},:\"'#-\tx")
+	seen := map[string]bool{}
+	total, near := 0, 0
+	for range 6000 {
+		rs := []rune(flowConfig)
+		p := rng.Intn(len(rs))
+		c := alphabet[rng.Intn(len(alphabet))]
+		switch rng.Intn(3) {
+		case 0:
+			rs = append(rs[:p], append([]rune{c}, rs[p:]...)...)
+		case 1:
+			rs[p] = c
+		default:
+			rs = append(rs[:p], rs[p+1:]...)
+		}
+		edited := strings.Count(string(rs[:min(p, len(rs))]), "\n") + 1
+		text := string(rs)
+		if seen[text] {
+			continue
+		}
+		seen[text] = true
+		_, err := configyaml.LoadYAMLBytes([]byte(text))
+		if err == nil || !yamlLine.MatchString(err.Error()) || strings.Contains(err.Error(), "unmarshal errors") {
+			continue
+		}
+		total++
+		got := findProblem([]byte(text), true, err).line
+		if got < 1 || got > strings.Count(text, "\n")+1 {
+			t.Fatalf("line %d is outside the text:\n%s", got, text)
+		}
+		if got >= edited-1 && got <= edited+1 {
+			near++
+		}
+	}
+	rate := float64(near) / float64(total)
+	t.Logf("%d of %d syntax errors marked within one line of the edit (%.1f%%)", near, total, 100*rate)
+	if total < 1000 || rate < 0.90 {
+		t.Errorf("%d of %d syntax errors marked within one line of the edit (%.1f%%), want 90%% or more", near, total, 100*rate)
 	}
 }
