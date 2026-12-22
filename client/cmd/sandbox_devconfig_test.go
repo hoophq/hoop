@@ -247,7 +247,7 @@ func TestHoldsSecretText(t *testing.T) {
 	const b64 = "dXNlcjpGQUtFZmFrZTAxMjM="
 	for text, want := range map[string]bool{
 		// From the reference pages of a public plugin.
-		"(https://github.com/a/b/tree/main/workflow_streams) — basic publish/subscribe, reconnecting subscriber": false,
+		"(https://github.com/a/b/tree/main/workflow_streams): basic publish/subscribe, reconnecting subscriber": false,
 		"Basic request/response.":                                 false,
 		"A basic long-running/background_worker":                  false,
 		"Bearer authentication/authorization":                     false,
