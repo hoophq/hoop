@@ -224,12 +224,13 @@ func UpdateUser(user *User) error {
 	return DB.Save(&user).Error
 }
 
-// UpdateUserSubject replaces the subject of the user, only while it is still
-// oldSubject. It returns gorm.ErrRecordNotFound when no row matches.
-func UpdateUserSubject(db *gorm.DB, userID, oldSubject, newSubject string) error {
+// SetFirstSignInSubject replaces the placeholder subject of a user who has no
+// recorded sign-in. It returns gorm.ErrRecordNotFound when no row matches: the
+// user signed in before, or the subject is no longer placeholder.
+func SetFirstSignInSubject(db *gorm.DB, userID, placeholder, subject string) error {
 	res := db.Exec(`
 		UPDATE private.users SET subject = ?, updated_at = NOW()
-		WHERE id = ? AND subject = ?`, newSubject, userID, oldSubject)
+		WHERE id = ? AND subject = ? AND last_login_at IS NULL`, subject, userID, placeholder)
 	if res.Error == nil && res.RowsAffected == 0 {
 		return gorm.ErrRecordNotFound
 	}

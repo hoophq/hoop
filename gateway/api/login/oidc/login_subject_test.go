@@ -31,6 +31,7 @@ func TestMultiTenantCallbackLinksSubject(t *testing.T) {
 		"provisioned_by_SCIM_before_the_first_sign-in",
 		"another_sign-in_method_is_refused",
 		"user_with_a_password_is_refused",
+		"provider_that_uses_the_email_as_subject_is_refused_after_a_sign-in",
 		"unverified_email_is_refused",
 		"unknown_email_verification_is_refused",
 		"subject_of_another_active_row",
@@ -123,6 +124,15 @@ func TestMultiTenantCallbackLinksSubject(t *testing.T) {
 
 		subject, _, _ := userRow(t, "pia@acme.test")
 		assert.Equal(t, "pia@acme.test", subject)
+	})
+
+	t.Run("provider that uses the email as subject is refused after a sign-in", func(t *testing.T) {
+		seedCallbackUser(t, "ugo@acme.test", "ugo@acme.test", "active")
+		assert.NotContains(t, signInAs(t, "ugo@acme.test", "ugo@acme.test", &verified), "error=")
+		assert.Contains(t, signInAs(t, "google-oauth2|ugo", "ugo@acme.test", &verified), "error=")
+
+		subject, _, _ := userRow(t, "ugo@acme.test")
+		assert.Equal(t, "ugo@acme.test", subject)
 	})
 
 	t.Run("unverified email is refused", func(t *testing.T) {

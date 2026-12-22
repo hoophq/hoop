@@ -358,7 +358,7 @@ func linkMultiTenantSubject(ctx *models.Context, uinfo idptypes.ProviderUserInfo
 		}
 		return owner, nil
 	}
-	if !neverSignedIn(ctx) {
+	if !hasPlaceholderSubject(ctx) {
 		return nil, fmt.Errorf("the user already signs in with another subject, %s", ctx.UserSubject)
 	}
 	// The email is the only proof of who this is: an unverified one would hand
@@ -379,7 +379,9 @@ func linkMultiTenantSubject(ctx *models.Context, uinfo idptypes.ProviderUserInfo
 	if active > 1 {
 		return nil, fmt.Errorf("the email is active in %d organizations", active)
 	}
-	if err := models.UpdateUserSubject(models.DB, ctx.UserID, ctx.UserSubject, uinfo.Subject); err != nil {
+	// A provider can use the email as the subject, so the placeholder alone does
+	// not prove a first sign-in: the update also requires no recorded one.
+	if err := models.SetFirstSignInSubject(models.DB, ctx.UserID, ctx.UserSubject, uinfo.Subject); err != nil {
 		return nil, fmt.Errorf("failed updating the user subject, reason=%v", err)
 	}
 	log.With("multitenant", true, "org", ctx.OrgID, "email", uinfo.Email).
@@ -389,11 +391,11 @@ func linkMultiTenantSubject(ctx *models.Context, uinfo idptypes.ProviderUserInfo
 	return &linked, nil
 }
 
-// neverSignedIn reports whether the user still has the placeholder subject they
+// hasPlaceholderSubject reports whether the user still has the placeholder subject they
 // were created with: the email (invited, or created by an admin) or the SCIM
 // one. A local user keeps the email as subject for good, so a password means a
 // user with a history.
-func neverSignedIn(ctx *models.Context) bool {
+func hasPlaceholderSubject(ctx *models.Context) bool {
 	if ptr.ToString(ctx.UserHashedPassword) != "" {
 		return false
 	}
