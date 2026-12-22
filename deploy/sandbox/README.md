@@ -174,7 +174,7 @@ hoop sandbox run claude
 - Detach with Ctrl-D, or Ctrl-P then Ctrl-Q. Claude Code keeps running. Closing the terminal or sleeping the machine has the same effect.
 - After a detach, hoop prints the branch and the command that brings it to your machine. With `hoop sandbox login github` the agent pushes a branch; without one, you `git fetch` it from the sandbox over SSH (`hoop sandbox ssh-config` once). Nothing syncs back on its own.
 - npm, pip, Go and Bun download packages from registry.npmjs.org, PyPI and proxy.golang.org, read only. Other hosts are refused. Private Go modules and other registries do not work.
-- After a reboot of the host, sandboxes that were running start again with their files, in a new Claude Code conversation.
+- After a reboot of the host, sandboxes that were running start again with their files, and Claude Code continues the last conversation.
 - `hoop sandbox list` shows your sandboxes, and which ones the host stopped for being idle, and when.
 - `hoop sandbox list`, and a detach, warn when the branch of a sandbox is merged on GitHub, also by a squash merge, and say if the sandbox still holds work that is not pushed. hoop never deletes it for you. The check sends no token, so it says nothing about private repositories, or when GitHub does not answer (it allows 60 requests an hour for each network address). hoop keeps an answer for 15 minutes.
 - `hoop sandbox stop` and `hoop sandbox delete` act on the sandbox of the current repository and branch; `delete` asks first when the sandbox holds work that is not pushed, or when hoop cannot check that because the sandbox is stopped.
