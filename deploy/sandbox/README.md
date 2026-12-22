@@ -19,7 +19,7 @@ All sandbox traffic leaves through OpenShell policy. The model credential, the G
 
 Every step runs over `ssh <host> '<command>'` without a terminal. The host needs no model credential and no GitHub token: each developer brings their own.
 
-`deploy/sandbox/setup-host.sh` does steps 1 to 3 and 5 on a fresh Ubuntu 24.04 VM, with a `hoop` user for the services and a sandbox image it builds there. Run `sudo ./setup-host.sh --help` in a copy of the folder.
+`deploy/sandbox/setup-host.sh` does steps 1 to 3 and 5 on a fresh Ubuntu 24.04 VM, with a `hoop` user for the services and a sandbox image it builds there. Copy the folder to the VM, give the script a hoop binary, and see `sudo ./setup-host.sh --help`.
 
 1. Install Docker and git, let your user run Docker, and turn on lingering so the host services start at boot. Open a new SSH session after it.
 
