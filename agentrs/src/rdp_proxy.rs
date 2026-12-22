@@ -657,11 +657,8 @@ fn hide_dynamic_channels(gcc_blocks: &mut ironrdp_pdu::gcc::ClientGccBlocks) {
         flags.remove(ClientEarlyCapabilityFlags::SUPPORT_DYN_VC_GFX_PROTOCOL);
     }
     for channel in gcc_blocks.network.iter_mut().flat_map(|n| &mut n.channels) {
-        if channel
-            .name
-            .as_str()
-            .is_some_and(|name| name.eq_ignore_ascii_case("drdynvc"))
-        {
+        // Match the seven name bytes raw, whatever byte 7 holds.
+        if channel.name.as_bytes()[..7].eq_ignore_ascii_case(b"drdynvc") {
             channel.name = HIDDEN_DRDYNVC_NAME;
         }
     }
@@ -1910,5 +1907,23 @@ mod capability_intercept_tests {
             relayed(server.await.unwrap()).await.is_empty(),
             "the early Confirm Active must not reach the server"
         );
+    }
+
+    #[tokio::test]
+    async fn guarded_connect_initial_hides_drdynvc_whatever_its_last_byte() {
+        // IronRDP's ChannelDef decode zeroes byte 7 today; this keeps the
+        // rename if a bump stops that.
+        for last in [0xff, 0x01] {
+            let mut frame = connect_initial(&["cliprdr", "DrDyNvC", "rdpsnd"]);
+            let at = frame.windows(8).position(|w| w == b"DrDyNvC\0").unwrap();
+            frame[at + 7] = last;
+
+            let guarded = forwarded_gcc_blocks(&frame, true).await;
+            assert_eq!(
+                channel_names(&guarded),
+                ["cliprdr", "hoopoff", "rdpsnd"],
+                "byte 7 = {last:#04x}"
+            );
+        }
     }
 }
