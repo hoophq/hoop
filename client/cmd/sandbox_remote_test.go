@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"archive/tar"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -11,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"os"
@@ -308,6 +310,15 @@ func TestSandboxPushRuleLimitsGraphQL(t *testing.T) {
 	if sandboxPushRuleOutdated(policy(rule), r) {
 		t.Error("the current push rule counts as outdated")
 	}
+	effective := sandboxRepoPushRule(r)
+	for i := range effective.Endpoints {
+		effective.Endpoints[i].ProviderCredentialed = true
+		effective.Endpoints[i].Ports = []uint32{443}
+		effective.Endpoints[i].AllowedIPs = []string{}
+	}
+	if sandboxPushRuleOutdated(policy(effective), r) {
+		t.Error("the push rule as OpenShell returns it counts as outdated")
+	}
 	if sandboxPushRuleOutdated(&openshell.SandboxPolicy{}, r) {
 		t.Error("a sandbox without a push rule counts as outdated")
 	}
@@ -334,7 +345,16 @@ func TestSandboxPushRuleLimitsGraphQL(t *testing.T) {
 		"registered queries": func(rule *types.NetworkPolicyRule) {
 			graphql(*rule).GraphqlPersistedQueries = map[string]types.GraphqlOperation{"a": {}}
 		},
-		"preset for the host": func(rule *types.NetworkPolicyRule) { graphql(*rule).Access = types.NetworkAccessPresetFull },
+		"preset for the host":    func(rule *types.NetworkPolicyRule) { graphql(*rule).Access = types.NetworkAccessPresetFull },
+		"another port":           func(rule *types.NetworkPolicyRule) { graphql(*rule).Ports = []uint32{443, 8443} },
+		"no TLS inspection":      func(rule *types.NetworkPolicyRule) { graphql(*rule).TLS = types.NetworkTLSModeSkip },
+		"uninspected credential": func(rule *types.NetworkPolicyRule) { graphql(*rule).AllowUninspectedCredentials = true },
+		"encoded slash":          func(rule *types.NetworkPolicyRule) { rule.Endpoints[1].AllowEncodedSlash = true },
+		"allow for one query": func(rule *types.NetworkPolicyRule) {
+			rule.Endpoints[1].Rules[0].Allow.Query = map[string]types.L7QueryMatcher{"a": {Glob: "b"}}
+		},
+		"deny for one operation": func(rule *types.NetworkPolicyRule) { rule.Endpoints[1].DenyRules[0].OperationName = "a" },
+		"deny for one field":     func(rule *types.NetworkPolicyRule) { rule.Endpoints[1].DenyRules[0].Fields = []string{"a"} },
 		"endpoint without rules": func(rule *types.NetworkPolicyRule) {
 			rule.Endpoints = append(rule.Endpoints, types.PolicyNetworkEndpoint{Host: "github.com", Port: 443, Enforcement: types.NetworkEnforcementModeEnforce})
 		},
@@ -406,6 +426,56 @@ func TestSandboxGoPrivate(t *testing.T) {
 	fake("exit 1")
 	if _, err := sandboxGoPrivate(t.Context()); err == nil {
 		t.Fatal("a failing go gave no error")
+	}
+}
+
+func TestSandboxGoPrivateOutdated(t *testing.T) {
+	sb := &openshell.Sandbox{}
+	if sandboxGoPrivateOutdated(sb, "") || !sandboxGoPrivateOutdated(sb, "a") {
+		t.Error("wrong answer for a sandbox without GOPRIVATE")
+	}
+	sb.Spec.Environment = map[string]string{"GOPRIVATE": "a"}
+	if sandboxGoPrivateOutdated(sb, "a") || sandboxGoPrivateOutdated(sb, "") || !sandboxGoPrivateOutdated(sb, "a,b") {
+		t.Error("wrong answer for a sandbox with GOPRIVATE")
+	}
+}
+
+type fakeSandboxConfig struct {
+	openshell.ConfigInterface
+	policy *openshell.SandboxPolicy
+	err    error
+}
+
+func (f fakeSandboxConfig) GetSandbox(context.Context, string, string) (*openshell.SandboxConfig, error) {
+	return &openshell.SandboxConfig{Policy: f.policy}, f.err
+}
+
+func TestNoteOldSandboxSettings(t *testing.T) {
+	t.Setenv("PATH", t.TempDir()) // no Go, so no GOPRIVATE
+	r := &sandboxRepo{Owner: "hoophq", Name: "hoop"}
+	policy := func(rule types.NetworkPolicyRule) *openshell.SandboxPolicy {
+		return &openshell.SandboxPolicy{NetworkPolicies: map[string]types.NetworkPolicyRule{sandboxPushRuleName: rule}}
+	}
+	old := sandboxRepoPushRule(r)
+	old.Endpoints = old.Endpoints[:2]
+	for name, tt := range map[string]struct {
+		config fakeSandboxConfig
+		want   []string
+	}{
+		"current":       {fakeSandboxConfig{policy: policy(sandboxRepoPushRule(r))}, nil},
+		"old rule":      {fakeSandboxConfig{policy: policy(old)}, []string{"older rule for GitHub", "hoop sandbox delete"}},
+		"failed lookup": {fakeSandboxConfig{err: errors.New("timeout")}, []string{"could not check", "timeout", "run the same command"}},
+	} {
+		var out strings.Builder
+		noteOldSandboxSettings(t.Context(), &out, tt.config, &openshell.Sandbox{}, r)
+		if (out.Len() == 0) != (len(tt.want) == 0) {
+			t.Errorf("%s: %q", name, out.String())
+		}
+		for _, want := range tt.want {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("%s: %q does not say %q", name, out.String(), want)
+			}
+		}
 	}
 }
 

@@ -147,15 +147,7 @@ func runSandboxRepoSession(ctx context.Context, cmd *cobra.Command, client *open
 		}
 		warnSandboxDivergence(out, t.repo, sb)
 		syncSandboxSetupOnAttach(ctx, out, client, workspace, name, t)
-		configCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		config, err := client.Config().GetSandbox(configCtx, workspace, name)
-		cancel()
-		if err != nil {
-			return sandboxCommandError(ctx, "read the sandbox policy", err)
-		}
-		if sandboxPushRuleOutdated(config.Policy, t.repo) {
-			fmt.Fprint(out, sandboxOldPushRuleNote)
-		}
+		noteOldSandboxSettings(ctx, out, client.Config(), sb, t.repo)
 		fmt.Fprintf(out, "Attaching to %s (%s on %s).\n", name, t.agent.DisplayName, t.repo.BranchLabel())
 	case openshell.IsNotFound(err):
 		if err := createRepoSandbox(ctx, out, client, name, t); err != nil {
@@ -346,7 +338,7 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 	env["HOME"] = "/tmp"
 	goPrivate, err := sandboxGoPrivate(ctx)
 	if err != nil {
-		fmt.Fprintf(out, "Note: could not read GOPRIVATE from Go on this machine (%v).\nGo in the sandbox asks the public proxy for every module.\n", err)
+		fmt.Fprintf(out, sandboxGoPrivateFailed, err)
 	}
 	if goPrivate != "" {
 		env["GOPRIVATE"] = goPrivate
@@ -488,7 +480,33 @@ func applySandboxRepoPushRule(policy *openshell.SandboxPolicy, r *sandboxRepo) {
 	policy.NetworkPolicies[sandboxPushRuleName] = sandboxRepoPushRule(r)
 }
 
-const sandboxOldPushRuleNote = "Note: this sandbox has an older rule for GitHub. To get the current one, push or\nfetch your work, run `hoop sandbox delete`, then run again.\n"
+// noteOldSandboxSettings names the settings that a new sandbox would get.
+// OpenShell keeps the ones of the creation. A failed check does not stop the
+// attach: the sandbox runs with the same settings either way.
+func noteOldSandboxSettings(ctx context.Context, out io.Writer, configs openshell.ConfigInterface, sb *openshell.Sandbox, r *sandboxRepo) {
+	configCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	old := ""
+	if config, err := configs.GetSandbox(configCtx, sb.Workspace, sb.Name); err != nil {
+		fmt.Fprintf(out, "Note: could not check if the GitHub rule of this sandbox is current (%s).\nTo check again, detach and run the same command.\n", printableLine(err.Error()))
+	} else if sandboxPushRuleOutdated(config.Policy, r) {
+		old += "Note: this sandbox has an older rule for GitHub.\n"
+	}
+	if goPrivate, err := sandboxGoPrivate(ctx); err != nil {
+		fmt.Fprintf(out, sandboxGoPrivateFailed, err)
+	} else if sandboxGoPrivateOutdated(sb, goPrivate) {
+		old += "Note: this sandbox has another GOPRIVATE than this machine. Go in the sandbox can\nsend the names of private modules to the public proxy.\n"
+	}
+	if old != "" {
+		fmt.Fprint(out, old+"To update the sandbox, push or fetch your work, run `hoop sandbox delete`, then\nrun again.\n")
+	}
+}
+
+const sandboxGoPrivateFailed = "Note: could not read GOPRIVATE from Go on this machine (%v).\nGo in the sandbox may ask the public proxy for private modules.\n"
+
+func sandboxGoPrivateOutdated(sb *openshell.Sandbox, local string) bool {
+	return local != "" && sb.Spec.Environment["GOPRIVATE"] != local
+}
 
 // sandboxPushRuleOutdated says whether the sandbox was made with another
 // version of the push rule. OpenShell keeps the policy of the creation.
