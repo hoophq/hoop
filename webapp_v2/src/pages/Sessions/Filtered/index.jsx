@@ -11,6 +11,7 @@ import EmptyState from '@/layout/EmptyState'
 import { useSessionDetailsStore } from '@/stores/useSessionDetailsStore'
 import { useUserStore } from '@/stores/useUserStore'
 import { showSnackbar } from '@/utils/snackbar'
+import { canPage } from '../fetch'
 import { matchesSearch, parseSessionIds } from '../helpers'
 import SessionsTable from '../sections/SessionsTable'
 import { useFilteredSessionsStore } from './store'
@@ -80,12 +81,18 @@ export default function SessionsFiltered() {
     body = (
       <Stack gap="md">
         <SessionsTable sessions={shown} onOpen={openSession} />
-        {hasNextPage && (
+        {canPage(hasNextPage, sessions.length) ? (
           <Center>
             <Button variant="secondary" size="sm" loading={loadingMore} onClick={loadMore}>
               Load more Sessions
             </Button>
           </Center>
+        ) : (
+          hasNextPage && (
+            <Text size="sm" c="dimmed" ta="center">
+              {`Showing the first ${sessions.length.toLocaleString()} Sessions.`}
+            </Text>
+          )
         )}
       </Stack>
     )

@@ -9,6 +9,7 @@ import EmptyState from '@/layout/EmptyState'
 import { useSessionDetailsStore } from '@/stores/useSessionDetailsStore'
 import { docsUrl } from '@/utils/docsUrl'
 import { showSnackbar } from '@/utils/snackbar'
+import { canPage } from './fetch'
 import { FILTER_KEYS, MAX_SESSION_IDS, filtersFromSearch, isLiveFilter, parseSessionIds, sessionPath } from './helpers'
 import { useSessionsListStore } from './store'
 import SessionsFilters from './sections/SessionsFilters'
@@ -42,6 +43,7 @@ export default function Sessions() {
   }, [fetchUsers])
 
   useEffect(() => {
+    useSessionsListStore.getState().clearIdSearch()
     fetchSessions(filters)
   }, [filters, fetchSessions])
 
@@ -66,11 +68,11 @@ export default function Sessions() {
     if (details.opened && details.sessionId === sessionId) return
     const { sessions: rows, idSearch: byIds } = useSessionsListStore.getState()
     const row = [...(byIds?.sessions ?? []), ...rows].find((s) => s.id === sessionId)
-    const search = window.location.search.slice(1)
+    const search = () => window.location.search.slice(1)
     details.open(sessionId, {
       prefill: row ? { verb: row.verb } : null,
-      onClose: () => navigate(search ? `/sessions?${search}` : '/sessions'),
-      onNavigate: (id) => navigate(sessionPath(id, search)),
+      onClose: () => navigate(search() ? `/sessions?${search()}` : '/sessions'),
+      onNavigate: (id) => navigate(sessionPath(id, search())),
     })
   }, [sessionId, navigate])
 
@@ -134,12 +136,18 @@ export default function Sessions() {
     body = (
       <Stack gap="md">
         <SessionsTable sessions={sessions} onOpen={openSession} />
-        {hasNextPage && (
+        {canPage(hasNextPage, sessions.length) ? (
           <Center>
             <Button variant="secondary" size="sm" loading={loadingMore} onClick={loadMore}>
               Load more Sessions
             </Button>
           </Center>
+        ) : (
+          hasNextPage && (
+            <Text size="sm" c="dimmed" ta="center">
+              {`Showing the first ${sessions.length.toLocaleString()} Sessions. Narrow the filters to see the rest.`}
+            </Text>
+          )
         )}
       </Stack>
     )
@@ -156,6 +164,7 @@ export default function Sessions() {
 
       <Stack gap="md">
         <SessionsFilters
+          idSearchKey={query}
           filters={filters}
           setFilters={setFilters}
           users={users}

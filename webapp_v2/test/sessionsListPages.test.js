@@ -19,7 +19,7 @@ const {
   shortCorrelationId,
   workflowPath,
 } = await import('@/pages/Sessions/helpers')
-const { fetchSessionsByIds, readWindow } = await import('@/pages/Sessions/fetch')
+const { canPage, fetchSessionsByIds, readWindow } = await import('@/pages/Sessions/fetch')
 const { useSessionsListStore } = await import('@/pages/Sessions/store')
 const { useFilteredSessionsStore } = await import('@/pages/Sessions/Filtered/store')
 
@@ -143,6 +143,15 @@ describe('list paging (L07, L15)', () => {
     expect(useSessionsListStore.getState().liveTotal).toBe(1)
   })
 
+  it('stops paging past the 10,000 offset limit', async () => {
+    expect([canPage(true, 10_000), canPage(true, 10_020), canPage(false, 20)]).toEqual([true, false, false])
+    list.mockResolvedValueOnce(page(rows(20), true))
+    await useSessionsListStore.getState().fetchSessions({})
+    useSessionsListStore.setState({ sessions: rows(10_020) })
+    await useSessionsListStore.getState().fetchMore()
+    expect(list).toHaveBeenCalledTimes(1)
+  })
+
   it('reads 100 at a time in a window', async () => {
     list.mockResolvedValue(page([]))
     await readWindow({ batch_id: 'b' }, 250, { count: 'exact' })
@@ -165,6 +174,14 @@ describe('/sessions/filtered (B01, B02, B03)', () => {
     expect(list.mock.calls[1][0]).toEqual({ batch_id: 'b1', limit: 20, offset: 20, count: 'none' })
     expect(useFilteredSessionsStore.getState().sessions).toHaveLength(25)
     expect(useFilteredSessionsStore.getState().hasNextPage).toBe(false)
+  })
+
+  it('stops paging a batch past the 10,000 offset limit', async () => {
+    list.mockResolvedValueOnce(page(rows(20), true))
+    await useFilteredSessionsStore.getState().load({ batchId: 'b1', ids: [] })
+    useFilteredSessionsStore.setState({ sessions: rows(10_020) })
+    await useFilteredSessionsStore.getState().loadMore()
+    expect(list).toHaveBeenCalledTimes(1)
   })
 
   it('reads each id once, in order, and returns the refused ones', async () => {

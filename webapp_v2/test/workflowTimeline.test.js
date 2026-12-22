@@ -79,6 +79,15 @@ describe('loading (W02, W10, W13)', () => {
     expect(summary.startedAt).toBe(oldest.start_date)
   })
 
+  it('skips the oldest-step read past the 10,000 offset limit, and leaves Started unknown', async () => {
+    list.mockResolvedValueOnce(page(many(100), true, 10_002)).mockResolvedValueOnce(page(many(100, 100), true))
+    await useWorkflowStore.getState().load('run-1')
+    expect(list).toHaveBeenCalledTimes(2)
+    const state = useWorkflowStore.getState()
+    expect(state.firstStartedAt).toBeNull()
+    expect(workflowSummary(state.sessions, { total: state.total, firstStartedAt: null }).startedAt).toBeNull()
+  })
+
   it('writes the step details in batches, not one write per step', async () => {
     list.mockResolvedValueOnce(page(many(30), false, 30))
     let writes = 0

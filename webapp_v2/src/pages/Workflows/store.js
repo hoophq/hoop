@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { sessionsService } from '@/services/sessions'
 import { useAuthStore } from '@/stores/useAuthStore'
-import { MAX_PAGE_SIZE, eachLimited } from '@/pages/Sessions/fetch'
+import { MAX_OFFSET, MAX_PAGE_SIZE, eachLimited } from '@/pages/Sessions/fetch'
 import { DETAIL_CONCURRENCY, DETAIL_FLUSH_MS, WORKFLOW_CAP, sortByStart } from './helpers'
 
 const EMPTY = {
@@ -16,6 +16,7 @@ const EMPTY = {
 }
 
 async function readFirstStart(correlationId, total) {
+  if (total - 1 > MAX_OFFSET) return null
   try {
     const { data } = await sessionsService.list({
       correlation_id: correlationId,

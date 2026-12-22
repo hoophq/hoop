@@ -53,6 +53,7 @@ function WorkflowChip({ correlationId }) {
         color="indigo"
         component="button"
         type="button"
+        className={classes.workflowChip}
         icon={<Workflow size={12} aria-hidden="true" />}
         onClick={(event) => {
           event.stopPropagation()

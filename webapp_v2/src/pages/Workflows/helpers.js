@@ -53,12 +53,14 @@ export function workflowSummary(sessions, { total = 0, firstStartedAt = null } =
   }
   const first = toMs(firstStartedAt)
   if (first != null) starts.push(first)
+  // Past the cap, only the first step's own start is the workflow's start.
+  const startKnown = total <= sessions.length || first != null
   return {
     count: Math.max(total, sessions.length),
     succeeded: counts[STEP_SUCCESS],
     failed: counts[STEP_FAILED],
     running: counts[STEP_RUNNING],
-    startedAt: starts.length ? new Date(Math.min(...starts)).toISOString() : null,
+    startedAt: startKnown && starts.length ? new Date(Math.min(...starts)).toISOString() : null,
     lastStartedAt: starts.length ? new Date(Math.max(...starts)).toISOString() : null,
   }
 }

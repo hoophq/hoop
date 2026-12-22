@@ -119,14 +119,14 @@ function SubmitField({ value, onSubmit, ...props }) {
 // `filters` is the URL query; `setFilters(patch)` writes it (an empty value removes a key).
 // `onSearchIds(text)` runs the ID search, which is not in the URL.
 // `clear` is the Clear filters button: it wraps with the filters, never off the page.
-export default function SessionsFilters({ filters, setFilters, users, onSearchIds, clear }) {
+export default function SessionsFilters({ filters, setFilters, users, onSearchIds, idSearchKey, clear }) {
   const roles = usePaginatedConnections({ pageSize: 50 })
   const live = isLiveFilter(filters)
   const userEmail = users.find((u) => u.id === filters.user)?.email ?? (filters.user ? filters.user : null)
 
   return (
     <Group gap="sm" wrap="wrap">
-      <IdSearchField onSearch={onSearchIds} />
+      <IdSearchField key={idSearchKey} onSearch={onSearchIds} />
       <SubmitField
         key={`input:${filters.input ?? ''}`}
         placeholder="Search query text, e.g. delete%orders"

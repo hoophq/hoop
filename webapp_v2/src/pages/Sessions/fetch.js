@@ -2,6 +2,9 @@ import { sessionsService } from '@/services/sessions'
 
 // The gateway answers at most 100 sessions per page (models.MaxSessionListLimit).
 export const MAX_PAGE_SIZE = 100
+// It refuses an offset above 10,000 (models.MaxSessionListOffset).
+export const MAX_OFFSET = 10000
+export const canPage = (hasNextPage, loaded) => Boolean(hasNextPage) && loaded <= MAX_OFFSET
 
 export async function readWindow(filters, size, { count = 'none' } = {}) {
   const pages = []

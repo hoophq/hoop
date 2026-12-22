@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { sessionsService } from '@/services/sessions'
 import { useAuthStore } from '@/stores/useAuthStore'
-import { fetchSessionsByIds, readWindow } from '../fetch'
+import { canPage, fetchSessionsByIds, readWindow } from '../fetch'
 
 export const PAGE_SIZE = 20
 
@@ -51,7 +51,7 @@ export const useFilteredSessionsStore = create((set, get) => ({
 
   loadMore: async () => {
     const { mode, batchId, sessions, loadingMore, hasNextPage, status, requestId } = get()
-    if (mode !== 'batch' || status !== 'success' || loadingMore || !hasNextPage) return true
+    if (mode !== 'batch' || status !== 'success' || loadingMore || !canPage(hasNextPage, sessions.length)) return true
     set({ loadingMore: true })
     try {
       const { data } = await sessionsService.list({

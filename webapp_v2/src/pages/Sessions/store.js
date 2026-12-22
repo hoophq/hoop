@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { sessionsService } from '@/services/sessions'
 import { usersService } from '@/services/users'
 import { useAuthStore } from '@/stores/useAuthStore'
-import { fetchSessionsByIds, readWindow } from './fetch'
+import { canPage, fetchSessionsByIds, readWindow } from './fetch'
 import { isLiveFilter } from './helpers'
 
 export const PAGE_SIZE = 20
@@ -131,7 +131,7 @@ export const useSessionsListStore = create((set, get) => ({
   // a loaded first page, and a new fetchSessions or a reset drops its answer.
   fetchMore: async () => {
     const { filters, sessions, loadingMore, hasNextPage, status, requestId } = get()
-    if (status !== 'success' || loadingMore || !hasNextPage) return true
+    if (status !== 'success' || loadingMore || !canPage(hasNextPage, sessions.length)) return true
     set({ loadingMore: true })
     try {
       const { data } = await sessionsService.list({
