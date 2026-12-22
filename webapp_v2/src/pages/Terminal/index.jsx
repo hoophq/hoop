@@ -300,7 +300,7 @@ function Workspace() {
             </Stack>
           </Stack>
           {metadataOpen && (
-            <Box w={250} className={workspace.pane}>
+            <Box w="25%" className={workspace.pane}>
               <TerminalMetadata />
             </Box>
           )}
