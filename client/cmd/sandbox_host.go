@@ -143,8 +143,9 @@ no model request and ran no command. It keeps its files and conversation, and
 the next ` + "`hoop sandbox run`" + ` starts it. --idle-stop changes the time.
 
 Each new sandbox gets a CPU and a memory limit, so that one build cannot take
-the whole host. --sandbox-cpus and --sandbox-memory change them. A sandbox that
-exists keeps the limit it was made with.`,
+the whole host: half of the CPUs and a quarter of the memory, but at least 4 GiB
+or, on a small host, half of the memory. --sandbox-cpus and --sandbox-memory
+change it. A sandbox that exists keeps the limit it was made with.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE:         runSandboxHostInit,
@@ -355,7 +356,14 @@ func runSandboxHostInit(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	limits, err := sandboxHostLimits(cfg)
+	hostSize, err := sandboxHostSize()
+	if err != nil {
+		return err
+	}
+	if err := checkSandboxLimitFlags(cfg, hostSize, cmd.Flags().Changed("sandbox-cpus"), cmd.Flags().Changed("sandbox-memory")); err != nil {
+		return err
+	}
+	limits, err := resolveSandboxLimits(cfg, hostSize)
 	if err != nil {
 		return err
 	}
@@ -582,12 +590,7 @@ func runSandboxHostStatus(cmd *cobra.Command, _ []string) error {
 	}
 	units := writeSandboxUnitStatus(ctx, sandboxHostUnitNames(cfg.SidecarConfig != ""))
 	gwHealthy := localGatewayHealthy(ctx, sandboxHostGatewayName)
-	limits := ""
-	if l, err := sandboxHostLimits(cfg); err != nil {
-		limits = "cannot read (" + err.Error() + ")"
-	} else {
-		limits = l.String()
-	}
+	limits, limitsErr := sandboxHostLimits(cfg)
 	if format == "json" {
 		svc := map[string]any{}
 		for _, u := range units {
@@ -595,11 +598,17 @@ func runSandboxHostStatus(cmd *cobra.Command, _ []string) error {
 		}
 		enc := json.NewEncoder(cmd.OutOrStdout())
 		enc.SetEscapeHTML(false)
-		return enc.Encode(map[string]any{
+		status := map[string]any{
 			"endpoint": sandboxHostEndpoint(cfg), "image": cfg.Image, "iap": cfg.IAP,
 			"profiles": sandboxProfilesLabel(cfg.Profiles), "sidecar_config": cfg.SidecarConfig,
-			"gateway_healthy": gwHealthy, "services": svc, "developers": devs, "idle_stop": sandboxIdleLabel(cfg.IdleStop), "sandbox_limits": limits, "audit_log": paths.AuditLog,
-		})
+			"gateway_healthy": gwHealthy, "services": svc, "developers": devs, "idle_stop": sandboxIdleLabel(cfg.IdleStop), "audit_log": paths.AuditLog,
+		}
+		if limitsErr != nil {
+			status["sandbox_limits_error"] = limitsErr.Error()
+		} else {
+			status["sandbox_limits"] = limits // 0 is off
+		}
+		return enc.Encode(status)
 	}
 	w := cmd.OutOrStdout()
 	fmt.Fprintln(w, styles.RenderTable([]string{"SERVICE", "STATE", "AT BOOT"}, units))
@@ -616,7 +625,11 @@ func runSandboxHostStatus(cmd *cobra.Command, _ []string) error {
 	if gwHealthy {
 		gw = "answering"
 	}
-	fmt.Fprintf(w, "Gateway: %s. Image: %s. Model traffic masking: %s.\nIdle sandboxes stop: %s.\nEach new sandbox gets: %s.\nAudit log: %s\n", gw, cfg.Image, sandboxProfilesLabel(cfg.Profiles), sandboxIdleLabel(cfg.IdleStop), limits, paths.AuditLog)
+	limitsText := limits.String()
+	if limitsErr != nil {
+		limitsText = "cannot read (" + limitsErr.Error() + ")"
+	}
+	fmt.Fprintf(w, "Gateway: %s. Image: %s. Model traffic masking: %s.\nIdle sandboxes stop: %s.\nEach new sandbox gets: %s.\nAudit log: %s\n", gw, cfg.Image, sandboxProfilesLabel(cfg.Profiles), sandboxIdleLabel(cfg.IdleStop), limitsText, paths.AuditLog)
 	return nil
 }
 

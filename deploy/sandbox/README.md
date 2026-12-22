@@ -127,6 +127,7 @@ hoop sandbox host init --sandbox-cpus off --sandbox-memory off
 
 - The change applies to the next sandbox, without a restart and without a new client on the developers' machines. `hoop sandbox host status` shows the limit.
 - When a sandbox goes over the memory limit, the kernel ends a process in that sandbox only. If that is the agent, the next `hoop sandbox run` starts it again with the last conversation. The CPU limit only slows work down.
+- A saved value that is larger than the host, for example after you made the VM smaller, counts as the size of the host.
 - The limit is for one sandbox. Many busy sandboxes together can still fill the host, so leave room for the number you expect.
 - Developers cannot raise it: the front door writes the limit into every create request, over any other value.
 - Programs in a sandbox still see all CPUs of the host, for example in `nproc`. Building, vetting and testing the `hoop` client takes up to 3.4 GiB on a 4 CPU host.

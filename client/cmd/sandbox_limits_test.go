@@ -1,8 +1,11 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -28,24 +31,48 @@ func TestResolveSandboxLimits(t *testing.T) {
 		{"", "", 16, 64 * gib, sandboxLimits{8, 16 * gib}, "8 CPUs, 16 GiB of memory"},
 		{"", "", 4, 16 * gib, sandboxLimits{2, 4 * gib}, "2 CPUs, 4 GiB of memory"},
 		{"", "", 2, 7922, sandboxLimits{1, 3961}, "1 CPU, 3.8 GiB of memory"},
-		{"", "", 1, 2 * gib, sandboxLimits{1, gib}, "1 CPU, 1 GiB of memory"},
+		{"", "", 1, 2 * gib, sandboxLimits{0.5, gib}, "0.5 CPUs, 1 GiB of memory"},
+		{"", "", 3, 12 * gib, sandboxLimits{1.5, 4 * gib}, "1.5 CPUs, 4 GiB of memory"},
+		// The VM is smaller than when the admin saved the values.
+		{"8", "32Gi", 4, 15 * gib, sandboxLimits{4, 15 * gib}, "4 CPUs, 15 GiB of memory"},
 		{"2.5", "6Gi", 8, 32 * gib, sandboxLimits{2.5, 6 * gib}, "2.5 CPUs, 6 GiB of memory"},
 		{"8", "1536Mi", 8, 32 * gib, sandboxLimits{8, 1536}, "8 CPUs, 1.5 GiB of memory"},
 		{"off", "off", 8, 32 * gib, sandboxLimits{}, "no CPU limit, no memory limit"},
 	} {
-		got, err := resolveSandboxLimits(sandboxHostConfig{SandboxCPUs: tt.cpus, SandboxMemory: tt.memory}, tt.hostCPUs, tt.hostMiB)
+		got, err := resolveSandboxLimits(sandboxHostConfig{SandboxCPUs: tt.cpus, SandboxMemory: tt.memory}, sandboxLimits{float64(tt.hostCPUs), tt.hostMiB})
 		if err != nil || got != tt.want || got.String() != tt.text {
 			t.Errorf("%q %q on %d CPUs, %d MiB = %+v (%s), %v", tt.cpus, tt.memory, tt.hostCPUs, tt.hostMiB, got, got, err)
 		}
 	}
-	for _, cpus := range []string{"0", "-1", "0.4", "9", "NaN", "Inf", "4c", "none"} {
-		if _, err := resolveSandboxLimits(sandboxHostConfig{SandboxCPUs: cpus}, 8, 32*gib); err == nil || !strings.Contains(err.Error(), "--sandbox-cpus") {
+	for _, cpus := range []string{"0", "-1", "0.4", "NaN", "Inf", "4c", "none"} {
+		if _, err := parseSandboxLimits(sandboxHostConfig{SandboxCPUs: cpus}); err == nil || !strings.Contains(err.Error(), "--sandbox-cpus") {
 			t.Errorf("CPUs %q: %v", cpus, err)
 		}
 	}
-	for _, memory := range []string{"0Gi", "-1Gi", "8", "8G", "8GB", "33Gi", "1023Mi", "1.5Gi", "Gi", "9999999999999Gi"} {
-		if _, err := resolveSandboxLimits(sandboxHostConfig{SandboxMemory: memory}, 8, 32*gib); err == nil || !strings.Contains(err.Error(), "--sandbox-memory") {
+	for _, memory := range []string{"0Gi", "-1Gi", "8", "8G", "8GB", "1023Mi", "1.5Gi", "Gi", "9999999999999Gi"} {
+		if _, err := parseSandboxLimits(sandboxHostConfig{SandboxMemory: memory}); err == nil || !strings.Contains(err.Error(), "--sandbox-memory") {
 			t.Errorf("memory %q: %v", memory, err)
+		}
+	}
+}
+
+func TestCheckSandboxLimitFlags(t *testing.T) {
+	host := sandboxLimits{8, 32 << 10}
+	for _, tt := range []struct {
+		cpus, memory              string
+		cpusChanged, memoryChange bool
+		want                      string
+	}{
+		{"8", "32Gi", true, true, ""},
+		{"off", "off", true, true, ""},
+		{"9", "", true, false, "this host has 8"},
+		{"", "33Gi", false, true, "this host has 32768Mi"},
+		{"9", "33Gi", false, false, ""}, // saved before the VM got smaller
+		{"x", "", false, false, "invalid --sandbox-cpus"},
+	} {
+		err := checkSandboxLimitFlags(sandboxHostConfig{SandboxCPUs: tt.cpus, SandboxMemory: tt.memory}, host, tt.cpusChanged, tt.memoryChange)
+		if (err == nil) != (tt.want == "") || (err != nil && !strings.Contains(err.Error(), tt.want)) {
+			t.Errorf("%+v: %v", tt, err)
 		}
 	}
 }
@@ -110,9 +137,37 @@ func TestSandboxFrontDoorLimitsNewSandboxes(t *testing.T) {
 		t.Errorf("a request without a template got no limit: %v", got)
 	}
 
+	// The rest of the resources stays, so that OpenShell judges it.
+	other := request()
+	other.Spec.Template.Resources, _ = structpb.NewStruct(map[string]any{"requests": map[string]any{"cpu": "1"}, "limits": map[string]any{"cpu": "64", "x": "y"}})
+	kept, _ := structpb.NewStruct(map[string]any{"requests": map[string]any{"cpu": "1"}, "limits": map[string]any{"cpu": "2.5", "memory": "8192Mi", "x": "y"}})
+	if got := create(other); !proto.Equal(got.Spec.Template.Resources, kept) {
+		t.Errorf("other resources: %v", got.Spec.Template.Resources)
+	}
+	other.Spec.Template.Resources, _ = structpb.NewStruct(map[string]any{"limits": "none"})
+	if got := create(other); !proto.Equal(got.Spec.Template.Resources, want.Spec.Template.Resources) {
+		t.Errorf("limits of a wrong type: %v", got.Spec.Template.Resources)
+	}
+
 	fx.limits = sandboxLimits{MemoryMiB: 1024}
 	if got := create(request()); !proto.Equal(got.Spec.Template.Resources, resources(map[string]any{"memory": "1024Mi"})) {
 		t.Errorf("memory only: %v", got)
+	}
+
+	// The largest message that OpenShell takes passes.
+	big := request()
+	big.Name = strings.Repeat("n", 4<<20-proto.Size(big)-2)
+	if size := proto.Size(big); size != 4<<20 {
+		t.Fatalf("size = %d", size)
+	}
+	raw, err := proto.Marshal(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, sandboxCreateSandboxPath, bytes.NewReader(sandboxTestFrame(raw)))
+	f := &sandboxFrontDoor{limits: func() (sandboxLimits, error) { return fx.limits, nil }}
+	if err := f.limitSandboxCreate(httptest.NewRecorder(), r); err != nil {
+		t.Errorf("a message of 4 MiB: %v", err)
 	}
 
 	fx.limitsErr = errors.New("bad config")
