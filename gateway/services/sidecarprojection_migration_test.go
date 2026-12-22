@@ -21,7 +21,7 @@ import (
 // digest alone: a new digest needs a new migration.
 const (
 	projectionDigest    = "1179b7fba1c5e77169b6eacf41d416a07231c98007015e1b378f4bdbc6ee073f"
-	projectionMigration = "000161_sidecar_mirror_reconcile_requests.up.sql"
+	projectionMigration = "000160_sidecar_mirror_reconcile_requests.up.sql"
 )
 
 // No reconcile runs at startup: a stored mirror moves to a new projection only

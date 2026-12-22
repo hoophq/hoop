@@ -25,6 +25,6 @@ CREATE TABLE IF NOT EXISTS sidecar_mirror_reconcile_requests (
 -- without beta.sidecar_listeners), and any mirror that fell behind since the
 -- last startup.
 INSERT INTO sidecar_mirror_reconcile_requests (reason)
-VALUES ('000161: the listeners 000129 left out, and drift before the startup reconcile was removed');
+VALUES ('000160: the listeners 000129 left out, and drift before the startup reconcile was removed');
 
 COMMIT;

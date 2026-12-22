@@ -25,7 +25,7 @@ const (
 	// before mirrors left are seeded on it.
 	mirrorColumnsVersion = 128
 	// reconcileRequestsVersion adds the reconcile requests and the first one.
-	reconcileRequestsVersion = 161
+	reconcileRequestsVersion = 160
 )
 
 // migrateEmbedded steps the embedded migrations and releases the session: the
@@ -111,7 +111,7 @@ func (r *sqlRecorder) Trace(_ context.Context, _ time.Time, fc func() (string, i
 }
 
 // An upgrade from a gateway before mirrors: 000129 leaves some listeners out,
-// and the run 000161 asks for mirrors them as the reconcile does. After it, a
+// and the run 000160 asks for mirrors them as the reconcile does. After it, a
 // startup reads no sidecar until a request is added again.
 func TestAnUpgradeFromBeforeMirrorsMirrorsTheListenersTheBackfillLeftOut(t *testing.T) {
 	if testing.Short() {
@@ -169,7 +169,7 @@ func TestAnUpgradeFromBeforeMirrorsMirrorsTheListenersTheBackfillLeftOut(t *test
 		return models.SidecarMirrorFallbackName(sidecar+"-"+listener, ids[sidecar], listener)
 	}
 	withEmbeddedDB(t, inst, func() {
-		require.EqualValues(t, 1, reconcileRequests(t), "000161 asks for one run")
+		require.EqualValues(t, 1, reconcileRequests(t), "000160 asks for one run")
 		assert.Equal(t, map[string]string{"pay/appdb": "pay-appdb database/postgres res=database/postgres"},
 			upgradeMirrors(t, orgID), "000129 mirrors only the listener it can name")
 		assert.Empty(t, upgradeMirrors(t, plainOrgID), "000129 mirrors only orgs with the flag")
@@ -211,7 +211,7 @@ func TestAnUpgradeFromBeforeMirrorsMirrorsTheListenersTheBackfillLeftOut(t *test
 	})
 
 	// Down drops the requests; up asks for a run again. The version before
-	// 000161 comes from the files: the sequence has gaps.
+	// 000160 comes from the files: the sequence has gaps.
 	src, err := iofs.New(migrationfiles.FS, ".")
 	require.NoError(t, err)
 	before, err := src.Prev(reconcileRequestsVersion)
