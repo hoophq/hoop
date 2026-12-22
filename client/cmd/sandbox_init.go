@@ -26,7 +26,7 @@ var sandboxInitFlags = struct {
 	Workspace       string
 	Image           string
 	Providers       []string
-	Auth            map[string]string
+	Auth            []string
 	SidecarConfig   string
 	SidecarHost     string
 	SkipCredentials bool
@@ -72,7 +72,9 @@ OpenShell keeps the refresh material and refreshes the access token.`,
 	cmd.Flags().StringVar(&sandboxInitFlags.Workspace, "workspace", "default", "OpenShell workspace name")
 	cmd.Flags().StringVar(&sandboxInitFlags.Image, "image", "", "Sandbox OCI image reference (defaults to Hoop's published image)")
 	cmd.Flags().StringSliceVar(&sandboxInitFlags.Providers, "providers", nil, "Model providers to configure (for omp: anthropic, openai, vertex)")
-	cmd.Flags().StringToStringVar(&sandboxInitFlags.Auth, "auth", nil, "Sign-in method per provider, as provider=method. One of: api-key, oauth (anthropic), login (claude), gcloud-adc, service-account (vertex)")
+	// A string array, not a map flag: a map keeps only the last of two
+	// values for one provider, so a repeat could not be refused.
+	cmd.Flags().StringArrayVar(&sandboxInitFlags.Auth, "auth", nil, "Sign-in method per provider, as provider=method. One of: api-key, oauth (anthropic), login (claude), gcloud-adc, service-account (vertex)")
 	cmd.Flags().StringVar(&sandboxInitFlags.SidecarConfig, "sidecar-config", "", "Optional Hoop Sidecar config path to record in the profile")
 	cmd.Flags().StringVar(&sandboxInitFlags.SidecarHost, "sidecar-host", "", "Optional DNS hostname for Sidecar listeners")
 	cmd.Flags().BoolVar(&sandboxInitFlags.SkipCredentials, "skip-credentials", false, "Import profiles and write config without modifying provider keys")
@@ -110,7 +112,11 @@ func runSandboxInit(cmd *cobra.Command, args []string) error {
 
 	// Read secrets and key files before any gateway work, so a missing file
 	// fails early and a prompt does not run on the gateway timeout.
-	auths, err := resolveSandboxInitAuth(cmd, presets, sandboxInitFlags.Auth, sandboxInitFlags.SkipCredentials, image)
+	requested, err := parseSandboxAuthFlags(sandboxInitFlags.Auth)
+	if err != nil {
+		return err
+	}
+	auths, err := resolveSandboxInitAuth(cmd, presets, requested, sandboxInitFlags.SkipCredentials, image)
 	if err != nil {
 		return err
 	}
@@ -231,6 +237,26 @@ func selectSandboxProviderPresets(agent sandboxAgentSpec, requested []string) ([
 		}
 		seen = append(seen, key)
 		out = append(out, preset)
+	}
+	return out, nil
+}
+
+// parseSandboxAuthFlags reads --auth provider=method values, also comma
+// separated, and refuses a provider named twice.
+func parseSandboxAuthFlags(values []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, v := range values {
+		for _, pair := range strings.Split(v, ",") {
+			key, method, ok := strings.Cut(pair, "=")
+			key = strings.ToLower(strings.TrimSpace(key))
+			if !ok || key == "" {
+				return nil, fmt.Errorf("--auth %q must be provider=method", pair)
+			}
+			if _, dup := out[key]; dup {
+				return nil, fmt.Errorf("--auth names provider %q more than once", key)
+			}
+			out[key] = strings.TrimSpace(method)
+		}
 	}
 	return out, nil
 }

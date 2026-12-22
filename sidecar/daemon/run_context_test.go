@@ -1,10 +1,11 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
+	"log/slog"
 	"net"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -18,7 +19,9 @@ func TestRunContextReadyAndLogWriter(t *testing.T) {
 	listenAddr := ln.Addr().String()
 	_ = ln.Close()
 
-	var logBuf bytes.Buffer
+	prev := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	var logBuf syncBuffer
 	ready := make(chan struct{})
 	cfg := &Config{
 		Audit: AuditConfig{File: filepath.Join(t.TempDir(), "audit.jsonl")},
@@ -51,6 +54,7 @@ func TestRunContextReadyAndLogWriter(t *testing.T) {
 		t.Fatalf("listener not reachable after ready: %v", err)
 	}
 	_ = conn.Close()
+	slog.Default().Info("default logger probe")
 
 	cancel()
 	select {
@@ -62,7 +66,10 @@ func TestRunContextReadyAndLogWriter(t *testing.T) {
 		t.Fatal("timed out waiting for RunContext shutdown")
 	}
 
-	if logBuf.Len() == 0 {
+	if logBuf.String() == "" {
 		t.Fatal("expected operational logs written to custom logWriter")
+	}
+	if !strings.Contains(logBuf.String(), "default logger probe") {
+		t.Fatal("slog.Default() must write to the custom logWriter")
 	}
 }

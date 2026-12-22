@@ -93,6 +93,8 @@ Every step runs over `ssh <host> '<command>'` without a terminal, except steps 6
    hoop sandbox enroll hoopsbx1....
    ```
 
+   `host enroll` prints the host CA fingerprint and `enroll` shows it again. The developer checks that both match: the line travels by hand, and an edited line carries another CA.
+
 If the host address changes, run `hoop sandbox host init --address <new>` on the host and `hoop sandbox enroll --address <new>` on each developer's machine.
 
 ### Google IAP tunnel
@@ -115,8 +117,8 @@ hoop sandbox run claude
 - The first run makes a sandbox for the repository and branch, clones it at the current commit, and opens Claude Code in it. The next run in the same repository and branch re-attaches.
 - Detach with Ctrl-D, or Ctrl-P then Ctrl-Q. Claude Code keeps running. Closing the terminal or sleeping the machine has the same effect.
 - After a detach, hoop prints the branch and the command that brings it to your machine. With a GitHub token on the host the agent pushes a branch; without one, you `git fetch` it from the sandbox over SSH (`hoop sandbox ssh-config` once). Nothing syncs back on its own.
-- npm, pip and Go download packages from registry.npmjs.org, PyPI and proxy.golang.org, read only. Other hosts are refused. Private Go modules and other registries do not work.
-- `hoop sandbox list` shows your sandboxes. `hoop sandbox stop` and `hoop sandbox delete` act on the sandbox of the current repository and branch; `delete` asks first when the sandbox holds work that is not pushed.
+- npm, pip, Go and Bun download packages from registry.npmjs.org, PyPI and proxy.golang.org, read only. Other hosts are refused. Private Go modules and other registries do not work.
+- `hoop sandbox list` shows your sandboxes. `hoop sandbox stop` and `hoop sandbox delete` act on the sandbox of the current repository and branch; `delete` asks first when the sandbox holds work that is not pushed, also for a sandbox named on the command line.
 - `hoop sandbox ssh-config` writes an SSH host entry. Add `Include ~/.hoop/sandbox/ssh_config` to `~/.ssh/config` once. Then connect VS Code or Cursor with Remote-SSH, or forward a port with `ssh -N -L 3000:localhost:3000 <host name>`.
 
 What a new sandbox gets from your folder:
@@ -167,6 +169,7 @@ hoop sandbox host init --profiles /etc/hoop-sandbox/profiles.yaml
 ## Security model
 
 - Push: each sandbox gets a rule that allows `git push` and the `gh` REST API for its own repository only. GraphQL cannot be limited by path, so the token's own repository list bounds it. Without a token, the rule allows only a credential-free clone of that repository.
-- Packages: node, python3 and go in the image may GET from registry.npmjs.org, pypi.org, files.pythonhosted.org, proxy.golang.org and sum.golang.org. No other method, binary or host.
+- Packages: node, python3, go and bun in the image may GET from registry.npmjs.org, pypi.org, files.pythonhosted.org, proxy.golang.org and sum.golang.org. No other method, binary or host.
 - Databases: the sidecar listens on loopback. A sandbox reaches a listener only through the OpenShell rule that hoop adds when it creates the sandbox, from the protocol's client binary only (for example `psql`). The agent cannot change its own policy. Every enrolled developer's sandbox reaches every listener; per-sandbox limits need client identity.
 - Developer access: a client certificate per developer, valid one year. There is no revocation yet.
+- No isolation between developers yet. `hoop sandbox list`, `stop`, `delete` and `ssh-config` act only on your own sandboxes, but the client enforces that, not the gateway: every enrolled certificate can reach every sandbox through the OpenShell API. Server-side isolation comes in a later release.

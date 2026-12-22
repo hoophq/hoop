@@ -249,7 +249,7 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 		return sandboxCommandError(ctx, "list the host's providers", err)
 	}
 	providers := slices.Clone(t.providers)
-	var resources []string
+	var resources []types.ProviderProfile
 	var resourceHints []string
 	hasGitHub := false
 	for _, p := range gatewayProviders {
@@ -258,9 +258,13 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 			hasGitHub = true
 			providers = append(providers, p.Name)
 		case strings.HasPrefix(p.Name, sandboxResourcePrefix):
-			resources = append(resources, p.Name)
+			prof, err := client.Providers().Profiles().Get(ctx, workspace, p.Type)
+			if err != nil {
+				return sandboxCommandError(ctx, "read the profile of resource "+p.Name, err)
+			}
+			resources = append(resources, *prof)
 			providers = append(providers, p.Name)
-			if prof, err := client.Providers().Profiles().Get(ctx, workspace, p.Type); err == nil && prof.Description != "" {
+			if prof.Description != "" {
 				resourceHints = append(resourceHints, "- "+prof.Description)
 			}
 		}
@@ -372,7 +376,7 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 		GitHub:         hasGitHub,
 		Registries:     true,
 		RepoRead:       !hasGitHub,
-		Resources:      len(resources),
+		Resources:      resources,
 		Repo:           t.repo,
 	}
 	if err := checkSandboxPolicyWith(t.agent, config, sb.Status.CurrentPolicyVersion, expect); err != nil {
@@ -477,9 +481,9 @@ func sandboxPackageRegistryRule() types.NetworkPolicyRule {
 	return types.NetworkPolicyRule{
 		Name:      sandboxRegistryRule,
 		Endpoints: eps,
-		// npm runs on node, pip on python3. Paths are those of the Hoop
-		// sandbox image (deploy/sandbox/claude).
-		Binaries: []types.PolicyNetworkBinary{{Path: "/usr/local/bin/node"}, {Path: "/usr/bin/python3.11"}, {Path: "/usr/local/go/bin/go"}},
+		// npm runs on node, pip on python3, bun install on bun. Paths are
+		// those of the Hoop sandbox images (deploy/sandbox/claude and omp).
+		Binaries: []types.PolicyNetworkBinary{{Path: "/usr/local/bin/node"}, {Path: "/usr/bin/python3.11"}, {Path: "/usr/local/go/bin/go"}, {Path: "/usr/local/bin/bun"}},
 	}
 }
 

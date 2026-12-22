@@ -5,17 +5,21 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"io"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 	"github.com/hoophq/hoop/sidecar/daemon"
@@ -268,6 +272,26 @@ func TestSandboxResourceProfile(t *testing.T) {
 	}) {
 		t.Fatal("the policy check refuses the rule this profile makes")
 	}
+	match := func(port uint32, bins ...string) bool {
+		rule := types.NetworkPolicyRule{Endpoints: []types.PolicyNetworkEndpoint{{Host: ep.Host, Port: port, Protocol: "tcp", AllowedIPs: ep.AllowedIPs}}}
+		for _, b := range bins {
+			rule.Binaries = append(rule.Binaries, types.PolicyNetworkBinary{Path: b})
+		}
+		return sandboxResourceRuleMatches(rule, p)
+	}
+	var bins []string
+	for _, b := range p.Binaries {
+		bins = append(bins, b.Path)
+	}
+	if !match(15432, bins...) {
+		t.Fatal("the rule this profile makes does not match it")
+	}
+	if match(15433, bins...) {
+		t.Fatal("matched a rule on another port")
+	}
+	if match(15432, append(bins, "/usr/bin/curl")...) {
+		t.Fatal("matched a rule with a wider binary set")
+	}
 	if !strings.Contains(p.Description, "psql") {
 		t.Fatalf("hint = %q", p.Description)
 	}
@@ -441,5 +465,61 @@ func TestSandboxHostProfiles(t *testing.T) {
 	}
 	if err := checkSandboxHostProfiles(""); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDecodeSandboxEnrollmentChecksTheHostCA(t *testing.T) {
+	newCA := func() (*x509.Certificate, *ecdsa.PrivateKey, string) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "ca"},
+			NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+			IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, _ := x509.ParseCertificate(der)
+		return cert, key, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	}
+	hostCA, hostKey, hostPEM := newCA()
+	_, _, otherPEM := newCA()
+	devKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "alice"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}, hostCA, &devKey.PublicKey, hostKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := func(ca string) string {
+		raw := mustJSON(t, sandboxEnrollment{
+			Version: 1, User: "alice", Endpoint: "https://h:17671", CA: ca,
+			Cert:  string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+			Image: "i", Providers: []string{"p"},
+		})
+		return sandboxEnrollPrefix + base64.RawURLEncoding.EncodeToString(raw)
+	}
+	if _, err := decodeSandboxEnrollment(line(hostPEM)); err != nil {
+		t.Fatalf("rejected a line from its host: %v", err)
+	}
+	if _, err := decodeSandboxEnrollment(line(otherPEM)); err == nil || !strings.Contains(err.Error(), "not signed by its host CA") {
+		t.Fatalf("accepted a certificate from another CA: %v", err)
+	}
+	fp, err := sandboxCAFingerprint(hostPEM)
+	sum := sha256.Sum256(hostCA.Raw)
+	if err != nil || fp != "SHA256:"+base64.RawStdEncoding.EncodeToString(sum[:]) {
+		t.Fatalf("fingerprint = %q, %v", fp, err)
+	}
+	if other, _ := sandboxCAFingerprint(otherPEM); other == fp {
+		t.Fatal("two CAs share a fingerprint")
 	}
 }

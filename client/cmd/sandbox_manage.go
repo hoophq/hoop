@@ -120,17 +120,29 @@ func (s sandboxManageScope) selector() string {
 	return sandboxManagedSelector + "," + sandboxOwnerLabelKey + "=" + s.Owner
 }
 
+// check refuses a sandbox Hoop did not create, or one another developer owns.
+func (s sandboxManageScope) check(sb *openshell.Sandbox) error {
+	if sb.Labels[sandboxManagedLabelKey] != "true" {
+		return fmt.Errorf("sandbox %s is not managed by Hoop (missing label %s=true)", sb.Name, sandboxManagedLabelKey)
+	}
+	if s.Owner != "" && sb.Labels[sandboxOwnerLabelKey] != s.Owner {
+		return fmt.Errorf("sandbox %s belongs to another developer", sb.Name)
+	}
+	return nil
+}
+
 func resolveSandboxManageScope(cmd *cobra.Command, gatewayFlag, workspaceFlag string) (sandboxManageScope, error) {
-	if strings.TrimSpace(gatewayFlag) == "" {
-		if layout, err := upgrade.DefaultLayout(); err == nil {
-			path := filepath.Join(layout.Home, "sandbox", sandboxAgents["claude"].ProfileFile)
-			if profile, _, err := loadSandboxLaunchProfile(sandboxAgents["claude"], path); err == nil {
-				scope := sandboxManageScope{Gateway: profile.Gateway, Workspace: profile.Workspace, Owner: profile.User}
-				if cmd.Flags().Changed("workspace") {
-					scope.Workspace = strings.TrimSpace(workspaceFlag)
-				}
-				return scope, nil
+	gatewayFlag = strings.TrimSpace(gatewayFlag)
+	if layout, err := upgrade.DefaultLayout(); err == nil {
+		path := filepath.Join(layout.Home, "sandbox", sandboxAgents["claude"].ProfileFile)
+		profile, _, err := loadSandboxLaunchProfile(sandboxAgents["claude"], path)
+		// Naming the enrolled gateway keeps the developer's scope.
+		if err == nil && (gatewayFlag == "" || gatewayFlag == profile.Gateway) {
+			scope := sandboxManageScope{Gateway: profile.Gateway, Workspace: profile.Workspace, Owner: profile.User}
+			if cmd.Flags().Changed("workspace") {
+				scope.Workspace = strings.TrimSpace(workspaceFlag)
 			}
+			return scope, nil
 		}
 	}
 	gatewayName, workspace, err := resolveSandboxGatewayAndWorkspace(gatewayFlag, workspaceFlag)
@@ -217,8 +229,8 @@ func runSandboxStop(cmd *cobra.Command, args []string) error {
 	} else if sb, err = currentRepoSandbox(ctx, client, scope); err != nil {
 		return err
 	}
-	if sb.Labels[sandboxManagedLabelKey] != "true" {
-		return fmt.Errorf("refusing to stop sandbox %s: not managed by Hoop (missing label %s=true)", sb.Name, sandboxManagedLabelKey)
+	if err := scope.check(sb); err != nil {
+		return fmt.Errorf("refusing to stop: %w", err)
 	}
 	if sb.Status.Phase == types.SandboxStopped {
 		fmt.Fprintf(cmd.OutOrStdout(), "Sandbox %s is already stopped.\n", sb.Name)
@@ -421,10 +433,25 @@ func runSandboxDelete(cmd *cobra.Command, args []string) error {
 				errs = append(errs, fmt.Errorf("check sandbox %s: %w", name, err))
 				continue
 			}
-			if sb.Labels[sandboxManagedLabelKey] != "true" {
+			if err := scope.check(sb); err != nil {
 				cancel()
-				errs = append(errs, fmt.Errorf("refusing to delete sandbox %s: not managed by Hoop (missing label %s=true)", name, sandboxManagedLabelKey))
+				errs = append(errs, fmt.Errorf("refusing to delete: %w", err))
 				continue
+			}
+			if len(args) > 0 && !sandboxDeleteFlags.Yes {
+				if pending := sandboxUnpushedWork(ctx, client, workspace, sb); pending != "" {
+					ok, err := confirmSandboxDelete(cmd, fmt.Sprintf("Sandbox %s holds work that is not pushed (%s). Delete it anyway? [y/N] ", name, pending))
+					if err != nil {
+						cancel()
+						errs = append(errs, err)
+						continue
+					}
+					if !ok {
+						cancel()
+						fmt.Fprintf(cmd.OutOrStdout(), "Sandbox %s kept.\n", name)
+						continue
+					}
+				}
 			}
 		}
 		existed, err := deleteSandboxIdempotent(delCtx, client.Sandboxes(), workspace, name)

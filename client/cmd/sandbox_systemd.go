@@ -95,7 +95,8 @@ func sandboxHostUnits(paths localSandboxPaths, cfg sandboxHostConfig, exe string
 			// sidecar.env may hold HOOP_LICENSE or a control plane token.
 			Text: strings.Replace(renderSandboxServiceUnit("Hoop sandbox host: Hoop Sidecar", exe, []string{"sandbox", "host", "run", "sidecar"}, nil, paths.SidecarLog, false),
 				"[Service]\n", "[Service]\nEnvironmentFile=-"+filepath.Join(paths.LocalDir, "sidecar.env")+"\n", 1),
-			Inputs: []string{filepath.Join(paths.LocalDir, "sidecar.env")},
+			// The sidecar reads its listeners once, so an edited config restarts it.
+			Inputs: []string{filepath.Join(paths.LocalDir, "sidecar.env"), cfg.SidecarConfig},
 			Extra:  cfg.SidecarConfig,
 		})
 	}
@@ -216,7 +217,9 @@ func installSandboxHostUnits(ctx context.Context, paths localSandboxPaths, units
 		}
 		path := filepath.Join(dir, name+".service")
 		if _, err := os.Stat(path); err == nil {
-			_, _ = systemctlUser(ctx, "disable", "--now", name+".service")
+			if out, err := systemctlUser(ctx, "disable", "--now", name+".service"); err != nil {
+				return nil, fmt.Errorf("disable %s.service: %w: %s", name, err, out)
+			}
 			if err := os.Remove(path); err != nil {
 				return nil, err
 			}

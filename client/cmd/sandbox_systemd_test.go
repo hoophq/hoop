@@ -3,6 +3,7 @@ package cmd
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -47,6 +48,9 @@ func TestSandboxHostUnits(t *testing.T) {
 	}
 	if !strings.Contains(withSidecar[3].Text, "EnvironmentFile=-"+filepath.Join(paths.LocalDir, "sidecar.env")+"\n") {
 		t.Errorf("sidecar unit misses its environment file:\n%s", withSidecar[3].Text)
+	}
+	if !slices.Contains(withSidecar[3].Inputs, "/etc/hoop sandbox/sidecar.yaml") {
+		t.Errorf("an edited sidecar config must restart the sidecar: inputs %v", withSidecar[3].Inputs)
 	}
 }
 

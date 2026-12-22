@@ -84,7 +84,7 @@ func runSandboxSSHProxy(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer client.Close()
-	sb, err := getManagedSandbox(ctx, client, scope.Workspace, name)
+	sb, err := getManagedSandbox(ctx, client, scope, name)
 	if err != nil {
 		return err
 	}
@@ -106,15 +106,15 @@ func runSandboxSSHProxy(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func getManagedSandbox(ctx context.Context, client *openshell.Client, workspace, name string) (*openshell.Sandbox, error) {
+func getManagedSandbox(ctx context.Context, client *openshell.Client, scope sandboxManageScope, name string) (*openshell.Sandbox, error) {
 	getCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	sb, err := client.Sandboxes().Get(getCtx, workspace, name)
+	sb, err := client.Sandboxes().Get(getCtx, scope.Workspace, name)
 	if err != nil {
 		return nil, sandboxCommandError(ctx, "look up the sandbox", err)
 	}
-	if sb.Labels[sandboxManagedLabelKey] != "true" {
-		return nil, fmt.Errorf("sandbox %s is not managed by Hoop", name)
+	if err := scope.check(sb); err != nil {
+		return nil, err
 	}
 	return sb, nil
 }
@@ -134,7 +134,7 @@ func runSandboxSSHConfig(cmd *cobra.Command, args []string) error {
 
 	var sb *openshell.Sandbox
 	if len(args) == 1 {
-		sb, err = getManagedSandbox(ctx, client, scope.Workspace, strings.TrimSpace(args[0]))
+		sb, err = getManagedSandbox(ctx, client, scope, strings.TrimSpace(args[0]))
 	} else {
 		sb, err = currentRepoSandbox(ctx, client, scope)
 	}

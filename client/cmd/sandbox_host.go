@@ -622,7 +622,15 @@ func runSandboxHostEnroll(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "%s runs this line on the machine that made the request. It holds no secret.\n\n", user)
+	fp, err := sandboxCAFingerprint(string(caPEM))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), `%s runs this line on the machine that made the request. It holds no secret.
+Tell %s this host CA fingerprint; enroll shows it for them to compare:
+  %s
+
+`, user, user, fp)
 	fmt.Fprintf(cmd.OutOrStdout(), "hoop sandbox enroll %s%s\n", sandboxEnrollPrefix, base64.RawURLEncoding.EncodeToString(raw))
 	return nil
 }

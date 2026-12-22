@@ -494,6 +494,11 @@ func saveSandboxProviderAuth(ctx context.Context, providers openshell.ProviderIn
 		return err
 	}
 	if auth.Method.refresh() {
+		if !created {
+			if err := checkSandboxProviderRefresh(ctx, providers, workspace, name, profile.ID, key, cred, auth.Material); err != nil {
+				return fmt.Errorf("%w. The earlier sign-in of provider %q is unchanged", err, name)
+			}
+		}
 		if err := configureSandboxProviderRefresh(ctx, providers, workspace, name, key, cred, auth.Material, created); err != nil {
 			return err
 		}
@@ -508,25 +513,75 @@ func saveSandboxProviderAuth(ctx context.Context, providers openshell.ProviderIn
 	return nil
 }
 
-// configureSandboxProviderRefresh gives OpenShell the refresh material of key
-// and mints the first token. When that fails, it removes what it added: the
-// provider when this run created it, else the refresh configuration of key.
-// The removal runs even when ctx is done (timeout or Ctrl-C).
-func configureSandboxProviderRefresh(ctx context.Context, providers openshell.ProviderInterface, workspace, name, key string, cred types.ProfileCredential, material map[string]string, created bool) error {
+// checkSandboxProviderRefresh mints a first token from material on a scratch
+// provider, then removes it. An existing provider may hold a working refresh
+// for key, and OpenShell returns no copy of its material, so only material
+// that mints may replace it.
+func checkSandboxProviderRefresh(ctx context.Context, providers openshell.ProviderInterface, workspace, name, profileID, key string, cred types.ProfileCredential, material map[string]string) error {
+	probe := name + "-hoop-check"
+	create := func() error {
+		_, err := providers.Create(ctx, workspace, &openshell.Provider{
+			Name: probe,
+			Type: profileID,
+			Spec: openshell.ProviderSpec{ProfileWorkspace: workspace},
+		})
+		return err
+	}
+	err := create()
+	if openshell.IsAlreadyExists(err) {
+		// Left by an interrupted run.
+		if _, derr := providers.Delete(ctx, workspace, probe, openshell.DeleteOptions{AllowMissing: true}); derr != nil {
+			return fmt.Errorf("remove the old check provider %q: %w", probe, derr)
+		}
+		err = create()
+	}
+	if err != nil {
+		return fmt.Errorf("create the check provider %q: %w", probe, err)
+	}
+	refresh := providers.Refresh()
+	checkErr := func() error {
+		if _, err := refresh.Configure(ctx, workspace, sandboxRefreshConfig(probe, key, cred, material)); err != nil {
+			return fmt.Errorf("configure %s refresh: %w", key, err)
+		}
+		if _, err := refresh.Rotate(ctx, workspace, probe, key); err != nil {
+			return fmt.Errorf("mint the first %s: %w", key, err)
+		}
+		return nil
+	}()
+	cctx, cancel := sandboxCleanupContext(ctx)
+	defer cancel()
+	if _, err := providers.Delete(cctx, workspace, probe, openshell.DeleteOptions{AllowMissing: true}); err != nil {
+		checkErr = errors.Join(checkErr, fmt.Errorf("remove the check provider: %w; run `openshell provider delete %s`", err, probe))
+	}
+	if checkErr != nil {
+		return fmt.Errorf("check the new sign-in: %w", checkErr)
+	}
+	return nil
+}
+
+func sandboxRefreshConfig(name, key string, cred types.ProfileCredential, material map[string]string) *openshell.RefreshConfig {
 	var secretKeys []string
 	for _, m := range cred.Refresh.Material {
 		if _, ok := material[m.Name]; ok && m.Secret {
 			secretKeys = append(secretKeys, m.Name)
 		}
 	}
-	refresh := providers.Refresh()
-	if _, err := refresh.Configure(ctx, workspace, &openshell.RefreshConfig{
+	return &openshell.RefreshConfig{
 		Provider:           name,
 		CredentialKey:      key,
 		Strategy:           cred.Refresh.Strategy,
 		Material:           material,
 		SecretMaterialKeys: secretKeys,
-	}); err != nil {
+	}
+}
+
+// configureSandboxProviderRefresh gives OpenShell the refresh material of key
+// and mints the first token. When that fails, it removes what it added: the
+// provider when this run created it, else the refresh configuration of key.
+// The removal runs even when ctx is done (timeout or Ctrl-C).
+func configureSandboxProviderRefresh(ctx context.Context, providers openshell.ProviderInterface, workspace, name, key string, cred types.ProfileCredential, material map[string]string, created bool) error {
+	refresh := providers.Refresh()
+	if _, err := refresh.Configure(ctx, workspace, sandboxRefreshConfig(name, key, cred, material)); err != nil {
 		return rollbackSandboxProvider(ctx, providers, workspace, name, created, fmt.Errorf("configure %s refresh on provider %q: %w", key, name, err))
 	}
 	if _, err := refresh.Rotate(ctx, workspace, name, key); err != nil {

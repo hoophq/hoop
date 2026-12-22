@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -172,15 +173,51 @@ func decodeSandboxEnrollment(line string) (sandboxEnrollment, error) {
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
 		return e, fmt.Errorf("the enrollment line has an invalid gateway address %q", e.Endpoint)
 	}
-	if block, _ := pem.Decode([]byte(e.Cert)); block == nil {
+	block, _ := pem.Decode([]byte(e.Cert))
+	if block == nil {
 		return e, errors.New("the enrollment line has no client certificate: ask the admin for a new one")
-	} else if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
 		return e, fmt.Errorf("the enrollment line has an invalid client certificate: %w", err)
+	}
+	ca, err := parseSandboxCA(e.CA)
+	if err != nil {
+		return e, err
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		return e, fmt.Errorf("the client certificate in the enrollment line is not signed by its host CA: %w", err)
 	}
 	if !sandboxUserRE.MatchString(e.User) || strings.TrimSpace(e.Image) == "" || len(e.Providers) == 0 {
 		return e, errors.New("the enrollment line is incomplete: ask the admin for a new one")
 	}
 	return e, nil
+}
+
+func parseSandboxCA(caPEM string) (*x509.Certificate, error) {
+	block, _ := pem.Decode([]byte(caPEM))
+	if block == nil {
+		return nil, errors.New("the enrollment line has no host CA: ask the admin for a new one")
+	}
+	ca, err := x509.ParseCertificate(block.Bytes)
+	if err != nil || !ca.IsCA {
+		return nil, errors.New("the enrollment line has an invalid host CA: ask the admin for a new one")
+	}
+	return ca, nil
+}
+
+// sandboxCAFingerprint names the host CA in the format of SSH host keys. The
+// enrollment line travels by hand, so the developer compares this value with
+// the one the admin sees: an edited line carries another CA.
+func sandboxCAFingerprint(caPEM string) (string, error) {
+	ca, err := parseSandboxCA(caPEM)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(ca.Raw)
+	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]), nil
 }
 
 func runSandboxEnroll(cmd *cobra.Command, args []string) error {
@@ -282,7 +319,15 @@ func runSandboxEnroll(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	_ = os.Remove(keyPath)
-	fmt.Fprintf(cmd.OutOrStdout(), "Enrolled as %s on %s.\n\nNext step: in a git repository, run `hoop sandbox run claude`.\n", e.User, e.Endpoint)
+	fp, _ := sandboxCAFingerprint(e.CA)
+	fmt.Fprintf(cmd.OutOrStdout(), `Enrolled as %s on %s.
+
+Check that the admin sees the same host CA fingerprint:
+  %s
+If it differs, do not use this host and tell the admin.
+
+Next step: in a git repository, run `+"`hoop sandbox run claude`"+`.
+`, e.User, e.Endpoint, fp)
 	return nil
 }
 

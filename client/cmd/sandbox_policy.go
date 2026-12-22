@@ -139,8 +139,10 @@ type sandboxPolicyExpectation struct {
 	GitHub         bool
 	Registries     bool
 	// RepoRead expects the credential-free clone rule of Repo.
-	RepoRead  bool
-	Resources int
+	RepoRead bool
+	// Resources are the sidecar listeners the host published, read from
+	// their provider profiles.
+	Resources []types.ProviderProfile
 	Repo      *sandboxRepo
 }
 
@@ -166,7 +168,8 @@ func checkSandboxPolicyWith(agent sandboxAgentSpec, config *openshell.SandboxCon
 	if want.GitHub && want.Repo != nil {
 		pushRules = 1
 	}
-	providerCount, githubCount, resourceCount, matchedRoutes, pushCount, registryCount, readCount := 0, 0, 0, 0, 0, 0, 0
+	providerCount, githubCount, matchedRoutes, pushCount, registryCount, readCount := 0, 0, 0, 0, 0, 0
+	resourcesLeft := slices.Clone(want.Resources)
 	seenHosts := make(map[string]bool, len(agent.AllowedHosts))
 	for key, rule := range config.Policy.NetworkPolicies {
 		if strings.HasPrefix(key, "_provider_") {
@@ -176,8 +179,12 @@ func checkSandboxPolicyWith(agent sandboxAgentSpec, config *openshell.SandboxCon
 			switch {
 			case want.GitHub && isGitHubProviderRule(rule):
 				githubCount++
-			case want.Resources > 0 && isSandboxResourceRule(rule):
-				resourceCount++
+			case len(want.Resources) > 0 && isSandboxResourceRule(rule):
+				i := slices.IndexFunc(resourcesLeft, func(p types.ProviderProfile) bool { return sandboxResourceRuleMatches(rule, p) })
+				if i < 0 {
+					return fmt.Errorf("effective policy for resource rule %q does not match a resource the host published", key)
+				}
+				resourcesLeft = slices.Delete(resourcesLeft, i, i+1)
 			default:
 				for _, ep := range rule.Endpoints {
 					if !slices.Contains(agent.AllowedHosts, ep.Host) || !isInspectedProviderEndpoint(ep) {
@@ -225,8 +232,8 @@ func checkSandboxPolicyWith(agent sandboxAgentSpec, config *openshell.SandboxCon
 	if want.GitHub && githubCount != 1 {
 		return errors.New("effective policy has no GitHub provider rule")
 	}
-	if resourceCount != want.Resources {
-		return fmt.Errorf("expected %d resource rule(s), got %d", want.Resources, resourceCount)
+	if len(resourcesLeft) != 0 {
+		return fmt.Errorf("expected %d resource rule(s), got %d", len(want.Resources), len(want.Resources)-len(resourcesLeft))
 	}
 	if want.RepoRead && want.Repo != nil && readCount != 1 {
 		return errors.New("effective policy has no clone rule for the repository")
@@ -271,6 +278,24 @@ func isSandboxResourceRule(rule types.NetworkPolicyRule) bool {
 		}
 	}
 	return true
+}
+
+// sandboxResourceRuleMatches holds the rule to the port and binaries of the
+// resource profile: a wider rule must not pass as the published resource.
+func sandboxResourceRuleMatches(rule types.NetworkPolicyRule, p types.ProviderProfile) bool {
+	if len(p.Endpoints) != 1 || rule.Endpoints[0].Port != p.Endpoints[0].Port {
+		return false
+	}
+	var got, want []string
+	for _, b := range rule.Binaries {
+		got = append(got, b.Path)
+	}
+	for _, b := range p.Binaries {
+		want = append(want, b.Path)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	return slices.Equal(got, want)
 }
 
 func sandboxPushRuleMatches(got, want types.NetworkPolicyRule) bool {

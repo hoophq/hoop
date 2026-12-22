@@ -389,6 +389,7 @@ type recordingProviders struct {
 	deleteErrs        []error
 	configureErr      error
 	rotateErr         error
+	rotateErrs        []error // popped first; rotateErr after they run out
 	refreshDeleteErrs []error
 
 	calls      []string
@@ -481,6 +482,9 @@ func (r *recordingRefresh) Configure(_ context.Context, _ string, cfg *openshell
 
 func (r *recordingRefresh) Rotate(_ context.Context, _, _, key string) (*openshell.RefreshStatus, error) {
 	r.calls = append(r.calls, "refresh.rotate "+key)
+	if len(r.rotateErrs) > 0 {
+		return &openshell.RefreshStatus{}, popErr(&r.rotateErrs)
+	}
 	return &openshell.RefreshStatus{}, r.rotateErr
 }
 
@@ -636,6 +640,7 @@ func TestSaveSandboxProviderAuthRefresh(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertCalls(t, p, "get",
+			"create", "refresh.configure GOOGLE_CLOUD_ACCESS_TOKEN", "refresh.rotate GOOGLE_CLOUD_ACCESS_TOKEN", "delete",
 			"refresh.configure GOOGLE_CLOUD_ACCESS_TOKEN", "refresh.rotate GOOGLE_CLOUD_ACCESS_TOKEN",
 			"get",
 			"refresh.delete GOOGLE_VERTEX_AI_SERVICE_ACCOUNT_TOKEN", "refresh.delete VERTEX_AI_SERVICE_ACCOUNT_TOKEN",
@@ -650,8 +655,11 @@ func TestSaveSandboxProviderAuthRefresh(t *testing.T) {
 			"GOOGLE_VERTEX_AI_TOKEN":                 "",
 			"VERTEX_AI_TOKEN":                        "",
 		})
+		if p.created.Name != "omp-vertex-hoop-check" {
+			t.Fatalf("check provider = %q", p.created.Name)
+		}
 		cfg := p.configured
-		if cfg.Strategy != openshell.RefreshStrategyGoogleServiceAccountJWT || !slices.Equal(cfg.SecretMaterialKeys, []string{"private_key"}) {
+		if cfg.Provider != "omp-vertex" || cfg.Strategy != openshell.RefreshStrategyGoogleServiceAccountJWT || !slices.Equal(cfg.SecretMaterialKeys, []string{"private_key"}) {
 			t.Fatalf("refresh config = %+v", cfg)
 		}
 	})
@@ -662,6 +670,7 @@ func TestSaveSandboxProviderAuthRefresh(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertCalls(t, p, "get",
+			"create", "refresh.configure CLOUDSDK_AUTH_ACCESS_TOKEN", "refresh.rotate CLOUDSDK_AUTH_ACCESS_TOKEN", "delete",
 			"refresh.configure CLOUDSDK_AUTH_ACCESS_TOKEN", "refresh.rotate CLOUDSDK_AUTH_ACCESS_TOKEN",
 			"get",
 			"refresh.delete GOOGLE_CLOUD_ACCESS_TOKEN", "refresh.delete GOOGLE_VERTEX_AI_SERVICE_ACCOUNT_TOKEN", "refresh.delete VERTEX_AI_SERVICE_ACCOUNT_TOKEN",
@@ -707,27 +716,40 @@ func TestSaveSandboxProviderAuthRefresh(t *testing.T) {
 		assertCalls(t, p, "get", "create", "refresh.configure CLOUDSDK_AUTH_ACCESS_TOKEN", "refresh.rotate CLOUDSDK_AUTH_ACCESS_TOKEN", "delete")
 	})
 
-	t.Run("failed first token keeps the credentials of an existing provider", func(t *testing.T) {
+	t.Run("failed check keeps the earlier sign-in of an existing provider", func(t *testing.T) {
 		p := &recordingProviders{existing: existingProvider("omp-vertex", "hoop-omp-vertex"), rotateErr: invalidGrant}
+		err := saveTestAuth(t, p, "omp", "vertex", "service-account", "", sa)
+		if err == nil || !strings.Contains(err.Error(), "invalid_grant") || !strings.Contains(err.Error(), `The earlier sign-in of provider "omp-vertex" is unchanged`) {
+			t.Fatalf("err = %v", err)
+		}
+		assertCalls(t, p, "get", "create", "refresh.configure GOOGLE_CLOUD_ACCESS_TOKEN", "refresh.rotate GOOGLE_CLOUD_ACCESS_TOKEN", "delete")
+		if p.configured.Provider != "omp-vertex-hoop-check" {
+			t.Fatalf("configured %q, want only the check provider", p.configured.Provider)
+		}
+	})
+
+	t.Run("failed first token after a good check removes the new refresh", func(t *testing.T) {
+		p := &recordingProviders{existing: existingProvider("omp-vertex", "hoop-omp-vertex"), rotateErrs: []error{nil, invalidGrant}}
 		err := saveTestAuth(t, p, "omp", "vertex", "service-account", "", sa)
 		if err == nil || !strings.Contains(err.Error(), "invalid_grant") || !strings.Contains(err.Error(), "The new GOOGLE_CLOUD_ACCESS_TOKEN refresh was removed") {
 			t.Fatalf("err = %v", err)
 		}
-		assertCalls(t, p, "get", "refresh.configure GOOGLE_CLOUD_ACCESS_TOKEN", "refresh.rotate GOOGLE_CLOUD_ACCESS_TOKEN", "refresh.delete GOOGLE_CLOUD_ACCESS_TOKEN")
+		assertCalls(t, p, "get", "create", "refresh.configure GOOGLE_CLOUD_ACCESS_TOKEN", "refresh.rotate GOOGLE_CLOUD_ACCESS_TOKEN", "delete",
+			"refresh.configure GOOGLE_CLOUD_ACCESS_TOKEN", "refresh.rotate GOOGLE_CLOUD_ACCESS_TOKEN", "refresh.delete GOOGLE_CLOUD_ACCESS_TOKEN")
 	})
 
 	t.Run("failed removal of the new refresh is reported", func(t *testing.T) {
 		p := &recordingProviders{
 			existing:          existingProvider("omp-vertex", "hoop-omp-vertex"),
-			rotateErr:         invalidGrant,
+			rotateErrs:        []error{nil, invalidGrant},
 			refreshDeleteErrs: []error{statusErr(types.ErrorUnavailable, "gateway down")},
 		}
 		err := saveTestAuth(t, p, "omp", "vertex", "service-account", "", sa)
 		if err == nil || !strings.Contains(err.Error(), "invalid_grant") || !strings.Contains(err.Error(), "Removing the new GOOGLE_CLOUD_ACCESS_TOKEN refresh also failed") || !strings.Contains(err.Error(), "gateway down") {
 			t.Fatalf("err = %v", err)
 		}
-		if p.updates != nil || p.deleted {
-			t.Fatalf("updates = %v, deleted = %v", p.updates, p.deleted)
+		if p.updates != nil || slices.Index(p.calls, "delete") != slices.Index(p.calls, "refresh.configure GOOGLE_CLOUD_ACCESS_TOKEN")+2 || strings.Count(strings.Join(p.calls, ","), "delete,") != 1 {
+			t.Fatalf("updates = %v, calls = %q: want only the check provider deleted", p.updates, p.calls)
 		}
 	})
 
@@ -743,10 +765,10 @@ func TestSaveSandboxProviderAuthRefresh(t *testing.T) {
 	t.Run("failed configure leaves an existing provider alone", func(t *testing.T) {
 		p := &recordingProviders{existing: existingProvider("omp-vertex", "hoop-omp-vertex"), configureErr: statusErr(types.ErrorInvalidArgument, "bad material")}
 		err := saveTestAuth(t, p, "omp", "vertex", "gcloud-adc", "", adc)
-		if err == nil || !strings.Contains(err.Error(), "bad material") {
+		if err == nil || !strings.Contains(err.Error(), "bad material") || !strings.Contains(err.Error(), "is unchanged") {
 			t.Fatalf("err = %v", err)
 		}
-		assertCalls(t, p, "get", "refresh.configure CLOUDSDK_AUTH_ACCESS_TOKEN")
+		assertCalls(t, p, "get", "create", "refresh.configure CLOUDSDK_AUTH_ACCESS_TOKEN", "delete")
 	})
 
 	t.Run("failed rollback names the provider to delete", func(t *testing.T) {
@@ -767,7 +789,9 @@ func TestSaveSandboxProviderAuthRefresh(t *testing.T) {
 				cancel() // Ctrl-C while the first token is minted
 				p := &recordingProviders{existing: existing, rotateErr: context.Canceled}
 				err := saveTestAuthContext(t, ctx, p, "omp", "vertex", "gcloud-adc", "", adc)
-				if err == nil || !strings.Contains(err.Error(), "removed") {
+				// A new provider is removed; an existing one keeps its sign-in
+				// and loses only the check provider.
+				if err == nil || !strings.Contains(err.Error(), "removed") && !strings.Contains(err.Error(), "is unchanged") {
 					t.Fatalf("err = %v", err)
 				}
 				if len(p.deleteCtxs) != 1 || p.deleteCtxs[0].err != nil || !p.deleteCtxs[0].hasDeadline {
@@ -1101,5 +1125,22 @@ func TestClaudeLaunchScriptSkipsOnboardingForOAuth(t *testing.T) {
 				t.Fatalf("config = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseSandboxAuthFlags(t *testing.T) {
+	got, err := parseSandboxAuthFlags([]string{"anthropic=login", "openai=api-key,Vertex=gcloud-adc"})
+	if err != nil || !maps.Equal(got, map[string]string{"anthropic": "login", "openai": "api-key", "vertex": "gcloud-adc"}) {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	for _, in := range [][]string{
+		{"anthropic=login", "anthropic=api-key"},
+		{"anthropic=login,Anthropic=api-key"},
+		{"anthropic"},
+		{"=login"},
+	} {
+		if _, err := parseSandboxAuthFlags(in); err == nil {
+			t.Errorf("accepted %q", in)
+		}
 	}
 }

@@ -121,6 +121,33 @@ func TestCheckClaudeSandboxPolicy(t *testing.T) {
 		t.Error("accepts a registry rule that allows writes")
 	}
 
+	db, err := sandboxResourceProfile(daemon.ListenerConfig{Name: "db", Listen: "127.0.0.1:15432", Protocol: "postgres"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withResource := func(port uint32, extra ...string) *openshell.SandboxConfig {
+		c := newConfig()
+		rule := types.NetworkPolicyRule{Endpoints: []types.PolicyNetworkEndpoint{{Host: sandboxResourceHost, Port: port, Protocol: "tcp", AllowedIPs: []string{"127.0.0.1/32"}}}}
+		for _, b := range db.Binaries {
+			rule.Binaries = append(rule.Binaries, types.PolicyNetworkBinary{Path: b.Path})
+		}
+		for _, b := range extra {
+			rule.Binaries = append(rule.Binaries, types.PolicyNetworkBinary{Path: b})
+		}
+		c.Policy.NetworkPolicies["_provider_hoop_resource_db"] = rule
+		return c
+	}
+	resources := sandboxPolicyExpectation{ModelProviders: 1, Resources: []types.ProviderProfile{db}}
+	if err := checkSandboxPolicyWith(claude, withResource(15432), version, resources); err != nil {
+		t.Fatalf("rejects the published resource rule: %v", err)
+	}
+	if err := checkSandboxPolicyWith(claude, withResource(15433), version, resources); err == nil {
+		t.Error("accepts a resource rule on another port")
+	}
+	if err := checkSandboxPolicyWith(claude, withResource(15432, "/usr/bin/curl"), version, resources); err == nil {
+		t.Error("accepts a resource rule with a wider binary set")
+	}
+
 	repo := &sandboxRepo{Owner: "octocat", Name: "hello"}
 	readOnly := sandboxPolicyExpectation{ModelProviders: 1, RepoRead: true, Repo: repo}
 	withRead := newConfig()

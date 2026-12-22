@@ -131,8 +131,9 @@ func WithBootLog(w io.Writer) Option {
 }
 
 // WithLogWriter directs operational JSON log lines from SetupWith and RunContext
-// to w instead of stderr. Use this when embedding the sidecar alongside an
-// interactive terminal session. Nil keeps stderr.
+// to w instead of stderr, and makes that logger slog's default. Use this when
+// embedding the sidecar alongside an interactive terminal session. Nil keeps
+// stderr.
 func WithLogWriter(w io.Writer) Option {
 	return func(o *setupOptions) { o.logWriter = w }
 }
@@ -2098,11 +2099,14 @@ func buildMasker(mc MaskConfig, det Plugin, proto inspect.Protocol, hasGRPCSchem
 	return det.BuildMasker(mc.Rules)
 }
 
+// newLoggerFor also sets slog's default: credential lanes, SDS, proxies and
+// codecs log through slog.Default() and must not write over an embedder's
+// terminal.
 func newLoggerFor(w io.Writer, level string) *slog.Logger {
-	if w != nil {
-		return jsonLogger(w, level)
+	if w == nil {
+		w = os.Stderr
 	}
-	l := jsonLogger(os.Stderr, level)
+	l := jsonLogger(w, level)
 	slog.SetDefault(l)
 	return l
 }
