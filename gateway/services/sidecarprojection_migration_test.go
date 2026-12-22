@@ -42,7 +42,7 @@ func TestAProjectionChangeShipsWithAReconcileMigration(t *testing.T) {
 	reasons := reconcileRequestReasons(t)
 	if !slices.ContainsFunc(reasons, func(r string) bool { return strings.HasSuffix(r, projection) }) {
 		t.Fatalf("ProjectListeners renders a stored listener in a new way. Add a migration that inserts into "+
-			"sidecar_mirror_reconcile_requests a reason that ends with %q, as 000160 does. The requests "+
+			"sidecar_mirror_reconcile_requests a reason that ends with %q, as 000162 does. The requests "+
 			"the migrations insert: %q", projection, reasons)
 	}
 }
