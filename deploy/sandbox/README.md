@@ -2,6 +2,8 @@
 
 `hoop sandbox run claude`, run in a GitHub repository on a developer's machine, starts Claude Code in an OpenShell sandbox on a remote Linux host. The repository, Claude Code and every tool call run on the host. The developer's machine holds only a client certificate.
 
+Each developer has a workspace on the host that no other developer can use, and signs in there with their own Claude account or API key.
+
 All sandbox traffic leaves through OpenShell policy. The model credential, the GitHub token and database credentials stay on the host. The sandbox gets placeholders, which OpenShell swaps for the real value on the allowed hosts only.
 
 ## Host requirements
@@ -15,7 +17,9 @@ All sandbox traffic leaves through OpenShell policy. The model credential, the G
 
 ## Set up the host
 
-Every step runs over `ssh <host> '<command>'` without a terminal, except steps 6 and 7.
+Every step runs over `ssh <host> '<command>'` without a terminal. The host needs no model credential and no GitHub token: each developer brings their own.
+
+`deploy/sandbox/setup-host.sh` does steps 1 to 3 and 5 on a fresh Ubuntu 24.04 VM, with a `hoop` user for the services and a sandbox image it builds there. Copy the folder to the VM, give the script a hoop binary, and see `sudo ./setup-host.sh --help`.
 
 1. Install Docker and git, let your user run Docker, and turn on lingering so the host services start at boot. Open a new SSH session after it.
 
@@ -59,30 +63,18 @@ Every step runs over `ssh <host> '<command>'` without a terminal, except steps 6
 
    Put the user name and password in `/etc/hoop-sandbox/creds/appdb/{user,password}`, mode 0600, owned by the user that runs hoop. A license or control plane token goes in `~/.hoop/sandbox/host/sidecar.env` (`HOOP_LICENSE=...`); without one the sidecar runs the free plan.
 
-5. Start the host services. Give the address developers use: a DNS name or an IP address. For a Google IAP tunnel, give `localhost`.
+5. Start the host services with the sandbox image every developer gets, and the way developers reach the host: an address, or the VM of a [Google IAP tunnel](#google-iap-tunnel).
 
    ```sh
-   hoop sandbox host init --address <address> [--sidecar-config /etc/hoop-sandbox/sidecar.yaml] [--profiles /etc/hoop-sandbox/profiles.yaml]
+   hoop sandbox host init --image hoophq/sandbox-claude:<tag> --address <address>
+   hoop sandbox host init --image hoophq/sandbox-claude:<tag> --iap-instance <vm> --iap-zone <zone> --iap-project <project>
    ```
 
-   It installs systemd user units: they start at boot, restart after a crash, and restart the sandboxes a reboot stopped. Run it again to apply new flags or a new hoop binary; it keeps the PKI, the saved flags and every enrollment. `hoop sandbox host status` shows the units. `--profiles` changes the masking of model traffic; see [Masking of model traffic](#masking-of-model-traffic).
+   Add `--sidecar-config /etc/hoop-sandbox/sidecar.yaml` for step 4, and `--profiles` to change the [masking of model traffic](#masking-of-model-traffic).
 
-6. Model credential, in a terminal (`ssh -t`). An Anthropic API key:
+   It installs systemd user units that start at boot and restart after a crash. Run it again to apply new flags or a new hoop binary; it keeps the PKI, the saved flags and every enrollment. `hoop sandbox host status` shows the units and the developers.
 
-   ```sh
-   hoop sandbox init claude --gateway hoop-host --image hoophq/sandbox-claude:<tag> --auth anthropic=api-key
-   ```
-
-   It asks for the key with hidden input. For a Claude account, use `--auth anthropic=login`: it runs `claude setup-token` in the image and prints a link. Open the link in any browser, sign in, and paste the code back. Either way the secret goes to OpenShell and is never drawn on the terminal.
-
-7. Optional: GitHub token, in a terminal: `hoop sandbox host github` asks for the token with hidden input. Without a token, sandboxes clone public repositories only and cannot push; developers fetch the work over SSH.
-
-   - Use a fine-grained personal access token, limited to the repositories developers work on, with Contents and Pull requests set to read and write.
-   - For repositories of an organization, set the organization as the token's resource owner. If the organization requires approval, the token reads only public repositories until an organization owner approves it. The organization must allow fine-grained tokens.
-   - Any fine-grained token also reads public repositories.
-   - All developers on the host share this token. Commits carry each developer's own git name and email.
-
-8. Enroll each developer. Nothing secret is printed or pasted: the developer's machine makes the private key and keeps it.
+6. Enroll each developer. Nothing secret is printed or pasted: the developer's machine makes the private key and keeps it.
 
    ```sh
    # developer's machine
@@ -95,17 +87,64 @@ Every step runs over `ssh <host> '<command>'` without a terminal, except steps 6
 
    `host enroll` prints the host CA fingerprint and `enroll` shows it again. The developer checks that both match: the line travels by hand, and an edited line carries another CA.
 
+7. Each developer signs in, on their own machine:
+
+   ```sh
+   hoop sandbox login claude                  # Claude account: open the link, sign in, paste the code
+   hoop sandbox login claude --auth api-key   # or an Anthropic API key
+   hoop sandbox login github                  # optional
+   ```
+
+   The credential goes to the developer's workspace on the host and stays there. hoop does not keep it on the developer's machine.
+
+   Without a GitHub token, sandboxes clone public repositories only and cannot push; developers fetch the work over SSH. Use a fine-grained personal access token, limited to the repositories the developer works on, with Contents and Pull requests set to read and write. For repositories of an organization, set the organization as the token's resource owner; it may have to approve the token first.
+
+### Remove a developer
+
+```sh
+hoop sandbox host remove alice
+```
+
+The host refuses the certificate from the next call, then deletes the developer's sandboxes, credentials and workspace. Work that is not pushed is lost. To replace a lost or expired certificate only, enroll the same name again: the old certificate stops working and the sandboxes stay.
+
+### A locked sandbox
+
+OpenShell 0.1.11 locks a sandbox when the gateway or the VM stops while that sandbox starts. From then on OpenShell refuses to start, stop or delete it, and `hoop sandbox host remove` cannot finish: the developer has no access any more, but the workspace and its credentials stay. The developer goes on from another branch, and revokes the stored credential when they leave.
+
+The files stay in the container. Copy them out on the host:
+
+```sh
+docker ps -a --filter name=<sandbox name>
+docker cp <container id>:/workspace/<repository> ./rescued
+```
+
+`~/.hoop/sandbox/host/logs/resume.log` names each sandbox that did not start after a reboot.
+
+### Upgrade from the first version
+
+In the first version all developers shared one workspace and one model credential.
+
+1. Developers fetch the work that is not pushed. Sandboxes of the first version stay in the shared workspace and do not start again after the upgrade.
+2. Install the new hoop and run `hoop sandbox host init --image <image>` once with the image.
+3. Enroll every developer again. The old certificates stop working.
+4. Each developer runs `hoop sandbox login claude`.
+5. On the host, list the old sandboxes with `hoop sandbox list --gateway hoop-host --workspace default` and delete each one with `hoop sandbox delete <name> --gateway hoop-host --workspace default`.
+
+### Change the address
+
 If the host address changes, run `hoop sandbox host init --address <new>` on the host and `hoop sandbox enroll --address <new>` on each developer's machine.
 
 ### Google IAP tunnel
 
-The host needs no public IP. Each developer needs `roles/iap.tunnelResourceAccessor` on the VM, and keeps a tunnel open while they work:
+The host needs no public IP. Allow TCP 17671 from 35.235.240.0/20, and give each developer `roles/iap.tunnelResourceAccessor` on the VM.
+
+With `--iap-instance`, `--iap-zone` and `--iap-project` on `host init`, hoop opens the tunnel itself for each command. The developer needs `gcloud` on PATH, signed in.
+
+To keep your own tunnel open instead, enroll with its local end: `hoop sandbox enroll hoopsbx1.... --address localhost:27671`. Any free local port works, because the host certificate always accepts `localhost`.
 
 ```sh
 gcloud compute start-iap-tunnel <vm> 17671 --local-host-port=localhost:27671 --zone <zone> --project <project>
 ```
-
-Any free local port works. Enroll with the local end: `hoop sandbox enroll hoopsbx1.... --address localhost:27671`. The host certificate always accepts `localhost`.
 
 ## Use it
 
@@ -116,8 +155,9 @@ hoop sandbox run claude
 
 - The first run makes a sandbox for the repository and branch, clones it at the current commit, and opens Claude Code in it. The next run in the same repository and branch re-attaches.
 - Detach with Ctrl-D, or Ctrl-P then Ctrl-Q. Claude Code keeps running. Closing the terminal or sleeping the machine has the same effect.
-- After a detach, hoop prints the branch and the command that brings it to your machine. With a GitHub token on the host the agent pushes a branch; without one, you `git fetch` it from the sandbox over SSH (`hoop sandbox ssh-config` once). Nothing syncs back on its own.
+- After a detach, hoop prints the branch and the command that brings it to your machine. With `hoop sandbox login github` the agent pushes a branch; without one, you `git fetch` it from the sandbox over SSH (`hoop sandbox ssh-config` once). Nothing syncs back on its own.
 - npm, pip, Go and Bun download packages from registry.npmjs.org, PyPI and proxy.golang.org, read only. Other hosts are refused. Private Go modules and other registries do not work.
+- After a reboot of the host, sandboxes that were running start again with their files, in a new Claude Code conversation.
 - `hoop sandbox list` shows your sandboxes. `hoop sandbox stop` and `hoop sandbox delete` act on the sandbox of the current repository and branch; `delete` asks first when the sandbox holds work that is not pushed, also for a sandbox named on the command line.
 - `hoop sandbox ssh-config` writes an SSH host entry. Add `Include ~/.hoop/sandbox/ssh_config` to `~/.ssh/config` once. Then connect VS Code or Cursor with Remote-SSH, or forward a port with `ssh -N -L 3000:localhost:3000 <host name>`.
 
@@ -179,5 +219,17 @@ hoop sandbox host init --profiles /etc/hoop-sandbox/profiles.yaml
 - Push: each sandbox gets a rule that allows `git push` and the `gh` REST API for its own repository only. GraphQL cannot be limited by path, so the token's own repository list bounds it. Without a token, the rule allows only a credential-free clone of that repository.
 - Packages: node, python3, go and bun in the image may GET from registry.npmjs.org, pypi.org, files.pythonhosted.org, proxy.golang.org and sum.golang.org. No other method, binary or host.
 - Databases: the sidecar listens on loopback. A sandbox reaches a listener only through the OpenShell rule that hoop adds when it creates the sandbox, from the protocol's client binary only (for example `psql`). The agent cannot change its own policy. Every enrolled developer's sandbox reaches every listener; per-sandbox limits need client identity.
-- Developer access: a client certificate per developer, valid one year. There is no revocation yet.
-- No isolation between developers yet. `hoop sandbox list`, `stop`, `delete` and `ssh-config` act only on your own sandboxes, but the client enforces that, not the gateway: every enrolled certificate can reach every sandbox through the OpenShell API. Server-side isolation comes in a later release.
+- Developer access: a client certificate per developer, valid one year. The host accepts only the last certificate it signed for each enrolled name.
+- Developer isolation: each developer has the OpenShell role User in their own workspace and no role in any other. The gateway enforces it on every call, so a developer cannot list, attach to, stop, delete or use the sign-in of another developer, with this CLI or with the OpenShell API.
+- Sandbox tokens: each running sandbox holds a token for the gateway, outside the reach of the agent. It has no expiry, because OpenShell 0.1.11 cannot restart a sandbox whose token expired while the host was off. It ends when the sandbox stops or is deleted, and works only on the host's loopback port.
+- Host access: anyone with root, the service account or the Docker group on the host can read every sandbox and every stored credential. Give it to the admins only.
+
+### What the front door can do
+
+The front door is the only port developers reach. It listens on TCP 17671, requires a client certificate that the host signed, and sends each call to the OpenShell gateway on loopback with a token it signs for that developer.
+
+- It signs the tokens the gateway trusts, so it can act as any developer. Its signing key is in `~/.hoop/sandbox/host`, mode 0600.
+- It passes OpenShell API calls only, as the developer with the role User. It replaces any `Authorization` header the client sent.
+- OpenShell lets only a workspace Admin store a credential. For two calls, `CreateProvider` and `UpdateProvider`, the front door uses a second identity that is Admin of that developer's workspace only.
+- It relays these two calls only when the request names the developer's own workspace, the provider `hoop-claude` or `hoop-github` with the profile the host imported, and nothing else than the credential. It refuses any other field, so a developer cannot change where a credential is sent.
+- It logs each of these calls, relayed or refused, with the developer, the method and the provider to `~/.hoop/sandbox/host/logs/frontdoor.log`. The credential is never in the log.

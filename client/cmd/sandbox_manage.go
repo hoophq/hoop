@@ -136,6 +136,10 @@ func resolveSandboxManageScope(cmd *cobra.Command, gatewayFlag, workspaceFlag st
 	if layout, err := upgrade.DefaultLayout(); err == nil {
 		path := filepath.Join(layout.Home, "sandbox", sandboxAgents["claude"].ProfileFile)
 		profile, _, err := loadSandboxLaunchProfile(sandboxAgents["claude"], path)
+		if err != nil {
+			// Enrolled but not signed in yet: list and delete still work.
+			profile, _, err = loadSandboxEnrolledProfile()
+		}
 		// Naming the enrolled gateway keeps the developer's scope.
 		if err == nil && (gatewayFlag == "" || gatewayFlag == profile.Gateway) {
 			scope := sandboxManageScope{Gateway: profile.Gateway, Workspace: profile.Workspace, Owner: profile.User}

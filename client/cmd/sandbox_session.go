@@ -43,8 +43,9 @@ const (
 // sandboxAgentWrapper is the sandbox's main process. It waits for setup,
 // runs the agent in the repository, and never exits: when the agent exits
 // it prints a marker the CLI detaches on, then waits for the next attach,
-// which starts the agent again and resumes the last conversation. $1.. is
-// the agent command.
+// which starts the agent again and resumes the last conversation. An agent
+// that fails at once had nothing to resume, so it starts without the flag.
+// $1.. is the agent command.
 const sandboxAgentWrapper = `d=` + sandboxStateDir + `
 mkdir -p "$d"
 while [ ! -e "$d/ready" ]; do sleep 0.2; done
@@ -54,7 +55,8 @@ while :; do
 	n=$((n+1))
 	echo "running $n" >"$d/state"
 	if [ -n "${HOOP_RESUME_FLAG-}" ] && ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/*.jsonl >/dev/null 2>&1; then
-		"$@" "$HOOP_RESUME_FLAG"
+		t=$(date +%s)
+		"$@" "$HOOP_RESUME_FLAG" || [ $(($(date +%s) - t)) -ge 10 ] || "$@"
 	else
 		"$@"
 	fi
@@ -65,7 +67,7 @@ done`
 
 // sandboxSetupScript runs once in a new sandbox. It clones the repository
 // from GitHub through the OpenShell proxy, which swaps the GITHUB_TOKEN
-// placeholder for the host's token, then replays the Mac's local state.
+// placeholder for the developer's token, then replays the Mac's local state.
 const sandboxSetupScript = `set -eu
 in=` + sandboxStateDir + `/in
 . "$in/vars"
@@ -76,7 +78,7 @@ git config --global advice.detachedHead false
 if [ ! -d "$REPO_DIR/.git" ]; then
 	rm -rf "$REPO_DIR.partial"
 	git clone -q --filter=blob:none --no-checkout "$REPO_URL" "$REPO_DIR.partial" || {
-		echo "git clone $REPO_URL failed. If the repository is private, ask the host admin to run: hoop sandbox host github" >&2
+		echo "git clone $REPO_URL failed. If the repository is private, run hoop sandbox login github, then run again" >&2
 		exit 3
 	}
 	mv "$REPO_DIR.partial" "$REPO_DIR"
@@ -177,10 +179,16 @@ func resumeSandbox(ctx context.Context, out io.Writer, client *openshell.Client,
 		// A host restart or a gateway restart leaves the sandbox in Error. Its
 		// files persist, and OpenShell starts it again only after a stop.
 		fmt.Fprintf(out, "Sandbox %s stopped with an error (%s). Restarting it; its files are kept.\n", sb.Name, sandboxPhaseReason(sb))
-		if _, err := client.Sandboxes().Stop(startCtx, workspace, sb.Name); err != nil && !openshell.IsConflict(err) {
-			return fmt.Errorf("stop the failed sandbox %s: %w.\nDelete it with `hoop sandbox delete %s`, then run again", sb.Name, err, sb.Name)
+		_, stopErr := client.Sandboxes().Stop(startCtx, workspace, sb.Name)
+		if stopErr != nil && !openshell.IsConflict(stopErr) {
+			return fmt.Errorf("stop the failed sandbox %s: %w.\nDelete it with `hoop sandbox delete %s`, then run again", sb.Name, stopErr, sb.Name)
 		}
 		if _, err := client.Sandboxes().WaitStopped(startCtx, workspace, sb.Name); err != nil {
+			if stopErr != nil {
+				// OpenShell died while it started this sandbox: it refuses a
+				// stop, a start and a delete from then on.
+				return fmt.Errorf("OpenShell locked sandbox %s: %w.\nIts files are still in its container, and the host admin can copy them out.\nTo go on now, run from another branch", sb.Name, stopErr)
+			}
 			return sandboxCommandError(ctx, "wait for the sandbox to stop", err)
 		}
 		sb.Status.Phase = types.SandboxStopped
@@ -307,7 +315,7 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 		fmt.Fprintf(out, "Claude Code config: these rules held a secret, so the sandbox gets a wider rule without it: %s.\n", strings.Join(devcfg.Widened, "; "))
 	}
 	if !hasGitHub {
-		fmt.Fprintln(out, "The host has no GitHub token: the sandbox clones public repositories only, and cannot push.\nYou bring work back with git fetch over SSH. For private repositories, ask the admin to run `hoop sandbox host github`.")
+		fmt.Fprintln(out, "You gave no GitHub token: the sandbox clones public repositories only, and cannot push.\nYou bring work back with git fetch over SSH. For private repositories: hoop sandbox login github")
 	}
 
 	env := sandboxSessionEnv(t.agent, t.routes)

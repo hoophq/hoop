@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -503,9 +504,9 @@ func TestDecodeSandboxEnrollmentChecksTheHostCA(t *testing.T) {
 	}
 	line := func(ca string) string {
 		raw := mustJSON(t, sandboxEnrollment{
-			Version: 1, User: "alice", Endpoint: "https://h:17671", CA: ca,
+			Version: sandboxEnrollVersion, User: "alice", Endpoint: "https://h:17671", CA: ca,
 			Cert:  string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
-			Image: "i", Providers: []string{"p"},
+			Image: "i", Workspace: "dev-alice",
 		})
 		return sandboxEnrollPrefix + base64.RawURLEncoding.EncodeToString(raw)
 	}
@@ -522,5 +523,58 @@ func TestDecodeSandboxEnrollmentChecksTheHostCA(t *testing.T) {
 	}
 	if other, _ := sandboxCAFingerprint(otherPEM); other == fp {
 		t.Fatal("two CAs share a fingerprint")
+	}
+}
+
+// The wrapper must reach a running agent when the saved session cannot be
+// resumed: Claude Code then exits with "No conversation found to continue".
+func TestSandboxAgentWrapperStartsWithoutAConversation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell")
+	}
+	for name, tt := range map[string]struct {
+		saved, resumeOK bool
+		want            string
+	}{
+		"no saved session":      {false, false, "new\n"},
+		"resumable session":     {true, true, "resumed\n"},
+		"session not resumable": {true, false, "refused\nnew\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			state, cfg := filepath.Join(dir, "state"), filepath.Join(dir, "claude")
+			for _, d := range []string{state, filepath.Join(cfg, "projects", "p")} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write := func(path, body string) {
+				if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(filepath.Join(state, "ready"), "")
+			if tt.saved {
+				write(filepath.Join(cfg, "projects", "p", "s.jsonl"), "{}")
+			}
+			logPath, agent := filepath.Join(dir, "log"), filepath.Join(dir, "agent")
+			resume := "echo refused >>" + logPath + "; exit 1"
+			if tt.resumeOK {
+				resume = "echo resumed >>" + logPath + "; exit 0"
+			}
+			write(agent, "#!/bin/sh\nif [ \"${1-}\" = --continue ]; then "+resume+"; fi\necho new >>"+logPath+"\n")
+
+			// The wrapper waits for the next attach on stdin; end it there.
+			script := strings.ReplaceAll(sandboxAgentWrapper, sandboxStateDir, state)
+			script = strings.Replace(script, "IFS= read -r _ || sleep 1", "exit 0", 1)
+			c := exec.Command("/bin/sh", "-c", script, "hoop-agent", agent)
+			c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOOP_WORKDIR=" + dir, "CLAUDE_CONFIG_DIR=" + cfg, "HOOP_RESUME_FLAG=--continue"}
+			if out, err := c.CombinedOutput(); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if got, _ := os.ReadFile(logPath); string(got) != tt.want {
+				t.Errorf("agent runs: %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

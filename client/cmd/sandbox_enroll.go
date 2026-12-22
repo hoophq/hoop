@@ -166,7 +166,7 @@ func decodeSandboxEnrollment(line string) (sandboxEnrollment, error) {
 	if err != nil {
 		return e, errors.New("the enrollment line is damaged: copy it again, as one line")
 	}
-	if err := json.Unmarshal(raw, &e); err != nil || e.Version != 1 {
+	if err := json.Unmarshal(raw, &e); err != nil || e.Version != sandboxEnrollVersion {
 		return e, errors.New("the enrollment line is damaged or from a newer hoop: copy it again, or upgrade hoop")
 	}
 	u, err := url.Parse(e.Endpoint)
@@ -190,7 +190,7 @@ func decodeSandboxEnrollment(line string) (sandboxEnrollment, error) {
 	if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
 		return e, fmt.Errorf("the client certificate in the enrollment line is not signed by its host CA: %w", err)
 	}
-	if !sandboxUserRE.MatchString(e.User) || strings.TrimSpace(e.Image) == "" || len(e.Providers) == 0 {
+	if !sandboxUserRE.MatchString(e.User) || strings.TrimSpace(e.Image) == "" || strings.TrimSpace(e.Workspace) == "" {
 		return e, errors.New("the enrollment line is incomplete: ask the admin for a new one")
 	}
 	return e, nil
@@ -256,6 +256,7 @@ func runSandboxEnroll(cmd *cobra.Command, args []string) error {
 		if e.Endpoint, err = sandboxEndpointWithHost(e.Endpoint, sandboxEnrollFlags.Address); err != nil {
 			return err
 		}
+		e.IAP = nil // a direct address replaces the tunnel
 	}
 	openshellDir, err := openshellUserConfigDir()
 	if err != nil {
@@ -283,6 +284,20 @@ func runSandboxEnroll(cmd *cobra.Command, args []string) error {
 		{filepath.Join(bundleDir, "mtls", "tls.crt"), e.Cert, 0o644},
 		{filepath.Join(bundleDir, "mtls", "tls.key"), string(keyPEM), 0o600},
 	}
+	iapPath := filepath.Join(bundleDir, sandboxIAPFile)
+	if e.IAP != nil {
+		raw, err := json.Marshal(e.IAP)
+		if err != nil {
+			return err
+		}
+		files = append(files, struct {
+			path string
+			data string
+			mode os.FileMode
+		}{iapPath, string(raw) + "\n", 0o600})
+	} else if err := os.Remove(iapPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Join(bundleDir, "mtls"), 0o700); err != nil {
 		return err
 	}
@@ -304,21 +319,26 @@ func runSandboxEnroll(cmd *cobra.Command, args []string) error {
 	if err := os.MkdirAll(sandboxDir, 0o700); err != nil {
 		return err
 	}
+	profilePath := filepath.Join(sandboxDir, "claude.json")
 	profile := sandboxLaunchProfile{
 		Gateway:   name,
 		Workspace: e.Workspace,
 		Image:     e.Image,
 		User:      e.User,
 	}
-	if len(e.Providers) == 1 {
-		profile.Provider = e.Providers[0]
-	} else {
-		profile.Providers = e.Providers
+	// Keep the model credential chosen before, when this host and workspace
+	// did not change: a re-enrollment does not sign out.
+	if old, _, err := loadSandboxLaunchProfile(sandboxAgents["claude"], profilePath); err == nil && old.Gateway == name && old.Workspace == e.Workspace {
+		profile.Provider = old.Provider
 	}
-	if _, err := writeSandboxLaunchProfile(filepath.Join(sandboxDir, "claude.json"), profile); err != nil {
+	if _, err := writeSandboxLaunchProfile(profilePath, profile); err != nil {
 		return err
 	}
 	_ = os.Remove(keyPath)
+	where := e.Endpoint
+	if e.IAP != nil {
+		where = fmt.Sprintf("%s through IAP", e.IAP.Instance)
+	}
 	fp, _ := sandboxCAFingerprint(e.CA)
 	fmt.Fprintf(cmd.OutOrStdout(), `Enrolled as %s on %s.
 
@@ -326,8 +346,11 @@ Check that the admin sees the same host CA fingerprint:
   %s
 If it differs, do not use this host and tell the admin.
 
-Next step: in a git repository, run `+"`hoop sandbox run claude`"+`.
-`, e.User, e.Endpoint, fp)
+Next steps:
+  hoop sandbox login claude    sign in with your Claude account
+  hoop sandbox login github    give your sandboxes your GitHub token (optional)
+Then, in a git repository: hoop sandbox run claude
+`, e.User, where, fp)
 	return nil
 }
 
@@ -365,8 +388,8 @@ func runSandboxEnrollRequest(cmd *cobra.Command, name string) error {
 	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
 		return err
 	}
-	fmt.Fprintln(cmd.ErrOrStderr(), "Send this line to the admin of the sandbox host. It holds no secret; the private key stays on this machine.")
-	fmt.Fprintln(cmd.ErrOrStderr(), "The admin runs it on the host with your name, then sends back a line for you to run here.")
+	fmt.Fprintln(cmd.ErrOrStderr(), "Send this line to the admin of the sandbox host. It holds no secret: the\nprivate key stays on this machine.")
+	fmt.Fprintln(cmd.ErrOrStderr(), "The admin runs it on the host with your name, then sends you a line to run here.")
 	fmt.Fprintln(cmd.ErrOrStderr())
 	fmt.Fprintf(cmd.OutOrStdout(), "hoop sandbox host enroll <your-name> --request %s%s\n", sandboxEnrollRequestPrefix, base64.RawURLEncoding.EncodeToString(der))
 	return nil
