@@ -285,16 +285,72 @@ func TestSandboxPluginsUntrustedRegistry(t *testing.T) {
 			s := newSetupSyncTest(t)
 			s.installPlugins(testPlugin{id: "a@m", version: "1"})
 			s.write(s.box, sandboxPluginRegistry, box)
-			s.mustSync()
-			s.wantPlugins(map[string]string{"a@m": "1"})
-			if got := s.kept()[sandboxPluginRegistry]; got != box {
-				t.Errorf("kept = %q", got)
+			s.write(s.box, "plugins/cache/o/own/7/commands/c.md", "own")
+			s.write(s.mac, "settings.json", `{"model":"opus","enabledPlugins":{"a@m":true}}`)
+			before := treeOf(t, filepath.Join(s.box, "plugins"))
+			const notice = "  Plugins not synced, because hoop cannot read plugins/installed_plugins.json in the sandbox.\n"
+			if out := s.mustSync(); !strings.Contains(out, notice) {
+				t.Errorf("not reported: %s", out)
 			}
-			if out := s.mustSync(); out != "" || s.calls != 1 {
+			if after := treeOf(t, filepath.Join(s.box, "plugins")); !maps.Equal(before, after) || len(s.kept()) != 0 {
+				t.Errorf("plugins = %q, kept = %q", after, s.kept())
+			}
+			if len(s.enabled()) != 0 {
+				t.Errorf("switched on without its files: %v", s.enabled())
+			}
+			if out := s.mustSync(); out != notice || s.calls != 1 {
 				t.Errorf("does not settle: %d calls, %q", s.calls, out)
+			}
+			if out := s.status(); strings.Contains(out, "In sync") || !strings.Contains(out, "Plugins stay as they are, because hoop cannot read plugins/installed_plugins.json") {
+				t.Errorf("status = %s", out)
+			}
+			// A registry that hoop can read again gets the plugin.
+			s.write(s.box, sandboxPluginRegistry, `{"version":2,"plugins":{"own@o":[{"version":"7"}]}}`)
+			s.mustSync()
+			s.wantPlugins(map[string]string{"a@m": "1", "own@o": "7"})
+			if s.enabled()["a@m"] != true {
+				t.Errorf("enabled = %v", s.enabled())
 			}
 		})
 	}
+
+	t.Run("after a sync", func(t *testing.T) {
+		s := newSetupSyncTest(t)
+		s.write(s.mac, "settings.json", `{"enabledPlugins":{"a@m":true}}`)
+		s.installPlugins(testPlugin{id: "a@m", version: "1"})
+		s.mustSync()
+		s.write(s.box, sandboxPluginRegistry, `{"version":3,"plugins":{"a@m":[],"own@o":[]}}`)
+		before := treeOf(t, filepath.Join(s.box, "plugins"))
+		s.installPlugins(testPlugin{id: "a@m", version: "2"})
+		s.mustSync()
+		if after := treeOf(t, filepath.Join(s.box, "plugins")); !maps.Equal(before, after) || s.enabled()["a@m"] != true {
+			t.Errorf("plugins = %q, enabled = %v", after, s.enabled())
+		}
+		s.write(s.box, sandboxPluginRegistry, `{"version":2,"plugins":{}}`)
+		s.mustSync()
+		if got := treeOf(t, filepath.Join(s.box, "plugins/cache")); len(got) != 2 {
+			t.Errorf("the old version is not hoop's own any more: %q", got)
+		}
+	})
+
+	t.Run("marketplaces", func(t *testing.T) {
+		s := newSetupSyncTest(t)
+		s.installPlugins(testPlugin{id: "a@m", version: "1"})
+		s.write(s.box, sandboxPluginMarkets, `[1]`)
+		if out := s.mustSync(); !strings.Contains(out, "cannot read plugins/known_marketplaces.json") {
+			t.Errorf("not reported: %s", out)
+		}
+		s.wantPlugins(map[string]string{})
+	})
+
+	t.Run("nothing to sync", func(t *testing.T) {
+		s := newSetupSyncTest(t)
+		s.write(s.mac, "CLAUDE.md", "one")
+		s.write(s.box, sandboxPluginRegistry, `{"version":3}`)
+		if out := s.mustSync(); strings.Contains(out, "lugins") {
+			t.Errorf("output = %s", out)
+		}
+	})
 
 	t.Run("hostile names", func(t *testing.T) {
 		s := newSetupSyncTest(t)
@@ -368,6 +424,7 @@ func TestSandboxPluginsSkips(t *testing.T) {
 		{"catalog with mcp", testPlugin{listed: mcp}, "MCP server"},
 		{"catalog with lsp", testPlugin{listed: map[string]any{"lspServers": map[string]any{"go": map[string]any{"command": "gopls"}}}}, "needs a language server, which a sandbox does not have: gopls"},
 		{".lsp.json", testPlugin{files: map[string]string{".lsp.json": `{"go":{"command":"gopls"}}`}}, "language server, which a sandbox does not have: gopls"},
+		{"lsp command with a secret", testPlugin{files: map[string]string{".lsp.json": `{"go":{"command":"env KEY=` + fakeSecret + ` gopls"}}`}}, "needs a language server, which a sandbox does not have)"},
 		{"broken plugin.json", testPlugin{files: map[string]string{".claude-plugin/plugin.json": `{`}}, "plugin.json is not readable"},
 		{"required option", testPlugin{files: map[string]string{".claude-plugin/plugin.json": `{"userConfig":{"key":{"required":true}}}`}}, "needs options"},
 		{"mac hook", testPlugin{files: map[string]string{"hooks/hooks.json": `{"hooks":{"Stop":[{"hooks":[{"command":"afplay x"}]}]}}`}}, "its hooks run afplay"},
@@ -456,6 +513,10 @@ func TestSandboxPluginsUnreadableRegistryChangesNothing(t *testing.T) {
 		"not JSON":      func(s *setupSyncTest) { s.write(s.mac, sandboxPluginRegistry, `{"version":2,`) },
 		"other version": func(s *setupSyncTest) { s.write(s.mac, sandboxPluginRegistry, `{"version":3,"plugins":{"a@m":[]}}`) },
 		"no version":    func(s *setupSyncTest) { s.write(s.mac, sandboxPluginRegistry, `{"a@m":[]}`) },
+		"no plugins":    func(s *setupSyncTest) { s.write(s.mac, sandboxPluginRegistry, `{"version":2}`) },
+		"null plugins":  func(s *setupSyncTest) { s.write(s.mac, sandboxPluginRegistry, `{"version":2,"plugins":null}`) },
+		"null":          func(s *setupSyncTest) { s.write(s.mac, sandboxPluginRegistry, `null`) },
+		"empty object":  func(s *setupSyncTest) { s.write(s.mac, sandboxPluginRegistry, `{}`) },
 		"bad markets":   func(s *setupSyncTest) { s.write(s.mac, sandboxPluginMarkets, `[]`) },
 		"link": func(s *setupSyncTest) {
 			if err := os.Rename(filepath.Join(s.mac, "plugins"), filepath.Join(filepath.Dir(s.mac), "moved")); err != nil {
@@ -489,6 +550,20 @@ func TestSandboxPluginsUnreadableRegistryChangesNothing(t *testing.T) {
 				t.Errorf("the uninstall is lost: %q", got)
 			}
 		})
+	}
+}
+
+func TestSandboxPluginNeedsUnreadableFile(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if why, err := pluginNeeds("p", dir); err == nil {
+		t.Errorf("why = %q, want an error", why)
 	}
 }
 

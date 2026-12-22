@@ -93,6 +93,12 @@ var (
 	sandboxTokenPage = regexp.MustCompile(`(?i)^skills/[^/]+/(.*/)?[^/]*token[^/]*\.md$`)
 	sandboxLongRun   = regexp.MustCompile(`[A-Za-z0-9_+/=]{20,}`)
 	sandboxPageURL   = regexp.MustCompile(`https?://[^\s)>"'` + "`" + `]+`)
+	// sandboxBareSecret matches a line that gives a secret's name a value, with
+	// or without quotes.
+	sandboxBareSecret = regexp.MustCompile(`(?im)^[^\n:=]*?(token|secret|passw(?:or)?d|api[_-]?key)\w*["']?[ \t]*[:=][ \t]*["']?([\w.~+/=-]{8,})["']?[ \t]*[;,]?[ \t]*(?:#.*)?\r?$`)
+	// sandboxCodeValue matches a name in code, such as config.password, and a
+	// number.
+	sandboxCodeValue = regexp.MustCompile(`^([A-Za-z_]+(\.[A-Za-z_]+)*|[\d._]+)$`)
 )
 
 // isSandboxSecretFile judges the file at label by its name. The scan of its
@@ -105,6 +111,16 @@ func isSandboxSecretFile(label string) bool {
 		name = strings.ReplaceAll(strings.ToLower(name), "token", "")
 	}
 	return sandboxSecretFile.MatchString(name)
+}
+
+// assignsSecret reports a file that only its kind excuses from the check of its
+// name, such as credentials.py, and that gives a secret's name a value.
+func assignsSecret(label string, raw []byte) bool {
+	return sandboxSecretFile.MatchString(path.Base(filepath.ToSlash(label))) &&
+		holdsSecretValue(sandboxBareSecret, raw, func(name, value []byte) bool {
+			return sandboxCodeValue.Match(value) || sandboxPlaceholder.Match(value) ||
+				strings.EqualFold(string(name), "token") && sandboxPlainWords.Match(value)
+		})
 }
 
 // listsTokens reports a page about tokens that holds a long run of letters and
@@ -623,7 +639,7 @@ func copySandboxConfigTree(src, dst, label string) (int, []string, error) {
 			switch {
 			case err != nil:
 				it.err = err
-			case holdsSecretText(raw) || definesMCPServers(it.path, raw) || listsTokens(it.rel, raw):
+			case holdsSecretText(raw) || definesMCPServers(it.path, raw) || listsTokens(it.rel, raw) || assignsSecret(it.rel, raw):
 				it.skip = "(may hold a secret)"
 			default:
 				it.err = os.WriteFile(it.dst, raw, it.mode)

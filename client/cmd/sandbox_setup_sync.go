@@ -333,6 +333,7 @@ type sandboxSetupPlan struct {
 	Blocked []string          // the sandbox has a link or a folder there
 	Stay    []string          // changed in the sandbox only
 	Plugins []string          // IDs that this sync adds, removes, updates or switches
+	Unread  string            // the sandbox's plugin registry that hoop cannot read, so its plugins stay as they are
 	Next    map[string]string // the versions this sync records
 	Bases   map[string][]byte // the bases to record; the others stay
 	Report  string
@@ -344,7 +345,9 @@ func planSandboxSetup(run sandboxSetupExec, setup *sandboxSetup) (*sandboxSetupP
 	paths := append(slices.Collect(maps.Keys(mac)), sandboxSetupDocs...)
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
-	answer, err := run(sandboxSetupCommand(setup.Cfg, sandboxSetupProbe+"probe\n", nil), strings.NewReader(strings.Join(paths, "\n")+"\n"))
+	// `hoop sandbox setup status` plans too, so this creates nothing.
+	const missing = `if [ ! -e "$cfg" ] && [ ! -L "$cfg" ]; then exit 0; fi` + "\n"
+	answer, err := run(sandboxSetupCommand(setup.Cfg, missing+sandboxSetupProbe+"probe\n", nil), strings.NewReader(strings.Join(paths, "\n")+"\n"))
 	if err != nil {
 		return nil, err
 	}
@@ -357,16 +360,18 @@ func planSandboxSetup(run sandboxSetupExec, setup *sandboxSetup) (*sandboxSetupP
 		Send: map[string]sandboxSetupFile{}, Next: map[string]string{}, Bases: map[string][]byte{},
 		At: time.Now().UTC().Format("20060102-150405.000"),
 	}
-	frozen := setup.Res.Plugins.Withheld != ""
+	p.Unread = seen.unreadPluginRegistry(mac)
+	frozen := setup.Res.Plugins.Withheld != "" || p.Unread != ""
 	for _, doc := range sandboxSetupDocs {
+		if frozen && strings.HasPrefix(doc, "plugins/") {
+			continue
+		}
 		if file, ok := mac[doc]; ok {
 			if err := p.planDoc(doc, file.Data, frozen); err != nil {
 				return nil, err
 			}
 		}
 	}
-	slices.Sort(p.Plugins)
-	p.Plugins = slices.Compact(p.Plugins)
 
 	all := map[string]bool{}
 	for path := range mac {
@@ -392,6 +397,7 @@ func planSandboxSetup(run sandboxSetupExec, setup *sandboxSetup) (*sandboxSetupP
 		boxSame := now == was || slices.Contains(seen.Pending[path], now)
 		switch {
 		case frozen && strings.HasPrefix(path, "plugins/"):
+			delete(p.Next, path)
 			if was != "" {
 				p.Next[path] = was
 			}
@@ -415,9 +421,35 @@ func planSandboxSetup(run sandboxSetupExec, setup *sandboxSetup) (*sandboxSetupP
 			} else {
 				p.Delete = append(p.Delete, path)
 			}
+			if id := pluginOfFile(path); id != "" {
+				p.Plugins = append(p.Plugins, id)
+			}
 		}
 	}
+	slices.Sort(p.Plugins)
+	p.Plugins = slices.Compact(p.Plugins)
 	return p, nil
+}
+
+// unreadPluginRegistry returns the registry of the sandbox that hoop cannot
+// read, or "". Claude Code there can be newer than the format hoop knows, so
+// hoop leaves all plugins alone. With no plugin to sync, it does not matter.
+func (s *sandboxSetupSeen) unreadPluginRegistry(mac map[string]sandboxSetupFile) string {
+	for _, doc := range []string{sandboxPluginMarkets, sandboxPluginRegistry} {
+		local, _ := decodeSandboxDoc(mac[doc].Data)
+		base, _ := decodeSandboxDoc(s.Bases[path.Base(doc)])
+		if len(local)+len(base) == 0 {
+			continue
+		}
+		box, err := decodeSandboxDoc(s.Docs[doc])
+		if err == nil && doc == sandboxPluginRegistry {
+			_, err = openPluginRegistry(box)
+		}
+		if err != nil {
+			return doc
+		}
+	}
+	return ""
 }
 
 // planDoc merges one of sandboxSetupDocs. frozen keeps the sandbox's plugins.
@@ -446,7 +478,7 @@ func (p *sandboxSetupPlan) planDoc(doc string, mac []byte, frozen bool) error {
 	}
 	box, badBox := decodeSandboxDoc(p.Seen.Docs[doc])
 	if doc == sandboxPluginRegistry && badBox == nil {
-		box, badBox = openPluginRegistry(box)
+		box, badBox = openPluginRegistry(box) // unreadPluginRegistry ruled out an error.
 	}
 	merged, conflict := mergeSandboxSettings(base, local, box, doc == "settings.json")
 	if badBox != nil {
@@ -488,6 +520,16 @@ func openPluginRegistry(registry map[string]any) (map[string]any, error) {
 		return nil, errors.New("unknown plugin registry format")
 	}
 	return plugins, nil
+}
+
+// pluginOfFile returns the ID of the plugin that a file in plugins/cache is
+// part of, or "".
+func pluginOfFile(file string) string {
+	rest, ok := strings.CutPrefix(file, "plugins/cache/")
+	if dir := strings.Split(rest, "/"); ok && len(dir) > 3 {
+		return dir[1] + "@" + dir[0]
+	}
+	return ""
 }
 
 // changedPlugins names the plugins that differ between two versions of doc.
@@ -724,6 +766,9 @@ func (p *sandboxSetupPlan) print(out io.Writer, setup *sandboxSetup) {
 	if len(p.Blocked) > 0 {
 		fmt.Fprintln(out, "  Not updated, because the sandbox has a link or a folder there:")
 		printSetupPaths(out, "    ", p.Blocked)
+	}
+	if p.Unread != "" {
+		fmt.Fprintf(out, "  Plugins not synced, because hoop cannot read %s in the sandbox.\n", p.Unread)
 	}
 	if len(res.Skipped) > 0 && p.Report != p.Seen.Report {
 		fmt.Fprintln(out, "Claude Code setup not copied from this machine:")

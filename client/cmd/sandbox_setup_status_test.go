@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -76,12 +78,51 @@ func TestSandboxSetupStatus(t *testing.T) {
 	}
 
 	s.mustSync()
+	s.write(s.mac, "plugins/cache/m/on/2/commands/c.md", "edited")
+	out = s.status()
+	if !strings.Contains(out, "`hoop sandbox run claude`:\n    plugin on@m\n") {
+		t.Errorf("a changed plugin file: %s", out)
+	}
+	if out = s.mustSync(); !strings.Contains(out, "run `/reload-plugins`:\n    on@m\n") {
+		t.Errorf("no hint for a changed plugin file: %s", out)
+	}
+	raw, err := os.ReadFile(filepath.Join(s.mac, sandboxPluginMarkets))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.write(s.mac, sandboxPluginMarkets, strings.ReplaceAll(string(raw), "o/m", "o/moved"))
+	if out = s.status(); !strings.Contains(out, "  1 file to update at the next `hoop sandbox run claude`:\n    plugins/known_marketplaces.json\n") {
+		t.Errorf("a changed marketplace: %s", out)
+	}
+
+	s.mustSync()
 	s.write(s.box, sandboxSetupStateDir+"/kept/20261222-101010.000/x\x1b[2J", "")
 	s.write(s.box, sandboxSetupStateDir+"/kept/junk", "")
 	out = s.status()
 	if !strings.Contains(out, "/kept:\n") || !strings.Contains(out, "/commands/a.md\n") || strings.Contains(out, "junk") || strings.Contains(out, "\x1b") {
 		t.Errorf("kept versions: %q", out)
 	}
+}
+
+func TestSandboxSetupStatusCreatesNoFolder(t *testing.T) {
+	s := newSetupSyncTest(t)
+	s.write(s.mac, "CLAUDE.md", "one")
+	if err := os.RemoveAll(s.box); err != nil {
+		t.Fatal(err)
+	}
+	setup, err := loadSandboxSetup(s.agent, "/", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := printSandboxSetupDiff(&out, s.run, setup); err != nil || !strings.Contains(out.String(), "    CLAUDE.md\n") {
+		t.Errorf("status = %s, %v", out.String(), err)
+	}
+	if _, err := os.Lstat(s.box); !os.IsNotExist(err) {
+		t.Errorf("status made the config folder: %v", err)
+	}
+	s.mustSync()
+	s.want(map[string]string{"CLAUDE.md": "one"})
 }
 
 func TestSandboxSetupStatusFails(t *testing.T) {

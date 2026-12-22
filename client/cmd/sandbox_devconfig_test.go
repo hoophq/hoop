@@ -283,6 +283,30 @@ func TestHoldsSecretText(t *testing.T) {
 	}
 }
 
+func TestAssignsSecret(t *testing.T) {
+	const py, md = "skills/demo/credentials.py", "plugins/cache/m/p/1/tokens.md"
+	for _, tc := range []struct {
+		label, text string
+		want        bool
+	}{
+		{py, "import os\nDB_PASSWORD=correct-horse-battery-staple\n", true},
+		{py, "db_password = 'hunter2hunter2'  # prod\r\n", true},
+		{py, "client_secret: s3cr3tvalue,", true},
+		{md, "Set this:\n\n    export DEPLOY_TOKEN=9f86d081884c7d65\n", true},
+		{"skills/demo/tokens.go", `var apiKey = "Zm9vYmFyYmF6";`, true},
+		{py, "password = config.db.password\ntoken = get_token()\nmax_tokens = 100_000\npassword = os.environ['PW']\n", false},
+		{py, "password: string\ntoken == other_token\ntoken := next.token\napi_key = my-service-api-key\n", false},
+		{"skills/demo/tokens.css", "--color-token: blue-grey-dark;\n--token-size: 12px;\n", false},
+		{md, "| `token` | The token of the page |\n", false},
+		// The name does not suggest a secret, so only known formats count.
+		{"skills/demo/run.py", "DB_PASSWORD=correct-horse-battery-staple", false},
+	} {
+		if got := assignsSecret(tc.label, []byte(tc.text)); got != tc.want {
+			t.Errorf("%s %q = %v", tc.label, tc.text, got)
+		}
+	}
+}
+
 func TestSandboxDevConfigFiles(t *testing.T) {
 	kept := map[string]string{
 		"skills/demo/SKILL.md":  "---\nname: demo\n---\nSend `Authorization: Bearer $TOKEN`. Docs on mcpServers. postgres://u:${PW}@db",
@@ -310,6 +334,7 @@ func TestSandboxDevConfigFiles(t *testing.T) {
 		"skills/demo/token-2.md":           "deploy: ghp_" + fakeSecret,
 		"skills/demo/token-3.md":           "deploy: 9f86d081884c7d659a2feaa0c55ad015",
 		"skills/demo/token-4.md":           "https://u:" + fakeSecret + "@design.example/x",
+		"skills/demo/credentials.py":       "DB_PASSWORD=correct-horse-battery-staple",
 		"skills/tokens.md":                 "not in a skill",
 		"commands/tokens.md":               "not in a skill",
 		"skills/demo/token.txt":            "not a page",

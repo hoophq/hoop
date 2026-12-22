@@ -588,6 +588,9 @@ func TestSandboxSetupSyncWarning(t *testing.T) {
 		{before: `mv -f "$t/report" "$s/report"`, call: 2, want: partial},
 	} {
 		s.remove(s.box, "")
+		if err := os.MkdirAll(s.box, 0o700); err != nil {
+			t.Fatal(err)
+		}
 		s.wrap = func(call int, script string, stdin io.Reader) (string, io.Reader) {
 			if call != tt.call {
 				return script, stdin

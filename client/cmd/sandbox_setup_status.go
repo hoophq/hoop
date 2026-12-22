@@ -155,15 +155,14 @@ func printSandboxSetupDiff(out io.Writer, run sandboxSetupExec, setup *sandboxSe
 	}
 	next := slices.Sorted(maps.Keys(plan.Send))
 	next = append(next, plan.Delete...)
-	if len(next) == 0 {
+	if len(next) == 0 && plan.Unread == "" {
 		fmt.Fprintln(out, "  In sync with this machine.")
-	} else {
+	} else if len(next) > 0 {
 		fmt.Fprintf(out, "  %s to update at the next `hoop sandbox run claude`:\n", plural(len(next), "file", "files"))
-		names := slices.DeleteFunc(next, func(p string) bool { return strings.HasPrefix(p, "plugins/") })
-		for _, id := range plan.Plugins {
-			names = append(names, "plugin "+id)
-		}
-		printSetupPaths(out, "    ", names)
+		printSetupPaths(out, "    ", nameSetupChanges(next, plan.Plugins))
+	}
+	if plan.Unread != "" {
+		fmt.Fprintf(out, "  Plugins stay as they are, because hoop cannot read %s in the sandbox.\n", plan.Unread)
 	}
 	for _, list := range []struct {
 		title string
@@ -180,6 +179,28 @@ func printSandboxSetupDiff(out io.Writer, run sandboxSetupExec, setup *sandboxSe
 		}
 	}
 	return nil
+}
+
+// nameSetupChanges replaces the files of plugins with the names of the plugins.
+// A file under plugins/ that belongs to none of them keeps its path.
+func nameSetupChanges(files, plugins []string) []string {
+	var names []string
+	for _, file := range files {
+		market := ""
+		if rest, ok := strings.CutPrefix(file, "plugins/marketplaces/"); ok {
+			market, _, _ = strings.Cut(rest, "/")
+		}
+		named := pluginOfFile(file) != "" ||
+			(file == sandboxPluginRegistry || file == sandboxPluginMarkets) && len(plugins) > 0 ||
+			market != "" && slices.ContainsFunc(plugins, func(id string) bool { return strings.HasSuffix(id, "@"+market) })
+		if !named {
+			names = append(names, file)
+		}
+	}
+	for _, id := range plugins {
+		names = append(names, "plugin "+id)
+	}
+	return names
 }
 
 var sandboxKeptFile = regexp.MustCompile(`^\d{8}-\d{6}\.\d{3}/.`)

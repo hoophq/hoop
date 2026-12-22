@@ -34,9 +34,11 @@ const (
 var sandboxPluginPrograms = map[string]string{"qodo": "qodo"}
 
 var (
-	sandboxPluginID    = regexp.MustCompile(`^[A-Za-z0-9][\w.-]*@[A-Za-z0-9][\w.-]*$`)
-	sandboxMacProgram  = regexp.MustCompile(`\b(osascript|pbcopy|pbpaste|afplay|terminal-notifier|launchctl)\b|/opt/homebrew/|/Applications/|/Users/`)
-	sandboxPluginExtra = regexp.MustCompile(`^(tests?|docs|examples)/|^\.|^[^/]*\.md$`) // files a plugin works without
+	sandboxPluginID   = regexp.MustCompile(`^[A-Za-z0-9][\w.-]*@[A-Za-z0-9][\w.-]*$`)
+	sandboxMacProgram = regexp.MustCompile(`\b(osascript|pbcopy|pbpaste|afplay|terminal-notifier|launchctl)\b|/opt/homebrew/|/Applications/|/Users/`)
+	// sandboxPlainProgram matches a name such as typescript-language-server.
+	sandboxPlainProgram = regexp.MustCompile(`^[a-z]{1,20}(-[a-z]{1,20}){0,3}$`)
+	sandboxPluginExtra  = regexp.MustCompile(`^(tests?|docs|examples)/|^\.|^[^/]*\.md$`) // files a plugin works without
 )
 
 type sandboxPlugin struct {
@@ -82,15 +84,19 @@ func collectSandboxPlugins(src, dst, cfg string, enabled any) (*sandboxPlugins, 
 		res.Withheld = sandboxPluginMarkets + " (" + err.Error() + ")"
 		return res, nil
 	}
-	// With no version, a full registry would look empty, and hoop would remove
-	// the sandbox's plugins.
-	var keys map[string]any
-	if err := readPluginJSON(filepath.Join(src, sandboxPluginRegistry), &keys); err != nil {
+	// A file without its version or its plugins would look like an uninstall of
+	// all of them.
+	if _, err := os.Lstat(filepath.Join(src, sandboxPluginRegistry)); err == nil {
+		if registry.Version != sandboxPluginRegistryVersion {
+			res.Withheld = fmt.Sprintf("%s (version %d of its format is unknown)", sandboxPluginRegistry, registry.Version)
+			return res, nil
+		}
+		if registry.Plugins == nil {
+			res.Withheld = sandboxPluginRegistry + " (it has no list of plugins)"
+			return res, nil
+		}
+	} else if !os.IsNotExist(err) {
 		return nil, err
-	}
-	if len(keys) > 0 && registry.Version != sandboxPluginRegistryVersion {
-		res.Withheld = fmt.Sprintf("%s (version %d of its format is unknown)", sandboxPluginRegistry, registry.Version)
-		return res, nil
 	}
 
 	c := &pluginCollector{src: src, dst: dst, cfg: cfg, known: known, res: res, installed: map[string]any{}, markets: map[string]*pluginMarket{}}
@@ -295,14 +301,14 @@ func pluginNeeds(name, dir string, declared ...any) (string, error) {
 	if program := sandboxPluginPrograms[name]; program != "" {
 		return "needs the program " + program + ", which a sandbox does not have", nil
 	}
-	exists := func(name string) bool {
-		_, err := os.Lstat(filepath.Join(dir, name))
-		return err == nil
-	}
-	if exists(".mcp.json") {
+	if _, err := os.Lstat(filepath.Join(dir, ".mcp.json")); err == nil {
 		declared = append(declared, map[string]any{"mcpServers": "./.mcp.json"})
+	} else if !os.IsNotExist(err) {
+		return "", err
 	}
-	if exists(".lsp.json") {
+	if _, err := os.Lstat(filepath.Join(dir, ".lsp.json")); err != nil && !os.IsNotExist(err) {
+		return "", err
+	} else if err == nil {
 		var servers map[string]any
 		if err := readPluginJSON(filepath.Join(dir, ".lsp.json"), &servers); err != nil {
 			return "its .lsp.json is not readable", nil
@@ -323,12 +329,16 @@ func pluginNeeds(name, dir string, declared ...any) (string, error) {
 			servers, _ := m["lspServers"].(map[string]any)
 			for _, s := range servers {
 				server, _ := s.(map[string]any)
-				if command, _ := server["command"].(string); command != "" {
-					programs = append(programs, printableLine(command))
+				// Only a plain name is shown: a command can hold a credential.
+				if command, _ := server["command"].(string); sandboxPlainProgram.MatchString(command) {
+					programs = append(programs, command)
 				}
 			}
-			slices.Sort(programs)
-			return strings.TrimSpace("needs a language server, which a sandbox does not have: " + strings.Join(programs, ", ")), nil
+			why := "needs a language server, which a sandbox does not have"
+			if slices.Sort(programs); len(programs) > 0 {
+				why += ": " + strings.Join(programs, ", ")
+			}
+			return why, nil
 		}
 		options, _ := m["userConfig"].(map[string]any)
 		for _, o := range options {
