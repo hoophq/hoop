@@ -208,9 +208,13 @@ func TestAMaskRuleOverABoundRuleIsRefused(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 	assert.Equal(t, loaded, getYAML(t, sc.ID), "nothing is stored")
 
-	// A rule for entities the bound rule does not mask passes.
+	// A rule for entities the bound rule does not mask would never run
+	// either: the bound rule replaces the listener's own block.
 	other := strings.Replace(mine, "[BR_CPF, EMAIL_ADDRESS]", "[BR_CPF]", 1)
-	assert.Empty(t, checkProblems(t, sc.ID, other))
+	problems = checkProblems(t, sc.ID, other)
+	require.Len(t, problems, 1, problems)
+	assert.Equal(t, `listener "appdb": mask rule "mine" would never run, because Hoop serves the bound rule "hoop-default" `+
+		`in place of this listener's own mask rules; remove it here or unbind "hoop-default"`, problems[0])
 
 	// The forms keep their answer: the check is the editor's.
 	w, _ = callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[{"name":"appdb","protocol":"postgres",
@@ -304,7 +308,10 @@ func TestAnInheritedOrSingularMaskRuleOverABoundRuleIsRefused(t *testing.T) {
           columns: [email]
           strategy: redact
 `
-	assert.Empty(t, checkProblems(t, sc.ID, column), "a column rule's entity is a label")
+	problems = checkProblems(t, sc.ID, column)
+	require.Len(t, problems, 1, problems)
+	assert.Contains(t, problems[0], `listener "appdb": mask rule "col" would never run`,
+		"a column rule's entity is a label, and the bound rule replaces it")
 }
 
 // YED-08: a text over the limit is refused before the audit middleware
@@ -535,7 +542,7 @@ func TestARuleTheBoundRulesPutOverThePlanIsRefused(t *testing.T) {
 	problems := checkProblems(t, sc.ID, mine)
 	require.Len(t, problems, 1, problems)
 	assert.True(t, strings.HasPrefix(problems[0], `listener "appdb": Hoop adds the guardrail rule "`+pgDefault+`"`), problems[0])
-	assert.Contains(t, problems[0], `unbind "`+pgDefault+`"`)
+	assert.Contains(t, problems[0], `Unbind "`+pgDefault+`" from this listener`)
 
 	loaded := getYAML(t, sc.ID)
 	w = callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: mine, Revision: loaded.Revision})
@@ -547,6 +554,23 @@ func TestARuleTheBoundRulesPutOverThePlanIsRefused(t *testing.T) {
 	row, err := models.GetSidecarByNameOrID(models.DB, switchOrgID, sc.ID)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, handshake(t, row, "").Code, "the stored document still serves")
+
+	// The listener's own mask rule, or its opt-out, on the listener the mask
+	// default is bound to: the default replaces the block, so it would never
+	// run.
+	for text, want := range map[string]string{
+		yamlLane + "    mask:\n      rules:\n        - name: mine\n          entities: [US_SSN]\n          strategy: redact\n": `listener "appdb": mask rule "mine" would never run`,
+		yamlLane + "    mask:\n      rules: []\n": `listener "appdb": its empty mask block would not turn masking off`,
+	} {
+		problems = checkProblems(t, sc.ID, text)
+		require.Len(t, problems, 1, problems)
+		assert.True(t, strings.HasPrefix(problems[0], want), problems[0])
+		assert.Contains(t, problems[0], `unbind "`+maskDefault+`"`)
+		loaded = getYAML(t, sc.ID)
+		w = callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: text, Revision: loaded.Revision})
+		require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+		assert.Equal(t, loaded, getYAML(t, sc.ID), "nothing is stored")
+	}
 
 	// A data masking rule on a second listener: the mask default on appdb
 	// takes the plan's one mask rule.
@@ -571,4 +595,9 @@ func TestARuleTheBoundRulesPutOverThePlanIsRefused(t *testing.T) {
 	licenseSwitchOrg(t)
 	assert.Empty(t, checkProblems(t, sc.ID, mine))
 	assert.Empty(t, checkProblems(t, sc.ID, orders))
+
+	// The forms keep their answer: the checks are the editor's.
+	w, _ = callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[{"name":"appdb","protocol":"postgres",
+		"listen":"127.0.0.1:15432","upstream":"db:5432","mask":{"rules":[{"name":"mine","entities":["US_SSN"],"strategy":"redact"}]}}]}`)
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }

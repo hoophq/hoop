@@ -225,6 +225,12 @@ listeners:
 
 	assert.Equal(t, yamlUnparsed, Redact(map[string]any{"yaml": "license: SIGNED\n  bad: [\n"})["yaml"])
 
+	upper := Redact(map[string]any{"yaml": "LICENSE: SIGNED\n"})
+	assert.NotContains(t, upper["yaml"], "SIGNED", "the decoder reads a key in any case")
+
+	upperField := Redact(map[string]any{"YAML": "license: SIGNED\n"})
+	assert.NotContains(t, upperField["YAML"], "SIGNED", "the body binds the yaml field in any case")
+
 	plain := "# a comment\nlisteners:\n  - name: pg\n"
 	assert.Equal(t, plain, Redact(map[string]any{"yaml": plain})["yaml"], "a text with nothing to redact is kept as sent")
 }

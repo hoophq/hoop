@@ -2,6 +2,7 @@ package audit
 
 import (
 	"encoding/json"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -30,7 +31,8 @@ func Redact(m map[string]any) map[string]any {
 			out[k] = redactedPlaceholder
 			continue
 		}
-		if text, ok := v.(string); ok && k == yamlTextKey {
+		// Folded: the JSON decoder binds a key in any case.
+		if text, ok := v.(string); ok && strings.EqualFold(k, yamlTextKey) {
 			out[k] = redactYAMLText(text)
 			continue
 		}
@@ -102,7 +104,7 @@ func redactYAMLNode(n *yaml.Node) bool {
 		if key.Kind == yaml.AliasNode && key.Alias != nil {
 			key = key.Alias
 		}
-		if _, ok := redactKeys[key.Value]; !ok {
+		if !isRedactKeyFolded(key.Value) {
 			redacted = redactYAMLNode(value) || redacted
 			continue
 		}
@@ -114,4 +116,19 @@ func redactYAMLNode(n *yaml.Node) bool {
 		n.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: redactedPlaceholder}
 	}
 	return redacted
+}
+
+// isRedactKeyFolded reports whether k names a key redactKeys holds, in any
+// case: the editor's text decodes through JSON, whose decoder binds a key in
+// any case, so `LICENSE:` is read as the license.
+func isRedactKeyFolded(k string) bool {
+	if _, ok := redactKeys[k]; ok {
+		return true
+	}
+	for name := range redactKeys {
+		if strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
 }

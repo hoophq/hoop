@@ -54,7 +54,7 @@ one mask rule per sidecar, and a rule can name many types.
 | Which listeners | A listener new to this write only, or one whose protocol changed | As the guardrail default: removing it sticks without a column that remembers it. |
 | Free plan | The first listener only | The free plan runs one mask rule per sidecar. A second default would make the write fail. The guardrail default has its own cap, so the first listener gets both. |
 | Free plan rule count | An unedited default does not count | The plane added it, not the admin. An edit to either half makes it count, and must fit the limit. |
-| Free plan sidecar slot | The admin's rule takes it | The default holds the sidecar's one mask slot. An admin rule bound to another listener of that sidecar unbinds the unchanged default from it. A mask rule in the YAML editor's text does not: the editor refuses it, on the line of the listener the default is bound to. |
+| Free plan sidecar slot | The admin's rule takes it | The default holds the sidecar's one mask slot. An admin rule bound to another listener of that sidecar unbinds the unchanged default from it. A mask rule in the YAML editor's text does not: the editor refuses it, on the line of the listener the default is bound to. On that listener the default would replace the rule; on another, the two are over the plan. |
 | Kill switch | `experimental.sidecar_default_masking`, on | Off, new listeners get no mask default; bound ones keep it. |
 | Org rule of the default's name | Bound as it is saved; none if it has no sidecar half, Hoop manages it, or the lane refuses it | The admin's edit wins. A rule with no sidecar half masks nothing on a lane. |
 | Lane that masks (bound rules, its own block, an inherited top-level block), or `mask: {rules: []}` | No default | The admin already decided. |
@@ -108,6 +108,7 @@ None of them is bound by default. Each one fits one market.
 | A write is refused when a lane's rules claim one entity twice, or one the detector does not run. | `TestValidateComposedMasks` |
 | An admin rule on a free sidecar takes the default's slot. | `TestTheAdminsRuleTakesTheFreeSlotFromTheDefault` |
 | The YAML editor refuses a rule the bound default puts over the free plan, and stores nothing. | `gateway/api/sidecar/yaml_db_test.go` |
+| The YAML editor refuses a listener's own mask block, or its `rules: []`, that a bound rule replaces, on any plan. | `gateway/api/sidecar/yaml_db_test.go` |
 | The gallery leaves out the default. | `webapp_v2/test/maskingCatalog.test.js` |
 | Picked Resource Roles get the template's types; types Presidio cannot detect are named. | `webapp_v2/test/maskingCatalog.test.js` |
 | The gallery selects no listener for the admin. | `webapp_v2/src/pages/Features/DataMasking/Gallery/index.jsx` |

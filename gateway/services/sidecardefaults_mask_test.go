@@ -138,7 +138,8 @@ func TestValidateComposedMasksChecksColumnRules(t *testing.T) {
 }
 
 // G21: the bound rules a free-plan refusal names are the ones the served
-// document runs: a displaced mask default and an empty block add none.
+// document runs and the plan counts: a displaced mask default, an empty block
+// and an ai_analysis rule add none.
 func TestBoundRuleNamesByLane(t *testing.T) {
 	tpl, ok := masking.Default("postgres")
 	require.True(t, ok)
@@ -149,6 +150,7 @@ func TestBoundRuleNamesByLane(t *testing.T) {
 		[]models.BoundRule{
 			{RuleName: "g1", ListenerName: "appdb", Spec: spec(`[{"name":"x","type":"operation","operations":["drop"]}]`)},
 			{RuleName: "empty", ListenerName: "appdb", Spec: spec(`[]`)},
+			{RuleName: "ai-only", ListenerName: "appdb", Spec: spec(`[{"name":"r","type":"ai_analysis","prompt":"risky?"}]`)},
 		},
 		[]models.BoundRule{
 			{RuleName: tpl.ID, ListenerName: "appdb", Spec: catalog},
