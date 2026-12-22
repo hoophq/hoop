@@ -1,9 +1,22 @@
 // Constants and transforms for Live Data Masking rules.
 import { ENTITY_TYPES } from '@/pages/sidecarRuleVocabulary'
+import { maskingAgentBlockers } from '@/utils/ruleSupport'
 
 // Providers whose masking is driven by data-masking rules, so the org can be
 // sent straight into the create flow.
 export const RULE_DRIVEN_PROVIDERS = ['mspresidio', 'alcatraz']
+
+export const AGENT_PROVIDER_REQUIRED =
+  'Needs a rule-driven DLP provider (Microsoft Presidio or alcatraz). Sidecars mask without one.'
+
+// The analyzer confidence, in percent, a new rule's agent half starts at.
+export const NEW_RULE_THRESHOLD = 85
+
+// The agent's entity groups: one per named entity rule. Column rules are the sidecar's.
+export const agentEntities = (rules) =>
+  rules
+    .filter((r) => r.name.trim() !== '' && maskingAgentBlockers(r).length === 0)
+    .map((r) => ({ name: r.name.trim().toUpperCase(), entity_types: r.entities }))
 
 // Preset categories: key -> { text, values[] }
 export const PRESET_DEFINITIONS = {

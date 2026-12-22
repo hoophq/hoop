@@ -43,6 +43,8 @@ type (
 	TableFacts    = codectypes.TableFacts
 	IndexFacts    = codectypes.IndexFacts
 	PlanNode      = codectypes.PlanNode
+
+	PlanRefusedError = codectypes.PlanRefusedError
 )
 
 const (

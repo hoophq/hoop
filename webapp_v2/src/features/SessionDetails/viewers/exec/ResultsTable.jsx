@@ -42,7 +42,7 @@ const ROW_HEIGHT = 36
 const PAGINATION_HEIGHT = 48
 const MAX_HEIGHT = 432
 
-export default function ResultsTable({ heads, body }) {
+export default function ResultsTable({ heads, body, fill = false }) {
   const disableClipboard = useUserStore((s) => s.disableClipboard)
   const columns = useMemo(() => columnDefs(heads), [heads])
   const rows = useMemo(() => rowData(heads, body), [heads, body])
@@ -71,7 +71,7 @@ export default function ResultsTable({ heads, body }) {
   }
 
   return (
-    <Box ref={boxRef} component="section" h={height} w="100%" aria-label="Query results table">
+    <Box ref={boxRef} component="section" h={fill ? '100%' : height} w="100%" aria-label="Query results table">
       <AgGridReact
         theme={THEME}
         columnDefs={columns}

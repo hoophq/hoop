@@ -73,6 +73,7 @@ with `<ByRuleTraffic>`. See `CLAUDE.md`, "Routing, gates and roles".
 | `/reviews`, `/reviews/:sessionId` | React | Placeholder (control plane page; `NotImplemented`) |
 | `/organization/users` | React | Done — with free-form groups |
 | `/sessions`, `/sessions/:id`, `/sessions/filtered`, `/workflows/:correlationId` | React (`experimental.sessions_react`, on by default; off → CLJS) | Done (DES-261, ENG-939) — `/sessions/:id` is the list with the Session Details modal open |
+| `/runbooks` | React (`experimental.new_runbooks_runner`, off by default; off → CLJS) | Done (ENG-1313) — runner and Parallel Mode (`features/ParallelMode`); opens the React session details |
 | `/login` | React | Done |
 | `/register`, `/signup` | React | Redirect to `/setup` |
 | `/setup` | React | Done (first admin; `/login` once the instance has a user) |
@@ -94,6 +95,7 @@ with `<ByRuleTraffic>`. See `CLAUDE.md`, "Routing, gates and roles".
 | `/onboarding/setup`, `/onboarding/setup/agent`, `/onboarding/setup/resource`, `/onboarding/resource-providers` | React | Done (ENG-919). The Agent check, the catalog with the demo, the wizard with its steps on the left |
 | `/onboarding/aws-connect` | React | Done (ENG-920). The AWS discovery wizard, chrome-less |
 | `/integrations/aws-connect`, `/integrations/aws-connect/setup` | React | Done (ENG-920). Jobs page and the wizard |
+| `/integrations/authentication` | React | Done (ENG-1316). Self-hosted admins only; the CLJS panel and bidi entry stay for rollback |
 | `/settings/audit-logs` | React | Done |
 | `/settings/experimental` | React | Done |
 | `/features/data-masking` | React | Done |
@@ -160,9 +162,8 @@ with `<ByRuleTraffic>`. See `CLAUDE.md`, "Routing, gates and roles".
 /sessions, /sessions/filtered, /sessions/:id, /workflows/:correlation-id (only with experimental.sessions_react off)
 /provisioning
 /features/machine-identities/*   (decision gate vs React /ai-agents-identities)
-/integrations/authentication
 /client (SQL editor)
-/runbooks (runner)
+/runbooks (runner, with experimental.new_runbooks_runner off)
 ```
 
 `scripts/dev/check-cljs-routes.py` fails when CLJS names a bidi route that
@@ -283,6 +284,7 @@ blocks"); full props in `COMPONENTS.md`.
 - Organization Users, Rulepacks (flag-gated), Event Routing, Data Masking, AI Agents Identities, Jira Templates (incl. the Jira integration Configuration tab), Runbooks Setup (rules and Git repositories; the CLJS panels stay until ENG-1320)
 - Onboarding (`/onboarding/*`): the entry check, Protection Rules, the Agent check, the catalog with the demo, the resource wizard, the providers and the AWS Connect wizard
 - AWS Connect (`/integrations/aws-connect`, `/integrations/aws-connect/setup`)
+- Authentication (`/integrations/authentication`): local, OIDC and SAML, the roles and the service API key
 - Toast/snackbar parity — `utils/snackbar.jsx` + `Toast.jsx` (same sonner library as CLJS)
 - Page loaders (`PageLoader`, `AuthPageLoader`)
 - Auth store, User store, UI store, Agent store

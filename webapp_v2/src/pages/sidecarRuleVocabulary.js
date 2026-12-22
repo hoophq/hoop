@@ -428,7 +428,7 @@ export const REVIEW_MODES = [
 // NRP come from the NER model, so a sidecar refuses them without `pii.ner`.
 export const ENTITY_TYPES = [
   'EMAIL_ADDRESS', 'CREDIT_CARD', 'IBAN_CODE', 'PHONE_NUMBER', 'IP_ADDRESS',
-  'US_SSN', 'BR_CPF', 'BR_CNPJ', 'AWS_ACCESS_KEY', 'PRIVATE_KEY',
+  'US_SSN', 'BR_CPF', 'BR_CNPJ', 'AWS_ACCESS_KEY', 'JWT', 'PRIVATE_KEY',
   'PERSON', 'LOCATION', 'ORGANIZATION', 'NRP', 'DATE_TIME', 'URL',
 ]
 

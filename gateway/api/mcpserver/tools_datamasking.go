@@ -13,6 +13,7 @@ import (
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/services"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"gorm.io/gorm"
 )
 
 type datamaskingListInput struct{}
@@ -166,11 +167,11 @@ func datamaskingCreateHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 	}
 
 	if sc.GetLicenseType() == license.OSSType {
-		rules, err := models.ListDataMaskingRules(sc.GetOrgID())
+		counted, err := apigdatamasking.CountedOSSRules(sc.GetOrgID(), "")
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed listing data masking rules: %w", err)
 		}
-		if len(rules) >= 1 {
+		if counted >= 1 {
 			return errResult("data masking rules are limited to 1 rule in the OSS version"), nil, nil
 		}
 		if err := apigdatamasking.ValidateOSSLimits(payload); err != nil {
@@ -190,12 +191,23 @@ func datamaskingCreateHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 		UpdatedAt:            time.Now().UTC(),
 	}
 
-	resp, err := models.CreateDataMaskingRule(rule)
+	// The lock order of a mask rule write (services.maskLockTx), as the REST
+	// route takes it.
+	err := sidecarbind.Transaction(models.DB, func(tx *gorm.DB) error {
+		if err := sidecarbind.LockMaskRuleTx(tx, sc.GetOrgID(), "", nil, connectionIDs); err != nil {
+			return err
+		}
+		return models.CreateDataMaskingRuleTx(tx, rule)
+	})
+	resp := rule
 	if err == models.ErrAlreadyExists {
 		return errResult("data masking rule already exists"), nil, nil
 	}
 	if err == models.ErrNotFound {
 		return errResult("connection not found: a connection reference in the connection_ids field does not exist"), nil, nil
+	}
+	if err == sidecarbind.ErrBindingsMoved {
+		return errResult(err.Error()), nil, nil
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed creating data masking rule: %w", err)
@@ -251,6 +263,20 @@ func datamaskingUpdateHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 		if err := apigdatamasking.ValidateOSSLimits(payload); err != nil {
 			return errResult(err.Error()), nil, nil
 		}
+		// An edit that turns an uncounted default into the admin's own rule
+		// must fit the limit, as a new rule must (the REST Put holds the same).
+		if services.IsUnchangedDefaultMask(existing) && !services.IsUnchangedDefaultMask(&models.DataMaskingRule{
+			Name: existing.Name, SidecarSpec: existing.SidecarSpec, ScoreThreshold: args.ScoreThreshold,
+			SupportedEntityTypes: supported, CustomEntityTypes: custom,
+		}) {
+			counted, err := apigdatamasking.CountedOSSRules(sc.GetOrgID(), existing.ID)
+			if err != nil {
+				return nil, nil, fmt.Errorf("failed listing data masking rules: %w", err)
+			}
+			if counted >= 1 {
+				return errResult("data masking rules are limited to 1 rule in the OSS version"), nil, nil
+			}
+		}
 	}
 	attributes := []string(existing.Attributes)
 	if args.Attributes != nil {
@@ -274,9 +300,19 @@ func datamaskingUpdateHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 		UpdatedAt:            time.Now().UTC(),
 	}
 
-	resp, err := models.UpdateDataMaskingRule(rule)
+	err = sidecarbind.Transaction(models.DB, func(tx *gorm.DB) error {
+		rule.Name = "" // the update fills it from the row
+		if err := sidecarbind.LockMaskRuleTx(tx, sc.GetOrgID(), args.ID, nil, connectionIDs); err != nil {
+			return err
+		}
+		return models.UpdateDataMaskingRuleTx(tx, rule)
+	})
+	resp := rule
 	if err == models.ErrNotFound {
 		return errResult("data masking rule not found"), nil, nil
+	}
+	if err == sidecarbind.ErrBindingsMoved {
+		return errResult(err.Error()), nil, nil
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed updating data masking rule: %w", err)
@@ -320,10 +356,17 @@ func datamaskingDeleteHandler(ctx context.Context, _ *mcp.CallToolRequest, args 
 		return errResult(msg), nil, nil
 	}
 
-	err = models.DeleteDataMaskingRule(sc.GetOrgID(), args.ID)
+	err = sidecarbind.Transaction(models.DB, func(tx *gorm.DB) error {
+		if err := sidecarbind.LockMaskRuleTx(tx, sc.GetOrgID(), args.ID, nil, nil); err != nil {
+			return err
+		}
+		return models.DeleteDataMaskingRuleTx(tx, sc.GetOrgID(), args.ID)
+	})
 	switch err {
 	case models.ErrNotFound:
 		return errResult("data masking rule not found"), nil, nil
+	case sidecarbind.ErrBindingsMoved:
+		return errResult(err.Error()), nil, nil
 	case nil:
 		return textResult(fmt.Sprintf("data masking rule %q deleted successfully", args.ID)), nil, nil
 	default:

@@ -1,0 +1,5 @@
+/* A long rule name wraps, so two names with the same prefix stay apart. A
+   name with no spaces breaks at the row edge. */
+.name {
+  overflow-wrap: anywhere;
+}

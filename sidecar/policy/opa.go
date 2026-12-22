@@ -249,6 +249,10 @@ type opaResultObject struct {
 	// changes nothing. Read on every phase, because whichever call the
 	// author keyed the rule on is the one that knows.
 	Responses *bool `json:"responses"`
+
+	// Credential names the upstream credential a login gets. Read by the
+	// sidecar's credential selector alone, on an allow.
+	Credential string `json:"credential"`
 }
 
 // AnnotationOPASkipped marks an audit record whose statement OPA never saw.
@@ -358,6 +362,9 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 		return c.skipped()
 	}
 	if want, stated := ec.WantsRun(SourceOPA); stated && !want {
+		if c.mustDecide(ec) {
+			return c.deny("the policy skipped a statement that needs a decision", "")
+		}
 		return c.skipped()
 	}
 	body, err := json.Marshal(opaRequest{Input: opaInput{
@@ -377,7 +384,7 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 		Review:    c.reviewFor(ec),
 	}})
 	if err != nil {
-		return c.failure(fmt.Errorf("policy/opa: encoding input: %w", err))
+		return c.failure(ec, fmt.Errorf("policy/opa: encoding input: %w", err))
 	}
 
 	timeout := c.Timeout
@@ -389,7 +396,7 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.URL, bytes.NewReader(body))
 	if err != nil {
-		return c.failure(fmt.Errorf("policy/opa: building request: %w", err))
+		return c.failure(ec, fmt.Errorf("policy/opa: building request: %w", err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 
@@ -400,17 +407,17 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return c.failure(fmt.Errorf("policy/opa: request failed: %w", err))
+		return c.failure(ec, fmt.Errorf("policy/opa: request failed: %w", err))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return c.failure(fmt.Errorf("policy/opa: unexpected status %d", resp.StatusCode))
+		return c.failure(ec, fmt.Errorf("policy/opa: unexpected status %d", resp.StatusCode))
 	}
 
 	var out opaResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return c.failure(fmt.Errorf("policy/opa: decoding response: %w", err))
+		return c.failure(ec, fmt.Errorf("policy/opa: decoding response: %w", err))
 	}
 
 	// An undefined decision (no matching rule) comes back with result absent.
@@ -424,7 +431,7 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 	// for. Undefined there means "no opinion": allow, request nothing, and
 	// let the decide phase and the analyzer's own trigger carry on.
 	if len(out.Result) == 0 || string(out.Result) == "null" {
-		if c.FailOpen || c.Phase == PhaseGate {
+		if c.failsOpen(ec) || c.Phase == PhaseGate {
 			return Allow()
 		}
 		return c.deny("no policy decision matched this statement", "")
@@ -441,7 +448,7 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 
 	var obj opaResultObject
 	if err := json.Unmarshal(out.Result, &obj); err != nil {
-		return c.failure(fmt.Errorf("policy/opa: unrecognized result shape: %s", out.Result))
+		return c.failure(ec, fmt.Errorf("policy/opa: unrecognized result shape: %s", out.Result))
 	}
 
 	// The gate's answer to "is this worth running" travels back through the
@@ -495,14 +502,14 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 		}
 		return c.OnHold(holdCtx, stmt, ec, ap)
 	case obj.Denied != nil && !*obj.Denied:
-		return Allow()
+		return Verdict{Credential: obj.Credential}
 	case obj.Allow != nil && *obj.Allow:
-		return Allow()
+		return Verdict{Credential: obj.Credential}
 	case obj.Allow != nil && !*obj.Allow:
 		return c.deny(messageOr(obj.Message, "denied by policy"), obj.Rule)
 	}
 
-	return c.failure(fmt.Errorf("policy/opa: result carried neither allow nor denied: %s", out.Result))
+	return c.failure(ec, fmt.Errorf("policy/opa: result carried neither allow nor denied: %s", out.Result))
 }
 
 // skipped is the verdict for a statement OPA was not asked about. An allow,
@@ -517,9 +524,20 @@ func (c *OPAClient) deny(msg, rule string) Verdict {
 	return Verdict{Denied: true, Message: msg, Rule: ruleOr(rule), Source: SourceOPA}
 }
 
+// failsOpen reports whether an error or an undefined decision allows.
+func (c *OPAClient) failsOpen(ec *EvalContext) bool {
+	return c.FailOpen && !c.mustDecide(ec)
+}
+
+// mustDecide reports that a producer deferred a statement its lane denies on
+// failure, so only an explicit decision forwards it.
+func (c *OPAClient) mustDecide(ec *EvalContext) bool {
+	return c.Phase == PhaseDecide && ec != nil && ec.DecisionRequired != ""
+}
+
 // failure applies the fail-open/fail-closed choice to an evaluation error.
-func (c *OPAClient) failure(err error) Verdict {
-	if c.FailOpen {
+func (c *OPAClient) failure(ec *EvalContext, err error) Verdict {
+	if c.failsOpen(ec) {
 		return Verdict{Err: err}
 	}
 	return Verdict{

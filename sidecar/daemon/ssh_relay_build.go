@@ -19,7 +19,12 @@ import (
 // forwarding and bounds it nowhere — each reaches the operator who wrote it,
 // at the moment they wrote it, rather than a user months later on a listener
 // the operator still believes is configured.
-func (r *SSHRelayConfig) validate(lane string, listenerCaps []codecssh.Capability) []string {
+//
+// onHost is false on the control plane, which checks a document away from
+// the sidecar host: the files it names are not there, and accept_new would
+// REPLACE a known_hosts file the plane happens to hold. Only the file reads
+// are skipped; every rule about the written values still applies.
+func (r *SSHRelayConfig) validate(lane string, listenerCaps []codecssh.Capability, onHost bool) []string {
 	if r == nil {
 		return nil
 	}
@@ -44,15 +49,19 @@ func (r *SSHRelayConfig) validate(lane string, listenerCaps []codecssh.Capabilit
 			"or name the hosts it should terminate")
 	}
 
-	// The lane's own known_hosts is checked once, under the lane's mode.
+	// Each known_hosts file is checked once per mode. A target that inherits
+	// the lane's file and mode would repeat the lane's check, and under
+	// accept_new each check replaces the file.
+	seen := map[knownHostsCheck]bool{}
 	laneMode := hostKeyCheckOrDefault("", r.HostKeyCheck)
-	if path := strings.TrimSpace(r.KnownHosts); path != "" && validHostKeyCheck(string(laneMode)) {
+	if path := strings.TrimSpace(r.KnownHosts); onHost && path != "" && validHostKeyCheck(string(laneMode)) {
+		seen[knownHostsCheck{path, laneMode}] = true
 		if err := codecssh.ValidateKnownHosts(path, laneMode); err != nil {
 			p("ssh.relay.known_hosts: %v", err)
 		}
 	}
 
-	if dir := strings.TrimSpace(r.Identities); dir != "" {
+	if dir := strings.TrimSpace(r.Identities); onHost && dir != "" {
 		switch info, err := os.Stat(dir); {
 		case err != nil:
 			p("ssh.relay.identities: %v", err)
@@ -70,9 +79,15 @@ func (r *SSHRelayConfig) validate(lane string, listenerCaps []codecssh.Capabilit
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		problems = append(problems, r.validateTarget(lane, key, r.Targets[key], listenerCaps)...)
+		problems = append(problems, r.validateTarget(lane, key, r.Targets[key], listenerCaps, onHost, seen)...)
 	}
 	return problems
+}
+
+// knownHostsCheck is one known_hosts file under one host_key_check mode.
+type knownHostsCheck struct {
+	path string
+	mode codecssh.HostKeyCheck
 }
 
 func validHostKeyCheck(v string) bool {
@@ -83,11 +98,14 @@ func validHostKeyCheck(v string) bool {
 	return false
 }
 
-// validateTarget checks one entry of the targets map.
+// validateTarget checks one entry of the targets map. seen holds the
+// known_hosts checks already done for this lane.
 func (r *SSHRelayConfig) validateTarget(
 	lane, key string,
 	t *SSHRelayTarget,
 	listenerCaps []codecssh.Capability,
+	onHost bool,
+	seen map[knownHostsCheck]bool,
 ) []string {
 	var problems []string
 	p := func(format string, args ...any) {
@@ -118,7 +136,7 @@ func (r *SSHRelayConfig) validateTarget(
 			"subjects use their own key")
 	}
 
-	if hasKey {
+	if onHost && hasKey {
 		problems = append(problems, checkPrivateKey(lane, key, t.PrivateKey)...)
 	}
 
@@ -133,7 +151,8 @@ func (r *SSHRelayConfig) validateTarget(
 	if t.HostKeyCheck != "" && !validHostKeyCheck(t.HostKeyCheck) {
 		p("host_key_check is %q; write %s, %s or %s", t.HostKeyCheck,
 			codecssh.HostKeyStrict, codecssh.HostKeyAcceptNew, codecssh.HostKeyOff)
-	} else if path := firstNonEmpty(t.KnownHosts, r.KnownHosts); path != "" {
+	} else if path := firstNonEmpty(t.KnownHosts, r.KnownHosts); onHost && path != "" && !seen[knownHostsCheck{path, mode}] {
+		seen[knownHostsCheck{path, mode}] = true
 		if err := codecssh.ValidateKnownHosts(path, mode); err != nil {
 			p("known_hosts %s: %v", path, err)
 		}
@@ -337,7 +356,7 @@ func buildSSHRelay(lane string, sc *SSHConfig, log *slog.Logger) (*sshRelay, err
 	// Calling validate rather than repeating those three is what stops the
 	// two paths drifting apart again. The cost is one extra pass over the
 	// files at startup.
-	if problems := rc.validate(lane, sc.resolveCapabilities()); len(problems) > 0 {
+	if problems := rc.validate(lane, sc.resolveCapabilities(), true); len(problems) > 0 {
 		return nil, errors.New(problems[0])
 	}
 

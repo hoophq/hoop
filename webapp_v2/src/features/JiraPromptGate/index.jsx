@@ -49,7 +49,8 @@ function Loading() {
 
 /**
  * The Jira prompt gate: the template's prompts and CMDB fields, as a modal.
- * Open it only when useJiraPromptStore's load() answered `needed`.
+ * Open it when useJiraPromptStore's load() answered `needed`, or while it reads
+ * a found template: the loading modal then has no way out, as in CLJS.
  * onSubmit gets the request body part ({ jira_fields }); Cancel, Escape and
  * a click outside call onCancel and send nothing.
  */
@@ -79,6 +80,8 @@ export default function JiraPromptGate({ opened, onSubmit, onCancel, zIndex }) {
       title={TITLES[status]}
       size="lg"
       closeOnClickOutside={status !== GATE_STATUS.LOADING}
+      closeOnEscape={status !== GATE_STATUS.LOADING}
+      withCloseButton={status !== GATE_STATUS.LOADING}
       zIndex={zIndex}
     >
       {status === GATE_STATUS.READY && <PromptForm onSubmit={onSubmit} onCancel={cancel} />}

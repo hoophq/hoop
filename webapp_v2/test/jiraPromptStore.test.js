@@ -6,7 +6,7 @@ const api = { get: vi.fn() }
 vi.mock('@/services/api', () => ({ default: api }))
 vi.mock('@/stores/useAuthStore', () => ({ useAuthStore: { subscribe: vi.fn() } }))
 
-const { useJiraPromptStore, GATE_STATUS } = await import('@/stores/useJiraPromptStore')
+const { useJiraPromptStore, GATE_STATUS, loadingTemplateOf } = await import('@/stores/useJiraPromptStore')
 const { promptOptions } = await import('@/features/JiraPromptGate/jiraFields')
 
 const ok = (data) => Promise.resolve({ data })
@@ -95,6 +95,45 @@ describe('load: is the gate needed?', () => {
     handlers.integration = () => ok(null)
     await expect(state().load('pg')).resolves.toEqual({ needed: false, fields: {} })
     expect(templateCalls()).toHaveLength(0)
+    expect(state().templateFound).toBe(false)
+  })
+
+  // R70/R83: the runner shows the loading modal only once both are known.
+  it('templateFound is set before the template is read, and only with the integration on', async () => {
+    seed({ prompts: [prompt('customfield_1', 'text')] })
+    let foundWhileReading
+    handlers.template = (id) => {
+      foundWhileReading = state().templateFound
+      return ok({ id, prompt_types: { items: [prompt('customfield_1', 'text')] }, cmdb_types: { items: [] } })
+    }
+    await state().load('pg')
+    expect(foundWhileReading).toBe(true)
+    handlers.connection = (name) => ok({ name, jira_issue_template_id: '' })
+    await state().load('pg')
+    expect(state().templateFound).toBe(false)
+  })
+
+  it('loadingTemplateOf holds for its owner only, while the template is read, and not after abandon()', async () => {
+    seed({ prompts: [prompt('customfield_1', 'text')] })
+    const runbooks = loadingTemplateOf('runbooks')
+    const other = loadingTemplateOf('rerun')
+    const template = { prompt_types: { items: [prompt('customfield_1', 'text')] }, cmdb_types: { items: [] } }
+    let release
+    handlers.template = (id) => new Promise((resolve) => (release = () => resolve({ data: { id, ...template } })))
+
+    const first = state().load('pg', 'runbooks')
+    await vi.waitFor(() => expect(runbooks(state())).toBe(true))
+    expect(other(state())).toBe(false)
+    release()
+    await expect(first).resolves.toEqual({ needed: true })
+    expect(runbooks(state())).toBe(false)
+
+    const second = state().load('pg', 'runbooks')
+    await vi.waitFor(() => expect(runbooks(state())).toBe(true))
+    state().abandon()
+    expect(runbooks(state())).toBe(false)
+    release()
+    await expect(second).resolves.toBeNull()
   })
 
   it('a template with only mapping rules: run now, nothing to add', async () => {

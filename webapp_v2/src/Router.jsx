@@ -50,6 +50,7 @@ import EventRoutingForm from '@/pages/EventRouting/Form'
 import EventRoutingDetail from '@/pages/EventRouting/Detail'
 import DataMasking from '@/pages/Features/DataMasking'
 import DataMaskingForm from '@/pages/Features/DataMasking/Create/DataMaskingForm'
+import DataMaskingNew from '@/pages/Features/DataMasking/Gallery'
 import AccessControl from '@/pages/Features/AccessControl'
 import AccessControlForm from '@/pages/Features/AccessControl/Create'
 import AccessRequest from '@/pages/Features/AccessRequest'
@@ -72,12 +73,15 @@ import GatewaySlack from '@/pages/Integrations/Slack/GatewaySlack'
 import IntegrationsWebhooks from '@/pages/Integrations/Webhooks'
 import AwsConnect from '@/pages/Integrations/AwsConnect'
 import AwsConnectSetup from '@/pages/Integrations/AwsConnect/Setup'
+import IntegrationsAuthentication from '@/pages/Integrations/Authentication'
 import ComplianceReport from '@/pages/ComplianceReport'
 import Reviews from '@/pages/Reviews'
 import Sessions from '@/pages/Sessions'
 import SessionsFiltered from '@/pages/Sessions/Filtered'
 import Workflow from '@/pages/Workflows'
 import BySessionsFlag from '@/modes/BySessionsFlag'
+import Runbooks from '@/pages/Runbooks'
+import ByRunbooksFlag from '@/modes/ByRunbooksFlag'
 import Sidecars from '@/pages/Sidecars'
 import SidecarSetup from '@/pages/Sidecars/Setup'
 import SidecarLogin from '@/pages/Sidecars/Login'
@@ -222,6 +226,19 @@ function Router() {
             react={
               <Page>
                 <Workflow />
+              </Page>
+            }
+            cljs={CatchAll}
+          />
+        }
+      />
+      <Route
+        path="/runbooks"
+        element={
+          <ByRunbooksFlag
+            react={
+              <Page licenseFeature="runbooks">
+                <Runbooks />
               </Page>
             }
             cljs={CatchAll}
@@ -514,7 +531,7 @@ function Router() {
         path="/features/data-masking/new"
         element={
           <Page adminOnly licenseFeature="data-masking">
-            <DataMaskingForm />
+            <DataMaskingNew />
           </Page>
         }
       />
@@ -785,6 +802,14 @@ function Router() {
         element={
           <Page adminOnly licenseFeature="resource-discovery">
             <AwsConnectSetup mode="create" />
+          </Page>
+        }
+      />
+      <Route
+        path="/integrations/authentication"
+        element={
+          <Page adminOnly selfhostedOnly>
+            <IntegrationsAuthentication />
           </Page>
         }
       />

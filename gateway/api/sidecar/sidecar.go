@@ -111,10 +111,14 @@ func refuseOverCap(c *gin.Context, orgID string, cfg daemon.Config) bool {
 // rule: composition answers an error, and every rule on every other lane stops
 // being delivered with it. The sidecar keeps its last good document and goes
 // on looking healthy while an admin edits rules that no longer reach it.
-func writeSidecarConfiguration(db *gorm.DB, licenseData json.RawMessage, write func(tx *gorm.DB) (*models.Sidecar, error)) (*models.Sidecar, error) {
+//
+// write locks the sidecar row and writes the document; rules then changes the
+// rule bindings of the sidecar it returned, after its mirrors: the lock order
+// (services.maskLockTx) puts the mirrors before the default and mask locks.
+func writeSidecarConfiguration(db *gorm.DB, licenseData json.RawMessage, write func(tx *gorm.DB) (*models.Sidecar, sidecarRules, error)) (*models.Sidecar, error) {
 	var item *models.Sidecar
 	err := db.Transaction(func(tx *gorm.DB) error {
-		sc, err := write(tx)
+		sc, rules, err := write(tx)
 		if err != nil {
 			return err
 		}
@@ -125,6 +129,15 @@ func writeSidecarConfiguration(db *gorm.DB, licenseData json.RawMessage, write f
 			return err
 		}
 		if err := services.CheckSidecarConfigurationLimits(daemon.Config(sc.Configuration), licenseData); err != nil {
+			return err
+		}
+		// The mirrors come first in the lock order, but their error comes
+		// last: a binding error outranks it. The savepoint keeps the
+		// transaction usable for the checks after a mirror error.
+		mirrorErr := tx.Transaction(func(tx *gorm.DB) error {
+			return services.SyncSidecarListenerConnectionsTx(tx, sc)
+		})
+		if err := rules(tx, sc); err != nil {
 			return err
 		}
 		if err := services.ValidateSidecarBindingsForConfiguration(tx, sc); err != nil {
@@ -144,15 +157,25 @@ func writeSidecarConfiguration(db *gorm.DB, licenseData json.RawMessage, write f
 		if err := models.PruneSidecarSlackChannels(tx, sc.OrgID, sc.ID, names); err != nil {
 			return err
 		}
-		// After the checks: a write they refuse never touches connections,
-		// and a binding error outranks a mirror error.
-		if err := services.SyncSidecarListenerConnectionsTx(tx, sc); err != nil {
-			return err
+		if mirrorErr != nil {
+			return mirrorErr
 		}
 		item = sc
 		return nil
 	})
 	return item, err
+}
+
+// sidecarRules changes the rule bindings of a sidecar after its document and
+// mirrors are written: the defaults of its new lanes, or the owner switch.
+type sidecarRules func(tx *gorm.DB, sc *models.Sidecar) error
+
+// bindDefaults is the sidecarRules of an edit: a listener it added gets its
+// protocol's defaults.
+func bindDefaults(prev *models.SidecarConfiguration, licenseData json.RawMessage) sidecarRules {
+	return func(tx *gorm.DB, sc *models.Sidecar) error {
+		return services.BindDefaultsTx(tx, sc, prev, licenseData)
+	}
 }
 
 // answerSidecarWrite maps what writeSidecarConfiguration refused onto a status.
@@ -281,12 +304,14 @@ func Post(c *gin.Context) {
 		return
 	}
 	err = models.DB.Transaction(func(tx *gorm.DB) error {
+		// The row and its mirrors, then the defaults: the lock order
+		// (services.maskLockTx).
 		if err := services.CreateSidecarWithinSeats(tx, sidecar); err != nil {
 			return err
 		}
 		// Every listener of a new sidecar is new: each gets its protocol's
-		// default guardrail.
-		return services.BindDefaultGuardrailsTx(tx, sidecar, nil, licenseData)
+		// default guardrail and mask rule.
+		return services.BindDefaultsTx(tx, sidecar, nil, licenseData)
 	})
 	switch {
 	case err == nil:
@@ -495,26 +520,25 @@ func Put(c *gin.Context) {
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed reading the organization license")
 		return
 	}
-	item, err := writeSidecarConfiguration(models.DB, licenseData, func(tx *gorm.DB) (*models.Sidecar, error) {
+	item, err := writeSidecarConfiguration(models.DB, licenseData, func(tx *gorm.DB) (*models.Sidecar, sidecarRules, error) {
 		// Locked, so two owner switches cannot both read the old mode and
 		// each skip the half of the switch the other one did.
 		current, err := models.GetSidecarByNameOrIDForUpdate(tx, ctx.OrgID, c.Param("nameOrID"))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// The owner switch deletes rules and resets documents, which a full
 		// replace would do without saying so. PATCH does it and reports it.
 		if usesConfigFile(current.Configuration) != usesConfigFile(models.SidecarConfiguration(cfg)) {
-			return nil, errSwitchNeedsPatch
+			return nil, nil, errSwitchNeedsPatch
 		}
 		sc, err := models.UpdateSidecarConfiguration(tx, ctx.OrgID,
 			c.Param("nameOrID"), models.SidecarConfiguration(cfg))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		// A listener this write added gets its protocol's default guardrail.
-		before := services.ListenerProtocols(current.Configuration)
-		return sc, services.BindDefaultGuardrailsTx(tx, sc, before, licenseData)
+		// A listener this write added gets its protocol's defaults.
+		return sc, bindDefaults(&current.Configuration, licenseData), nil
 	})
 	if err != nil {
 		answerSidecarWrite(c, err)
@@ -574,37 +598,37 @@ func Patch(c *gin.Context) {
 	// reading the stored document first and racing another writer between the
 	// read and the write.
 	var detached *openapi.SidecarDetachedRules
-	item, err := writeSidecarConfiguration(models.DB, licenseData, func(tx *gorm.DB) (*models.Sidecar, error) {
+	item, err := writeSidecarConfiguration(models.DB, licenseData, func(tx *gorm.DB) (*models.Sidecar, sidecarRules, error) {
 		// Locked, so two owner switches cannot both read the old mode and
 		// each skip the half of the switch the other one did.
 		current, err := models.GetSidecarByNameOrIDForUpdate(tx, ctx.OrgID, c.Param("nameOrID"))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		sc, err := models.PatchSidecarConfiguration(tx, ctx.OrgID, c.Param("nameOrID"), merge, removeLoadFromDisk)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		wasFile, isFile := usesConfigFile(current.Configuration), usesConfigFile(sc.Configuration)
 		if wasFile == isFile {
-			// A listener this patch added gets its protocol's default guardrail.
-			before := services.ListenerProtocols(current.Configuration)
-			return sc, services.BindDefaultGuardrailsTx(tx, sc, before, licenseData)
+			// A listener this patch added gets its protocol's defaults.
+			return sc, bindDefaults(&current.Configuration, licenseData), nil
 		}
 		// A switch of owner. The control-plane rules of this sidecar go: to
 		// the config file, they would no longer apply; from it, the file is
-		// imported again and brings its own.
-		out, err := services.DetachSidecarRulesTx(tx, ctx.OrgID, sc.ID)
-		if err != nil {
-			return nil, err
+		// imported again and brings its own. They go after the mirrors,
+		// under the mask lock (services.maskLockTx).
+		detach := func(tx *gorm.DB, sc *models.Sidecar) error {
+			out, err := services.DetachSidecarRulesTx(tx, ctx.OrgID, sc.ID)
+			detached = toDetachedRules(out)
+			return err
 		}
-		detached = toDetachedRules(out)
 		if isFile {
-			return sc, nil
+			return sc, detach, nil
 		}
 		reset, err := models.ResetSidecarConfigurationTx(tx, ctx.OrgID, sc.ID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// The admin's move: the config file the sidecar reported becomes
 		// the plane's document now, and the next heartbeat serves it. A
@@ -613,15 +637,25 @@ func Patch(c *gin.Context) {
 		// the move: the push would carry the same file and be refused too.
 		report, err := storedReport(current)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if report == nil {
-			return reset, nil
+			return reset, detach, nil
 		}
 		if err := services.CheckSidecarConfigurationLimits(*report, licenseData); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return adoptConfigurationTx(tx, ctx.OrgID, sc.ID, current.Name, *report, licenseData)
+		adopted, err := services.AdoptSidecarDocumentTx(tx, ctx.OrgID, sc.ID, current.Name, *report)
+		if err != nil {
+			return nil, nil, err
+		}
+		// Each rule of the file becomes a rule item on its feature page,
+		// bound to the listeners that ran it, once the old ones are gone.
+		return adopted, func(tx *gorm.DB, sc *models.Sidecar) error {
+			out, err := services.ImportSidecarFileRulesTx(tx, sc, *report, licenseData, true)
+			detached = toDetachedRules(out)
+			return err
+		}, nil
 	})
 	if err != nil {
 		answerSidecarWrite(c, err)
@@ -983,7 +1017,12 @@ func ImportConfiguration(c *gin.Context) {
 	var item *models.Sidecar
 	var invalid services.ErrImportedRuleInvalid
 	err = models.DB.Transaction(func(tx *gorm.DB) error {
-		item, err = adoptConfigurationTx(tx, sidecar.OrgID, sidecar.ID, sidecar.Name, cfg, licenseData)
+		// Locked first, in the lock order (services.maskLockTx): a mask rule
+		// write that binds this sidecar waits for the import.
+		if _, err := models.GetSidecarByNameOrIDForUpdate(tx, sidecar.OrgID, sidecar.ID); err != nil {
+			return err
+		}
+		item, err = services.AdoptSidecarFileTx(tx, sidecar.OrgID, sidecar.ID, sidecar.Name, cfg, licenseData)
 		return err
 	})
 	var unmirrored services.ErrSidecarListenerInvalid
@@ -1006,56 +1045,6 @@ func ImportConfiguration(c *gin.Context) {
 	default:
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed importing sidecar configuration")
 	}
-}
-
-// adoptConfigurationTx makes a sidecar's config file the plane-owned
-// configuration: the import of a build that pushed it, or the admin's move of
-// the file a sidecar reported. The caller checked the caps.
-//
-// Each rule of the file becomes a rule item on its feature page, bound to the
-// listeners that ran it. The row keeps the rest; composition folds the items
-// back, so the served document enforces what the file did. Every listener of
-// the file is new to the plane, so a lane with no guardrail also gets its
-// protocol's default (services.BindDefaultGuardrailsTx). The names are
-// picked inside the transaction that writes them, so a writer racing the
-// adoption meets a unique key and not a stale check.
-func adoptConfigurationTx(tx *gorm.DB, orgID, sidecarID, sidecarName string, cfg daemon.Config, licenseData json.RawMessage) (*models.Sidecar, error) {
-	cfg.License = ""
-	// The flag is recorded explicitly off: the plane owns this document.
-	planeOwned := false
-	cfg.LoadFromDisk = &planeOwned
-	stripped, rules, err := services.SplitSidecarConfiguration(sidecarName, cfg,
-		services.ImportedRuleNameTaken(tx, orgID))
-	var check services.ErrImportedRuleNameCheck
-	if errors.As(err, &check) {
-		return nil, err
-	}
-	if err != nil {
-		return nil, services.ErrImportedRuleInvalid{Err: err}
-	}
-	item, err := models.AdoptSidecarConfiguration(tx, orgID, sidecarID, models.SidecarConfiguration(stripped))
-	if err != nil {
-		return nil, err
-	}
-	// Mirrors before rules: a rule binds to a mirror once the bindings move
-	// to connections.
-	if err := services.SyncSidecarListenerConnectionsTx(tx, item); err != nil {
-		return nil, err
-	}
-	if err := services.ImportSidecarRulesTx(tx, orgID, sidecarID, rules); err != nil {
-		return nil, err
-	}
-	// Every listener is new to the plane: one with no guardrail of its own
-	// gets its protocol's default, as one added in the web app does.
-	if err := services.BindDefaultGuardrailsTx(tx, item, nil, licenseData); err != nil {
-		return nil, err
-	}
-	// The plane runs the document now and the sidecar stops reporting its
-	// file, so a kept report would read as a second configuration.
-	if err := models.ClearSidecarReportedConfigurationTx(tx, sidecarID); err != nil {
-		return nil, err
-	}
-	return item, nil
 }
 
 // storedReport is the config file a sidecar last reported, nil when it never

@@ -1022,6 +1022,8 @@ func (ac *analyzerDeps) resourceCheckLog(name string) func(analyzer.ResourceChec
 			log.Info("resource check cancelled", append(attrs, "tables_error", ev.TablesErr, "plan_error", ev.PlanErr)...)
 		case ev.Err != nil:
 			log.Info("resource check failed; classified without it", append(attrs, "error", ev.Err.Error())...)
+		case ev.Refused:
+			log.Debug("resource check skipped; no plan", append(attrs, "plan_error", ev.PlanErr)...)
 		case ev.TablesErr != "" || ev.PlanErr != "":
 			log.Info("resource check incomplete", append(attrs, "tables_error", ev.TablesErr, "plan_error", ev.PlanErr)...)
 		default:

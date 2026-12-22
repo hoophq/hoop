@@ -1,15 +1,13 @@
 import { create } from 'zustand'
 import { agentsService } from '@/services/agents'
-import { aiSessionAnalyzerService } from '@/services/aiSessionAnalyzer'
 import { attributesService } from '@/services/attributes'
 import { connectionsService } from '@/services/connections'
-import { dataMaskingService } from '@/services/dataMasking'
 import { federationService } from '@/services/federation'
-import { guardrailsService } from '@/services/guardrails'
 import { protectionProfilesService } from '@/services/protectionProfiles'
 import { resourcesService } from '@/services/resources'
 import { CONNECTION_METHODS } from '@/utils/connectionPolicy'
 import { showSnackbar } from '@/utils/snackbar'
+import { fetchActivationLists } from '@/features/ActivationJourney/lists'
 import { SOURCES } from '@/pages/Roles/Configure/utils/secretsCodec'
 import { buildFederationConfig } from '@/pages/Roles/Configure/utils/federation'
 import { setupConfigForResource } from './catalog'
@@ -470,15 +468,11 @@ export const useResourceSetupStore = create((set, get) => {
       const current = latest('activation')
       set({ activation: null })
       const names = get().createdRoles.map((role) => role.name)
-      const [guardrails, masking, analyzer, provider, ...roles] = await Promise.allSettled([
-        guardrailsService.list(),
-        dataMaskingService.list(),
-        aiSessionAnalyzerService.listRules(),
-        aiSessionAnalyzerService.getProvider(),
-        ...names.map((name) => connectionsService.list({ name, page: 1, page_size: 1 })),
+      const [base, roles] = await Promise.all([
+        fetchActivationLists(),
+        Promise.allSettled(names.map((name) => connectionsService.list({ name, page: 1, page_size: 1 }))),
       ])
       if (!current()) return
-      const value = (result, pick) => (result.status === 'fulfilled' ? pick(result.value.data) ?? [] : [])
       roles.forEach((result, i) => {
         if (result.status === 'rejected') {
           showSnackbar({ level: 'error', text: `Failed to fetch role: ${names[i]}` })
@@ -486,12 +480,7 @@ export const useResourceSetupStore = create((set, get) => {
       })
       set({
         activation: {
-          lists: {
-            guardrails: value(guardrails, (data) => data),
-            masking: value(masking, (data) => data),
-            'ai-analyzer': value(analyzer, (data) => data?.data),
-          },
-          providerOk: provider.status === 'fulfilled',
+          ...base,
           roles: roles
             .filter((result) => result.status === 'fulfilled')
             .map((result) => result.value.data?.data?.[0])

@@ -1,10 +1,12 @@
 import { List, Stack, Text, Title } from '@mantine/core'
 import { catalogProtocolLabel, describeTemplate } from './catalog'
+import { useAgentsEnabled } from '@/modes/agents'
 import { TemplateBadges } from './GuardrailGallery'
 
 // What a template does and why, in words. The actions that apply it are the
 // caller's: the Guardrails page and the sidecar dialog add it differently.
 export default function TemplateDetail({ template, added }) {
+  const agents = useAgentsEnabled()
   const rules = describeTemplate(template)
   return (
     <Stack gap="lg">
@@ -24,6 +26,11 @@ export default function TemplateDetail({ template, added }) {
         {!template.sidecar && (
           <Text size="sm" c="dimmed">
             Agents only: a sidecar cannot run this template.
+          </Text>
+        )}
+        {agents && !template.agent && (
+          <Text size="sm" c="dimmed">
+            Sidecars only: an agent cannot run this template.
           </Text>
         )}
         {template.default && (

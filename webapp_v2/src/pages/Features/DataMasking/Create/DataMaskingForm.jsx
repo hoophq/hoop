@@ -8,7 +8,9 @@ import EnterpriseBanner from '@/components/EnterpriseBanner'
 import Modal from '@/components/Modal'
 import PageLoader from '@/components/PageLoader'
 import { PAGE_PADDING } from '@/layout/PageLayout'
+import { findTemplate as findCatalogTemplate, templateToRule } from '@/features/MaskingCatalog/catalog'
 import { useUserStore } from '@/stores/useUserStore'
+import { decodeTargets } from '@/utils/ruleTargets'
 import { useDataMaskingStore } from '../store'
 import { clampRuleToFreePlan, findMaskingTemplate } from '../templates'
 import DataMaskingFields from './DataMaskingFields'
@@ -120,10 +122,20 @@ export default function DataMaskingForm() {
   // is the source of truth, so a refresh re-seeds the same template. The free
   // plan clamps the template to its one-entity-per-rule limit.
   const [searchParams] = useSearchParams()
-  const template = isEdit ? null : findMaskingTemplate(searchParams.get('template'))
+  // A sidecar catalog template (sidecar/masking/templates.json) seeds only the
+  // sidecar half, which the free plan's per-entity limit does not cover.
+  const catalogTemplate = isEdit ? null : findCatalogTemplate(searchParams.get('template'))
+  const template = isEdit || catalogTemplate ? null : findMaskingTemplate(searchParams.get('template'))
   const templateConnectionIds = (searchParams.get('connections') ?? '').split(',').filter(Boolean)
   const seededRule = template ? { ...template.rule, connection_ids: templateConnectionIds } : null
-  const templateRule = seededRule && isFreeLicense ? clampRuleToFreePlan(seededRule) : seededRule
+  const templateRule = catalogTemplate
+    ? templateToRule(catalogTemplate, {
+        connection_ids: templateConnectionIds,
+        sidecar_targets: decodeTargets(searchParams.get('targets')),
+      })
+    : seededRule && isFreeLicense
+      ? clampRuleToFreePlan(seededRule)
+      : seededRule
 
   const active = useDataMaskingStore((s) => s.active)
   const activeStatus = useDataMaskingStore((s) => s.activeStatus)
@@ -146,7 +158,7 @@ export default function DataMaskingForm() {
 
   return (
     <FormFields
-      key={isEdit ? (active?.id ?? id) : template ? `template-${template.id}` : 'new'}
+      key={isEdit ? (active?.id ?? id) : (catalogTemplate ?? template) ? `template-${(catalogTemplate ?? template).id}` : 'new'}
       rule={isEdit ? active : templateRule}
       id={id}
       isEdit={isEdit}

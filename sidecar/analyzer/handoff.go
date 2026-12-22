@@ -276,6 +276,13 @@ func (e *Evaluator) handoff(ctx context.Context, stmt inspect.Statement, ec *pol
 		}
 		return d
 	}
+	if r := c.res.refusal; r != nil {
+		d := handoffDecision{action: h.failSafe(), reason: handoffRefused, cause: r}
+		if rl != nil {
+			d.rules = failedRules(rulesRefused, r)
+		}
+		return d
+	}
 	// Before the cache: a decision on the shape must not reach a statement
 	// the agent could not have read in full.
 	if reason := e.incompleteFor(stmt, "hand-off agent"); reason != "" {
@@ -445,20 +452,21 @@ func (e *Evaluator) resolveHandoff(stmt inspect.Statement, ec *policy.EvalContex
 		return hold(d.pin)
 	}
 	msg := e.denyMessage(c)
-	if d.cause != nil {
-		v := e.deny(notes, msg+": "+d.reason+", so the statement is blocked")
-		v.Err = d.cause
-		v.Detail = e.blockDetail(c)
-		return v
+	suffix := ": " + d.reason + ", so the statement is blocked"
+	if d.cause == nil {
+		const blocked = "the hand-off agent blocked the statement"
+		suffix = ": " + blocked
+		room := maxDenialBytes - len(msg+": "+blocked+": ")
+		if q := rejectionReason(reason, min(maxReasonBytes, room)); q != "" {
+			suffix = ": " + blocked + ": " + q
+		}
 	}
-	const blocked = "the hand-off agent blocked the statement"
-	denial := blocked
-	room := maxDenialBytes - len(msg+": "+blocked+": ")
-	if q := rejectionReason(reason, min(maxReasonBytes, room)); q != "" {
-		denial = blocked + ": " + q
-	}
-	v := e.deny(notes, msg+": "+denial)
+	v := e.deny(notes, msg+suffix)
+	v.Err = d.cause
 	v.Detail = e.blockDetail(c)
+	if r := e.redactedDenyMessage(c); r != "" {
+		v.RedactedMessage = r + suffix
+	}
 	return v
 }
 

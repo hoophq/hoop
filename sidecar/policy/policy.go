@@ -52,6 +52,11 @@ type Verdict struct {
 	// trail never records it.
 	Detail string
 
+	// RedactedMessage replaces Message in a sink that redacts statements,
+	// because Message is model text that can quote a value. Empty keeps
+	// Message.
+	RedactedMessage string
+
 	// Rule identifies which rule produced a denial, for audit correlation.
 	// Empty on allow.
 	Rule string
@@ -88,6 +93,12 @@ type Verdict struct {
 	// it is set only when Review.Reserved: the gate settles that approval
 	// once the upstream answers. Nil on every other verdict.
 	Review *Review
+
+	// Credential is the pool entry an OPA decision named beside allow, for
+	// a lane that asks its policy which upstream credential a login gets.
+	// Set only on an allow from OPA; every other evaluator leaves it empty
+	// and only a caller that asked reads it.
+	Credential string
 }
 
 // Review is the review a denied statement waits on, or the one that ended
@@ -238,6 +249,11 @@ type EvalContext struct {
 	// nothing itself, it is measured from outside.
 	Telemetry telemetry.StageRecorder
 
+	// DecisionRequired names a producer that deferred a statement its own
+	// lane denies on failure. The decide phase then forwards it only on an
+	// explicit decision, whatever its fail_open says.
+	DecisionRequired string
+
 	// ResourceCheck is nil when the lane's codec has no check.
 	ResourceCheck ResourceChecker
 
@@ -317,9 +333,8 @@ type Finding struct {
 	// Status is one of the Finding* constants. Always set.
 	Status string `json:"status"`
 
-	// Reason narrows a non-ok Status where the producer has something
-	// useful to say: which budget, which limit. Free text for a human,
-	// never load-bearing for a policy.
+	// Reason narrows a Status with a token from the producer's documented
+	// set: which budget, which limit, or model_refused. A policy may match it.
 	//
 	// NOT omitempty, deliberately. An undefined reference makes the whole
 	// Rego rule undefined, so `sprintf("...", [f.reason])` inside a

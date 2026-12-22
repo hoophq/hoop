@@ -4,15 +4,18 @@ import { protocolLabel } from '@/pages/Sidecars/schema'
 // sidecar/guardrails/templates.json: the guardrail templates Hoop recommends,
 // one default per sidecar protocol. The control plane binds the default to a
 // new listener and the TUI writes it into a new config file, from the same
-// file, so what this gallery calls "Default" is what a new sidecar gets.
+// file. The gallery does not tag the default: a tag says what a template
+// protects against (purpose) or which compliance framework it serves.
 //
 // A template carries a `sidecar` half (the rules a listener runs) and an
 // `agent` half (input and output rules a gateway agent runs), or both.
 
 export const FRAMEWORKS = catalog.frameworks
+export const PURPOSES = catalog.purposes
 export const TEMPLATES = catalog.templates
 
 export const frameworkLabel = (id) => FRAMEWORKS.find((f) => f.id === id)?.label ?? id
+export const purposeLabel = (id) => PURPOSES.find((p) => p.id === id)?.label ?? id
 
 // Agent connection subtypes whose catalog key is the sidecar protocol's name.
 const PROTOCOL_OF_SUBTYPE = { oracledb: 'oracle', 'web-application': 'http' }
@@ -59,15 +62,17 @@ export function catalogProtocols(templates) {
   return seen
 }
 
-// search matches title, summary and protocol; protocols and frameworks are
-// OR within a list and AND across the two.
-export function filterTemplates(templates, { search = '', protocols = [], frameworks = [] }) {
+// search matches title, summary, protocol and the tags; protocols, purposes
+// and frameworks are OR within a list and AND across them.
+export function filterTemplates(templates, { search = '', protocols = [], purposes = [], frameworks = [] }) {
   const q = search.trim().toLowerCase()
   return templates.filter((t) => {
     if (protocols.length > 0 && !t.protocols.some((p) => protocols.includes(p))) return false
+    if (purposes.length > 0 && !purposes.includes(t.purpose)) return false
     if (frameworks.length > 0 && !(t.compliance ?? []).some((f) => frameworks.includes(f))) return false
     if (!q) return true
-    const text = [t.title, t.summary, t.why, ...t.protocols.map(catalogProtocolLabel)].join(' ').toLowerCase()
+    const tags = [purposeLabel(t.purpose), ...(t.compliance ?? []).map(frameworkLabel)]
+    const text = [t.title, t.summary, t.why, ...tags, ...t.protocols.map(catalogProtocolLabel)].join(' ').toLowerCase()
     return text.includes(q)
   })
 }

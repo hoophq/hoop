@@ -145,6 +145,13 @@ var catalog = map[string]Flag{
 		Stability:   StabilityExperimental,
 		Components:  []Component{ComponentGateway},
 	},
+	"experimental.sidecar_default_masking": {
+		Name:        "experimental.sidecar_default_masking",
+		Description: "Bind Hoop's default data masking rule (emails, phone numbers, cards, bank accounts and credentials) to each new sidecar listener. When off, new listeners get no mask rule; listeners that already have the default keep it.",
+		Default:     true,
+		Stability:   StabilityExperimental,
+		Components:  []Component{ComponentGateway},
+	},
 	"experimental.sidecar_stream_chunks": {
 		Name:        "experimental.sidecar_stream_chunks",
 		Description: "Write each batch of sidecar session events as a new row instead of rewriting the whole session stream, so a batch takes the same time at the end of a long session as at its start. When off, new sessions rewrite the stream on each batch; a session that already has rows keeps writing rows, so its entries stay in order. Session pages and downloads read both layouts.",
@@ -205,6 +212,13 @@ var catalog = map[string]Flag{
 		Name:        "experimental.sessions_react",
 		Description: "Show the sessions list and the session details in the new web app, wherever they open: the Web Terminal, Runbooks, the sessions list, a /sessions/<id> link and the workflow cards. The list shows the source and the verdict of each session. When off, the previous sessions list and session details show.",
 		Default:     true,
+		Stability:   StabilityExperimental,
+		Components:  []Component{ComponentGateway},
+	},
+	"experimental.new_runbooks_runner": {
+		Name:        "experimental.new_runbooks_runner",
+		Description: "Show the Runbooks runner and Parallel Mode in the new web app. The runner lists the runbooks of each repository, runs one on a resource role or on many at once with Parallel Mode, and opens the session details in the new web app. When off, the previous runner shows.",
+		Default:     false,
 		Stability:   StabilityExperimental,
 		Components:  []Component{ComponentGateway},
 	},

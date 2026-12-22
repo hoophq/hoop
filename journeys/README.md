@@ -50,3 +50,4 @@ Each invariant, and the test that holds it.
 |---|---|
 | Sidecar with AI Analyzer: from zero to the first verdict | [sidecar-with-ai-analyzer.md](sidecar-with-ai-analyzer.md) |
 | Sidecar default guardrails: from a new listener to a protected lane | [sidecar-default-guardrails.md](sidecar-default-guardrails.md) |
+| Sidecar default data masking: from a new listener to masked results | [sidecar-default-data-masking.md](sidecar-default-data-masking.md) |
