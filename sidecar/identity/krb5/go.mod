@@ -8,7 +8,7 @@ go 1.26.12
 
 require (
 	github.com/hoophq/hoop/sidecar v0.0.0
-	github.com/hoophq/libhoop v0.0.0-20261218133859-403123ddd137
+	github.com/hoophq/libhoop v0.0.0-20261222191329-207a707ba212
 	github.com/jcmturner/gofork v1.7.6
 	github.com/jcmturner/gokrb5/v8 v8.4.4
 )
