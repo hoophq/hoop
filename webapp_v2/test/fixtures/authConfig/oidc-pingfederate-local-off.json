@@ -1,0 +1,18 @@
+{
+  "auth_method": "oidc",
+  "admin_role_name": "admin",
+  "auditor_role_name": "auditor",
+  "webapp_users_management_status": "inactive",
+  "provider_name": "pingfederate",
+  "oidc_config": {
+    "client_secret": "client-s3cret",
+    "client_id": "hoop-client",
+    "audience": null,
+    "groups_claim": "groups",
+    "issuer_url": "https://ping.example.com",
+    "scopes": [
+      "groups"
+    ]
+  },
+  "saml_config": null
+}
