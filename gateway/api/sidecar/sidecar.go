@@ -60,6 +60,18 @@ func configRevision(body []byte) string {
 func recordHandshake(sc *models.Sidecar, req openapi.SidecarHandshakeRequest, servedRevision string, capabilities []string) {
 	firstCheckIn, err := models.RecordSidecarHandshake(models.DB, sc.ID,
 		req.Version, req.AppliedRevision, req.LastOutcome, req.LastError, servedRevision, capabilities)
+	afterHandshake(sc, firstCheckIn, err)
+}
+
+// recordHeldHandshake is recordHandshake for a handshake answered 503 because
+// every listener waits for a required rule: the sidecar runs, so it is
+// recently seen, but nothing was served (RecordSidecarHeldHandshake).
+func recordHeldHandshake(sc *models.Sidecar, req openapi.SidecarHandshakeRequest, capabilities []string) {
+	firstCheckIn, err := models.RecordSidecarHeldHandshake(models.DB, sc.ID, req.Version, capabilities)
+	afterHandshake(sc, firstCheckIn, err)
+}
+
+func afterHandshake(sc *models.Sidecar, firstCheckIn bool, err error) {
 	if err != nil {
 		log.With("sidecar", sc.ID).Warnf("failed recording the sidecar handshake, reason=%v", err)
 		return
@@ -747,7 +759,7 @@ func usesConfigFile(cfg models.SidecarConfiguration) bool {
 // Sidecar Handshake
 //
 //	@Summary		Sidecar Handshake
-//	@Description	Authenticated with the hoop-sidecar-token or the hoop-sidecar-identity header, never both. Records the reported version and returns the configuration the sidecar must serve. A sidecar whose stored configuration sets load_from_disk receives only that flag and its license, and runs its own config file. A sidecar that sends local_configuration while no configuration is stored gets that answer too: the control plane stores the report and adopts it only when an admin sends load_from_disk false. Otherwise it answers 412 while no configuration with listeners is assigned, recording nothing: a sidecar that cannot run must not show up as recently seen. Answers 422 when the configuration uses a feature the hoop-sidecar-capabilities header does not list. A listener not served before, with a required rule not bound to it, is left out; answers 503 while that holds every listener. The answer carries the organization's license in its "license" key; the sidecar verifies that signature itself and the license is never stored per sidecar.
+//	@Description	Authenticated with the hoop-sidecar-token or the hoop-sidecar-identity header, never both. Records the reported version and returns the configuration the sidecar must serve. A sidecar whose stored configuration sets load_from_disk receives only that flag and its license, and runs its own config file. A sidecar that sends local_configuration while no configuration is stored gets that answer too: the control plane stores the report and adopts it only when an admin sends load_from_disk false. Otherwise it answers 412 while no configuration with listeners is assigned, recording nothing: a sidecar that cannot run must not show up as recently seen. Answers 422 when the configuration uses a feature the hoop-sidecar-capabilities header does not list. A listener not served before, with a required rule not bound to it, is left out; answers 503 while that holds every listener, and records the sidecar as seen. The answer carries the organization's license in its "license" key; the sidecar verifies that signature itself and the license is never stored per sidecar.
 //	@Tags			Sidecars
 //	@Accept			json
 //	@Produce		json
@@ -841,6 +853,13 @@ func Handshake(c *gin.Context) {
 			if rerr := models.RecordSidecarServeRefusal(models.DB, sidecar.ID, req.Version, capabilities, missing.Error()); rerr != nil {
 				log.With("sidecar", sidecar.ID).Warnf("failed recording the refused handshake, reason=%v", rerr)
 			}
+		}
+		// A sidecar whose every listener waits runs all the same: a heartbeat
+		// keeps its document, a boot retries. The page must not show it as
+		// unseen while it waits for a rule.
+		var held services.ErrSidecarListenersHeld
+		if errors.As(err, &held) {
+			recordHeldHandshake(sidecar, req, capabilities)
 		}
 		answerServeError(c, err)
 		return

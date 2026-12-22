@@ -755,6 +755,30 @@ func RecordSidecarHandshake(db *gorm.DB, sidecarID, version, appliedRevision, la
 	return firstCheckIn, err
 }
 
+// RecordSidecarHeldHandshake records a handshake the plane answered without a
+// document because every listener waits for a required rule. The sidecar
+// runs: a running one keeps its document, a starting one retries. So it is
+// recently seen, while the served revision and the outcome it reported about
+// that revision stay, since nothing was served.
+//
+// firstCheckIn reports a sidecar that had never handshaken before.
+func RecordSidecarHeldHandshake(db *gorm.DB, sidecarID, version string, capabilities []string) (firstCheckIn bool, err error) {
+	if capabilities == nil {
+		capabilities = []string{}
+	}
+	err = db.Raw(`
+	WITH before AS (SELECT last_seen_at FROM private.sidecars WHERE id = @id)
+	UPDATE private.sidecars SET
+		last_seen_at = NOW(),
+		reported_version = NULLIF(@version, ''),
+		capabilities = @capabilities
+	WHERE id = @id
+	RETURNING (SELECT b.last_seen_at IS NULL FROM before b)`, map[string]any{
+		"version": version, "capabilities": pq.StringArray(capabilities), "id": sidecarID,
+	}).Scan(&firstCheckIn).Error
+	return firstCheckIn, err
+}
+
 // SidecarOutcomeNotServed is the last_outcome RecordSidecarServeRefusal
 // writes: the plane refused to serve this build, and last_error says why. It
 // is the plane's verdict, apart from the outcomes a sidecar reports, so the

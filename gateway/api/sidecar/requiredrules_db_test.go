@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	apidatamasking "github.com/hoophq/hoop/gateway/api/datamasking"
@@ -291,4 +292,36 @@ func TestAHeldListenerIsNotAuthorizedForAnOPAReview(t *testing.T) {
 	opa = map[string]any{"risk_level": "high", "opa_approval": map[string]any{"reason": "served"}}
 	rec = postLevelBody(row, "DELETE FROM positions", opa)
 	assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+}
+
+// The all-held 503 still records the sidecar as seen: it runs, keeping its
+// document or retrying its boot. Nothing was served, so the served revision
+// stays.
+func TestAHeldHandshakeRecordsTheSidecarAsSeen(t *testing.T) {
+	startSwitchDB(t)
+	sc := newSidecar(t, "heldseen")
+
+	w, _ := callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[
+		{"name":"api","protocol":"postgres","listen":"127.0.0.1:15432","upstream":"db:5432"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	w, _ = servedListeners(t, sc)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	before, err := models.GetSidecarByNameOrID(models.DB, switchOrgID, sc.ID)
+	require.NoError(t, err)
+	require.NotNil(t, before.ServedRevision)
+	require.NoError(t, models.DB.Exec(`UPDATE private.sidecars SET last_seen_at = NOW() - interval '1 hour' WHERE id = ?`, sc.ID).Error)
+
+	w, _ = putSidecarBody(t, sc.ID, `{"configuration":{"listeners":[
+		{"name":"appdb","protocol":"postgres","listen":"127.0.0.1:15432","upstream":"db:5432"}]},
+		"required_rules":[{"kind":"guardrail","rule_name":"not-yet","listener_name":"appdb"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	w, _ = servedListeners(t, sc)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+
+	after, err := models.GetSidecarByNameOrID(models.DB, switchOrgID, sc.ID)
+	require.NoError(t, err)
+	require.NotNil(t, after.LastSeenAt)
+	assert.WithinDuration(t, time.Now(), *after.LastSeenAt, time.Minute, "a held sidecar is recently seen")
+	assert.Equal(t, *before.ServedRevision, *after.ServedRevision, "nothing was served, so the revision stays")
+	assert.Equal(t, []string{"api"}, []string(after.ServedListeners))
 }
