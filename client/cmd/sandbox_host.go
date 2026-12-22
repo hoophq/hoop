@@ -60,6 +60,9 @@ type sandboxHostConfig struct {
 	// IAP is set when developers reach the host through a Google IAP TCP
 	// tunnel instead of a network address.
 	IAP *sandboxIAPTarget `json:"iap,omitempty"`
+	// IdleStop is the time after which an idle sandbox stops, or "off".
+	// Empty is sandboxIdleDefault.
+	IdleStop string `json:"idle_stop,omitempty"`
 }
 
 // sandboxIAPTarget names the VM that `gcloud compute start-iap-tunnel` opens.
@@ -84,6 +87,7 @@ var sandboxHostFlags = struct {
 	IAPInstance   string
 	IAPZone       string
 	IAPProject    string
+	IdleStop      string
 	Yes           bool
 }{}
 
@@ -126,7 +130,11 @@ without one the sidecar runs the free plan.
 
 --profiles names a middleware profiles file that replaces the built-in
 masking of model traffic. It must define the profile ` + sandboxDLPProfile + `. Pass
---profiles "" to go back to the built-in default.`,
+--profiles "" to go back to the built-in default.
+
+A sandbox stops after 8 hours in which nobody was attached and its agent made
+no model request and ran no command. It keeps its files and conversation, and
+the next ` + "`hoop sandbox run`" + ` starts it. --idle-stop changes the time.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE:         runSandboxHostInit,
@@ -136,6 +144,7 @@ masking of model traffic. It must define the profile ` + sandboxDLPProfile + `. 
 	initCmd.Flags().StringVar(&sandboxHostFlags.IAPInstance, "iap-instance", "", "VM name developers open a Google IAP TCP tunnel to")
 	initCmd.Flags().StringVar(&sandboxHostFlags.IAPZone, "iap-zone", "", "Zone of the IAP VM")
 	initCmd.Flags().StringVar(&sandboxHostFlags.IAPProject, "iap-project", "", "Google Cloud project of the IAP VM")
+	initCmd.Flags().StringVar(&sandboxHostFlags.IdleStop, "idle-stop", "", "Stop idle sandboxes after this `time`, for example 8h (the default), or off")
 	initCmd.Flags().StringVar(&sandboxHostFlags.SidecarConfig, "sidecar-config", "", "Hoop Sidecar config with the resources sandboxes may use")
 	initCmd.Flags().StringVar(&sandboxHostFlags.Profiles, "profiles", "", "Middleware profiles file that replaces the built-in masking of model traffic")
 
@@ -274,6 +283,12 @@ func applySandboxHostInitFlags(cmd *cobra.Command, saved sandboxHostConfig) (san
 	absPath("profiles", &cfg.Profiles)
 	if cmd.Flags().Changed("image") {
 		cfg.Image = strings.TrimSpace(sandboxHostFlags.Image)
+	}
+	if cmd.Flags().Changed("idle-stop") {
+		cfg.IdleStop = strings.TrimSpace(sandboxHostFlags.IdleStop)
+	}
+	if _, err := parseSandboxIdleStop(cfg.IdleStop); err != nil {
+		return cfg, err
 	}
 	if cfg.Image == "" {
 		return cfg, errors.New("pass --image with the sandbox image developers get, for example hoophq/sandbox-claude:local")
@@ -554,7 +569,7 @@ func runSandboxHostStatus(cmd *cobra.Command, _ []string) error {
 		return enc.Encode(map[string]any{
 			"endpoint": sandboxHostEndpoint(cfg), "image": cfg.Image, "iap": cfg.IAP,
 			"profiles": sandboxProfilesLabel(cfg.Profiles), "sidecar_config": cfg.SidecarConfig,
-			"gateway_healthy": gwHealthy, "services": svc, "developers": devs, "audit_log": paths.AuditLog,
+			"gateway_healthy": gwHealthy, "services": svc, "developers": devs, "idle_stop": sandboxIdleLabel(cfg.IdleStop), "audit_log": paths.AuditLog,
 		})
 	}
 	w := cmd.OutOrStdout()
@@ -572,7 +587,7 @@ func runSandboxHostStatus(cmd *cobra.Command, _ []string) error {
 	if gwHealthy {
 		gw = "answering"
 	}
-	fmt.Fprintf(w, "Gateway: %s. Image: %s. Model traffic masking: %s.\nAudit log: %s\n", gw, cfg.Image, sandboxProfilesLabel(cfg.Profiles), paths.AuditLog)
+	fmt.Fprintf(w, "Gateway: %s. Image: %s. Model traffic masking: %s.\nIdle sandboxes stop: %s.\nAudit log: %s\n", gw, cfg.Image, sandboxProfilesLabel(cfg.Profiles), sandboxIdleLabel(cfg.IdleStop), paths.AuditLog)
 	return nil
 }
 

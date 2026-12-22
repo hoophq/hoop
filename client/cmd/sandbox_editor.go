@@ -91,6 +91,10 @@ func runSandboxSSHProxy(cmd *cobra.Command, args []string) error {
 	if err := resumeSandbox(ctx, cmd.ErrOrStderr(), client, scope.Workspace, sb); err != nil {
 		return err
 	}
+	// ssh reads the saved key after this proxy sends the first bytes.
+	if err := refreshSandboxHostKey(ctx, client, scope, name); err != nil {
+		return err
+	}
 	tunnel, err := client.SSH().Tunnel(ctx, scope.Workspace, name, 22)
 	if err != nil {
 		return sandboxCommandError(ctx, "open the tunnel", err)
@@ -144,11 +148,6 @@ func runSandboxSSHConfig(cmd *cobra.Command, args []string) error {
 	if err := resumeSandbox(ctx, cmd.ErrOrStderr(), client, scope.Workspace, sb); err != nil {
 		return err
 	}
-	key, err := sandboxSSHHostKey(ctx, client, scope.Workspace, sb.Name)
-	if err != nil {
-		return sandboxCommandError(ctx, "read the sandbox SSH host key", err)
-	}
-
 	layout, err := upgrade.DefaultLayout()
 	if err != nil {
 		return err
@@ -158,10 +157,10 @@ func runSandboxSSHConfig(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	knownHosts := filepath.Join(dir, "known_hosts")
-	if err := upsertSandboxSSHFile(knownHosts, sb.Name, sb.Name+" "+strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))+"\n"); err != nil {
+	if err := refreshSandboxHostKey(ctx, client, scope, sb.Name); err != nil {
 		return err
 	}
+	knownHosts := filepath.Join(dir, sandboxKnownHostsFile)
 	workdir := sb.Annotations[sandboxWorkdirAnnot]
 	gatewayArgs := fmt.Sprintf(" --gateway %s --workspace %s", scope.Gateway, scope.Workspace)
 	entry := fmt.Sprintf(`Host %[1]s
@@ -186,6 +185,47 @@ func runSandboxSSHConfig(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintf(out, "\nEditor: Remote-SSH, connect to %s, open %s.\nPort:   ssh -N -L 3000:localhost:3000 %s\n", sb.Name, firstNonEmpty(workdir, "/workspace"), sb.Name)
 	return nil
+}
+
+const sandboxKnownHostsFile = "known_hosts"
+
+// refreshSandboxHostKey saves the sandbox's SSH host key when the saved one is
+// not the one the gateway publishes. A sandbox deleted and made again for the
+// same branch has the same name and a new key.
+func refreshSandboxHostKey(ctx context.Context, client *openshell.Client, scope sandboxManageScope, name string) error {
+	layout, err := upgrade.DefaultLayout()
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(layout.Home, "sandbox", sandboxKnownHostsFile)
+	sb, err := getManagedSandbox(ctx, client, scope, name)
+	if err != nil {
+		return err
+	}
+	if savedSandboxHostKey(path, name) == sb.HostKeyFingerprint && sb.HostKeyFingerprint != "" {
+		return nil
+	}
+	key, err := sandboxSSHHostKey(ctx, client, scope.Workspace, name)
+	if err != nil {
+		return sandboxCommandError(ctx, "read the sandbox SSH host key", err)
+	}
+	return upsertSandboxSSHFile(path, name, name+" "+strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))+"\n")
+}
+
+// savedSandboxHostKey returns the fingerprint of the saved key, or "".
+func savedSandboxHostKey(path, name string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	for line := range strings.Lines(string(raw)) {
+		if key, ok := strings.CutPrefix(line, name+" "); ok {
+			if pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(key)); err == nil {
+				return ssh.FingerprintSHA256(pub)
+			}
+		}
+	}
+	return ""
 }
 
 // sandboxSSHHostKey returns the sandbox's SSH host key after it checks the key

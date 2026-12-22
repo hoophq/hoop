@@ -1,6 +1,10 @@
 package cmd
 
 import (
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	openshell "github.com/ai-openshell/sdk-go/openshell/v1"
 )
 
 func TestLoadSandboxIAPTarget(t *testing.T) {
@@ -89,5 +95,34 @@ func TestSandboxIAPTunnelTimeoutStopsGcloud(t *testing.T) {
 			_ = proc.Kill()
 			t.Fatal("gcloud is still running after the timeout")
 		}
+	}
+}
+
+// A tunnel endpoint must connect without DNS, and still check the certificate.
+func TestSandboxDialAddress(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://localhost:17671":   "passthrough:///localhost:17671",
+		"https://localhost.evil:1":  "https://localhost.evil:1",
+		"https://vm.internal:17671": "https://vm.internal:17671",
+		"https://127.0.0.1:17670":   "https://127.0.0.1:17670",
+	} {
+		if got := sandboxDialAddress(in); got != want {
+			t.Errorf("%s: got %s, want %s", in, got, want)
+		}
+	}
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	client, err := openshell.NewClient(openshell.Config{Address: sandboxDialAddress("https://localhost:" + port)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := client.Health().GetCurrentUser(ctx); err == nil || !strings.Contains(err.Error(), "certificate") {
+		t.Errorf("an unknown certificate: %v", err)
 	}
 }

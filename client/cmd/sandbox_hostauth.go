@@ -214,6 +214,7 @@ type sandboxFrontDoor struct {
 	providers map[string]types.ProviderProfile
 	// logCredentialCall gets every credential call, and why one is refused.
 	logCredentialCall func(user, method, provider string, refused error)
+	attachments       *sandboxAttachments
 
 	mu      sync.Mutex
 	devs    map[string]sandboxHostDeveloper
@@ -309,6 +310,11 @@ func (f *sandboxFrontDoor) handler(upstream *url.URL, transport http.RoundTrippe
 			}
 			subject = sandboxCredentialSubject(user)
 		}
+		if r.URL.Path == sandboxForwardTCPPath {
+			body, done := f.attachments.track(sandboxDeveloperWorkspace(user), r.Body)
+			defer done()
+			r.Body = body
+		}
 		tok, err := f.token(subject)
 		if err != nil {
 			http.Error(w, "token error", http.StatusInternalServerError)
@@ -378,7 +384,7 @@ func runSandboxFrontDoor(ctx context.Context, paths localSandboxPaths, listenAdd
 	if err != nil {
 		return err
 	}
-	f := &sandboxFrontDoor{key: key, devPath: sandboxHostDevelopersPath(paths), providers: providers, logCredentialCall: logSandboxCredentialCall, tokens: map[string]sandboxCachedToken{}}
+	f := &sandboxFrontDoor{key: key, devPath: sandboxHostDevelopersPath(paths), providers: providers, logCredentialCall: logSandboxCredentialCall, attachments: newSandboxAttachments(), tokens: map[string]sandboxCachedToken{}}
 	upstream := &url.URL{Scheme: "https", Host: fmt.Sprintf("127.0.0.1:%d", sandboxHostGatewayPort)}
 	transport := &http.Transport{
 		TLSClientConfig:   &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{adminPair}, ServerName: "127.0.0.1", MinVersion: tls.VersionTLS12},
@@ -429,6 +435,7 @@ func runSandboxFrontDoor(ctx context.Context, paths localSandboxPaths, listenAdd
 	errs := make(chan error, 2)
 	go func() { errs <- issuer.ListenAndServeTLS("", "") }()
 	go func() { errs <- public.ListenAndServeTLS("", "") }()
+	go runSandboxIdleWatch(ctx, paths, f.attachments)
 	select {
 	case <-ctx.Done():
 	case err = <-errs:

@@ -117,13 +117,14 @@ rm -rf "$in"
 
 // sandboxStatusScript prints the repository state the CLI reports after a
 // detach: branch, short HEAD, commits ahead of upstream (-1 without one),
-// changed files.
+// changed files, the last 50 commits.
 const sandboxStatusScript = `cd "$HOOP_WORKDIR" 2>/dev/null || exit 0
 b=$(git rev-parse --abbrev-ref HEAD)
 h=$(git rev-parse --short HEAD)
 u=$(git rev-list --count '@{u}..HEAD' 2>/dev/null || echo -1)
 d=$(git status --porcelain | wc -l)
-echo "$b $h $u $d"`
+l=$(git log -50 --first-parent --abbrev=12 --format=%h | tr '\n' ,)
+echo "$b $h $u $d ${l%,}"`
 
 type sandboxRunTarget struct {
 	agent     sandboxAgentSpec
@@ -162,7 +163,15 @@ func runSandboxRepoSession(ctx context.Context, cmd *cobra.Command, client *open
 	if err != nil {
 		return err
 	}
-	printSandboxDetachSummary(ctx, out, client, workspace, name, t, exited)
+	work := printSandboxDetachSummary(ctx, out, client, workspace, name, t, exited)
+	mergeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if sb, err := client.Sandboxes().Get(mergeCtx, workspace, name); err == nil && work.Known {
+		if m := checkSandboxMerged(mergeCtx, sb, func() sandboxWork { return work }); m != nil {
+			fmt.Fprintln(out)
+			m.write(out, sb)
+		}
+	}
 	return nil
 }
 
@@ -193,6 +202,14 @@ func resumeSandbox(ctx context.Context, out io.Writer, client *openshell.Client,
 		}
 		sb.Status.Phase = types.SandboxStopped
 	} else {
+		if at, ok := sandboxIdleStoppedAt(sb); ok {
+			fmt.Fprintf(out, "The host stopped sandbox %s for being idle on %s.\nIts files and conversation are kept.\n", sb.Name, at.UTC().Format("2006-01-02 15:04 UTC"))
+		}
+		if sb.Status.Phase == types.SandboxStopping {
+			if _, err := client.Sandboxes().WaitStopped(startCtx, workspace, sb.Name); err != nil {
+				return sandboxCommandError(ctx, "wait for the sandbox to stop", err)
+			}
+		}
 		fmt.Fprintf(out, "Starting sandbox %s.\n", sb.Name)
 	}
 	if sb.Status.Phase != types.SandboxProvisioning && sb.Status.Phase != types.SandboxStarting {
@@ -831,7 +848,7 @@ func parseSandboxAgentState(s string) (gen int, waiting, ready bool) {
 	return gen, waiting, ready
 }
 
-func printSandboxDetachSummary(ctx context.Context, out io.Writer, client *openshell.Client, workspace, name string, t sandboxRunTarget, agentExited bool) {
+func printSandboxDetachSummary(ctx context.Context, out io.Writer, client *openshell.Client, workspace, name string, t sandboxRunTarget, agentExited bool) (work sandboxWork) {
 	fmt.Fprint(out, "\r\n")
 	if agentExited {
 		fmt.Fprintf(out, "%s exited. The sandbox %s keeps the repository; run `hoop sandbox run %s` here to resume.\n", t.agent.DisplayName, name, t.agent.ID)
@@ -847,10 +864,10 @@ func printSandboxDetachSummary(ctx context.Context, out io.Writer, client *opens
 	if err != nil {
 		return
 	}
-	branch, head, ahead, dirty, ok := parseSandboxGitStatus(res)
-	if !ok {
+	if work = parseSandboxWork(res); !work.Known {
 		return
 	}
+	branch, head, ahead, dirty := work.Branch, work.Head, work.Ahead, work.Dirty
 	if !sandboxHostHasGitHub(ctx, client, workspace) {
 		// Nothing can push: the developer fetches over the sandbox's SSH host.
 		src := name + ":" + t.repo.Workdir()
@@ -866,7 +883,7 @@ func printSandboxDetachSummary(ctx context.Context, out io.Writer, client *opens
 		default:
 			fmt.Fprintf(out, "Branch %s at %s. Bring it here over SSH:\n  hoop sandbox ssh-config    (once per sandbox)\n  %s\n", branch, head, get)
 		}
-		return
+		return work
 	}
 	get := fmt.Sprintf("git fetch origin %s && git switch %s", branch, branch)
 	if branch == t.repo.Branch {
@@ -880,6 +897,7 @@ func printSandboxDetachSummary(ctx context.Context, out io.Writer, client *opens
 	default:
 		fmt.Fprintf(out, "Branch %s at %s: %s. Ask %s to commit and push, then:\n  %s\n", branch, head, sandboxPendingWork(ahead, dirty), t.agent.DisplayName, get)
 	}
+	return work
 }
 
 // sandboxHostHasGitHub reports whether the host holds a GitHub token. On an
@@ -897,18 +915,6 @@ func sandboxHostHasGitHub(ctx context.Context, client *openshell.Client, workspa
 		}
 	}
 	return false
-}
-
-// parseSandboxGitStatus reads the output of sandboxStatusScript.
-func parseSandboxGitStatus(res string) (branch, head string, ahead, dirty int, ok bool) {
-	f := strings.Fields(res)
-	if len(f) != 4 {
-		return "", "", 0, 0, false
-	}
-	var err1, err2 error
-	ahead, err1 = strconv.Atoi(f[2])
-	dirty, err2 = strconv.Atoi(f[3])
-	return f[0], f[1], ahead, dirty, err1 == nil && err2 == nil
 }
 
 // sandboxPendingWork names the work that only the sandbox holds; empty when
