@@ -165,3 +165,68 @@ func TestQuotedNames(t *testing.T) {
 	assert.Equal(t, `"a" and "b"`, quotedNames([]string{"a", "b"}))
 	assert.Equal(t, `"a", "b" and "c"`, quotedNames([]string{"a", "b", "c"}))
 }
+
+// The editor's mask refusals, on a document and its bound rules alone.
+func TestUnreachedTopMask(t *testing.T) {
+	boundTo := func(lanes ...string) []models.BoundRule {
+		var out []models.BoundRule
+		for _, l := range lanes {
+			out = append(out, models.BoundRule{RuleName: "pii", ListenerName: l,
+				Spec: json.RawMessage(`{"rules":[{"name":"p","entities":["BR_CPF"],"strategy":"redact"}]}`)})
+		}
+		return out
+	}
+	own := &daemon.MaskConfig{Rules: json.RawMessage(`[{"name":"o","entities":["US_SSN"],"strategy":"redact"}]`)}
+	top := &daemon.MaskConfig{Rules: json.RawMessage(`[{"name":"t","entities":["EMAIL_ADDRESS"],"strategy":"redact"}]`)}
+	off := false
+	for name, tc := range map[string]struct {
+		cfg   daemon.Config
+		bound []models.BoundRule
+		want  string
+	}{
+		"two listeners, both bound": {
+			daemon.Config{Mask: top, Listeners: []daemon.ListenerConfig{{Name: "appdb"}, {Name: "orders"}}},
+			boundTo("appdb", "orders"),
+			"`mask` at the top level applies to no listener: Hoop serves the rules bound to listeners \"appdb\" " +
+				"and \"orders\" in place of it; remove the top-level block or unbind those rules",
+		},
+		"one bound, the other with its own block": {
+			daemon.Config{Mask: top, Listeners: []daemon.ListenerConfig{{Name: "appdb"}, {Name: "orders", Mask: own}}},
+			boundTo("appdb"),
+			"`mask` at the top level applies to no listener: Hoop serves the rules bound to listener \"appdb\" " +
+				"in place of it, and the other listeners have their own mask blocks; remove the top-level block or " +
+				"unbind those rules",
+		},
+		"enabled false at the top level": {
+			daemon.Config{Mask: &daemon.MaskConfig{Enabled: &off}, Listeners: []daemon.ListenerConfig{{Name: "appdb"}}},
+			boundTo("appdb"),
+			"`mask` at the top level applies to no listener: Hoop serves the rules bound to listener \"appdb\" " +
+				"in place of it; remove the top-level block or unbind those rules",
+		},
+		"it reaches a listener with no bound rule": {
+			daemon.Config{Mask: top, Listeners: []daemon.ListenerConfig{{Name: "appdb"}, {Name: "orders"}}},
+			boundTo("appdb"), "",
+		},
+		"every listener has its own block, none bound": {
+			daemon.Config{Mask: top, Listeners: []daemon.ListenerConfig{{Name: "appdb", Mask: own}}},
+			nil, "",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, unreachedTopMask(tc.cfg, tc.bound))
+		})
+	}
+}
+
+func TestDisplacedLaneMaskNamesEachRule(t *testing.T) {
+	cfg := daemon.Config{Listeners: []daemon.ListenerConfig{{Name: "appdb", Mask: &daemon.MaskConfig{Rules: json.RawMessage(
+		`[{"name":"dup","entities":["US_SSN"]},{"name":"dup","entities":["IBAN_CODE"]},{"entities":["JWT"]}]`)}}}}
+	bound := []models.BoundRule{{RuleName: "pii", ListenerName: "appdb",
+		Spec: json.RawMessage(`{"rules":[{"name":"p","entities":["BR_CPF"],"strategy":"redact"}]}`)}}
+	assert.Equal(t, `listener "appdb": mask rules "dup", "dup" and "#3 (no name)" would never run, because Hoop `+
+		`serves the bound rule "pii" in place of this listener's own mask rules; remove them here or unbind "pii"`,
+		displacedLaneMask(cfg, 0, bound, map[int]bool{}))
+	assert.Equal(t, `listener "appdb": mask rule "dup" would never run, because Hoop serves the bound rule "pii" `+
+		`in place of this listener's own mask rules; remove it here or unbind "pii"`,
+		displacedLaneMask(cfg, 0, bound, map[int]bool{0: true, 2: true}), "a rule refused for an entity is named once")
+}

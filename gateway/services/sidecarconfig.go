@@ -718,7 +718,9 @@ func unreachedTopMask(cfg daemon.Config, masking []models.BoundRule) string {
 	if len(replaced) < len(cfg.Listeners) {
 		others = ", and the other listeners have their own mask blocks"
 	}
-	return fmt.Sprintf("the top-level mask block applies to no listener: Hoop serves the rules bound to %s in "+
+	// Backquoted, so the editor cannot read the problem as a listener's: it
+	// places a problem that starts with a listener's name on that listener.
+	return fmt.Sprintf("`mask` at the top level applies to no listener: Hoop serves the rules bound to %s in "+
 		"place of it%s; remove the top-level block or unbind those rules", listeners, others)
 }
 
@@ -872,10 +874,11 @@ func maskRuleEntities(raw json.RawMessage) []laneMaskRule {
 }
 
 // maskRuleName is how a problem names the rule at index i of a mask block:
-// its name, or its position when it has none.
+// its name, or its position when it has none. "(no name)" tells it from a
+// rule an admin named "#1".
 func maskRuleName(name string, i int) string {
 	if name == "" {
-		return fmt.Sprintf("#%d", i+1)
+		return fmt.Sprintf("#%d (no name)", i+1)
 	}
 	return name
 }

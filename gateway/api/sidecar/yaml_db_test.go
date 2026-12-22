@@ -228,7 +228,7 @@ func TestAMaskRuleOverABoundRuleIsRefused(t *testing.T) {
 `
 	problems = checkProblems(t, sc.ID, hashOne)
 	require.Len(t, problems, 2, problems)
-	assert.Contains(t, problems[0], `mask rule "#1" masks EMAIL_ADDRESS`)
+	assert.Contains(t, problems[0], `mask rule "#1 (no name)" masks EMAIL_ADDRESS`)
 	assert.Contains(t, problems[1], `mask rule "#1" would never run`)
 
 	// The forms keep their answer: the check is the editor's.
@@ -304,11 +304,11 @@ func TestAnInheritedOrSingularMaskRuleOverABoundRuleIsRefused(t *testing.T) {
 ` + yamlLane
 	problems := checkProblems(t, sc.ID, inherited)
 	require.Len(t, problems, 1, problems)
-	assert.Equal(t, `the top-level mask block applies to no listener: Hoop serves the rules bound to listener "appdb" `+
-		`in place of it; remove the top-level block or unbind those rules`, problems[0])
+	assert.Equal(t, "`mask` at the top level applies to no listener: Hoop serves the rules bound to listener \"appdb\" "+
+		"in place of it; remove the top-level block or unbind those rules", problems[0])
 	problems = checkProblems(t, sc.ID, "mask:\n  rules: []\n"+yamlLane)
 	require.Len(t, problems, 1, problems)
-	assert.True(t, strings.HasPrefix(problems[0], "the top-level mask block applies to no listener"), problems[0])
+	assert.True(t, strings.HasPrefix(problems[0], "`mask` at the top level applies to no listener"), problems[0])
 
 	// With a listener the top-level block reaches, the overlap on appdb is
 	// named on its line.
@@ -618,7 +618,7 @@ func TestARuleTheBoundRulesPutOverThePlanIsRefused(t *testing.T) {
 `
 	problems = checkProblems(t, sc.ID, both)
 	require.Len(t, problems, 2, problems)
-	assert.True(t, strings.HasPrefix(problems[0], `listener "appdb": mask rule "#1" masks EMAIL_ADDRESS`), problems[0])
+	assert.True(t, strings.HasPrefix(problems[0], `listener "appdb": mask rule "#1 (no name)" masks EMAIL_ADDRESS`), problems[0])
 	assert.True(t, strings.HasPrefix(problems[1], `listener "appdb": Hoop adds the guardrail rule`), problems[1])
 
 	// A data masking rule on a second listener: the mask default on appdb
