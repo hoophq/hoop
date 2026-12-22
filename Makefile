@@ -361,8 +361,8 @@ merge-artifacts:
 
 # Build all Darwin Rust binaries (for CI) - uses GOOS/GOARCH
 build-rust-darwin-all:
-	GOOS=darwin GOARCH=amd64 $(MAKE) build-rust-single
-	GOOS=darwin GOARCH=arm64 $(MAKE) build-rust-single
+	GOOS=darwin GOARCH=amd64 $(MAKE) build-rust-single RUST_TARGET=x86_64-apple-darwin
+	GOOS=darwin GOARCH=arm64 $(MAKE) build-rust-single RUST_TARGET=aarch64-apple-darwin
 # Build all Linux Rust binaries (for CI) - uses GOOS/GOARCH
 build-rust-linux-all:
 	GOOS=linux GOARCH=amd64 $(MAKE) build-rust-single
