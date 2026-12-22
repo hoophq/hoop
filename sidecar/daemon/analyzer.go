@@ -1794,6 +1794,26 @@ func validateLaneBlock(la *LaneAnalyzerConfig, lane string, holdNeedsRule bool) 
 	return problems
 }
 
+// Overrides returns the fields a control plane keeps on a lane as the base of
+// a bound rule. TestEveryLaneAnalyzerFieldIsADecisionOrAnOverride holds the list.
+func (la LaneAnalyzerConfig) Overrides() LaneAnalyzerConfig {
+	return LaneAnalyzerConfig{
+		TimeoutSec: la.TimeoutSec, FailOpen: la.FailOpen, Send: la.Send,
+		MaxInputBytes: la.MaxInputBytes, MaxCalls: la.MaxCalls, RateLimit: la.RateLimit,
+		Cache: la.Cache, ResourceCheck: la.ResourceCheck, SpendApprovalOn: la.SpendApprovalOn,
+	}
+}
+
+// OverridesOnly reports a block that sets nothing but its Overrides.
+func (la LaneAnalyzerConfig) OverridesOnly() bool {
+	all, err := json.Marshal(la)
+	if err != nil {
+		return false
+	}
+	overrides, err := json.Marshal(la.Overrides())
+	return err == nil && bytes.Equal(all, overrides)
+}
+
 // LaneOverrideProblems checks the fields of a lane analyzer block that need no
 // action: the ones a control plane keeps on a lane as the base of a rule.
 func LaneOverrideProblems(la *LaneAnalyzerConfig, lane string) []string {

@@ -276,7 +276,7 @@ func foldSidecarRules(cfg daemon.Config, guardrails, masking, analyzers []models
 	}
 	// With no rule bound, an override-only block does nothing, and the sidecar refuses it.
 	for i, l := range listeners {
-		if l.Analyzer != nil && claimed[l.Name] == "" && analyzerOverridesOnly(*l.Analyzer) {
+		if l.Analyzer != nil && claimed[l.Name] == "" && l.Analyzer.OverridesOnly() {
 			listeners[i].Analyzer = nil
 		}
 	}
@@ -492,7 +492,7 @@ func CheckSidecarConfigurationWithAnalyzers(cfg daemon.Config, analyzers []model
 	}
 	var problems []string
 	for _, l := range cfg.Listeners {
-		if l.Analyzer != nil && !bound[l.Name] && analyzerOverridesOnly(*l.Analyzer) {
+		if l.Analyzer != nil && !bound[l.Name] && l.Analyzer.OverridesOnly() {
 			problems = append(problems, daemon.LaneOverrideProblems(l.Analyzer, l.Name)...)
 		}
 	}
@@ -504,15 +504,6 @@ func CheckSidecarConfigurationWithAnalyzers(cfg daemon.Config, analyzers []model
 		return ErrSidecarBindingBroken{Reason: err.Error()}
 	}
 	return CheckSidecarConfiguration(cfg)
-}
-
-// analyzerOverridesOnly reports a lane block holding only what the import
-// split leaves on a lane for a rule to merge over.
-func analyzerOverridesOnly(a daemon.LaneAnalyzerConfig) bool {
-	a.TimeoutSec, a.FailOpen, a.Send, a.MaxInputBytes, a.MaxCalls = 0, nil, "", 0, 0
-	a.RateLimit, a.Cache, a.ResourceCheck, a.SpendApprovalOn = nil, nil, false, ""
-	raw, err := json.Marshal(a)
-	return err == nil && string(raw) == "{}"
 }
 
 // CheckComposedSidecarConfiguration refuses a configuration write whose served
