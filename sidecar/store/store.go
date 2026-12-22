@@ -28,6 +28,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/hoophq/hoop/sidecar/inspect"
@@ -105,6 +106,20 @@ type EventRecord struct {
 	Seq int64 `json:"seq"`
 
 	audit.Event
+}
+
+// MarshalJSON writes seq beside the event fields. Without it the promoted
+// audit.Event.MarshalJSON writes the event alone and seq is lost.
+func (r EventRecord) MarshalJSON() ([]byte, error) {
+	ev, err := r.Event.MarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	out := append([]byte(`{"seq":`), strconv.FormatInt(r.Seq, 10)...)
+	if len(ev) > 2 {
+		out = append(out, ',')
+	}
+	return append(out, ev[1:]...), nil
 }
 
 // SessionFilter narrows a session query. Zero-valued fields are ignored, so

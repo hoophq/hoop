@@ -73,6 +73,7 @@ import GatewaySlack from '@/pages/Integrations/Slack/GatewaySlack'
 import IntegrationsWebhooks from '@/pages/Integrations/Webhooks'
 import AwsConnect from '@/pages/Integrations/AwsConnect'
 import AwsConnectSetup from '@/pages/Integrations/AwsConnect/Setup'
+import IntegrationsAuthentication from '@/pages/Integrations/Authentication'
 import ComplianceReport from '@/pages/ComplianceReport'
 import Reviews from '@/pages/Reviews'
 import Sessions from '@/pages/Sessions'
@@ -772,6 +773,14 @@ function Router() {
         element={
           <Page adminOnly licenseFeature="resource-discovery">
             <AwsConnectSetup mode="create" />
+          </Page>
+        }
+      />
+      <Route
+        path="/integrations/authentication"
+        element={
+          <Page adminOnly selfhostedOnly>
+            <IntegrationsAuthentication />
           </Page>
         }
       />

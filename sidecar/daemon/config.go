@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -287,6 +288,12 @@ type Config struct {
 	// them onto each new document, since the list is baseline.
 	codecPlugins    map[inspect.Protocol]CodecPlugin
 	codecPluginInfo []CodecPluginInfo
+	// logWriter directs operational slog JSON lines away from stderr when an
+	// embedder owns the terminal (for example `hoop sandbox run claude`).
+	logWriter io.Writer
+	// onReady fires once every startup lane (and openshell, if configured) is
+	// serving. Nil when no caller waits on readiness in-process.
+	onReady func()
 
 	// credentialSources are the built sources, process-wide: buildLanes
 	// creates them on the startup config and the reloader hands them to

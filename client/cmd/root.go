@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -46,7 +47,12 @@ https://hoop.dev/docs`,
 // This is called by main.main(). It only needs to happen once to the rootCmd.
 func Execute() {
 	err := rootCmd.Execute()
+	closeSandboxTunnels()
 	if err != nil {
+		var sandboxExit *sandboxExitError
+		if errors.As(err, &sandboxExit) {
+			os.Exit(sandboxExit.code)
+		}
 		os.Exit(1)
 	}
 }

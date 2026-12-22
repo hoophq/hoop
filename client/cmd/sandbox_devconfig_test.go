@@ -1,0 +1,294 @@
+package cmd
+
+import (
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// fakeSecret marks every made-up credential below, so one search of the
+// output and of the report proves that none got through.
+const fakeSecret = "FAKEfake0123456789abcd"
+
+// writeTestHome points HOME at a temporary folder holding files.
+func writeTestHome(t *testing.T, files map[string]string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	for rel, data := range files {
+		p := filepath.Join(home, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		mode := fs.FileMode(0o644)
+		if strings.HasSuffix(rel, ".sh") {
+			mode = 0o755
+		}
+		if err := os.WriteFile(p, []byte(data), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// collectTestDevConfig runs the copy on a temporary HOME holding files.
+func collectTestDevConfig(t *testing.T, files map[string]string) (string, *sandboxDevConfig) {
+	t.Helper()
+	writeTestHome(t, files)
+	dst := filepath.Join(t.TempDir(), "claude")
+	res, err := collectSandboxDevConfig(dst, "/workspace/r", "# notes\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = filepath.WalkDir(dst, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if strings.Contains(string(raw), fakeSecret) {
+			t.Errorf("%s holds a secret: %s", path, raw)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report := strings.Join(append(res.Skipped, res.Widened...), "; "); strings.Contains(report, fakeSecret) {
+		t.Errorf("the report holds a secret: %s", report)
+	}
+	return dst, res
+}
+
+func readTestJSON(t *testing.T, path string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v map[string]any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestSandboxDevConfigSettingsAllowList(t *testing.T) {
+	dst, res := collectTestDevConfig(t, map[string]string{".claude/settings.json": `{
+		"model": "opus",
+		"fallbackModel": ["sonnet"],
+		"attribution": {"commit": ""},
+		"language": {"nested": {"x": "` + fakeSecret + `"}},
+		"mcpServers": {
+			"a": {"type": "http", "url": "https://u:` + fakeSecret + `@h/?key=` + fakeSecret + `", "headers": {"Authorization": "Bearer ` + fakeSecret + `"}},
+			"b": {"command": "/opt/b", "args": ["--token", "` + fakeSecret + `"], "env": {"K": "` + fakeSecret + `"}}
+		},
+		"gcpAuthRefresh": "/opt/refresh",
+		"pluginConfigs": {"p": {"options": {"k": "` + fakeSecret + `"}}},
+		"keyFromTheFuture": "` + fakeSecret + `",
+		"env": {
+			"ANTHROPIC_MODEL": "opus",
+			"MAX_THINKING_TOKENS": "1000",
+			"DATABASE_URL": "postgres://u:` + fakeSecret + `@db/x",
+			"PGPASS": "` + fakeSecret + `",
+			"ANTHROPIC_CUSTOM_HEADERS": "X-Key: ` + fakeSecret + `"
+		}
+	}`})
+	got := readTestJSON(t, filepath.Join(dst, "settings.json"))
+	raw, _ := json.Marshal(got)
+	want := `{"attribution":{"commit":""},"env":{"ANTHROPIC_MODEL":"opus","MAX_THINKING_TOKENS":"1000"},"fallbackModel":["sonnet"],"model":"opus"}`
+	if string(raw) != want {
+		t.Errorf("settings = %s, want %s", raw, want)
+	}
+	wantSkipped := "settings.json keys env.ANTHROPIC_CUSTOM_HEADERS, env.DATABASE_URL, env.PGPASS, gcpAuthRefresh, keyFromTheFuture, language, mcpServers, pluginConfigs (not known to be safe to copy)"
+	if !slices.Equal(res.Skipped, []string{wantSkipped}) {
+		t.Errorf("skipped = %q", res.Skipped)
+	}
+}
+
+func TestSandboxDevConfigPermissionRules(t *testing.T) {
+	keep := []any{
+		"Bash", "mcp__linear__get_issue", "Bash(go test:*)", "Bash(rm -rf *)", "Bash(gh auth status)",
+		"Bash(git commit --amend)", "Read(~/.ssh/id_ed25519)", "Read(**/.env*)", "WebFetch(domain:example.com)",
+	}
+	drop := []any{
+		`Bash(curl -H "Authorization: Bearer ` + fakeSecret + `" https://h)`,
+		"Bash(PGPASSWORD=" + fakeSecret + " psql:*)",
+		"Bash(deploy --token " + fakeSecret + ")",
+		"Bash(deploy --token abcdefgh)",
+		"Bash(mysql -phunter db)",
+		"Bash(curl --user me:hunter h)",
+		"WebFetch(https://u:" + fakeSecret + "@h)",
+		map[string]any{"x": fakeSecret},
+	}
+	raw, err := json.Marshal(map[string]any{"permissions": map[string]any{
+		"defaultMode":           "plan",
+		"allow":                 append(slices.Clone(keep), drop...),
+		"deny":                  keep,
+		"additionalDirectories": []string{"/Users/x/other"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst, res := collectTestDevConfig(t, map[string]string{".claude/settings.json": string(raw)})
+	perms, _ := readTestJSON(t, filepath.Join(dst, "settings.json"))["permissions"].(map[string]any)
+	for _, k := range []string{"allow", "deny"} {
+		if got, _ := perms[k].([]any); !slices.Equal(got, keep) {
+			t.Errorf("%s = %v, want %v", k, got, keep)
+		}
+	}
+	if perms["defaultMode"] != "plan" || perms["additionalDirectories"] != nil {
+		t.Errorf("permissions = %v", perms)
+	}
+	if report := strings.Join(res.Skipped, "; "); !strings.Contains(report, "permissions.additionalDirectories, permissions.allow (8 rules) ") {
+		t.Errorf("skipped = %q", report)
+	}
+}
+
+func TestSandboxDevConfigWidensDenyAndAskRules(t *testing.T) {
+	// The allow filter refuses all of these but the kubectl one.
+	strict := []any{
+		"Bash(curl https://example.com/*)", `Bash(git commit -m "wip")`, "Bash(chmod 777 *)",
+		"Bash(find . -delete)", "Bash(export TOKEN=*)", "Bash(kubectl get secret my-production-secret)",
+		"Bash(aws --token-file /etc/service/token-file *)",
+	}
+	secret := []any{
+		`Bash(curl -H "Authorization: Bearer ` + fakeSecret + `" *)`,
+		"Bash(PGPASSWORD=" + fakeSecret + " psql *)",
+		`Bash(A="x y" GITHUB_TOKEN='` + fakeSecret + `' python3 run *)`,
+		"Bash(deploy prod --token " + fakeSecret + ")",
+		"Bash(deploy --api-key=" + fakeSecret + ")",
+		"Bash(git clone https://u:" + fakeSecret + "@h *)",
+		"Bash(gh auth ghp_" + fakeSecret + ")",
+		"PowerShell(Connect-It -Token " + fakeSecret + ")",
+	}
+	wide := []any{
+		"Bash(curl:*)", "Bash(psql:*)", "Bash(python3 run:*)", "Bash(deploy prod:*)",
+		"Bash(deploy:*)", "Bash(git clone:*)", "Bash(gh auth:*)", "PowerShell(Connect-It:*)",
+	}
+	raw, err := json.Marshal(map[string]any{"permissions": map[string]any{
+		"allow": strict,
+		"deny":  append(slices.Clone(strict), secret...),
+		"ask":   append(slices.Clone(strict), secret...),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst, res := collectTestDevConfig(t, map[string]string{".claude/settings.json": string(raw)})
+	perms, _ := readTestJSON(t, filepath.Join(dst, "settings.json"))["permissions"].(map[string]any)
+	want := append(slices.Clone(strict), wide...)
+	for _, k := range []string{"deny", "ask"} {
+		if got, _ := perms[k].([]any); !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", k, got, want)
+		}
+		for _, rule := range wide {
+			if !slices.Contains(res.Widened, "permissions."+k+" "+rule.(string)) {
+				t.Errorf("%s %s is not reported: %q", k, rule, res.Widened)
+			}
+		}
+	}
+	if want := []string{"settings.json keys permissions.allow (6 rules) (not known to be safe to copy)"}; !slices.Equal(res.Skipped, want) {
+		t.Errorf("skipped = %q, want %q", res.Skipped, want)
+	}
+}
+
+func TestSandboxDevConfigStopsOnARuleItCannotWiden(t *testing.T) {
+	for name, rule := range map[string]any{
+		"first word":         "Bash(ghp_" + fakeSecret + " *)",
+		"only an assignment": "Bash(TOKEN=" + fakeSecret + ")",
+		"escaped quote":      `Bash(TOKEN="a\" b ghp_` + fakeSecret + `" psql *)`,
+		"wildcard":           "Bash(* --token " + fakeSecret + ")",
+		"not a command":      "WebFetch(https://u:" + fakeSecret + "@h)",
+		"not text":           map[string]any{"x": fakeSecret},
+	} {
+		for _, k := range []string{"deny", "ask"} {
+			t.Run(name+" "+k, func(t *testing.T) {
+				raw, err := json.Marshal(map[string]any{"permissions": map[string]any{k: []any{"Bash(ls)", rule}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeTestHome(t, map[string]string{".claude/settings.json": string(raw)})
+				dst := filepath.Join(t.TempDir(), "claude")
+				_, err = collectSandboxDevConfig(dst, "/workspace/r", "")
+				if err == nil {
+					t.Fatal("the run did not stop")
+				}
+				if msg := err.Error(); !strings.Contains(msg, "permissions."+k+" rule 2") || strings.Contains(msg, fakeSecret) {
+					t.Errorf("error = %s", msg)
+				}
+				if _, err := os.Stat(filepath.Join(dst, "settings.json")); err == nil {
+					t.Error("settings.json written")
+				}
+			})
+		}
+	}
+}
+
+func TestSandboxDevConfigStateFields(t *testing.T) {
+	dst, res := collectTestDevConfig(t, map[string]string{".claude.json": `{
+		"theme": "dark",
+		"editorMode": {"x": "` + fakeSecret + `"},
+		"oauthAccount": {"x": "` + fakeSecret + `"},
+		"mcpServers": {"a": {"headers": {"Authorization": "Bearer ` + fakeSecret + `"}}}
+	}`})
+	state := readTestJSON(t, filepath.Join(dst, ".claude.json"))
+	if len(state) != 3 || state["theme"] != "dark" {
+		t.Errorf("state = %v", state)
+	}
+	if !slices.Equal(res.Skipped, []string{".claude.json key mcpServers (may hold a secret)"}) {
+		t.Errorf("skipped = %q", res.Skipped)
+	}
+}
+
+func TestSandboxDevConfigFiles(t *testing.T) {
+	kept := map[string]string{
+		"skills/demo/SKILL.md":  "---\nname: demo\n---\nSend `Authorization: Bearer $TOKEN`. Docs on mcpServers. postgres://u:${PW}@db",
+		"skills/demo/run.sh":    "#!/bin/sh\ntoken=\"$(get-token)\"\n",
+		"agents/plain.md":       "---\nname: plain\n---\nbody",
+		"commands/nested/go.md": "go",
+	}
+	left := map[string]string{
+		"CLAUDE.md":                "key: ghp_" + fakeSecret,
+		"skills/demo/header.md":    "Authorization: Bearer " + fakeSecret,
+		"skills/demo/url.sh":       "psql postgres://u:" + fakeSecret + "@db/x",
+		"skills/demo/assign.py":    `API_KEY = "` + fakeSecret + `"`,
+		"skills/demo/prod.env":     "K=" + fakeSecret,
+		"skills/demo/.npmrc":       "x=" + fakeSecret,
+		"skills/demo/servers.json": `{"mcpServers":{"a":{"env":{"K":"` + fakeSecret + `"}}}}`,
+		"agents/mcp.md":            "---\nname: mcp\nmcpServers:\n  - a:\n      env:\n        K: " + fakeSecret + "\n---\nbody",
+		"commands/key.md":          "-----BEGIN RSA PRIVATE KEY-----\n" + fakeSecret,
+	}
+	files := map[string]string{}
+	for _, m := range []map[string]string{kept, left} {
+		for rel, data := range m {
+			files[".claude/"+rel] = data
+		}
+	}
+	dst, res := collectTestDevConfig(t, files)
+	for rel, data := range kept {
+		raw, err := os.ReadFile(filepath.Join(dst, rel))
+		if err != nil || string(raw) != data {
+			t.Errorf("%s = %q, %v", rel, raw, err)
+		}
+	}
+	for rel := range left {
+		if !slices.Contains(res.Skipped, rel+" (may hold a secret)") {
+			t.Errorf("%s is not reported: %q", rel, res.Skipped)
+		}
+	}
+	if md, _ := os.ReadFile(filepath.Join(dst, sandboxNotesFile)); string(md) != "# notes\n" {
+		t.Errorf("notes = %q", md)
+	}
+	for rel, want := range map[string]fs.FileMode{"skills/demo/run.sh": 0o700, "skills/demo/SKILL.md": 0o600} {
+		info, err := os.Stat(filepath.Join(dst, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != want {
+			t.Errorf("%s mode = %o, want %o", rel, info.Mode().Perm(), want)
+		}
+	}
+}

@@ -3,8 +3,12 @@ package openshell_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -196,6 +200,23 @@ func TestHoopOpenShellEndToEnd(t *testing.T) {
 	if !strings.Contains(auditBuf.String(), `"kind":"masked"`) {
 		t.Fatalf("expected Hoop audit masked record, got:\n%s", auditBuf.String())
 	}
+	// The sandbox host tells a model request from other calls by these rows.
+	var paths []string
+	for _, line := range strings.Split(strings.TrimSpace(auditBuf.String()), "\n") {
+		var ev struct {
+			Kind     string            `json:"kind"`
+			Metadata map[string]string `json:"metadata"`
+		}
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.Kind == "session_end" {
+			paths = append(paths, ev.Metadata["http.path"])
+		}
+	}
+	if want := []string{"/admin/users/42", "/v1/messages"}; !slices.Equal(paths, want) {
+		t.Fatalf("session_end paths = %q, want %q", paths, want)
+	}
 }
 
 func TestValidateBuiltInDefault(t *testing.T) {
@@ -205,5 +226,22 @@ func TestValidateBuiltInDefault(t *testing.T) {
 	}
 	if def != "llm-dlp" {
 		t.Fatalf("expected llm-dlp default profile, got %q", def)
+	}
+}
+
+func TestValidateProfilesRequiresNamedProfile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profiles.yaml")
+	if err := os.WriteFile(path, []byte("default_profile: quiet\nprofiles:\n  quiet:\n    request_pii_action: allow\n    response_pii_action: allow\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := openshell.ValidateProfiles(path, "llm-dlp")
+	if err == nil || !strings.Contains(err.Error(), `"llm-dlp"`) {
+		t.Fatalf("want an error naming llm-dlp, got %v", err)
+	}
+	if err := openshell.ValidateProfiles(path, "quiet"); err != nil {
+		t.Fatalf("quiet is defined: %v", err)
+	}
+	if err := openshell.ValidateProfiles("", "llm-dlp"); err != nil {
+		t.Fatalf("built-in default defines llm-dlp: %v", err)
 	}
 }
