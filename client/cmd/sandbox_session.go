@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -146,6 +147,15 @@ func runSandboxRepoSession(ctx context.Context, cmd *cobra.Command, client *open
 		}
 		warnSandboxDivergence(out, t.repo, sb)
 		syncSandboxSetupOnAttach(ctx, out, client, workspace, name, t)
+		configCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		config, err := client.Config().GetSandbox(configCtx, workspace, name)
+		cancel()
+		if err != nil {
+			return sandboxCommandError(ctx, "read the sandbox policy", err)
+		}
+		if sandboxPushRuleOutdated(config.Policy, t.repo) {
+			fmt.Fprint(out, sandboxOldPushRuleNote)
+		}
 		fmt.Fprintf(out, "Attaching to %s (%s on %s).\n", name, t.agent.DisplayName, t.repo.BranchLabel())
 	case openshell.IsNotFound(err):
 		if err := createRepoSandbox(ctx, out, client, name, t); err != nil {
@@ -334,6 +344,13 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 	// OpenShell exec sessions use HOME=/workspace; the images use /tmp. Pin
 	// it so git config written by setup is the one the agent reads.
 	env["HOME"] = "/tmp"
+	goPrivate, err := sandboxGoPrivate(ctx)
+	if err != nil {
+		fmt.Fprintf(out, "Note: could not read GOPRIVATE from Go on this machine (%v).\nGo in the sandbox asks the public proxy for every module.\n", err)
+	}
+	if goPrivate != "" {
+		env["GOPRIVATE"] = goPrivate
+	}
 	if t.agent.ResumeFlag != "" {
 		env["HOOP_RESUME_FLAG"] = t.agent.ResumeFlag
 	}
@@ -421,6 +438,23 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 	return nil
 }
 
+// sandboxGoPrivate returns the GOPRIVATE setting of this machine, so that Go
+// in the sandbox does not send the names of private modules to the public
+// proxy. It is empty when Go is not installed.
+func sandboxGoPrivate(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, "go", "env", "GOPRIVATE")
+	// Outside the repository, so that its go.mod cannot start a toolchain download.
+	c.Dir = os.TempDir()
+	c.Env = append(os.Environ(), "GOTOOLCHAIN=local")
+	raw, err := c.Output()
+	if errors.Is(err, exec.ErrNotFound) {
+		return "", nil
+	}
+	return strings.TrimSpace(string(raw)), err
+}
+
 func writeSandboxSetupVars(path string, r *sandboxRepo) error {
 	q := sandboxShellQuote
 	vars := fmt.Sprintf("REPO_URL=%s\nREPO_DIR=%s\nBRANCH=%s\nHEAD=%s\nGIT_NAME=%s\nGIT_EMAIL=%s\n",
@@ -434,7 +468,7 @@ func sandboxAgentNotes(r *sandboxRepo, hasGitHub bool, resources []string) strin
 	fmt.Fprintf(&b, "You run in a remote Linux sandbox, not on the developer's machine. The repository %s is at %s, on branch %s.\n", r.Slug(), r.Workdir(), r.BranchLabel())
 	if hasGitHub {
 		b.WriteString("The developer gets your work through git only: commit it and push the branch. Files you leave uncommitted stay in the sandbox.\n")
-		b.WriteString("`git push` and `gh` work without a token: the sandbox adds the credential. You can push to this repository only.\n")
+		b.WriteString("`git push` and `gh` work without a token: the sandbox adds the credential. You can push to this repository only. Of the `gh` writes, `gh pr create`, `edit`, `comment`, `ready`, `close` and `reopen` work; the policy refuses merge, review and most others.\n")
 	} else {
 		b.WriteString("The developer gets your work through git only: commit it on a branch. `git push` and `gh` are not available here; the developer fetches the branch from this sandbox. Files you leave uncommitted stay in the sandbox.\n")
 	}
@@ -452,6 +486,18 @@ func applySandboxRepoPushRule(policy *openshell.SandboxPolicy, r *sandboxRepo) {
 		policy.NetworkPolicies = map[string]types.NetworkPolicyRule{}
 	}
 	policy.NetworkPolicies[sandboxPushRuleName] = sandboxRepoPushRule(r)
+}
+
+const sandboxOldPushRuleNote = "Note: this sandbox has an older rule for GitHub. To get the current one, push or\nfetch your work, run `hoop sandbox delete`, then run again.\n"
+
+// sandboxPushRuleOutdated says whether the sandbox was made with another
+// version of the push rule. OpenShell keeps the policy of the creation.
+func sandboxPushRuleOutdated(policy *openshell.SandboxPolicy, r *sandboxRepo) bool {
+	if policy == nil {
+		return false
+	}
+	rule, ok := policy.NetworkPolicies[sandboxPushRuleName]
+	return ok && !sandboxPushRuleMatches(rule, sandboxRepoPushRule(r))
 }
 
 func applySandboxRepoReadRule(policy *openshell.SandboxPolicy, r *sandboxRepo) {
@@ -508,9 +554,28 @@ func sandboxPackageRegistryRule() types.NetworkPolicyRule {
 	}
 }
 
-// sandboxRepoPushRule lets git push to the cloned repository only, and gh
-// use its REST API. GraphQL cannot be limited to one repository by path, so
-// the token's own scope bounds it.
+// sandboxGitHubMutations are the GraphQL writes that gh pr create, edit,
+// comment, ready, close and reopen send. OpenShell sees the name of a write,
+// not its repository, so each one works on every repository of the token:
+// list none that changes code, merges, approves or deletes.
+var sandboxGitHubMutations = []string{
+	"addComment",
+	"addLabelsToLabelable",
+	"closePullRequest",
+	"convertPullRequestToDraft",
+	"createPullRequest",
+	"markPullRequestReadyForReview",
+	"removeLabelsFromLabelable",
+	"reopenPullRequest",
+	"replaceActorsForAssignable",
+	"requestReviews",
+	"requestReviewsByLogin",
+	"updateIssueComment",
+	"updatePullRequest",
+}
+
+// sandboxRepoPushRule lets git push to the cloned repository only, and gh use
+// the REST API of that repository, GraphQL reads and sandboxGitHubMutations.
 func sandboxRepoPushRule(r *sandboxRepo) types.NetworkPolicyRule {
 	repo := "/" + r.Slug() + ".git"
 	allow := func(method, path string) types.L7Rule {
@@ -523,8 +588,15 @@ func sandboxRepoPushRule(r *sandboxRepo) types.NetworkPolicyRule {
 				allow("GET", repo+"/info/refs*"), allow("POST", repo+"/git-upload-pack"), allow("POST", repo+"/git-receive-pack"),
 			}},
 			{Host: "api.github.com", Port: 443, Protocol: "rest", Enforcement: types.NetworkEnforcementModeEnforce, Rules: []types.L7Rule{
-				allow("*", "/repos/"+r.Slug()+"/**"), allow("POST", "/graphql"),
+				allow("*", "/repos/"+r.Slug()+"/**"),
 			}},
+			{Host: "api.github.com", Port: 443, Path: "/graphql", Protocol: "graphql", Enforcement: types.NetworkEnforcementModeEnforce,
+				// A pull request body of GitHub's maximum size is over OpenShell's 64 KiB default.
+				GraphqlMaxBodyBytes: 512 << 10,
+				Rules: []types.L7Rule{
+					{Allow: &types.L7Allow{OperationType: "query"}},
+					{Allow: &types.L7Allow{OperationType: "mutation", Fields: slices.Clone(sandboxGitHubMutations)}},
+				}},
 		},
 		Binaries: []types.PolicyNetworkBinary{{Path: "/usr/bin/git"}, {Path: "/usr/bin/gh"}},
 	}

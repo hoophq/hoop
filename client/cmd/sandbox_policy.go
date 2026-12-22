@@ -310,14 +310,20 @@ func sandboxPushRuleMatches(got, want types.NetworkPolicyRule) bool {
 	eps := func(r types.NetworkPolicyRule) []string {
 		var out []string
 		for _, ep := range r.Endpoints {
-			if len(ep.AllowedIPs) != 0 || len(ep.DenyRules) != 0 {
+			if len(ep.AllowedIPs) != 0 || len(ep.DenyRules) != 0 || len(ep.GraphqlPersistedQueries) != 0 ||
+				ep.Access != types.NetworkAccessPresetUnspecified || ep.Enforcement != types.NetworkEnforcementModeEnforce {
 				return []string{"unexpected"}
 			}
+			endpoint := fmt.Sprintf("%s:%d%s/%s %d", ep.Host, ep.Port, ep.Path, ep.Protocol, ep.GraphqlMaxBodyBytes)
+			out = append(out, endpoint)
 			for _, rule := range ep.Rules {
 				if rule.Allow == nil {
 					return []string{"unexpected"}
 				}
-				out = append(out, fmt.Sprintf("%s:%d/%s %s %s", ep.Host, ep.Port, ep.Protocol, rule.Allow.Method, rule.Allow.Path))
+				a := rule.Allow
+				fields := slices.Clone(a.Fields)
+				slices.Sort(fields)
+				out = append(out, fmt.Sprintf("%s %q %q %q %q %q", endpoint, a.Method, a.Path, a.OperationType, a.OperationName, fields))
 			}
 		}
 		slices.Sort(out)

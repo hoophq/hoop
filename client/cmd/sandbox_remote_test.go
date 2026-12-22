@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	openshell "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
 	"github.com/hoophq/hoop/sidecar/daemon"
 )
@@ -250,6 +251,115 @@ func TestSandboxRepoPushRuleMatchesItsCheck(t *testing.T) {
 				t.Fatalf("github.com rule outside the repository: %s", l7.Allow.Path)
 			}
 		}
+	}
+}
+
+func TestSandboxPushRuleLimitsGraphQL(t *testing.T) {
+	r := &sandboxRepo{Owner: "hoophq", Name: "hoop"}
+	graphql := func(rule types.NetworkPolicyRule) *types.PolicyNetworkEndpoint {
+		i := slices.IndexFunc(rule.Endpoints, func(ep types.PolicyNetworkEndpoint) bool { return ep.Protocol == "graphql" })
+		if i < 0 {
+			t.Fatal("the push rule has no GraphQL endpoint")
+		}
+		return &rule.Endpoints[i]
+	}
+
+	rule := sandboxRepoPushRule(r)
+	ep := graphql(rule)
+	if ep.Host != "api.github.com" || ep.Path != "/graphql" || ep.Enforcement != types.NetworkEnforcementModeEnforce {
+		t.Fatalf("GraphQL endpoint = %+v", ep)
+	}
+	for _, l7 := range ep.Rules {
+		switch l7.Allow.OperationType {
+		case "query":
+		case "mutation":
+			// OpenShell reads an empty list as every write, and a "*" as a glob.
+			if len(l7.Allow.Fields) == 0 {
+				t.Error("the mutation rule names no write")
+			}
+			for _, f := range l7.Allow.Fields {
+				if strings.ContainsAny(f, "*?[{") {
+					t.Errorf("write %q is a pattern", f)
+				}
+			}
+			for _, f := range []string{"createCommitOnBranch", "createRef", "updateRef", "updateRefs", "deleteRef", "mergeBranch", "mergePullRequest",
+				"enablePullRequestAutoMerge", "enqueuePullRequest", "revertPullRequest", "updatePullRequestBranch", "addPullRequestReview",
+				"submitPullRequestReview", "updateRepository", "archiveRepository", "deleteBranchProtectionRule", "deleteIssueComment"} {
+				if slices.Contains(l7.Allow.Fields, f) {
+					t.Errorf("the push rule allows %s on every repository of the token", f)
+				}
+			}
+		default:
+			t.Errorf("unexpected operation type %q", l7.Allow.OperationType)
+		}
+	}
+	for _, other := range rule.Endpoints {
+		for _, l7 := range other.Rules {
+			if other.Protocol == "rest" && strings.Contains(l7.Allow.Path, "graphql") {
+				t.Errorf("a REST rule allows %s", l7.Allow.Path)
+			}
+		}
+	}
+
+	policy := func(rule types.NetworkPolicyRule) *openshell.SandboxPolicy {
+		return &openshell.SandboxPolicy{NetworkPolicies: map[string]types.NetworkPolicyRule{sandboxPushRuleName: rule}}
+	}
+	if sandboxPushRuleOutdated(policy(rule), r) {
+		t.Error("the current push rule counts as outdated")
+	}
+	if sandboxPushRuleOutdated(&openshell.SandboxPolicy{}, r) {
+		t.Error("a sandbox without a push rule counts as outdated")
+	}
+	for name, change := range map[string]func(*types.NetworkPolicyRule){
+		"rule of the first version": func(rule *types.NetworkPolicyRule) {
+			rule.Endpoints = rule.Endpoints[:2]
+			rule.Endpoints[1].Rules = append(rule.Endpoints[1].Rules, types.L7Rule{Allow: &types.L7Allow{Method: "POST", Path: "/graphql"}})
+		},
+		"one more write": func(rule *types.NetworkPolicyRule) {
+			a := graphql(*rule).Rules[1].Allow
+			a.Fields = append(a.Fields, "createRef")
+		},
+		"every write":     func(rule *types.NetworkPolicyRule) { graphql(*rule).Rules[1].Allow.Fields = nil },
+		"every operation": func(rule *types.NetworkPolicyRule) { graphql(*rule).Rules[0].Allow.OperationType = "*" },
+		"every path":      func(rule *types.NetworkPolicyRule) { graphql(*rule).Path = "" },
+		"no enforcement":  func(rule *types.NetworkPolicyRule) { graphql(*rule).Enforcement = types.NetworkEnforcementModeAudit },
+		"registered queries": func(rule *types.NetworkPolicyRule) {
+			graphql(*rule).GraphqlPersistedQueries = map[string]types.GraphqlOperation{"a": {}}
+		},
+		"preset for the host": func(rule *types.NetworkPolicyRule) { graphql(*rule).Access = types.NetworkAccessPresetFull },
+		"endpoint without rules": func(rule *types.NetworkPolicyRule) {
+			rule.Endpoints = append(rule.Endpoints, types.PolicyNetworkEndpoint{Host: "github.com", Port: 443, Enforcement: types.NetworkEnforcementModeEnforce})
+		},
+	} {
+		changed := sandboxRepoPushRule(r)
+		change(&changed)
+		if !sandboxPushRuleOutdated(policy(changed), r) {
+			t.Errorf("%s: the check accepts the rule", name)
+		}
+	}
+}
+
+func TestSandboxGoPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake go is a shell script")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if got, err := sandboxGoPrivate(t.Context()); got != "" || err != nil {
+		t.Fatalf("without Go = %q, %v", got, err)
+	}
+	fake := func(body string) {
+		if err := os.WriteFile(filepath.Join(dir, "go"), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake(`[ "$*" = "env GOPRIVATE" ] && [ "$GOTOOLCHAIN" = local ] && echo "github.com/acme/*,example.com/x"`)
+	if got, err := sandboxGoPrivate(t.Context()); got != "github.com/acme/*,example.com/x" || err != nil {
+		t.Fatalf("GOPRIVATE = %q, %v", got, err)
+	}
+	fake("exit 1")
+	if _, err := sandboxGoPrivate(t.Context()); err == nil {
+		t.Fatal("a failing go gave no error")
 	}
 }
 
