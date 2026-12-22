@@ -157,6 +157,8 @@ func resolveSandboxManageScope(cmd *cobra.Command, gatewayFlag, workspaceFlag st
 	return sandboxManageScope{Gateway: gatewayName, Workspace: workspace}, err
 }
 
+var errNoRepoSandbox = errors.New("no sandbox")
+
 // currentRepoSandbox returns the sandbox of the git repository and branch in
 // the working directory, for stop and delete with no name.
 func currentRepoSandbox(ctx context.Context, client *openshell.Client, scope sandboxManageScope) (*openshell.Sandbox, error) {
@@ -183,7 +185,7 @@ func currentRepoSandbox(ctx context.Context, client *openshell.Client, scope san
 			return nil, sandboxCommandError(ctx, "look up the sandbox", err)
 		}
 	}
-	return nil, fmt.Errorf("no sandbox for %s on %s. Run `hoop sandbox list`", repo.Slug(), repo.BranchLabel())
+	return nil, fmt.Errorf("%w for %s on %s. Run `hoop sandbox list`", errNoRepoSandbox, repo.Slug(), repo.BranchLabel())
 }
 
 func runSandboxStop(cmd *cobra.Command, args []string) error {

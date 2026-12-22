@@ -546,7 +546,7 @@ func TestCollectSandboxDevConfigFiltersSecrets(t *testing.T) {
 	write(".credentials.json", `{"token":"x"}`)
 
 	dst := filepath.Join(t.TempDir(), "claude")
-	res, err := collectSandboxDevConfig(dst, "/workspace/r", "# notes\n")
+	res, err := collectSandboxDevConfig(dst, "/tmp/claude", "/workspace/r", "# notes\n")
 	if err != nil {
 		t.Fatal(err)
 	}

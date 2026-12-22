@@ -217,20 +217,23 @@ For a GitHub token there is no logout: revoke it at [GitHub](https://github.com/
 | Unpushed commits | Files git ignores, such as `.env` |
 | Staged and unstaged changes | Stashes |
 | Untracked files, up to 200 MiB | Git LFS objects (they arrive as pointers) |
-| `~/.claude/settings.json`: known safe keys, such as `model` and `permissions` | Every other key, including `mcpServers`, hooks, helpers and plugins |
+| `~/.claude/settings.json`: known safe keys, such as `model` and `permissions` | Every other key, including `mcpServers`, hooks and helpers |
 | Known Claude Code `env` settings, such as `ANTHROPIC_MODEL` | Every other `env` name |
 | `allow` rules on tools, paths and plain commands | `allow` rules on commands with a digit, quote, assignment, URL or flag value |
 | `deny` and `ask` rules | The token in a `deny` or `ask` rule |
 | `~/.claude/CLAUDE.md`, `keybindings.json`, skills, agents, commands, output styles, rules, themes. `CLAUDE.md`, `settings.json` and `keybindings.json` can be links to files in your home folder | Files there with a secret-looking name, a token in the text, or `mcpServers` |
 | A skill that is a link to a skill in `~/.claude` or `~/.agents/skills`, as a plain folder | Every other link in these folders |
 | Skills that your organization shares through claude.ai, unless you have a skill of that name | Anthropic's skills from claude.ai |
+| Plugins installed for your user, on or off as on your machine, with their hooks | Plugins that need more than their files: an MCP server, a language server, required options, `node_modules`, a program built for macOS or a hook with a macOS command. Plugins with a file that a filter refuses, over 50 MB, or installed for one project or from a local folder |
 | From `~/.claude.json`: theme, editor mode, verbose, auto-update and notification settings | The rest of `~/.claude.json`, including `mcpServers` |
+
+A plugin's hooks run in the sandbox, and only there. hoop cannot see every program a plugin needs: a hook or a skill can still fail for a program that is not in the image. A copied plugin has the version of your machine and does not update itself.
 
 The scan of file text finds known token formats, not every secret: keep secrets out of these files.
 
 A `deny` or `ask` rule with a token becomes a wider rule without it, for example `Bash(curl:*)`. When the rule names no command to keep, hoop does not create the sandbox, and a sandbox that exists keeps the setup it has.
 
-hoop lists what it did not copy or made wider, and never prints a token. A submodule with uncommitted changes stops the run.
+hoop lists what it did not copy or made wider, and never prints a token. `hoop sandbox setup status` shows the list again, with each plugin, and what the next sync would change in the sandbox of the current repository and branch. It changes nothing. A submodule with uncommitted changes stops the run.
 
 ### Changes to your Claude Code setup
 
@@ -244,9 +247,11 @@ Each `hoop sandbox run claude` also syncs the setup to a sandbox that exists, th
 | A file hoop did not put there | It stays |
 
 - `settings.json` follows these rules for each key, so a `/model` or `/theme` choice made in the sandbox stays. A list, such as `permissions.allow`, counts as one value.
+- Plugins follow them for each plugin. One that you install in the sandbox stays. One that you remove or switch off there stays that way until it changes on your machine.
 - A file that a filter starts to refuse counts as deleted on your machine.
-- Claude Code loads changed [skills](https://code.claude.com/docs/en/skills#live-change-detection), commands and [agents](https://code.claude.com/docs/en/sub-agents) in a running session. Claude Code 2.1.345 did the same with `CLAUDE.md` in our tests. A new [`model`](https://code.claude.com/docs/en/settings#when-edits-take-effect) applies from the next session.
+- Claude Code loads changed [skills](https://code.claude.com/docs/en/skills#live-change-detection), commands and [agents](https://code.claude.com/docs/en/sub-agents) in a running session. Claude Code 2.1.345 did the same with `CLAUDE.md` in our tests. For changed plugins, run [`/reload-plugins`](https://code.claude.com/docs/en/plugins/cli-reference#reload-plugins) in it. A new [`model`](https://code.claude.com/docs/en/settings#when-edits-take-effect) applies from the next session.
 - Nothing comes back to your machine. The settings from `~/.claude.json` are copied once, when the sandbox is created.
+- If hoop cannot read the plugin registry on your machine or in the sandbox, the sandbox keeps the plugins it has, and hoop says so.
 - If the sync fails, hoop prints a warning and attaches anyway. Each file is the old version or the new one, and the next sync finishes the rest.
 
 ## Masking of model traffic

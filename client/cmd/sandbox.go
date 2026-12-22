@@ -94,6 +94,7 @@ to run an embedded Hoop Sidecar for database, API, and OpenShell inspection.`,
 	sandbox.AddCommand(run)
 	sandbox.AddCommand(newSandboxListCmd())
 	sandbox.AddCommand(newSandboxStopCmd())
+	sandbox.AddCommand(newSandboxSetupCmd())
 	sandbox.AddCommand(newSandboxSSHConfigCmd())
 	sandbox.AddCommand(newSandboxSSHProxyCmd())
 	sandbox.AddCommand(newSandboxDeleteCmd())
