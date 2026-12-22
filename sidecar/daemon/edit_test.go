@@ -711,3 +711,34 @@ func TestWriteFileAtomicRefusesAFileItCannotWrite(t *testing.T) {
 		t.Errorf("file = %q, want it as it was", got)
 	}
 }
+
+// A text over the body limit is refused as too large, with a reason the
+// page shows as a problem, not as a check result.
+func TestEditCheckRefusesATextOverTheLimit(t *testing.T) {
+	ed, _, token, _ := testEditServer(t, reloadBase)
+	big := `{"text":"` + strings.Repeat("a", editMaxBody) + `"}`
+	rec := call(t, ed.handler(), "POST", "/api/check", big, bearer(token))
+	if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "larger than 4 MiB") {
+		t.Fatalf("POST /api/check = %d %s, want 413 and the reason", rec.Code, rec.Body)
+	}
+}
+
+// With no temporary folder (a read-only root file system), the check copies
+// the text beside the config file and still runs.
+func TestEditCheckWithoutATemporaryFolder(t *testing.T) {
+	ed, path, _, _ := testEditServer(t, reloadBase)
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "absent"))
+	got := ed.check(context.Background(), []byte(reloadBase))
+	if got.Problem != nil {
+		t.Fatalf("problem = %+v, want the check to run", got.Problem)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), "hoop-sidecar-edit-") {
+			t.Errorf("left %s beside the config file", e.Name())
+		}
+	}
+}

@@ -352,6 +352,12 @@ func decodeEditBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, editMaxBody)
 	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		var big *http.MaxBytesError
+		if errors.As(err, &big) {
+			writeAdminJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+				"error": fmt.Sprintf("the text is larger than %d MiB, the most this page takes", editMaxBody>>20)})
+			return false
+		}
 		writeAdminJSON(w, http.StatusBadRequest, map[string]any{"error": "the body is not the JSON this route takes: " + err.Error()})
 		return false
 	}
@@ -462,9 +468,17 @@ func (s *editServer) validate(text []byte) (*Config, []LaneInfo, error) {
 	// The loader takes a path, and the extension picks the parser. Paths
 	// in the file resolve against the process's working directory, not
 	// the file's folder, so a copy elsewhere checks the same.
-	tmp, err := os.CreateTemp("", "hoop-sidecar-edit-*"+filepath.Ext(s.path))
+	pattern := "hoop-sidecar-edit-*" + filepath.Ext(s.path)
+	tmp, err := os.CreateTemp("", pattern)
 	if err != nil {
-		return nil, nil, fmt.Errorf("the check needs a temporary file: %s", errCause(err))
+		// A read-only root file system has no temporary folder; the config
+		// file's own folder may still take the copy for the moment of the
+		// check.
+		var ferr error
+		if tmp, ferr = os.CreateTemp(filepath.Dir(s.path), "."+pattern); ferr != nil {
+			return nil, nil, fmt.Errorf("the check needs a temporary file, and neither %s (TMPDIR) nor %s takes one: %s",
+				os.TempDir(), filepath.Dir(s.path), errCause(err))
+		}
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
 	_, werr := tmp.Write(text)

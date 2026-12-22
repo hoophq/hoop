@@ -298,8 +298,9 @@ constant time. The page trades it for an `HttpOnly`, `SameSite=Strict`
 cookie and drops it from the address bar. A request without the token or
 the cookie gets `401` and reads and writes nothing, on every route.
 
-While you type, the page runs the `--validate` check on the text and the
-checks only this host can run: each TLS file (`trust.ca_file`,
+While you type, the page runs the `--validate` check on the text (on a
+temporary copy in `TMPDIR`, or beside the config file when a read-only root
+file system has no `TMPDIR`) and the checks only this host can run: each TLS file (`trust.ca_file`,
 `upstream_tls` and `downstream_tls` files, `mysql_auth_key_file`) can be
 read, and each upstream accepts a TCP connection within 2 s. A TLS file
 that cannot be read is a problem, because the listener would fail at bind;

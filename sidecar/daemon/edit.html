@@ -116,7 +116,8 @@ footer { color: var(--faint); font-size: 12px; }
     <p class="body" id="result-body"></p>
     <pre class="diff" id="diff" hidden aria-label="Changes to the file"></pre>
     <div class="actions" id="result-actions" hidden>
-      <button class="secondary" id="download">Download</button>
+      <button class="secondary" id="download" hidden>Download</button>
+      <button class="secondary" id="retry" hidden>Try again</button>
     </div>
   </div>
 
@@ -177,23 +178,76 @@ async function api(method, path, body) {
   } catch (e) {
     throw new Error('no answer');
   }
-  lost = false;
   if (res.status === 401) {
     expired();
     throw new Error('unauthorized');
   }
-  return { status: res.status, body: await res.json() };
+  let data;
+  try {
+    data = await res.json();
+  } catch (e) {
+    data = { error: 'the sidecar answered HTTP ' + res.status + ' with no JSON' };
+  }
+  return { status: res.status, body: data };
 }
 
-// failed is every request that did not get an answer: the sidecar stopped,
-// or the port-forward dropped. Said once, in the alert, never swallowed.
-let lost = false;
-function failed(err) {
-  if (err && err.message === 'unauthorized') return;
-  lost = true;
-  show('bad', 'The sidecar does not answer.',
-    'Nothing was saved. Check that the sidecar still runs with --edit, then try again.');
+// lost is the request that got no answer: 'load', 'check' or 'save'. The
+// sidecar stopped, or the port-forward dropped. Null once a request is
+// answered again. A save with no answer may have landed, so the page reads
+// the file before it says either way.
+let lost = null;
+let lostSent = null;
+function failedOn(op) {
+  return (err) => {
+    if (err && err.message === 'unauthorized') return;
+    if (!err || err.message !== 'no answer') {
+      show('bad', 'This page failed.', String(err && err.message || err), null, null, () => location.reload());
+      return;
+    }
+    // A save stays the open question until the file is read again.
+    if (lost !== 'save') lost = op;
+    if (lost === 'save') {
+      show('bad', 'The sidecar did not answer the save, so this page cannot tell whether the file was written.',
+        'Check that the sidecar still runs with --edit. Try again reads the file on disk and says which.',
+        null, null, retry);
+    } else {
+      show('bad', 'The sidecar does not answer.',
+        'Check that the sidecar still runs with --edit, then try again.', null, null, retry);
+    }
+    update();
+  };
+}
+
+function retry() {
+  if (lost === 'load' || !file) { location.reload(); return; }
+  if (lost === 'save') { resolveSave().catch(failedOn('save')); return; }
+  runCheck().catch(failedOn('check'));
+}
+
+// resolveSave reads the file after a save that got no answer. The text on
+// disk says what happened: this page's text, the text it read, or another.
+async function resolveSave() {
+  const res = await api('GET', '/api/file');
+  if (res.status !== 200) {
+    show('bad', 'Failed to read the config file.', res.body.error || '', null, null, retry);
+    return;
+  }
+  const disk = opened(res.body);
+  const sent = lostSent;
+  lost = null;
+  lostSent = null;
+  if (disk.text === sent) {
+    file = disk;
+    show('ok', 'Saved ' + file.path + '. The answer to the save was lost, and the file on disk holds your text.',
+      'The sidecar log says how the reload went.');
+  } else if (disk.etag === file.etag) {
+    show('warn', 'Not saved, nothing written. The file on disk is as this page read it.', 'Save writes your text.');
+  } else {
+    show('warn', 'Not saved by this page. The file changed on disk after this page read it.',
+      'Save shows what your text would change in the file on disk now.');
+  }
   update();
+  runCheck().catch(failedOn('check'));
 }
 
 function expired() {
@@ -203,7 +257,7 @@ function expired() {
     'Open the link from the sidecar log again. It changes each time the sidecar starts.');
 }
 
-function show(kind, title, body, diff, download) {
+function show(kind, title, body, diff, download, again) {
   const r = $('result');
   r.className = 'alert ' + kind;
   $('result-title').textContent = title;
@@ -217,7 +271,10 @@ function show(kind, title, body, diff, download) {
     const cls = line.startsWith('@@') ? 'hunk' : line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : '';
     d.append(el('span', cls, line));
   }
-  $('result-actions').hidden = !download;
+  $('result-actions').hidden = !download && !again;
+  $('download').hidden = !download;
+  $('retry').hidden = !again;
+  $('retry').onclick = again || null;
   if (download) {
     const btn = $('download');
     btn.textContent = 'Download ' + download.name;
@@ -307,7 +364,7 @@ function renderCheck() {
 }
 
 function update() {
-  save.disabled = !dirty() || !check || !!check.problem || check.text !== text.value;
+  save.disabled = !dirty() || !check || !!check.problem || check.text !== text.value || lost === 'save';
   $('dirty').textContent = dirty() ? 'Modified' : 'Saved';
   lines();
   renderCheck();
@@ -317,8 +374,18 @@ async function runCheck() {
   const seq = ++checking;
   const body = text.value;
   const res = await api('POST', '/api/check', { text: outgoing() });
+  if (lost === 'check' || lost === 'load') {
+    lost = null;
+    $('result').hidden = true;
+  }
   if (seq !== checking) return;
-  check = Object.assign(res.body, { text: body });
+  // A check that did not answer 200 is not a verdict on the text: it is a
+  // problem, and Save stays off.
+  check = res.status === 200 ? res.body : {
+    problem: { message: res.body.error || 'the check failed with HTTP ' + res.status },
+    ran_host: false, tls: [], upstreams: [],
+  };
+  check.text = body;
   update();
 }
 
@@ -326,13 +393,16 @@ function schedule() {
   check = null;
   update();
   clearTimeout(timer);
-  timer = setTimeout(() => runCheck().catch(failed), 700);
+  timer = setTimeout(() => runCheck().catch(failedOn('check')), 700);
 }
 
 async function doSave() {
   save.disabled = true;
   const sent = outgoing();
+  lostSent = sent;
   const res = await api('PUT', '/api/file', { text: sent, etag: file.etag });
+  lost = null;
+  lostSent = null;
   const b = res.body;
   if (b.written) {
     file = opened({ path: file.path, name: file.name, version: file.version, text: sent, etag: b.etag });
@@ -350,7 +420,7 @@ async function doSave() {
       b.diff);
   } else if (b.problem) {
     show('bad', 'Not saved, nothing written.', b.problem.message);
-    runCheck().catch(failed);
+    runCheck().catch(failedOn('check'));
   } else if (b.diff) {
     show('bad', 'Not saved, nothing written. ' + b.error + '.',
       'Download the new file and apply it where this file comes from, such as its ConfigMap or Git.',
@@ -373,10 +443,10 @@ text.addEventListener('keydown', (e) => {
   }
   if ((e.metaKey || e.ctrlKey) && e.key === 's') {
     e.preventDefault();
-    if (!save.disabled) doSave().catch(failed);
+    if (!save.disabled) doSave().catch(failedOn('save'));
   }
 });
-save.addEventListener('click', () => doSave().catch(failed));
+save.addEventListener('click', () => doSave().catch(failedOn('save')));
 window.addEventListener('beforeunload', (e) => { if (dirty()) e.preventDefault(); });
 
 (async () => {
@@ -394,8 +464,8 @@ window.addEventListener('beforeunload', (e) => { if (dirty()) e.preventDefault()
   $('where').textContent = location.host;
   text.value = file.lf;
   update();
-  runCheck().catch(failed);
-})().catch(failed);
+  runCheck().catch(failedOn('check'));
+})().catch(failedOn('load'));
 </script>
 </body>
 </html>
