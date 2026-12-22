@@ -8,7 +8,10 @@ import vm from 'node:vm';
 import { webcrypto as crypto } from 'node:crypto';
 
 const script = readFileSync(new URL('./edit.html', import.meta.url), 'utf8').match(/<script>([\s\S]*)<\/script>/)[1];
-const MARK = 'x-hoop-sidecar-edit';
+// The header the server marks its answers with, from TestEditPageScript, so
+// the fake sidecar and the real one cannot drift apart.
+const MARK = (process.env.EDIT_MARKER || '').toLowerCase();
+if (!MARK) throw new Error('EDIT_MARKER is not set: run this file through go test -run TestEditPageScript');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 class El {

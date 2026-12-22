@@ -909,6 +909,13 @@ func TestEditAnswersCarryTheMarker(t *testing.T) {
 	}
 }
 
+// The page reads the header the server sets: the two names are one fact.
+func TestEditPageReadsTheMarker(t *testing.T) {
+	if !bytes.Contains(editPage, []byte(`res.headers.get('`+editMarker+`')`)) {
+		t.Errorf("edit.html does not read the %s header", editMarker)
+	}
+}
+
 // A fence outlives the saves that follow it. Here later saves bring the
 // file back to the bytes the late save's etag names, so only the fence
 // keeps the late save out.
@@ -919,7 +926,7 @@ func TestEditSaveFenceOutlivesLaterSaves(t *testing.T) {
 	}
 	edited := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
 	cur := reloadBase
-	for i := 0; i < 2*editSavesKept+1; i++ {
+	for i := 0; i < 2*editDiffsKept+1; i++ {
 		next := edited
 		if cur == edited {
 			next = reloadBase
@@ -1004,16 +1011,43 @@ func TestEditSaveIDIsChecked(t *testing.T) {
 	}
 }
 
-// The ledger keeps editSavesKept finished saves, and never drops one that
-// runs: its callers wait on it.
+// The ledger remembers editSavesKept saves, fences included, and keeps a
+// diff only on the newest editDiffsKept. It never drops a save that runs:
+// its callers wait on it.
 func TestEditSavesKeepsABoundedLedger(t *testing.T) {
 	var e editSaves
 	running, _ := e.begin("running")
-	for i := 0; i < 3*editSavesKept; i++ {
+	fence, seen := e.abandon("fence")
+	if seen || !fence.answer.Abandoned {
+		t.Fatal("abandon of an unknown id")
+	}
+	for i := 0; i < editSavesKept-2; i++ {
 		run, first := e.begin(fmt.Sprint("s", i))
 		if !first {
 			t.Fatalf("s%d: not first", i)
 		}
+		e.finish(run, http.StatusPreconditionFailed, editSave{Stale: true, Diff: "--- a\n+++ b\n"})
+	}
+	if len(e.byID) != editSavesKept {
+		t.Fatalf("kept %d, want %d", len(e.byID), editSavesKept)
+	}
+	if run, _ := e.abandon("fence"); !run.answer.Abandoned {
+		t.Error("the fence was dropped while the ledger had room")
+	}
+	diffs := 0
+	for _, run := range e.byID {
+		if run.answer.Diff != "" {
+			diffs++
+		}
+	}
+	if diffs != editDiffsKept {
+		t.Errorf("%d entries keep a diff, want %d", diffs, editDiffsKept)
+	}
+	if run, _ := e.abandon("s0"); !run.answer.Stale || run.answer.Diff != "" || run.status != http.StatusPreconditionFailed {
+		t.Errorf("the oldest save = %d %+v, want its answer without the diff", run.status, run.answer)
+	}
+	for i := 0; i < 10; i++ {
+		run, _ := e.begin(fmt.Sprint("t", i))
 		e.finish(run, http.StatusOK, editSave{Written: true})
 	}
 	if len(e.byID) != editSavesKept || len(e.order) != editSavesKept {
@@ -1022,21 +1056,44 @@ func TestEditSavesKeepsABoundedLedger(t *testing.T) {
 	if got, first := e.begin("running"); first || got != running {
 		t.Error("dropped a save that runs")
 	}
-	if _, first := e.begin(fmt.Sprint("s", 3*editSavesKept-1)); first {
-		t.Error("dropped the newest save")
+	if _, ok := e.byID["fence"]; ok {
+		t.Error("the oldest finished entry, the fence, was kept past the bound")
 	}
-	for i := 0; i < editFencesKept+1; i++ {
-		if _, seen := e.abandon(fmt.Sprint("f", i)); seen {
-			t.Fatalf("f%d: seen before", i)
+}
+
+// A save stays known after its diff is dropped: a question about it gets
+// its outcome, not "not received", and a late copy of it does not run.
+func TestEditSaveIsRememberedPastTheNewest(t *testing.T) {
+	ed, path, token, buf := testEditServer(t, reloadBase)
+	edited := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
+	first := saveWithID(t, edited, etagOf([]byte(reloadBase)), "first")
+	if rec := call(t, ed.handler(), "PUT", "/api/file", first, bearer(token)); rec.Code != http.StatusOK {
+		t.Fatalf("first save = %d %s", rec.Code, rec.Body)
+	}
+	cur := edited
+	for i := 0; i < 2*editDiffsKept+1; i++ {
+		next := edited
+		if cur == edited {
+			next = reloadBase
 		}
+		rec := call(t, ed.handler(), "PUT", "/api/file", saveWithID(t, next, etagOf([]byte(cur)), fmt.Sprint("s", i)), bearer(token))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("save %d = %d %s", i, rec.Code, rec.Body)
+		}
+		cur = next
 	}
-	if len(e.fenced) != editFencesKept || len(e.fenceOrder) != editFencesKept {
-		t.Errorf("fences kept %d (order %d), want %d", len(e.fenced), len(e.fenceOrder), editFencesKept)
+	if cur != reloadBase {
+		t.Fatalf("the loop ends on the edited text; want the bytes the first save replaced")
 	}
-	if run, first := e.begin(fmt.Sprint("f", editFencesKept)); first || !run.answer.Abandoned {
-		t.Error("the newest fence lets its save run")
+	if state, status, answer := outcome(t, ed, token, "first"); state != "done" || status != http.StatusOK || !answer.Written {
+		t.Errorf("outcome of the first save = %s %d %+v, want done 200 written", state, status, answer)
 	}
-	if len(e.byID) != editSavesKept {
-		t.Errorf("fences pushed outcomes out: %d kept, want %d", len(e.byID), editSavesKept)
+	writes := strings.Count(buf.String(), "saved the config file")
+	rec := call(t, ed.handler(), "PUT", "/api/file", first, bearer(token))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"written":true`) {
+		t.Errorf("late copy = %d %s, want the first answer", rec.Code, rec.Body)
+	}
+	if strings.Count(buf.String(), "saved the config file") != writes || readFile(t, path) != reloadBase {
+		t.Error("the late copy ran a second time")
 	}
 }

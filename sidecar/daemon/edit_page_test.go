@@ -17,7 +17,9 @@ func TestEditPageScript(t *testing.T) {
 		}
 		t.Skip("node is not on PATH; install Node 18 or later to run the edit page test")
 	}
-	out, err := exec.Command(node, "--test", "edit_page_test.mjs").CombinedOutput()
+	cmd := exec.Command(node, "--test", "edit_page_test.mjs")
+	cmd.Env = append(os.Environ(), "EDIT_MARKER="+editMarker)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("node --test edit_page_test.mjs: %v\n%s", err, out)
 	}

@@ -320,11 +320,11 @@ Each save carries an id. When its answer is lost (a port-forward that
 drops, a proxy's `502`, no answer within 30 s), the page asks the sidecar
 what became of that save and shows the real outcome. The page trusts only
 answers that carry the sidecar's `X-Hoop-Sidecar-Edit` header, so a proxy's
-own error, JSON or not, is never taken as the outcome. The sidecar waits for
-a save that still runs, and refuses a save that arrives after the page
-asked (it keeps the last 4096 such ids while it runs), so "not saved" stays
-true. A browser that sends the save again gets the first answer, and nothing
-runs twice.
+own error, JSON or not, is never taken as the outcome. The sidecar
+remembers the last 4096 save ids while it runs. It waits for a save that
+still runs, answers for a save that ran with its outcome, and refuses a save
+that arrives after the page asked, so "not saved" stays true. A browser that
+sends the save again gets the first answer, and nothing runs twice.
 
 The listener speaks plain HTTP. Keep it on loopback and reach it through
 `kubectl port-forward` or an SSH tunnel; any other address logs a warning.
