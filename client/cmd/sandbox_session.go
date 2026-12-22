@@ -109,15 +109,6 @@ cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 if [ -d "$in/claude" ]; then
 	mkdir -p "$cfg"
 	cp -R "$in/claude/." "$cfg/"
-	mv "$cfg/.claude.json" "$cfg/.claude.json.hoop"
-	if [ -n "${ANTHROPIC_API_KEY-}" ]; then
-		# Claude Code asks once per key; the key here is OpenShell's placeholder.
-		k=$(printf %s "$ANTHROPIC_API_KEY" | tail -c 20)
-		jq --arg k "$k" '.customApiKeyResponses.approved = [$k]' "$cfg/.claude.json.hoop" >"$cfg/.claude.json"
-	else
-		mv "$cfg/.claude.json.hoop" "$cfg/.claude.json"
-	fi
-	rm -f "$cfg/.claude.json.hoop"
 fi
 rm -rf "$in"
 `

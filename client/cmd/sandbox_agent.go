@@ -23,10 +23,20 @@ exec "$0" "$@"`
 // first marks onboarding done in a new config: Claude Code 2.1 onboarding
 // ignores CLAUDE_CODE_OAUTH_TOKEN and asks for a browser login in every new
 // sandbox. Delete this when its onboarding accepts the token.
-const claudeLaunchScript = `if [ -n "${CLAUDE_CODE_OAUTH_TOKEN-}" ]; then
-	f="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+//
+// Claude Code asks once per API key, by its last 20 characters. The key is an
+// OpenShell placeholder that changes when the admin replaces the key, so the
+// script approves the placeholder of this start.
+const claudeLaunchScript = `f="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+if [ -n "${CLAUDE_CODE_OAUTH_TOKEN-}" ] || [ -n "${ANTHROPIC_API_KEY-}" ]; then
 	[ -e "$f" ] || { mkdir -p "${f%/*}" && printf '{"hasCompletedOnboarding":true}\n' >"$f"; }
 fi
+case "${ANTHROPIC_API_KEY-}" in
+openshell:resolve:env:*)
+	k=$(printf %s "$ANTHROPIC_API_KEY" | tail -c 20)
+	jq --arg k "$k" '.customApiKeyResponses.approved |= ((. // []) - [$k] + [$k])' "$f" >"$f.hoop" && mv "$f.hoop" "$f" || rm -f "$f.hoop"
+	;;
+esac
 exec "$0" "$@"`
 
 type sandboxAgentSpec struct {

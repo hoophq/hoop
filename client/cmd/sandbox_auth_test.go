@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -973,6 +975,72 @@ func TestOMPLaunchScriptAliasesOAuthPlaceholder(t *testing.T) {
 			}
 			if want := tt.want + "|--flag two words"; string(out) != want {
 				t.Fatalf("got %q, want %q", out, want)
+			}
+		})
+	}
+}
+
+func TestClaudeLaunchScriptApprovesKeyPlaceholder(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no POSIX shell")
+	}
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("no jq")
+	}
+	const old = "openshell:resolve:env:v14938825188052466113_ANTHROPIC_API_KEY"
+	const rotated = "openshell:resolve:env:v11796787612233019019_ANTHROPIC_API_KEY"
+	tests := []struct {
+		name     string
+		key      string
+		existing string
+		runs     int
+		want     string
+	}{
+		{name: "new config", key: old, runs: 1,
+			want: `{"hasCompletedOnboarding":true,"customApiKeyResponses":{"approved":["13_ANTHROPIC_API_KEY"]}}`},
+		{name: "rotated key added once", key: rotated, runs: 2,
+			existing: `{"theme":"dark","customApiKeyResponses":{"approved":["13_ANTHROPIC_API_KEY"],"rejected":["x"]}}`,
+			want:     `{"theme":"dark","customApiKeyResponses":{"approved":["13_ANTHROPIC_API_KEY","19_ANTHROPIC_API_KEY"],"rejected":["x"]}}`},
+		{name: "real key not approved", key: "sk-ant-api03-not-a-placeholder", runs: 1,
+			want: `{"hasCompletedOnboarding":true}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "claude")
+			config := filepath.Join(dir, ".claude.json")
+			if tt.existing != "" {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(config, []byte(tt.existing), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range tt.runs {
+				c := exec.Command(sh, "-c", claudeLaunchScript, sh, "-c", `printf '%s' "$*"`, "x", "--flag")
+				c.Env = []string{"PATH=" + os.Getenv("PATH"), "CLAUDE_CONFIG_DIR=" + dir, "ANTHROPIC_API_KEY=" + tt.key}
+				out, err := c.CombinedOutput()
+				if err != nil || string(out) != "--flag" {
+					t.Fatalf("output = %q, err = %v", out, err)
+				}
+			}
+			raw, err := os.ReadFile(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got, want any
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatalf("config %q: %v", raw, err)
+			}
+			if err := json.Unmarshal([]byte(tt.want), &want); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("config = %s, want %s", raw, tt.want)
+			}
+			if _, err := os.Stat(config + ".hoop"); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("temp file left: %v", err)
 			}
 		})
 	}
