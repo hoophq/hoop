@@ -32,7 +32,7 @@ func TestTheEditorCheckIsTheBootCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(summary, "1 listener") {
+	if !strings.HasPrefix(summary, "1 listener · limits: ") {
 		t.Errorf("summary = %q", summary)
 	}
 

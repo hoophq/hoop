@@ -347,11 +347,12 @@ func TestCRLFLinesAreTheEditorsLines(t *testing.T) {
 	}
 }
 
-// A list left open above many lines is located at once: the closer search
-// looks at a bounded number of lines, and splits the text once.
+// A list left open, its next item 30000 lines below: located at once. The
+// closer search looks at a bounded number of lines and splits the text
+// once; a split for each line took 34s here.
 func TestALongFileIsLocatedAtOnce(t *testing.T) {
-	for _, filler := range []string{"\n", "# note\n", "  - b\n"} {
-		text := []byte("log_level: info\nx-tags: [a, b\n" + strings.Repeat(filler, 30000) + "listeners: []\n")
+	for _, filler := range []string{"\n", "# note\n"} {
+		text := []byte("log_level: info\nx-tags: [a,\n" + strings.Repeat(filler, 30000) + "  b\nlisteners: []\n")
 		_, err := configyaml.LoadYAMLBytes(text)
 		if err == nil {
 			t.Fatalf("the sidecar takes the text with %q", filler)

@@ -1054,8 +1054,9 @@ func validateSidecarConfig(path string) (string, error) {
 	if len(lanes) == 1 {
 		noun = "listener"
 	}
-	return fmt.Sprintf("%d %s · %s", len(lanes), noun,
-		strings.TrimPrefix(daemon.LimitsSummary(cfg.Licensing()), "limits: ")), nil
+	// The rule numbers are the license's limits, not counts in the file:
+	// keep the label --validate prints.
+	return fmt.Sprintf("%d %s · %s", len(lanes), noun, daemon.LimitsSummary(cfg.Licensing())), nil
 }
 
 // sidecarEditTarget is the file the dashboard edits (e) and the check its
