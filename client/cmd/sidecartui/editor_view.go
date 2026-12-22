@@ -99,7 +99,7 @@ func (m model) editHints() string {
 	case e.conflict != nil && e.conflict.gone:
 		keys = []keyHint{{"esc", "back to your edits"}}
 	case e.conflict != nil:
-		keys = []keyHint{{"r", "reload from disk, drop your edits"}, {"esc", "back to your edits"}}
+		keys = []keyHint{{"ctrl+r", "reload from disk, drop your edits"}, {"esc", "back to your edits"}}
 	case e.saving:
 		keys = []keyHint{{"esc", "stop the check, write nothing"}, {"ctrl+c", "stop the sidecar"}}
 	default:

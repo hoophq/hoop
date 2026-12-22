@@ -1,10 +1,14 @@
 package sidecartui
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io/fs"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +16,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	configyaml "github.com/hoophq/hoop/sidecar/config/yaml"
 	"github.com/hoophq/hoop/sidecar/daemon"
 )
 
@@ -225,8 +230,69 @@ func TestKeysTypedDuringASaveAreKept(t *testing.T) {
 	}
 }
 
-// The conflict view takes r as "drop my edits": it does not open under a
-// person who is typing. The next ctrl+s shows it.
+// A ctrl+s pressed while a save waits is a save of the text at that moment. It
+// runs whatever the first one did, and says what the first one wrote.
+func TestASecondSaveIsOfItsOwnText(t *testing.T) {
+	refuseBad := func(_ context.Context, d Draft) Verdict {
+		if strings.Contains(string(d.Text), "BAD") {
+			return Verdict{Problem: "refused"}
+		}
+		return Verdict{OK: true}
+	}
+	for _, tc := range []struct {
+		name          string
+		first, second []string
+		readOnly      bool
+		file, beside  string
+		says          string
+	}{
+		{name: "keys after it are not saved", first: []string{"1"}, second: []string{"2"}, file: "API12\n", says: "Saved "},
+		{name: "the first is refused", first: []string{"BAD"}, second: []string{"backspace", "backspace", "backspace", "2"}, file: "API2\n", says: "Saved "},
+		{name: "the second is refused", first: []string{"1"}, second: []string{"BAD"}, file: "API1\n", says: "Not saved, nothing written. Your save before this one went to "},
+		{name: "the file cannot be written", first: []string{"1"}, second: []string{"2"}, readOnly: true, file: "API\n", beside: "API12\n", says: "Saved your text to "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _, path := openOn(t, editorConfig)
+			m.edit.check = refuseBad
+			if tc.readOnly {
+				m.edit.write = func(string, []byte) error { return fs.ErrPermission }
+			}
+			m = typeKeys(t, m, append([]string{"end"}, tc.first...)...)
+			pass, answer := startSave(t, &m)
+			m = typeKeys(t, m, append(tc.second, "ctrl+s", "9")...)
+			pass()
+			answer()
+			if b, _ := os.ReadFile(path); !strings.Contains(string(b), tc.file) {
+				t.Errorf("the file holds %.60q, want %q", b, tc.file)
+			}
+			if b, _ := os.ReadFile(path + ".new"); !strings.Contains(string(b), tc.beside) {
+				t.Errorf("the file beside it holds %.60q, want %q", b, tc.beside)
+			}
+			if got := flat(screen(m)); !strings.Contains(got, tc.says) {
+				t.Errorf("the screen does not say %q: %s", tc.says, got)
+			}
+			if got := m.edit.buf.String(); !strings.Contains(got, "9\n") || !m.edit.dirty() || m.edit.saving {
+				t.Errorf("the key after it: text %.60q, modified %v, saving %v", got, m.edit.dirty(), m.edit.saving)
+			}
+		})
+	}
+}
+
+// esc stops the save that waits and the one behind it.
+func TestEscStopsTheSecondSaveToo(t *testing.T) {
+	m, _, path := openOn(t, editorConfig)
+	m = typeKeys(t, m, "end", "1")
+	pass, answer := startSave(t, &m)
+	m = typeKeys(t, m, "2", "ctrl+s", "esc")
+	pass()
+	answer()
+	if b, _ := os.ReadFile(path); string(b) != editorConfig || m.edit.saving {
+		t.Errorf("saving %v, the file holds %.60q", m.edit.saving, b)
+	}
+}
+
+// The conflict view takes the keys: it does not open under a person who is
+// typing. The next ctrl+s shows it.
 func TestAConflictDoesNotOpenUnderTyping(t *testing.T) {
 	m, _, path := openOn(t, editorConfig)
 	m = typeKeys(t, m, "end", "1")
@@ -562,6 +628,95 @@ func TestAProblemIsFoundByItsOwnWords(t *testing.T) {
 
 // The decoder names a wrong type by its key path, which every listener has:
 // the line is the one with the wrong type, not the first listener's.
+// A key the config has, written where it has not: the right one of the same
+// name is not the line to fix.
+func TestAMisplacedKeyIsMarkedNotItsNamesake(t *testing.T) {
+	const seed = `log_level: info
+pii: {entities: [EMAIL_ADDRESS]}
+analyzer:
+  provider: openai
+  timeout_sec: 5
+listeners:
+  - name: api
+    protocol: http
+    listen: 127.0.0.1:0
+    upstream: 127.0.0.1:1
+    downstream_tls: {cert_file: a.crt, key_file: a.key}
+    guardrails:
+      rules: [{name: no-admin, type: deny_words, words: [x]}]
+  - name: pg
+    protocol: postgres
+    listen: 127.0.0.1:0
+    upstream: 127.0.0.1:2
+    mask:
+      rules: [{name: m, entities: [EMAIL_ADDRESS]}]
+`
+	const last = 15 // pg's protocol
+	lines := strings.Split(seed, "\n")
+	for _, tc := range []struct {
+		after int
+		line  string
+	}{
+		{last, "    log_level: debug"}, {last, "    provider: openai"}, {last, "    cert_file: b.crt"},
+		{last, "    rules: []"}, {last, "    entities: [EMAIL_ADDRESS]"}, {last, "    timeout_sec: 5"},
+		{18, "      provider: openai"}, {last, "    listeners: []"}, {last, "    ssh: {listen: 127.0.0.1:3}"}, {1, "protocol: http"}, {3, "  upstream: 127.0.0.1:3"},
+	} {
+		text := []byte(strings.Join(slices.Insert(slices.Clone(lines), tc.after, tc.line), "\n"))
+		_, err := daemon.LoadConfigBytes(mustJSON(t, text))
+		if err == nil || !strings.Contains(err.Error(), "unknown field") {
+			t.Errorf("%q: %v", tc.line, err)
+			continue
+		}
+		for _, d := range []Draft{{Text: text, YAML: true}, {Text: text, YAML: true, Good: []byte(seed), Passed: []byte(seed)}} {
+			if p := editedProblem(d, err); p.line != tc.after+1 {
+				t.Errorf("%q on line %d is marked on %d", tc.line, tc.after+1, p.line)
+			}
+		}
+	}
+}
+
+func mustJSON(t *testing.T, text []byte) []byte {
+	t.Helper()
+	b, err := configyaml.ToJSON(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// fieldType reads the config's type the way encoding/json does: no key of a
+// config the sidecar takes is out of place.
+func TestNoKeyOfAGoodConfigIsOutOfPlace(t *testing.T) {
+	files, _ := filepath.Glob("../../../deploy/docker-compose/*/*/*.yaml")
+	taken := 0
+	for _, f := range files {
+		text, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j, err := configyaml.ToJSON(text)
+		if err != nil {
+			continue
+		}
+		var cfg daemon.Config
+		dec := json.NewDecoder(bytes.NewReader(j))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&cfg) != nil || len(cfg.Listeners) == 0 {
+			continue
+		}
+		taken++
+		idx, _ := indexYAML(text)
+		for _, e := range idx.entries {
+			if e.place == placeWrong {
+				t.Errorf("%s:%d: %v", f, e.keyLine, e.keys)
+			}
+		}
+	}
+	if taken < 15 {
+		t.Errorf("only %d configs read", taken)
+	}
+}
+
 func TestAWrongTypeIsMarkedWhereItIs(t *testing.T) {
 	lines := strings.Split(editorConfig+`  - name: second
     protocol: http

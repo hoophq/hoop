@@ -414,7 +414,8 @@ func TestWhenNothingCanBeWrittenTheTextStays(t *testing.T) {
 }
 
 // YED-47: a file another program changed is not written over; the change
-// is shown, and r loads it.
+// is shown, and ctrl+r loads it. A plain r does nothing: the person can still
+// be typing when the change is shown.
 func TestAFileChangedOnDiskIsNotWrittenOver(t *testing.T) {
 	m, _, path := openOn(t, editorConfig)
 	m = typeKeys(t, m, "down", "end", " ", "#")
@@ -426,17 +427,22 @@ func TestAFileChangedOnDiskIsNotWrittenOver(t *testing.T) {
 	}
 	out := screen(m)
 	for _, want := range []string{"Not saved: the file changed on disk", "WHEN YOU OPENED IT", "upstream: 127.0.0.1:1",
-		"ON DISK NOW", "upstream: 127.0.0.1:9", "r reload from disk, drop your edits"} {
+		"ON DISK NOW", "upstream: 127.0.0.1:9", "ctrl+r reload from disk, drop your edits"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the conflict does not show %q:\n%s", want, out)
 		}
 	}
-	m = send(t, m, ek("r"))
+	edits := m.edit.buf.String()
+	m = typeKeys(t, m, "r", "y", "enter")
+	if m.edit.conflict == nil || m.edit.buf.String() != edits {
+		t.Fatalf("typing on dropped the edits: %q", m.edit.buf.String())
+	}
+	m = send(t, m, ek("ctrl+r"))
 	if m.edit.conflict != nil || m.edit.buf.String() != theirs || m.edit.dirty() {
-		t.Errorf("r did not load the file from disk: %q", m.edit.buf.String())
+		t.Errorf("ctrl+r did not load the file from disk: %q", m.edit.buf.String())
 	}
 	if out := flat(screen(m)); !strings.Contains(out, "Loaded "+path+" from disk. Your edits were dropped.") {
-		t.Errorf("r does not say it dropped the edits:\n%s", out)
+		t.Errorf("ctrl+r does not say it dropped the edits:\n%s", out)
 	}
 }
 

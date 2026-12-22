@@ -2,6 +2,7 @@ package sidecartui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -103,9 +104,10 @@ type editor struct {
 	prob       *problem
 	summary    string
 
-	// saving: a save runs. Keys go on into the text under it, and again is
-	// a ctrl+s pressed meanwhile.
-	saving, again bool
+	// saving: a save runs. Keys go on into the text under it, and next is
+	// the text of the last ctrl+s pressed meanwhile, nil for none.
+	saving bool
+	next   *saveJob
 	// note is what the last save did, danger when it wrote nothing where
 	// asked; await: a save was written and the sidecar's answer is shown
 	// when it logs it.
@@ -287,15 +289,31 @@ func (e *editor) judged(gen int, text []byte, v Verdict) {
 // current is whether the shown check is about the text on screen.
 func (e *editor) current() bool { return e.checkedGen == e.gen && !e.checking }
 
-// save checks the text as it is now and writes it, off the UI goroutine. Keys
-// typed until it answers stay in the editor as unsaved edits; esc ends its
-// check.
+// saveJob is one ctrl+s: the text as it was when the person pressed it.
+type saveJob struct {
+	gen  int
+	text []byte
+	// prior is the file the save before this one wrote while this one
+	// waited, "" for none.
+	prior string
+}
+
+// save is ctrl+s on the text as it is now. While another save runs it waits,
+// and the last one pressed is the one that counts.
 func (e *editor) save() tea.Cmd {
+	job := saveJob{gen: e.gen, text: []byte(e.buf.String())}
 	if e.saving {
-		e.again = true
+		e.next = &job
 		return nil
 	}
-	d := e.draft()
+	return e.startSave(job)
+}
+
+// startSave checks the job's text and writes it, off the UI goroutine. Keys
+// typed until it answers stay in the editor as unsaved edits; esc ends its
+// check. nil when the text is too large to save.
+func (e *editor) startSave(job saveJob) tea.Cmd {
+	d := Draft{Text: job.text, Good: e.good, Passed: e.passed, YAML: e.yaml}
 	if len(d.Text) > maxEditBytes {
 		e.note, e.noteDanger = "Not saved, nothing written: the text is larger than 1 MiB, the most the editor holds.", true
 		return nil
@@ -303,10 +321,10 @@ func (e *editor) save() tea.Cmd {
 	ctx, run := e.begin()
 	e.checking, e.saving = false, true
 	e.note, e.noteDanger, e.await = "", false, false
-	path, base, check, gen, write := e.path, e.base, e.check, e.gen, e.write
+	path, base, check, write := e.path, e.base, e.check, e.write
 	return e.guardCmd(func() tea.Msg {
 		r := saveConfig(ctx, path, d, base, check, write)
-		r.gen = gen
+		r.gen, r.prior = job.gen, job.prior
 		return editSavedMsg{editRun: run, saveResult: r}
 	})
 }
@@ -332,6 +350,8 @@ type saveResult struct {
 	kind saveKind
 	gen  int
 	text []byte
+	// prior is the job's.
+	prior string
 	// verdict is the check's answer; a text it did not pass is not written.
 	verdict Verdict
 	// disk is the file as found, for a conflict; gone when it is not there.
@@ -414,16 +434,20 @@ func (e *editor) saved(r editSavedMsg) tea.Cmd {
 	if r.editRun != e.run {
 		return nil
 	}
-	again := e.again && r.kind == saveWritten
-	e.saving, e.again = false, false
+	next := e.next
+	e.saving, e.next = false, nil
 	if r.kind != saveStopped {
 		e.judged(r.gen, r.text, r.verdict)
 	}
 	e.saveNote(r)
-	switch {
-	case again && e.gen != r.gen:
-		return e.save()
-	case e.checkedGen != e.gen:
+	if next != nil && next.gen != r.gen && r.kind != saveStopped {
+		// A save that failed says nothing about the text of the next.
+		next.prior = cmp.Or(r.written, r.prior)
+		if cmd := e.startSave(*next); cmd != nil {
+			return cmd
+		}
+	}
+	if e.checkedGen != e.gen {
 		return e.startCheck()
 	}
 	return nil
@@ -432,6 +456,9 @@ func (e *editor) saved(r editSavedMsg) tea.Cmd {
 // saveNote says what a save did.
 func (e *editor) saveNote(r editSavedMsg) {
 	name := e.path
+	if r.prior != "" && r.written == "" {
+		defer func() { e.note += " Your save before this one went to " + r.prior + "." }()
+	}
 	switch r.kind {
 	case saveStopped:
 		e.note, e.noteDanger = "Not saved, nothing written: you stopped the check.", true
@@ -443,8 +470,7 @@ func (e *editor) saveNote(r editSavedMsg) {
 			e.note = "Not saved, nothing written: " + name + " was removed after you opened it."
 		}
 		if e.gen != r.gen {
-			// The person is typing, and in the conflict view a key drops
-			// the edits.
+			// The person is typing, and the conflict view takes the keys.
 			e.note += " ctrl+s shows the change."
 			return
 		}
@@ -538,7 +564,9 @@ func (e *editor) key(k tea.KeyPressMsg, h int) (cmd tea.Cmd, done bool) {
 	}
 	if e.conflict != nil {
 		switch k.String() {
-		case "r":
+		case "ctrl+r":
+			// Not a plain letter: the view opens when a save answers, and
+			// the person can still be typing.
 			return e.reload(), false
 		case "esc":
 			e.conflict = nil

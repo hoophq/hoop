@@ -2,9 +2,11 @@ package sidecartui
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -162,6 +164,8 @@ var (
 	unknownAnchor = regexp.MustCompile(`unknown anchor '([^']+)' referenced`)
 	// listenerIndex is how a listener with no name is named in a problem.
 	listenerIndex = regexp.MustCompile(`listener\[(\d+)\]`)
+	// unknownField is a key the config has not, or not where it is.
+	unknownField = regexp.MustCompile(`unknown field "([^"]+)"`)
 	// operand is the file a system call failed on.
 	operand = regexp.MustCompile(`\b(?:open|stat|read|lstat) (\S+): `)
 	// typeError is a value of the wrong type: the type it has, the number
@@ -239,6 +243,11 @@ func problemLine(text []byte, yamlText bool, msg string, err error) (line int, e
 		return 0, false
 	}
 	in := idx.scopeOf(msg)
+	if m := unknownField.FindStringSubmatch(msg); m != nil {
+		if n := idx.unknownLine(m[1], in); n > 0 {
+			return n, true
+		}
+	}
 	if m := typeError.FindStringSubmatch(msg); m != nil {
 		if n := idx.typedLine(strings.Split(m[3], "."), m[1], m[2], in); n > 0 {
 			return n, true
@@ -595,9 +604,22 @@ type yamlEntry struct {
 	keyLine, valueLine int
 	// isKey: the entry is a map key. A list's scalar item is a value only.
 	isKey bool
+	// place is whether the config has the key there.
+	place keyPlace
 	// listener is the listener the entry sits under, -1 for none.
 	listener int
 }
+
+// keyPlace is whether the config's type has a key where the text has it.
+type keyPlace int
+
+const (
+	// placeUnknown: under a section decoded later (pii, a mask's rules), or
+	// an anchor.
+	placeUnknown keyPlace = iota
+	placeRight
+	placeWrong
+)
 
 func indexYAML(text []byte) (*yamlIndex, bool) {
 	var doc yaml.Node
@@ -605,19 +627,24 @@ func indexYAML(text []byte) (*yamlIndex, bool) {
 		return nil, false
 	}
 	idx := &yamlIndex{}
-	idx.walk(doc.Content[0], nil, -1, true)
+	idx.walk(doc.Content[0], nil, reflect.TypeFor[daemon.Config](), -1, true)
 	return idx, true
 }
 
 // walk records n's keys and values. Aliases are not followed: the lines a
-// problem can point at are where the text is written, the anchor.
-func (x *yamlIndex) walk(n *yaml.Node, keys []string, listener int, top bool) {
+// problem can point at are where the text is written, the anchor. typ is what
+// the config decodes n into, nil when that is not known.
+func (x *yamlIndex) walk(n *yaml.Node, keys []string, typ reflect.Type, listener int, top bool) {
 	switch n.Kind {
 	case yaml.MappingNode:
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k, v := n.Content[i], n.Content[i+1]
 			path := append(append([]string(nil), keys...), k.Value)
-			e := yamlEntry{keys: path, kind: kindOf(v), keyLine: k.Line, valueLine: v.Line, listener: listener, isKey: true}
+			vtyp, place := fieldType(typ, k.Value)
+			if top && strings.HasPrefix(k.Value, configyaml.AnchorPrefix) {
+				place = placeRight
+			}
+			e := yamlEntry{keys: path, kind: kindOf(v), keyLine: k.Line, valueLine: v.Line, listener: listener, isKey: true, place: place}
 			if v.Kind == yaml.ScalarNode {
 				e.value = v.Value
 			}
@@ -626,11 +653,11 @@ func (x *yamlIndex) walk(n *yaml.Node, keys []string, listener int, top bool) {
 				for j, item := range v.Content {
 					x.listenerLines = append(x.listenerLines, item.Line)
 					x.listenerNames = append(x.listenerNames, nameOf(item))
-					x.walk(item, path, j, false)
+					x.walk(item, path, elemType(vtyp), j, false)
 				}
 				continue
 			}
-			x.walk(v, path, listener, false)
+			x.walk(v, path, vtyp, listener, false)
 		}
 	case yaml.SequenceNode:
 		for _, item := range n.Content {
@@ -639,9 +666,53 @@ func (x *yamlIndex) walk(n *yaml.Node, keys []string, listener int, top bool) {
 					keyLine: item.Line, valueLine: item.Line, listener: listener})
 				continue
 			}
-			x.walk(item, keys, listener, false)
+			x.walk(item, keys, elemType(typ), listener, false)
 		}
 	}
+}
+
+// deref is the type typ points to, or typ.
+func deref(typ reflect.Type) reflect.Type {
+	for typ != nil && typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	return typ
+}
+
+// fieldType is the type of key in an object decoded into typ, nil when it is
+// not known, and whether typ has the key. The config's types that decode
+// themselves take the keys of their fields too
+// (TestNoKeyOfAGoodConfigIsOutOfPlace).
+func fieldType(typ reflect.Type, key string) (reflect.Type, keyPlace) {
+	typ = deref(typ)
+	switch {
+	case typ == nil:
+		return nil, placeUnknown
+	case typ.Kind() == reflect.Map:
+		return typ.Elem(), placeRight
+	case typ.Kind() != reflect.Struct:
+		return nil, placeUnknown
+	}
+	for _, f := range reflect.VisibleFields(typ) {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "-" || !f.IsExported() || (f.Anonymous && name == "") {
+			continue
+		}
+		// encoding/json matches a key without regard to case.
+		if strings.EqualFold(cmp.Or(name, f.Name), key) {
+			return f.Type, placeRight
+		}
+	}
+	return nil, placeWrong
+}
+
+// elemType is the type of the items of a list decoded into typ, nil when it is
+// not known.
+func elemType(typ reflect.Type) reflect.Type {
+	if typ = deref(typ); typ != nil && typ.Kind() == reflect.Slice {
+		return typ.Elem()
+	}
+	return nil
 }
 
 func kindOf(n *yaml.Node) string {
@@ -716,6 +787,22 @@ func (x *yamlIndex) scopeOf(msg string) *yamlScope {
 		}
 	}
 	return nil
+}
+
+// unknownLine finds the key the decoder refused: the same key can be right
+// somewhere else, and that one is not the line to fix.
+func (x *yamlIndex) unknownLine(key string, in *yamlScope) int {
+	for _, place := range []keyPlace{placeWrong, placeUnknown} {
+		if line := x.find(in, true, func(e yamlEntry) int {
+			if e.isKey && e.place == place && e.keys[len(e.keys)-1] == key {
+				return e.keyLine
+			}
+			return 0
+		}); line > 0 {
+			return line
+		}
+	}
+	return 0
 }
 
 // typedLine finds the value at path that has the type the decoder refused:
