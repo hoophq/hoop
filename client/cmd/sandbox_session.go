@@ -389,9 +389,8 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 		return sandboxCommandError(ctx, "connect to the sandbox", err)
 	}
 	defer sc.Close()
-	pr, pw := io.Pipe()
-	go func() { pw.CloseWithError(writeTarDir(pw, payload)) }()
-	if _, err := sandboxExec(sc, "mkdir -p "+sandboxStateDir+"/in && tar -x -C "+sandboxStateDir+"/in", pr); err != nil {
+	exec := func(command string, stdin io.Reader) (string, error) { return sandboxExec(sc, command, stdin) }
+	if err := uploadSandboxPayload(exec, sandboxStateDir, payload); err != nil {
 		return fmt.Errorf("copy the local state to the sandbox: %w", err)
 	}
 	if _, err := sandboxExec(sc, "sh "+sandboxStateDir+"/in/setup.sh", nil); err != nil {
@@ -401,7 +400,7 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 }
 
 func writeSandboxSetupVars(path string, r *sandboxRepo) error {
-	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	q := sandboxShellQuote
 	vars := fmt.Sprintf("REPO_URL=%s\nREPO_DIR=%s\nBRANCH=%s\nHEAD=%s\nGIT_NAME=%s\nGIT_EMAIL=%s\n",
 		q(r.CloneURL()), q(r.Workdir()), q(r.Branch), q(r.Head), q(r.UserName), q(r.UserEmail))
 	return os.WriteFile(path, []byte(vars), 0o600)
@@ -507,6 +506,18 @@ func sandboxRepoPushRule(r *sandboxRepo) types.NetworkPolicyRule {
 		},
 		Binaries: []types.PolicyNetworkBinary{{Path: "/usr/bin/git"}, {Path: "/usr/bin/gh"}},
 	}
+}
+
+// uploadSandboxPayload copies the files of dir to in/ under state.
+func uploadSandboxPayload(run func(command string, stdin io.Reader) (string, error), state, dir string) error {
+	pr, pw := io.Pipe()
+	defer pr.Close() // Ends the writer when an upload fails.
+	go func() { pw.CloseWithError(writeTarDir(pw, dir)) }()
+	if err := uploadToSandbox(run, state+"/in.tar", pr); err != nil {
+		return err
+	}
+	_, err := run("cd "+sandboxShellQuote(state)+" && mkdir -p in && tar -xf in.tar -C in && rm in.tar", nil)
+	return err
 }
 
 func writeTarDir(w io.Writer, dir string) error {
