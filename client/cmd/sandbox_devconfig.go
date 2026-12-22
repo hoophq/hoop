@@ -192,10 +192,6 @@ func collectSandboxDevConfig(dst, workdir, notes string) (*sandboxDevConfig, err
 			return nil, err
 		}
 		res.Skipped = append(res.Skipped, skipped...)
-		if dir == "rules" && os.Remove(filepath.Join(dst, sandboxNotesFile)) == nil {
-			n--
-			res.Skipped = append(res.Skipped, sandboxNotesFile+" (hoop writes its own)")
-		}
 		if n > 0 {
 			res.Copied = append(res.Copied, fmt.Sprintf("%s (%s)", dir, plural(n, "file", "files")))
 		}
@@ -463,6 +459,8 @@ func copySandboxConfigTree(src, dst, label string) (int, []string, error) {
 		}
 		it := &item{path: path, dst: filepath.Join(dst, strings.TrimPrefix(path, src)), rel: label + strings.TrimPrefix(path, src)}
 		switch {
+		case strings.EqualFold(it.rel, sandboxNotesFile):
+			it.skip = "(hoop writes its own)"
 		case sandboxSecretFile.MatchString(d.Name()):
 			it.skip = "(may hold a secret)"
 		case path != src && !validSandboxSetupPath(it.rel):

@@ -557,6 +557,65 @@ func TestSandboxSetupSyncKilledAtEachStep(t *testing.T) {
 	}
 }
 
+func TestSandboxSetupSyncWarning(t *testing.T) {
+	s := newSetupSyncTest(t)
+	s.write(s.mac, "CLAUDE.md", "one")
+	s.write(s.mac, "agents/a.md", "one")
+	const keeps, partial = "The sandbox keeps the setup it has.", "Some files may be updated already."
+	for _, tt := range []struct {
+		before, want string
+		call         int
+	}{
+		{before: "probe", call: 1, want: keeps},
+		{before: `mv -f "$t/report" "$s/report"`, call: 2, want: partial},
+	} {
+		s.remove(s.box, "")
+		s.wrap = func(call int, script string, stdin io.Reader) (string, io.Reader) {
+			if call != tt.call {
+				return script, stdin
+			}
+			i := strings.LastIndex(script, "\n"+tt.before+"\n")
+			if i < 0 {
+				t.Fatalf("%q is not in the script", tt.before)
+			}
+			return script[:i] + "\necho broken >&2; exit 1" + script[i:], stdin
+		}
+		_, err := s.sync()
+		if err == nil {
+			t.Fatalf("a failure before %q is a success", tt.before)
+		}
+		for _, timedOut := range []bool{false, true} {
+			var out bytes.Buffer
+			printSandboxSetupWarning(&out, err, timedOut)
+			if !strings.Contains(out.String(), tt.want) || strings.Contains(out.String(), "broken") == timedOut {
+				t.Errorf("failure before %q, timed out %v: %q", tt.before, timedOut, out.String())
+			}
+		}
+	}
+}
+
+// The notes file is hoop's. A local entry of that name, also a folder, stays
+// on the Mac.
+func TestCollectSandboxNotesName(t *testing.T) {
+	for _, entry := range []string{"rules/hoop-sandbox.md", "rules/hoop-sandbox.md/own.md", "rules/Hoop-Sandbox.md"} {
+		s := newSetupSyncTest(t)
+		s.write(s.mac, entry, "mine")
+		s.write(s.mac, "rules/b.md", "b")
+		var out bytes.Buffer
+		if err := syncSandboxSetup(&out, s.run, s.agent, "/workspace/r", "notes"); err != nil {
+			t.Errorf("%s: %v", entry, err)
+			continue
+		}
+		got := treeOf(t, filepath.Join(s.box, "rules"))
+		if want := map[string]string{"b.md": "b", "hoop-sandbox.md": "notes"}; !maps.Equal(got, want) {
+			t.Errorf("%s: rules = %q, want %q", entry, got, want)
+		}
+		if !strings.Contains(out.String(), "(hoop writes its own)") || !strings.Contains(out.String(), "rules (1 file)") {
+			t.Errorf("%s: output = %q", entry, out.String())
+		}
+	}
+}
+
 // OpenShell ends a command that leaves too much of its stdin unread, so no
 // single command may get more than a part of a large setup.
 func TestSandboxSetupSyncSendsParts(t *testing.T) {

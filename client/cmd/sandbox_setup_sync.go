@@ -132,6 +132,10 @@ probe() {
 // replaces, and a sandbox that still looks as the plan saw it. Each file lands
 // by rename. files.both lists the old and the new versions, so if the script
 // dies between two renames, the next sync knows both as hoop's and finishes.
+//
+// OpenShell runs it under the agent's own user and policy. So a state file the
+// agent forged, or a link it swaps in during the script, gives the agent
+// nothing it cannot do itself.
 const sandboxSetupApply = `trap '' HUP
 mkdir -p "$s/kept"
 trap 'rm -rf "$s/tmp.$now".*' EXIT
@@ -198,6 +202,12 @@ type sandboxSetupSeen struct {
 	Report   string
 }
 
+// sandboxSetupApplyError is an error of the script that changes the setup, so
+// some files can be new already.
+type sandboxSetupApplyError struct{ error }
+
+func (e sandboxSetupApplyError) Unwrap() error { return e.error }
+
 // syncSandboxSetupOnAttach syncs before a re-attach. The sandbox works without
 // it, so a failure is a warning.
 func syncSandboxSetupOnAttach(ctx context.Context, out io.Writer, client *openshell.Client, workspace, name string, t sandboxRunTarget) {
@@ -217,12 +227,20 @@ func syncSandboxSetupOnAttach(ctx context.Context, out io.Writer, client *opensh
 			err = setup.sync(out, sandboxSetupSSH(sc))
 		}
 	}
-	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		err = fmt.Errorf("not finished after %d minutes", int(sandboxSetupTimeout.Minutes()))
-	}
 	if err != nil {
-		fmt.Fprintf(out, "! Claude Code setup not synced: %s.\n  The sandbox keeps the setup it has. To try again, detach and run again.\n", printableLine(err.Error()))
+		printSandboxSetupWarning(out, err, errors.Is(ctx.Err(), context.DeadlineExceeded))
 	}
+}
+
+func printSandboxSetupWarning(out io.Writer, err error, timedOut bool) {
+	cause, state := err.Error(), "The sandbox keeps the setup it has."
+	if errors.As(err, &sandboxSetupApplyError{}) {
+		state = "Some files may be updated already."
+	}
+	if timedOut {
+		cause = fmt.Sprintf("not finished after %d minutes", int(sandboxSetupTimeout.Minutes()))
+	}
+	fmt.Fprintf(out, "! Claude Code setup not synced: %s.\n  %s To try again, detach and run again.\n", printableLine(cause), state)
 }
 
 // sandboxSetup is the Mac's side of a sync.
@@ -484,7 +502,7 @@ func (p *sandboxSetupPlan) apply(run sandboxSetupExec, cfg string) (done bool, e
 	script := sandboxSetupCommand(cfg, sandboxSetupProbe+sandboxSetupApply, map[string]string{"seen": p.Seen.Digest, "now": p.At})
 	answer, err := run(script, &archive)
 	if err != nil {
-		return false, err
+		return false, sandboxSetupApplyError{err}
 	}
 	switch got := strings.TrimSpace(answer); got {
 	case "done":
@@ -492,7 +510,7 @@ func (p *sandboxSetupPlan) apply(run sandboxSetupExec, cfg string) (done bool, e
 	case "changed":
 		return false, nil
 	default:
-		return false, errors.New("unexpected answer from the sandbox")
+		return false, sandboxSetupApplyError{errors.New("unexpected answer from the sandbox")}
 	}
 }
 
@@ -742,7 +760,9 @@ func sandboxSetupSSH(sc *ssh.Client) sandboxSetupExec {
 		stdout := &limitedOutput{max: sandboxSetupMaxAnswer, full: s.Close}
 		stderr := &limitedOutput{max: 64 << 10, full: s.Close}
 		s.Stdin, s.Stdout, s.Stderr = stdin, stdout, stderr
-		_ = s.Setenv("OPENSHELL_NO_LOGIN_SHELL", "1")
+		if err := s.Setenv("OPENSHELL_NO_LOGIN_SHELL", "1"); err != nil {
+			return "", fmt.Errorf("start a shell without a login: %w", err)
+		}
 		err = s.Run(script)
 		if stdout.over || stderr.over {
 			return "", errors.New("the sandbox answered with too much data")

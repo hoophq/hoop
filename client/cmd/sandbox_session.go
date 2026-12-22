@@ -399,7 +399,7 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 		return fmt.Errorf("set up the repository in the sandbox: %w", err)
 	}
 	if err := setup.sync(out, sandboxSetupSSH(sc)); err != nil {
-		return fmt.Errorf("copy your Claude Code setup to the sandbox: %w", err)
+		return fmt.Errorf("copy your Claude Code setup to the sandbox: %w\nTo try again, run the same command", err)
 	}
 	return nil
 }

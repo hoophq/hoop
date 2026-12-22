@@ -196,9 +196,9 @@ Each `hoop sandbox run claude` also syncs the setup to a sandbox that exists, th
 
 - `settings.json` follows these rules for each key, so a `/model` or `/theme` choice made in the sandbox stays. A list, such as `permissions.allow`, counts as one value.
 - A file that a filter starts to refuse counts as deleted on your machine.
-- A running session loads changed skills, commands, agents and `CLAUDE.md` on its own. It uses a new `model` from the next session.
+- Claude Code loads changed [skills](https://code.claude.com/docs/en/skills#live-change-detection), commands and [agents](https://code.claude.com/docs/en/sub-agents) in a running session. Claude Code 2.1.345 did the same with `CLAUDE.md` in our tests. A new [`model`](https://code.claude.com/docs/en/settings#when-edits-take-effect) applies from the next session.
 - Nothing comes back to your machine. The settings from `~/.claude.json` are copied once, when the sandbox is created.
-- If the sync fails, hoop prints a warning and attaches anyway.
+- If the sync fails, hoop prints a warning and attaches anyway. Each file is the old version or the new one, and the next sync finishes the rest.
 
 ## Masking of model traffic
 
