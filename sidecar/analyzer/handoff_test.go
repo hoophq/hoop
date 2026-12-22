@@ -228,6 +228,9 @@ func TestEachHandoffDecisionTakesItsPath(t *testing.T) {
 			if tc.denied && v.Message != `dangerous statement: the hand-off agent blocked the statement: "scoped by id"` {
 				t.Errorf("message = %q", v.Message)
 			}
+			if tc.denied && v.RedactedMessage != `refused by risk analysis: the hand-off agent blocked the statement: "scoped by id"` {
+				t.Errorf("redacted message = %q", v.RedactedMessage)
+			}
 			if got := ev.Stats().Calls; got != 2 {
 				t.Errorf("calls = %d, want the classification and the hand-off", got)
 			}
@@ -483,6 +486,14 @@ func assertFailSafe(t *testing.T, v policy.Verdict, rev *handoffReviewer, want, 
 	case "block":
 		if !v.Denied || !strings.Contains(v.Message, reason+", so the statement is blocked") {
 			t.Errorf("denied=%t message=%q", v.Denied, v.Message)
+		}
+		// A verdict cached from other values already denies with fixed text.
+		redacted := ""
+		if !strings.HasPrefix(v.Message, "refused by risk analysis") {
+			redacted = "refused by risk analysis: " + reason + ", so the statement is blocked"
+		}
+		if v.RedactedMessage != redacted {
+			t.Errorf("redacted message = %q, want %q", v.RedactedMessage, redacted)
 		}
 	case "require_approval":
 		if rev.filed() != 1 || !v.Denied {

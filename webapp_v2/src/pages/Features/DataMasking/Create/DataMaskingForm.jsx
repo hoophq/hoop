@@ -8,8 +8,9 @@ import EnterpriseBanner from '@/components/EnterpriseBanner'
 import Modal from '@/components/Modal'
 import PageLoader from '@/components/PageLoader'
 import { PAGE_PADDING } from '@/layout/PageLayout'
-import { decodeTargets, findTemplate as findCatalogTemplate, templateToRule } from '@/features/MaskingCatalog/catalog'
+import { findTemplate as findCatalogTemplate, templateToRule } from '@/features/MaskingCatalog/catalog'
 import { useUserStore } from '@/stores/useUserStore'
+import { decodeTargets } from '@/utils/ruleTargets'
 import { useDataMaskingStore } from '../store'
 import { clampRuleToFreePlan, findMaskingTemplate } from '../templates'
 import DataMaskingFields from './DataMaskingFields'
@@ -128,7 +129,10 @@ export default function DataMaskingForm() {
   const templateConnectionIds = (searchParams.get('connections') ?? '').split(',').filter(Boolean)
   const seededRule = template ? { ...template.rule, connection_ids: templateConnectionIds } : null
   const templateRule = catalogTemplate
-    ? templateToRule(catalogTemplate, { sidecar_targets: decodeTargets(searchParams.get('targets')) })
+    ? templateToRule(catalogTemplate, {
+        connection_ids: templateConnectionIds,
+        sidecar_targets: decodeTargets(searchParams.get('targets')),
+      })
     : seededRule && isFreeLicense
       ? clampRuleToFreePlan(seededRule)
       : seededRule

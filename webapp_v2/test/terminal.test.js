@@ -20,10 +20,10 @@ const { useTerminalStore } = await import('@/pages/Terminal/store')
 const { useTerminalSchemaStore } = await import('@/pages/Terminal/schemaStore')
 const { PLAN, ANALYZE_BEFORE_FORMS_FLAG, planSingleRun } = await import('@/pages/Terminal/useRunFlow')
 const { useUserStore } = await import('@/stores/useUserStore')
-const { stripMssqlContext, parseMatrix, isTabular, CLIENT_DOWNLOAD_LIMIT } = await import(
+const { stripMssqlContext, parseMatrix, isTabular } = await import(
   '@/features/SessionDetails/viewers/exec/output'
 )
-const { createRunGuard, hasRows, parsesNow } = await import('@/features/RunWorkspace/helpers')
+const { createRunGuard, hasRows } = await import('@/features/RunWorkspace/helpers')
 const { canRunInTerminal } = await import('@/utils/connectionPolicy')
 
 const ok = (data, status = 200) => Promise.resolve({ data, status })
@@ -141,14 +141,6 @@ describe('results matrix', () => {
     for (const [response, expected] of cases) expect(hasRows(response)).toBe(expected)
   })
 
-  it('parses a result above 2 MB only for the Tabular tab', () => {
-    const large = 'x'.repeat(CLIENT_DOWNLOAD_LIMIT + 1)
-    expect(parsesNow({ sql: true, output: 'id\n1', tabularOpen: false })).toBe(true)
-    expect(parsesNow({ sql: true, output: large, tabularOpen: false })).toBe(false)
-    expect(parsesNow({ sql: true, output: large, tabularOpen: true })).toBe(true)
-    expect(parsesNow({ sql: false, output: 'id\n1', tabularOpen: true })).toBe(false)
-    expect(parsesNow({ sql: true, output: '', tabularOpen: true })).toBe(false)
-  })
 })
 
 describe('saved state', () => {

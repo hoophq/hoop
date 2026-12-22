@@ -187,6 +187,28 @@ describe('run guard', () => {
     await expect(guard.run(() => Promise.reject(new Error('x')))).rejects.toThrow('x')
     expect(guard.isBusy()).toBe(false)
   })
+
+  it('blocks a new run while a run, a batch or a form is in progress', () => {
+    const idle = { preparing: false, formOpen: false, execStatus: 'success', batchStatus: 'completed' }
+    expect(helpers.runBlocked(idle)).toBe(false)
+    expect(helpers.runBlocked({ ...idle, preparing: true })).toBe(true)
+    expect(helpers.runBlocked({ ...idle, formOpen: true })).toBe(true)
+    expect(helpers.runBlocked({ ...idle, execStatus: 'loading' })).toBe(true)
+    expect(helpers.runBlocked({ ...idle, batchStatus: 'running' })).toBe(true)
+  })
+})
+
+describe('output table', () => {
+  it('parses the table only for Tabular or an output the client can download', async () => {
+    const { CLIENT_DOWNLOAD_LIMIT } = await import('@/features/SessionDetails/viewers/exec/output')
+    const small = 'a\tb\n1\t2'
+    const large = 'x'.repeat(CLIENT_DOWNLOAD_LIMIT + 1)
+    expect(helpers.needsMatrix({ sql: true, output: small, tabularTab: false })).toBe(true)
+    expect(helpers.needsMatrix({ sql: true, output: large, tabularTab: false })).toBe(false)
+    expect(helpers.needsMatrix({ sql: true, output: large, tabularTab: true })).toBe(true)
+    expect(helpers.needsMatrix({ sql: false, output: small, tabularTab: true })).toBe(false)
+    expect(helpers.needsMatrix({ sql: true, output: '', tabularTab: true })).toBe(false)
+  })
 })
 
 describe('run result', () => {
@@ -254,6 +276,16 @@ describe('runner store', () => {
     storage.set(SELECTED_ROLE_KEY, '{"name":"old"}')
     await useRunbooksRunnerStore.getState().init()
     expect(storage.has(SELECTED_ROLE_KEY)).toBe(false)
+  })
+
+  it('tells a missing configuration (404) from a failed list', async () => {
+    api.get.mockImplementation(() => notFound())
+    await useRunbooksRunnerStore.getState().loadList()
+    expect(useRunbooksRunnerStore.getState().list).toMatchObject({ status: 'error', notConfigured: true })
+
+    api.get.mockImplementation(() => Promise.reject(Object.assign(new Error('down'), { response: { status: 502 } })))
+    await useRunbooksRunnerStore.getState().loadList()
+    expect(useRunbooksRunnerStore.getState().list).toMatchObject({ status: 'error', notConfigured: false })
   })
 
   it('runs with the metadata rows, clears them, and announces the session', async () => {

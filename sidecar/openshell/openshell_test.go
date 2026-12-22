@@ -5,6 +5,8 @@ import (
 	"context"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -205,5 +207,22 @@ func TestValidateBuiltInDefault(t *testing.T) {
 	}
 	if def != "llm-dlp" {
 		t.Fatalf("expected llm-dlp default profile, got %q", def)
+	}
+}
+
+func TestValidateProfilesRequiresNamedProfile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profiles.yaml")
+	if err := os.WriteFile(path, []byte("default_profile: quiet\nprofiles:\n  quiet:\n    request_pii_action: allow\n    response_pii_action: allow\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := openshell.ValidateProfiles(path, "llm-dlp")
+	if err == nil || !strings.Contains(err.Error(), `"llm-dlp"`) {
+		t.Fatalf("want an error naming llm-dlp, got %v", err)
+	}
+	if err := openshell.ValidateProfiles(path, "quiet"); err != nil {
+		t.Fatalf("quiet is defined: %v", err)
+	}
+	if err := openshell.ValidateProfiles("", "llm-dlp"); err != nil {
+		t.Fatalf("built-in default defines llm-dlp: %v", err)
 	}
 }

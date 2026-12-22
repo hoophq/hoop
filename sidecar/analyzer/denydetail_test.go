@@ -53,6 +53,9 @@ func TestABlockSendsTheExplanationAsDetail(t *testing.T) {
 	if v.Detail != "The DELETE has no WHERE clause, so it removes every row." {
 		t.Errorf("Detail = %q, want the explanation", v.Detail)
 	}
+	if v.RedactedMessage != "refused by risk analysis" {
+		t.Errorf("RedactedMessage = %q, want fixed text in place of the title", v.RedactedMessage)
+	}
 	for k, val := range v.Annotations {
 		if strings.Contains(val, "WHERE clause") {
 			t.Errorf("annotation %s carries the explanation: %q", k, val)
@@ -81,8 +84,8 @@ func TestACachedVerdictSendsTheModelTextOnlyForTheSameValues(t *testing.T) {
 	if !v.Denied || v.Message != "refused by risk analysis" {
 		t.Fatalf("other values: Denied, Message = %v, %q; want the cached block without the title of id 41", v.Denied, v.Message)
 	}
-	if v.Detail != "" {
-		t.Errorf("other values got the explanation of id 41: %q", v.Detail)
+	if v.Detail != "" || v.RedactedMessage != "" {
+		t.Errorf("other values: Detail %q, RedactedMessage %q; want neither", v.Detail, v.RedactedMessage)
 	}
 	if v := ev.Evaluate(judged); v.Message != "deletes customer 41" || v.Detail == "" {
 		t.Error("a cache hit for the same values lost the title or the detail")
@@ -94,8 +97,9 @@ func TestALaneMessageReplacesTheExplanation(t *testing.T) {
 		level: analyzer.RiskHigh, title: "unbounded delete", explanation: "no WHERE clause",
 	}, "refused by risk analysis")
 	v := ev.Evaluate(sqlStmt("DELETE FROM customers", inspect.OpDelete, "customers"))
-	if v.Message != "refused by risk analysis" || v.Detail != "" {
-		t.Errorf("Message, Detail = %q, %q; want the lane message and no detail", v.Message, v.Detail)
+	if v.Message != "refused by risk analysis" || v.Detail != "" || v.RedactedMessage != "" {
+		t.Errorf("Message, Detail, RedactedMessage = %q, %q, %q; want the lane message alone",
+			v.Message, v.Detail, v.RedactedMessage)
 	}
 }
 

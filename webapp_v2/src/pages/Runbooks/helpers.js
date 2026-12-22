@@ -135,4 +135,3 @@ export function execSnackbar(result, runbookName) {
   if (result?.ai_analysis?.action === 'block_execution') return null
   return { level: 'success', text: `Runbook "${runbookName}" executed.` }
 }
-

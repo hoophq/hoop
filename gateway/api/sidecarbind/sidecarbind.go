@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -157,6 +158,76 @@ func bindingName(req Request) string {
 	return req.Name
 }
 
+// ErrBindingsMoved is a mask rule write that found the rule bound to a
+// sidecar it did not lock: another write bound it between the read and the
+// mask lock. The attempt rolls back, and Transaction runs it again.
+var ErrBindingsMoved = errors.New("the sidecars of this data masking rule changed during the write; try again")
+
+// maskRuleAttempts is how many times Transaction runs a mask rule write.
+const maskRuleAttempts = 3
+
+// Transaction runs a mask rule write in a transaction, and again, up to
+// maskRuleAttempts times, while it fails with ErrBindingsMoved.
+func Transaction(db *gorm.DB, write func(tx *gorm.DB) error) error {
+	var err error
+	for range maskRuleAttempts {
+		if err = db.Transaction(write); !errors.Is(err, ErrBindingsMoved) {
+			return err
+		}
+	}
+	return err
+}
+
+// LockMaskRuleTx takes the locks of a mask rule write (create, edit or
+// delete) of the rule ruleID, before it writes a row, in the lock order
+// (services.maskLockTx): FOR KEY SHARE the rows of every sidecar the write
+// changes, in id order, then the mask lock exclusive. ruleID is empty, or
+// names no row, on a create.
+//
+// The sidecars are the targets it binds, the ones the rule is bound to now
+// (an absent list keeps them, and the write checks its spec on them), and
+// those whose listener mirror connectionIDs or the rule's stored connection
+// list names: a sidecar write deletes a mirror before it takes the mask lock.
+// Under the mask lock no other write binds the rule to a sidecar. One bound
+// between the read and the lock is not locked: the attempt fails with
+// ErrBindingsMoved.
+func LockMaskRuleTx(tx *gorm.DB, orgID, ruleID string, targets *[]openapi.SidecarRuleTarget, connectionIDs []string) error {
+	var ids []string
+	if targets != nil {
+		for _, t := range *targets {
+			// As the database writes it, so the check below compares alike.
+			if id, err := uuid.Parse(t.SidecarID); err == nil {
+				ids = append(ids, id.String())
+			}
+		}
+	}
+	stored, err := models.SidecarsOfDataMaskingRule(tx, orgID, ruleID)
+	if err != nil {
+		return err
+	}
+	mirrored, err := models.SidecarsOfConnections(tx, orgID, connectionIDs)
+	if err != nil {
+		return err
+	}
+	ids = append(append(ids, stored...), mirrored...)
+	if err := models.LockSidecarsForBindingTx(tx, orgID, ids); err != nil {
+		return err
+	}
+	if err := services.LockMaskDefaultsTx(tx, orgID); err != nil {
+		return err
+	}
+	now, err := models.SidecarsOfDataMaskingRule(tx, orgID, ruleID)
+	if err != nil {
+		return err
+	}
+	for _, id := range now {
+		if !slices.Contains(ids, id) {
+			return ErrBindingsMoved
+		}
+	}
+	return nil
+}
+
 // PersistTx replaces the rule's target set inside the caller's transaction,
 // after the rule row is written in that same transaction so the junction's
 // foreign key has something to point at.
@@ -171,15 +242,12 @@ func bindingName(req Request) string {
 // An ABSENT target list is not an empty one: it leaves the bindings alone, so
 // a write that says nothing about sidecars changes nothing about them. An
 // explicit [] is the admin unbinding the rule.
+//
+// A mask rule write took LockMaskRuleTx before it wrote the rule row.
 func PersistTx(tx *gorm.DB, orgID string, kind services.SidecarRuleKind, ruleName string, targets *[]openapi.SidecarRuleTarget) error {
 	org, err := uuid.Parse(orgID)
 	if err != nil {
 		return err
-	}
-	if kind == services.SidecarRuleMask {
-		if err := services.LockMaskDefaultsTx(tx, orgID); err != nil {
-			return err
-		}
 	}
 	if targets == nil {
 		if kind != services.SidecarRuleMask {

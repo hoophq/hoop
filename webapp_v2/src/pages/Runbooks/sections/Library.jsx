@@ -115,6 +115,17 @@ export default function Library({ collapsed, onToggleCollapse, onSelect }) {
         <Loader size="xs" />
       </Message>
     )
+  } else if (list.status === 'error' && !list.notConfigured) {
+    body = (
+      <Stack gap="sm" py="xl" px="sm" align="center" ta="center" role="alert">
+        <Text size="xs" c="dimmed">
+          Failed to load runbooks.
+        </Text>
+        <Button variant="secondary" size="sm" onClick={() => useRunbooksRunnerStore.getState().loadList()}>
+          Try again
+        </Button>
+      </Stack>
+    )
   } else if (list.status === 'error') {
     body = (
       <Stack gap="lg" py="xl" px="sm" align="center" ta="center">

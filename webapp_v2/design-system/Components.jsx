@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Divider, Group, Paper, Pill, SimpleGrid, Stack, Text, ThemeIcon, Title } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
-import { ArrowRight, Database, Plus, Rotate3d, Search, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowRight, Calendar, Database, Plus, Rotate3d, Search, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 import Accordion from '@/components/Accordion';
 import ActionIcon from '@/components/ActionIcon';
 import ActionMenu from '@/components/ActionMenu';
@@ -38,6 +38,7 @@ import Textarea from '@/components/Textarea';
 import TextInput from '@/components/TextInput';
 import Tooltip from '@/components/Tooltip';
 import ValueFilter from '@/components/ValueFilter';
+import DateRangeFilter from '@/components/DateRangeFilter';
 import EmptyState from '@/layout/EmptyState';
 import FeatureEmptyState from '@/layout/FeatureEmptyState';
 import { showSnackbar } from '@/utils/snackbar';
@@ -104,6 +105,7 @@ function Inputs() {
   const [card, setCard] = useState('review');
   const [range, setRange] = useState('7');
   const [resource, setResource] = useState(null);
+  const [period, setPeriod] = useState([null, null]);
 
   return (
     <Section
@@ -179,6 +181,13 @@ function Inputs() {
           <Button variant="field" leftSection={<ShieldCheck size={16} />}>
             Type
           </Button>
+          <DateRangeFilter
+            icon={Calendar}
+            label="Period"
+            value={period}
+            onChange={setPeriod}
+            onClear={() => setPeriod([null, null])}
+          />
         </Group>
       </SubSection>
 

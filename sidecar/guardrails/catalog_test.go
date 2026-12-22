@@ -1,6 +1,8 @@
 package guardrails_test
 
 import (
+	"encoding/json"
+	"regexp"
 	"slices"
 	"testing"
 
@@ -34,6 +36,10 @@ func TestCatalogEntriesAreComplete(t *testing.T) {
 	for _, f := range c.Frameworks {
 		frameworks[f.ID] = true
 	}
+	purposes := map[string]bool{}
+	for _, p := range c.Purposes {
+		purposes[p.ID] = true
+	}
 	sidecarProtocols := daemon.Protocols()
 	seen := map[string]bool{}
 	for _, tpl := range c.Templates {
@@ -52,6 +58,9 @@ func TestCatalogEntriesAreComplete(t *testing.T) {
 		}
 		if tpl.Sidecar == nil && len(tpl.Agent) == 0 {
 			t.Errorf("template %q has neither a sidecar nor an agent half", tpl.ID)
+		}
+		if !purposes[tpl.Purpose] {
+			t.Errorf("template %q names unknown purpose %q", tpl.ID, tpl.Purpose)
 		}
 		for _, f := range tpl.Compliance {
 			if !frameworks[f] {
@@ -201,6 +210,98 @@ func TestUnsafeWriteNeedsWhere(t *testing.T) {
 		if got := rules.Evaluate(inspect.Statement{Text: text, Operation: op}).Denied; got != deny {
 			t.Errorf("%q: denied = %v, want %v", text, got, deny)
 		}
+	}
+}
+
+// agentPatterns returns the pattern_match regexes of a template's agent half.
+func agentPatterns(t *testing.T, tpl guardrails.Template) []string {
+	t.Helper()
+	if len(tpl.Agent) == 0 {
+		return nil
+	}
+	type half struct {
+		Rules []struct {
+			Type    string `json:"type"`
+			Pattern string `json:"pattern_regex"`
+		} `json:"rules"`
+	}
+	var agent struct {
+		Input  half `json:"input"`
+		Output half `json:"output"`
+	}
+	if err := json.Unmarshal(tpl.Agent, &agent); err != nil {
+		t.Fatalf("template %q: %v", tpl.ID, err)
+	}
+	var out []string
+	for _, r := range slices.Concat(agent.Input.Rules, agent.Output.Rules) {
+		if r.Type == "pattern_match" {
+			out = append(out, r.Pattern)
+		}
+	}
+	return out
+}
+
+// An agent on the alcatraz provider compiles patterns as RE2 and refuses every
+// session of a resource whose rule does not compile, so a lookahead blocks it all.
+func TestAgentPatternsCompileAsRE2(t *testing.T) {
+	for _, tpl := range load(t).Templates {
+		for _, p := range agentPatterns(t, tpl) {
+			if _, err := regexp.Compile(p); err != nil {
+				t.Errorf("template %q: %v", tpl.ID, err)
+			}
+		}
+	}
+}
+
+// "Without this word" has no lookahead in RE2, so it is easy to get wrong. Pin both sides.
+func TestAgentPatternsThatNeedAWord(t *testing.T) {
+	cases := map[string]map[string]bool{
+		"sql-block-unsafe-write": {
+			"DELETE FROM users":                              true,
+			"DELETE FROM users; SELECT 1":                    true,
+			"update users set admin = true":                  true,
+			"UPDATE t SET a = 'where'":                       true,
+			"DELETE FROM users -- don't":                     true,
+			"DELETE FROM users_whereabouts":                  true,
+			"DELETE FROM users WHERE id = 1":                 false,
+			"DELETE FROM users\nWHERE(id = 1)":               false,
+			"UPDATE t SET a = 'x; y' WHERE id = 1; SELECT 1": false,
+			"SELECT * FROM users":                            false,
+		},
+		"bq-require-limit": {
+			"SELECT * FROM t":                      true,
+			"SELECT*FROM t;":                       true,
+			"SELECT limits FROM t":                 true,
+			"SELECT * FROM t\nLIMIT 10":            false,
+			"SELECT * FROM t WHERE a=';' LIMIT 10": false,
+		},
+		"ddb-block-full-scan": {
+			`aws dynamodb scan --table-name t`:                   true,
+			`{"op":"Scan","TableName":"t"}`:                      true,
+			`{"op":"Scan","FilterExpression":"a = :b"}`:          false,
+			"Scan\n{\"TableName\":\"t\",\"FilterExpression\":1}": false,
+			`{"op":"Query","TableName":"t"}`:                     false,
+		},
+	}
+	for _, tpl := range load(t).Templates {
+		want, ok := cases[tpl.ID]
+		if !ok {
+			continue
+		}
+		delete(cases, tpl.ID)
+		patterns := agentPatterns(t, tpl)
+		if len(patterns) != 1 {
+			t.Fatalf("template %q: want one agent pattern, got %d", tpl.ID, len(patterns))
+		}
+		re := regexp.MustCompile(patterns[0])
+		for text, deny := range want {
+			if got := re.MatchString(text); got != deny {
+				t.Errorf("template %q on %q: denied = %v, want %v", tpl.ID, text, got, deny)
+			}
+		}
+	}
+	for id := range cases {
+		t.Errorf("no template %q", id)
 	}
 }
 

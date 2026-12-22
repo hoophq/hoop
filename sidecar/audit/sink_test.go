@@ -857,6 +857,43 @@ func TestRedactStatementsDropsTheModelProse(t *testing.T) {
 	}
 }
 
+// The model's title as a deny message gives way to the redacted message only
+// under RedactStatements, and no sink writes the redacted message itself.
+func TestRedactStatementsReplacesTheModelDenyMessage(t *testing.T) {
+	ev := Event{Kind: KindViolation, Statement: "DELETE FROM orders WHERE customer = 'acme'",
+		Message: "Deletes every order of acme"}
+	ev.SetRedactedMessage("refused by risk analysis")
+
+	for _, tc := range []struct {
+		redact bool
+		want   string
+	}{{true, "refused by risk analysis"}, {false, "Deletes every order of acme"}} {
+		var buf bytes.Buffer
+		s := NewJSONLSink(&buf, SinkOptions{RedactStatements: tc.redact})
+		if err := s.Write(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+		var line map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &line); err != nil {
+			t.Fatal(err)
+		}
+		if line["message"] != tc.want {
+			t.Errorf("redact %t: message = %v, want %q", tc.redact, line["message"], tc.want)
+		}
+		if !tc.redact && strings.Contains(buf.String(), "refused by risk analysis") {
+			t.Errorf("a sink that records statements wrote the redacted message: %s", buf.String())
+		}
+	}
+
+	plain := Event{Kind: KindViolation, Message: "operator text"}
+	if got := (SinkOptions{RedactStatements: true}).Apply(plain).Message; got != "operator text" {
+		t.Errorf("no redacted message: Message = %q, want it kept", got)
+	}
+	if ev.Message != "Deletes every order of acme" {
+		t.Error("the sink rewrote the caller's event")
+	}
+}
+
 // An MCP resource URI is the identifier and stays readable, except where a
 // credential rides: its user info, query and fragment.
 func TestRedactStatementsCoversResourceURICredentials(t *testing.T) {
@@ -891,5 +928,40 @@ func TestRedactStatementsCoversResourceURICredentials(t *testing.T) {
 		if meta[inspect.MetadataMCPResource] != uri {
 			t.Errorf("%s: the sink redacted the caller's own map", uri)
 		}
+	}
+}
+
+// "allowed" is a verdict. Rows without one must not print "allowed":false,
+// which reads as a denial; a denied statement must keep it.
+func TestJSONLSinkWritesAllowedOnVerdictRowsOnly(t *testing.T) {
+	var buf bytes.Buffer
+	s := NewJSONLSink(&buf, SinkOptions{})
+	for _, ev := range []Event{
+		{Kind: KindSessionStart, SessionID: "s1"},
+		{Kind: KindStatement, SessionID: "s1", Statement: "SELECT 1 WHERE a < 2", Allowed: true},
+		{Kind: KindViolation, SessionID: "s1", Statement: "DELETE FROM t", Allowed: false, Rule: "no-delete"},
+		{Kind: KindMasked, SessionID: "s1", MaskedEntities: []string{"EMAIL_ADDRESS"}, MaskedCount: 1},
+		{Kind: KindSessionEnd, SessionID: "s1"},
+	} {
+		if err := s.Write(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+	want := []string{"", `"allowed":true`, `"allowed":false`, "", ""}
+	for i, line := range lines {
+		has := strings.Contains(line, `"allowed"`)
+		if want[i] == "" && has {
+			t.Errorf("line %d has no verdict but prints allowed: %s", i, line)
+		}
+		if want[i] != "" && !strings.Contains(line, want[i]) {
+			t.Errorf("line %d: want %s in %s", i, want[i], line)
+		}
+	}
+	if !strings.Contains(lines[1], "a < 2") {
+		t.Errorf("statement text was HTML-escaped: %s", lines[1])
+	}
+	if got := decodeLines(t, buf.String()); len(got) != 5 || got[0].Allowed || !got[1].Allowed {
+		t.Fatalf("round trip: %+v", got)
 	}
 }

@@ -1,8 +1,10 @@
+import { useRef } from 'react'
 import { FileInput } from '@mantine/core'
 import { Upload } from 'lucide-react'
 import Select from '@/components/Select'
 import Textarea from '@/components/Textarea'
 import TextInput from '@/components/TextInput'
+import { showSnackbar } from '@/utils/snackbar'
 import { isRequired } from '../helpers'
 
 const BLOCKED_NUMBER_KEYS = new Set(['e', 'E', '.', ','])
@@ -18,6 +20,8 @@ function readBase64(file) {
 }
 
 export default function ParamField({ name, meta, value, error, onChange, file, onFileChange }) {
+  // Only the latest pick may set the value.
+  const fileRead = useRef(0)
   const common = {
     id: `param-${name}`,
     label: name,
@@ -62,8 +66,18 @@ export default function ParamField({ name, meta, value, error, onChange, file, o
           value={file || null}
           clearable
           onChange={async (picked) => {
+            const read = ++fileRead.current
             onFileChange(picked)
-            onChange(picked ? await readBase64(picked) : '')
+            onChange('')
+            if (!picked) return
+            try {
+              const content = await readBase64(picked)
+              if (fileRead.current === read) onChange(content)
+            } catch (err) {
+              if (fileRead.current !== read) return
+              onFileChange(null)
+              showSnackbar({ level: 'error', text: `Failed to read ${picked.name}.`, description: err?.message })
+            }
           }}
         />
       )

@@ -96,6 +96,7 @@ with `<ByRuleTraffic>`. See `CLAUDE.md`, "Routing, gates and roles".
 | `/onboarding/setup`, `/onboarding/setup/agent`, `/onboarding/setup/resource`, `/onboarding/resource-providers` | React | Done (ENG-919). The Agent check, the catalog with the demo, the wizard with its steps on the left |
 | `/onboarding/aws-connect` | React | Done (ENG-920). The AWS discovery wizard, chrome-less |
 | `/integrations/aws-connect`, `/integrations/aws-connect/setup` | React | Done (ENG-920). Jobs page and the wizard |
+| `/integrations/authentication` | React | Done (ENG-1316). Self-hosted admins only; the CLJS panel and bidi entry stay for rollback |
 | `/settings/audit-logs` | React | Done |
 | `/settings/experimental` | React | Done |
 | `/features/data-masking` | React | Done |
@@ -163,7 +164,6 @@ with `<ByRuleTraffic>`. See `CLAUDE.md`, "Routing, gates and roles".
 /workflows/:correlation-id
 /provisioning
 /features/machine-identities/*   (decision gate vs React /ai-agents-identities)
-/integrations/authentication
 /client (Web Terminal, with experimental.new_web_terminal off)
 /runbooks (runner, with experimental.new_runbooks_runner off)
 ```
@@ -286,6 +286,7 @@ blocks"); full props in `COMPONENTS.md`.
 - Organization Users, Rulepacks (flag-gated), Event Routing, Data Masking, AI Agents Identities, Jira Templates (incl. the Jira integration Configuration tab), Runbooks Setup (rules and Git repositories; the CLJS panels stay until ENG-1320)
 - Onboarding (`/onboarding/*`): the entry check, Protection Rules, the Agent check, the catalog with the demo, the resource wizard, the providers and the AWS Connect wizard
 - AWS Connect (`/integrations/aws-connect`, `/integrations/aws-connect/setup`)
+- Authentication (`/integrations/authentication`): local, OIDC and SAML, the roles and the service API key
 - Toast/snackbar parity — `utils/snackbar.jsx` + `Toast.jsx` (same sonner library as CLJS)
 - Page loaders (`PageLoader`, `AuthPageLoader`)
 - Auth store, User store, UI store, Agent store

@@ -1,0 +1,19 @@
+{
+  "auth_method": "oidc",
+  "admin_role_name": "admin",
+  "auditor_role_name": "auditor",
+  "webapp_users_management_status": "active",
+  "provider_name": "other",
+  "oidc_config": {
+    "client_secret": "s1",
+    "client_id": "c1",
+    "audience": null,
+    "groups_claim": "groups",
+    "issuer_url": "https://idp.example.com",
+    "scopes": [
+      "groups",
+      "offline_access"
+    ]
+  },
+  "saml_config": null
+}

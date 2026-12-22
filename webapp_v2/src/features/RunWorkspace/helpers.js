@@ -66,6 +66,14 @@ export function createRunGuard(onBusy) {
   }
 }
 
+// Ctrl+Enter reaches Run behind every modal: a run in flight or a form open takes no new run.
+export const runBlocked = ({ preparing, formOpen, execStatus, batchStatus }) =>
+  preparing || formOpen || execStatus === 'loading' || batchStatus === 'running'
+
+// Above the client download limit the gateway serves downloads, so only the Tabular tab needs the matrix.
+export const needsMatrix = ({ sql, output, tabularTab }) =>
+  Boolean(sql && output) && (tabularTab || output.length <= CLIENT_DOWNLOAD_LIMIT)
+
 // The gateway attributes the session to the webapp from this header, as for the CLJS app.
 export const EXEC_HEADERS = { 'User-Client': 'webapp.core' }
 
@@ -95,9 +103,5 @@ export const readDark = () => readStorage(DARK_KEY) === 'true'
 
 export const messageOf = (err) => err?.response?.data?.message || err?.message
 
-// Above the client download limit the server writes CSV and JSON, so only the
-// Tabular tab needs the parse: parsing a large result blocks the page.
-export const parsesNow = ({ sql, output, tabularOpen }) =>
-  Boolean(sql && output) && (tabularOpen || output.length <= CLIENT_DOWNLOAD_LIMIT)
 
 export const hasRows = (output) => Boolean(output) && output.includes('\n')

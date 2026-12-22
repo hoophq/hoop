@@ -291,9 +291,11 @@ func Post(c *gin.Context) {
 	// binding that fails after the rule row commits leaves the OLD bindings
 	// serving the NEW spec, which is the pairing sidecarbind.Refuse rejects.
 	var attrErr, bindErr error
-	err := models.DB.Transaction(func(tx *gorm.DB) error {
-		// The mask lock first, before any row: one order for every writer.
-		if err := services.LockMaskDefaultsTx(tx, ctx.GetOrgID()); err != nil {
+	err := sidecarbind.Transaction(models.DB, func(tx *gorm.DB) error {
+		attrErr, bindErr = nil, nil
+		// The sidecars' rows, then the mask lock: the lock order
+		// (services.maskLockTx).
+		if err := sidecarbind.LockMaskRuleTx(tx, ctx.GetOrgID(), "", req.SidecarTargets, req.ConnectionIDs); err != nil {
 			return err
 		}
 		if err := models.CreateDataMaskingRuleTx(tx, rule); err != nil {
@@ -330,7 +332,7 @@ func Post(c *gin.Context) {
 		return
 	}
 	switch err {
-	case models.ErrAlreadyExists:
+	case models.ErrAlreadyExists, sidecarbind.ErrBindingsMoved:
 		c.JSON(http.StatusConflict, gin.H{"message": err.Error()})
 	case models.ErrNotFound:
 		c.JSON(http.StatusBadRequest, gin.H{"message": "connection not found: a connection reference in the connection_ids field does not exist"})
@@ -459,9 +461,12 @@ func Put(c *gin.Context) {
 		UpdatedAt:            time.Now().UTC(),
 	}
 	var attrErr, bindErr error
-	err = models.DB.Transaction(func(tx *gorm.DB) error {
-		// The mask lock first, before any row: one order for every writer.
-		if err := services.LockMaskDefaultsTx(tx, ctx.GetOrgID()); err != nil {
+	err = sidecarbind.Transaction(models.DB, func(tx *gorm.DB) error {
+		// UpdateDataMaskingRuleTx fills an empty name from the row.
+		attrErr, bindErr, rule.Name = nil, nil, req.Name
+		// The sidecars' rows, then the mask lock: the lock order
+		// (services.maskLockTx).
+		if err := sidecarbind.LockMaskRuleTx(tx, ctx.GetOrgID(), existing.ID, req.SidecarTargets, req.ConnectionIDs); err != nil {
 			return err
 		}
 		if err := models.UpdateDataMaskingRuleTx(tx, rule); err != nil {
@@ -488,7 +493,7 @@ func Put(c *gin.Context) {
 	switch err {
 	case models.ErrNotFound:
 		c.JSON(http.StatusNotFound, gin.H{"message": err.Error()})
-	case models.ErrAlreadyExists:
+	case models.ErrAlreadyExists, sidecarbind.ErrBindingsMoved:
 		c.JSON(http.StatusConflict, gin.H{"message": err.Error()})
 	case nil:
 		rule.Attributes = req.Attributes
@@ -583,7 +588,7 @@ func Get(c *gin.Context) {
 //	@Produce		json
 //	@Param			id	path	string	true	"The unique identifier of the resource"
 //	@Success		204
-//	@Failure		404,500	{object}	openapi.HTTPError
+//	@Failure		404,409,500	{object}	openapi.HTTPError
 //	@Router			/datamasking-rules/{id} [delete]
 func Delete(c *gin.Context) {
 	ctx := storagev2.ParseContext(c)
@@ -610,11 +615,21 @@ func Delete(c *gin.Context) {
 		Resource(ruleID, "")
 	defer func() { evt.Log(c) }()
 
-	err := models.DeleteDataMaskingRule(ctx.GetOrgID(), ruleID)
+	// Under the mask lock, after the rows of its sidecars: a sidecar write
+	// that binds or unbinds this rule as a default holds both
+	// (services.maskLockTx).
+	err := sidecarbind.Transaction(models.DB, func(tx *gorm.DB) error {
+		if err := sidecarbind.LockMaskRuleTx(tx, ctx.GetOrgID(), ruleID, nil, nil); err != nil {
+			return err
+		}
+		return models.DeleteDataMaskingRuleTx(tx, ctx.GetOrgID(), ruleID)
+	})
 	evt.Err(err)
 	switch err {
 	case models.ErrNotFound:
 		c.JSON(http.StatusNotFound, gin.H{"message": "resource not found"})
+	case sidecarbind.ErrBindingsMoved:
+		c.JSON(http.StatusConflict, gin.H{"message": err.Error()})
 	case nil:
 		c.Writer.WriteHeader(http.StatusNoContent)
 	default:

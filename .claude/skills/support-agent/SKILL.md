@@ -33,8 +33,8 @@ Read these in order and take the first ticket you find. One ticket per run.
 
 First, every run and outside that limit: **Released.** For each ticket labeled
 `agent:pr-open` whose PR is merged, find the version that ships it. List the
-`hoop-release` releases created after the merge (`list_releases`). The one
-whose issues hold the ticket (`list_issues` with `release` and label
+`hoop-release` releases created after the merge (`ListReleases`). The one
+whose issues hold the ticket (`ListIssues` with a `Release` view and label
 `agent:pr-open`) is that version. Linear creates it once the artifacts are
 out, about 80 minutes after the merge, and versions can land out of order.
 Comment the version, its GitHub release
@@ -74,7 +74,7 @@ Claim it: add `agent:working`, remove `agent:go` and `agent:needs-*`, and
 move it to In Progress.
 
 The board follows the labels. Each label change moves the status in the same
-`save_issue` call:
+`UpdateIssue` call:
 
 | Label | Status |
 |---|---|
@@ -134,9 +134,9 @@ reply already follows. A run that acts on it says what it does now, and when
 it ends replies there again with the result and its link. A run that ends busy
 says which ticket it finishes first.
 
-A mention notifies only in the tool's own form. Linear: `@<displayName>`, from
-`get_user`. Slack: `<@USER_ID>`, from `slack_search_users`. A plain name
-notifies nobody.
+A mention notifies only in the tool's own form. Linear: `<user id="<UUID>" />`,
+the ID from `SearchEntities` (type `User`). Slack: `<@USER_ID>`, from
+`slack_search_users`. A plain name notifies nobody.
 
 ## 6. Disclose
 

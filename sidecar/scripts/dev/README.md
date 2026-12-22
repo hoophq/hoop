@@ -119,11 +119,11 @@ hides this after the first call for any given statement shape, which makes it
 a first-request problem and easy to miss in testing.
 
 **A model can refuse to classify.** The reply carries `stop_reason: refusal`
-and no content, so there is no verdict, and under `fail_open: true` the
-statement is allowed. The relay reports it distinctly:
+and no verdict. The relay counts it as high risk,
+records `ai_status: model_refused`, and logs it:
 
 ```
-analyzer/vertex: model refused to classify this statement
+analyzer/vertex: model refused to classify this statement (category "cyber")
 ```
 
 `03-verify.sh` counts these and says so, because an enforcement check failing
@@ -146,7 +146,7 @@ and then watch for refusals in the audit trail during an observe-only rollout.
 | `01` passes but traffic is never classified | The project or model is wrong. Validation does not call the API; run `00` |
 | Statements pass with `provider returned 403` in the audit trail | `fail_open: true` doing its job. Fix the IAM binding, or set `fail_open: false` |
 | `curl: (52) Empty reply` on the first request of a shape | The upstream's keep-alive is shorter than the classification. Raise it |
-| `model refused to classify this statement` | The model declined. It carries no verdict, so fail_open allowed the statement |
+| `model refused to classify this statement` | The model declined. The statement counts as high risk |
 | `01` reports a mode | Credential file is group- or world-readable. `chmod 600` |
 | `03` says the HTTP lane did not block | `capture_body` is off, or the request carried no body |
 | Everything passes but nothing is classified | The trigger does not match. Compare the audit line's `operation` against the rule's `trigger` |
@@ -249,3 +249,29 @@ sqlcmd -Nm -C   Encrypt=Mandatory -> ENCRYPT_ON  -> refused, rule stream-unsafe
 
 See `deploy/docker-compose/envoy-stack/mssql2019/README.md` for a capture of
 the handshake and the reasoning behind each check.
+
+---
+
+# Testing the credential swap
+
+One check over the `credentials/` overlay of the envoy-stack: the sidecar
+terminates the login on the postgres lane and logs in upstream with a
+credential it holds.
+
+```bash
+cd deploy/docker-compose/envoy-stack
+./run.sh --rebuild
+docker compose -f docker-compose.yml -f credentials/docker-compose.credentials.yml up -d --build --wait
+
+cd ../../../sidecar/scripts/dev
+./credentials-check.sh         # verify: swap, boundary, guardrail, audit
+```
+
+The checks, in order: `psql` with any user and no password returns
+`current_user` `appuser`; `SET ROLE app_ro` is refused; a `DELETE` is refused
+by the lane's guardrail; the `session_start` row of `appdb` carries
+`credential` and `upstream_user`; no database password is in the sidecar's
+log.
+
+See `deploy/docker-compose/envoy-stack/credentials/README.md` for the
+topology and what is faked.

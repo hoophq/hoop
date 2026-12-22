@@ -81,7 +81,7 @@ One product: the gateway. `hoop start control-plane` runs the same gateway and U
   page in `gatewayNav.js` and its URL closes too; an agent page without a menu entry
   goes in `UNLISTED_AGENT_PATHS` (`modes/agentPaths.js`).
 - **Auth is one gate.** `components/ProtectedRoute` (token, `/userinfo`, `/serverinfo`,
-  flags, `adminOnly`, `role`, `licenseFeature`). `GatewayProtectedRoute` adds the
+  flags, `adminOnly`, `role`, `licenseFeature`, `selfhostedOnly`). `GatewayProtectedRoute` adds the
   agents swap.
 - **Roles.** `/userinfo` reports `role`. A role is a reserved group name; `standard` is
   the absence of one and is never stored as a group. The group names come from

@@ -2,6 +2,7 @@ package models
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"gorm.io/gorm"
@@ -132,11 +133,26 @@ func CountPendingSidecarLogins(db *gorm.DB, now time.Time) (int64, error) {
 	return n, err
 }
 
-// LockOrgSidecars serializes sidecar creation inside one organization for the
-// rest of the transaction, so a seat check and the insert after it cannot
-// interleave with another creation.
+// ErrSidecarSeatIsolation is a seat count in a transaction that would not see
+// the creations committed while it waited on LockOrgSidecars.
+var ErrSidecarSeatIsolation = errors.New("the sidecar seat count needs a read committed transaction")
+
+// LockOrgSidecars serializes the seat count of sidecar creations inside one
+// organization for the rest of the transaction, so two creations cannot both
+// count before the other committed. It refuses a transaction that is not READ
+// COMMITTED: a count there reads a snapshot taken before the lock, which
+// misses the creations it waited for.
 func LockOrgSidecars(tx *gorm.DB, orgID string) error {
-	return tx.Exec(`SELECT pg_advisory_xact_lock(hashtext('private.sidecars:' || ?))`, orgID).Error
+	var isolation string
+	err := tx.Raw(`SELECT current_setting('transaction_isolation')
+		FROM pg_advisory_xact_lock(hashtext('private.sidecars:' || ?))`, orgID).Scan(&isolation).Error
+	if err != nil {
+		return err
+	}
+	if isolation != "read committed" {
+		return fmt.Errorf("%w, got %s", ErrSidecarSeatIsolation, isolation)
+	}
+	return nil
 }
 
 // CountSidecars is how many sidecars the organization holds.

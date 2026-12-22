@@ -43,7 +43,7 @@ function SimpleTable({ children, scrollable, legacyStandalone, ...props }) {
   }
 
   return (
-    <Box className={scrollable ? `${classes.surface} ${classes.scrollable}` : classes.surface}>
+    <Box className={[classes.surface, !insideTable && classes.standalone, scrollable && classes.scrollable].filter(Boolean).join(' ')}>
       <MantineTable
         withRowBorders
         classNames={{ table: classes.table, thead: classes.thead, th: classes.th, td: classes.td }}

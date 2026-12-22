@@ -55,6 +55,7 @@ import (
 	"github.com/hoophq/hoop/sidecar/proxy"
 	"github.com/hoophq/hoop/sidecar/store"
 	telem "github.com/hoophq/hoop/sidecar/telemetry"
+	codecgrpc "github.com/hoophq/libhoop/v2/codec/grpc"
 )
 
 // Version is the release this process reports: the admin API /stats endpoint,
@@ -101,6 +102,8 @@ type setupOptions struct {
 	ctx             context.Context
 	bootLog         io.Writer
 	health          *HealthListener
+	logWriter       io.Writer
+	onReady         func()
 }
 
 // WithoutBootRetry makes a failed first handshake return at once, whatever
@@ -125,6 +128,20 @@ func WithContext(ctx context.Context) Option {
 // JSON line. Nil keeps stderr.
 func WithBootLog(w io.Writer) Option {
 	return func(o *setupOptions) { o.bootLog = w }
+}
+
+// WithLogWriter directs operational JSON log lines from SetupWith and RunContext
+// to w instead of stderr, and makes that logger slog's default. Use this when
+// embedding the sidecar alongside an interactive terminal session. Nil keeps
+// stderr.
+func WithLogWriter(w io.Writer) Option {
+	return func(o *setupOptions) { o.logWriter = w }
+}
+
+// WithOnReady registers a callback invoked once every startup lane (including
+// openshell when configured) reports ready.
+func WithOnReady(fn func()) Option {
+	return func(o *setupOptions) { o.onReady = fn }
 }
 
 // WithLicense supplies a license from the command line, which outranks
@@ -232,6 +249,8 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 	cfg.deprecatedAlias = o.deprecatedAlias
 	cfg.localReviewer = o.localReviewer
 	cfg.localReviewerFirst = o.localFirst
+	cfg.logWriter = o.logWriter
+	cfg.onReady = o.onReady
 	cfg.configPath = path
 	setConfigFormat(cfg, path)
 	cfg.lic = resolveLicenseFor(cfg.cp, o.licenseFlag, cfg.License)
@@ -251,7 +270,7 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 	}
 	// The detector may load a model and say so; the process logger is
 	// installed first so that line has the same shape as every other.
-	newLogger(cfg.LogLevel)
+	newLoggerFor(cfg.logWriter, cfg.LogLevel)
 	det, err := build(cfg.PII)
 	if err != nil {
 		_ = cfg.closeCodecPlugins()
@@ -524,6 +543,7 @@ func Main(version string, load Loader, build PluginBuilder) error {
 		return DiscoverGRPC(context.Background(), cfg, *grpcDiscover, *grpcDiscoverOut, os.Stdout)
 	}
 
+	ApplyMemoryLimit(cfg)
 	return Run(cfg, det)
 }
 
@@ -683,6 +703,12 @@ func Validate(cfg *Config, det Plugin) ([]LaneInfo, error) {
 		return nil, err
 	}
 	if err := checkTelemetry(cfg); err != nil {
+		return nil, err
+	}
+	if err := checkAuthEngine(cfg); err != nil {
+		return nil, err
+	}
+	if err := checkCredentialSources(cfg); err != nil {
 		return nil, err
 	}
 	if err := checkHealthListen(cfg, strings.TrimSpace(os.Getenv(HealthListenEnv))); err != nil {
@@ -964,6 +990,16 @@ func noticeLicenseExpiry(lic license.Status, lastNotified int, log *slog.Logger)
 // in Go carries the zero Status, so an embedder who never calls UseLicense
 // gets the caps rather than a bypass.
 func Run(cfg *Config, det Plugin) error {
+	ctx, stop := signal.NotifyContext(context.Background(),
+		os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return RunContext(ctx, cfg, det)
+}
+
+// RunContext is Run with a caller-owned lifecycle context instead of an
+// internal signal handler. Cancelling ctx shuts down every listener and flushes
+// audit and telemetry before returning.
+func RunContext(parentCtx context.Context, cfg *Config, det Plugin) error {
 	// The entry point's early health listener serves through Run, and stops
 	// with it, whatever stops Run.
 	defer func() { _ = cfg.healthListener.Close() }()
@@ -985,6 +1021,12 @@ func Run(cfg *Config, det Plugin) error {
 	if err := checkTelemetry(cfg); err != nil {
 		return err
 	}
+	if err := checkAuthEngine(cfg); err != nil {
+		return err
+	}
+	if err := checkCredentialSources(cfg); err != nil {
+		return err
+	}
 	healthAddr := strings.TrimSpace(os.Getenv(HealthListenEnv))
 	if err := checkHealthListen(cfg, healthAddr); err != nil {
 		return err
@@ -995,7 +1037,7 @@ func Run(cfg *Config, det Plugin) error {
 		return errors.New(`config has an "mcp" block but this process has no control plane ` +
 			"connection; start it through Setup so the plane is reached first")
 	}
-	log := newLogger(cfg.LogLevel)
+	log := newLoggerFor(cfg.logWriter, cfg.LogLevel)
 	reportLicense(log, cfg.lic)
 	limit := capsFor(cfg.lic)
 	log.Info("rule limits",
@@ -1095,10 +1137,10 @@ func Run(cfg *Config, det Plugin) error {
 	tel := newTelemetry(cfg, log)
 	defer tel.close()
 
-	ctx, stop := signal.NotifyContext(context.Background(),
-		os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	ctx, cancel := context.WithCancel(ctx)
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
 	// Started whatever this config needs today: both facts the watchdog
@@ -1118,8 +1160,11 @@ func Run(cfg *Config, det Plugin) error {
 	// builds every lane without binding; the loop below starts them, so a
 	// lane that cannot be built (a token file it cannot read, an engine
 	// this build did not link) stops startup before any socket opens.
+	budget, budgetErr := newInspectionBudget(cfg.InspectionBudgetBytes, os.DirFS("/"),
+		openFile(selfCgroupFile), openFile(selfMountinfoFile), os.Getenv)
+	logInspectionBudget(log, budget, budgetErr)
 	rt := &laneRuntime{cfg: cfg, sink: auditSink, tel: tel, otel: otel, log: log,
-		set: &laneSet{}, tokens: &tokenWatch{}}
+		set: &laneSet{}, tokens: &tokenWatch{}, inspectionBudget: budget.budget}
 	built := make([]runningLane, 0, len(lanes))
 	// swappers are the reload targets, one per lane of either shape.
 	swappers := make(map[string]ruleSwapper, len(lanes))
@@ -1393,6 +1438,9 @@ func Run(cfg *Config, det Plugin) error {
 			}
 		}()
 	}
+	if cfg.onReady != nil {
+		go notifyWhenReady(ctx, health, cfg.onReady)
+	}
 	var (
 		stoppedByLicense bool
 		listenerErr      error
@@ -1533,6 +1581,11 @@ type lane struct {
 	// Validate or a test leaves it nil and counts nothing.
 	metrics gate.Metrics
 
+	// inspectionBudget bounds the bytes a grpc or spanner lane holds for
+	// inspection, shared by all of them. Run sets it beside metrics; nil is
+	// no bound.
+	inspectionBudget *codecgrpc.Budget
+
 	// telemetry is this lane's OpenTelemetry recorder, set by Run beside
 	// metrics and nil without a telemetry block. Per lane rather than per
 	// protocol: a metric names the lane an operator configured.
@@ -1550,6 +1603,12 @@ type lane struct {
 	// none: it feeds the rule swap and the /config report, never
 	// buildServer, and the running lane keeps its file.
 	callerTokens *token.File
+
+	// auth is the lane's upstream credential: pool, selector and sources.
+	// Nil on a pass-through lane. Built by buildLanes, so a reload carries
+	// it too, and composed into the relay's hooks by buildServer and the
+	// endpoint builders.
+	auth LaneAuth
 }
 
 // capturesRequestBodies reports whether the lane's codec exposes request
@@ -1581,6 +1640,19 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 	roots, err := loadTrustRoots(cfg.Trust)
 	if err != nil {
 		problems = append(problems, err.Error())
+	}
+
+	// The credential sources are process-wide: built once, on the startup
+	// config, and handed to every later document by the reloader, the way
+	// codec plug-ins are. A source holds a connection or a token cache a
+	// reload must not rebuild.
+	engine := registeredAuthEngine()
+	if cfg.credentialSources == nil {
+		sources, serr := BuildCredentialSources(cfg, roots)
+		if serr != nil {
+			problems = append(problems, serr.Error())
+		}
+		cfg.credentialSources = sources
 	}
 
 	for i, lc := range cfg.Listeners {
@@ -1636,7 +1708,27 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 			problems = append(problems, name+": "+err.Error())
 			continue
 		}
-		factory := laneCodecFactory(lc, cfg.codecPlugins)
+		var auth LaneAuth
+		if lc.HasPool() {
+			if engine == nil {
+				problems = append(problems, authModuleError(name, "credentials").Error())
+				continue
+			}
+			deps := AuthDeps{Roots: roots, Log: slog.Default().With("listener", name)}
+			if opa.enabled() {
+				deps.OPA = opa.client("")
+			}
+			auth, err = engine.BuildLaneAuth(lc, name, deps, cfg.credentialSources)
+			if err != nil {
+				problems = append(problems, name+": "+err.Error())
+				continue
+			}
+			// A pooled lane holds the database user the credential gave
+			// it: a statement that would switch it is refused ahead
+			// of every rule, enforcing or not.
+			pol = engine.CredentialBoundary(pol, inspect.Protocol(lc.Protocol))
+		}
+		factory := authCodecFactory(lc, cfg.codecPlugins, auth)
 		var pluginFactory func() inspect.Codec
 		if plugin != nil {
 			pluginFactory = factory
@@ -1661,6 +1753,7 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 			observing:    gc.observing(),
 			analyzers:    collectAnalyzers(pol),
 			trustRoots:   roots,
+			auth:         auth,
 			maskScope:    laneMaskScope(lc),
 			patternNotes: patternNotes,
 		}
@@ -1877,16 +1970,18 @@ func buildServer(
 		return nil, fmt.Errorf("%s: %w", ln.name, err)
 	}
 	if downstreamTLS != nil {
-		// Validate admits downstream_tls on this path for these three
-		// protocols only; grpc and spanner lanes build their own server.
+		// Validate admits downstream_tls on this path for these protocols
+		// only; grpc and spanner lanes build their own server.
 		var reason string
-		switch inspect.Protocol(lc.Protocol) {
-		case inspect.Postgres:
+		switch p := inspect.Protocol(lc.Protocol); {
+		case p == inspect.Postgres:
 			reason = "pgwire negotiates TLS in-band, so nothing in front can"
-		case inspect.ClickHouse:
+		case p == inspect.ClickHouse:
 			reason = "serves ClickHouse TLS on connect"
-		case inspect.HTTP:
+		case p == inspect.HTTP:
 			reason = "serves h2 and http/1.1 via ALPN"
+		case p == inspect.MySQL && ln.auth != nil:
+			reason = "the login driver answers the client's SSLRequest after its greeting"
 		default:
 			return nil, fmt.Errorf("%s: downstream_tls is not terminated on a %s lane", ln.name, lc.Protocol)
 		}
@@ -1900,7 +1995,7 @@ func buildServer(
 		return nil, fmt.Errorf("%s: %w", ln.name, err)
 	}
 
-	return proxy.NewServer(proxy.Config{
+	cfg := proxy.Config{
 		Listen:              lc.listenAddress(),
 		Network:             lc.Network,
 		Upstream:            lc.upstreamAddress(),
@@ -1931,7 +2026,19 @@ func buildServer(
 		IdleTimeout: time.Duration(lc.IdleTimeoutSec) * time.Second,
 		MaxConns:    lc.connLimit(),
 		Logger:      log.With("listener", ln.name),
-	})
+	}
+	// A pooled lane terminates its login: the relay's driver dials upstream
+	// with the credential auth picked, and lets the listed users through
+	// unchanged.
+	if ln.auth != nil {
+		cfg.SelectCredential = ln.auth.Credential
+		cfg.PassthroughUsers = lc.PassthroughUsers
+		log.Info("logging in upstream with this lane's credentials",
+			"listener", ln.name,
+			"credentials", ln.auth.PoolSize())
+	}
+
+	return proxy.NewServer(cfg)
 }
 
 // buildMasker asks the plugin to compile one lane's "mask" section.
@@ -1992,10 +2099,36 @@ func buildMasker(mc MaskConfig, det Plugin, proto inspect.Protocol, hasGRPCSchem
 	return det.BuildMasker(mc.Rules)
 }
 
-func newLogger(level string) *slog.Logger {
-	l := jsonLogger(os.Stderr, level)
+// newLoggerFor also sets slog's default: credential lanes, SDS, proxies and
+// codecs log through slog.Default() and must not write over an embedder's
+// terminal.
+func newLoggerFor(w io.Writer, level string) *slog.Logger {
+	if w == nil {
+		w = os.Stderr
+	}
+	l := jsonLogger(w, level)
 	slog.SetDefault(l)
 	return l
+}
+
+func notifyWhenReady(ctx context.Context, health *healthStatus, fn func()) {
+	if health.report().Status == "ready" {
+		fn()
+		return
+	}
+	t := time.NewTicker(20 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if health.report().Status == "ready" {
+				fn()
+				return
+			}
+		}
+	}
 }
 
 // jsonLogger is the process log shape on w, without making it the default:

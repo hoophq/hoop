@@ -1,14 +1,15 @@
 import catalog from '@masking-templates'
 import { protocolLabel } from '@/pages/Sidecars/schema'
 import { MASK_STRATEGIES } from '@/pages/sidecarRuleVocabulary'
+import { NEW_RULE_THRESHOLD, PRESIDIO_OPTIONS, agentEntities } from '@/pages/Features/DataMasking/helpers'
 
 // sidecar/masking/templates.json: the data masking templates Hoop recommends,
 // by region, and the default every new listener gets. The control plane binds
 // the default and the TUI writes it into a new config file, from the same file,
 // so what this gallery calls "Default" is what a new sidecar gets.
 //
-// A template is one sidecar mask rule. It has no gateway half: the agent's DLP
-// providers name their own entity types.
+// A template is one sidecar mask rule. Its agent half is derived when the admin
+// binds Resource Roles: the same entity types, as the form writes them.
 
 export const FRAMEWORKS = catalog.frameworks
 export const REGIONS = catalog.regions
@@ -63,27 +64,29 @@ export function templateToRule(t, extra = {}) {
   }
 }
 
-// The POST /datamasking-rules payload that adds a template as it is: the
-// sidecar half only, so the free plan's gateway limits do not apply.
-export function templatePayload(t, { targets = [] } = {}) {
-  return { ...templateToRule(t), sidecar_targets: targets }
-}
+const templateEntities = (t) => t.sidecar.rules.flatMap((r) => r.entities ?? [])
 
-// The listeners picked in the gallery, carried to the form by Customize as
-// JSON in `targets=`: a listener name may hold any character.
-export const encodeTargets = (targets) =>
-  JSON.stringify(targets.map((t) => ({ sidecar_id: t.sidecar_id, listener_name: t.listener_name })))
+// The template's types the org's agents cannot detect. alcatraz is the engine
+// the sidecar runs, so it detects them all.
+export const agentUndetected = (t, provider) =>
+  provider === 'mspresidio' ? templateEntities(t).filter((e) => !PRESIDIO_OPTIONS.includes(e)) : []
 
-export function decodeTargets(raw) {
-  if (!raw) return []
-  try {
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed
-      .filter((t) => t && typeof t.sidecar_id === 'string' && t.sidecar_id && typeof t.listener_name === 'string' && t.listener_name)
-      .map((t) => ({ sidecar_id: t.sidecar_id, listener_name: t.listener_name }))
-  } catch {
-    return []
+export const agentDetectsNone = (t, provider) => agentUndetected(t, provider).length === templateEntities(t).length
+
+// The free plan's agent half takes one entity type per rule.
+export const overFreeAgentLimit = (t) => t.sidecar.rules.some((r) => (r.entities ?? []).length > 1)
+
+// The POST /datamasking-rules payload that adds a template as it is. Without
+// Resource Roles it is the sidecar half only, so the free plan's gateway
+// limits do not apply.
+export function templatePayload(t, { targets = [], connectionIds = [] } = {}) {
+  const payload = { ...templateToRule(t), sidecar_targets: targets }
+  if (connectionIds.length === 0) return payload
+  return {
+    ...payload,
+    connection_ids: connectionIds,
+    supported_entity_types: agentEntities(t.sidecar.rules),
+    score_threshold: NEW_RULE_THRESHOLD / 100,
   }
 }
 

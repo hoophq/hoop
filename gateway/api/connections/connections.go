@@ -342,6 +342,15 @@ func Patch(c *gin.Context) {
 	if req.Reviewers != nil {
 		conn.Reviewers = *req.Reviewers
 	}
+	if req.ForceApproveGroups != nil {
+		conn.ForceApproveGroups = *req.ForceApproveGroups
+	}
+	if req.AccessMaxDuration.Set {
+		conn.AccessMaxDuration = req.AccessMaxDuration.Value
+	}
+	if req.MinReviewApprovals.Set {
+		conn.MinReviewApprovals = req.MinReviewApprovals.Value
+	}
 	if req.RedactTypes != nil {
 		conn.RedactTypes = *req.RedactTypes
 	}

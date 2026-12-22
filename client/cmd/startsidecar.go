@@ -32,6 +32,13 @@ import (
 	_ "github.com/hoophq/hoop/sidecar/analyzer/hoop"
 	_ "github.com/hoophq/hoop/sidecar/analyzer/openai"
 	_ "github.com/hoophq/hoop/sidecar/analyzer/vertex"
+	// The credential-swap runtime a credentials block turns on, same rule:
+	// the built-in sources and login drivers stay in sidecar/auth's own
+	// module.
+	_ "github.com/hoophq/hoop/sidecar/auth"
+	// The Envoy SDS credential source, same rule: go-control-plane stays in
+	// sidecar/identity/sds's own module.
+	_ "github.com/hoophq/hoop/sidecar/identity/sds"
 	// The codec plug-in host, same rule: a `plugins` block must not need
 	// the standalone binary. wazero stays in codec/wasm's own module.
 	"github.com/hoophq/hoop/sidecar/codec/wasm"
@@ -488,7 +495,10 @@ needs a restart.`,
 			LocalApprovals:  demo != nil && len(demoLanes) > 0,
 			PlaneOwnsConfig: !cfg.LanesFromFile(),
 			OpenURL:         openBrowser,
-		}, func() error { return errors.Join(daemon.Run(cfg, det), running.err()) })
+		}, func() error {
+			daemon.ApplyMemoryLimit(cfg)
+			return errors.Join(daemon.Run(cfg, det), running.err())
+		})
 	},
 }
 

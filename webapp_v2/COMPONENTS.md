@@ -462,7 +462,7 @@ import StepAccordion from '@/components/StepAccordion'
 ```
 
 ### `ProtectedRoute` / `GatewayProtectedRoute`
-Route guard — checks auth, fetches user, then `adminOnly`, `role` and `licenseFeature`. `GatewayProtectedRoute` adds the agents swap: with `experimental.agents` off, every agent path (`modes/agentPaths.js`) lands on Sidecars or Reviews. Both already wrap every route through the product `Page` (`layout/GatewayPage`). Do not add another instance.
+Route guard — checks auth, fetches user, then `adminOnly`, `role`, `licenseFeature` and `selfhostedOnly`. `GatewayProtectedRoute` adds the agents swap: with `experimental.agents` off, every agent path (`modes/agentPaths.js`) lands on Sidecars or Reviews. Both already wrap every route through the product `Page` (`layout/GatewayPage`). Do not add another instance.
 
 ### `Stepper`
 Horizontal step indicator for a multi-page flow (numbered circles joined by a rule). Controlled by the zero-based `active` step; render the step body below it yourself.
@@ -928,6 +928,21 @@ import TagsInput from '@/components/TagsInput'
 
 ---
 
+### `DateRangeFilter`
+The `ValueFilter` trigger for a date range: it opens a range calendar and shows the picked days (`DD/MM/YYYY - DD/MM/YYYY`, `…` for a missing bound). Open, it traps focus and starts with a "Clear filter" button when a value is set. `value` is `[start, end]` as `YYYY-MM-DD` or null; `onChange` gets a complete range only, the first click is held until the second.
+
+```jsx
+import { useState } from 'react'
+import { Calendar } from 'lucide-react'
+import DateRangeFilter from '@/components/DateRangeFilter'
+
+const [range, setRange] = useState([null, null])
+
+<DateRangeFilter icon={Calendar} label="Period" value={range} onChange={setRange} onClear={() => setRange([null, null])} />
+```
+
+---
+
 ### `AsyncValueFilter`
 Async counterpart of `ValueFilter` for **paginated, server-searched** option sources (e.g. orgs with thousands of connections). Same trigger/skeleton, but the option list is fed page-by-page and infinite-scrolls (Mantine `useIntersection` sentinel). Presentational/controlled — pair it with a data hook like `usePaginatedConnections`. `onSelect` receives the full option object. An option may carry an optional `iconUrl`, rendered as a 16px image before its label — that is how the Resource Role filter shows connection-type icons.
 ```jsx
@@ -959,7 +974,7 @@ Props: `icon`, `label`, `placeholder`, `selected` (option | null), `onSelect(opt
 
 ### `PaginatedMultiSelect`
 Generic multi-select for a **paginated, server-searched** option source — built on Mantine `Combobox`/`PillsInput` with infinite scroll (`useIntersection`). Presentational/controlled (no fetching). `selectedOptions` supplies labels for already-selected values so chips render correctly even when the selection is not on the current page. For connections, use the `ConnectionsMultiSelect` wrapper below rather than wiring this directly.
-Props: `label`, `placeholder`, `required`, `disabled`, `value` (ids[]), `onChange(ids)`, `options`, `selectedOptions`, `loading`, `hasMore`, `onLoadMore()`, `searchValue`, `onSearchChange(term)`, `onDropdownOpen()`.
+Props: `label`, `description`, `error`, `placeholder`, `required`, `disabled`, `value` (ids[]), `onChange(ids)`, `options`, `selectedOptions`, `loading`, `hasMore`, `onLoadMore()`, `searchValue`, `onSearchChange(term)`, `onDropdownOpen()`.
 
 ---
 
@@ -996,7 +1011,7 @@ import ConnectionsMultiSelect from '@/components/ConnectionsMultiSelect'
   onChange={(ids) => setField({ connectionIds: ids })}
 />
 ```
-Props: `value` (ids[]), `onChange(ids)`, `label` (default "Resource Roles"), `placeholder`, `required`, `disabled`.
+Props: `value` (ids[]), `onChange(ids)`, `label` (default "Resource Roles"), `description`, `error`, `placeholder`, `required`, `disabled`.
 
 ---
 

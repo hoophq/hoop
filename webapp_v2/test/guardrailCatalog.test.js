@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  FRAMEWORKS,
+  PURPOSES,
   TEMPLATES,
   agentTemplatesForSubtype,
   availableTemplates,
@@ -46,6 +48,19 @@ describe('guardrail catalog', () => {
     expect(availableTemplates({ agents: true }).length).toBe(TEMPLATES.length)
   })
 
+  it('tags every template with what it protects against', () => {
+    const purposes = PURPOSES.map((p) => p.id)
+    for (const t of TEMPLATES) expect(purposes, t.id).toContain(t.purpose)
+    expect(FRAMEWORKS.map((f) => f.id)).toEqual(['soc2', 'hipaa', 'pci_dss', 'gdpr'])
+
+    const exec = filterTemplates(TEMPLATES, { purposes: ['code_execution'] })
+    expect(exec.map((t) => t.id)).toContain('mssql-block-xp-cmdshell')
+    expect(exec.every((t) => t.purpose === 'code_execution')).toBe(true)
+    expect(filterTemplates(TEMPLATES, { search: 'privileged access' }).map((t) => t.id)).toContain(
+      'sql-block-grant-changes',
+    )
+  })
+
   it('filters by protocol and compliance, defaults first', () => {
     const pg = filterTemplates(TEMPLATES, { protocols: ['postgres'] })
     expect(pg.length).toBeGreaterThan(2)
@@ -82,6 +97,15 @@ describe('guardrail catalog', () => {
     expect(body.name).toBe(t.id)
     expect(body.sidecar_spec).toEqual(t.sidecar)
     expect(body.sidecar_targets).toEqual(targets)
+    expect(body.connection_ids).toEqual([])
+  })
+
+  it('binds a template to Resource Roles with its agent half', () => {
+    const t = findTemplate('redis-block-flush')
+    const body = templatePayload(t, { connectionIds: ['c1'] })
+    expect(body.connection_ids).toEqual(['c1'])
+    expect(body.input).toEqual(t.agent.input)
+    expect(body.sidecar_spec).toBeNull()
   })
 
   it('keeps the activation cards for agent subtypes', () => {

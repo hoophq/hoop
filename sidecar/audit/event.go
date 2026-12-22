@@ -25,7 +25,9 @@
 package audit
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"maps"
 	"time"
 
@@ -115,7 +117,7 @@ type Event struct {
 	Tables []string `json:"tables,omitempty"`
 
 	// Allowed is the policy outcome. Only meaningful on KindStatement and
-	// KindViolation.
+	// KindViolation, so MarshalJSON writes it on those kinds only.
 	Allowed bool `json:"allowed"`
 
 	// Rule identifies the policy rule that denied, when one did.
@@ -150,7 +152,15 @@ type Event struct {
 
 	// Metadata carries deployment-specific fields.
 	Metadata map[string]string `json:"metadata,omitempty"`
+
+	// redactedMessage replaces Message under RedactStatements. SinkOptions
+	// clears it, so no sink stores or sends it.
+	redactedMessage string
 }
+
+// SetRedactedMessage sets the text a sink that redacts statements records in
+// place of Message. Empty keeps Message.
+func (ev *Event) SetRedactedMessage(msg string) { ev.redactedMessage = msg }
 
 // Sink persists events.
 //
@@ -222,6 +232,31 @@ func statementMetadata(s *session.Session, stmt inspect.Statement) map[string]st
 	// statement in front of it is the more specific fact.
 	maps.Copy(md, stmt.Metadata)
 	return md
+}
+
+// MarshalJSON leaves "allowed" out of rows that carry no verdict. Written
+// there, its zero value reads as a denial. omitempty on the field is wrong:
+// it would drop "allowed":false from a denied statement. A reader that
+// finds no key decodes false, as before.
+func (e Event) MarshalJSON() ([]byte, error) {
+	type plain Event
+	var v any = plain(e)
+	if e.Kind != KindStatement && e.Kind != KindViolation {
+		// The outer field is shallower, so it hides plain.Allowed.
+		v = struct {
+			plain
+			Allowed bool `json:"allowed,omitempty"`
+		}{plain: plain(e)}
+	}
+	// Keep the sink's SetEscapeHTML(false): json.Marshal would turn the
+	// "<" in a statement into \u003c before the sink sees the bytes.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 // SessionStartEvent builds the opening record.

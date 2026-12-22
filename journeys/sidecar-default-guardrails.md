@@ -13,8 +13,9 @@ refused from the first statement. We optimize for zero inputs.
 2. The control plane binds the protocol's default guardrail to it. The TUI
    writes the same rules into the config file.
 3. Optional: Guardrails > Create, or the listener's Guardrails > Add. Pick a
-   template from the gallery (filter by protocol or compliance). One click
-   adds it; Customize opens the form.
+   template from the gallery (filter by protocol, what it protects against, or
+   compliance). Pick listeners, and Resource Roles when the org runs agents.
+   One click adds it; Customize opens the form with the same picks.
 
 ## Defaults and why
 
@@ -48,6 +49,7 @@ the control plane and the web read it. The reason ships in each template's
 | Invariant | Held by |
 |---|---|
 | Every template passes the sidecar's own rule checks. | `sidecar/guardrails/catalog_test.go` |
+| Every template says what it protects against. | `sidecar/guardrails/catalog_test.go`, `webapp_v2/test/guardrailCatalog.test.js` |
 | One default per protocol, as in the table. | `sidecar/guardrails/catalog_test.go`, `webapp_v2/test/guardrailCatalog.test.js` |
 | A new listener gets its default; a removed default does not come back. | `gateway/api/sidecar/defaults_db_test.go` |
 | The free plan gets one default per sidecar. | `gateway/api/sidecar/defaults_db_test.go` |
@@ -61,6 +63,8 @@ the control plane and the web read it. The reason ships in each template's
 
 ## Trade-offs we accepted
 
+- The gallery has no "Default" tag: it did not say what a template is for. The
+  template's details say which listeners get it.
 - A renamed listener is a new listener: it gets the default again, even if
   the admin removed it from the old name.
 - Compliance tags come from the compliance report and the protection

@@ -39,6 +39,10 @@ export const GATE_STATUS = {
   ERROR: 'error',
 }
 
+// True while `owner`'s load() reads a found template: its caller shows the loading modal.
+export const loadingTemplateOf = (owner) => (state) =>
+  state.owner === owner && state.templateFound && state.status === GATE_STATUS.LOADING
+
 const PAGE_SIZE = 50
 const SEARCH_DEBOUNCE_MS = 300
 
@@ -57,6 +61,8 @@ const initial = {
   errorBeforeForm: false,
   // The role has a template and the integration is on: only then does CLJS show its loading modal.
   templateFound: false,
+  // The caller named in load(); abandon() clears it, so a cancelled load opens no modal.
+  owner: null,
 }
 
 const searchTimers = {}
@@ -168,11 +174,11 @@ export const useJiraPromptStore = create((set, get) => {
      *   null                      - a newer load() replaced this one: do nothing.
      * Rejects when the resource, the integration or the template cannot be read.
      */
-    load: async (connectionName) => {
+    load: async (connectionName, owner = null) => {
       const gen = get().loadId + 1
       const isCurrent = () => get().loadId === gen
       clearSearchTimers()
-      set({ ...initial, loadId: gen, status: GATE_STATUS.LOADING })
+      set({ ...initial, loadId: gen, status: GATE_STATUS.LOADING, owner })
       try {
         // connectionsService still unwraps the response body.
         const connection = await connectionsService.getConnection(connectionName)
@@ -317,7 +323,7 @@ export const useJiraPromptStore = create((set, get) => {
     // close transition; the next load() clears it.
     abandon: () => {
       clearSearchTimers()
-      set((state) => ({ loadId: state.loadId + 1 }))
+      set((state) => ({ loadId: state.loadId + 1, owner: null }))
     },
 
     reset: () => {

@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react'
 import { Box, Group, Indicator, Title } from '@mantine/core'
 import { ChevronDown, Moon, PackagePlus, Play, Search, Sun, X } from 'lucide-react'
 import ActionIcon from '@/components/ActionIcon'
@@ -10,6 +11,78 @@ import classes from '@/features/RunWorkspace/RunWorkspace.module.css'
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
 const RUN_SHORTCUT = isMac ? 'cmd + Enter' : 'ctrl + Enter'
+
+// As in CLJS: an icon opens the field, which closes on blur when empty.
+// Clear keeps the field and its focus; Escape clears it and returns focus to the icon.
+function SearchToggle({ value, onChange }) {
+  const [open, setOpen] = useState(false)
+  const inputRef = useRef(null)
+  const iconRef = useRef(null)
+  const focusIcon = useRef(false)
+  const expanded = open || Boolean(value)
+
+  useEffect(() => {
+    if (expanded || !focusIcon.current) return
+    focusIcon.current = false
+    iconRef.current?.focus()
+  }, [expanded])
+
+  const clear = () => {
+    onChange('')
+    setOpen(true)
+    inputRef.current?.focus()
+  }
+
+  if (!expanded) {
+    return (
+      <Tooltip label="Search runbooks">
+        <ActionIcon
+          ref={iconRef}
+          variant="subtle"
+          color="gray"
+          size="sm"
+          aria-label="Search runbooks"
+          onClick={() => setOpen(true)}
+        >
+          <Search size={16} />
+        </ActionIcon>
+      </Tooltip>
+    )
+  }
+  return (
+    <Box w={240}>
+      <TextInput
+        ref={inputRef}
+        autoFocus
+        size="xs"
+        aria-label="Search runbooks"
+        placeholder="Search runbooks"
+        value={value}
+        onChange={(e) => onChange(e.currentTarget.value)}
+        onBlur={() => setOpen(false)}
+        onKeyDown={(e) => {
+          if (e.key !== 'Escape') return
+          focusIcon.current = true
+          onChange('')
+          setOpen(false)
+        }}
+        rightSectionWidth="var(--hoop-control-height-sm)"
+        rightSectionPointerEvents={value ? 'all' : 'none'}
+        rightSection={
+          value ? (
+            <Tooltip label="Clear search">
+              <ActionIcon variant="subtle" color="gray" size="xs" aria-label="Clear search" onClick={clear}>
+                <X size={14} />
+              </ActionIcon>
+            </Tooltip>
+          ) : (
+            <Search size={16} aria-hidden />
+          )
+        }
+      />
+    </Box>
+  )
+}
 
 export default function Toolbar({
   role,
@@ -41,23 +114,7 @@ export default function Toolbar({
         </Button>
       </Group>
       <Group gap="sm" wrap="nowrap">
-        <Box w={240}>
-          <TextInput
-            size="xs"
-            aria-label="Search runbooks"
-            placeholder="Search runbooks"
-            leftSection={<Search size={14} />}
-            value={search}
-            onChange={(e) => onSearch(e.currentTarget.value)}
-            rightSection={
-              search ? (
-                <ActionIcon variant="subtle" color="gray" size="xs" aria-label="Clear search" onClick={() => onSearch('')}>
-                  <X size={14} />
-                </ActionIcon>
-              ) : null
-            }
-          />
-        </Box>
+        <SearchToggle value={search} onChange={onSearch} />
         <Tooltip label="Theme">
           <ActionIcon
             variant="subtle"
