@@ -1,11 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Stack, Text } from '@mantine/core'
+import { TriangleAlert } from 'lucide-react'
+import Alert from '@/components/Alert'
 import Badge from '@/components/Badge'
 import Button from '@/components/Button'
 import List from '@/components/List'
 import { dataMaskingService } from '@/services/dataMasking'
 import { guardrailsService } from '@/services/guardrails'
+import { rulesLookup } from '../ruleLookup'
 
 const KIND_LABELS = {
   guardrail: 'Guardrail',
@@ -17,22 +20,19 @@ const KIND_LABELS = {
 // flag: a binding carries only the rule's name. The analyzer page is
 // addressed by name, so it needs no lookup.
 function useRulesByName() {
-  const [rules, setRules] = useState({ guardrail: new Map(), datamasking: new Map() })
+  const [lookup, setLookup] = useState({ rules: { guardrail: new Map(), datamasking: new Map() }, failed: false })
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let live = true
-    const byName = (list) => new Map((list ?? []).map((r) => [r.name, r]))
-    Promise.allSettled([guardrailsService.list(), dataMaskingService.list()]).then(([g, m]) => {
-      if (!live) return
-      setRules({
-        guardrail: byName(g.status === 'fulfilled' ? g.value.data : []),
-        datamasking: byName(m.status === 'fulfilled' ? m.value.data : []),
-      })
+    Promise.allSettled([guardrailsService.list(), dataMaskingService.list()]).then((results) => {
+      if (live) setLookup(rulesLookup(results))
     })
     return () => {
       live = false
     }
-  }, [])
-  return rules
+  }, [attempt])
+  const retry = useCallback(() => setAttempt((n) => n + 1), [])
+  return { ...lookup, retry }
 }
 
 function rulePath(kind, name, rules) {
@@ -49,7 +49,7 @@ function rulePath(kind, name, rules) {
  * the page that edits it.
  */
 export default function YamlBoundRules({ sidecar }) {
-  const rules = useRulesByName()
+  const { rules, failed, retry } = useRulesByName()
   const bound = sidecar.bound_rules ?? []
   const listeners = (sidecar.configuration?.listeners ?? []).map((l) => l.name).filter(Boolean)
 
@@ -66,6 +66,16 @@ export default function YamlBoundRules({ sidecar }) {
         <Text size="sm" c="red">
           Failed to read the rules bound to this sidecar.
         </Text>
+      )}
+      {failed && bound.some((b) => b.kind !== 'analyzer') && (
+        <Alert color="red" icon={<TriangleAlert size={16} />} title="Failed to read the Guardrail and Data Masking rules">
+          <Stack gap="sm" align="flex-start">
+            <Text size="sm">Their Edit links show when the rules load.</Text>
+            <Button variant="secondary" size="sm" onClick={retry}>
+              Try again
+            </Button>
+          </Stack>
+        </Alert>
       )}
       {listeners.map((listener) => {
         const own = bound.filter((b) => b.listener_name === listener)

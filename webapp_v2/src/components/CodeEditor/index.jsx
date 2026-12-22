@@ -1,5 +1,5 @@
-import { useEffect, useRef } from 'react'
-import { Box } from '@mantine/core'
+import { useEffect, useId, useRef } from 'react'
+import { Box, Input } from '@mantine/core'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { HighlightStyle, bracketMatching, indentOnInput, syntaxHighlighting } from '@codemirror/language'
 import { yaml } from '@codemirror/lang-yaml'
@@ -53,6 +53,7 @@ function diagnostics(doc, problems) {
  * `value` is read once at mount and again whenever the page sets a text the
  * editor did not send, so a page can reset the text (after a save, a reload)
  * without remounting. `problems` is `[{ line, message }]`, line from 1.
+ * `label` is shown above the editor, as a field's label, and names it.
  */
 export default function CodeEditor({
   value,
@@ -69,6 +70,7 @@ export default function CodeEditor({
   const onChangeRef = useRef(onChange)
   const editable = useRef(new Compartment())
   const echoes = useRef(textEchoes())
+  const labelId = useId()
 
   useEffect(() => {
     onChangeRef.current = onChange
@@ -92,7 +94,7 @@ export default function CodeEditor({
         EditorState.tabSize.of(2),
         lang ? lang() : [],
         editable.current.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
-        EditorView.contentAttributes.of(label ? { 'aria-label': label } : {}),
+        EditorView.contentAttributes.of(label ? { 'aria-labelledby': labelId } : {}),
         EditorView.updateListener.of((update) => {
           if (!update.docChanged) return
           const text = update.state.doc.toString()
@@ -135,5 +137,15 @@ export default function CodeEditor({
     v.dispatch(setDiagnostics(v.state, diagnostics(v.state.doc, problems)))
   }, [problems, value])
 
-  return <Box ref={host} className={classes.root} mih={minHeight} mah={maxHeight} data-readonly={readOnly || undefined} />
+  const box = (
+    <Box ref={host} className={classes.root} mih={minHeight} mah={maxHeight} data-readonly={readOnly || undefined} />
+  )
+  if (!label) return box
+  // The label is a div: a <label> names only a form control, and the text
+  // is an editable element, named through aria-labelledby.
+  return (
+    <Input.Wrapper label={label} labelElement="div" labelProps={{ id: labelId }}>
+      {box}
+    </Input.Wrapper>
+  )
 }

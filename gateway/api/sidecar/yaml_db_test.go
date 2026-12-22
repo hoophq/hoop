@@ -389,7 +389,33 @@ func TestLimitYAMLBody(t *testing.T) {
 		within := text(maxYAMLText)
 		assert.Equal(t, http.StatusOK, post(within, chunked))
 		assert.Equal(t, within, read, "the body is handed on unchanged")
+
+		// The audit middleware keeps a body it cannot decode as it came.
+		assert.Equal(t, http.StatusBadRequest, post([]byte(`{"yaml":"license: SIGNED`), chunked), "a truncated body")
+		assert.Nil(t, read, "nothing after it reads the body")
+		assert.Equal(t, http.StatusBadRequest, post([]byte(`["license: SIGNED"]`), chunked), "a body that is not the request")
+		assert.Nil(t, read)
+		assert.Equal(t, http.StatusOK, post(nil, chunked), "an empty body is the handler's to refuse")
 	}
+}
+
+// A second YAML document would be dropped by the save: the check and the
+// save refuse it. An empty document after a final "---" drops nothing.
+func TestAYAMLTextWithASecondDocumentIsRefused(t *testing.T) {
+	startSwitchDB(t)
+	sc := newSidecar(t, "yaml-documents")
+	for name, text := range map[string]string{
+		"a second document":           yamlLane + "---\nlisteners: []\n",
+		"a later document that fails": yamlLane + "---\nlisteners: [\n",
+	} {
+		problems := checkProblems(t, sc.ID, text)
+		require.Len(t, problems, 1, name)
+		w := callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: text, Revision: "r"})
+		assert.Equal(t, http.StatusUnprocessableEntity, w.Code, name+": "+w.Body.String())
+	}
+	assert.Contains(t, checkProblems(t, sc.ID, yamlLane+"---\nlisteners: []\n")[0], "more than one YAML document")
+	assert.Empty(t, checkProblems(t, sc.ID, yamlLane+"---\n"), "an empty document at the end")
+	assert.Empty(t, checkProblems(t, sc.ID, "---\n"+yamlLane), "a \"---\" that starts the only document")
 }
 
 // YED-08: a text over 1 MiB is refused before anything reads it.

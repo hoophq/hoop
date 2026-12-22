@@ -232,5 +232,31 @@ listeners:
 	assert.NotContains(t, upperField["YAML"], "SIGNED", "the body binds the yaml field in any case")
 
 	plain := "# a comment\nlisteners:\n  - name: pg\n"
-	assert.Equal(t, plain, Redact(map[string]any{"yaml": plain})["yaml"], "a text with nothing to redact is kept as sent")
+	assert.Equal(t, "listeners:\n  - name: pg\n", Redact(map[string]any{"yaml": plain})["yaml"],
+		"a text with nothing to redact is kept, without its comments")
+}
+
+// A comment or a document after the first can hold a value no key names in
+// the first document; the audit keeps neither.
+func TestRedactYAMLTextCommentsAndDocuments(t *testing.T) {
+	for name, text := range map[string]string{
+		"a comment line":                "# license: SIGNED\nlisteners: []\n",
+		"a comment alone":               "# license: SIGNED\n",
+		"a comment after a value":       "listeners: [] # license: SIGNED\n",
+		"a comment under a key":         "listeners:\n  # password: SIGNED\n  - name: pg\n",
+		"a second document":             "listeners: []\n---\nlicense: SIGNED\n",
+		"a second document, no key":     "listeners: []\n---\nSIGNED\n",
+		"a benign first document":       "name: pg\n---\npassword: SIGNED\n",
+		"a comment in a later document": "listeners: []\n---\n# SIGNED\nname: pg\n",
+	} {
+		out := Redact(map[string]any{"yaml": text})["yaml"]
+		assert.NotContains(t, out, "# ", name)
+		if name == "a second document, no key" {
+			assert.Contains(t, out, "SIGNED", "a value no key names is kept, as in the first document")
+			continue
+		}
+		assert.NotContains(t, out, "SIGNED", name)
+	}
+	assert.Equal(t, yamlUnparsed, Redact(map[string]any{"yaml": "listeners: []\n---\nlicense: SIGNED\n  bad: [\n"})["yaml"],
+		"a later document that does not parse")
 }

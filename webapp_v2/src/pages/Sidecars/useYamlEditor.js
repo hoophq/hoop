@@ -26,6 +26,28 @@ export function routeMissing(error) {
   return error?.response?.status === 404 && !error?.response?.data?.message
 }
 
+// What a refused save means for the page. A refusal of the text (422, or 413
+// for its size) shows as that text's problems (YED-15), but only while that
+// text is still in the editor: a newer text has its own check, so the
+// refusal is reported instead. Any other refusal (a deleted sidecar, the
+// admin's role, the flag) is reported, and the text stays.
+export function saveRefusal(error, unchanged) {
+  if (routeMissing(error)) return { kind: 'missing' }
+  const status = error?.response?.status
+  if (status === 409) {
+    return { kind: 'conflict', revision: error.response.data?.revision, message: error.response.data?.message }
+  }
+  const problems = status === 413 || status === 422 ? problemsOf(error) : null
+  if (problems && unchanged) return { kind: 'problems', problems }
+  return { kind: 'error' }
+}
+
+// The text after a save stored `sent`: the stored text, unless the admin
+// typed while the save ran. Then their newer text stays, unsaved.
+export function textAfterSave(sent, current, stored) {
+  return current === sent ? stored : current
+}
+
 /**
  * The YAML editor's state for one sidecar: the stored document as YAML, the
  * admin's text, the problems of the last check, and the save.
@@ -46,12 +68,23 @@ export function useYamlEditor(sidecarId) {
   const [saving, setSaving] = useState(false)
   const [conflict, setConflict] = useState(null)
   const generation = useRef(0)
+  // The text in the editor now, for a save that answers after the admin
+  // typed again.
+  const latest = useRef('')
 
-  const adopt = useCallback((data) => {
-    setBase({ yaml: data.yaml, revision: data.revision })
-    setText(data.yaml)
-    setConflict(null)
+  const edit = useCallback((next) => {
+    latest.current = next
+    setText(next)
   }, [])
+
+  const adopt = useCallback(
+    (data) => {
+      setBase({ yaml: data.yaml, revision: data.revision })
+      edit(data.yaml)
+      setConflict(null)
+    },
+    [edit],
+  )
 
   const reload = useCallback(async () => {
     setLoad({ status: 'loading' })
@@ -97,41 +130,46 @@ export function useYamlEditor(sidecarId) {
 
   // Saves the text against the revision it was loaded from. Answers
   // `{ ok: true }`, or `{ ok: false }` with the problems on screen, the
-  // conflict set, or `error` when neither explains the refusal.
+  // conflict set, or `error` when neither explains the refusal. The editor
+  // stays open while the save runs: what the admin types meanwhile is kept.
   const save = useCallback(async () => {
+    const sent = text
     setSaving(true)
     try {
-      const { data } = await sidecarsService.putYaml(sidecarId, { yaml: text, revision: base.revision })
-      adopt(data)
+      const { data } = await sidecarsService.putYaml(sidecarId, { yaml: sent, revision: base.revision })
+      setBase({ yaml: data.yaml, revision: data.revision })
+      edit(textAfterSave(sent, latest.current, data.yaml))
+      setConflict(null)
       return { ok: true }
     } catch (error) {
-      if (routeMissing(error)) {
-        setLoad({ status: 'missing', error })
-        return { ok: false }
+      const refusal = saveRefusal(error, latest.current === sent)
+      switch (refusal.kind) {
+        case 'missing':
+          setLoad({ status: 'missing', error })
+          return { ok: false }
+        case 'conflict':
+          setConflict({ revision: refusal.revision, message: refusal.message })
+          return { ok: false }
+        case 'problems':
+          // The admin's text stays: a refused save changes nothing on
+          // screen but the problems (YED-15). They replace the check of the
+          // same text that may still run.
+          generation.current++
+          setCheck({ status: 'done', problems: refusal.problems })
+          return { ok: false }
+        default:
+          return { ok: false, error }
       }
-      if (error?.response?.status === 409) {
-        setConflict({ revision: error.response.data?.revision, message: error.response.data?.message })
-        return { ok: false }
-      }
-      const problems = problemsOf(error)
-      // The admin's text stays: a refused save changes nothing on screen
-      // but the problems (YED-15).
-      if (problems && error?.response?.status < 500) {
-        generation.current++
-        setCheck({ status: 'done', problems })
-        return { ok: false }
-      }
-      return { ok: false, error }
     } finally {
       setSaving(false)
     }
-  }, [sidecarId, text, base.revision, adopt])
+  }, [sidecarId, text, base.revision, edit])
 
   return {
     load,
     reload,
     text,
-    setText,
+    setText: edit,
     // Also when the routes went away under the page, so the text is kept.
     dirty: (load.status === 'ready' || load.status === 'missing') && text !== base.yaml,
     check,

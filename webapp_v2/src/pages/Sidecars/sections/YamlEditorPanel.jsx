@@ -73,7 +73,7 @@ export default function YamlEditorPanel({ sidecar, text, onChange, check, readOn
             onChange={onChange}
             problems={placed.lined}
             readOnly={readOnly}
-            label={`Configuration of ${sidecar.name}, as YAML`}
+            label="Configuration"
             minHeight={480}
           />
         </Stack>

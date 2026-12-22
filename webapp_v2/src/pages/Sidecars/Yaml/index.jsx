@@ -13,6 +13,7 @@ import { showSnackbar } from '@/utils/snackbar'
 import { SidecarStatusBadge } from '../components/SidecarDetails'
 import { usesConfigFile } from '../config'
 import YamlEditorPanel from '../sections/YamlEditorPanel'
+import { downloadNote } from '../yamlDownload'
 import { YAML_EDITOR_FLAG, useYamlEditor } from '../useYamlEditor'
 
 function Parent({ name, onClick }) {
@@ -23,9 +24,9 @@ function Parent({ name, onClick }) {
   )
 }
 
-// The download says what the file lacks before it is taken (YED-09): Hoop
-// keeps the configuration as data, so the file is written from that data.
-function DownloadModal({ opened, onClose, name, text }) {
+// The download is the text in the editor, and says what the file is before
+// it is taken (YED-09): `stored` when the text is the stored configuration.
+function DownloadModal({ opened, onClose, name, text, stored }) {
   const download = () => {
     const url = URL.createObjectURL(new Blob([text], { type: 'application/yaml' }))
     const a = document.createElement('a')
@@ -38,10 +39,7 @@ function DownloadModal({ opened, onClose, name, text }) {
   return (
     <Modal opened={opened} onClose={onClose} title="Download YAML" size="lg">
       <Stack gap="lg">
-        <Text size="sm">
-          Hoop keeps this configuration as data, so the file has no comments and no anchors. A block that repeats is
-          written out each time.
-        </Text>
+        <Text size="sm">{downloadNote(stored)}</Text>
         <Group justify="flex-end" gap="sm">
           <Button variant="subtle" onClick={onClose}>
             Cancel
@@ -90,6 +88,7 @@ function Editor({ sidecar, onLeave }) {
           onClose={() => setDownloading(false)}
           name={sidecar.name}
           text={editor.text}
+          stored={!editor.dirty}
         />
         <Parent name={sidecar.name} onClick={onLeave} />
         <Callout icon={Info} tone="info">
@@ -119,6 +118,7 @@ function Editor({ sidecar, onLeave }) {
         onClose={() => setDownloading(false)}
         name={sidecar.name}
         text={editor.text}
+        stored={!editor.dirty}
       />
       <ConfirmDialog
         opened={leaving}

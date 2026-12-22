@@ -1,7 +1,10 @@
 package audit
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -71,23 +74,48 @@ const yamlTextKey = "yaml"
 const yamlUnparsed = "[REDACTED: the YAML text does not parse]"
 
 // redactYAMLText is text with the value of each key redactKeys names, at any
-// depth, replaced. A key written as an alias is read as the anchor it names,
-// as the YAML decoder reads it, and an alias a redacted key points to has its
-// anchor redacted too, so the value is not kept where it was written. A text
-// with nothing to redact is kept as sent.
+// depth and in every document, replaced, and with no comment: a comment can
+// hold a value (`# license: ...`) that no key names. A key written as an
+// alias is read as the anchor it names, as the YAML decoder reads it, and an
+// alias a redacted key points to has its anchor redacted too, so the value is
+// not kept where it was written. The text is always written again from what
+// the decoder read, so nothing the decoder did not read is kept.
 func redactYAMLText(text string) string {
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+	dec := yaml.NewDecoder(strings.NewReader(text))
+	var docs []*yaml.Node
+	for {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return yamlUnparsed
+		}
+		stripYAMLComments(&doc)
+		redactYAMLNode(&doc)
+		docs = append(docs, &doc)
+	}
+	var out bytes.Buffer
+	enc := yaml.NewEncoder(&out)
+	enc.SetIndent(2)
+	for _, doc := range docs {
+		if err := enc.Encode(doc); err != nil {
+			return yamlUnparsed
+		}
+	}
+	if err := enc.Close(); err != nil {
 		return yamlUnparsed
 	}
-	if !redactYAMLNode(&doc) {
-		return text
+	return out.String()
+}
+
+// stripYAMLComments removes every comment from n and the nodes under it.
+func stripYAMLComments(n *yaml.Node) {
+	n.HeadComment, n.LineComment, n.FootComment = "", "", ""
+	for _, c := range n.Content {
+		stripYAMLComments(c)
 	}
-	out, err := yaml.Marshal(&doc)
-	if err != nil {
-		return yamlUnparsed
-	}
-	return string(out)
 }
 
 // redactYAMLNode reports whether it redacted anything.

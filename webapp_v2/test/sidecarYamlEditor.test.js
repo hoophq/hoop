@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
-import { problemsOf, routeMissing } from '@/pages/Sidecars/useYamlEditor'
+import { problemsOf, routeMissing, saveRefusal, textAfterSave } from '@/pages/Sidecars/useYamlEditor'
+import { rulesLookup } from '@/pages/Sidecars/ruleLookup'
+import { downloadNote } from '@/pages/Sidecars/yamlDownload'
 
 // The service module reads the session at import; these functions never call it.
 vi.mock('@/services/sidecars', () => ({ sidecarsService: {} }))
@@ -36,5 +38,75 @@ describe('problemsOf', () => {
 
   it('answers nothing for an error with no answer', () => {
     expect(problemsOf(new Error('Network Error'))).toBeNull()
+  })
+})
+
+describe('saveRefusal', () => {
+  const refused = answer(422, { message: 'listener "pg": bad', problems: ['listener "pg": bad'] })
+
+  it('shows a refusal of the text as its problems while the text is unchanged (YED-15)', () => {
+    expect(saveRefusal(refused, true)).toEqual({ kind: 'problems', problems: ['listener "pg": bad'] })
+    expect(saveRefusal(answer(413, {}), true).kind).toBe('problems')
+  })
+
+  it('reports the refusal of a text the admin changed since: the newer text has its own check', () => {
+    expect(saveRefusal(refused, false)).toEqual({ kind: 'error' })
+  })
+
+  it('reports a refusal that is not about the text, and never shows it as a problem', () => {
+    expect(saveRefusal(answer(404, { message: 'sidecar not found' }), true)).toEqual({ kind: 'error' })
+    expect(saveRefusal(answer(403, { message: 'forbidden' }), true)).toEqual({ kind: 'error' })
+    expect(saveRefusal(answer(412, { message: 'the YAML editor is off' }), true)).toEqual({ kind: 'error' })
+    expect(saveRefusal(answer(500, { message: 'boom' }), true)).toEqual({ kind: 'error' })
+    expect(saveRefusal(new Error('network'), true)).toEqual({ kind: 'error' })
+  })
+
+  it('reads a conflict and a gateway without the editor whatever the text', () => {
+    expect(saveRefusal(answer(409, { revision: 'r2', message: 'changed' }), false)).toEqual({
+      kind: 'conflict',
+      revision: 'r2',
+      message: 'changed',
+    })
+    expect(saveRefusal(answer(404, {}), false)).toEqual({ kind: 'missing' })
+  })
+})
+
+describe('textAfterSave', () => {
+  it('takes the stored text when the admin did not type during the save', () => {
+    expect(textAfterSave('a: 1', 'a: 1', 'a: 1\n')).toBe('a: 1\n')
+  })
+
+  it('keeps what the admin typed during the save', () => {
+    expect(textAfterSave('a: 1', 'a: 12', 'a: 1\n')).toBe('a: 12')
+  })
+})
+
+describe('downloadNote', () => {
+  it('says the stored configuration has no comments and no anchors (YED-09)', () => {
+    expect(downloadNote(true)).toMatch(/no comments and no anchors/)
+  })
+
+  it('says a changed text is downloaded as it is in the editor', () => {
+    expect(downloadNote(false)).toMatch(/text in the editor/)
+    expect(downloadNote(false)).not.toMatch(/no comments/)
+  })
+})
+
+describe('rulesLookup', () => {
+  const ok = (data) => ({ status: 'fulfilled', value: { data } })
+  const failed = { status: 'rejected', reason: new Error('503') }
+
+  it('indexes both lists by rule name', () => {
+    const lookup = rulesLookup([ok([{ name: 'g', id: '1' }]), ok([{ name: 'm', id: '2' }])])
+    expect(lookup.failed).toBe(false)
+    expect(lookup.rules.guardrail.get('g').id).toBe('1')
+    expect(lookup.rules.datamasking.get('m').id).toBe('2')
+  })
+
+  it('says so when a list could not be read, and keeps the other', () => {
+    const lookup = rulesLookup([failed, ok([{ name: 'm', id: '2' }])])
+    expect(lookup.failed).toBe(true)
+    expect(lookup.rules.guardrail.size).toBe(0)
+    expect(lookup.rules.datamasking.get('m').id).toBe('2')
   })
 })

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/hoophq/hoop/common/featureflag"
@@ -18,6 +19,7 @@ import (
 	"github.com/hoophq/hoop/gateway/storagev2"
 	sidecaryaml "github.com/hoophq/hoop/sidecar/config/yaml"
 	"github.com/hoophq/hoop/sidecar/daemon"
+	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 )
 
@@ -95,11 +97,12 @@ func yamlEditorOff(c *gin.Context, orgID string) bool {
 	return true
 }
 
-// LimitYAMLBody refuses, with 413, a request whose text is larger than the
-// editor's routes read, before a later middleware reads it: the audit
-// middleware stores the body it reads. It reads the body itself, up to
-// maxYAMLBody, and hands it on unchanged; a body it cannot decode is left to
-// the handler's bind to refuse.
+// LimitYAMLBody refuses, before a later middleware reads the body, a request
+// whose text is larger than the editor's routes read (413) and a body that is
+// not the request's JSON (400): the audit middleware stores the body it
+// reads, and keeps a body it cannot decode as it came, a license in it
+// included. It reads the body itself, up to maxYAMLBody, and hands it on
+// unchanged; an empty body is left to the handler's bind to refuse.
 func LimitYAMLBody(c *gin.Context) {
 	if c.Request.ContentLength > maxYAMLBody {
 		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"message": yamlTooLarge})
@@ -122,7 +125,13 @@ func LimitYAMLBody(c *gin.Context) {
 	var probe struct {
 		YAML string `json:"yaml"`
 	}
-	if json.Unmarshal(body, &probe) == nil && len(probe.YAML) > maxYAMLText {
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := json.Unmarshal(body, &probe); err != nil {
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"message": "the request body does not decode: " + err.Error()})
+			return
+		}
+	}
+	if len(probe.YAML) > maxYAMLText {
 		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"message": yamlTooLarge})
 		return
 	}
@@ -157,13 +166,52 @@ func bindYAML(c *gin.Context, req any, text func() string) bool {
 	return true
 }
 
+// errMoreThanOneDocument refuses a text with a second YAML document:
+// yaml.ToJSON reads the first one only, so a save would drop the others.
+var errMoreThanOneDocument = errors.New(`the text holds more than one YAML document (a "---" line starts each one); ` +
+	`Hoop keeps one configuration, so keep only the first document`)
+
 // decodeYAML converts the editor's text into the document a PUT decodes.
 func decodeYAML(text string) (daemon.Config, error) {
 	raw, err := sidecaryaml.ToJSON([]byte(text))
 	if err != nil {
 		return daemon.Config{}, err
 	}
+	if err := oneDocument(text); err != nil {
+		return daemon.Config{}, err
+	}
 	return decodeDocument(raw)
+}
+
+// oneDocument refuses a text that holds a document after the first one, or
+// a later document that does not parse. An empty document (a "---" at the
+// end of the text) holds nothing to drop.
+func oneDocument(text string) error {
+	dec := yaml.NewDecoder(strings.NewReader(text))
+	for n := 0; ; n++ {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("parse yaml: %w", err)
+		}
+		if n > 0 && !emptyDocument(&doc) {
+			return errMoreThanOneDocument
+		}
+	}
+}
+
+func emptyDocument(doc *yaml.Node) bool {
+	if len(doc.Content) == 0 {
+		return true
+	}
+	if len(doc.Content) > 1 {
+		return false
+	}
+	v := doc.Content[0]
+	return v.Kind == yaml.ScalarNode && v.Tag == "!!null" && v.Value == "" && v.Anchor == ""
 }
 
 // fileOwnedGuard refuses the write for a sidecar its own file runs.
@@ -294,7 +342,7 @@ func CheckYAML(c *gin.Context) {
 // Update Sidecar Configuration as YAML
 //
 //	@Summary		Update Sidecar Configuration as YAML
-//	@Description	Replace the configuration of a sidecar Hoop manages with this YAML, through the checks and the default bindings of PUT /sidecars/{nameOrID}. Top-level keys that start with "x-" are dropped and anchors are resolved, as the sidecar does with its file; nothing of the text is kept but the configuration. Answers 409 with the stored revision when the configuration changed since the revision sent, 422 when a check refuses it, 413 for a text over 1 MiB, and 412 while experimental.sidecar_config_editor is off. Answers the stored configuration as YAML, with its new revision.
+//	@Description	Replace the configuration of a sidecar Hoop manages with this YAML, through the checks and the default bindings of PUT /sidecars/{nameOrID}. Top-level keys that start with "x-" are dropped and anchors are resolved, as the sidecar does with its file; nothing of the text is kept but the configuration. A text with more than one YAML document is refused. Answers 409 with the stored revision when the configuration changed since the revision sent, 422 when a check refuses it, 413 for a text over 1 MiB, and 412 while experimental.sidecar_config_editor is off. Answers the stored configuration as YAML, with its new revision.
 //	@Tags			Sidecars
 //	@Accept			json
 //	@Produce		json
