@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # PreToolUse hook: the support agent posts with a person's Slack and Linear
 # account, so every text it writes must say an AI wrote it, why, and link the
-# session that wrote it. Slack posts go to one channel only. Unknown Slack and
-# Linear writes are refused. Active only where HOOP_AGENT is set (the agent's
-# own cloud environment): interactive sessions are not affected.
+# session that wrote it. Slack posts go to one channel only. Unknown Slack
+# writes and unnamed Linear tools are refused. Active only where HOOP_AGENT is
+# set (the agent's own cloud environment): interactive sessions are not affected.
 [[ -z "$HOOP_AGENT" ]] && exit 0
 
 input=$(cat)
-tool=$(jq -r '.tool_name' <<<"$input" | tr '[:upper:]' '[:lower:]')
+name=$(jq -r '.tool_name' <<<"$input")
+tool=$(tr '[:upper:]' '[:lower:]' <<<"$name")
 
 deny() { echo "BLOCKED by ai-disclosure: $1" >&2; exit 2; }
 
@@ -38,24 +39,31 @@ case "$tool" in
     esac
     ;;
   mcp__*linear*__*)
-    case "$tool" in
-      *__get_* | *__list_* | *__search_* | *__extract_*) ;;
-      *__save_comment)
+    # A Linear tool name does not mark a read or a write (RunAutomation,
+    # SetReminder): each allowed tool is named, and any other is refused.
+    name=${name##*__}
+    case "$name" in
+      SearchEntities | RetrieveEntities | DescribeEntityTypes | ReadSkillGuide | SearchDocumentation | \
+        GetCurrentUser | ListUsers | ListTeams | ListTeamMembers | \
+        ListIssues | ListIssueLabels | ListIssueViews | QueryIssueActivity | \
+        ListProjects | ListDocuments | ListCycles | ListCustomers | ListCustomerRequests | \
+        ListReleases | ListReleasePipelines | ListReleaseNotes | \
+        ListPullRequests | GetPullRequestDiff | GetPullRequestFile | GetPullRequestCheckLogs | \
+        ReadFile | ViewImage | ExtractImages) ;;
+      PostComment)
         check_text "$(jq -r '.tool_input.body // empty' <<<"$input")"
         ;;
-      *__save_issue)
-        # The description is the support team's text: the agent comments
-        # instead of rewriting it. It changes only labels, state and links.
-        jq -e '.tool_input | has("description") or has("patch") or has("title")' <<<"$input" >/dev/null &&
+      UpdateIssue)
+        # The title and the description are the support team's text: the agent
+        # comments instead of rewriting them. It changes only labels, state and links.
+        jq -e '.tool_input | has("title") or has("description")' <<<"$input" >/dev/null &&
           deny "do not edit the issue text; post a comment instead"
-        jq -e '.tool_input | has("id")' <<<"$input" >/dev/null ||
-          deny "the agent does not create issues"
-        other=$(jq -r '.tool_input | keys - ["id", "addLabels", "removeLabels", "state", "links"] | join(", ")' <<<"$input")
+        other=$(jq -r '.tool_input | keys - ["issue", "labels", "state", "links"] | join(", ")' <<<"$input")
         [[ -z $other ]] ||
-          deny "the agent changes only addLabels, removeLabels, state and links of an issue (got: $other)"
+          deny "the agent changes only labels, state and links of an issue (got: $other)"
         ;;
-      *__prepare_attachment_upload | *__create_attachment*) ;;
-      *) deny "the agent only reads Linear, comments, changes labels and state, and attaches files ($tool)" ;;
+      PrepareFileUpload | CreateFile | CreateAttachmentFromUpload) ;;
+      *) deny "the agent only reads Linear (with the tools this hook names), comments, changes labels and state, and attaches files ($name)" ;;
     esac
     ;;
 esac
