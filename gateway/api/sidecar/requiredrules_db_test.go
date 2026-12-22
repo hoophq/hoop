@@ -12,6 +12,7 @@ import (
 	"github.com/hoophq/hoop/gateway/api/openapi"
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/storagev2"
+	"github.com/hoophq/hoop/sidecar/daemon"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -237,4 +238,57 @@ func TestEveryListenerRequiringAnUnboundRuleIsNot503WhenOneWasServed(t *testing.
 	w, served = servedListeners(t, sc)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Equal(t, []string{"api"}, served)
+}
+
+// A listener held for a required rule is not in the document the sidecar
+// runs, so no review is filed under it; once served, it is.
+func TestAHeldListenerIsNotAuthorizedForAReview(t *testing.T) {
+	startStatusTestDB(t)
+	sc := seedLevelSidecar(t, "heldreview", "held-levels", levelSpec("held-levels"))
+	require.NoError(t, models.SetSidecarRequiredRulesTx(models.DB, sc.OrgID, sc.ID,
+		models.SidecarRequiredRules{{Kind: "guardrail", RuleName: "not-yet", ListenerName: "appdb"}}))
+	row, err := models.GetSidecarByKeyHash(models.DB, sc.KeyHash)
+	require.NoError(t, err)
+
+	rec := fileLevel(row, "DELETE FROM payouts WHERE id = 1", "high")
+	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+
+	require.NoError(t, models.RecordSidecarServedListeners(models.DB, sc.ID, []string{"appdb"}))
+	row, err = models.GetSidecarByKeyHash(models.DB, sc.KeyHash)
+	require.NoError(t, err)
+	rec = fileLevel(row, "DELETE FROM payouts WHERE id = 1", "high")
+	assert.Equal(t, http.StatusCreated, rec.Code, "appdb was served, so it stays served: %s", rec.Body.String())
+}
+
+// The opa_approval filing reads the same served document.
+func TestAHeldListenerIsNotAuthorizedForAnOPAReview(t *testing.T) {
+	startStatusTestDB(t)
+	sc := &models.Sidecar{
+		OrgID:     statusTestOrgID,
+		Name:      "heldopa",
+		KeyHash:   models.HashAPIKey("hsc_heldopa"),
+		CreatedBy: "test@example.com",
+		Configuration: models.SidecarConfiguration(daemon.Config{
+			OPA: &daemon.OPAConfig{URL: "http://opa.local:8181/v1/data/hoop"},
+			Listeners: []daemon.ListenerConfig{{
+				Name: "appdb", Protocol: "postgres", Listen: "127.0.0.1:15432", Upstream: "db:5432",
+				Analyzer: &daemon.LaneAnalyzerConfig{HighRisk: "defer"},
+			}},
+		}),
+		RequiredRules: models.SidecarRequiredRules{{Kind: "guardrail", RuleName: "not-yet", ListenerName: "appdb"}},
+	}
+	require.NoError(t, models.DB.Create(sc).Error)
+	row, err := models.GetSidecarByKeyHash(models.DB, sc.KeyHash)
+	require.NoError(t, err)
+
+	opa := map[string]any{"risk_level": "high", "opa_approval": map[string]any{"reason": "held"}}
+	rec := postLevelBody(row, "DELETE FROM positions", opa)
+	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+
+	require.NoError(t, models.RecordSidecarServedListeners(models.DB, sc.ID, []string{"appdb"}))
+	row, err = models.GetSidecarByKeyHash(models.DB, sc.KeyHash)
+	require.NoError(t, err)
+	opa = map[string]any{"risk_level": "high", "opa_approval": map[string]any{"reason": "served"}}
+	rec = postLevelBody(row, "DELETE FROM positions", opa)
+	assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 }

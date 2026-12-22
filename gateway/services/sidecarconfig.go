@@ -50,6 +50,26 @@ func ComposeSidecarConfigurationFrom(sc *models.Sidecar, bound models.SidecarBou
 	return withoutHeldListeners(cfg, sc.RequiredRules, sc.ServedListeners, bound)
 }
 
+// ComposeServedSidecarConfiguration is the document the handshake serves
+// this sidecar, read from the database: ComposeSidecarConfiguration less the
+// listeners withoutHeldListeners holds. ErrSidecarListenersHeld when that is
+// every listener.
+func ComposeServedSidecarConfiguration(db *gorm.DB, sc *models.Sidecar) (daemon.Config, error) {
+	orgID, err := uuid.Parse(sc.OrgID)
+	if err != nil {
+		return daemon.Config{}, fmt.Errorf("failed parsing the sidecar organization id: %w", err)
+	}
+	bound, err := models.ListBoundRulesForSidecar(db, orgID, sc.ID)
+	if err != nil {
+		return daemon.Config{}, fmt.Errorf("%w: failed loading the rules bound to this sidecar: %v", ErrSidecarRulesUnavailable, err)
+	}
+	cfg, err := ComposeSidecarConfigurationFrom(sc, bound)
+	if err != nil {
+		return cfg, err
+	}
+	return composeRuleLibrary(db, orgID, cfg)
+}
+
 // withoutDisplacedDefaults drops an UNCHANGED catalog default mask rule from
 // a lane that has another mask rule bound. The admin's rule is the lane's
 // masking decision, as a lane that already masks gets no default: kept, the
