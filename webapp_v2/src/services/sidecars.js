@@ -39,12 +39,24 @@ import api from './api'
 // `{ listeners: [{ name, channels }] }`. `updateSlackChannels` sets only the
 // listeners in the body; the others keep their channels.
 //
+// `list` asks for `view=summary`: each item has only `id`, `name`, `version`,
+// `last_seen_at`, `last_error`, `config_state`, `bound_rules`,
+// `bound_rules_unavailable`, `configuration` and `reported_configuration`, and
+// both documents keep only the keys the fleet pages read (listener names and
+// protocols, the analyzer, guardrails and mask blocks with rule names and
+// types, the top-level analyzer, rule_library names, load_from_disk), with
+// the meaning they have in the full document. A page that reads another key
+// from a list item needs it in the summary first: a new gateway migration
+// replaces private.sidecar_configuration_summary; extend
+// test/sidecarListSummary.test.js with it. Read and write a full document with
+// `get`, never with a list item.
+//
 // `getOwners` reads who answers for a sidecar: `{ owners: [{ email, matched }] }`.
 // `matched` is true when exactly one Hoop user has that email. `putOwners`
 // replaces the whole list (an empty one removes every owner) and answers the
 // same shape; 422 for an entry that is not an email, or more than 20.
 export const sidecarsService = {
-  list: () => api.get('/sidecars'),
+  list: () => api.get('/sidecars', { params: { view: 'summary' } }),
   get: (nameOrId) => api.get(`/sidecars/${encodeURIComponent(nameOrId)}`),
   create: ({ name }) => api.post('/sidecars', { name }),
   patch: (nameOrId, configuration) => api.patch(`/sidecars/${encodeURIComponent(nameOrId)}`, { configuration }),
