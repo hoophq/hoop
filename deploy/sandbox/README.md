@@ -116,6 +116,30 @@ The change applies within a minute and does not stop any sandbox by itself. Any 
 
 If the host cannot read one of these, the sandbox keeps running, and `~/.hoop/sandbox/host/logs/frontdoor.log` says why. The time starts again when the host services restart.
 
+### CPU and memory of a sandbox
+
+Each new sandbox gets a limit, so that one build cannot take the whole host. The default is half of the host's CPUs and a quarter of its memory, but at least 4 GiB, or half of the memory on a host with less than 8 GiB. On 8 vCPU and 32 GB that is 4 CPUs and 8 GiB. To change it, or to turn a limit off:
+
+```sh
+hoop sandbox host init --sandbox-cpus 2 --sandbox-memory 6Gi
+hoop sandbox host init --sandbox-cpus off --sandbox-memory off
+```
+
+- The change applies to the next sandbox, without a restart and without a new client on the developers' machines. `hoop sandbox host status` shows the limit.
+- When a sandbox goes over the memory limit, the kernel ends a process in that sandbox only. If that is the agent, the next `hoop sandbox run` starts it again with the last conversation. The CPU limit only slows work down.
+- The limit is for one sandbox. Many busy sandboxes together can still fill the host, so leave room for the number you expect.
+- Developers cannot raise it: the front door writes the limit into every create request, over any other value.
+- Programs in a sandbox still see all CPUs of the host, for example in `nproc`. Building, vetting and testing the `hoop` client takes up to 3.4 GiB on a 4 CPU host.
+
+Sandboxes that exist keep the limit they were made with, also after a stop or a reboot. Sandboxes from before this version have none. To limit one without deleting it, run this on the host:
+
+```sh
+docker ps --filter name=<sandbox name>    # the container without -supervisor
+docker update --cpus 4 --memory 8g --memory-swap 8g <container id>
+```
+
+It works on a running or a stopped sandbox, and the limit stays after a stop or a reboot. On a running one, stay well above the memory it uses now: the kernel ends processes until it fits.
+
 ### Remove a developer
 
 ```sh
