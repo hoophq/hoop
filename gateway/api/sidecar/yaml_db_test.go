@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/hoophq/hoop/common/featureflag"
 	"github.com/hoophq/hoop/gateway/api/openapi"
 	"github.com/hoophq/hoop/gateway/models"
@@ -216,6 +217,20 @@ func TestAMaskRuleOverABoundRuleIsRefused(t *testing.T) {
 	assert.Equal(t, `listener "appdb": mask rule "mine" would never run, because Hoop serves the bound rule "hoop-default" `+
 		`in place of this listener's own mask rules; remove it here or unbind "hoop-default"`, problems[0])
 
+	// A rule named "#1" beside an unnamed rule is its own problem.
+	hashOne := yamlLane + `    mask:
+      rules:
+        - entities: [EMAIL_ADDRESS]
+          strategy: redact
+        - name: "#1"
+          entities: [US_SSN]
+          strategy: redact
+`
+	problems = checkProblems(t, sc.ID, hashOne)
+	require.Len(t, problems, 2, problems)
+	assert.Contains(t, problems[0], `mask rule "#1" masks EMAIL_ADDRESS`)
+	assert.Contains(t, problems[1], `mask rule "#1" would never run`)
+
 	// The forms keep their answer: the check is the editor's.
 	w, _ = callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[{"name":"appdb","protocol":"postgres",
 		"listen":"127.0.0.1:15432","upstream":"db:5432","mask":{"rules":[{"name":"mine","entities":["EMAIL_ADDRESS"],"strategy":"redact"}]}}]}`)
@@ -288,8 +303,29 @@ func TestAnInheritedOrSingularMaskRuleOverABoundRuleIsRefused(t *testing.T) {
       strategy: redact
 ` + yamlLane
 	problems := checkProblems(t, sc.ID, inherited)
-	require.Len(t, problems, 1)
+	require.Len(t, problems, 1, problems)
+	assert.Equal(t, `the top-level mask block applies to no listener: Hoop serves the rules bound to listener "appdb" `+
+		`in place of it; remove the top-level block or unbind those rules`, problems[0])
+	problems = checkProblems(t, sc.ID, "mask:\n  rules: []\n"+yamlLane)
+	require.Len(t, problems, 1, problems)
+	assert.True(t, strings.HasPrefix(problems[0], "the top-level mask block applies to no listener"), problems[0])
+
+	// With a listener the top-level block reaches, the overlap on appdb is
+	// named on its line.
+	orders := `  - name: orders
+    protocol: postgres
+    listen: 127.0.0.1:15433
+    upstream: orders:5432
+`
+	w = callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: yamlLane + orders, Revision: getYAML(t, sc.ID).Revision})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, models.SetDataMaskingRuleListeners(models.DB, uuid.MustParse(switchOrgID), maskDefault,
+		[]models.SidecarRuleTarget{{SidecarID: sc.ID, ListenerName: "appdb"}}))
+	problems = checkProblems(t, sc.ID, inherited+orders)
+	require.Len(t, problems, 1, problems)
 	assert.Contains(t, problems[0], `listener "appdb": mask rule "top" masks EMAIL_ADDRESS`)
+	w = callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: yamlLane, Revision: getYAML(t, sc.ID).Revision})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 	singular := yamlLane + `    mask:
       rules:

@@ -582,6 +582,9 @@ func CheckLaneMasksAgainstBound(db *gorm.DB, sc *models.Sidecar) error {
 		byLane[b.ListenerName] = append(byLane[b.ListenerName], b)
 	}
 	cfg := daemon.Config(sc.Configuration)
+	// A top-level block that reaches no listener is one problem, not one for
+	// each listener that inherits it.
+	top := unreachedTopMask(cfg, bound.Masking)
 	var problems []string
 	for i, l := range cfg.Listeners {
 		rules := byLane[l.Name]
@@ -589,11 +592,11 @@ func CheckLaneMasksAgainstBound(db *gorm.DB, sc *models.Sidecar) error {
 			continue
 		}
 		block := effectiveMask(cfg.Mask, l.Mask)
-		if block == nil {
+		if block == nil || (top != "" && effectiveMask(nil, l.Mask) == nil) {
 			continue
 		}
 		own := maskRuleEntities(block.Rules)
-		named := map[string]bool{}
+		named := map[int]bool{}
 		for _, b := range withoutDisplacedDefaults(rules) {
 			var spec struct {
 				Rules json.RawMessage `json:"rules"`
@@ -604,7 +607,7 @@ func CheckLaneMasksAgainstBound(db *gorm.DB, sc *models.Sidecar) error {
 			for _, theirs := range maskRuleEntities(spec.Rules) {
 				for _, mine := range own {
 					if shared := sharedEntities(mine.entities, theirs.entities); len(shared) > 0 {
-						named[mine.name] = true
+						named[mine.at] = true
 						problems = append(problems, fmt.Sprintf(
 							"listener %q: mask rule %q masks %s, which the bound rule %q already masks; "+
 								"Hoop serves the bound rules in place of this listener's own, so remove %s here "+
@@ -618,6 +621,9 @@ func CheckLaneMasksAgainstBound(db *gorm.DB, sc *models.Sidecar) error {
 			problems = append(problems, p)
 		}
 	}
+	if top != "" {
+		problems = append(problems, top)
+	}
 	if len(problems) > 0 {
 		return ErrSidecarBindingBroken{Reason: strings.Join(problems, "; "), Problems: problems}
 	}
@@ -625,10 +631,10 @@ func CheckLaneMasksAgainstBound(db *gorm.DB, sc *models.Sidecar) error {
 }
 
 // displacedLaneMask is the problem of listener i's own mask block when its
-// bound rules replace it, or empty. named are the block's rules already
-// refused for an entity. The fold is composition's own, so a block it keeps
+// bound rules replace it, or empty. named are the positions in the block of
+// the rules already refused for an entity. The fold is composition's own, so a block it keeps
 // (an mcp lane whose bound rules are all column rules) is not refused.
-func displacedLaneMask(cfg daemon.Config, i int, rules []models.BoundRule, named map[string]bool) string {
+func displacedLaneMask(cfg daemon.Config, i int, rules []models.BoundRule, named map[int]bool) string {
 	l := cfg.Listeners[i]
 	own := effectiveMask(nil, l.Mask)
 	if own == nil {
@@ -662,9 +668,8 @@ func displacedLaneMask(cfg daemon.Config, i int, rules []models.BoundRule, named
 	}
 	var left []string
 	for n, e := range entries {
-		name := maskRuleName(e.Name, n)
-		if !named[name] {
-			left = append(left, name)
+		if !named[n] {
+			left = append(left, maskRuleName(e.Name, n))
 		}
 	}
 	if len(left) == 0 {
@@ -677,6 +682,44 @@ func displacedLaneMask(cfg daemon.Config, i int, rules []models.BoundRule, named
 	return fmt.Sprintf("listener %q: %s %s would never run, because Hoop serves %s in place of this listener's "+
 		"own mask rules; remove %s here or unbind %s", l.Name, rule, quotedNames(left), theBound,
 		pluralThem(len(left)), quotedNames(boundNames))
+}
+
+// unreachedTopMask is the problem of a top-level mask block that reaches no
+// listener because the rules bound to the listeners that would inherit it
+// replace it, or empty. A block that each listener replaces with its own
+// block is the sidecar's inheritance, written in the text: it is left alone.
+func unreachedTopMask(cfg daemon.Config, masking []models.BoundRule) string {
+	if effectiveMask(cfg.Mask, nil) == nil || len(cfg.Listeners) == 0 {
+		return ""
+	}
+	folded, err := foldSidecarRules(cfg, nil, masking, nil)
+	if err != nil {
+		return "" // CheckComposedSidecarConfiguration refuses the write for it
+	}
+	var replaced []string
+	for i, l := range cfg.Listeners {
+		if effectiveMask(nil, l.Mask) != nil {
+			continue // its own block, in the text
+		}
+		// The fold keeps the pointer of a listener with no bound mask rule.
+		if folded.Listeners[i].Mask == l.Mask {
+			return ""
+		}
+		replaced = append(replaced, l.Name)
+	}
+	if len(replaced) == 0 {
+		return ""
+	}
+	listeners := "listener " + quotedNames(replaced)
+	if len(replaced) > 1 {
+		listeners = "listeners " + quotedNames(replaced)
+	}
+	others := ""
+	if len(replaced) < len(cfg.Listeners) {
+		others = ", and the other listeners have their own mask blocks"
+	}
+	return fmt.Sprintf("the top-level mask block applies to no listener: Hoop serves the rules bound to %s in "+
+		"place of it%s; remove the top-level block or unbind those rules", listeners, others)
 }
 
 // CheckComposedSidecarLimits refuses a stored document that fits the plan's
@@ -795,6 +838,8 @@ func quotedNames(names []string) string {
 type laneMaskRule struct {
 	name     string
 	entities []string
+	// at is the rule's position in its block: two rules can show one name.
+	at int
 }
 
 // maskRuleEntities reads the detector rules of a mask block, as the masker
@@ -820,7 +865,7 @@ func maskRuleEntities(raw json.RawMessage) []laneMaskRule {
 			ents = append([]string{r.Entity}, ents...)
 		}
 		if len(ents) > 0 {
-			out = append(out, laneMaskRule{name: maskRuleName(r.Name, i), entities: ents})
+			out = append(out, laneMaskRule{name: maskRuleName(r.Name, i), entities: ents, at: i})
 		}
 	}
 	return out

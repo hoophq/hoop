@@ -108,7 +108,7 @@ None of them is bound by default. Each one fits one market.
 | A write is refused when a lane's rules claim one entity twice, or one the detector does not run. | `TestValidateComposedMasks` |
 | An admin rule on a free sidecar takes the default's slot. | `TestTheAdminsRuleTakesTheFreeSlotFromTheDefault` |
 | The YAML editor refuses a rule the bound default puts over the free plan, and stores nothing. | `gateway/api/sidecar/yaml_db_test.go` |
-| The YAML editor refuses a listener's own mask block, or its `rules: []`, that a bound rule replaces, on any plan. | `gateway/api/sidecar/yaml_db_test.go` |
+| The YAML editor refuses a listener's own mask block, or its `rules: []`, that a bound rule replaces, and a top-level mask block that bound rules keep from every listener, on any plan. | `gateway/api/sidecar/yaml_db_test.go` |
 | The gallery leaves out the default. | `webapp_v2/test/maskingCatalog.test.js` |
 | Picked Resource Roles get the template's types; types Presidio cannot detect are named. | `webapp_v2/test/maskingCatalog.test.js` |
 | The gallery selects no listener for the admin. | `webapp_v2/src/pages/Features/DataMasking/Gallery/index.jsx` |
