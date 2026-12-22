@@ -71,10 +71,10 @@ type SessionEvent struct {
 }
 
 const (
-	// sessionEventsQueueBytes bounds the memory the queue holds. Past it the
-	// oldest events are dropped: the plane is a copy, and a sidecar that
-	// grew without bound while its gateway was down would trade the data
-	// path for the copy.
+	// sessionEventsQueueBytes bounds the memory the queue holds. Past it
+	// events are dropped, oldest first and the ones keepUnderPressure names
+	// last: the plane is a copy, and a sidecar that grew without bound while
+	// its gateway was down would trade the data path for the copy.
 	sessionEventsQueueBytes = 16 << 20
 	// sessionEventsQueueEvents bounds the queue's length, so a burst of tiny
 	// events cannot hold millions of slices under the byte bound.
@@ -122,6 +122,8 @@ var maxSessionEventEntry = MaxSessionEventsBatchBytes - len(sessionEventsBodyPre
 type queuedEvent struct {
 	pos   uint64
 	entry []byte
+	// keep is keepUnderPressure of the event's kind.
+	keep bool
 }
 
 // seqCounter is the last seq a session was given, and when.
@@ -156,6 +158,9 @@ type sessionEventsStats struct {
 	Rejected int64 `json:"rejected"`
 	// Retries counts batches resent after a 5xx or a failed request.
 	Retries int64 `json:"retries"`
+	// Summarized counts gRPC message and masked events folded into their
+	// call's summary instead of sent; see sessionevents_summary.go.
+	Summarized int64 `json:"summarized"`
 }
 
 // sessionEventSink sends audit events to the control plane.
@@ -165,7 +170,9 @@ type sessionEventsStats struct {
 // set, so a sink that returned an error for a slow gateway would turn the
 // gateway's health into the database's. Write encodes the event, numbers it
 // and puts it in a bounded queue; one goroutine sends the queue in batches.
-// A full queue drops its oldest event and counts it.
+// A full queue drops its oldest event and counts it; the kinds
+// keepUnderPressure names go last. A gRPC call sends a bounded number of
+// events whatever its message count; see sessionevents_summary.go.
 //
 // It numbers every event of every session even while the plane takes none.
 // A session that was open when the plane turned the feature on must keep
@@ -184,11 +191,16 @@ type sessionEventSink struct {
 	// with its session_end event, or after sessionEventsSeqIdle without one.
 	seqs      map[session.ID]seqCounter
 	lastSweep time.Time
+	// calls is what each open gRPC call folded. A call leaves it with its
+	// session_end, or after sessionEventsSeqIdle without one.
+	calls map[session.ID]*callSummary
 	// queue holds the events not yet acknowledged, oldest first. next is the
-	// pos the next queued event gets; queue[0].pos is the oldest held.
+	// pos the next queued event gets; queue[0].pos is the oldest held. kept
+	// counts the queued events with keep set.
 	queue    []queuedEvent
 	next     uint64
 	bytes    int
+	kept     int
 	closed   bool
 	stats    sessionEventsStats
 	inflight inflightBatch
@@ -242,6 +254,7 @@ func newSessionEventSinkStopped(cp *controlPlane, opts audit.SinkOptions, enable
 		log:     log,
 		http:    controlPlaneHTTPClient(),
 		seqs:    map[session.ID]seqCounter{},
+		calls:   map[session.ID]*callSummary{},
 		wake:    make(chan struct{}, 1),
 		closing: make(chan struct{}),
 		done:    make(chan struct{}),
@@ -271,11 +284,25 @@ func (s *sessionEventSink) Write(_ context.Context, ev audit.Event) error {
 	if ev.SessionID == "" {
 		return nil
 	}
+	folded, summary := s.summarize(ev)
+	if folded {
+		return nil
+	}
+	// Before the session_end: the plane refuses an event after it.
+	for _, sum := range summary {
+		s.enqueue(sum)
+	}
+	s.enqueue(ev)
+	return nil
+}
+
+// enqueue numbers ev and queues it while the plane takes events.
+func (s *sessionEventSink) enqueue(ev audit.Event) {
 	if !s.enabled.Load() {
 		s.mu.Lock()
 		s.number(ev)
 		s.mu.Unlock()
-		return nil
+		return
 	}
 
 	// The encoding happens outside the lock: it is the expensive part and
@@ -289,7 +316,7 @@ func (s *sessionEventSink) Write(_ context.Context, ev audit.Event) error {
 		s.number(ev)
 		s.stats.Dropped++
 		s.mu.Unlock()
-		return nil
+		return
 	}
 
 	s.mu.Lock()
@@ -298,7 +325,7 @@ func (s *sessionEventSink) Write(_ context.Context, ev audit.Event) error {
 	// Read again under the lock setEnabled empties the queue under, so a
 	// write racing a turn-off does not leave an event behind it.
 	if s.closed || !s.enabled.Load() {
-		return nil
+		return
 	}
 	entry := make([]byte, 0, len(raw)+40)
 	entry = append(entry, `{"seq":`...)
@@ -308,16 +335,28 @@ func (s *sessionEventSink) Write(_ context.Context, ev audit.Event) error {
 	entry = append(entry, '}')
 	if len(entry) > maxSessionEventEntry {
 		s.stats.Dropped++
-		return nil
+		return
 	}
-	s.push(entry)
+	if !s.push(entry, keepUnderPressure(ev.Kind)) {
+		return
+	}
 	if len(s.queue) >= s.batchLimit() || s.bytes >= maxSessionEventEntry {
 		select {
 		case s.wake <- struct{}{}:
 		default:
 		}
 	}
-	return nil
+}
+
+// keepUnderPressure reports the kinds a full queue drops last. Without its
+// session_end the plane shows a session open until its reaper ends it, and
+// a denial is the event a session must record; both are small and few.
+func keepUnderPressure(k audit.Kind) bool {
+	switch k {
+	case audit.KindSessionStart, audit.KindSessionEnd, audit.KindViolation:
+		return true
+	}
+	return false
 }
 
 // number gives ev its seq. Caller holds mu.
@@ -355,25 +394,65 @@ func (s *sessionEventSink) sweepSeqs(now time.Time) {
 			delete(s.seqs, id)
 		}
 	}
+	for id, c := range s.calls {
+		if now.Sub(c.at) > idle {
+			delete(s.calls, id)
+		}
+	}
 }
 
-// push appends entry, dropping the oldest events until it fits. Caller holds
-// mu.
-func (s *sessionEventSink) push(entry []byte) {
+// push appends entry and reports whether it did. A full queue drops its
+// oldest event that keep is not set on until entry fits. When it holds only
+// kept events, entry is dropped instead, unless entry is one to keep too:
+// then the oldest kept event goes. Caller holds mu.
+func (s *sessionEventSink) push(entry []byte, keep bool) bool {
 	maxBytes := intOr(s.queueBytes, sessionEventsQueueBytes)
 	maxEvents := intOr(s.queueEvents, sessionEventsQueueEvents)
 	for len(s.queue) > 0 && (len(s.queue)+1 > maxEvents || s.bytes+len(entry) > maxBytes) {
-		s.dropOldest()
+		i := s.oldestUnkept()
+		if i < 0 {
+			if !keep {
+				s.stats.Dropped++
+				return false
+			}
+			i = 0
+		}
+		s.drop(i)
 	}
-	s.queue = append(s.queue, queuedEvent{pos: s.next, entry: entry})
+	s.queue = append(s.queue, queuedEvent{pos: s.next, entry: entry, keep: keep})
 	s.next++
 	s.bytes += len(entry)
+	if keep {
+		s.kept++
+	}
+	return true
 }
 
-// dropOldest removes the head of the queue. Caller holds mu.
-func (s *sessionEventSink) dropOldest() {
-	s.bytes -= len(s.queue[0].entry)
-	s.countDrop(s.queue[0].pos)
+// oldestUnkept is the index of the oldest queued event keep is not set on,
+// or -1. Caller holds mu.
+func (s *sessionEventSink) oldestUnkept() int {
+	if s.kept == len(s.queue) {
+		return -1
+	}
+	for i, q := range s.queue {
+		if !q.keep {
+			return i
+		}
+	}
+	return -1
+}
+
+// drop removes queue[i] and counts it. The events before it move up one
+// place, not the ones after: i is the oldest event a full queue may drop,
+// so it is near the head. Caller holds mu.
+func (s *sessionEventSink) drop(i int) {
+	q := s.queue[i]
+	s.bytes -= len(q.entry)
+	if q.keep {
+		s.kept--
+	}
+	s.countDrop(q.pos)
+	copy(s.queue[1:i+1], s.queue[:i])
 	// Cleared before the reslice, or the backing array keeps the bytes
 	// alive until the next reallocation and the byte bound is a fiction.
 	s.queue[0] = queuedEvent{}
@@ -414,6 +493,7 @@ func (s *sessionEventSink) setEnabled(on bool) {
 	clear(s.queue)
 	s.queue = s.queue[:0]
 	s.bytes = 0
+	s.kept = 0
 	s.mu.Unlock()
 	s.log.Info("the control plane stopped taking session events; the local audit file keeps them",
 		"url", s.cp.url, "discarded", discarded)
@@ -489,6 +569,9 @@ func (s *sessionEventSink) settle(pos uint64, n int, outcome batchOutcome) {
 	if outcome != batchRetry {
 		for len(s.queue) > 0 && s.queue[0].pos <= pos {
 			s.bytes -= len(s.queue[0].entry)
+			if s.queue[0].keep {
+				s.kept--
+			}
 			s.queue[0] = queuedEvent{}
 			s.queue = s.queue[1:]
 		}
