@@ -838,6 +838,9 @@ func TestCollectSandboxSyncedSkills(t *testing.T) {
 	s.link(filepath.Join(s.mac, "skills/synced/acct/pdf"), s.mac, "skills/synced/acct/Linked")
 	s.write(s.mac, "skills/synced/acct/manifest.json", `{"lastUpdated":1,"skills":[`+strings.Join(manifest, ",")+`]}`)
 	s.write(s.mac, "skills/synced/bare/lonely/SKILL.md", "no manifest")
+	s.write(s.mac, "skills/synced/acct/.staging/team/SKILL.md", "half written")
+	s.write(s.mac, "skills/synced/.bucket-1/old/SKILL.md", "old")
+	s.write(s.mac, "skills/synced/.bucket-1/manifest.json", `{"skills":[`+entry("old", "")+`]}`)
 
 	out := s.mustSync()
 	s.want(map[string]string{"skills/Mine/SKILL.md": "personal", "skills/team/SKILL.md": "synced team"})

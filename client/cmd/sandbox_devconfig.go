@@ -375,8 +375,8 @@ func copySyncedSandboxSkills(synced, dst, label string, personal map[string]bool
 	var skipped, foreign, taken []string
 	for _, account := range accounts {
 		dir := filepath.Join(synced, account.Name())
-		if !account.IsDir() {
-			continue
+		if !account.IsDir() || strings.HasPrefix(account.Name(), ".") {
+			continue // Dot folders are the sync's own work space, here and below.
 		}
 		own := ownSyncedSkills(filepath.Join(dir, "manifest.json"))
 		entries, err := os.ReadDir(dir)
@@ -385,7 +385,7 @@ func copySyncedSandboxSkills(synced, dst, label string, personal map[string]bool
 		}
 		for _, e := range entries {
 			name := e.Name()
-			if name == "manifest.json" {
+			if name == "manifest.json" || strings.HasPrefix(name, ".") {
 				continue
 			}
 			// A link could make another skill look like this one.
