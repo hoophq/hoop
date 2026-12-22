@@ -61,7 +61,7 @@ Configure [OTLP metrics, traces, events and alerts](https://hoop.dev/docs/setup/
 ```yaml
 telemetry:
   traces:
-    sample_ratio: 0.1               # 0 (default) is off; decided once per connection or RPC
+    sample_ratio: 0.1               # 0 (default) is off, or caller-sampled only with caller_context; decided once per connection or RPC
     caller_context: false           # true: join the caller's W3C traceparent (http and grpc lanes)
 ```
 
@@ -75,13 +75,15 @@ grpc lanes:
   request's `hoop.statement` span is the child of that request's caller
   span, with a span link to the connection's `hoop.session` span. The
   session span and the response statements stay in the trace the ratio
-  sampled.
+  sampled; with no session span, there is no link.
 
 The caller's sampled flag then decides, not `sample_ratio`: a caller that
 sends `sampled=1` is traced at any ratio, and one that sends `sampled=0`
 gets no span. This is why the key is off by default. A missing or malformed
-`traceparent` is ignored, and the ratio decides as before. The key needs
-`sample_ratio` above zero.
+`traceparent` is ignored, and the ratio decides as before. With
+`sample_ratio: 0` the sidecar traces only calls the caller sampled: a call
+with no `traceparent`, or an unsampled one, gets no span and is still
+counted in the metrics.
 
 The sidecar does not change the request: the upstream gets the caller's
 `traceparent` as the caller sent it, so the upstream's span is a child of

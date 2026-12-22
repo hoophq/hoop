@@ -125,13 +125,17 @@ func (l *lane) upstreamOpt(p telemetry.Pairing) []metric.RecordOption {
 // spanWanted is true when a span started under ctx could be recorded. With
 // traces off there is no tracer. Under an unsampled parent the ParentBased
 // sampler would drop the child anyway, so the hook skips the SDK, which
-// is what makes a 1% sample ratio cost 1% and not 100% of the span setup.
+// is what makes a 1% sample ratio cost 1% and not 100% of the span setup;
+// with ratio 0 (caller_context alone) the same holds for a root span.
 func (l *lane) spanWanted(ctx context.Context) bool {
 	if l.e.tracer == nil {
 		return false
 	}
 	parent := trace.SpanContextFromContext(ctx)
-	return !parent.IsValid() || parent.IsSampled()
+	if !parent.IsValid() {
+		return l.e.sampleRoots
+	}
+	return parent.IsSampled()
 }
 
 // callerParent returns ctx with the caller's span context as its remote

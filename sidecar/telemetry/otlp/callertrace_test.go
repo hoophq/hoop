@@ -225,3 +225,66 @@ func TestAMalformedAbsentOrIgnoredCallerChangesNothing(t *testing.T) {
 		})
 	}
 }
+
+// Ratio 0 with the key on traces only what a caller sampled: its calls get
+// spans in its trace, and a call with no traceparent or an unsampled one
+// gets none and is still counted.
+func TestRatioZeroTracesOnlySampledCallers(t *testing.T) {
+	rcv := newReceiver(t)
+	exp := mustNew(t, callerConfig(rcv.srv.URL, 0, true))
+	rpcLane, httpLane := exp.Lane("api", "grpc"), exp.Lane("web", "http")
+	request := func(parent string) inspect.Statement {
+		return inspect.Statement{Direction: inspect.FromClient,
+			HTTP: &inspect.HTTPDetail{Method: "GET", Path: "/", TraceParent: parent}}
+	}
+
+	for _, parent := range []string{callerSampled, "", callerUnsampled} {
+		ctx, endExchange := rpcLane.BeginExchange(context.Background(), telemetry.ExchangeRPC, telemetry.TraceContext{Parent: parent})
+		stmtCtx, endStatement := rpcLane.BeginStatement(ctx, inspect.Statement{Direction: inspect.FromClient})
+		_, endStage := rpcLane.BeginStage(stmtCtx, telemetry.StagePolicy, telemetry.EngineRules)
+		endStage(telemetry.OutcomeAllow, nil)
+		endStatement(telemetry.Verdict{})
+		endExchange(nil)
+	}
+
+	sessCtx, endSession := httpLane.BeginExchange(context.Background(), telemetry.ExchangeSession, telemetry.TraceContext{})
+	for _, parent := range []string{otherSampled, "", callerUnsampled} {
+		stmtCtx, endStatement := httpLane.BeginStatement(sessCtx, request(parent))
+		_, endStage := httpLane.BeginStage(stmtCtx, telemetry.StagePolicy, telemetry.EngineRules)
+		endStage(telemetry.OutcomeAllow, nil)
+		endStatement(telemetry.Verdict{})
+	}
+	endSession(nil)
+	shutdown(t, exp)
+
+	by := spansByName(rcv.spans())
+	if len(by["hoop.rpc"]) != 1 || len(by["hoop.statement"]) != 2 || len(by["policy"]) != 2 || len(by["hoop.session"]) != 0 {
+		t.Fatalf("spans = %v, want one hoop.rpc and, for each sampled caller, one hoop.statement and one policy", spanNames(rcv.spans()))
+	}
+	rpc := by["hoop.rpc"][0]
+	if hexID(rpc.TraceId) != callerTrace || hexID(rpc.ParentSpanId) != callerSpan {
+		t.Errorf("hoop.rpc trace %x parent %x, want the caller's %s/%s", rpc.TraceId, rpc.ParentSpanId, callerTrace, callerSpan)
+	}
+	for _, s := range by["hoop.statement"] {
+		switch hexID(s.TraceId) {
+		case callerTrace:
+			if string(s.ParentSpanId) != string(rpc.SpanId) {
+				t.Errorf("the grpc hoop.statement parent %x, want the RPC span %x", s.ParentSpanId, rpc.SpanId)
+			}
+		case otherTrace:
+			if hexID(s.ParentSpanId) != otherSpan || len(s.Links) != 0 {
+				t.Errorf("the http hoop.statement parent %x links %d, want the caller's %s and no link to an unsampled session",
+					s.ParentSpanId, len(s.Links), otherSpan)
+			}
+		default:
+			t.Errorf("a hoop.statement is in trace %x, not a sampled caller's", s.TraceId)
+		}
+	}
+	var counted float64
+	for _, p := range rcv.metric("hoop.sidecar.statements") {
+		counted += p.value
+	}
+	if counted != 6 {
+		t.Errorf("statements counted = %v, want 6", counted)
+	}
+}
