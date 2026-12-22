@@ -242,13 +242,37 @@ func TestTheCheckFitsBesideTheSidecar(t *testing.T) {
 		{"no limit", math.MaxInt64, 400 * mib, 1024 * mib},
 		{"a 256Mi container", 230 * mib, 30 * mib, 150 * mib},
 		{"a large container", 8192 * mib, 100 * mib, 1024 * mib},
-		{"no room", 230 * mib, 200 * mib, 0},
+		{"a 64Mi container", 58 * mib, 30 * mib, 21 * mib},
+		{"no room", 230 * mib, 210 * mib, 0},
 		{"over the limit", 230 * mib, 300 * mib, 0},
 	} {
 		got, err := sidecarCheckBudget(tc.limit, tc.used)
 		if got != tc.want || (err != nil) != (tc.want == 0) {
 			t.Errorf("%s: %d MiB, %v; want %d MiB", tc.name, got/mib, err, tc.want/mib)
 		}
+	}
+}
+
+func TestTheCheckIsThisProgram(t *testing.T) {
+	cmd, err := sidecarCheckProcess(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(cmd.Args, " "); got != "hoop start sidecar-check" {
+		t.Errorf("ps shows %q", got)
+	}
+	found, _, err := rootCmd.Find(cmd.Args[1:])
+	if err != nil || found != sidecarCheckCmd || !found.Hidden {
+		t.Errorf("the arguments run %v, %v", found, err)
+	}
+	this, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, erra := os.Stat(cmd.Path)
+	b, errb := os.Stat(this)
+	if erra != nil || errb != nil || !os.SameFile(a, b) {
+		t.Errorf("the check runs %s, this is %s", cmd.Path, this)
 	}
 }
 

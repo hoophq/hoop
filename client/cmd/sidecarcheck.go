@@ -40,8 +40,8 @@ const (
 	// sidecarCheckMemory is the most memory a check may take where the
 	// sidecar has no memory limit.
 	sidecarCheckMemory = 1 << 30
-	// sidecarCheckMemoryFloor is what the check of a small config takes.
-	sidecarCheckMemoryFloor = 48 << 20
+	// sidecarCheckMemoryFloor is the least the check of a small config takes.
+	sidecarCheckMemoryFloor = 16 << 20
 	// sidecarCheckOutput bounds what the parent keeps of the check's output.
 	sidecarCheckOutput = 1 << 20
 )
@@ -100,18 +100,30 @@ func checkSidecarDraft(path string) func(context.Context, sidecartui.Draft) side
 	}
 }
 
-// sidecarCheckProcess is this binary as `hoop start sidecar-check`. On Linux
-// /proc/self/exe is the program that runs, also after an upgrade replaced its
-// file. It is a variable for the tests, which run the test binary.
+// sidecarCheckProcess is this binary as `hoop start sidecar-check`. It is a
+// variable for the tests, which run the test binary.
 var sidecarCheckProcess = func(ctx context.Context) (*exec.Cmd, error) {
-	exe := "/proc/self/exe"
-	if runtime.GOOS != "linux" {
-		var err error
-		if exe, err = os.Executable(); err != nil {
-			return nil, err
-		}
+	exe, err := sidecarExecutable()
+	if err != nil {
+		return nil, err
 	}
-	return exec.CommandContext(ctx, exe, "start", sidecarCheckCmd.Name()), nil
+	cmd := exec.CommandContext(ctx, exe, "start", sidecarCheckCmd.Name())
+	cmd.Args[0] = "hoop" // what ps shows
+	return cmd, nil
+}
+
+// sidecarExecutable is the program that runs. On Linux /proc/self/exe is that
+// one also after an upgrade replaced its file; with no /proc, the name it was
+// started with is what is left.
+func sidecarExecutable() (string, error) {
+	if runtime.GOOS != "linux" {
+		return os.Executable()
+	}
+	const self = "/proc/self/exe"
+	if _, err := os.Stat(self); err == nil {
+		return self, nil
+	}
+	return exec.LookPath(os.Args[0])
 }
 
 func runSidecarCheck(ctx context.Context, path string, d sidecartui.Draft) (v sidecartui.Verdict, err error) {

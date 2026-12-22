@@ -79,9 +79,9 @@ type editor struct {
 	// base is what the file held when the editor opened it or last wrote
 	// it: a save refuses to write over anything else (YED-47).
 	base []byte
-	// good is the last text the parser took, nil for none: a text that does
-	// not parse was broken by what changed since (editedProblem).
-	good []byte
+	// good is the last text the parser took and passed the last one the
+	// whole check did, nil for none (Draft).
+	good, passed []byte
 	// gen counts changes to the text; a check result for an older
 	// generation is not shown.
 	gen int
@@ -103,7 +103,9 @@ type editor struct {
 	prob       *problem
 	summary    string
 
-	saving bool
+	// saving: a save runs. Keys go on into the text under it, and again is
+	// a ctrl+s pressed meanwhile.
+	saving, again bool
 	// note is what the last save did, danger when it wrote nothing where
 	// asked; await: a save was written and the sidecar's answer is shown
 	// when it logs it.
@@ -238,7 +240,7 @@ func (e *editor) cancel() {
 }
 
 func (e *editor) draft() Draft {
-	return Draft{Text: []byte(e.buf.String()), Good: e.good, YAML: e.yaml}
+	return Draft{Text: []byte(e.buf.String()), Good: e.good, Passed: e.passed, YAML: e.yaml}
 }
 
 // startCheck checks the current text off the UI goroutine.
@@ -274,6 +276,9 @@ func (e *editor) judged(gen int, text []byte, v Verdict) {
 	if v.Parsed {
 		e.good = text
 	}
+	if v.OK {
+		e.passed = text
+	}
 	if gen == e.gen {
 		e.checkedGen, e.summary, e.prob = gen, v.Summary, v.problem()
 	}
@@ -282,9 +287,14 @@ func (e *editor) judged(gen int, text []byte, v Verdict) {
 // current is whether the shown check is about the text on screen.
 func (e *editor) current() bool { return e.checkedGen == e.gen && !e.checking }
 
-// save checks the text and writes it, off the UI goroutine. Keys wait until
-// it answers, so the text saved is the text on screen; esc ends its check.
+// save checks the text as it is now and writes it, off the UI goroutine. Keys
+// typed until it answers stay in the editor as unsaved edits; esc ends its
+// check.
 func (e *editor) save() tea.Cmd {
+	if e.saving {
+		e.again = true
+		return nil
+	}
 	d := e.draft()
 	if len(d.Text) > maxEditBytes {
 		e.note, e.noteDanger = "Not saved, nothing written: the text is larger than 1 MiB, the most the editor holds.", true
@@ -404,25 +414,41 @@ func (e *editor) saved(r editSavedMsg) tea.Cmd {
 	if r.editRun != e.run {
 		return nil
 	}
-	e.saving = false
-	if r.kind == saveStopped {
-		e.note, e.noteDanger = "Not saved, nothing written: you stopped the check.", true
-		if e.checkedGen != e.gen {
-			return e.startCheck()
-		}
-		return nil
+	again := e.again && r.kind == saveWritten
+	e.saving, e.again = false, false
+	if r.kind != saveStopped {
+		e.judged(r.gen, r.text, r.verdict)
 	}
-	e.judged(r.gen, r.text, r.verdict)
+	e.saveNote(r)
+	switch {
+	case again && e.gen != r.gen:
+		return e.save()
+	case e.checkedGen != e.gen:
+		return e.startCheck()
+	}
+	return nil
+}
+
+// saveNote says what a save did.
+func (e *editor) saveNote(r editSavedMsg) {
 	name := e.path
 	switch r.kind {
+	case saveStopped:
+		e.note, e.noteDanger = "Not saved, nothing written: you stopped the check.", true
 	case saveRefused:
 		e.note, e.noteDanger = "Not saved, nothing written.", true
 	case saveConflict:
-		e.conflict = &conflict{disk: r.disk, gone: r.gone}
 		e.note, e.noteDanger = "Not saved, nothing written: "+name+" changed on disk after you opened it.", true
 		if r.gone {
 			e.note = "Not saved, nothing written: " + name + " was removed after you opened it."
 		}
+		if e.gen != r.gen {
+			// The person is typing, and in the conflict view a key drops
+			// the edits.
+			e.note += " ctrl+s shows the change."
+			return
+		}
+		e.conflict = &conflict{disk: r.disk, gone: r.gone}
 	case saveWritten:
 		e.setBase(r.text)
 		e.note, e.await = "Saved "+name+". The sidecar reads its file every 10 seconds and applies what changed.", true
@@ -433,7 +459,6 @@ func (e *editor) saved(r editSavedMsg) tea.Cmd {
 		e.note, e.noteDanger = fmt.Sprintf("Nothing written. %s: %s. %s.new: %s. Your text stays here.",
 			name, errReason(r.fileErr), name, errReason(r.besideErr)), true
 	}
-	return nil
 }
 
 // errReason is an error as the person reads it: the path a *PathError names
@@ -460,7 +485,7 @@ func (e *editor) reload() tea.Cmd {
 	}
 	e.buf = newTextBuf(string(c.disk))
 	e.setBase(c.disk)
-	e.good = nil
+	e.good, e.passed = nil, nil
 	cmd := e.changed()
 	e.note, e.noteDanger = "Loaded "+e.path+" from disk. Your edits were dropped.", false
 	return cmd
@@ -520,10 +545,8 @@ func (e *editor) key(k tea.KeyPressMsg, h int) (cmd tea.Cmd, done bool) {
 		}
 		return nil, false
 	}
-	if e.saving {
-		if k.String() == "esc" {
-			e.cancel()
-		}
+	if e.saving && k.String() == "esc" {
+		e.cancel()
 		return nil, false
 	}
 	b := e.buf
@@ -581,7 +604,7 @@ func (e *editor) key(k tea.KeyPressMsg, h int) (cmd tea.Cmd, done bool) {
 
 // paste inserts pasted text as it came, line breaks included.
 func (e *editor) paste(p tea.PasteMsg) tea.Cmd {
-	if e.saving || e.conflict != nil || e.askDrop || p.Content == "" {
+	if e.conflict != nil || e.askDrop || p.Content == "" {
 		return nil
 	}
 	if len(p.Content) > maxEditBytes || len(e.buf.String())+len(p.Content) > maxEditBytes {

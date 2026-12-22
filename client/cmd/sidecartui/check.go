@@ -1,15 +1,19 @@
 package sidecartui
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/charmbracelet/x/ansi"
+)
 
 // Draft is a text of the config editor, not saved yet, with what it takes to
 // say on which line its problem is.
 type Draft struct {
 	Text []byte
-	// Good is the last text the parser took since the editor opened, nil for
-	// none: a text that does not parse was broken by what changed since
-	// (editedProblem).
-	Good []byte
+	// Good is the last text the parser took since the editor opened, and
+	// Passed the last one the whole check did, nil for none. What broke the
+	// text is what changed since (editedProblem).
+	Good, Passed []byte
 	// YAML is whether the file is YAML; it is JSON otherwise.
 	YAML bool
 }
@@ -56,6 +60,10 @@ func CheckDraft(d Draft, check func(text []byte) (string, error)) (v Verdict) {
 	if err == nil {
 		return Verdict{OK: true, Summary: summary, Parsed: true}
 	}
-	p := editedProblem(d.Text, d.Good, d.YAML, err)
-	return Verdict{Problem: p.msg, Line: p.line, More: p.more, Parsed: !unparsed(err)}
+	p := editedProblem(d, err)
+	return Verdict{Problem: ansi.Truncate(p.msg, maxProblem, "…"), Line: p.line, More: p.more, Parsed: !unparsed(err)}
 }
+
+// maxProblem is the cells of a problem the editor gets, far more than its
+// status shows. A message quotes the text, which can be one 1 MiB value.
+const maxProblem = 4000

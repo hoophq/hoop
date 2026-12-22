@@ -182,6 +182,69 @@ func TestEscStopsASaveThatWaitsForItsCheck(t *testing.T) {
 	assertOnlyFile(t, path)
 }
 
+// startSave presses ctrl+s with the check held, and returns what lets the
+// check go and what delivers the save's answer.
+func startSave(t *testing.T, m *model) (pass func(), answer func()) {
+	t.Helper()
+	release := make(chan struct{})
+	check := m.edit.check
+	m.edit.check = func(ctx context.Context, d Draft) Verdict { <-release; return check(ctx, d) }
+	tm, cmd := m.Update(ek("ctrl+s"))
+	*m = tm.(model)
+	m.edit.check = check
+	msg := async(cmd)
+	return func() { close(release) }, func() { *m = send(t, *m, <-msg) }
+}
+
+// Keys typed while a save waits for its check are edits like any other: the
+// save writes the text of its ctrl+s, and they stay, unsaved. A second ctrl+s
+// saves them too.
+func TestKeysTypedDuringASaveAreKept(t *testing.T) {
+	for _, again := range []bool{false, true} {
+		m, _, path := openOn(t, editorConfig)
+		m = typeKeys(t, m, "end", "1")
+		pass, answer := startSave(t, &m)
+		m = typeKeys(t, m, "2")
+		m = send(t, m, tea.PasteMsg{Content: "3"})
+		want := "billing API1\n"
+		if again {
+			m = typeKeys(t, m, "ctrl+s")
+			want = "billing API123\n"
+		}
+		pass()
+		answer()
+		if b, _ := os.ReadFile(path); !strings.Contains(string(b), want) {
+			t.Errorf("ctrl+s again %v: the file holds %.60q, want %q", again, b, want)
+		}
+		if got := m.edit.buf.String(); !strings.Contains(got, "billing API123\n") {
+			t.Errorf("ctrl+s again %v: the text is %.60q", again, got)
+		}
+		if m.edit.dirty() == again || m.edit.saving || !m.edit.current() {
+			t.Errorf("ctrl+s again %v: modified %v, saving %v, checked %v", again, m.edit.dirty(), m.edit.saving, m.edit.current())
+		}
+	}
+}
+
+// The conflict view takes r as "drop my edits": it does not open under a
+// person who is typing. The next ctrl+s shows it.
+func TestAConflictDoesNotOpenUnderTyping(t *testing.T) {
+	m, _, path := openOn(t, editorConfig)
+	m = typeKeys(t, m, "end", "1")
+	pass, answer := startSave(t, &m)
+	writeFile(t, path, editorConfig+"# another program\n")
+	m = typeKeys(t, m, "2")
+	pass()
+	answer()
+	m = typeKeys(t, m, "r")
+	if got := m.edit.buf.String(); !strings.Contains(got, "billing API12r\n") {
+		t.Fatalf("the edits are gone: %.60q", got)
+	}
+	m = typeKeys(t, m, "ctrl+s")
+	if m.edit.conflict == nil {
+		t.Error("the next ctrl+s does not show the change")
+	}
+}
+
 // A check of a text that has changed again is ended, so one that never ends
 // does not hold the next one; closing the editor ends the last.
 func TestANewerTextEndsTheRunningCheck(t *testing.T) {
@@ -412,7 +475,7 @@ func TestABreakingEditIsMarkedOnItsLine(t *testing.T) {
 					continue
 				}
 				total++
-				if got := editedProblem([]byte(text), []byte(seed), isYAML, err); got.line != line {
+				if got := editedProblem(Draft{Text: []byte(text), Good: []byte(seed), YAML: isYAML}, err); got.line != line {
 					t.Fatalf("%v: marked line %d, edited line %d:\n%s", err, got.line, line, text)
 				}
 			}
@@ -443,19 +506,50 @@ const jsonConfig = `{
 }
 `
 
-// A problem whose message holds the text's own words: the words it quotes, or
-// an entity type, are where it is, and its prose is not.
-func TestAProblemsOwnWordsAreNotItsLine(t *testing.T) {
+// sectionsConfig has two listeners and a section of its own words.
+const sectionsConfig = `log_level: info   # line 1
+pii:
+  entities:
+    - EMAIL_ADDRESS
+    - cpf
+analyzer:
+  provider: openai
+  credentials_file: key
+listeners:
+  - name: api
+    protocol: http
+    listen: 127.0.0.1:1
+    upstream: 127.0.0.1:2
+  - name: pg
+    protocol: postgres
+    listen: 127.0.0.1:3
+    upstream: 127.0.0.1:4
+    downstream_tls:
+      cert_file: oops
+      key_file: k.pem
+    guardrails:
+      rules:
+        - name: no-admin
+          resources: ["/private*"]
+`
+
+// The line of a problem in a file that was opened broken: nothing is known of
+// the edit, and the message's own words find it.
+func TestAProblemIsFoundByItsOwnWords(t *testing.T) {
 	for _, tc := range []struct {
-		name, text, err string
-		line            int
+		name, err string
+		line      int
 	}{
-		{"a hint that says name", quotedConfig,
-			`api: policy: invalid rules: no-admin: resource "/private/**" matches no request as written: "*" stands for one whole segment, or the name in *.pdf`, 6},
-		{"an entity type", "log_level: info\npii:\n  entities: [EMAIL]\n" + editorConfig[len("# payments sidecar: fronts the billing API\nlog_level: info\n"):],
-			"pii section: alcatraz: unknown entity type(s) in entities: EMAIL", 3},
+		{"a hint that says name", `pg: policy: invalid rules: no-admin: resource "/private*" matches no request as written: "*" stands for one whole segment, or the name in *.pdf`, 24},
+		{"an entity with an underscore", "pii section: alcatraz: unknown entity type(s) in entities: EMAIL_ADDRESS", 4},
+		{"an entity in small letters", "pii section: alcatraz: unknown entity type(s) in entities: cpf", 5},
+		{"a section and a key", "analyzer/openai: no provider configured", 7},
+		{"a section only", "analyzer/openai: nobody is there", 6},
+		{"a file with no path in its name", "pg: downstream_tls keypair: open oops: no such file or directory", 19},
+		{"a file outside a listener", "sidecar/analyzer: credential file: stat key: no such file or directory", 8},
+		{"nothing of the text", "license: expired on 2026-01-01", 0},
 	} {
-		if p := findProblem([]byte(tc.text), true, errors.New(tc.err)); p.line != tc.line {
+		if p := findProblem([]byte(sectionsConfig), true, errors.New(tc.err)); p.line != tc.line {
 			t.Errorf("%s: line %d, want %d", tc.name, p.line, tc.line)
 		}
 	}
@@ -463,6 +557,78 @@ func TestAProblemsOwnWordsAreNotItsLine(t *testing.T) {
 	_, err := loadJSON([]byte(text))
 	if p := findProblem([]byte(text), false, err); p.line != 10 {
 		t.Errorf("%v: line %d, want 10, the last with text", err, p.line)
+	}
+}
+
+// The decoder names a wrong type by its key path, which every listener has:
+// the line is the one with the wrong type, not the first listener's.
+func TestAWrongTypeIsMarkedWhereItIs(t *testing.T) {
+	lines := strings.Split(editorConfig+`  - name: second
+    protocol: http
+    listen: 127.0.0.1:18081
+    upstream: 127.0.0.1:1
+    max_conns: 5
+  - name: third
+    protocol: http
+    listen: 127.0.0.1:18082
+    upstream: 127.0.0.1:1
+    max_conns: 6
+`, "\n")
+	tried := 0
+	for i, l := range lines {
+		key, value, ok := strings.Cut(l, ": ")
+		if !ok || value == "" || strings.HasPrefix(l, "#") || strings.HasPrefix(l, "x-") {
+			continue
+		}
+		for _, bad := range []string{"21977", "1.5", "true", "[a]", "{a: b}", "word"} {
+			broken := slices.Clone(lines)
+			broken[i] = key + ": " + bad
+			text := []byte(strings.Join(broken, "\n"))
+			_, err := (&yamlCheck{}).run(text)
+			if err == nil || !strings.Contains(err.Error(), "cannot unmarshal") {
+				continue
+			}
+			tried++
+			if p := findProblem(text, true, err); p.line != i+1 {
+				t.Errorf("%q: %v: line %d, want %d", broken[i], err, p.line, i+1)
+			}
+		}
+	}
+	if tried < 40 {
+		t.Errorf("only %d wrong types", tried)
+	}
+}
+
+// A problem that comes with an edit is marked on it, unless the message quotes
+// a value elsewhere or the edit changed nothing the sidecar reads.
+func TestAProblemIsMarkedOnTheEditThatBroughtIt(t *testing.T) {
+	for _, tc := range []struct {
+		name, from, to, err string
+		line                int
+	}{
+		{"the provider deleted, reported on its credentials", "provider: openai", "provider:",
+			"analyzer: use_hoop_llm_provider takes no credentials_file; its requests are signed", 7},
+		{"no word of the text", "- cpf", "- cpf2 x", "pii: this cannot be", 5},
+		{"a value quoted elsewhere", "provider: openai", "provider: vertex", "pg: downstream_tls keypair: open oops: no such file or directory", 19},
+		{"a comment, while the credentials expire", "# line 1", "# line one", "analyzer/openai: no provider configured", 7},
+		{"a comment, while the license expires", "# line 1", "# line one", "license: expired on 2026-01-01", 0},
+	} {
+		text := strings.Replace(sectionsConfig, tc.from, tc.to, 1)
+		p := editedProblem(Draft{Text: []byte(text), Good: []byte(sectionsConfig), Passed: []byte(sectionsConfig), YAML: true}, errors.New(tc.err))
+		if p.line != tc.line {
+			t.Errorf("%s: line %d, want %d", tc.name, p.line, tc.line)
+		}
+	}
+}
+
+// A message quotes the text, which can be one value of a megabyte: what the
+// screen wraps at each frame stays small.
+func TestAProblemIsCutToAScreen(t *testing.T) {
+	v := CheckDraft(Draft{Text: []byte("a: b"), YAML: true}, func([]byte) (string, error) {
+		return "", errors.New("unknown protocol " + strings.Repeat("漢", 300_000))
+	})
+	if len(v.Problem) > 4*maxProblem || !strings.HasSuffix(v.Problem, "…") || !strings.HasPrefix(v.Problem, "unknown protocol 漢") {
+		t.Errorf("%d bytes: %.40s", len(v.Problem), v.Problem)
 	}
 }
 
@@ -520,7 +686,7 @@ func TestAMissingAnchorIsMarkedOnItsAlias(t *testing.T) {
 	if err == nil {
 		t.Fatal("the sidecar takes it")
 	}
-	if p := editedProblem([]byte(text), []byte(quotedConfig), true, err); p.line != 14 {
+	if p := editedProblem(Draft{Text: []byte(text), Good: []byte(quotedConfig), Passed: []byte(quotedConfig), YAML: true}, err); p.line != 14 {
 		t.Errorf("%v: line %d, want 14, the alias", err, p.line)
 	}
 }

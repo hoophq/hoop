@@ -330,14 +330,15 @@ func TestCRLFLinesAreTheEditorsLines(t *testing.T) {
 		}
 		lfMsg, _ := firstProblem(lfErr)
 		msg, _ := firstProblem(err)
-		if got, want := problemLine([]byte(crlf), true, msg, err), problemLine([]byte(lf), true, lfMsg, lfErr); got != want {
+		got, _ := problemLine([]byte(crlf), true, msg, err)
+		if want, _ := problemLine([]byte(lf), true, lfMsg, lfErr); got != want {
 			differ++
 			t.Errorf("CRLF line %d, LF line %d:\n%s", got, want, lf)
 		}
 		cr := strings.ReplaceAll(lf, "\n", "\r")
 		if _, err := configyaml.LoadYAMLBytes([]byte(cr)); err != nil {
 			msg, _ := firstProblem(err)
-			if n := problemLine([]byte(cr), true, msg, err); n > 1 {
+			if n, _ := problemLine([]byte(cr), true, msg, err); n > 1 {
 				t.Errorf("a text with no LF is one line, marked %d:\n%q", n, cr)
 			}
 		}
