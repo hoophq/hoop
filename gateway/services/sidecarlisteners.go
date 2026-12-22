@@ -140,12 +140,12 @@ func ReconcileAllSidecarListenerConnections(db *gorm.DB) error {
 // A run that cannot read every org keeps the rows, so the next startup runs
 // again. It logs and never fails.
 func ReconcileRequestedSidecarListenerConnections(db *gorm.DB) {
-	last, err := models.LastSidecarMirrorReconcileRequest(db)
+	requests, err := models.SidecarMirrorReconcileRequests(db)
 	if err != nil {
 		log.Warnf("sidecar mirrors: %v", err)
 		return
 	}
-	if last == 0 {
+	if len(requests) == 0 {
 		return
 	}
 	log.Infof("sidecar mirrors: running the requested reconcile")
@@ -153,7 +153,7 @@ func ReconcileRequestedSidecarListenerConnections(db *gorm.DB) {
 		log.Warnf("sidecar mirrors: the reconcile did not complete, the next startup runs it again, reason=%v", err)
 		return
 	}
-	if err := models.DeleteSidecarMirrorReconcileRequests(db, last); err != nil {
+	if err := models.DeleteSidecarMirrorReconcileRequests(db, requests); err != nil {
 		log.Warnf("sidecar mirrors: %v", err)
 		return
 	}
