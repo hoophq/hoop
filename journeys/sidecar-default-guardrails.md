@@ -79,6 +79,10 @@ the control plane and the web read it. The reason ships in each template's
 - The forms' PUT stores a guardrail rule that the bound default puts over the
   free plan. The check-in then refuses the document, and a restarted sidecar
   opens no listener. The YAML editor and the rule's page refuse it.
+- `guardrails: {rules: []}` on a listener with a bound rule does not turn the
+  bound rule off: composition adds bound guardrails to the listener's own.
+  The YAML editor stores it as written. The mask opt-out, which composition
+  replaces, is refused there.
 - The CLI has no gallery yet. It can read the same catalog.
 - Terraform (terraform-provider-hoop): `bound_rules` does not mark a binding
   the plane made, so the provider still refuses to remove a listener that has

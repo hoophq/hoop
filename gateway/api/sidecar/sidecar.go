@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -634,9 +635,9 @@ type replaceOptions struct {
 	// guard runs on the locked row before the write, and its error refuses
 	// it.
 	guard func(current *models.Sidecar) error
-	// laneMasks refuses a listener's own mask rule for an entity a rule
-	// bound to it masks (services.CheckLaneMasksAgainstBound). Not on the
-	// forms' PUT: it keeps its answers while the editor's flag is off.
+	// laneMasks refuses a listener's own mask block that the rules bound to
+	// it replace (services.CheckLaneMasksAgainstBound). Not on the forms'
+	// PUT: it keeps its answers while the editor's flag is off.
 	laneMasks bool
 	// boundLimits counts the rules bound to the sidecar against the plan's
 	// caps, as the handshake does (services.CheckComposedSidecarLimits). Not
@@ -651,11 +652,18 @@ type replaceOptions struct {
 // transaction it rolls back.
 func replaceConfiguration(db *gorm.DB, orgID, nameOrID string, cfg daemon.Config, licenseData json.RawMessage,
 	opts replaceOptions) (*models.Sidecar, error) {
-	var composed sidecarRules
+	var checks []sidecarRules
+	if opts.laneMasks {
+		checks = append(checks, services.CheckLaneMasksAgainstBound)
+	}
 	if opts.boundLimits {
-		composed = func(tx *gorm.DB, sc *models.Sidecar) error {
+		checks = append(checks, func(tx *gorm.DB, sc *models.Sidecar) error {
 			return services.CheckComposedSidecarLimits(tx, sc, licenseData)
-		}
+		})
+	}
+	var composed sidecarRules
+	if len(checks) > 0 {
+		composed = func(tx *gorm.DB, sc *models.Sidecar) error { return allBindingProblems(tx, sc, checks) }
 	}
 	return writeSidecarConfiguration(db, licenseData, func(tx *gorm.DB) (*models.Sidecar, sidecarRules, error) {
 		// Locked, so two owner switches cannot both read the old mode and
@@ -679,17 +687,33 @@ func replaceConfiguration(db *gorm.DB, orgID, nameOrID string, cfg daemon.Config
 			return nil, nil, err
 		}
 		// A listener this write added gets its protocol's defaults.
-		rules := bindDefaults(&current.Configuration, licenseData)
-		if !opts.laneMasks {
-			return sc, rules, nil
-		}
-		return sc, func(tx *gorm.DB, sc *models.Sidecar) error {
-			if err := rules(tx, sc); err != nil {
-				return err
-			}
-			return services.CheckLaneMasksAgainstBound(tx, sc)
-		}, nil
+		return sc, bindDefaults(&current.Configuration, licenseData), nil
 	}, composed)
+}
+
+// allBindingProblems runs every check and answers the problems of all of
+// them in one refusal, so the editor lists each problem in one pass (YED-02).
+// Any other error stops at once.
+func allBindingProblems(tx *gorm.DB, sc *models.Sidecar, checks []sidecarRules) error {
+	var problems []string
+	for _, check := range checks {
+		err := check(tx, sc)
+		var broken services.ErrSidecarBindingBroken
+		var overCap services.ErrSidecarConfigOverCap
+		switch {
+		case err == nil:
+		case errors.As(err, &broken) && len(broken.Problems) > 0:
+			problems = append(problems, broken.Problems...)
+		case errors.As(err, &overCap):
+			problems = append(problems, overCap.Problems...)
+		default:
+			return err
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	return services.ErrSidecarBindingBroken{Reason: strings.Join(problems, "; "), Problems: problems}
 }
 
 // writtenResponse is what a write answers: the sidecar with its bindings and

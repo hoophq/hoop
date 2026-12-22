@@ -560,7 +560,8 @@ func TestARuleTheBoundRulesPutOverThePlanIsRefused(t *testing.T) {
 	// run.
 	for text, want := range map[string]string{
 		yamlLane + "    mask:\n      rules:\n        - name: mine\n          entities: [US_SSN]\n          strategy: redact\n": `listener "appdb": mask rule "mine" would never run`,
-		yamlLane + "    mask:\n      rules: []\n": `listener "appdb": its empty mask block would not turn masking off`,
+		yamlLane + "    mask:\n      rules: []\n":      `listener "appdb": its mask block turns masking off, but Hoop serves`,
+		yamlLane + "    mask:\n      enabled: false\n": `listener "appdb": its mask block turns masking off, but Hoop serves`,
 	} {
 		problems = checkProblems(t, sc.ID, text)
 		require.Len(t, problems, 1, problems)
@@ -571,6 +572,18 @@ func TestARuleTheBoundRulesPutOverThePlanIsRefused(t *testing.T) {
 		require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 		assert.Equal(t, loaded, getYAML(t, sc.ID), "nothing is stored")
 	}
+
+	// YED-02: a text with both problems lists both in one check. An unnamed
+	// rule is named by its position, once.
+	both := mine + `    mask:
+      rules:
+        - entities: [EMAIL_ADDRESS]
+          strategy: redact
+`
+	problems = checkProblems(t, sc.ID, both)
+	require.Len(t, problems, 2, problems)
+	assert.True(t, strings.HasPrefix(problems[0], `listener "appdb": mask rule "#1" masks EMAIL_ADDRESS`), problems[0])
+	assert.True(t, strings.HasPrefix(problems[1], `listener "appdb": Hoop adds the guardrail rule`), problems[1])
 
 	// A data masking rule on a second listener: the mask default on appdb
 	// takes the plan's one mask rule.

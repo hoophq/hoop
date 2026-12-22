@@ -655,16 +655,14 @@ func displacedLaneMask(cfg daemon.Config, i int, rules []models.BoundRule, named
 	}
 	_ = json.Unmarshal(own.Rules, &entries) // the sidecar's validation owns the shape
 	if len(entries) == 0 {
-		return fmt.Sprintf("listener %q: its empty mask block would not turn masking off, because Hoop serves %s "+
-			"in place of this listener's own mask rules; remove the mask block here or unbind %s",
+		// `rules: []`, or the deprecated `enabled: false` (effectiveMask).
+		return fmt.Sprintf("listener %q: its mask block turns masking off, but Hoop serves %s in place of "+
+			"this listener's own mask rules, so masking stays on; remove the mask block here or unbind %s",
 			l.Name, theBound, quotedNames(boundNames))
 	}
 	var left []string
 	for n, e := range entries {
-		name := e.Name
-		if name == "" {
-			name = fmt.Sprintf("#%d", n+1)
-		}
+		name := maskRuleName(e.Name, n)
 		if !named[name] {
 			left = append(left, name)
 		}
@@ -813,7 +811,7 @@ func maskRuleEntities(raw json.RawMessage) []laneMaskRule {
 		return nil
 	}
 	out := make([]laneMaskRule, 0, len(rules))
-	for _, r := range rules {
+	for i, r := range rules {
 		if len(r.Columns) > 0 {
 			continue
 		}
@@ -822,10 +820,19 @@ func maskRuleEntities(raw json.RawMessage) []laneMaskRule {
 			ents = append([]string{r.Entity}, ents...)
 		}
 		if len(ents) > 0 {
-			out = append(out, laneMaskRule{name: r.Name, entities: ents})
+			out = append(out, laneMaskRule{name: maskRuleName(r.Name, i), entities: ents})
 		}
 	}
 	return out
+}
+
+// maskRuleName is how a problem names the rule at index i of a mask block:
+// its name, or its position when it has none.
+func maskRuleName(name string, i int) string {
+	if name == "" {
+		return fmt.Sprintf("#%d", i+1)
+	}
+	return name
 }
 
 // sharedEntities lists the entities of a that b also names, in a's order.
