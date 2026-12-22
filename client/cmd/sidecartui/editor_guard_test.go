@@ -1,12 +1,18 @@
 package sidecartui
 
 import (
+	"context"
+	"errors"
+	"math/rand"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/hoophq/hoop/sidecar/daemon"
 )
 
 // The editor runs in the process that serves traffic, so no text and no
@@ -53,9 +59,15 @@ func TestAPanicInTheEditorClosesItAndKeepsTheDashboard(t *testing.T) {
 					t.Errorf("the dashboard does not say %q:\n%s", want, got)
 				}
 			}
-			m = typeKeys(t, m, "x", "e")
+			// The person was typing: what follows must not reach the
+			// dashboard, where q and y stop the sidecar.
+			m = typeKeys(t, m, "q", "y", "enter", "e")
+			if m.confirmQuit || m.done || m.edit != nil || m.editFailed == "" {
+				t.Fatal("keys typed after the failure reached the dashboard")
+			}
+			m = typeKeys(t, m, "esc", "e")
 			if m.edit == nil || screen(m) == "" {
-				t.Error("e does not open the editor again")
+				t.Error("esc, then e does not open the editor again")
 			}
 			if b, _ := os.ReadFile(path); string(b) != editorConfig {
 				t.Errorf("the file changed: %q", b)
@@ -72,7 +84,7 @@ func TestAPanicInASaveClosesTheEditor(t *testing.T) {
 	if m.edit != nil {
 		t.Fatal("the editor is still open")
 	}
-	if got := flat(screen(m)); !strings.Contains(got, "The config editor failed and closed") || !strings.Contains(m.editErr, "a defect in the write") {
+	if got := flat(screen(m)); !strings.Contains(got, "The config editor failed and closed") || !strings.Contains(m.editFailed, "a defect in the write") {
 		t.Errorf("the screen says: %s", got)
 	}
 }
@@ -81,7 +93,7 @@ func TestAPanicInASaveClosesTheEditor(t *testing.T) {
 // editor opened since.
 func TestACheckOfAClosedEditorIsDropped(t *testing.T) {
 	m, _, _ := openOn(t, editorConfig)
-	late := editCheckedMsg{of: m.edit, gen: 0, prob: &problem{msg: "from the closed editor"}}
+	late := editCheckedMsg{editRun: m.edit.run, verdict: Verdict{Problem: "from the closed editor"}}
 	failed := editFailedMsg{of: m.edit, err: "from the closed editor"}
 	m = typeKeys(t, m, "esc", "e")
 	m = send(t, send(t, m, late), failed)
@@ -97,7 +109,9 @@ func TestACheckOfAClosedEditorIsDropped(t *testing.T) {
 // draft, and the save writes nothing.
 func TestAPanicInTheCheckIsAProblemOfTheText(t *testing.T) {
 	m, _, path := openOn(t, editorConfig)
-	m.edit.check.run = func([]byte) (string, error) { panic("a defect in a rule's build") }
+	m.edit.check = func(_ context.Context, d Draft) Verdict {
+		return CheckDraft(d, func([]byte) (string, error) { panic("a defect in a rule's build") })
+	}
 	m = typeKeys(t, m, "end", "x")
 	if got := flat(screen(m)); !strings.Contains(got, "the check failed on this text: a defect in a rule's build") {
 		t.Errorf("the screen says: %s", got)
@@ -109,6 +123,174 @@ func TestAPanicInTheCheckIsAProblemOfTheText(t *testing.T) {
 	if b, _ := os.ReadFile(path); string(b) != editorConfig {
 		t.Errorf("the file changed: %q", b)
 	}
+}
+
+// blockedCheck is a check that never ends by itself, as one that reads a
+// named pipe. started gets each run's context.
+func blockedCheck() (checkFunc, chan context.Context) {
+	started := make(chan context.Context, 8)
+	return func(ctx context.Context, _ Draft) Verdict {
+		started <- ctx
+		<-ctx.Done()
+		return Verdict{Problem: "the check was stopped"}
+	}, started
+}
+
+// async runs cmd as Bubble Tea does, off the goroutine of the model.
+func async(cmd tea.Cmd) chan tea.Msg {
+	out := make(chan tea.Msg, 1)
+	go func() { out <- cmd() }()
+	return out
+}
+
+func ended(ctx context.Context) bool { return errors.Is(ctx.Err(), context.Canceled) }
+
+// A save waits for its check. When the check never ends, esc gives the keys
+// back and nothing is written.
+func TestEscStopsASaveThatWaitsForItsCheck(t *testing.T) {
+	m, _, path := openOn(t, editorConfig)
+	m = typeKeys(t, m, "end", "x")
+	var started chan context.Context
+	m.edit.check, started = blockedCheck()
+	tm, cmd := m.Update(ek("ctrl+s"))
+	m = tm.(model)
+	msg := async(cmd)
+	<-started
+	if got := flat(screen(m)); !strings.Contains(got, "esc stop the check, write nothing") {
+		t.Errorf("the screen does not say how to stop: %s", got)
+	}
+	tm, _ = m.Update(ek("esc"))
+	m = tm.(model)
+	within(t, 5*time.Second, "the save after esc", func() {
+		tm, cmd = m.Update(<-msg)
+		m = tm.(model)
+	})
+	if m.edit.saving {
+		t.Fatal("the editor still waits for the check")
+	}
+	if got := flat(screen(m)); !strings.Contains(got, "Not saved, nothing written: you stopped the check") {
+		t.Errorf("the screen says: %s", got)
+	}
+	m.edit.check = m.check
+	m = typeKeys(t, m, "y")
+	if got := m.edit.buf.String(); !strings.Contains(got, "billing APIxy") {
+		t.Errorf("a key after esc is lost: %q", got)
+	}
+	if b, _ := os.ReadFile(path); string(b) != editorConfig {
+		t.Errorf("the file changed: %q", b)
+	}
+	assertOnlyFile(t, path)
+}
+
+// A check of a text that has changed again is ended, so one that never ends
+// does not hold the next one; closing the editor ends the last.
+func TestANewerTextEndsTheRunningCheck(t *testing.T) {
+	m, _, _ := openOn(t, editorConfig)
+	var started chan context.Context
+	m.edit.check, started = blockedCheck()
+	step := func(msg tea.Msg) context.Context {
+		tm, cmd := m.Update(msg)
+		m = tm.(model)
+		async(cmd)
+		return <-started
+	}
+	m.edit.gen++
+	first := step(editDueMsg{gen: m.edit.gen})
+	m.edit.gen++
+	second := step(editDueMsg{gen: m.edit.gen})
+	if !ended(first) || ended(second) {
+		t.Errorf("first ended %v, second ended %v", ended(first), ended(second))
+	}
+	if m = typeKeys(t, m, "esc"); m.edit != nil || !ended(second) {
+		t.Errorf("closing the editor left its check running")
+	}
+}
+
+// A save runs its own check of the text: a settle tick that comes while it
+// waits must not end it.
+func TestASettleTickDoesNotStopASave(t *testing.T) {
+	m, _, _ := openOn(t, editorConfig)
+	var started chan context.Context
+	m.edit.check, started = blockedCheck()
+	tm, cmd := m.Update(ek("ctrl+s"))
+	m = tm.(model)
+	async(cmd)
+	save := <-started
+	if _, cmd = m.Update(editDueMsg{gen: m.edit.gen}); cmd != nil || ended(save) {
+		t.Error("the tick started a check over the save's")
+	}
+	m.edit.cancel()
+}
+
+// A check that gives no answer is not a pass.
+func TestAVerdictWithNoAnswerSavesNothing(t *testing.T) {
+	m, _, path := openOn(t, editorConfig)
+	m.edit.check = func(context.Context, Draft) Verdict { return Verdict{} }
+	m = typeKeys(t, m, "end", "x", "ctrl+s")
+	if got := flat(screen(m)); !strings.Contains(got, "the check gave no answer") || !strings.Contains(got, "Not saved, nothing written") {
+		t.Errorf("the screen says: %s", got)
+	}
+	if b, _ := os.ReadFile(path); string(b) != editorConfig {
+		t.Errorf("the file changed: %q", b)
+	}
+}
+
+// A paste lands in one step whatever its lines: one line at a time, 100,000
+// short lines above as many took the screen for a minute.
+func TestALongPasteDoesNotFreezeTheScreen(t *testing.T) {
+	m, _, _ := openOn(t, strings.Repeat("#\n", 200_000))
+	within(t, 5*time.Second, "a paste of 200,000 lines above 200,000", func() {
+		m = send(t, m, tea.PasteMsg{Content: strings.Repeat("a\n", 200_000)})
+	})
+	if got := len(m.edit.buf.lines); got != 400_001 || m.edit.buf.row != 200_000 || m.edit.buf.col != 0 {
+		t.Errorf("%d lines, cursor at %d:%d", got, m.edit.buf.row, m.edit.buf.col)
+	}
+}
+
+// insert against a text held as one string.
+func TestInsertIsAStringInsert(t *testing.T) {
+	rnd := rand.New(rand.NewSource(1))
+	pieces := []string{"", "a", "漢", "\n", "\n\n", "x\ny", "\r\n", "k: v\n  - é\n"}
+	b, want, at := newTextBuf("one\ntwo\n"), []rune("one\ntwo\n"), 0
+	for i := range 2000 {
+		b.gotoLine(1 + rnd.Intn(len(b.lines)))
+		for range rnd.Intn(4) {
+			b.right1()
+		}
+		at = b.col
+		for _, l := range b.lines[:b.row] {
+			at += len(l) + 1
+		}
+		s := pieces[rnd.Intn(len(pieces))] + pieces[rnd.Intn(len(pieces))]
+		b.insert(s)
+		in := []rune(strings.ReplaceAll(s, "\r\n", "\n"))
+		want = slices.Concat(want[:at], in, want[at:])
+		if got := b.String(); got != string(want) {
+			t.Fatalf("step %d, %q at %d:\n%q\nwant\n%q", i, s, at, got, string(want))
+		}
+		pos := b.col
+		for _, l := range b.lines[:b.row] {
+			pos += len(l) + 1
+		}
+		if pos != at+len(in) {
+			t.Fatalf("step %d, %q: cursor at %d, want %d", i, s, pos, at+len(in))
+		}
+	}
+}
+
+// The limit holds for typed text too, at the save: the file it would write
+// is one e does not open.
+func TestATextOver1MiBIsNotSaved(t *testing.T) {
+	seed := editorConfig + strings.Repeat("#", maxEditBytes-len(editorConfig))
+	m, _, path := openOn(t, seed)
+	m = typeKeys(t, m, "x", "ctrl+s")
+	if got := flat(screen(m)); !strings.Contains(got, "Not saved, nothing written: the text is larger than 1 MiB") {
+		t.Errorf("the screen says: %s", got)
+	}
+	if b, _ := os.ReadFile(path); string(b) != seed {
+		t.Error("the file changed")
+	}
+	assertOnlyFile(t, path)
 }
 
 // A line far wider than the screen, such as a minified document: the cursor
@@ -209,7 +391,11 @@ func TestADeepTextIsNotLocated(t *testing.T) {
 // rules alone, all a file opened broken has, mark 91% within one line.
 func TestABreakingEditIsMarkedOnItsLine(t *testing.T) {
 	total := 0
-	for _, seed := range []string{flowConfig, quotedConfig} {
+	for _, seed := range []string{flowConfig, quotedConfig, jsonConfig} {
+		isYAML, load := seed != jsonConfig, (&yamlCheck{}).run
+		if !isYAML {
+			load = loadJSON
+		}
 		rs := []rune(seed)
 		for p, line := 0, 1; p < len(rs); p++ {
 			if rs[p] == '\n' {
@@ -221,12 +407,12 @@ func TestABreakingEditIsMarkedOnItsLine(t *testing.T) {
 				texts = append(texts, string(rs[:p])+c+string(rs[p+1:]), string(rs[:p])+c+string(rs[p:]))
 			}
 			for _, text := range texts {
-				_, err := (&yamlCheck{}).run([]byte(text))
+				_, err := load([]byte(text))
 				if err == nil || !unparsed(err) {
 					continue
 				}
 				total++
-				if got := editedProblem([]byte(text), []byte(seed), true, err); got.line != line {
+				if got := editedProblem([]byte(text), []byte(seed), isYAML, err); got.line != line {
 					t.Fatalf("%v: marked line %d, edited line %d:\n%s", err, got.line, line, text)
 				}
 			}
@@ -234,6 +420,49 @@ func TestABreakingEditIsMarkedOnItsLine(t *testing.T) {
 	}
 	if total < 2000 {
 		t.Errorf("only %d edits broke the text", total)
+	}
+}
+
+func loadJSON(text []byte) (string, error) {
+	_, err := daemon.LoadConfigBytes(text)
+	return "", err
+}
+
+// jsonConfig ends with its closer on a line of its own: deleted, the decoder
+// says "unexpected EOF" and no offset.
+const jsonConfig = `{
+  "log_level": "info",
+  "listeners": [
+    {
+      "name": "api",
+      "protocol": "http",
+      "listen": "127.0.0.1:18080",
+      "upstream": "127.0.0.1:1"
+    }
+  ]
+}
+`
+
+// A problem whose message holds the text's own words: the words it quotes, or
+// an entity type, are where it is, and its prose is not.
+func TestAProblemsOwnWordsAreNotItsLine(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, err string
+		line            int
+	}{
+		{"a hint that says name", quotedConfig,
+			`api: policy: invalid rules: no-admin: resource "/private/**" matches no request as written: "*" stands for one whole segment, or the name in *.pdf`, 6},
+		{"an entity type", "log_level: info\npii:\n  entities: [EMAIL]\n" + editorConfig[len("# payments sidecar: fronts the billing API\nlog_level: info\n"):],
+			"pii section: alcatraz: unknown entity type(s) in entities: EMAIL", 3},
+	} {
+		if p := findProblem([]byte(tc.text), true, errors.New(tc.err)); p.line != tc.line {
+			t.Errorf("%s: line %d, want %d", tc.name, p.line, tc.line)
+		}
+	}
+	text := strings.TrimSuffix(jsonConfig, "}\n")
+	_, err := loadJSON([]byte(text))
+	if p := findProblem([]byte(text), false, err); p.line != 10 {
+		t.Errorf("%v: line %d, want 10, the last with text", err, p.line)
 	}
 }
 

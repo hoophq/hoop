@@ -2,6 +2,7 @@ package sidecartui
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -64,10 +65,11 @@ type Options struct {
 	// configuration, and e opens it in the editor. "" hides the key.
 	ConfigPath string
 	// CheckConfig checks a config text the way the boot loads the file,
-	// TLS files included, and returns the boot's one-line summary. The CLI
-	// injects it, as it does FirstRunOptions.Validate. Required with
-	// ConfigPath: the editor writes nothing it has not checked.
-	CheckConfig func(text []byte) (string, error)
+	// TLS files included, and returns when ctx ends. The text is a draft
+	// and this process serves traffic, so the CLI runs CheckDraft in a
+	// process of its own. Required with ConfigPath: the editor writes
+	// nothing it has not checked.
+	CheckConfig func(ctx context.Context, d Draft) Verdict
 }
 
 // Run starts the daemon through run and presents its output in format f.
@@ -336,7 +338,7 @@ func runTUI(opts Options, run func() error) error {
 	m.localApprovals = opts.LocalApprovals
 	m.st.System.PlaneOwnsConfig = opts.PlaneOwnsConfig
 	if opts.ConfigPath != "" {
-		m.configPath, m.check = opts.ConfigPath, &configCheck{run: opts.CheckConfig}
+		m.configPath, m.check = opts.ConfigPath, opts.CheckConfig
 	}
 	if opts.Demo != nil {
 		// The demo opens on its guide: a person who just booted it has

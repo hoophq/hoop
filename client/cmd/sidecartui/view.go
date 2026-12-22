@@ -55,7 +55,10 @@ func (m model) render() string {
 	case m.modal != "":
 		content = m.approvalView(cw, h)
 	case m.editErr != "":
-		content = m.editErrView(cw, h)
+		content = noticeView("Could not open the config file", m.editErr, "Any key closes this.", cw, h)
+	case m.editFailed != "":
+		content = noticeView("The config editor failed and closed", "The sidecar keeps serving. Edits you did not save are lost. "+
+			"The Logs section has the details: "+m.editFailed, "esc closes this. Other keys do nothing.", cw, h)
 	default:
 		content = m.content(cw, h)
 	}
@@ -332,16 +335,17 @@ func (m model) confirmView(w, h int) string {
 	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, box)
 }
 
-// editErrView says why e could not open the config file, or why the editor
-// closed, wrapped and never cut: the path is the person's. Any key closes it.
-func (m model) editErrView(w, h int) string {
+// noticeView is a box over the content: what went wrong with the config
+// editor, wrapped and never cut (a path in it is the person's), and the keys
+// that close it.
+func noticeView(title, text, keys string, w, h int) string {
 	bw := min(max(w-4, 30), 72)
 	body := []string{
-		stDanger.Bold(true).Render("! " + m.editErrTitle),
+		stDanger.Bold(true).Render("! " + title),
 		"",
-		lipgloss.NewStyle().Width(bw - 4).Inherit(stText).Render(m.editErr),
+		lipgloss.NewStyle().Width(bw - 4).Inherit(stText).Render(text),
 		"",
-		stFaint.Render("Any key closes this."),
+		stFaint.Render(keys),
 	}
 	box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colDanger).
 		Padding(0, 1).Width(bw).Render(strings.Join(body, "\n"))

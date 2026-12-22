@@ -1,6 +1,7 @@
 package sidecartui
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -49,6 +50,9 @@ func (c *yamlCheck) run(text []byte) (string, error) {
 	return strconv.Itoa(len(cfg.Listeners)) + " listener", nil
 }
 
+// check is Options.CheckConfig as the CLI builds it, in this process.
+func (c *yamlCheck) check(_ context.Context, d Draft) Verdict { return CheckDraft(d, c.run) }
+
 // editModel is a dashboard for a sidecar that runs from path with no control
 // plane.
 func editModel(t *testing.T, path string) (model, *yamlCheck) {
@@ -57,7 +61,7 @@ func editModel(t *testing.T, path string) (model, *yamlCheck) {
 	m := newModel("dev", nil, func() time.Time { return now }, nil)
 	m.width, m.height = 160, 40
 	c := &yamlCheck{}
-	m.configPath, m.check = path, &configCheck{run: c.run}
+	m.configPath, m.check = path, c.check
 	return m, c
 }
 

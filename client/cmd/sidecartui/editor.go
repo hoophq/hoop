@@ -2,6 +2,7 @@ package sidecartui
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -29,50 +29,38 @@ import (
 // The check is the boot's, so it is not run on every key.
 const editSettle = 300 * time.Millisecond
 
+// checkFunc is Options.CheckConfig. It returns when ctx ends.
+type checkFunc func(ctx context.Context, d Draft) Verdict
+
 // Messages the editor sends itself.
 type (
 	// editDueMsg: the text of generation gen has settled.
 	editDueMsg struct{ gen int }
-	// editCheckedMsg is the check of the text of generation gen: the
-	// summary of a text it passed, or its first problem.
+	// editCheckedMsg is the check of text, the text of generation gen.
 	editCheckedMsg struct {
-		// of is the editor that asked: the answer of a slow check can come
-		// after its editor closed and another opened.
-		of      *editor
+		editRun
 		gen     int
-		summary string
-		prob    *problem
-		// parsed is the text when the parser took it, nil when not.
-		parsed []byte
+		text    []byte
+		verdict Verdict
 	}
 	// editSavedMsg is what a ctrl+s did.
-	editSavedMsg saveResult
-	// editFailedMsg is the panic guardCmd caught in what of started.
+	editSavedMsg struct {
+		editRun
+		saveResult
+	}
+	// editFailedMsg is the panic guardCmd caught in what an editor started.
 	editFailedMsg struct {
 		of  *editor
 		err string
 	}
 )
 
-// configCheck runs the injected check one call at a time: the check builds
-// what a boot builds, and two at once in one process would race over it.
-type configCheck struct {
-	mu  sync.Mutex
-	run func(text []byte) (string, error)
-}
-
-// check reports a panic in the boot's check as a problem of the text: the
-// text is a draft, and the process that checks it serves traffic.
-func (c *configCheck) check(text []byte) (summary string, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	defer func() {
-		if r := recover(); r != nil {
-			logPanic("the config check failed on the text in the editor", r)
-			summary, err = "", fmt.Errorf("the check failed on this text: %v", r)
-		}
-	}()
-	return c.run(text)
+// editRun names the check or save a message answers: the editor that started
+// it and its number there. The answer to any but the last one of the open
+// editor is dropped.
+type editRun struct {
+	of *editor
+	n  int
 }
 
 // logPanic writes a recovered panic to the daemon's own log, where the saved
@@ -85,7 +73,7 @@ type editor struct {
 	path  string
 	yaml  bool
 	buf   *textBuf
-	check *configCheck
+	check checkFunc
 	// write replaces the file with the text: writeConfigFile.
 	write func(path string, text []byte) error
 	// base is what the file held when the editor opened it or last wrote
@@ -102,9 +90,13 @@ type editor struct {
 	modified    bool
 	modifiedGen int
 
-	// checking: a check runs; again: the text settled while it ran, so
-	// another follows it.
-	checking, again bool
+	// run is the last check or save started, and stop ends it: a check of a
+	// text that has changed again is of no use, and one that never ends must
+	// not hold the next one or the keys.
+	run  editRun
+	stop context.CancelFunc
+	// checking: a check runs, and no save.
+	checking bool
 	// checkedGen is the generation prob and summary are about, -1 for
 	// none yet.
 	checkedGen int
@@ -187,7 +179,7 @@ func readConfigFile(path string) ([]byte, error) {
 
 // newEditor reads the config file. A file that is not UTF-8 is refused:
 // each bad byte would come back as U+FFFD and the save would change it.
-func newEditor(path string, check *configCheck) (*editor, error) {
+func newEditor(path string, check checkFunc) (*editor, error) {
 	data, err := readConfigFile(path)
 	if err != nil {
 		return nil, err
@@ -228,71 +220,84 @@ func (e *editor) changed() tea.Cmd {
 	return tea.Tick(editSettle, func(time.Time) tea.Msg { return editDueMsg{gen: gen} })
 }
 
+// begin ends the check that runs, if any, and numbers the next one.
+func (e *editor) begin() (context.Context, editRun) {
+	e.cancel()
+	var ctx context.Context
+	ctx, e.stop = context.WithCancel(context.Background())
+	e.run = editRun{of: e, n: e.run.n + 1}
+	return ctx, e.run
+}
+
+// cancel ends the check that runs, also the one a save waits for. It is
+// called when the editor closes too.
+func (e *editor) cancel() {
+	if e.stop != nil {
+		e.stop()
+	}
+}
+
+func (e *editor) draft() Draft {
+	return Draft{Text: []byte(e.buf.String()), Good: e.good, YAML: e.yaml}
+}
+
 // startCheck checks the current text off the UI goroutine.
 func (e *editor) startCheck() tea.Cmd {
-	e.checking, e.again = true, false
-	gen, text, good, c, yamlText := e.gen, []byte(e.buf.String()), e.good, e.check, e.yaml
+	ctx, run := e.begin()
+	e.checking = true
+	gen, d, check := e.gen, e.draft(), e.check
 	return e.guardCmd(func() tea.Msg {
-		s, err := c.check(text)
-		if err == nil {
-			return editCheckedMsg{of: e, gen: gen, summary: s, parsed: text}
-		}
-		p := editedProblem(text, good, yamlText, err)
-		msg := editCheckedMsg{of: e, gen: gen, prob: &p}
-		if !unparsed(err) {
-			msg.parsed = text
-		}
-		return msg
+		return editCheckedMsg{editRun: run, gen: gen, text: d.Text, verdict: check(ctx, d)}
 	})
 }
 
 // due is a settle tick: a check of the text, unless a newer change already
-// asked for one, or one runs (it is checked again once that one ends).
+// asked for one. A save checks the text itself.
 func (e *editor) due(msg editDueMsg) tea.Cmd {
-	if msg.gen != e.gen {
-		return nil
-	}
-	if e.checking {
-		e.again = true
+	if msg.gen != e.gen || e.saving {
 		return nil
 	}
 	return e.startCheck()
 }
 
 func (e *editor) checked(msg editCheckedMsg) tea.Cmd {
-	if msg.of != e {
+	if msg.editRun != e.run {
 		return nil
 	}
 	e.checking = false
-	if msg.parsed != nil {
-		e.good = msg.parsed
-	}
-	if msg.gen == e.gen {
-		e.checkedGen, e.summary, e.prob = msg.gen, msg.summary, msg.prob
-	}
-	if e.again && e.checkedGen != e.gen {
-		return e.startCheck()
-	}
-	e.again = false
+	e.judged(msg.gen, msg.text, msg.verdict)
 	return nil
+}
+
+// judged shows a check's answer about text, the text of generation gen.
+func (e *editor) judged(gen int, text []byte, v Verdict) {
+	if v.Parsed {
+		e.good = text
+	}
+	if gen == e.gen {
+		e.checkedGen, e.summary, e.prob = gen, v.Summary, v.problem()
+	}
 }
 
 // current is whether the shown check is about the text on screen.
 func (e *editor) current() bool { return e.checkedGen == e.gen && !e.checking }
 
 // save checks the text and writes it, off the UI goroutine. Keys wait until
-// it answers, so the text saved is the text on screen.
+// it answers, so the text saved is the text on screen; esc ends its check.
 func (e *editor) save() tea.Cmd {
-	if e.saving {
+	d := e.draft()
+	if len(d.Text) > maxEditBytes {
+		e.note, e.noteDanger = "Not saved, nothing written: the text is larger than 1 MiB, the most the editor holds.", true
 		return nil
 	}
-	e.saving = true
+	ctx, run := e.begin()
+	e.checking, e.saving = false, true
 	e.note, e.noteDanger, e.await = "", false, false
-	path, text, base, good, yamlText, c, gen, write := e.path, []byte(e.buf.String()), e.base, e.good, e.yaml, e.check, e.gen, e.write
+	path, base, check, gen, write := e.path, e.base, e.check, e.gen, e.write
 	return e.guardCmd(func() tea.Msg {
-		r := saveConfig(path, text, base, good, yamlText, c, write)
+		r := saveConfig(ctx, path, d, base, check, write)
 		r.gen = gen
-		return editSavedMsg(r)
+		return editSavedMsg{editRun: run, saveResult: r}
 	})
 }
 
@@ -301,6 +306,8 @@ type saveKind int
 const (
 	// saveRefused: the check found a problem; nothing was written.
 	saveRefused saveKind = iota
+	// saveStopped: esc ended the check; nothing was written.
+	saveStopped
 	// saveConflict: the file changed on disk since it was read.
 	saveConflict
 	// saveWritten: the file holds the text.
@@ -315,12 +322,11 @@ type saveResult struct {
 	kind saveKind
 	gen  int
 	text []byte
-	prob *problem
+	// verdict is the check's answer; a text it did not pass is not written.
+	verdict Verdict
 	// disk is the file as found, for a conflict; gone when it is not there.
 	disk []byte
 	gone bool
-	// summary is the check's line for a text it passed.
-	summary string
 	// written is the path written; fileErr why the file could not be, and
 	// besideErr why <file>.new could not be either.
 	written            string
@@ -330,15 +336,17 @@ type saveResult struct {
 // saveConfig is ctrl+s: the check on this exact text, then the file must
 // still hold base, then one rename replaces it. A file that cannot be
 // written gets the text beside it as <file>.new instead.
-func saveConfig(path string, text, base, good []byte, yamlText bool, c *configCheck, write func(string, []byte) error) saveResult {
-	r := saveResult{text: text}
-	summary, err := c.check(text)
-	if err != nil {
-		p := editedProblem(text, good, yamlText, err)
-		r.kind, r.prob = saveRefused, &p
+func saveConfig(ctx context.Context, path string, d Draft, base []byte, check checkFunc, write func(string, []byte) error) saveResult {
+	text := d.Text
+	r := saveResult{text: text, verdict: check(ctx, d)}
+	if ctx.Err() != nil {
+		r.kind = saveStopped
 		return r
 	}
-	r.summary = summary
+	if !r.verdict.OK {
+		r.kind = saveRefused
+		return r
+	}
 	disk, err := readConfigFile(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -393,11 +401,21 @@ func writeConfigFile(path string, text []byte) error {
 
 // saved applies a save's outcome to the editor.
 func (e *editor) saved(r editSavedMsg) tea.Cmd {
+	if r.editRun != e.run {
+		return nil
+	}
 	e.saving = false
+	if r.kind == saveStopped {
+		e.note, e.noteDanger = "Not saved, nothing written: you stopped the check.", true
+		if e.checkedGen != e.gen {
+			return e.startCheck()
+		}
+		return nil
+	}
+	e.judged(r.gen, r.text, r.verdict)
 	name := e.path
 	switch r.kind {
 	case saveRefused:
-		e.checkedGen, e.prob, e.summary = r.gen, r.prob, ""
 		e.note, e.noteDanger = "Not saved, nothing written.", true
 	case saveConflict:
 		e.conflict = &conflict{disk: r.disk, gone: r.gone}
@@ -407,14 +425,11 @@ func (e *editor) saved(r editSavedMsg) tea.Cmd {
 		}
 	case saveWritten:
 		e.setBase(r.text)
-		e.checkedGen, e.prob, e.summary = r.gen, nil, r.summary
 		e.note, e.await = "Saved "+name+". The sidecar reads its file every 10 seconds and applies what changed.", true
 	case saveBeside:
-		e.checkedGen, e.prob, e.summary = r.gen, nil, r.summary
 		e.note, e.noteDanger = fmt.Sprintf("Could not write %s: %s. Saved your text to %s; apply it where the file comes from.",
 			name, errReason(r.fileErr), r.written), true
 	case saveNothing:
-		e.checkedGen, e.prob, e.summary = r.gen, nil, r.summary
 		e.note, e.noteDanger = fmt.Sprintf("Nothing written. %s: %s. %s.new: %s. Your text stays here.",
 			name, errReason(r.fileErr), name, errReason(r.besideErr)), true
 	}
@@ -506,6 +521,9 @@ func (e *editor) key(k tea.KeyPressMsg, h int) (cmd tea.Cmd, done bool) {
 		return nil, false
 	}
 	if e.saving {
+		if k.String() == "esc" {
+			e.cancel()
+		}
 		return nil, false
 	}
 	b := e.buf

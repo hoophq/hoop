@@ -1,0 +1,287 @@
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"io/fs"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime/debug"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hoophq/hoop/client/cmd/sidecartui"
+	"github.com/hoophq/hoop/sidecar/daemon"
+)
+
+// checkChildEnv makes this test binary the check's process.
+const checkChildEnv = "HOOP_TEST_SIDECAR_CHECK"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(checkChildEnv) != "" {
+		if err := sidecarCheckCmd.RunE(sidecarCheckCmd, nil); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// useCheckProcess runs each check in this test binary, as the CLI runs it in
+// its own.
+func useCheckProcess(t *testing.T) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(daemon.ControlPlaneURLEnv, "")
+	t.Setenv("HOOP_LICENSE", "")
+	prev := sidecarCheckProcess
+	sidecarCheckProcess = func(ctx context.Context) (*exec.Cmd, error) {
+		cmd := exec.CommandContext(ctx, exe)
+		cmd.Env = append(os.Environ(), checkChildEnv+"=1")
+		return cmd, nil
+	}
+	t.Cleanup(func() { sidecarCheckProcess = prev })
+}
+
+const editCheckConfig = `# notes stay
+listeners:
+  - name: api
+    protocol: http
+    listen: 127.0.0.1:0
+    upstream: 127.0.0.1:1
+`
+
+func yamlDraft(text string) sidecartui.Draft {
+	return sidecartui.Draft{Text: []byte(text), YAML: true}
+}
+
+// The config editor's check is the boot's: it passes what the boot passes,
+// refuses a TLS file the host does not have, and writes the text nowhere.
+func TestTheEditorCheckIsTheBootCheck(t *testing.T) {
+	useCheckProcess(t)
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	path := filepath.Join(t.TempDir(), "sidecar.yaml")
+	check := checkSidecarDraft(path)
+
+	v := check(t.Context(), yamlDraft(editCheckConfig))
+	if !v.OK || !v.Parsed || !strings.HasPrefix(v.Summary, "1 listener · limits: ") {
+		t.Fatalf("verdict = %+v", v)
+	}
+
+	missing := filepath.Join(t.TempDir(), "absent.crt")
+	v = check(t.Context(), yamlDraft(editCheckConfig+"    downstream_tls:\n      cert_file: "+missing+"\n      key_file: "+missing+"\n"))
+	if v.OK || !strings.Contains(v.Problem, missing) || v.Line != 8 || !v.Parsed {
+		t.Fatalf("a missing TLS file: %+v", v)
+	}
+
+	broken := strings.Replace(editCheckConfig, "protocol: http", "protocol http", 1)
+	v = check(t.Context(), sidecartui.Draft{Text: []byte(broken), Good: []byte(editCheckConfig), YAML: true})
+	if v.OK || v.Parsed || v.Line != 4 {
+		t.Errorf("a YAML slip on line 4: %+v", v)
+	}
+
+	v = checkSidecarDraft("sidecar.json")(t.Context(), sidecartui.Draft{Text: []byte(`{"listeners": [}`)})
+	if v.OK || v.Parsed || v.Line != 1 {
+		t.Errorf("a JSON slip: %+v", v)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("the check wrote the file it checks")
+	}
+	// The text can hold credentials, and a check can be killed at any time.
+	_ = filepath.WalkDir(tmp, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			t.Errorf("the check wrote %s", p)
+		}
+		return nil
+	})
+}
+
+// hungryText is a log pasted into the config: each line repeats the key of
+// the others, and yaml.v3 keeps one error for each pair, gigabytes here.
+var hungryText = strings.Repeat("INFO: 2026-12-22 request 1 GET /a/b/c 200 in 12ms\n", 10_000)
+
+// The text a person pastes must not take the sidecar's memory: the check
+// stops at its own limit and says so.
+func TestAHungryTextStopsItsCheck(t *testing.T) {
+	useCheckProcess(t)
+	limitCheckMemory(t, 200<<20)
+	before := processMemory()
+	v := checkSidecarDraft("sidecar.yaml")(t.Context(), yamlDraft(hungryText))
+	if v.OK || !strings.Contains(v.Problem, "this text takes more than") {
+		t.Errorf("verdict = %+v", v)
+	}
+	if grew := processMemory() - before; grew > 50<<20 {
+		t.Errorf("this process grew by %d MiB", grew>>20)
+	}
+}
+
+// One number can ask for gigabytes too: the analyzer's cache is made at the
+// size the text says.
+func TestALargeCacheStopsItsCheck(t *testing.T) {
+	useCheckProcess(t)
+	limitCheckMemory(t, 200<<20)
+	key := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(key, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	text := editCheckConfig + "    analyzer:\n      trigger: {operations: [delete]}\n      high: block\n" +
+		"analyzer:\n  provider: openai\n  model: m\n  endpoint: http://127.0.0.1:1/v1\n  credentials_file: " + key + "\n"
+	check := checkSidecarDraft("sidecar.yaml")
+	if v := check(t.Context(), yamlDraft(text+"  cache: {size: 4096, ttl_sec: 900}\n")); !v.OK {
+		t.Fatalf("an ordinary cache: %+v", v)
+	}
+	if v := check(t.Context(), yamlDraft(text+"  cache: {size: 67108864, ttl_sec: 900}\n")); v.OK || !strings.Contains(v.Problem, "this text takes more than") {
+		t.Errorf("verdict = %+v", v)
+	}
+}
+
+// A check that never ends (here a certificate that is a named pipe) ends with
+// its context, and so does its process.
+func TestAStoppedCheckEndsItsProcess(t *testing.T) {
+	useCheckProcess(t)
+	var child *exec.Cmd
+	start := sidecarCheckProcess
+	sidecarCheckProcess = func(ctx context.Context) (*exec.Cmd, error) {
+		cmd, err := start(ctx)
+		child = cmd
+		return cmd, err
+	}
+	pipe := filepath.Join(t.TempDir(), "tls.crt")
+	if err := mkfifo(pipe); err != nil {
+		t.Skip(err)
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stop()
+	begin := time.Now()
+	v := checkSidecarDraft("sidecar.yaml")(ctx, yamlDraft(editCheckConfig+"    downstream_tls:\n      cert_file: "+pipe+"\n      key_file: "+pipe+"\n"))
+	if took := time.Since(begin); took < 2*time.Second || took > 10*time.Second {
+		t.Errorf("the check took %v", took)
+	}
+	if v.OK || !strings.Contains(v.Problem, "stopped") {
+		t.Errorf("verdict = %+v", v)
+	}
+	if child.ProcessState == nil {
+		t.Error("the check's process still runs")
+	}
+}
+
+// A sidecar that is gone leaves no check behind: the check ends when its
+// stdin does.
+func TestACheckEndsWithItsSidecar(t *testing.T) {
+	useCheckProcess(t)
+	pipe := filepath.Join(t.TempDir(), "tls.crt")
+	if err := mkfifo(pipe); err != nil {
+		t.Skip(err)
+	}
+	text := editCheckConfig + "    downstream_tls:\n      cert_file: " + pipe + "\n      key_file: " + pipe + "\n"
+	cmd, err := sidecarCheckProcess(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(in).Encode(sidecarCheckRequest{Draft: yamlDraft(text), Path: "sidecar.yaml", Memory: sidecarCheckMemory}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		t.Fatalf("the check ended with its sidecar there: %v", err)
+	case <-time.After(time.Second):
+	}
+	_ = in.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Error("the check outlived its sidecar")
+	}
+}
+
+// A check that cannot run or dies is a problem, never a pass.
+func TestACheckWithNoVerdictIsAProblem(t *testing.T) {
+	useCheckProcess(t)
+	for name, tc := range map[string]struct {
+		cmd  []string
+		want string
+	}{
+		"no such program": {[]string{filepath.Join(t.TempDir(), "absent")}, "the check could not start"},
+		"it dies":         {[]string{"sh", "-c", "echo 'fatal error: out of memory' >&2; exit 2"}, "the check ended before it answered: exit status 2 (fatal error: out of memory)"},
+		"it says nothing": {[]string{"true"}, "the check "},
+	} {
+		sidecarCheckProcess = func(ctx context.Context) (*exec.Cmd, error) {
+			return exec.CommandContext(ctx, tc.cmd[0], tc.cmd[1:]...), nil
+		}
+		if v := checkSidecarDraft("sidecar.yaml")(t.Context(), yamlDraft(editCheckConfig)); v.OK || !strings.Contains(v.Problem, tc.want) {
+			t.Errorf("%s: %+v, want %q", name, v, tc.want)
+		}
+	}
+}
+
+func TestTheCheckFitsBesideTheSidecar(t *testing.T) {
+	const mib = 1 << 20
+	for _, tc := range []struct {
+		name        string
+		limit, used int64
+		want        int64
+	}{
+		{"no limit", math.MaxInt64, 400 * mib, 1024 * mib},
+		{"a 256Mi container", 230 * mib, 30 * mib, 150 * mib},
+		{"a large container", 8192 * mib, 100 * mib, 1024 * mib},
+		{"no room", 230 * mib, 200 * mib, 0},
+		{"over the limit", 230 * mib, 300 * mib, 0},
+	} {
+		got, err := sidecarCheckBudget(tc.limit, tc.used)
+		if got != tc.want || (err != nil) != (tc.want == 0) {
+			t.Errorf("%s: %d MiB, %v; want %d MiB", tc.name, got/mib, err, tc.want/mib)
+		}
+	}
+}
+
+func TestCappedBufferTakesEveryByte(t *testing.T) {
+	b := &cappedBuffer{max: 5}
+	for range 3 {
+		if n, err := io.WriteString(b, "abc"); n != 3 || err != nil {
+			t.Fatalf("Write = %d, %v", n, err)
+		}
+	}
+	if got := b.buf.String(); got != "abcab" {
+		t.Errorf("kept %q", got)
+	}
+}
+
+// The dashboard edits the file only when no control plane runs the process:
+// only then does the sidecar re-read its file on an edit.
+func TestTheEditorIsOfferedOnlyWithoutAControlPlane(t *testing.T) {
+	if path, check := sidecarEditTarget("https://plane.example", "sidecar.yaml"); path != "" || check != nil {
+		t.Errorf("under a control plane the editor got %q", path)
+	}
+	if path, check := sidecarEditTarget("", ""); path != "" || check != nil {
+		t.Errorf("with no config file the editor got %q", path)
+	}
+	if path, check := sidecarEditTarget("", "sidecar.yaml"); path != "sidecar.yaml" || check == nil {
+		t.Errorf("standalone with a file: path %q, check set %v", path, check != nil)
+	}
+}
+
+// limitCheckMemory gives the check about n bytes, through the limit the
+// daemon sets from its container's.
+func limitCheckMemory(t *testing.T, n int64) {
+	t.Helper()
+	prev := debug.SetMemoryLimit(processMemory() + n/3*4)
+	t.Cleanup(func() { debug.SetMemoryLimit(prev) })
+}

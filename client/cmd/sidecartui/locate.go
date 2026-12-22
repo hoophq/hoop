@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -65,12 +66,18 @@ func editedProblem(text, good []byte, yamlText bool, err error) problem {
 // anchor breaks it, and the alias is the line to show.
 func unparsed(err error) bool {
 	var se *json.SyntaxError
-	if errors.As(err, &se) {
+	if errors.As(err, &se) || jsonEnded(err) {
 		return true
 	}
 	s := err.Error()
 	return strings.Contains(s, "parse yaml: yaml: ") && !strings.Contains(s, "unmarshal errors:") &&
 		!unknownAnchor.MatchString(s)
+}
+
+// jsonEnded is whether a JSON text ended before its value did, which the
+// decoder reports with no offset.
+func jsonEnded(err error) bool {
+	return errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
 }
 
 // intoEdit is line, moved to the nearest line of text that differs from good.
@@ -123,6 +130,9 @@ var (
 	unknownAnchor = regexp.MustCompile(`unknown anchor '([^']+)' referenced`)
 	// listenerIndex is how a listener with no name is named in a problem.
 	listenerIndex = regexp.MustCompile(`listener\[(\d+)\]`)
+	// allCaps is a word that names a value of the text, as an entity type
+	// does (EMAIL), and is not the message's prose.
+	allCaps = regexp.MustCompile(`^[A-Z][A-Z0-9]{2,}$`)
 	// token is a quoted string or a run of the characters a key path, a
 	// file path or an address is made of.
 	token = regexp.MustCompile(`"([^"]+)"|([A-Za-z0-9_./\-\[\]:@]+)`)
@@ -181,6 +191,9 @@ func problemLine(text []byte, yamlText bool, msg string, err error) int {
 		if errors.As(err, &se) {
 			return lineAt(raw, se.Offset-1)
 		}
+		if jsonEnded(err) {
+			return lineAt(raw, int64(len(bytes.TrimSpace(raw)))-1)
+		}
 		var te *json.UnmarshalTypeError
 		if errors.As(err, &te) {
 			return lineAt(raw, te.Offset-1)
@@ -194,7 +207,7 @@ func problemLine(text []byte, yamlText bool, msg string, err error) int {
 	// A message narrows from left to right ("pg: downstream_tls keypair:
 	// open ./certs/pg.crt"), so the last token found in the text is the
 	// line: here the certificate's, not the TLS block's.
-	found := 0
+	found, weak := 0, 0
 	for _, m := range token.FindAllStringSubmatch(msg, -1) {
 		quoted := m[1] != ""
 		tok := m[1]
@@ -205,7 +218,7 @@ func problemLine(text []byte, yamlText bool, msg string, err error) int {
 			continue
 		}
 		pathLike := quoted || strings.ContainsAny(tok, "_.[")
-		valueLike := quoted || strings.ContainsAny(tok, "/:.@")
+		valueLike := quoted || strings.ContainsAny(tok, "/:.@") || allCaps.MatchString(tok)
 		// Inside a named listener a plain word is worth a look: "pg:
 		// upstream is required" is about pg's upstream. It is looked for
 		// in that listener only: another listener's key of the same name
@@ -218,9 +231,18 @@ func problemLine(text []byte, yamlText bool, msg string, err error) int {
 		if line == 0 && (valueLike || word) {
 			line = idx.valueLine(tok, scope, valueLike)
 		}
-		if line > 0 {
+		switch {
+		case line == 0:
+		case pathLike || valueLike:
 			found = line
+		default:
+			weak = line
 		}
+	}
+	// A plain word can be the message's own ("the name in *.pdf"), so it
+	// counts only when nothing the message quotes is in the text.
+	if found == 0 {
+		found = weak
 	}
 	if found > 0 {
 		return found

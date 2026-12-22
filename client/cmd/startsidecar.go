@@ -600,10 +600,15 @@ func prepareSidecarDemo(path string) error {
 	if err != nil {
 		return nil
 	}
+	return prepareSidecarDemoText(data)
+}
+
+// prepareSidecarDemoText is prepareSidecarDemo for the YAML text of a config.
+func prepareSidecarDemoText(data []byte) error {
 	if _, ok, err := configyaml.ExtensionValue(data, configyaml.DemoPostgresKey); err != nil || !ok {
 		return nil
 	}
-	_, err = sidecardemo.EnsureCA()
+	_, err := sidecardemo.EnsureCA()
 	return err
 }
 
@@ -1032,13 +1037,31 @@ func checkControlPlane(planeURL, token string) (*daemon.Config, error) {
 // and a terminal reviewer is attached, as the dashboard attaches one, so
 // require_review validates. Then the same Validate --validate runs.
 func validateSidecarConfig(path string) (string, error) {
-	if err := refusePlainPlane(path); err != nil {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read config: %w", err)
+	}
+	return validateSidecarText(path, text)
+}
+
+// validateSidecarText is validateSidecarConfig for text, which may not be in
+// path yet. path's extension picks the parser.
+func validateSidecarText(path string, text []byte) (string, error) {
+	load := func(string) (*daemon.Config, error) {
+		if configyaml.IsYAML(path) {
+			return configyaml.LoadYAMLBytes(text)
+		}
+		return daemon.LoadConfigBytes(text)
+	}
+	if err := refusePlainPlaneFrom(load, path); err != nil {
 		return "", err
 	}
-	if err := prepareSidecarDemo(path); err != nil {
-		return "", err
+	if configyaml.IsYAML(path) {
+		if err := prepareSidecarDemoText(text); err != nil {
+			return "", err
+		}
 	}
-	cfg, det, err := daemon.SetupWith(path, configyaml.Load, buildSidecarPlugin,
+	cfg, det, err := daemon.SetupWith(path, load, buildSidecarPlugin,
 		daemon.WithLicense(sidecarLicenseFlag),
 		daemon.WithEntrypoint(analytics.EntrypointCLI),
 		daemon.WithLocalReviewer(sidecartui.NewReviewer().For),
@@ -1059,65 +1082,14 @@ func validateSidecarConfig(path string) (string, error) {
 	return fmt.Sprintf("%d %s · %s", len(lanes), noun, daemon.LimitsSummary(cfg.Licensing())), nil
 }
 
-// sidecarEditTarget is the file the dashboard edits (e) and the check its
-// text gets, or "" and nil for no editor. Only a process with no control
-// plane re-reads its file on an edit; under a plane, a file in disk mode is
-// read again only when the plane answers, so a save would not apply as a
-// file edit does.
-func sidecarEditTarget(plane, configPath string) (string, func([]byte) (string, error)) {
-	if plane != "" || configPath == "" {
-		return "", nil
-	}
-	return configPath, checkSidecarConfigText(configPath)
-}
-
-// checkSidecarConfigText is the config editor's check: validateSidecarConfig,
-// the check the first-run screen and the boot run, on text not saved yet. The
-// text goes to a temporary file with the config's extension, which picks the
-// parser; a relative path in it resolves against the working directory, as at
-// boot. The check runs inside the running sidecar, and SetupWith installs the
-// process logger for the level the text asks, so the logger in use is put
-// back after it.
-func checkSidecarConfigText(path string) func([]byte) (string, error) {
-	return func(text []byte) (string, error) {
-		f, err := os.CreateTemp("", "hoop-sidecar-check-*"+filepath.Ext(path))
-		if err != nil {
-			return "", fmt.Errorf("the check could not write its temporary copy: %w", err)
-		}
-		name := f.Name()
-		defer os.Remove(name)
-		if _, err := f.Write(text); err != nil {
-			_ = f.Close()
-			return "", fmt.Errorf("the check could not write its temporary copy: %w", err)
-		}
-		if err := f.Close(); err != nil {
-			return "", fmt.Errorf("the check could not write its temporary copy: %w", err)
-		}
-		defer slog.SetDefault(slog.Default())
-		summary, err := validateSidecarConfig(name)
-		if err != nil {
-			return "", renamedError{err: err, from: name, to: path}
-		}
-		return summary, nil
-	}
-}
-
-// renamedError is err with one path in its message read as another: the
-// editor's check reads a temporary copy, and the person edits the file.
-type renamedError struct {
-	err      error
-	from, to string
-}
-
-func (e renamedError) Error() string { return strings.ReplaceAll(e.err.Error(), e.from, e.to) }
-func (e renamedError) Unwrap() error { return e.err }
-
 // refusePlainPlane refuses a file whose control_plane_url would send the
 // sidecar token in the clear. The first-run screen lists every config in
 // the folder, and checking one runs the handshake: a file in a cloned
 // repository must not take a token exported in this shell.
-func refusePlainPlane(path string) error {
-	cfg, err := configyaml.Load(path)
+func refusePlainPlane(path string) error { return refusePlainPlaneFrom(configyaml.Load, path) }
+
+func refusePlainPlaneFrom(load daemon.Loader, path string) error {
+	cfg, err := load(path)
 	if err != nil || cfg.ControlPlaneURL == "" {
 		return nil // SetupWith reports a file it cannot load
 	}

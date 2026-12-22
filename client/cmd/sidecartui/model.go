@@ -130,12 +130,12 @@ type model struct {
 	// plane; e opens it in the editor. "" hides the key. check is the
 	// boot's check the editor runs on its text.
 	configPath string
-	check      *configCheck
-	// edit is the open config editor, nil when closed; editErr says, under
-	// editErrTitle, why the last e could not open the file or why the
-	// editor closed.
-	edit                  *editor
-	editErrTitle, editErr string
+	check      checkFunc
+	// edit is the open config editor, nil when closed; editErr says why the
+	// last e could not open the file, and editFailed is the panic that
+	// closed the editor. Both are "" for none.
+	edit                *editor
+	editErr, editFailed string
 }
 
 // reviewsURL is where the control plane shows the approval requests this
@@ -282,9 +282,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// Why e could not open the file stays until the next key, which
-	// closes it and does nothing else.
+	// closes it and does nothing else; ctrl+c still asks to stop.
 	if m.editErr != "" {
 		m.editErr = ""
+		if k.String() != "ctrl+c" {
+			return m, nil
+		}
+	}
+	// The person may still be typing a config when the editor fails, and
+	// here q and y stop the sidecar: only esc goes on, and ctrl+c.
+	if m.editFailed != "" && !m.confirmQuit {
+		switch k.String() {
+		case "esc":
+			m.editFailed = ""
+		case "ctrl+c":
+			return m.quit()
+		}
 		return m, nil
 	}
 	if m.confirmQuit {
@@ -449,7 +462,7 @@ func (m model) openEditor() (tea.Model, tea.Cmd) {
 	}
 	e, err := newEditor(m.configPath, m.check)
 	if err != nil {
-		m.editErrTitle, m.editErr = "Could not open the config file", m.configPath+": "+errReason(err)
+		m.editErr = m.configPath + ": " + errReason(err)
 		return m, nil
 	}
 	m.edit, m.editErr = e, ""
@@ -472,9 +485,8 @@ func (m model) closeFailedEdit() model {
 	if m.edit == nil || m.edit.failed == "" {
 		return m
 	}
-	m.editErrTitle = "The config editor failed and closed"
-	m.editErr = "The sidecar keeps serving. Edits you did not save are lost; " + m.edit.path +
-		" holds what it held. The Logs section has the details: " + m.edit.failed
+	m.editFailed = m.edit.failed
+	m.edit.cancel()
 	m.edit = nil
 	return m
 }
@@ -491,6 +503,7 @@ func (m model) editKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return cmd
 	})
 	if done {
+		m.edit.cancel()
 		m.edit = nil
 		return m, cmd
 	}

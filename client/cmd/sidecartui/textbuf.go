@@ -1,6 +1,7 @@
 package sidecartui
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -72,19 +73,21 @@ func (b *textBuf) line() []rune { return b.lines[b.row] }
 func (b *textBuf) insert(s string) {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
-	for i, part := range strings.Split(s, "\n") {
-		if i > 0 {
-			b.splitLine("")
-		}
-		rs := []rune(part)
-		l := b.line()
-		nl := make([]rune, 0, len(l)+len(rs))
-		nl = append(nl, l[:b.col]...)
-		nl = append(nl, rs...)
-		nl = append(nl, l[b.col:]...)
-		b.lines[b.row] = nl
-		b.col += len(rs)
+	parts := strings.Split(s, "\n")
+	l := b.line()
+	head, tail := l[:b.col], l[b.col:]
+	// All the new lines at once: one at a time, each would move every line
+	// under it, and a long paste would freeze the screen.
+	lines := make([][]rune, len(parts))
+	for i, part := range parts {
+		lines[i] = []rune(part)
 	}
+	last := len(lines) - 1
+	lines[0] = slices.Concat(head, lines[0])
+	b.col = len(lines[last])
+	lines[last] = slices.Concat(lines[last], tail)
+	b.lines = slices.Concat(b.lines[:b.row], lines, b.lines[b.row+1:])
+	b.row += last
 	b.want = b.col
 }
 
