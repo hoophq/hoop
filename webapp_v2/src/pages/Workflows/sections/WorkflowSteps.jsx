@@ -44,7 +44,7 @@ function StepDetails({ id, session, detail, onOpenSession }) {
         <SimpleTable>
           <SimpleTable.Tbody>
             <SimpleTable.Tr>
-              <SimpleTable.Th>Created by</SimpleTable.Th>
+              <SimpleTable.Th w="25%">Created by</SimpleTable.Th>
               <SimpleTable.Td>
                 <Group gap="xs">
                   {full.user_name || full.user || '—'}
@@ -86,16 +86,18 @@ function StepDetails({ id, session, detail, onOpenSession }) {
 
   return (
     <Table.Panel id={id}>
-      <Stack gap="md" align="flex-start">
+      <Stack gap="md">
         {content}
-        <Button
-          variant="secondary"
-          size="sm"
-          leftSection={<ArrowUpRight size={16} />}
-          onClick={() => onOpenSession(detail?.status === 'ready' ? detail.data : session)}
-        >
-          Open full Session
-        </Button>
+        <Group>
+          <Button
+            variant="outline-gray"
+            size="sm"
+            leftSection={<ArrowUpRight size={16} />}
+            onClick={() => onOpenSession(detail?.status === 'ready' ? detail.data : session)}
+          >
+            Open full Session
+          </Button>
+        </Group>
       </Stack>
     </Table.Panel>
   )
