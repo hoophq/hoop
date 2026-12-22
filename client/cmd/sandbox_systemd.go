@@ -22,6 +22,7 @@ import (
 // with lingering on, so they start at boot without a login and that account
 // manages them without root.
 const (
+	sandboxUnitFrontDoor  = "hoop-sandbox-frontdoor"
 	sandboxUnitMiddleware = "hoop-sandbox-middleware"
 	sandboxUnitGateway    = "hoop-sandbox-gateway"
 	sandboxUnitSidecar    = "hoop-sandbox-sidecar"
@@ -73,6 +74,11 @@ func sandboxHostUnits(paths localSandboxPaths, cfg sandboxHostConfig, exe string
 	svc := func(u string) string { return u + ".service" }
 	units := []sandboxHostUnit{
 		{
+			Name:   sandboxUnitFrontDoor,
+			Text:   renderSandboxServiceUnit("Hoop sandbox host: developer endpoint", exe, []string{"sandbox", "host", "run", "frontdoor"}, nil, filepath.Join(paths.LogsDir, "frontdoor.log"), false),
+			Inputs: []string{paths.ServerCert, paths.ServerKey, paths.CACert, paths.ClientCert, paths.ClientKey, sandboxHostOIDCKeyPath(paths)},
+		},
+		{
 			Name:   sandboxUnitMiddleware,
 			Text:   renderSandboxServiceUnit("Hoop sandbox host: hoop-guard middleware", exe, []string{"sandbox", "host", "run", "middleware"}, nil, paths.MiddlewareLog, false),
 			Inputs: []string{paths.ServerCert, paths.ServerKey, paths.JWTPublicKey, paths.MiddlewareCfg},
@@ -80,7 +86,7 @@ func sandboxHostUnits(paths localSandboxPaths, cfg sandboxHostConfig, exe string
 		{
 			Name: sandboxUnitGateway,
 			Text: renderSandboxServiceUnit("Hoop sandbox host: OpenShell gateway", exe, []string{"sandbox", "host", "run", "gateway"},
-				[]string{svc(sandboxUnitMiddleware)}, paths.GatewayLog, false),
+				[]string{svc(sandboxUnitFrontDoor), svc(sandboxUnitMiddleware)}, paths.GatewayLog, false),
 			Inputs: []string{paths.GatewayTOML, paths.ServerCert, paths.ServerKey, paths.CACert, paths.JWTSigningKey, paths.JWTPublicKey, paths.JWTKid},
 		},
 		{
@@ -104,7 +110,7 @@ func sandboxHostUnits(paths localSandboxPaths, cfg sandboxHostConfig, exe string
 }
 
 func sandboxHostUnitNames(withSidecar bool) []string {
-	names := []string{sandboxUnitMiddleware, sandboxUnitGateway, sandboxUnitResume}
+	names := []string{sandboxUnitFrontDoor, sandboxUnitMiddleware, sandboxUnitGateway, sandboxUnitResume}
 	if withSidecar {
 		names = append(names, sandboxUnitSidecar)
 	}
@@ -270,6 +276,9 @@ func waitSandboxHostReady(ctx context.Context, paths localSandboxPaths, listener
 		log  string
 		ok   func(context.Context) bool
 	}{
+		{"front door", filepath.Join(paths.LogsDir, "frontdoor.log"), func(context.Context) bool {
+			return sandboxTCPOpen(fmt.Sprintf("127.0.0.1:%d", sandboxHostIssuerPort)) && sandboxTCPOpen(fmt.Sprintf("127.0.0.1:%d", sandboxLocalGatewayPort))
+		}},
 		{"hoop-guard middleware", paths.MiddlewareLog, localMiddlewareHealthy},
 		{"OpenShell gateway", paths.GatewayLog, func(ctx context.Context) bool { return localGatewayHealthy(ctx, sandboxHostGatewayName) }},
 	}

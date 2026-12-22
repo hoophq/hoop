@@ -36,29 +36,42 @@ import (
 
 const (
 	sandboxHostGatewayName      = "hoop-host"
-	sandboxHostWorkspace        = "default"
 	sandboxEnrollPrefix         = "hoopsbx1."
 	sandboxEnrollRequestPrefix  = "hoopreq1."
+	sandboxEnrollVersion        = 2
 	sandboxResourcePrefix       = "hoop-resource-"
 	sandboxGitHubProvider       = "hoop-github"
 	sandboxGitHubProfileID      = "hoop-github"
 	sandboxResourceHost         = defaultSandboxSidecarHost
 	sandboxHostConfigFile       = "host.json"
 	sandboxDefaultRemoteGateway = "hoop-remote"
+	sandboxHostListen           = "0.0.0.0:17671"
 )
 
-// sandboxHostConfig is what `hoop sandbox host init` remembers between runs,
-// so a re-run (after a reboot) needs no flags and enroll knows the address.
+// sandboxHostConfig is what `hoop sandbox host init` remembers between runs.
+// The systemd units read it at start, so they need no flags.
 type sandboxHostConfig struct {
-	Addresses     []string `json:"addresses"`
+	Addresses     []string `json:"addresses,omitempty"`
 	SidecarConfig string   `json:"sidecar_config,omitempty"`
 	// Profiles replaces the middleware's built-in profiles when set.
 	Profiles string `json:"profiles,omitempty"`
+	// Image is the sandbox image every developer gets.
+	Image string `json:"image,omitempty"`
+	// IAP is set when developers reach the host through a Google IAP TCP
+	// tunnel instead of a network address.
+	IAP *sandboxIAPTarget `json:"iap,omitempty"`
+}
+
+// sandboxIAPTarget names the VM that `gcloud compute start-iap-tunnel` opens.
+type sandboxIAPTarget struct {
+	Instance string `json:"instance"`
+	Zone     string `json:"zone"`
+	Project  string `json:"project"`
 }
 
 func hostSandboxStack(cfg sandboxHostConfig) sandboxStackSpec {
 	profiles := cfg.Profiles
-	return sandboxStackSpec{GatewayName: sandboxHostGatewayName, Dir: "host", BindAddress: "0.0.0.0", ServerNames: cfg.Addresses, Profiles: &profiles, Hosted: true}
+	return sandboxStackSpec{GatewayName: sandboxHostGatewayName, Dir: "host", BindAddress: "127.0.0.1", ServerNames: cfg.Addresses, Profiles: &profiles, Hosted: true}
 }
 
 var sandboxHostFlags = struct {
@@ -68,6 +81,10 @@ var sandboxHostFlags = struct {
 	Output        string
 	Image         string
 	Request       string
+	IAPInstance   string
+	IAPZone       string
+	IAPProject    string
+	Yes           bool
 }{}
 
 func newSandboxHostCmd() *cobra.Command {
@@ -76,30 +93,33 @@ func newSandboxHostCmd() *cobra.Command {
 		Short: "Run sandboxes on this Linux host for remote developers",
 		Long: `Turn a Linux host with Docker and systemd into a remote sandbox host.
 
-The host runs the OpenShell gateway, the Hoop middleware and, with
---sidecar-config, a Hoop Sidecar that holds database credentials. An admin
-sets every credential here. A developer's machine makes its own key and gets
-a client certificate from ` + "`hoop sandbox host enroll`" + `; it holds no credential.`,
-		Example: `  hoop sandbox host init --address sandbox.example.com
-  hoop sandbox init claude --gateway hoop-host --image hoophq/sandbox-claude:latest --auth anthropic=login
-  hoop sandbox host github
-  hoop sandbox host enroll alice --request hoopreq1.MIIB...`,
+The host runs the OpenShell gateway, the Hoop middleware, a front door that
+admits enrolled developers and, with --sidecar-config, a Hoop Sidecar that
+holds database credentials. Each developer gets a workspace only they can
+use, and signs in there with their own Claude account and GitHub token.`,
+		Example: `  hoop sandbox host init --image hoophq/sandbox-claude:local --iap-instance sandbox-vm --iap-zone us-central1-a --iap-project my-project
+  hoop sandbox host init --image hoophq/sandbox-claude:local --address sandbox.example.com
+  hoop sandbox host enroll alice --request hoopreq1.MIIB...
+  hoop sandbox host remove alice`,
 	}
 
 	initCmd := &cobra.Command{
 		Use:   "init",
 		Short: "Start the sandbox host services, or restart them with new settings",
 		Long: `Download OpenShell, create the host PKI, and install systemd user units for
-the OpenShell gateway (port 17671 on every interface), the Hoop middleware
-and the Hoop Sidecar. The units start at boot, restart after a crash, and
-restart sandboxes that a reboot stopped. They need lingering on for this
-account: sudo loginctl enable-linger <user>.
+the front door (port 17671 on every interface), the OpenShell gateway
+(loopback), the Hoop middleware and the Hoop Sidecar. The units start at boot,
+restart after a crash, and restart sandboxes that a reboot stopped. They need
+lingering on for this account: sudo loginctl enable-linger <user>.
 
 Safe to re-run: it reuses the PKI and the saved flags, and restarts only the
 services whose settings changed.
 
+Developers reach the host through a Google IAP TCP tunnel (--iap-instance,
+--iap-zone, --iap-project) or a network address (--address).
+
 --sidecar-config names a Hoop Sidecar config. Each listener must listen on
-127.0.0.1; it becomes a resource that every sandbox on this host can reach
+127.0.0.1; it becomes a resource that every developer's sandboxes can reach
 through OpenShell, from the client binary of its protocol only. A license or
 control plane token goes in ~/.hoop/sandbox/host/sidecar.env (HOOP_LICENSE=...);
 without one the sidecar runs the free plan.
@@ -112,41 +132,44 @@ masking of model traffic. It must define the profile ` + sandboxDLPProfile + `. 
 		RunE:         runSandboxHostInit,
 	}
 	initCmd.Flags().StringSliceVar(&sandboxHostFlags.Addresses, "address", nil, "DNS name or IP address developers use to reach this host (repeatable)")
+	initCmd.Flags().StringVar(&sandboxHostFlags.Image, "image", "", "Sandbox image for every developer, present on this host's Docker")
+	initCmd.Flags().StringVar(&sandboxHostFlags.IAPInstance, "iap-instance", "", "VM name developers open a Google IAP TCP tunnel to")
+	initCmd.Flags().StringVar(&sandboxHostFlags.IAPZone, "iap-zone", "", "Zone of the IAP VM")
+	initCmd.Flags().StringVar(&sandboxHostFlags.IAPProject, "iap-project", "", "Google Cloud project of the IAP VM")
 	initCmd.Flags().StringVar(&sandboxHostFlags.SidecarConfig, "sidecar-config", "", "Hoop Sidecar config with the resources sandboxes may use")
 	initCmd.Flags().StringVar(&sandboxHostFlags.Profiles, "profiles", "", "Middleware profiles file that replaces the built-in masking of model traffic")
-
-	githubCmd := &cobra.Command{
-		Use:   "github",
-		Short: "Store the GitHub token that sandboxes use to clone and push",
-		Long: `Store a GitHub token in OpenShell. Sandboxes get a placeholder; OpenShell puts
-the token on requests to github.com and api.github.com only. A sandbox can
-push only to the repository it cloned.
-
-The token comes from GITHUB_TOKEN, or a prompt. Use a fine-grained token,
-or a GitHub App token, limited to the repositories developers work on.`,
-		Args:         cobra.NoArgs,
-		SilenceUsage: true,
-		RunE:         runSandboxHostGitHub,
-	}
 
 	enrollCmd := &cobra.Command{
 		Use:   "enroll <developer> --request <line>",
 		Short: "Sign a developer's enrollment request",
-		Long: `Sign the request a developer printed with ` + "`hoop sandbox enroll --request`" + `
-and print the line that finishes their enrollment. The developer's machine
-made the private key and keeps it; neither line holds a secret.
+		Long: `Sign the request a developer printed with ` + "`hoop sandbox enroll --request`" + `,
+give them a workspace only they can use, and print the line that finishes
+their enrollment. The developer's machine made the private key and keeps it;
+neither line holds a secret.
 
-The certificate names the developer and expires in one year.`,
+The certificate names the developer and expires in one year. Enrolling a
+name again replaces its certificate: the old one stops working.`,
 		Args:         cobra.ExactArgs(1),
 		SilenceUsage: true,
 		RunE:         runSandboxHostEnroll,
 	}
 	enrollCmd.Flags().StringVar(&sandboxHostFlags.Request, "request", "", "Enrollment request from `hoop sandbox enroll --request`")
-	enrollCmd.Flags().StringVar(&sandboxHostFlags.Image, "image", "", "Sandbox image for the developer (defaults to the image in ~/.hoop/sandbox/claude.json)")
+
+	removeCmd := &cobra.Command{
+		Use:   "remove <developer>",
+		Short: "Remove a developer, their sandboxes and their credentials",
+		Long: `Refuse the developer's certificate from the next call, then delete their
+sandboxes, their Claude and GitHub credentials and their workspace. Work
+that is not pushed is lost.`,
+		Args:         cobra.ExactArgs(1),
+		SilenceUsage: true,
+		RunE:         runSandboxHostRemove,
+	}
+	removeCmd.Flags().BoolVarP(&sandboxHostFlags.Yes, "yes", "y", false, "Do not ask for confirmation")
 
 	statusCmd := &cobra.Command{
 		Use:          "status",
-		Short:        "Show the sandbox host services",
+		Short:        "Show the sandbox host services and the enrolled developers",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE:         runSandboxHostStatus,
@@ -156,7 +179,7 @@ The certificate names the developer and expires in one year.`,
 	stopCmd := &cobra.Command{
 		Use:          "stop",
 		Short:        "Stop the sandbox host services",
-		Long:         "Stop the gateway, middleware and sidecar, and keep them off at boot. Sandboxes stop answering until the next `hoop sandbox host init`.",
+		Long:         "Stop the front door, gateway, middleware and sidecar, and keep them off at boot. Sandboxes stop answering until the next `hoop sandbox host init`.",
 		Example:      "  hoop sandbox host stop",
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
@@ -164,10 +187,11 @@ The certificate names the developer and expires in one year.`,
 	}
 
 	runCmd := &cobra.Command{
-		Use:          "run <gateway|middleware|sidecar>",
-		Short:        "Run one host service in the foreground, for its systemd unit",
+		Use:          "run <frontdoor|gateway|middleware|sidecar>",
+		Short:        "Run one host service in the foreground (used by the systemd units)",
 		Hidden:       true,
-		Args:         cobra.ExactArgs(1),
+		Args:         cobra.MatchAll(cobra.ExactArgs(1), cobra.OnlyValidArgs),
+		ValidArgs:    []string{"frontdoor", "gateway", "middleware", "sidecar"},
 		SilenceUsage: true,
 		RunE:         runSandboxHostService,
 	}
@@ -179,8 +203,17 @@ The certificate names the developer and expires in one year.`,
 		SilenceUsage: true,
 		RunE:         runSandboxHostResume,
 	}
-	host.AddCommand(initCmd, githubCmd, enrollCmd, statusCmd, stopCmd, runCmd, resumeCmd)
+	host.AddCommand(initCmd, enrollCmd, removeCmd, statusCmd, stopCmd, runCmd, resumeCmd)
 	return host
+}
+
+func sandboxHostPaths() (localSandboxPaths, sandboxHostConfig, error) {
+	cfg, err := loadSandboxHostConfig()
+	if err != nil {
+		return localSandboxPaths{}, cfg, err
+	}
+	paths, err := resolveSandboxStackPaths(hostSandboxStack(cfg))
+	return paths, cfg, err
 }
 
 func sandboxHostConfigPath() (string, error) {
@@ -207,6 +240,74 @@ func loadSandboxHostConfig() (sandboxHostConfig, error) {
 	return cfg, nil
 }
 
+// applySandboxHostInitFlags returns the saved config with the flags given
+// on this run applied, and checks the result.
+func applySandboxHostInitFlags(cmd *cobra.Command, saved sandboxHostConfig) (sandboxHostConfig, error) {
+	cfg := saved
+	if cmd.Flags().Changed("address") {
+		cfg.Addresses = nil
+		for _, a := range sandboxHostFlags.Addresses {
+			if a = strings.TrimSpace(a); a != "" {
+				cfg.Addresses = append(cfg.Addresses, a)
+			}
+		}
+	}
+	for _, a := range cfg.Addresses {
+		if strings.ContainsAny(a, "/: \t") {
+			return cfg, fmt.Errorf("invalid --address %q: give a DNS name or an IP address, without a scheme or port", a)
+		}
+	}
+	absPath := func(flag string, dst *string) {
+		if cmd.Flags().Changed(flag) {
+			v, _ := cmd.Flags().GetString(flag)
+			*dst = strings.TrimSpace(v)
+			if *dst != "" {
+				if abs, err := filepath.Abs(*dst); err == nil {
+					*dst = abs
+				}
+			}
+		}
+	}
+	absPath("sidecar-config", &cfg.SidecarConfig)
+	absPath("profiles", &cfg.Profiles)
+	if cmd.Flags().Changed("image") {
+		cfg.Image = strings.TrimSpace(sandboxHostFlags.Image)
+	}
+	if cfg.Image == "" {
+		return cfg, errors.New("pass --image with the sandbox image developers get, for example hoophq/sandbox-claude:local")
+	}
+	iapFlags := []string{"iap-instance", "iap-zone", "iap-project"}
+	if slices.ContainsFunc(iapFlags, cmd.Flags().Changed) {
+		t := sandboxIAPTarget{
+			Instance: strings.TrimSpace(sandboxHostFlags.IAPInstance),
+			Zone:     strings.TrimSpace(sandboxHostFlags.IAPZone),
+			Project:  strings.TrimSpace(sandboxHostFlags.IAPProject),
+		}
+		switch {
+		case t == (sandboxIAPTarget{}):
+			cfg.IAP = nil
+		case t.Instance == "" || t.Zone == "" || t.Project == "":
+			return cfg, errors.New("pass --iap-instance, --iap-zone and --iap-project together, or all three empty to stop using IAP")
+		default:
+			cfg.IAP = &t
+		}
+	}
+	if len(cfg.Addresses) == 0 && cfg.IAP == nil {
+		return cfg, errors.New("pass --iap-instance, --iap-zone and --iap-project for developers who reach this host through Google IAP, or --address with the DNS name or IP address they use")
+	}
+	return cfg, nil
+}
+
+// sandboxHostEndpoint is the gateway address a developer's machine uses. A
+// tunnel replaces the port at run time; localhost is in the server
+// certificate.
+func sandboxHostEndpoint(cfg sandboxHostConfig) string {
+	if cfg.IAP != nil {
+		return fmt.Sprintf("https://localhost:%d", sandboxLocalGatewayPort)
+	}
+	return fmt.Sprintf("https://%s:%d", cfg.Addresses[0], sandboxLocalGatewayPort)
+}
+
 func runSandboxHostInit(cmd *cobra.Command, _ []string) error {
 	if runtime.GOOS != "linux" {
 		return errors.New("run `hoop sandbox host init` on the Linux host. On a Mac, use `hoop sandbox enroll`")
@@ -215,39 +316,9 @@ func runSandboxHostInit(cmd *cobra.Command, _ []string) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	cfg := saved
-	if len(sandboxHostFlags.Addresses) > 0 {
-		cfg.Addresses = nil
-		for _, a := range sandboxHostFlags.Addresses {
-			if a = strings.TrimSpace(a); a != "" {
-				cfg.Addresses = append(cfg.Addresses, a)
-			}
-		}
-	}
-	if len(cfg.Addresses) == 0 {
-		return errors.New("pass --address with the DNS name or IP address developers use to reach this host")
-	}
-	for _, a := range cfg.Addresses {
-		if strings.ContainsAny(a, "/: \t") {
-			return fmt.Errorf("invalid --address %q: give a DNS name or an IP address, without a scheme or port", a)
-		}
-	}
-	if cmd.Flags().Changed("sidecar-config") {
-		cfg.SidecarConfig = strings.TrimSpace(sandboxHostFlags.SidecarConfig)
-		if cfg.SidecarConfig != "" {
-			if abs, err := filepath.Abs(cfg.SidecarConfig); err == nil {
-				cfg.SidecarConfig = abs
-			}
-		}
-	}
-
-	if cmd.Flags().Changed("profiles") {
-		cfg.Profiles = strings.TrimSpace(sandboxHostFlags.Profiles)
-		if cfg.Profiles != "" {
-			if abs, err := filepath.Abs(cfg.Profiles); err == nil {
-				cfg.Profiles = abs
-			}
-		}
+	cfg, err := applySandboxHostInitFlags(cmd, saved)
+	if err != nil {
+		return err
 	}
 	// Check the saved file too: it may have changed since the last run.
 	if err := checkSandboxHostProfiles(cfg.Profiles); err != nil {
@@ -262,8 +333,7 @@ func runSandboxHostInit(cmd *cobra.Command, _ []string) error {
 	// would expose a credential to the network stops the run early.
 	var listeners []daemon.ListenerConfig
 	if cfg.SidecarConfig != "" {
-		listeners, err = loadSandboxHostListeners(cfg.SidecarConfig)
-		if err != nil {
+		if listeners, err = loadSandboxHostListeners(cfg.SidecarConfig); err != nil {
 			return err
 		}
 	}
@@ -278,7 +348,8 @@ func runSandboxHostInit(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	paths, _, err := prepareSandboxStack(ctx, out, hostSandboxStack(cfg))
+	stack := hostSandboxStack(cfg)
+	paths, _, err := prepareSandboxStack(ctx, out, stack)
 	if err != nil {
 		return err
 	}
@@ -311,32 +382,204 @@ func runSandboxHostInit(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer client.Close()
-	syncCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	names, err := syncSandboxHostResources(syncCtx, client, listeners)
+	devs, err := loadSandboxHostDevelopers(sandboxHostDevelopersPath(paths))
 	if err != nil {
 		return err
 	}
-	for _, n := range names {
-		fmt.Fprintf(out, "Resource %s published to sandboxes.\n", n)
+	syncCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	for _, user := range sortedSandboxDevelopers(devs) {
+		if err := prepareSandboxDeveloperWorkspace(syncCtx, client, user, listeners); err != nil {
+			return fmt.Errorf("prepare the workspace of %s: %w", user, err)
+		}
 	}
-
+	for i, l := range listeners {
+		fmt.Fprintf(out, "Resource %s published to sandboxes.\n", sandboxResourceName(listenerDisplayName(l, i)))
+	}
 	fmt.Fprintf(out, "Model traffic masking: %s.\n", sandboxProfilesLabel(cfg.Profiles))
-
-	endpoint := fmt.Sprintf("https://%s:%d", cfg.Addresses[0], sandboxLocalGatewayPort)
+	reach := fmt.Sprintf("Open TCP port %d to developers.", sandboxLocalGatewayPort)
+	if cfg.IAP != nil {
+		reach = fmt.Sprintf("Developers reach it through IAP (VM %s, zone %s, project %s): allow TCP %d from 35.235.240.0/20, and give each developer roles/iap.tunnelResourceAccessor.", cfg.IAP.Instance, cfg.IAP.Zone, cfg.IAP.Project, sandboxLocalGatewayPort)
+	}
 	fmt.Fprintf(out, `
-Sandbox host ready at %s.
+Sandbox host ready: %d developer(s) enrolled, image %s.
+%s
 
-Next steps on this host:
-  1. Model credential, an Anthropic API key (needs a terminal):
-       hoop sandbox init claude --gateway %s --image <image> --auth anthropic=api-key
-     or a Claude account: the same with --auth anthropic=login
-  2. GitHub token (needs a terminal):  hoop sandbox host github
-  3. Each developer runs `+"`hoop sandbox enroll --request`"+` and sends you a line to run here.
+Each developer runs `+"`hoop sandbox enroll --request`"+` and sends you a line to run here.
+The services start at boot. Status: hoop sandbox host status
+`, len(devs), cfg.Image, reach)
+	return nil
+}
 
-Open TCP port %d to developers, or to 35.235.240.0/20 for a Google IAP
-tunnel. The services start at boot. Status: hoop sandbox host status
-`, endpoint, sandboxHostGatewayName, sandboxLocalGatewayPort)
+// stopSandboxHostLegacyProcesses stops processes a host init before the
+// systemd units started, so they free their ports.
+func stopSandboxHostLegacyProcesses(out io.Writer, paths localSandboxPaths) {
+	for _, proc := range []struct{ pidPath, match string }{
+		{paths.GatewayPID, "openshell-gateway"},
+		{paths.MiddlewarePID, "start openshell"},
+		{paths.SidecarPID, "start sidecar"},
+	} {
+		if pid, ok := readLocalPID(proc.pidPath); ok {
+			if outcome, err := stopLocalProcess(pid, proc.match, 5*time.Second); err == nil && outcome == localStopStopped {
+				fmt.Fprintf(out, "Stopped process %d started by an older host init.\n", pid)
+			}
+			removeLocalPIDIfMatches(proc.pidPath, pid)
+		}
+	}
+}
+
+// runSandboxHostService runs one service in the foreground for its unit.
+func runSandboxHostService(cmd *cobra.Command, args []string) error {
+	paths, cfg, err := sandboxHostPaths()
+	if err != nil {
+		return fmt.Errorf("read the host config: %w. Run `hoop sandbox host init` first", err)
+	}
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	switch args[0] {
+	case "frontdoor":
+		return runSandboxFrontDoor(ctx, paths, sandboxHostListen)
+	case "gateway":
+		stateHome, err := ensureLocalGatewayRuntimeStateDir(paths.StateDir)
+		if err != nil {
+			return err
+		}
+		return execSandboxService(paths.BinPath, sandboxGatewayArgs(paths), sandboxGatewayEnv(stateHome))
+	case "middleware":
+		return execSandboxService(exe, sandboxMiddlewareArgs(paths), nil)
+	case "sidecar":
+		if cfg.SidecarConfig == "" {
+			return errors.New("the host config names no sidecar config: run `hoop sandbox host init --sidecar-config <file>`")
+		}
+		sargs := []string{"start", "sidecar", "--config", cfg.SidecarConfig, "--log-format", "json"}
+		// A license or token in the unit's environment wins. Without one the
+		// sidecar runs the free plan standalone instead of waiting for a login.
+		if os.Getenv("HOOP_LICENSE") == "" && os.Getenv(daemon.SidecarTokenEnv) == "" {
+			sargs = append(sargs, "--free-standalone")
+		}
+		return execSandboxService(exe, sargs, nil)
+	}
+	return fmt.Errorf("unknown service %q", args[0])
+}
+
+// runSandboxHostResume starts again the sandboxes a host restart left in
+// Error. A sandbox the developer stopped stays stopped.
+func runSandboxHostResume(cmd *cobra.Command, _ []string) error {
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	out := cmd.OutOrStdout()
+	deadline := time.Now().Add(3 * time.Minute)
+	for !localGatewayHealthy(ctx, sandboxHostGatewayName) {
+		if time.Now().After(deadline) {
+			return errors.New("the OpenShell gateway did not answer within 3 minutes")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+	client, err := newSandboxClient(sandboxHostGatewayName)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	listCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	workspaces, err := client.Workspaces().ListAll(listCtx)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("list workspaces: %w", err)
+	}
+	var errs []error
+	for _, ws := range workspaces {
+		if !strings.HasPrefix(ws.Name, sandboxDeveloperWSPref) {
+			continue
+		}
+		listCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		sbs, err := client.Sandboxes().ListAll(listCtx, ws.Name, openshell.ListOptions{LabelSelector: sandboxManagedSelector})
+		cancel()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("list sandboxes of %s: %w", ws.Name, err))
+			continue
+		}
+		for _, sb := range sbs {
+			if sb.Status.Phase != types.SandboxError {
+				continue
+			}
+			if err := resumeSandbox(ctx, out, client, ws.Name, sb); err != nil {
+				errs = append(errs, fmt.Errorf("%s/%s: %w", ws.Name, sb.Name, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func runSandboxHostStatus(cmd *cobra.Command, _ []string) error {
+	format := strings.ToLower(strings.TrimSpace(sandboxHostFlags.Output))
+	if format != "table" && format != "json" {
+		return fmt.Errorf("--output must be table or json, got %q", sandboxHostFlags.Output)
+	}
+	paths, cfg, err := sandboxHostPaths()
+	if err != nil {
+		return fmt.Errorf("read the host config: %w. Run `hoop sandbox host init` first", err)
+	}
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	devs, err := loadSandboxHostDevelopers(sandboxHostDevelopersPath(paths))
+	if err != nil {
+		return err
+	}
+	units := writeSandboxUnitStatus(ctx, sandboxHostUnitNames(cfg.SidecarConfig != ""))
+	gwHealthy := localGatewayHealthy(ctx, sandboxHostGatewayName)
+	if format == "json" {
+		svc := map[string]any{}
+		for _, u := range units {
+			svc[u[0]] = map[string]string{"state": u[1], "enabled": u[2]}
+		}
+		enc := json.NewEncoder(cmd.OutOrStdout())
+		enc.SetEscapeHTML(false)
+		return enc.Encode(map[string]any{
+			"endpoint": sandboxHostEndpoint(cfg), "image": cfg.Image, "iap": cfg.IAP,
+			"profiles": sandboxProfilesLabel(cfg.Profiles), "sidecar_config": cfg.SidecarConfig,
+			"gateway_healthy": gwHealthy, "services": svc, "developers": devs, "audit_log": paths.AuditLog,
+		})
+	}
+	w := cmd.OutOrStdout()
+	fmt.Fprintln(w, styles.RenderTable([]string{"SERVICE", "STATE", "AT BOOT"}, units))
+	rows := [][]string{}
+	for _, n := range sortedSandboxDevelopers(devs) {
+		rows = append(rows, []string{n, sandboxDeveloperWorkspace(n), devs[n].ExpiresAt.Format("2006-01-02")})
+	}
+	if len(rows) > 0 {
+		fmt.Fprintln(w, styles.RenderTable([]string{"DEVELOPER", "WORKSPACE", "CERTIFICATE EXPIRES"}, rows))
+	} else {
+		fmt.Fprintln(w, "No developers enrolled.")
+	}
+	gw := "not answering"
+	if gwHealthy {
+		gw = "answering"
+	}
+	fmt.Fprintf(w, "Gateway: %s. Image: %s. Model traffic masking: %s.\nAudit log: %s\n", gw, cfg.Image, sandboxProfilesLabel(cfg.Profiles), paths.AuditLog)
+	return nil
+}
+
+func runSandboxHostStop(cmd *cobra.Command, _ []string) error {
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	var errs []error
+	for _, n := range sandboxHostUnitNames(true) {
+		if out, err := systemctlUser(ctx, "disable", "--now", n+".service"); err != nil && !strings.Contains(out, "does not exist") && !strings.Contains(out, "not loaded") {
+			errs = append(errs, fmt.Errorf("stop %s: %w: %s", n, err, out))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), "Sandbox host services stopped. Run `hoop sandbox host init` to start them again.")
 	return nil
 }
 
@@ -439,9 +682,9 @@ func sandboxResourceHint(name, protocol string, port uint32) string {
 	}
 }
 
-// syncSandboxHostResources makes the gateway's resource providers match the
-// sidecar listeners and returns their names.
-func syncSandboxHostResources(ctx context.Context, client *openshell.Client, listeners []daemon.ListenerConfig) ([]string, error) {
+// syncSandboxHostResources makes the resource providers of a workspace
+// match the sidecar listeners and returns their names.
+func syncSandboxHostResources(ctx context.Context, client *openshell.Client, workspace string, listeners []daemon.ListenerConfig) ([]string, error) {
 	want := map[string]bool{}
 	var names []string
 	for i, l := range listeners {
@@ -453,21 +696,21 @@ func syncSandboxHostResources(ctx context.Context, client *openshell.Client, lis
 			return nil, fmt.Errorf("two sidecar listeners map to resource %s; rename one", profile.ID)
 		}
 		want[profile.ID] = true
-		if _, _, err := upsertSandboxProfile(ctx, client.Providers().Profiles(), sandboxHostWorkspace, profile, "hoop:sidecar"); err != nil {
+		if _, _, err := upsertSandboxProfile(ctx, client.Providers().Profiles(), workspace, profile, "hoop:sidecar"); err != nil {
 			return nil, err
 		}
-		if _, err := writeSandboxProviderCredentials(ctx, client.Providers(), sandboxHostWorkspace, profile.ID, profile.ID, nil, nil, true); err != nil {
+		if _, err := writeSandboxProviderCredentials(ctx, client.Providers(), workspace, profile.ID, profile.ID, nil, nil, true); err != nil {
 			return nil, err
 		}
 		names = append(names, profile.ID)
 	}
-	existing, err := client.Providers().ListAll(ctx, sandboxHostWorkspace)
+	existing, err := client.Providers().ListAll(ctx, workspace)
 	if err != nil {
 		return nil, fmt.Errorf("list providers: %w", err)
 	}
 	for _, p := range existing {
 		if strings.HasPrefix(p.Name, sandboxResourcePrefix) && !want[p.Name] {
-			if _, err := client.Providers().Delete(ctx, sandboxHostWorkspace, p.Name, openshell.DeleteOptions{AllowMissing: true}); err != nil {
+			if _, err := client.Providers().Delete(ctx, workspace, p.Name, openshell.DeleteOptions{AllowMissing: true}); err != nil {
 				return nil, fmt.Errorf("remove resource %s: %w", p.Name, err)
 			}
 		}
@@ -475,111 +718,112 @@ func syncSandboxHostResources(ctx context.Context, client *openshell.Client, lis
 	return names, nil
 }
 
-func sandboxGitHubProfile() types.ProviderProfile {
-	allow := func(method, path string) types.L7Rule {
-		return types.L7Rule{Allow: &types.L7Allow{Method: method, Path: path}}
-	}
-	return types.ProviderProfile{
-		ID:          sandboxGitHubProfileID,
-		DisplayName: "GitHub for Hoop sandboxes",
-		Description: "Clone and fetch any repository the token reads; push needs the sandbox's own rule.",
-		Category:    types.ProfileCategorySourceControl,
-		Credentials: []types.ProfileCredential{{
-			Name:        "api_token",
-			Description: "GitHub token",
-			EnvVars:     []string{"GITHUB_TOKEN", "GH_TOKEN"},
-			Required:    true,
-			AuthStyle:   "bearer",
-			HeaderName:  "authorization",
-		}},
-		Discovery: types.ProfileDiscovery{Credentials: []string{"api_token"}},
-		Endpoints: []types.NetworkEndpoint{
-			{Host: "api.github.com", Port: 443, Protocol: "rest", Access: types.NetworkAccessPresetReadOnly, Enforcement: types.NetworkEnforcementModeEnforce},
-			{Host: "github.com", Port: 443, Protocol: "rest", Enforcement: types.NetworkEnforcementModeEnforce, Rules: []types.L7Rule{
-				allow("GET", "**"), allow("HEAD", "**"), allow("POST", "/**/git-upload-pack"),
-			}},
-		},
-		Binaries: []types.NetworkBinary{{Path: "/usr/bin/gh"}, {Path: "/usr/bin/git"}},
-	}
-}
-
-func runSandboxHostGitHub(cmd *cobra.Command, _ []string) error {
-	token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
-	if token == "" {
-		prompt := newSandboxTerminalPrompter(cmd)
-		if prompt == nil {
-			return errors.New("set GITHUB_TOKEN, or run this command in a terminal to type the token")
-		}
-		var err error
-		if token, err = prompt.ReadSecret("GitHub token (input hidden): "); err != nil {
-			return fmt.Errorf("read the GitHub token: %w", err)
-		}
-	}
-	if token == "" {
-		return errors.New("set GITHUB_TOKEN or type the token")
-	}
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	client, err := newSandboxClient(sandboxHostGatewayName)
-	if err != nil {
-		return fmt.Errorf("connect to the host gateway: %w. Run `hoop sandbox host init` first", err)
-	}
-	defer client.Close()
-	opCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	profile, _, err := upsertSandboxProfile(opCtx, client.Providers().Profiles(), sandboxHostWorkspace, sandboxGitHubProfile(), "hoop:github")
-	if err != nil {
-		return err
-	}
-	if _, err := upsertSandboxProviderCredentials(opCtx, client.Providers(), sandboxHostWorkspace, sandboxGitHubProvider, profile.ID, map[string]string{"GITHUB_TOKEN": token}); err != nil {
-		return err
-	}
-	fmt.Fprintf(cmd.OutOrStdout(), "GitHub token saved in provider %s. New sandboxes get a placeholder, never the token.\n", sandboxGitHubProvider)
-	return nil
-}
-
-// sandboxEnrollment is what a developer's machine keeps: the gateway address
-// and a client certificate. Credentials stay on the host.
+// sandboxEnrollment is what a developer's machine keeps: the gateway address,
+// its workspace and a client certificate. Credentials stay on the host.
 type sandboxEnrollment struct {
-	Version   int      `json:"v"`
-	User      string   `json:"user"`
-	Endpoint  string   `json:"endpoint"`
-	CA        string   `json:"ca"`
-	Cert      string   `json:"cert"`
-	Workspace string   `json:"workspace"`
-	Image     string   `json:"image"`
-	Providers []string `json:"providers"`
+	Version   int               `json:"v"`
+	User      string            `json:"user"`
+	Endpoint  string            `json:"endpoint"`
+	CA        string            `json:"ca"`
+	Cert      string            `json:"cert"`
+	Workspace string            `json:"workspace"`
+	Image     string            `json:"image"`
+	IAP       *sandboxIAPTarget `json:"iap,omitempty"`
 }
 
 var sandboxUserRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}$`)
 
-func runSandboxHostEnroll(cmd *cobra.Command, args []string) error {
-	user := strings.ToLower(strings.TrimSpace(args[0]))
+func parseSandboxDeveloper(raw string) (string, error) {
+	user := strings.ToLower(strings.TrimSpace(raw))
 	if !sandboxUserRE.MatchString(user) {
-		return fmt.Errorf("invalid developer name %q: use up to 31 lowercase letters, digits and dashes", args[0])
+		return "", fmt.Errorf("invalid developer name %q: use up to 31 lowercase letters, digits and dashes", raw)
+	}
+	return user, nil
+}
+
+// ensureSandboxDeveloperWorkspace makes the developer's workspace with the
+// developer as its only User, plus the identity that writes their credentials.
+func ensureSandboxDeveloperWorkspace(ctx context.Context, client *openshell.Client, user string) error {
+	ws := sandboxDeveloperWorkspace(user)
+	if _, err := client.Workspaces().Get(ctx, ws); openshell.IsNotFound(err) {
+		if _, err := client.Workspaces().Create(ctx, ws, map[string]string{sandboxManagedLabelKey: "true"}); err != nil && !openshell.IsAlreadyExists(err) {
+			return fmt.Errorf("create workspace %s: %w", ws, err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("read workspace %s: %w", ws, err)
+	}
+	members, err := client.Workspaces().ListAllMembers(ctx, ws)
+	if err != nil {
+		return fmt.Errorf("list members of %s: %w", ws, err)
+	}
+	for _, want := range []struct {
+		subject string
+		role    openshell.WorkspaceRole
+	}{
+		{user, openshell.WorkspaceRoleUser},
+		{sandboxCredentialSubject(user), openshell.WorkspaceRoleAdmin},
+	} {
+		if slices.ContainsFunc(members, func(m *openshell.WorkspaceMember) bool { return m.PrincipalSubject == want.subject }) {
+			continue
+		}
+		if _, err := client.Workspaces().AddMember(ctx, ws, want.subject, want.role); err != nil && !openshell.IsAlreadyExists(err) {
+			return fmt.Errorf("add %s to workspace %s: %w", want.subject, ws, err)
+		}
+	}
+	return nil
+}
+
+// prepareSandboxDeveloperWorkspace makes the workspace and what only an
+// OpenShell admin may write in it: the provider profiles that say where each
+// credential may go, and the sidecar resources. The developer stays a User
+// and writes their own credentials.
+func prepareSandboxDeveloperWorkspace(ctx context.Context, client *openshell.Client, user string, listeners []daemon.ListenerConfig) error {
+	if err := ensureSandboxDeveloperWorkspace(ctx, client, user); err != nil {
+		return err
+	}
+	ws, profiles := sandboxDeveloperWorkspace(user), client.Providers().Profiles()
+	for _, preset := range sandboxAgents["claude"].ProviderPresets {
+		if _, _, err := upsertSandboxProviderProfile(ctx, profiles, ws, preset); err != nil {
+			return err
+		}
+	}
+	if _, _, err := upsertSandboxProfile(ctx, profiles, ws, sandboxGitHubProfile(), "hoop:github"); err != nil {
+		return err
+	}
+	_, err := syncSandboxHostResources(ctx, client, ws, listeners)
+	return err
+}
+
+func runSandboxHostEnroll(cmd *cobra.Command, args []string) error {
+	user, err := parseSandboxDeveloper(args[0])
+	if err != nil {
+		return err
 	}
 	pub, err := decodeSandboxEnrollRequest(sandboxHostFlags.Request)
 	if err != nil {
 		return err
 	}
-	cfg, err := loadSandboxHostConfig()
+	paths, cfg, err := sandboxHostPaths()
 	if err != nil {
 		return fmt.Errorf("read the host config: %w. Run `hoop sandbox host init` first", err)
 	}
-	paths, err := resolveSandboxStackPaths(hostSandboxStack(cfg))
+	var listeners []daemon.ListenerConfig
+	if cfg.SidecarConfig != "" {
+		if listeners, err = loadSandboxHostListeners(cfg.SidecarConfig); err != nil {
+			return err
+		}
+	}
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	client, err := newSandboxClient(sandboxHostGatewayName)
 	if err != nil {
 		return err
 	}
-	image := strings.TrimSpace(sandboxHostFlags.Image)
-	providers := []string{}
-	if layoutProfile, _, err := loadSandboxLaunchProfile(sandboxAgents["claude"], filepath.Join(paths.SandboxDir, "claude.json")); err == nil {
-		if image == "" {
-			image = layoutProfile.Image
-		}
-		providers = append(providers, firstNonEmpty(layoutProfile.Provider))
-	}
-	if image == "" || len(providers) == 0 || providers[0] == "" {
-		return errors.New("set the model credential first: hoop sandbox init claude --gateway " + sandboxHostGatewayName + " --image <image> --auth anthropic=login")
+	defer client.Close()
+	opCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := prepareSandboxDeveloperWorkspace(opCtx, client, user, listeners); err != nil {
+		return fmt.Errorf("%w. Check `hoop sandbox host status`", err)
 	}
 
 	caCert, caKey, err := loadSandboxCA(paths)
@@ -593,14 +837,15 @@ func runSandboxHostEnroll(cmd *cobra.Command, args []string) error {
 	}
 	// The certificate names the developer from the admin's argument; the
 	// request's own subject is ignored.
-	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+	tpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: user, OrganizationalUnit: []string{"openshell-user"}},
 		NotBefore:    now,
 		NotAfter:     now.AddDate(1, 0, 0),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	}, caCert, pub, caKey)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, caCert, pub, caKey)
 	if err != nil {
 		return fmt.Errorf("issue the client certificate: %w", err)
 	}
@@ -608,19 +853,32 @@ func runSandboxHostEnroll(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	devPath := sandboxHostDevelopersPath(paths)
+	devs, err := loadSandboxHostDevelopers(devPath)
+	if err != nil {
+		return err
+	}
+	_, again := devs[user]
+	devs[user] = sandboxHostDeveloper{Serial: serial.Text(16), EnrolledAt: time.Now().UTC(), ExpiresAt: tpl.NotAfter}
+	if err := saveSandboxHostDevelopers(devPath, devs); err != nil {
+		return err
+	}
 	bundle := sandboxEnrollment{
-		Version:   1,
+		Version:   sandboxEnrollVersion,
 		User:      user,
-		Endpoint:  fmt.Sprintf("https://%s:%d", cfg.Addresses[0], sandboxLocalGatewayPort),
+		Endpoint:  sandboxHostEndpoint(cfg),
 		CA:        string(caPEM),
 		Cert:      string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
-		Workspace: sandboxHostWorkspace,
-		Image:     image,
-		Providers: providers,
+		Workspace: sandboxDeveloperWorkspace(user),
+		Image:     cfg.Image,
+		IAP:       cfg.IAP,
 	}
 	raw, err := json.Marshal(bundle)
 	if err != nil {
 		return err
+	}
+	if again {
+		fmt.Fprintf(cmd.ErrOrStderr(), "%s was enrolled before: the old certificate no longer works. Their sandboxes and credentials are kept.\n", user)
 	}
 	fp, err := sandboxCAFingerprint(string(caPEM))
 	if err != nil {
@@ -635,8 +893,86 @@ Tell %s this host CA fingerprint; enroll shows it for them to compare:
 	return nil
 }
 
-// decodeSandboxEnrollRequest returns the public key of a request line after
-// it checks the request's self-signature, so a typo cannot be signed.
+func runSandboxHostRemove(cmd *cobra.Command, args []string) error {
+	user, err := parseSandboxDeveloper(args[0])
+	if err != nil {
+		return err
+	}
+	paths, _, err := sandboxHostPaths()
+	if err != nil {
+		return fmt.Errorf("read the host config: %w. Run `hoop sandbox host init` first", err)
+	}
+	devPath := sandboxHostDevelopersPath(paths)
+	devs, err := loadSandboxHostDevelopers(devPath)
+	if err != nil {
+		return err
+	}
+	ws := sandboxDeveloperWorkspace(user)
+	if !sandboxHostFlags.Yes {
+		ok, err := confirmSandboxDelete(cmd, fmt.Sprintf("Remove %s and delete every sandbox and credential in %s? Work that is not pushed is lost. [y/N] ", user, ws))
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("canceled")
+		}
+	}
+	out := cmd.OutOrStdout()
+	// Refuse the certificate first: the front door rereads the file on the
+	// next call, so the developer cannot start anything during the cleanup.
+	if _, ok := devs[user]; ok {
+		delete(devs, user)
+		if err := saveSandboxHostDevelopers(devPath, devs); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Certificate of %s refused from now on.\n", user)
+	}
+
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	client, err := newSandboxClient(sandboxHostGatewayName)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	opCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	if _, err := client.Workspaces().Get(opCtx, ws); openshell.IsNotFound(err) {
+		fmt.Fprintf(out, "Workspace %s does not exist. %s is removed.\n", ws, user)
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("read workspace %s: %w", ws, err)
+	}
+	sbs, err := client.Sandboxes().ListAll(opCtx, ws)
+	if err != nil {
+		return fmt.Errorf("list sandboxes of %s: %w", ws, err)
+	}
+	for _, sb := range sbs {
+		if _, err := deleteSandboxIdempotent(opCtx, client.Sandboxes(), ws, sb.Name); err != nil {
+			return fmt.Errorf("delete sandbox %s: %w", sb.Name, err)
+		}
+		fmt.Fprintf(out, "Deleted sandbox %s.\n", sb.Name)
+	}
+	providers, err := client.Providers().ListAll(opCtx, ws)
+	if err != nil {
+		return fmt.Errorf("list providers of %s: %w", ws, err)
+	}
+	for _, p := range providers {
+		if _, err := client.Providers().Delete(opCtx, ws, p.Name, openshell.DeleteOptions{AllowMissing: true}); err != nil {
+			return fmt.Errorf("delete provider %s: %w", p.Name, err)
+		}
+		fmt.Fprintf(out, "Deleted credential %s.\n", p.Name)
+	}
+	if _, err := client.Workspaces().RemoveMember(opCtx, ws, user, openshell.DeleteOptions{AllowMissing: true}); err != nil {
+		return fmt.Errorf("remove %s from %s: %w", user, ws, err)
+	}
+	if _, err := client.Workspaces().Delete(opCtx, ws, openshell.DeleteOptions{AllowMissing: true}); err != nil {
+		return fmt.Errorf("delete workspace %s: %w", ws, err)
+	}
+	fmt.Fprintf(out, "Deleted workspace %s. %s is removed; enroll them again to give access back.\n", ws, user)
+	return nil
+}
+
 func decodeSandboxEnrollRequest(line string) (*ecdsa.PublicKey, error) {
 	line = strings.TrimSpace(line)
 	if line == "" {
@@ -747,156 +1083,4 @@ func ensureSandboxServerCertNames(paths localSandboxPaths) (bool, error) {
 		return false, err
 	}
 	return true, nil
-}
-
-// stopSandboxHostLegacyProcesses stops processes that a host init before the
-// systemd units started, so they free their ports.
-func stopSandboxHostLegacyProcesses(out io.Writer, paths localSandboxPaths) {
-	for _, proc := range []struct{ pidPath, match string }{
-		{paths.GatewayPID, "openshell-gateway"},
-		{paths.MiddlewarePID, "start openshell"},
-		{paths.SidecarPID, "start sidecar"},
-	} {
-		if pid, ok := readLocalPID(proc.pidPath); ok {
-			if outcome, err := stopLocalProcess(pid, proc.match, 5*time.Second); err == nil && outcome == localStopStopped {
-				fmt.Fprintf(out, "Stopped process %d started by an older host init.\n", pid)
-			}
-			removeLocalPIDIfMatches(proc.pidPath, pid)
-		}
-	}
-}
-
-func sandboxHostPaths() (localSandboxPaths, sandboxHostConfig, error) {
-	cfg, err := loadSandboxHostConfig()
-	if err != nil {
-		return localSandboxPaths{}, cfg, err
-	}
-	paths, err := resolveSandboxStackPaths(hostSandboxStack(cfg))
-	return paths, cfg, err
-}
-
-// runSandboxHostService runs one service in the foreground for its unit.
-func runSandboxHostService(cmd *cobra.Command, args []string) error {
-	paths, cfg, err := sandboxHostPaths()
-	if err != nil {
-		return fmt.Errorf("read the host config: %w. Run `hoop sandbox host init` first", err)
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	switch args[0] {
-	case "gateway":
-		stateHome, err := ensureLocalGatewayRuntimeStateDir(paths.StateDir)
-		if err != nil {
-			return err
-		}
-		return execSandboxService(paths.BinPath, sandboxGatewayArgs(paths), sandboxGatewayEnv(stateHome))
-	case "middleware":
-		return execSandboxService(exe, sandboxMiddlewareArgs(paths), nil)
-	case "sidecar":
-		if cfg.SidecarConfig == "" {
-			return errors.New("the host config names no sidecar config: run `hoop sandbox host init --sidecar-config <file>`")
-		}
-		sargs := []string{"start", "sidecar", "--config", cfg.SidecarConfig, "--log-format", "json"}
-		// A license or token from sidecar.env wins. Without one the sidecar
-		// runs the free plan standalone instead of waiting for a login.
-		if os.Getenv("HOOP_LICENSE") == "" && os.Getenv(daemon.SidecarTokenEnv) == "" {
-			sargs = append(sargs, "--free-standalone")
-		}
-		return execSandboxService(exe, sargs, nil)
-	}
-	return fmt.Errorf("unknown service %q: use gateway, middleware or sidecar", args[0])
-}
-
-// runSandboxHostResume starts again the sandboxes a host restart left in
-// Error. A sandbox the developer stopped stays stopped.
-func runSandboxHostResume(cmd *cobra.Command, _ []string) error {
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	out := cmd.OutOrStdout()
-	deadline := time.Now().Add(3 * time.Minute)
-	for !localGatewayHealthy(ctx, sandboxHostGatewayName) {
-		if time.Now().After(deadline) {
-			return errors.New("the OpenShell gateway did not answer within 3 minutes")
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(2 * time.Second):
-		}
-	}
-	client, err := newSandboxClient(sandboxHostGatewayName)
-	if err != nil {
-		return err
-	}
-	defer client.Close()
-	listCtx, cancel := context.WithTimeout(ctx, time.Minute)
-	sbs, err := client.Sandboxes().ListAll(listCtx, sandboxHostWorkspace, openshell.ListOptions{LabelSelector: sandboxManagedSelector})
-	cancel()
-	if err != nil {
-		return fmt.Errorf("list sandboxes: %w", err)
-	}
-	var errs []error
-	for _, sb := range sbs {
-		if sb.Status.Phase != types.SandboxError {
-			continue
-		}
-		if err := resumeSandbox(ctx, out, client, sandboxHostWorkspace, sb); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", sb.Name, err))
-		}
-	}
-	return errors.Join(errs...)
-}
-
-func runSandboxHostStatus(cmd *cobra.Command, _ []string) error {
-	format := strings.ToLower(strings.TrimSpace(sandboxHostFlags.Output))
-	if format != "table" && format != "json" {
-		return fmt.Errorf("--output must be table or json, got %q", sandboxHostFlags.Output)
-	}
-	paths, cfg, err := sandboxHostPaths()
-	if err != nil {
-		return fmt.Errorf("read the host config: %w. Run `hoop sandbox host init` first", err)
-	}
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	units := writeSandboxUnitStatus(ctx, sandboxHostUnitNames(cfg.SidecarConfig != ""))
-	gwHealthy := localGatewayHealthy(ctx, sandboxHostGatewayName)
-	endpoint := fmt.Sprintf("https://%s:%d", firstNonEmpty(cfg.Addresses...), sandboxLocalGatewayPort)
-	if format == "json" {
-		svc := map[string]any{}
-		for _, u := range units {
-			svc[u[0]] = map[string]string{"state": u[1], "enabled": u[2]}
-		}
-		enc := json.NewEncoder(cmd.OutOrStdout())
-		enc.SetEscapeHTML(false)
-		return enc.Encode(map[string]any{
-			"endpoint": endpoint, "profiles": sandboxProfilesLabel(cfg.Profiles), "sidecar_config": cfg.SidecarConfig,
-			"gateway_healthy": gwHealthy, "services": svc, "audit_log": paths.AuditLog,
-		})
-	}
-	w := cmd.OutOrStdout()
-	fmt.Fprintln(w, styles.RenderTable([]string{"SERVICE", "STATE", "AT BOOT"}, units))
-	gw := "not answering"
-	if gwHealthy {
-		gw = "answering"
-	}
-	fmt.Fprintf(w, "Gateway %s: %s. Model traffic masking: %s.\nAudit log: %s\n", endpoint, gw, sandboxProfilesLabel(cfg.Profiles), paths.AuditLog)
-	return nil
-}
-
-func runSandboxHostStop(cmd *cobra.Command, _ []string) error {
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	var errs []error
-	for _, n := range sandboxHostUnitNames(true) {
-		if out, err := systemctlUser(ctx, "disable", "--now", n+".service"); err != nil && !strings.Contains(out, "does not exist") && !strings.Contains(out, "not loaded") {
-			errs = append(errs, fmt.Errorf("stop %s: %w: %s", n, err, out))
-		}
-	}
-	if err := errors.Join(errs...); err != nil {
-		return err
-	}
-	fmt.Fprintln(cmd.OutOrStdout(), "Sandbox host services stopped. Run `hoop sandbox host init` to start them again.")
-	return nil
 }

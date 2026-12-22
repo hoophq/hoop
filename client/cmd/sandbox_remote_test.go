@@ -502,9 +502,9 @@ func TestDecodeSandboxEnrollmentChecksTheHostCA(t *testing.T) {
 	}
 	line := func(ca string) string {
 		raw := mustJSON(t, sandboxEnrollment{
-			Version: 1, User: "alice", Endpoint: "https://h:17671", CA: ca,
+			Version: sandboxEnrollVersion, User: "alice", Endpoint: "https://h:17671", CA: ca,
 			Cert:  string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
-			Image: "i", Providers: []string{"p"},
+			Image: "i", Workspace: "dev-alice",
 		})
 		return sandboxEnrollPrefix + base64.RawURLEncoding.EncodeToString(raw)
 	}

@@ -304,7 +304,7 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 		fmt.Fprintf(out, "Claude Code config: left on this Mac: %s.\n", strings.Join(devcfg.Skipped, "; "))
 	}
 	if !hasGitHub {
-		fmt.Fprintln(out, "The host has no GitHub token: the sandbox clones public repositories only, and cannot push.\nYou bring work back with git fetch over SSH. For private repositories, ask the admin to run `hoop sandbox host github`.")
+		fmt.Fprintln(out, "You gave no GitHub token: the sandbox clones public repositories only, and cannot push.\nYou bring work back with git fetch over SSH. For private repositories: hoop sandbox login github")
 	}
 
 	env := sandboxSessionEnv(t.agent, t.routes)
