@@ -138,6 +138,11 @@ func (l *lane) spanWanted(ctx context.Context) bool {
 	return parent.IsSampled()
 }
 
+// maxCallerTraceState is the longest caller tracestate a span keeps. W3C
+// asks a vendor to propagate at least 512 characters; a longer one is
+// dropped whole, and the traceparent still parents the span.
+const maxCallerTraceState = 512
+
 // callerParent returns ctx with the caller's span context as its remote
 // parent, and true, when the lane joins caller traces and tc parses as W3C
 // trace context. Otherwise it returns ctx and false: an absent or malformed
@@ -149,6 +154,9 @@ func (l *lane) spanWanted(ctx context.Context) bool {
 func (l *lane) callerParent(ctx context.Context, tc telemetry.TraceContext) (context.Context, bool) {
 	if !l.e.callerContext || tc.Parent == "" {
 		return ctx, false
+	}
+	if len(tc.State) > maxCallerTraceState {
+		tc.State = ""
 	}
 	sc := trace.SpanContextFromContext(propagator.Extract(context.Background(), callerCarrier(tc)))
 	if !sc.IsValid() {
@@ -188,10 +196,15 @@ func (l *lane) BeginStatement(ctx context.Context, stmt inspect.Statement) (cont
 	// connection can serve requests from many traces. Its span then joins
 	// that trace and links back to the connection's session span, when
 	// the ratio sampled that one; a link to a span never exported points
-	// at nothing.
+	// at nothing. SQL read from a request body (HTTP nil) carries its
+	// request's trace context on the statement and joins the same trace.
+	caller := telemetry.TraceContext{Parent: stmt.TraceParent, State: stmt.TraceState}
+	if h := stmt.HTTP; h != nil {
+		caller = telemetry.TraceContext{Parent: h.TraceParent, State: h.TraceState}
+	}
 	var session trace.SpanContext
-	if h := stmt.HTTP; h != nil && h.TraceParent != "" {
-		if callerCtx, ok := l.callerParent(ctx, telemetry.TraceContext{Parent: h.TraceParent, State: h.TraceState}); ok {
+	if caller.Parent != "" {
+		if callerCtx, ok := l.callerParent(ctx, caller); ok {
 			session = trace.SpanContextFromContext(ctx)
 			ctx = callerCtx
 		}

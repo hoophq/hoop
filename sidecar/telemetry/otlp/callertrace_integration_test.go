@@ -188,12 +188,11 @@ func TestCallerTraceRunsThroughTheSidecar(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
-	// Run stops on SIGINT only. The signal goes to this process, so it is
-	// sent only while Run still holds its handler: with none, it kills the
-	// test binary.
+	runCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	var runErr error
 	done := make(chan struct{})
-	go func() { runErr = daemon.Run(loaded, det); close(done) }()
+	go func() { runErr = daemon.RunContext(runCtx, loaded, det); close(done) }()
 	stopped := false
 	stop := func() {
 		if stopped {
@@ -206,8 +205,7 @@ func TestCallerTraceRunsThroughTheSidecar(t *testing.T) {
 			return
 		default:
 		}
-		self, _ := os.FindProcess(os.Getpid())
-		_ = self.Signal(os.Interrupt)
+		cancel()
 		select {
 		case <-done:
 			if runErr != nil {
@@ -222,47 +220,58 @@ func TestCallerTraceRunsThroughTheSidecar(t *testing.T) {
 		waitDial(t, addr, done)
 	}
 
-	// The caller: one span, and under it one request to each lane.
+	// The caller: one span, and under it one request to each lane. Then one
+	// more to each lane with a second traceparent header, which makes the
+	// trace context invalid (W3C): the sidecar must not join either trace.
 	callerCtx, caller := tp.Tracer("caller").Start(context.Background(), "caller", trace.WithSpanKind(trace.SpanKindClient))
 	sent := http.Header{}
 	w3c.Inject(callerCtx, propagation.HeaderCarrier(sent))
 	sent.Set("tracestate", "congo=t61rcWkgMzE")
 	callerTraceID := caller.SpanContext().TraceID().String()
 	callerSpanID := caller.SpanContext().SpanID().String()
+	const otherTraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	twice := sent.Clone()
+	twice.Add("traceparent", "00-"+otherTraceID+"-00f067aa0ba902b7-01")
 
-	req, _ := http.NewRequest(http.MethodGet, "http://"+httpLane+"/users/42", nil)
-	req.Header = sent.Clone()
-	resp, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(req)
-	if err != nil {
-		t.Fatalf("http lane: %v", err)
-	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("http lane status = %d", resp.StatusCode)
-	}
+	for _, call := range []struct {
+		httpPath, rpcPath string
+		header            http.Header
+	}{{"/users/42", "/test.v1.Echo/Say", sent}, {"/users/dup", "/test.v1.Echo/Dup", twice}} {
+		req, _ := http.NewRequest(http.MethodGet, "http://"+httpLane+call.httpPath, nil)
+		req.Header = call.header.Clone()
+		resp, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(req)
+		if err != nil {
+			t.Fatalf("http lane: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("http lane status = %d", resp.StatusCode)
+		}
 
-	req, _ = http.NewRequest(http.MethodPost, "http://"+grpcLane+"/test.v1.Echo/Say", bytes.NewReader(grpcFrame([]byte("\x0a\x03abc"))))
-	req.Header = sent.Clone()
-	req.Header.Set("Content-Type", "application/grpc")
-	rpcTransport := &http.Transport{Protocols: h2c, DisableCompression: true}
-	resp, err = rpcTransport.RoundTrip(req)
-	if err != nil {
-		t.Fatalf("grpc lane: %v", err)
-	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	_ = resp.Body.Close()
-	rpcTransport.CloseIdleConnections()
-	if got := resp.Trailer.Get("Grpc-Status"); got != "0" {
-		t.Fatalf("grpc-status = %q", got)
+		req, _ = http.NewRequest(http.MethodPost, "http://"+grpcLane+call.rpcPath, bytes.NewReader(grpcFrame([]byte("\x0a\x03abc"))))
+		req.Header = call.header.Clone()
+		req.Header.Set("Content-Type", "application/grpc")
+		rpcTransport := &http.Transport{Protocols: h2c, DisableCompression: true}
+		resp, err = rpcTransport.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("grpc lane: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		rpcTransport.CloseIdleConnections()
+		if got := resp.Trailer.Get("Grpc-Status"); got != "0" {
+			t.Fatalf("grpc-status = %q", got)
+		}
 	}
 	caller.End()
 	stop()
 
-	// The upstream got the caller's traceparent unchanged on both lanes.
+	// The upstream got the caller's traceparent unchanged on both lanes,
+	// the doubled one included: the sidecar does not change the request.
 	parents, _ := upstreamSeen.snapshot()
-	if len(parents) != 2 {
-		t.Fatalf("the upstreams saw %d requests, want 2", len(parents))
+	if len(parents) != 4 {
+		t.Fatalf("the upstreams saw %d requests, want 4", len(parents))
 	}
 	for _, got := range parents {
 		if got != sent.Get("traceparent") {
@@ -270,10 +279,11 @@ func TestCallerTraceRunsThroughTheSidecar(t *testing.T) {
 		}
 	}
 
-	// One trace id across the caller's SDK and the sidecar's export.
+	// One trace id across the caller's SDK and the sidecar's export. The
+	// upstream SDK reads the first of two traceparent headers.
 	callerSide := spans.GetSpans()
-	if len(callerSide) != 3 {
-		t.Fatalf("caller-side spans = %d, want caller and two upstream", len(callerSide))
+	if len(callerSide) != 5 {
+		t.Fatalf("caller-side spans = %d, want caller and four upstream", len(callerSide))
 	}
 	for _, s := range callerSide {
 		if s.SpanContext.TraceID().String() != callerTraceID {
@@ -286,32 +296,50 @@ func TestCallerTraceRunsThroughTheSidecar(t *testing.T) {
 	for _, s := range hoop {
 		ids[hexID(s.SpanId)] = s
 	}
-	if len(by["hoop.rpc"]) != 1 {
-		t.Fatalf("sidecar spans = %v, want one hoop.rpc", spanNames(hoop))
+	rpcs := map[string]*tracepb.Span{}
+	for _, s := range by["hoop.rpc"] {
+		rpcs[attrMap(s.Attributes)["rpc.method"]] = s
 	}
-	rpc := by["hoop.rpc"][0]
+	rpc, rpcTwice := rpcs["/test.v1.Echo/Say"], rpcs["/test.v1.Echo/Dup"]
+	if len(by["hoop.rpc"]) != 2 || rpc == nil || rpcTwice == nil {
+		t.Fatalf("sidecar spans = %v, want a hoop.rpc for each call", spanNames(hoop))
+	}
 	if hexID(rpc.TraceId) != callerTraceID || hexID(rpc.ParentSpanId) != callerSpanID {
 		t.Errorf("hoop.rpc trace %x parent %x, want the caller's %s/%s", rpc.TraceId, rpc.ParentSpanId, callerTraceID, callerSpanID)
 	}
 	if rpc.TraceState != "congo=t61rcWkgMzE" {
 		t.Errorf("hoop.rpc tracestate = %q", rpc.TraceState)
 	}
+	if id := hexID(rpcTwice.TraceId); len(rpcTwice.ParentSpanId) != 0 || id == callerTraceID || id == otherTraceID {
+		t.Errorf("the doubled traceparent's hoop.rpc trace %s parent %x, want a root of its own", id, rpcTwice.ParentSpanId)
+	}
 
 	// The http lane's request statement is the caller's child and links
 	// the session; every stage of both lanes is in the caller's trace,
 	// under a statement of its own lane.
-	var httpRequest *tracepb.Span
+	var httpRequest, httpTwice *tracepb.Span
+	doubled := func(a map[string]string) bool {
+		return a["hoop.http.path"] == "/users/dup" || a["hoop.http.path"] == "/test.v1.Echo/Dup"
+	}
 	for _, s := range by["hoop.statement"] {
 		a := attrMap(s.Attributes)
 		if a["hoop.lane"] == "web" && a["hoop.direction"] == "client" {
-			httpRequest = s
+			if doubled(a) {
+				httpTwice = s
+			} else {
+				httpRequest = s
+			}
 		}
 	}
-	if httpRequest == nil {
-		t.Fatalf("no http request statement span in %v", spanNames(hoop))
+	if httpRequest == nil || httpTwice == nil {
+		t.Fatalf("no http request statement span for each request in %v", spanNames(hoop))
 	}
 	if hexID(httpRequest.TraceId) != callerTraceID || hexID(httpRequest.ParentSpanId) != callerSpanID {
 		t.Errorf("http hoop.statement trace %x parent %x, want the caller's", httpRequest.TraceId, httpRequest.ParentSpanId)
+	}
+	if session := ids[hexID(httpTwice.ParentSpanId)]; session == nil || session.Name != "hoop.session" ||
+		hexID(httpTwice.TraceId) == callerTraceID || len(httpTwice.Links) != 0 {
+		t.Errorf("the doubled traceparent's http hoop.statement trace %x parent %x, want its session's", httpTwice.TraceId, httpTwice.ParentSpanId)
 	}
 	if len(httpRequest.Links) != 1 {
 		t.Fatalf("http hoop.statement links %v, want the session span", httpRequest.Links)
@@ -328,7 +356,7 @@ func TestCallerTraceRunsThroughTheSidecar(t *testing.T) {
 				t.Errorf("a %s span's parent is not a statement span", name)
 				continue
 			}
-			if a := attrMap(parent.Attributes); a["hoop.direction"] == "client" {
+			if a := attrMap(parent.Attributes); a["hoop.direction"] == "client" && !doubled(a) {
 				if hexID(s.TraceId) != callerTraceID {
 					t.Errorf("a request %s stage is in trace %x", name, s.TraceId)
 				}
@@ -374,7 +402,7 @@ func TestCallerTraceRunsThroughTheSidecar(t *testing.T) {
 		t.Fatal(err)
 	}
 	for where, text := range map[string]string{"OPA input": strings.Join(opaBodies, "\n"), "audit record": string(trail)} {
-		for _, leak := range []string{callerTraceID, callerSpanID, "traceparent", "congo"} {
+		for _, leak := range []string{callerTraceID, callerSpanID, otherTraceID, "traceparent", "congo"} {
 			if strings.Contains(text, leak) {
 				t.Errorf("the %s carries %q", where, leak)
 			}

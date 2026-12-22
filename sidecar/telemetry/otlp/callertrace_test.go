@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/hex"
 	"net/http"
+	"strings"
 	"testing"
 
 	"go.opentelemetry.io/otel/trace"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 
+	"github.com/hoophq/hoop/sidecar/audit"
 	"github.com/hoophq/hoop/sidecar/inspect"
 	"github.com/hoophq/hoop/sidecar/telemetry"
 )
@@ -84,8 +86,8 @@ func TestCallerContextParentsTheRPCSpan(t *testing.T) {
 	if want := "00-" + callerTrace + "-" + hexID(policy.SpanId) + "-01"; toOPA.Get("traceparent") != want {
 		t.Errorf("OPA traceparent = %q, want the stage's %q", toOPA.Get("traceparent"), want)
 	}
-	if toOPA.Get("tracestate") != callerState {
-		t.Errorf("OPA tracestate = %q, want %q", toOPA.Get("tracestate"), callerState)
+	if got := toOPA.Get("tracestate"); got != "" {
+		t.Errorf("OPA tracestate = %q, want none: the caller's stays off the sidecar's own calls", got)
 	}
 }
 
@@ -144,10 +146,13 @@ func TestCallerContextParentsEachHTTPStatement(t *testing.T) {
 }
 
 // An unsampled caller is followed too: no span opens, the stage under it
-// opens none, and the statement is still counted.
+// opens none, and the statement is still counted. Its trace stays off the
+// audit log record and off the sidecar's own outbound calls.
 func TestAnUnsampledCallerOpensNoSpan(t *testing.T) {
 	rcv := newReceiver(t)
-	exp := mustNew(t, callerConfig(rcv.srv.URL, 1, true))
+	cfg := callerConfig(rcv.srv.URL, 1, true)
+	cfg.Events = &telemetry.EventsConfig{Enabled: true}
+	exp := mustNew(t, cfg)
 	rpcLane, httpLane := exp.Lane("api", "grpc"), exp.Lane("web", "http")
 	unsampled := telemetry.TraceContext{Parent: callerUnsampled}
 
@@ -156,7 +161,27 @@ func TestAnUnsampledCallerOpensNoSpan(t *testing.T) {
 		t.Errorf("the RPC context carries %+v, want the caller's unsampled trace", sc)
 	}
 	stmtCtx, endStatement := rpcLane.BeginStatement(ctx, inspect.Statement{Direction: inspect.FromClient})
-	_, endStage := rpcLane.BeginStage(stmtCtx, telemetry.StagePolicy, telemetry.EngineRules)
+	stageCtx, endStage := rpcLane.BeginStage(stmtCtx, telemetry.StagePolicy, telemetry.EngineRules)
+	toOPA := http.Header{}
+	exp.Inject(stageCtx, toOPA)
+	if len(toOPA) != 0 {
+		t.Errorf("Inject under an unsampled caller wrote %v", toOPA)
+	}
+	var viaTransport http.Header
+	tr := HTTPTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		viaTransport = r.Header
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, nil
+	}))
+	outReq, _ := http.NewRequestWithContext(stageCtx, http.MethodPost, "http://opa.invalid/", nil)
+	if _, err := tr.RoundTrip(outReq); err != nil {
+		t.Fatal(err)
+	}
+	if viaTransport.Get("traceparent") != "" {
+		t.Errorf("HTTPTransport under an unsampled caller sent traceparent %q", viaTransport.Get("traceparent"))
+	}
+	if err := exp.AuditSink(audit.SinkOptions{}).Write(stageCtx, audit.Event{Kind: audit.KindStatement, Allowed: true}); err != nil {
+		t.Fatal(err)
+	}
 	endStage(telemetry.OutcomeAllow, nil)
 	endStatement(telemetry.Verdict{})
 	endExchange(nil)
@@ -179,6 +204,13 @@ func TestAnUnsampledCallerOpensNoSpan(t *testing.T) {
 	}
 	if counted != 2 {
 		t.Errorf("statements counted = %v, want 2", counted)
+	}
+	recs := rcv.logRecords()
+	if len(recs) != 1 {
+		t.Fatalf("log records = %d, want the one audit event", len(recs))
+	}
+	if len(recs[0].TraceId) != 0 || len(recs[0].SpanId) != 0 {
+		t.Errorf("the audit record names trace %x span %x of an unsampled caller", recs[0].TraceId, recs[0].SpanId)
 	}
 }
 
@@ -286,5 +318,87 @@ func TestRatioZeroTracesOnlySampledCallers(t *testing.T) {
 	}
 	if counted != 6 {
 		t.Errorf("statements counted = %v, want 6", counted)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A caller tracestate over 512 bytes is dropped whole; its traceparent
+// still parents the span.
+func TestALongCallerTraceStateIsDropped(t *testing.T) {
+	long := strings.Join([]string{"k0=" + strings.Repeat("a", 250), "k1=" + strings.Repeat("b", 250),
+		"k2=" + strings.Repeat("c", 250)}, ",")
+	rcv := newReceiver(t)
+	exp := mustNew(t, callerConfig(rcv.srv.URL, 1, true))
+	_, end := exp.Lane("api", "grpc").BeginExchange(context.Background(), telemetry.ExchangeRPC,
+		telemetry.TraceContext{Parent: callerSampled, State: long})
+	end(nil)
+	shutdown(t, exp)
+
+	by := spansByName(rcv.spans())
+	if len(by["hoop.rpc"]) != 1 {
+		t.Fatalf("spans = %v, want one hoop.rpc", spanNames(rcv.spans()))
+	}
+	rpc := by["hoop.rpc"][0]
+	if hexID(rpc.TraceId) != callerTrace || hexID(rpc.ParentSpanId) != callerSpan {
+		t.Errorf("hoop.rpc trace %x parent %x, want the caller's", rpc.TraceId, rpc.ParentSpanId)
+	}
+	if rpc.TraceState != "" {
+		t.Errorf("hoop.rpc kept a %d-byte caller tracestate", len(rpc.TraceState))
+	}
+}
+
+// SQL read from an HTTP body has no HTTP detail and carries its request's
+// trace context on the statement: at ratio 0 it joins the sampled caller's
+// trace as its request does.
+func TestSQLFromABodyJoinsItsRequestTrace(t *testing.T) {
+	rcv := newReceiver(t)
+	exp := mustNew(t, callerConfig(rcv.srv.URL, 0, true))
+	lane := exp.Lane("dbx", "http")
+	sessCtx, endSession := lane.BeginExchange(context.Background(), telemetry.ExchangeSession, telemetry.TraceContext{})
+	for _, stmt := range []inspect.Statement{
+		{Protocol: inspect.HTTP, Direction: inspect.FromClient,
+			HTTP: &inspect.HTTPDetail{Method: "POST", Path: "/api/2.0/sql/statements", TraceParent: callerSampled}},
+		{Protocol: inspect.HTTP, Direction: inspect.FromClient, Operation: inspect.OpSelect, Text: "SELECT 1",
+			TraceParent: callerSampled},
+	} {
+		_, end := lane.BeginStatement(sessCtx, stmt)
+		end(telemetry.Verdict{})
+	}
+	endSession(nil)
+	shutdown(t, exp)
+
+	stmts := spansByName(rcv.spans())["hoop.statement"]
+	if len(stmts) != 2 {
+		t.Fatalf("spans = %v, want the request and its SQL", spanNames(rcv.spans()))
+	}
+	for _, s := range stmts {
+		if hexID(s.TraceId) != callerTrace || hexID(s.ParentSpanId) != callerSpan {
+			t.Errorf("hoop.statement %v trace %x parent %x, want the caller's", attrMap(s.Attributes), s.TraceId, s.ParentSpanId)
+		}
+	}
+}
+
+// With 0 < sample_ratio < 1, a session span the ratio did not sample is
+// never exported, so a sampled caller's request span gets no link to it.
+func TestNoLinkToAnUnsampledSession(t *testing.T) {
+	rcv := newReceiver(t)
+	exp := mustNew(t, callerConfig(rcv.srv.URL, 1e-12, true))
+	lane := exp.Lane("web", "http")
+	sessCtx, endSession := lane.BeginExchange(context.Background(), telemetry.ExchangeSession, telemetry.TraceContext{})
+	_, end := lane.BeginStatement(sessCtx, inspect.Statement{Direction: inspect.FromClient,
+		HTTP: &inspect.HTTPDetail{Method: "GET", Path: "/", TraceParent: callerSampled}})
+	end(telemetry.Verdict{})
+	endSession(nil)
+	shutdown(t, exp)
+
+	by := spansByName(rcv.spans())
+	if len(by["hoop.session"]) != 0 || len(by["hoop.statement"]) != 1 {
+		t.Fatalf("spans = %v, want only the request's hoop.statement", spanNames(rcv.spans()))
+	}
+	if s := by["hoop.statement"][0]; hexID(s.TraceId) != callerTrace || len(s.Links) != 0 {
+		t.Errorf("hoop.statement trace %x links %d, want the caller's trace and no link", s.TraceId, len(s.Links))
 	}
 }

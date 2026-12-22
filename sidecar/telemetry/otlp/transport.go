@@ -33,19 +33,29 @@ func (callerCarrier) Set(string, string) {}
 
 func (callerCarrier) Keys() []string { return []string{"traceparent", "tracestate"} }
 
-// Inject writes traceparent and tracestate for the span in ctx into h.
-// Nothing is written when ctx carries no valid span context, so a caller
-// outside a trace (traces off, exchange not sampled) pays a context lookup
-// and no header.
+// Inject writes traceparent for the span in ctx into h. Nothing is written
+// when ctx carries no sampled span context, so a caller outside a trace
+// (traces off, exchange not sampled, a caller that sent sampled=0) pays a
+// context lookup and no header. tracestate is never written: the sidecar
+// sets none of its own, and a caller's must not reach OPA, a model or the
+// control plane.
 func (*Exporter) Inject(ctx context.Context, h http.Header) {
 	inject(ctx, h)
 }
 
+// outbound is the span context an outbound call carries, and false when
+// there is none to send.
+func outbound(ctx context.Context) (trace.SpanContext, bool) {
+	sc := trace.SpanContextFromContext(ctx)
+	return sc.WithTraceState(trace.TraceState{}), sc.IsValid() && sc.IsSampled()
+}
+
 func inject(ctx context.Context, h http.Header) {
-	if !trace.SpanContextFromContext(ctx).IsValid() {
+	sc, ok := outbound(ctx)
+	if !ok {
 		return
 	}
-	propagator.Inject(ctx, propagation.HeaderCarrier(h))
+	propagator.Inject(trace.ContextWithSpanContext(ctx, sc), propagation.HeaderCarrier(h))
 }
 
 // HTTPTransport wraps base so every request carries the trace context of
@@ -68,7 +78,7 @@ type propagatingTransport struct {
 // request it is given (net/http contract), and the caller may reuse it.
 func (t propagatingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
-	if !trace.SpanContextFromContext(ctx).IsValid() {
+	if _, ok := outbound(ctx); !ok {
 		return t.base.RoundTrip(req)
 	}
 	req = req.Clone(ctx)

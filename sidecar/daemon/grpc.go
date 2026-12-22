@@ -579,10 +579,7 @@ func buildGRPCServer(
 			var spanCtx context.Context
 			var endExchange telem.EndExchange
 			if ln.telemetry != nil {
-				caller := telem.TraceContext{
-					Parent: info.Request.Header.Get("Traceparent"),
-					State:  strings.Join(info.Request.Header.Values("Tracestate"), ","),
-				}
+				caller := telem.CallerTraceContext(info.Request.Header)
 				spanCtx, endExchange = ln.telemetry.BeginExchange(ctx, telem.ExchangeRPC, caller,
 					telem.Attr{Key: "rpc.method", Value: info.Request.URL.Path},
 					telem.Attr{Key: "hoop.session_id", Value: string(sess.ID)},

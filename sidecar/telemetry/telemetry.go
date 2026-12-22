@@ -20,6 +20,7 @@ package telemetry
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/hoophq/hoop/sidecar/audit"
@@ -128,6 +129,18 @@ type Attr struct {
 // a value that does not parse is ignored, as if the caller sent none.
 type TraceContext struct {
 	Parent, State string
+}
+
+// CallerTraceContext reads the W3C trace context a request carries: its
+// traceparent and its tracestate values, joined with ",". More than one
+// traceparent header makes the context invalid (W3C Trace Context), so
+// then it returns the zero value, as for a request with none.
+func CallerTraceContext(h http.Header) TraceContext {
+	p := h.Values("Traceparent")
+	if len(p) != 1 {
+		return TraceContext{}
+	}
+	return TraceContext{Parent: p[0], State: strings.Join(h.Values("Tracestate"), ",")}
 }
 
 // Verdict is what a statement's evaluation came to, for the statement

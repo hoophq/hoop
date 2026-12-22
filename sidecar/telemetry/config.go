@@ -25,7 +25,8 @@ type Config struct {
 	// Metrics tunes the metrics signal. Nil is on with the defaults.
 	Metrics *MetricsConfig `json:"metrics,omitempty"`
 
-	// Traces turns on spans. Nil, or a zero sample_ratio, is off.
+	// Traces turns on spans. Nil is off, and so is a zero sample_ratio
+	// unless caller_context is on.
 	Traces *TracesConfig `json:"traces,omitempty"`
 
 	// Events turns on audit events as log records. Nil is off.
