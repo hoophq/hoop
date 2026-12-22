@@ -173,18 +173,29 @@ func (m *omittedMessages) add(ev audit.Event) {
 
 func (c *callSummary) addMasked(ev audit.Event) {
 	key := maskedSetKey(ev.MaskedEntities)
+	if c.foldMasked(key, ev) {
+		return
+	}
 	if len(c.maskedSets) >= sessionEventsMaskedSets {
 		key, ev.MaskedEntities = "", nil
-	}
-	for i := range c.maskedSets {
-		if c.maskedSets[i].key == key {
-			c.maskedSets[i].ev.MaskedCount += ev.MaskedCount
-			c.maskedSets[i].ev.Timestamp = ev.Timestamp
+		if c.foldMasked(key, ev) {
 			return
 		}
 	}
 	ev.MaskedEntities = slices.Clone(ev.MaskedEntities)
 	c.maskedSets = append(c.maskedSets, maskedSet{key: key, ev: ev})
+}
+
+// foldMasked adds ev to the set named key and reports whether it found one.
+func (c *callSummary) foldMasked(key string, ev audit.Event) bool {
+	for i := range c.maskedSets {
+		if c.maskedSets[i].key == key {
+			c.maskedSets[i].ev.MaskedCount += ev.MaskedCount
+			c.maskedSets[i].ev.Timestamp = ev.Timestamp
+			return true
+		}
+	}
+	return false
 }
 
 // maskedSetKey names an entity set whatever its order and repeats, as the

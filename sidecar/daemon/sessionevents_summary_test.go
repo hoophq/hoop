@@ -287,6 +287,40 @@ func TestSessionEventsSummarizeOnlyPlainMessages(t *testing.T) {
 	}
 }
 
+// Past sessionEventsMaskedSets a new entity set goes to the event with no
+// entity, and a set the summary already holds keeps its own count.
+func TestSessionEventsMaskedSummaryKeepsKnownSetsPastTheBound(t *testing.T) {
+	plane := newEventsPlane(t)
+	s, _ := testSink(t, plane, true, audit.SinkOptions{}, nil)
+	ctx := context.Background()
+	masked := func(entity string, count int) {
+		ev := grpcCallEvent("c", audit.KindMasked)
+		ev.MaskedEntities, ev.MaskedCount = []string{entity}, count
+		_ = s.Write(ctx, ev)
+	}
+	_ = s.Write(ctx, grpcCallEvent("c", audit.KindSessionStart))
+	for range sessionEventsMessagesPerCall {
+		masked("sent", 1)
+	}
+	for i := range sessionEventsMaskedSets {
+		masked(fmt.Sprintf("set%d", i), 1)
+	}
+	masked("set0", 5)
+	masked("new", 7)
+	_ = s.Write(ctx, grpcCallEvent("c", audit.KindSessionEnd))
+	_ = s.Close()
+
+	counts := map[string]int{}
+	for _, e := range flatten(plane.received()) {
+		if e.Event.Kind == audit.KindMasked {
+			counts[strings.Join(e.Event.MaskedEntities, "+")] += e.Event.MaskedCount
+		}
+	}
+	if counts["set0"] != 6 || counts[""] != 7 {
+		t.Errorf("set0 = %d, no entity = %d; want 6 and 7", counts["set0"], counts[""])
+	}
+}
+
 // Through a real grpc lane: the events the plane gets for a call do not grow
 // with its message count, the local trail still has every message, and a
 // denied message still reaches the plane.
