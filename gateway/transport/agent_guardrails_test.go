@@ -133,7 +133,7 @@ func TestEncodeGuardRailRules(t *testing.T) {
 
 	// services.GetGuardRailRulesForConnection fabricates "[]" rule sets for
 	// connections WITHOUT guardrails. These must not produce a payload —
-	// otherwise the fail-closed admission check (DEP-48) refuses ruleless
+	// otherwise the fail-closed admission check refuses ruleless
 	// sessions on types without guardrail enforcement.
 	t.Run("fabricated empty-array rules yield no payload", func(t *testing.T) {
 		payload, err := encodeGuardRailRules(&models.ConnectionGuardRailRules{

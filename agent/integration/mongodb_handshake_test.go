@@ -40,9 +40,8 @@ func assertAuthenticatedAs(t *testing.T, client *testutil.PipedMongoClient, user
 	}
 }
 
-// TestMongoDB_StableAPI covers a driver whose first hello is OP_MSG: every
-// driver with Stable API, and pymongo >= 4.18 without it (ENG-801). The proxy
-// must replace the noop login with the connection credentials.
+// Stable API drivers and PyMongo >= 4.18 start with OP_MSG. The proxy
+// must still replace the noop login with the connection credentials.
 func TestMongoDB_StableAPI(t *testing.T) {
 	mc := testutil.StartMongoDB(t)
 	agent, tr := startAgent(t)

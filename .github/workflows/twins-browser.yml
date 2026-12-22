@@ -1,7 +1,5 @@
-# ENG-702: the twins' browser scenarios, in a headless Chrome against the
-# web UI of this commit (twins/README.md). Nightly and on demand, not on
-# PRs: the web UI build takes minutes, and the PR job (twins.yml) stays
-# API-only.
+# Run the twins against this commit’s UI in headless Chrome (twins/README.md).
+# Keep PRs API-only: the UI build takes minutes.
 name: Twins Browser
 
 on:
@@ -58,7 +56,7 @@ jobs:
           distribution: zulu
           java-version: "21"
 
-      # Matches the release build; DEP-306 moves both off Node 20.
+      # Keep the Node version in sync with the release build.
       - name: Setup Node
         if: steps.ui.outputs.cache-hit != 'true'
         uses: actions/setup-node@v7

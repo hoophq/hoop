@@ -1,18 +1,7 @@
 package controller
 
-// AI session analyzer for the protocol-aware MCP path (ADR-0004).
-//
-// The HTTP proxy consults the analyzer through libhoop's injected Analyzer
-// contract (httpproxy_aianalyzer.go). That seam does not exist here: libhoop's
-// NewMCPProxy takes an http.Handler, not an analyzer, and by the time bytes
-// reach it they are an HTTP envelope around JSON-RPC rather than the tool call
-// worth classifying. mcpproxy already owns the abstraction — inspect.Check, a
-// pipeline stage — so the analyzer is one, appended last, just ahead of the
-// terminal audit tap.
-//
-// What gets classified is the tool call, not the transport: the tool name and
-// its arguments, rendered as text. An HTTP request line would be meaningless
-// here (every call is POST /mcp).
+// Classify the tool name and arguments before audit. The HTTP envelope
+// cannot distinguish calls: all use POST /mcp.
 
 import (
 	"context"

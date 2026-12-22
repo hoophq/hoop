@@ -366,9 +366,7 @@ func TestPG_ErrorBadQuery(t *testing.T) {
 // the agent. With no DLP provider, libhoop runs it on the local RE2 engine.
 const pgGuardRailRules = `{"input_rules":[{"name":"no-drop-table","rules":[{"type":"pattern_match","words":[],"pattern_regex":"(?i)\\bdrop\\s+table\\b","message":"blocked by hoop guardrail: no DROP TABLE"}]}],"output_rules":[]}`
 
-// TestPG_Guardrails_MultiLineQuery is the ENG-797 regression test: input rules
-// must see a multi-line query as the client sent it. Before the fix, libhoop
-// escaped the line break, so `\bdrop` missed DROP at the start of a line.
+// Escaping a newline hides the word boundary before DROP from input rules.
 func TestPG_Guardrails_MultiLineQuery(t *testing.T) {
 	pg := testutil.StartPostgres(t)
 	agent, tr := startAgent(t)

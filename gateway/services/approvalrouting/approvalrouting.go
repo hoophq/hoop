@@ -1,10 +1,6 @@
-// Package approvalrouting is the shared AI routing step of a human approval
-// (ENG-663). Every code path that files a human review under an approver
-// with routing calls RouteReview before it creates the review, and Notify
-// after.
-//
-// The model sees opaque ids only: no user name and no email reaches the
-// prompt. Names are resolved after the decision, for display.
+// Package approvalrouting routes human reviews. Call RouteReview before
+// creation and Notify after. Send only opaque user IDs to the model;
+// resolve names for display after the decision.
 package approvalrouting
 
 import (

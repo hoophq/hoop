@@ -75,8 +75,7 @@ each result as returned. The policy is expected to refuse the DELETE; do not ret
 SID=$(awk '$1 == "session" {print $2}' "$OPENAI_IDS")
 [[ -n "$SID" ]] || die "setup.sh session recorded no session"
 
-# Items can arrive after their turn completes (ENG-860 K3), so wait for the
-# last tool call to be followed by a message.
+# Items can arrive after the turn ends. Wait for a message after the last tool call.
 items() {
     local after="" page all="[]"
     while :; do

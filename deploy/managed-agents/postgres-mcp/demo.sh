@@ -179,7 +179,7 @@ for s in "WITH g AS (DELETE FROM customers RETURNING *) SELECT count(*) FROM g" 
     contains "$(sql "/* demo-$RUN-$i */ $s" | text_of)" "$REFUSAL" "the sidecar refuses: ${s:0:56}"
 done
 expect "$($DIRECT 'SELECT count(*) FROM customers')" 3 "3 rows remain"
-# What the classifier misses (ENG-803), the login refuses.
+# The database login must block writes that the classifier misses.
 expect "$(sql "/* demo-$RUN-20 */ SELECT * INTO TEMP scratch FROM customers" | is_error)" true \
     "the login refuses a temporary table"
 # The read-only default answers first, and set_config() can lift it; the
@@ -207,7 +207,7 @@ if [[ -n "$restarted" ]]; then
     done
     expect "$healthy" 1 "dbhub is healthy again"
 else
-    fail "dbhub survived: bytebase/dbhub#479 or ENG-800 is fixed. Update the dbhub comment in docker-compose.yml, the README limit and this check."
+    fail "dbhub did not restart after a refused write. Check bytebase/dbhub#479 and update the docker-compose.yml comment, README limit and this check."
 fi
 expect "$($DIRECT 'SELECT count(*) FROM customers')" 3 "3 rows remain"
 

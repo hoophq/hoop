@@ -35,7 +35,7 @@ export function fileRulesFor(rules, selection) {
   )
 }
 
-// DES-259: AI Analyzer rules from sidecar config files, read-only, no license gate.
+// AI Analyzer rules from sidecar config files, read-only, no license gate.
 // `error` lists no row, so a cached answer does not pass for a current one.
 export function useFileAnalyzerRules() {
   const sidecars = useSidecarStore((s) => s.sidecars)

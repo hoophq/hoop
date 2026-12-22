@@ -57,7 +57,7 @@ func TestAnUnparseableReleaseGrantsNothing(t *testing.T) {
 }
 
 // A build that sends the generated list is granted a field by its release
-// as well: 1.211.0 lists no trust, yet decodes it (EVL-338). A release
+// as well: 1.211.0 lists no trust, yet decodes it. A release
 // before the field, or one that does not parse, gets it from the list alone.
 func TestTheReleaseGrantsAFieldTheListLacks(t *testing.T) {
 	cfg := *pgLane()
@@ -189,9 +189,6 @@ func TestAnEmptyListIsNotASetField(t *testing.T) {
 	}
 }
 
-// These keys shipped without a cap tag, so the plane served them to builds
-// that refuse the whole document over them (EVL-338). Each is now refused
-// to a release before its own, naming that release.
 func TestAKeyIsRefusedToAReleaseBeforeIt(t *testing.T) {
 	for _, tc := range []struct {
 		key, since, before string

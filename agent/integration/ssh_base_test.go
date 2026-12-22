@@ -432,15 +432,8 @@ func TestSSH_DirectTCPIP_PortForward(t *testing.T) {
 		t.Fatalf("http write through forward: %v", err)
 	}
 
-	// SSH channels (x/crypto/ssh.chanConn) don't honor
-	// SetReadDeadline — SetReadDeadline returns "deadline not
-	// supported" and io.Copy blocks until the channel closes.
-	// Instead of waiting for the channel to close (libhoop holds
-	// the close until upstream requests-done fires, which never
-	// happens for direct-tcpip — that's a libhoop limitation
-	// tracked in ENG-396's sibling cleanups), read with a soft
-	// completion signal: once we see the HTTP status line and
-	// 200 bytes of body, we know nginx answered.
+	// SSH channels lack read deadlines and direct-tcpip may never signal
+	// requests-done. Stop after the status line and 200 bytes of body.
 	readDone := make(chan readResult, 1)
 	go func() {
 		buf := &bytes.Buffer{}

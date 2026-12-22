@@ -50,14 +50,8 @@ COPY --from=build /out/hoop-inspect /usr/local/bin/hoop-inspect
 ARG SOURCE_STAMP=unknown
 LABEL dev.hoop.source-stamp=$SOURCE_STAMP
 
-# The account every session on the end-hop becomes.
-#
-# The sidecar RUNS AS this account rather than as root, and that is load
-# bearing rather than hygiene. File transfer is served inside the sidecar
-# process — there is no child to hand a credential to — so the subsystem is
-# refused unless the process already IS the account (ADR-0015). Running as
-# root here would leave `sftp` denied and `ssh` working, which is a confusing
-# way to learn this rule.
+# Run as the session account. SFTP runs in process, so starting as root
+# would allow SSH commands but deny file transfer for this account.
 RUN adduser -D -u 10001 -s /bin/sh devuser \
     && mkdir -p /home/devuser/upload \
     && chown devuser:devuser /home/devuser/upload

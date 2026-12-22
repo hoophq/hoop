@@ -20,9 +20,7 @@ func (c *barrierCloser) Close() error {
 	return nil
 }
 
-// Agent.Close closes the stored connections in parallel (ENG-1143). A psql
-// exec Close can wait 5s for the cancel; in series, N execs take N*5s and the
-// 10s shutdown window ends first.
+// Each psql cancel can take 5s. Serial closes can exceed the 10s shutdown window.
 func TestAgentCloseClosesConnectionsInParallel(t *testing.T) {
 	const n = 3
 	a := New(newOrderedTransport(""), nil, nil)

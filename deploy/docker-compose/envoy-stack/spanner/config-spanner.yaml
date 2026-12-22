@@ -101,11 +101,9 @@ listeners:
     # Envoy alone this line is the real pattern.
     identity_header: x-hoop-user
     grpc:
-      # Built by the spanner-descriptors init service with buf from the
-      # public googleapis tree. The emulator serves no gRPC reflection,
-      # and runtime lanes never touch reflection (ADR-0013): a missing
-      # or malformed set fails before the listener binds rather than
-      # degrading silently.
+      # spanner-descriptors uses buf and the public googleapis tree. The emulator
+      # lacks reflection and lanes never use it at runtime. A missing or malformed
+      # set prevents the listener from starting.
       # Against real Spanner the set can live in a bucket instead:
       # gs://BUCKET/spanner.pb[?generation=N], fetched at startup with
       # Application Default Credentials (roles/storage.objectViewer).

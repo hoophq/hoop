@@ -11,8 +11,7 @@ import (
 	"github.com/hoophq/hoop/sidecar/lexer"
 )
 
-// A spanner lane is a grpc-transport lane (ADR-0013 mechanics, unchanged)
-// whose statements read THROUGH the RPC to the GoogleSQL inside it. Cloud
+// Spanner uses gRPC transport but evaluates GoogleSQL inside each RPC. Cloud
 // Spanner's data plane is one gRPC API where every query and mutation
 // travels as a string field of a request message; a lane that stops at the
 // method name can fence Spanner the service but cannot tell SELECT from

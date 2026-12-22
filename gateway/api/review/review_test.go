@@ -383,8 +383,6 @@ func TestDoReview(t *testing.T) {
 			},
 		},
 		{
-			// EVL-250: the reviewer belongs to both reviewer groups, so one call
-			// approves both while the rule only asks for one approval.
 			name: "reviewer in more groups than the rule minimum settles the review",
 			input: inputData{
 				ctx: newFakeContext("user2", "user2@example.com", []string{"admin", "devops"}),
@@ -429,7 +427,6 @@ func TestDoReview(t *testing.T) {
 			},
 		},
 		{
-			// EVL-250, same overshoot through the legacy connection reviewers.
 			name: "reviewer in more groups than the connection minimum settles the review",
 			input: inputData{
 				ctx: newFakeContext("user2", "user2@example.com", []string{"admin", "devops"}),

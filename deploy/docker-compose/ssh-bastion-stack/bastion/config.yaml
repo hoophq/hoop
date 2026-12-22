@@ -1,19 +1,7 @@
-# THE TERMINATING BASTION (ADR-0027, mode 4).
-#
-# Every other SSH topology hoop ships puts the inspecting endpoint on the
-# TARGET. This one puts it in the middle: the bastion accepts the client's
-# forward and, instead of dialling the target and relaying bytes, runs an SSH
-# server inside that channel and opens its own connection to a stock sshd.
-# Everything between the two is plaintext here, which is what makes the
-# guardrails, the analyzer, the audit trail and the masking apply to a host
-# that has never heard of hoop.
-#
-# The cost is stated plainly because it does not go away: this process
-# decrypts every session for every host behind it and holds credentials that
-# reach all of them. A blind bastion holds neither.
-#
-# The mode switch is `ssh.relay` below. Delete that block and this file is an
-# ordinary ADR-0015 jump host again.
+# The bastion terminates SSH inside the forwarded channel and opens a new
+# connection to stock sshd. It can inspect traffic without a sidecar on each host.
+# It also sees plaintext and holds credentials for the targets. Remove ssh.relay
+# to use it as a blind jump host.
 
 listeners:
   - name: prod-bastion
@@ -29,10 +17,8 @@ listeners:
       # this list is the most any target may narrow to.
       capabilities_allowed: [shell, pty, exec, env]
 
-      # Reachability, unchanged from ADR-0015: default-deny, matched on the
-      # RESOLVED address, and checked BEFORE the relay decision. A target the
-      # relay map names but this list does not cover can never be reached, so
-      # reachability stays decided in one place.
+      # Check the resolved address before choosing a relay. Targets not on this
+      # allowlist remain unreachable even if they appear in the relay map.
       destinations_allowed:
         - 172.31.78.0/24:22
 

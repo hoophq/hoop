@@ -202,8 +202,7 @@ func (s *Server) listenClientMessages(stream *streamclient.ProxyStream) error {
 			continue
 		}
 
-		// The access rule comes from the client's verb. A proxy packet on an
-		// exec stream would skip the jit rule (ENG-766).
+		// Proxy packets on exec streams would bypass the JIT access rule.
 		if execOnly && !isExecPacket(pkt.Type) {
 			log.With("sid", pctx.SID, "connection", pctx.ConnectionName).
 				Warnf("refused packet %v on an exec session", pkt.Type)
@@ -312,7 +311,7 @@ func getGuardRailsRulesForConnection(pctx *plugintypes.Context) (json.RawMessage
 // services.GetGuardRailRulesForConnection fabricates "[]" (JSON empty array)
 // rule sets for connections without guardrails, and json.Unmarshal turns "[]"
 // into an empty NON-nil slice. A nil-ness check made every ruleless
-// connection look guarded, which the fail-closed admission check (DEP-48)
+// connection look guarded, which the fail-closed admission check
 // then refused for connection types without guardrail enforcement.
 func configuredGuardRailRules(rules []guardrails.DataRules) []guardrails.DataRules {
 	n := 0
@@ -368,20 +367,6 @@ func encodeGuardRailRules(connGuardRailRules *models.ConnectionGuardRailRules) (
 
 	return guardRailRulesJsonData, nil
 }
-
-// Guardrail enforcement admission is NOT checked here. The authoritative
-// fail-closed check (DEP-48) lives in libhoop at proxy construction: native
-// proxies without a guardrail evaluation path (mysql, mongodb, ssm, raw tcp)
-// refuse guarded sessions at the agent, at the point of enforcement. Gateways
-// and agents are upgraded together, so a gateway-side duplicate of that list
-// would only drift (it did: DEP-48 → #1611 → the mysql/mongodb web terminal
-// regression).
-//
-// MSSQL is no longer in that fail-closed list: its native proxy evaluates INPUT
-// guardrails (DEP-69), and refuses at construction when only output rules are
-// configured (which it cannot enforce). There is no gateway-side knob — native
-// MSSQL enforcement is driven purely by whether the connection has guardrail
-// rules configured, exactly like Postgres and MySQL.
 
 func getAnalyzerMetricsRulesForConnection() (json.RawMessage, error) {
 	rules := []redactor.DataMaskingEntityData{
@@ -571,11 +556,9 @@ func (s *Server) processClientPacket(stream *streamclient.ProxyStream, pkt *pb.P
 				return err
 			}
 
-			// Guardrail rules are shipped to the agent, which enforces them
-			// in-process (deny-word / RE2 via localguardrails; no DLP service
-			// required) and fails closed at proxy construction for protocol
-			// paths that cannot evaluate them — see libhoop's
-			// CheckGuardRailEnforcement (DEP-48).
+			// The agent enforces rules without a DLP service. libhoop rejects
+			// unsupported rules at proxy construction. Native MSSQL evaluates
+			// input rules and refuses output-only configurations.
 			//
 			// ClientVerbPlainExec is intentionally exempt (the enclosing branch):
 			// plain-exec is a gateway-internal verb gated by a per-process secret in
@@ -878,9 +861,8 @@ func isExecPacket(pktType string) bool {
 	return false
 }
 
-// isGatewayProxyStream reports whether a gateway proxy opened the stream.
-// Only the gateway process knows the impersonation secret. The sshcertproxy
-// sends terminal packets on exec streams and needs this exemption (ENG-766).
+// isGatewayProxyStream identifies trusted streams by the gateway-only secret.
+// sshcertproxy needs to send terminal packets on exec streams.
 func isGatewayProxyStream(stream *streamclient.ProxyStream) bool {
 	key := stream.GetMeta(grpckey.ImpersonateAuthKeyHeaderKey)
 	return key != "" && key == grpckey.ImpersonateSecretKey

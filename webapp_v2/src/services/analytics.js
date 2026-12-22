@@ -35,7 +35,7 @@ function buildTraits(user, mode, hashedId) {
 
 // Identifies the current user in Segment so the browser's anonymous_id is
 // linked to the same user_id the gateway uses (SHA-256 of the OIDC subject).
-// Without this, every browser session is counted as a separate MTU. See ENG-407.
+// Without this, every browser session is counted as a separate MTU.
 export async function identify(user, mode) {
   if (!user?.id || mode === 'disabled') return
   const instance = load()

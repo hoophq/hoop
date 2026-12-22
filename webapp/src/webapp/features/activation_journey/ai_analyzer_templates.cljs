@@ -2,7 +2,7 @@
 
 ;; Curated AI Session Analyzer rule templates, indexed by connection subtype.
 ;; Source of truth: ai-session-analyzer-templates.json (Feature Specs |
-;; Product Activation Journey / EVL-69). Generated from that file:
+;; Product Activation Journey). Generated from that file:
 ;; - :title is derived from the rule name (subtype prefix stripped);
 ;;   :card-description is the leading clause of the rule description.
 ;; - :risk_evaluation is normalized from the legacy flat *_action keys to

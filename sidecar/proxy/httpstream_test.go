@@ -18,13 +18,7 @@ import (
 	"github.com/hoophq/hoop/sidecar/proxy"
 )
 
-// An http lane used to cut every response at 8 MiB: the codec consumed
-// nothing of a body until it was whole, so the inspector's reassembly buffer
-// overflowed and the lane answered 403 "message exceeds max buffer"
-// (ENG-946). A body now streams through the lane with no size limit; only
-// what masking must hold as one unit (one JSON document, a compressed
-// body) is bounded, at 16 MiB.
-
+// Only bodies that masking must buffer as a unit have a 16 MiB limit.
 const largeBody = 20 << 20
 
 // tsvRows is a tab-separated body of about n bytes, one email per line.

@@ -28,12 +28,8 @@ RUN apt-get update -y \
     && apt-get install -y --no-install-recommends curl rsync openssh-client \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives
 
-# The account every session on the end-hop becomes.
-#
-# The sidecar RUNS AS this account rather than as root, and that is load
-# bearing rather than hygiene. File transfer is served inside the sidecar
-# process — there is no child to hand a credential to — so the subsystem is
-# refused unless the process already IS the account (ADR-0015).
+# Run as the session account. SFTP runs in process, so starting as root
+# would allow SSH commands but deny file transfer for this account.
 #
 # The base image already holds uid 10001 as `hoop` with a nologin shell, so
 # this RENAMES it rather than adding a second account at a second uid: the

@@ -1862,9 +1862,7 @@ type Review struct {
 	ViewerIsOwner bool `json:"viewer_is_owner,omitempty" readonly:"true"`
 }
 
-// ReviewRouting is how an approval request found its approvers and who was
-// told: the AI routing decision (ENG-663), or the notify of a level with
-// static groups.
+// ReviewRouting records the AI decision or notifications to static groups.
 type ReviewRouting struct {
 	// ai: the AI selected the groups. static: the AI routing fell back, every candidate got the approval request. groups: the level has static groups and notify, and no AI was asked
 	Mode string `json:"mode" enums:"ai,static,groups" readonly:"true" example:"ai"`

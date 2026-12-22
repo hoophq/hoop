@@ -28,12 +28,8 @@
 # are built from a stock Ubuntu or distroless rootfs plus the `hoop` binary,
 # and carry none.
 #
-# This is why no flavour is built FROM hoophq/agent-tools, and why this image
-# is not ./Dockerfile with a different CMD. That base bundles third-party
-# database clients including an SSPL-licensed MongoDB shell, and deriving from
-# it would put those layers into this repository permanently. The control plane
-# execs no database client: it opens no gRPC transport, brokers no session, and
-# every route that would need one fails with an HTTP error (ADR-0024).
+# Do not derive from hoophq/agent-tools: its SSPL MongoDB shell would stay
+# in the repository history. The control plane needs no database clients.
 #
 # Do NOT add a stage here that derives from agent-tools, or that installs
 # database clients, without first checking the license policy in
@@ -42,16 +38,9 @@
 # ---------------------------------------------------------------------------
 # What this image runs
 #
-# The control plane, as PID 1: `hoop start control-plane`. It serves the HTTP
-# API and the web app and administers a fleet of inspection sidecars. It
-# carries no traffic — no gRPC on :8010, no protocol proxies, no agent
-# controller, and of the six transport plugins only Slack is started. See
-# ADR-0024 for the mode and for the 21 routes that answer with an error here.
-#
-# The `hoop` binary is the same one hoophq/hoop ships; only the default command
-# and the installed packages differ. This image exists so a deployment that
-# runs the control plane and nothing else does not have to override a command,
-# and does not carry the data plane's dependencies.
+# `hoop start control-plane` serves the HTTP API and web app without gRPC,
+# protocol proxies or an agent controller. Only the Slack transport plugin
+# starts. Routes that require session transport return an HTTP error.
 #
 # ---------------------------------------------------------------------------
 # The web UI is IN THE BINARY, not on disk

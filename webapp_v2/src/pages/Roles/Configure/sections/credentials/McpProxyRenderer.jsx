@@ -44,8 +44,8 @@ import { connectionsService } from '@/services/connections'
 import { showSnackbar } from '@/utils/snackbar'
 import classes from './McpProxyRenderer.module.css'
 
-// MCP Gateway (mcpproxy) connection editor — the protocol-aware MCP type
-// (ADR-0004), as opposed to the legacy `mcp` subtype that relays MCP as opaque
+// MCP Gateway (mcpproxy) connection editor: the protocol-aware MCP type,
+// as opposed to the legacy `mcp` subtype that relays MCP as opaque
 // HTTP (McpRenderer.jsx).
 //
 // This form exists because the generic httpproxy renderer is wrong for this

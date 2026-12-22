@@ -1,6 +1,5 @@
 (ns webapp.components.log-lines-test
-  "Rows are split once per response and no single line reaches layout whole
-  (EVL-121, SUP-278)."
+  "Rows are split once per response and no single line reaches layout whole."
   (:require
    [cljs.test :refer-macros [deftest is]]
    [clojure.string :as cs]

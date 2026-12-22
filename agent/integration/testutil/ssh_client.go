@@ -178,7 +178,7 @@ func DialPipedSSH(t *testing.T, tr *MockTransport, demux *RecvDemux,
 	// blocked x/crypto/ssh call errors out immediately. Without this,
 	// a SessionClose is invisible to the SSH client — it has no
 	// per-connection ID so the demux never routes it here — and the
-	// test hangs until the suite's global timeout (DEP-57).
+	// test hangs until the suite's global timeout.
 	go func() {
 		select {
 		case <-ctx.Done():

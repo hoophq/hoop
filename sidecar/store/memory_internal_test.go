@@ -154,9 +154,6 @@ func poolStatement(session session.ID, i int) audit.Event {
 	}
 }
 
-// ENG-623: sixteen sessions that never close, as a connection pool keeps,
-// must not grow the store past its byte budget. Before the budget, the store
-// kept every event of a live session, and this load held ~200 MiB.
 func TestLongLivedSessionsStayWithinTheByteBudget(t *testing.T) {
 	const budget = 8 << 20
 	before := heapInUse()

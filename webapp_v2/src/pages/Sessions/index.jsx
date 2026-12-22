@@ -12,7 +12,7 @@ import { useSessionsListStore } from './store'
 import SessionsFilters from './sections/SessionsFilters'
 import SessionsTable from './sections/SessionsTable'
 
-// DES-261 (F8). One Sessions list for sidecar and agent traffic. Each row says
+// One Sessions list for sidecar and agent traffic. Each row says
 // where the Session came from (source) and what Hoop did with it (verdict).
 export default function Sessions() {
   const [searchParams, setSearchParams] = useSearchParams()

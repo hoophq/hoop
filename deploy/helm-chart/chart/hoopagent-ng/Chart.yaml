@@ -1,7 +1,5 @@
 apiVersion: v2
-# Clean image line (DEP-66). Thin wrapper over hoopagent-chart that defaults the
-# agent image to the clean-only, no-dirty-history hoophq/hoopdev-ng repo. All
-# templates and other values are inherited from hoopagent-chart (no duplication).
+# Inherit hoopagent-chart but default to the clean-only hoophq/hoopdev-ng repository.
 name: hoopagent-ng-chart
 description: Clean-only (AGPL/SSPL-free) Hoop agent chart
 type: application

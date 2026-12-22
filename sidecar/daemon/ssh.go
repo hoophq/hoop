@@ -17,13 +17,8 @@ import (
 	codecssh "github.com/hoophq/libhoop/v2/codec/ssh"
 )
 
-// An ssh lane is not a relay lane (ADR-0015). It TERMINATES the SSH
-// handshake, so every statement it reports carries a principal it verified
-// itself rather than one a component upstream claimed. libhoop owns the
-// mechanics — handshake, certificate trust, channel dispatch, process spawn,
-// file-transfer decoding, the forward dial; this package supplies the
-// decisions: what the lane admits, which OS account a session becomes, where
-// a forward may reach, and the gate, policy, audit and masking behind them.
+// libhoop terminates SSH and verifies the principal. The sidecar maps that
+// identity to an OS account and enforces session and forwarding policy.
 
 // isSSH reports whether a listener is an ssh lane.
 //
@@ -402,7 +397,7 @@ func (c *sshConnState) envSet(ctx context.Context, name, value string) *codecssh
 // for a rule to read: libhoop has already checked the capability and the
 // certificate's permit-pty. The geometry is not lost — it rides on the
 // session's own close record, because a pty is not a session, it is a
-// property of one (ADR-0015). A separate event here would put two rows in
+// property of one. A separate event here would put two rows in
 // the trail for one thing that happened.
 //
 // It must still be wired. A nil callback REFUSES the thing it governs, so
@@ -474,7 +469,7 @@ func (c *sshConnState) judge(ctx context.Context, phase string, stmt inspect.Sta
 
 // streamData rewrites session bytes in flight. It is a REWRITE hook and not
 // a capture hook: what it returns is forwarded and dropped, and neither
-// version is kept anywhere (ADR-0015, Audit granularity).
+// version is kept anywhere.
 //
 // Only server-to-client bytes are scanned. A mask rule protects what the
 // session SEES; rewriting what the user typed would change the command that
@@ -493,11 +488,8 @@ func (c *sshConnState) judge(ctx context.Context, phase string, stmt inspect.Sta
 // it was given — libhoop enforces the opposite, because a length change
 // desynchronizes a terminal. So it is a contract change, not a patch here.
 //
-// The file-transfer side already holds: libhoop reads a masked download
-// whole for this exact reason. A terminal cannot, and it cannot wait either
-// — a prompt with no trailing newline would sit in the held tail and never
-// be displayed. What to hold, for how long, and what the user sees meanwhile
-// is an ADR. README, "Known limitations", carries the same note.
+// Downloads can be buffered whole. Buffering a terminal prompt until a
+// newline arrives can deadlock the session.
 func (c *sshConnState) streamData(ctx context.Context, dir inspect.Direction, b []byte) ([]byte, *codecssh.Refusal) {
 	if dir != inspect.FromServer {
 		return b, nil
@@ -625,40 +617,9 @@ func (c *sshConnState) refuse(ctx context.Context, r *codecssh.Refusal, login, d
 	return r
 }
 
-// event records something worth keeping that is not a statement: a
-// capability admitted or refused, a terminal's geometry, a forward carried
-// or denied.
-//
-// attrs is flat metadata and never content. v1 keeps no session content at
-// all (ADR-0015, Audit granularity), so what reaches the trail from a shell
-// is its open, its geometry, its duration and its byte counts — which makes
-// these records the whole audit story for the one capability that has no
-// statements.
-// TODO: a shell already open survives an audit outage on a fail-closed lane.
-// audit.fail_open is false by default, so the promise is that traffic stops
-// when the trail does — and it is kept everywhere a decision is made: exec,
-// env and every sftp op run through judge, and a new connection is refused
-// at g.Start above. An interactive shell asks the sidecar for nothing between
-// those two points. Its whole timeline is session_start, connection_open,
-// then session_close and connection_close at the end, so there is no callback
-// left to refuse in.
-//
-// Refusing here does not close it: the error is already discarded, but the
-// two events this function still gets for such a session are its first and
-// its last. libhoop also gives Event no return value, so the daemon cannot
-// refuse from it at all.
-//
-// A fix needs something that runs WHILE a shell does — a heartbeat write
-// whose failure ends the connection. The termination half already exists:
-// cancelling the connection context makes libhoop's watchdog kill the child
-// and emit one session_close with terminated_by=server, and open() is handed
-// that exact context; only the cancel is not passed back. The detection half
-// needs a decision about interval and about what the disconnected user sees,
-// which makes it an ADR rather than a patch.
-//
-// It also needs audit.AsyncSink fixed first: its Write returns nil whatever
-// the backing store does, so on a lane with async_queue_size set, no failure
-// is ever observed to react to.
+// Record metadata only, never session content. An open shell has no further
+// decision point during an audit outage, even on fail-closed lanes. The event
+// callback cannot refuse traffic, and AsyncSink hides backing store errors.
 func (c *sshConnState) event(ctx context.Context, kind string, attrs map[string]string) {
 	if err := c.gate.RecordActivity(ctx, kind, attrs); err != nil {
 		c.log.Warn("ssh activity not recorded", "activity", kind, "error", err)
@@ -838,9 +799,7 @@ func splitAndTrim(v string) []string {
 	return out
 }
 
-// endpointServer is what a lane that TERMINATES its protocol in-process
-// looks like to the daemon's lifecycle: the grpc transport (ADR-0013) and
-// the ssh endpoint (ADR-0015) both satisfy it.
+// endpointServer is the lifecycle shared by protocol endpoints.
 //
 // It is unexported because it is an internal join, not a contract: GRPCServer
 // and SSHServer stay the exported shapes an embedder implements. What this

@@ -79,9 +79,8 @@ path = "examples/rdp_caps_probe.rs"
 #   and constructor and field fixes for that sspi in the connector, the
 #   acceptor and mstsgu. Every ironrdp crate comes from the same commit, so
 #   the crates share one set of types.
-# Both pinned commits are also tagged hoop-eng-1416 in the forks, so they
-# stay fetchable if a fork branch moves.
-# Remove when sspi and IronRDP release this; ENG-1415.
+# Both forks tag the pinned commits so they stay fetchable if branches move.
+# Remove these overrides when sspi and IronRDP release the fix.
 [patch.crates-io]
 sspi = { git = "https://github.com/hoophq/sspi-rs", rev = "50393423d1f53008e3c852fb900bae2a5de35c3a" }
 ironrdp-acceptor = { git = "https://github.com/hoophq/IronRDP", rev = "b9c41fa401b17adcc1a9e587b21692b142f67378" }

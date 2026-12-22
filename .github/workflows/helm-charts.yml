@@ -1,9 +1,5 @@
-# Validates the Helm charts on every PR that touches them. Its main job is to
-# catch breakage in the DEP-66 clean-line wrapper charts (hoop-ng / hoopagent-ng)
-# before release: they depend on the base charts via file:// and only override
-# image defaults, so a base-chart rename or version bump can break only the
-# wrappers — which otherwise wouldn't surface until `make build-helm-chart` at
-# release time.
+# hoop-ng and hoopagent-ng depend on the base charts via file://. A rename
+# or version bump can break only the wrappers, even when the base charts pass.
 #
 # It also covers the sidecar and control plane charts, for a different reason:
 # those charts refuse to render a Deployment that cannot start, and their guards
@@ -80,7 +76,7 @@ jobs:
                 --set config.IDP_ISSUER=https://idp
                 --set config.IDP_CLIENT_ID=i)
 
-          # A federated token in place of the client secret (ENG-594).
+          # The federated token replaces the client secret.
           fed=$(helm template t "$chart" "${base[@]}" --set idpFederatedToken.enabled=true)
           for want in "IDP_CLIENT_ASSERTION_FILE: '/var/run/secrets/hoop/idp/token'" \
                       "IDP_CLIENT_SECRET: ''" 'mountPath: /var/run/secrets/hoop/idp' \
@@ -119,8 +115,7 @@ jobs:
           chart=./deploy/helm-chart/chart/gateway
           idp=(--set config.IDP_ISSUER=https://idp --set config.IDP_CLIENT_ID=i)
 
-          # GitOps: every credential lives in a Secret the chart does not manage
-          # (ENG-681). The values hold none of them, so the render must not fail.
+          # GitOps supplies credentials in an external Secret, not in chart values.
           out=$(helm template t "$chart" "${idp[@]}" --set existingSecret=creds \
             --set defaultAgent.enabled=true)
           echo "$out" | grep -qxF "  API_URL: ''" \
@@ -171,9 +166,8 @@ jobs:
           probe() { awk -v k="        $1:" '$0==k{f=1;next} f&&!/^          /{exit} f'; }
           tcp=$'          tcpSocket:\n            port: api'
 
-          # Defaults (DEP-308): helm --wait must fail on a gateway that does not
-          # start. Readiness is a TCP check on the API port, which the gateway
-          # opens last. Startup is off: it is a deadline that stops migrations.
+          # helm --wait must fail if the gateway never opens its API port (opened last).
+          # Leave the startup probe off: its deadline can interrupt migrations.
           out=$(helm template t "$chart" "${base[@]}")
           ready=$'          failureThreshold: 3\n          periodSeconds: 10\n'"$tcp"$'\n          timeoutSeconds: 5'
           [ "$(echo "$out" | probe readinessProbe)" = "$ready" ] \
@@ -531,9 +525,8 @@ jobs:
           # The demo API takes no token; AGENT_DIR picks the demo agent.
           jq -e '[.credentials[].auth.secret_name] == ["HOOP_CALLER_TOKEN"] and .agent.name == "hoop-demo-api"' <<<"$demo" >/dev/null \
             || { echo "::error::the quick start's vault holds more than the caller token, or its agent is not the demo agent"; exit 1; }
-          # A short-form mount turns a missing token into a folder, which
-          # run.sh then takes for the token. ENG-878 brings this to the
-          # Claude quick start; then this moves to the quick start loop.
+          # Short-form mounts create a directory that run.sh mistakes for a token.
+          # Move this check into the shared loop when the Claude quick start uses this mount.
           mount=$(yq -o=json -I=0 '[.services.sidecar.volumes[] | select(tag == "!!map" and .target == "/run/secrets/caller-token") | .bind.create_host_path]' "$dir/quickstart/docker-compose.yml")
           [[ "$mount" == '[false]' ]] \
             || { echo "::error::the quick start's token mount creates a folder when the token is missing: $mount"; exit 1; }
@@ -611,7 +604,7 @@ jobs:
             [[ "$a" == "$b" ]] \
               || { echo "::error::$dir/docker-compose.yml and its Claude twin differ in $block"; exit 1; }
           done
-          # ENG-855: older sidecars miss a DELETE after `-- x<CR>`.
+          # Older sidecars miss a DELETE after `-- x<CR>`.
           img=$(yq '.services.sidecar.image' "$dir/docker-compose.yml")
           [[ "$img" =~ ^hoophq/hoopsidecar:([0-9.]+)@sha256:[0-9a-f]{64}$ ]] \
             && [[ "$(printf '1.260.3\n%s\n' "${BASH_REMATCH[1]}" | sort -V | head -1)" == 1.260.3 ]] \
@@ -795,7 +788,7 @@ jobs:
           # Both directions. A default that drifted and a value that stopped
           # being read look identical in a passing lint.
           echo "$out" | grep -q 'replicas: 1' \
-            || { echo "::error::replicas no longer defaults to 1 (ADR-0024)"; exit 1; }
+            || { echo "::error::replicas no longer defaults to 1"; exit 1; }
           helm template t "$chart" "${base[@]}" --set replicas=3 | grep -q 'replicas: 3' \
             || { echo "::error::replicas is no longer configurable"; exit 1; }
 
@@ -904,8 +897,7 @@ jobs:
           echo "$idp" | grep -q 'IDP_ISSUER' \
             || { echo "::error::the IDP block did not reach the Secret"; exit 1; }
 
-          # A federated token replaces the client secret (ENG-594), also on a
-          # release whose values predate the idpFederatedToken key.
+          # The token must also replace the secret when upgrading values without idpFederatedToken.
           fed=$(helm template t "$chart" "${base[@]}" --set config.IDP_ISSUER=https://idp \
             --set config.IDP_CLIENT_ID=i --set idpFederatedToken.enabled=true --set serviceAccount.create=true) \
             || { echo "::error::an IDP block with a federated token was refused"; exit 1; }

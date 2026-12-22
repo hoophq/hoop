@@ -19,7 +19,7 @@ import (
 // identical request: `kubectl rollout restart` patches
 // spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]
 // with the current second. A return-mode resend then never matches its
-// approval and files a new review instead (DEP-303).
+// approval and files a new review instead.
 //
 // The cost is that an approval no longer binds those values: the request
 // that runs carries a value the reviewer never read. Hence the scope. An

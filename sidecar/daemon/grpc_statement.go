@@ -11,7 +11,7 @@ import (
 	"github.com/hoophq/hoop/sidecar/inspect"
 )
 
-// Statements a grpc lane emits, per ADR-0013:
+// A gRPC lane emits:
 //
 //   - one FromClient statement when the request headers arrive, always;
 //   - one FromServer statement when the trailers arrive, always;

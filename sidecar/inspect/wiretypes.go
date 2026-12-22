@@ -57,18 +57,13 @@ const (
 	HTTP       = codectypes.HTTP
 	// GRPC is canonical in libhoop like every other protocol, but unlike
 	// them it has no codec to register: the lane terminates HTTP/2 and
-	// enters at parsed statements (ADR-0013).
+	// enters at parsed statements.
 	GRPC = codectypes.GRPC
 	// Spanner shares GRPC's transport and its no-codec exception: the lane
 	// terminates HTTP/2 through the same machinery and differs only in
 	// treating the payloads as carriers of GoogleSQL.
 	Spanner = codectypes.Spanner
-	// SSH has no codec either, for a third reason. GRPC and Spanner have
-	// bytes a decoder could read and enter above them anyway; SSH has
-	// none. The connection is encrypted end to end, so a component in the
-	// middle can read nothing, and the lane must BE one end of it. A
-	// registry position handed relay bytes would be handed ciphertext
-	// (ADR-0015).
+	// SSH must terminate the encrypted connection before it can inspect statements.
 	SSH = codectypes.SSH
 	// ICA has no codec for a fourth reason: the lane embeds the libhoop-ica
 	// engine, which terminates the Citrix session, decodes the ThinWire

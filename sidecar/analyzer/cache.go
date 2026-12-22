@@ -46,10 +46,7 @@ type cacheEntry struct {
 	expireAt time.Time
 }
 
-// agentMemo is an agent's decision kept with the classification it was made
-// on: a hand-off decision, a rule decision (ENG-662), or both from one
-// joined turn. The entry keys it by the agent's configuration and every
-// input the agent read that the shape key does not cover.
+// agentMemo stores hand-off and rule decisions for a single classification.
 type agentMemo struct {
 	action Action
 	reason string

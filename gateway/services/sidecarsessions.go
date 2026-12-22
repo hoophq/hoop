@@ -36,8 +36,7 @@ import (
 // handshake header that tells a sidecar to use it.
 const SidecarSessionEventsFlag = "experimental.sidecar_session_events"
 
-// SidecarStreamChunksFlag appends each batch to the stream as a chunk row
-// instead of rewriting the stream blob (ENG-590).
+// SidecarStreamChunksFlag appends chunks instead of rewriting the stream blob.
 const SidecarStreamChunksFlag = "experimental.sidecar_stream_chunks"
 
 // sidecarGuardRailRuleType: the event names the rule, not its type; a known
@@ -74,9 +73,7 @@ const maxSidecarAIDecisionReasonChars = 4096
 // entry holds.
 const maxSidecarAIDecisionsBytes = 256 << 10
 
-// Bounds of the AI rules an entry stores (ENG-662). The sidecar sends at most
-// 16 rules, reasons under 1 KiB, errors under 512 bytes and definitions under
-// 4 KiB; a value past these is cut or dropped.
+// Cut or drop values that exceed the sidecar’s AI rule limits.
 const (
 	maxSidecarAIRules              = 20
 	maxSidecarAIRuleNameChars      = 256
@@ -419,8 +416,7 @@ type sidecarAIDecision struct {
 	ApprovalReasonCode string `json:"approval_reason_code,omitempty"`
 	ApprovalReason     string `json:"approval_reason,omitempty"`
 	ReviewID           string `json:"review_id,omitempty"`
-	// AIRules are the rules the AI applied to the statement (ENG-662). An
-	// empty list is a rule turn that applied none; nil is no rule turn.
+	// AIRules is nil if the AI skipped the rule turn and empty if it applied no rules.
 	AIRules []sidecarAIRule `json:"ai_rules,omitzero"`
 	// AIRuleInvalid are the rules the AI created that failed validation.
 	AIRuleInvalid []sidecarAIRuleInvalid `json:"ai_rule_invalid,omitempty"`

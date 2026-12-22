@@ -1,7 +1,7 @@
 // Recommended Live Data Masking templates for the product activation journey.
 //
 // Source of truth: live-data-masking-templates.json (Feature Specs | Product
-// Activation Journey / EVL-69), ordered by recommendation: developer access
+// Activation Journey), ordered by recommendation: developer access
 // to production -> support-team access -> third-party contractor access.
 //
 // Contract:

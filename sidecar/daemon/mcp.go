@@ -21,7 +21,7 @@ const ApprovalWaitTool = "approval_wait"
 const ReviewWaitTool = "review_wait"
 
 // MCPConfig is the top-level "mcp" block: an MCP server that answers agents
-// about the reviews this sidecar filed (ADR-0021).
+// about the reviews this sidecar filed.
 //
 // It has no authentication, the same as the listener ports: it returns a
 // review's status, listener and rule for a known id, and never statement

@@ -827,7 +827,7 @@ func (c *closeDelimitedCodec) EndOfStream(dir inspect.Direction) []inspect.State
 // A close-delimited response body ends with the connection, so its
 // statement exists only then. EndOfStream asks the codec for it and judges
 // it as inspect would have: the audit trail records the response, and a
-// rule on it is audited as a denial (ENG-946). The denial asks for no
+// rule on it is audited as a denial. The denial asks for no
 // frame when the response reached the client in part, and keeps it when
 // the codec still held the response whole.
 func TestEndOfStreamResponseIsJudgedAndAudited(t *testing.T) {

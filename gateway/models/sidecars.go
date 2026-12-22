@@ -686,32 +686,15 @@ func SidecarNameIsDeleted(db *gorm.DB, orgID, name string) (bool, error) {
 	return deleted, err
 }
 
-// RecordSidecarHandshake stores one handshake: what the sidecar said about
-// itself, and the revision of the document being answered with.
+// RecordSidecarHandshake stores the report and served revision atomically.
+// Polls must not overwrite reports. An empty capabilities array distinguishes
+// older builds from sidecars that never checked in.
 //
-// One statement for both halves because they describe one exchange. Writing
-// them apart would let a crash between the two leave a row claiming the
-// sidecar applied a revision that was never served.
+// Keep refusal and restart details across empty reports (failed boot) and
+// "unchanged" reports (older builds). A successful serve always clears the
+// control plane’s own not-served verdict, which the sidecar never saw.
 //
-// Called from the handshake only. The configuration poll deliberately records
-// nothing, so a sidecar that polls between handshakes cannot overwrite what it
-// last reported about itself.
-//
-// capabilities is stored as an array even when empty, so a build too old to
-// report reads apart from a sidecar that never handshaked.
-//
-// A refused or restart outcome the sidecar reported is HELD, with its
-// revision and reason, through a handshake that reports nothing and through
-// one that reports "unchanged". A boot on a refused document exits before it
-// can report anything, and a build from before ADR-0022 decays its refusal
-// into "unchanged" after one tick; either would otherwise read as converged.
-// Any other outcome replaces what is held.
-//
-// A SidecarOutcomeNotServed is the plane's own verdict, so this handshake,
-// which the plane did serve, ends it whatever the sidecar reports: the
-// sidecar never received the document it names and holds nothing about it.
-//
-// firstCheckIn reports a sidecar that had never handshaken before.
+// firstCheckIn reports whether this was the first handshake.
 func RecordSidecarHandshake(db *gorm.DB, sidecarID, version, appliedRevision, lastOutcome, lastError, servedRevision string, capabilities []string) (firstCheckIn bool, err error) {
 	if capabilities == nil {
 		capabilities = []string{}

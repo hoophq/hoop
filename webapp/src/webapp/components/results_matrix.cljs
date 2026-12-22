@@ -1,6 +1,6 @@
 (ns webapp.components.results-matrix
   "Parses tab separated output into the JS arrays AG Grid and the CSV/JSON
-  writers consume. Memoized: it used to re-parse on every render (EVL-121)."
+  writers consume. Memoized: it used to re-parse on every render."
   (:require ["papaparse" :as papa]))
 
 (defn new-cache

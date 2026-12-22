@@ -9,7 +9,7 @@ import (
 	"github.com/hoophq/hoop/sidecar/analyzer"
 )
 
-// DefaultPrompt is the routing agent's guidance (ENG-663).
+// DefaultPrompt guides approval routing.
 const DefaultPrompt = `You route an approval request for a production access proxy. Select the
 groups that must review this statement and the users to notify.
 
@@ -17,7 +17,7 @@ Use the approval history of this sidecar and listener. Prefer users who
 approved or rejected similar statements, and who answered fast.
 Notify few users. Notify more users only when the risk is high.`
 
-// fixedSuffix is appended to every routing prompt (ENG-663 "Fixed suffix").
+// fixedSuffix applies even to custom routing prompts.
 const fixedSuffix = `Report your decision by calling the route_approval tool exactly once.
 Do not answer in prose.
 Select only groups, users and channels from the lists you have.

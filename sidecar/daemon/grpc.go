@@ -31,7 +31,7 @@ import (
 	codectypes "github.com/hoophq/libhoop/v2/codec/types"
 )
 
-// A grpc lane is not a relay lane (ADR-0013). It terminates HTTP/2
+// A grpc lane is not a relay lane. It terminates HTTP/2
 // in-process, builds statements from parsed requests, and enters the gate at
 // EvaluateStatement. libhoop owns the reusable HTTP/2 and protobuf mechanics;
 // this package supplies the sidecar's identity, policy, audit and masking
@@ -58,7 +58,7 @@ type GRPCCodecConfig struct {
 	// volume. A scheme this binary does not link is refused at validation.
 	//
 	// Resolved ONCE, when the endpoint is built. The schema is bound into
-	// the server the way the lane's callbacks are (ADR-0013), so a new
+	// the server the way the lane's callbacks are, so a new
 	// entry list is restart-bound drift (this block is in the reload
 	// baseline) and a new version of an unpinned object is applied by a
 	// restart, exactly like a new file at the same path. Pin
@@ -66,7 +66,7 @@ type GRPCCodecConfig struct {
 	//
 	// Required for any payload work: schema-less protobuf walking loses
 	// values as a function of their bytes, so no capture, masking or PII
-	// scanning happens without it or Discover (ADR-0013).
+	// scanning happens without it or Discover.
 	Descriptors DescriptorPaths `json:"descriptors,omitempty" label:"Descriptors" placeholder:"/etc/hoop-inspect/api.pb" help:"Protobuf descriptor sets, as paths on the sidecar host or gs:// URLs. Sets merge."`
 
 	// Discover fetches the schema from the upstream over gRPC server
@@ -367,14 +367,7 @@ func isSpanner(lc ListenerConfig) bool {
 	return inspect.Protocol(lc.Protocol) == inspect.Spanner
 }
 
-// isGRPCTransport reports whether a listener terminates HTTP/2 in-process
-// the way ADR-0013 describes. Every transport fact — the grpc block, the
-// downstream_tls carve-out, descriptor-gated capture and masking, the
-// server construction branch, -grpc-discover — keys on this, while
-// statement SEMANTICS (which Protocol the statements carry, whether SQL is
-// extracted) key on the specific predicate above. Keeping the two apart is
-// what lets spanner ride the grpc machinery without becoming "grpc with a
-// flag": a new transport sharer extends this function and nothing else.
+// Spanner shares the gRPC transport, not its statement semantics.
 func isGRPCTransport(lc ListenerConfig) bool {
 	return isGRPC(lc) || isSpanner(lc)
 }

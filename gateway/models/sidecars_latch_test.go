@@ -6,10 +6,7 @@ import (
 	"github.com/hoophq/hoop/gateway/models"
 )
 
-// A refusal is held on the row until an apply replaces it. Two handshakes
-// would otherwise clear it: a build from before ADR-0022 reports "unchanged"
-// on the tick after the refusal and adopts the served revision, and a boot on
-// a refused document reports nothing at all before it exits.
+// Older builds report "unchanged" after a refusal. Failed boots report nothing.
 func TestARefusalIsHeldUntilAnApply(t *testing.T) {
 	startTestDB(t)
 

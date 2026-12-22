@@ -382,7 +382,7 @@ export const HOOP_TOKENS = {
 // Readable status text: Mantine paints `c="green"` and the light variant's
 // text (Badge, Alert, Button light) with the filled shade, which fails WCAG AA
 // on white. These match the CLJS app's Radix soft text (step 11). Yellow has no
-// readable step, so its text is amber's (lead, 2026-11-03, ENG-994).
+// readable step, so its text is amber's.
 const STATUS_TEXT = 'Readable status text: the filled shade fails WCAG AA on white.';
 const GRAY_INK =
   'Ink of color="gray" (an icon button, an outline or light badge, a filled control): gray-7, 4.5:1 on white. The primary shade, gray-5, is a dot.';

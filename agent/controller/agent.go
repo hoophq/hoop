@@ -55,7 +55,7 @@ type (
 		connStore memory.Store
 		config    *config.Config
 		// flags is the snapshot of this gateway stream only; a new stream
-		// starts with every flag off (DEP-289).
+		// starts with every flag off.
 		flags            featureflagstate.State
 		runtimeEnvs      map[string]string
 		shutdownCtx      context.Context
@@ -161,12 +161,8 @@ type (
 		// CLIs already print result metadata in batch mode).
 		resultMetadata string
 
-		// MCP (ADR-0004). mcpTransport selects the backend transport
-		// (stdio | streamable-http | sse); mcpEnv is the child process
-		// environment for stdio backends, collected from MCPENV_* keys.
-		// A dedicated prefix is required because every hoop secret already
-		// arrives as envvar:NAME, so "envvar:*" cannot distinguish the
-		// child's environment from the connection's own settings.
+		// MCPENV_* distinguishes the stdio child’s environment from connection
+		// settings. Both arrive as envvar:NAME secrets.
 		mcpTransport string
 		mcpAuth      string
 		mcpEnv       map[string]string
@@ -311,7 +307,6 @@ func (a *Agent) processPacket(pkt *pb.Packet) {
 	case pbagent.HttpProxyConnectionWrite:
 		a.processHttpProxyWriteServer(pkt)
 
-	// protocol-aware MCP (ADR-0004)
 	case pbagent.MCPProxyConnectionWrite:
 		a.processMCPProxyWriteServer(pkt)
 
@@ -379,7 +374,7 @@ func (a *Agent) Run() error {
 		// Order matters: dispatching each packet with `go` (the previous
 		// model) let an exec request overtake the OpenChannel it belongs
 		// to, and libhoop's proxy drops requests for unknown channels —
-		// the client then waits forever for an exit-status (DEP-57).
+		// the client then waits forever for an exit-status.
 		//
 		// SessionClose is dispatched concurrently so the recv loop is not
 		// blocked while it waits for in-flight SSH handlers to drain
@@ -887,9 +882,6 @@ func parseConnectionEnvVars(envVars map[string]any, connType pb.ConnectionType) 
 
 		experimentalRedactRows: envVarS.Getenv("EXPERIMENTAL_REDACT_ROWS"),
 
-		// MCP settings (ADR-0004). MCPENV_* is a carve-out prefix like
-		// HEADER_*: it names the stdio child's environment, distinct from the
-		// connection's own envvar:-stored settings.
 		mcpTransport:     envVarS.Getenv("MCP_TRANSPORT"),
 		mcpAuth:          envVarS.Getenv("MCP_AUTH"),
 		mcpEnv:           stripPrefixKeys(envVarS.Search(func(key string) bool { return strings.HasPrefix(strings.ToLower(key), "mcpenv_") }), "mcpenv_"),

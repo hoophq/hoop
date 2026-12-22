@@ -1,5 +1,4 @@
-# A sidecar that runs its own file has nobody to approve a login code, so every
-# mode but control_plane sets HOOP_SIDECAR_FREE_STANDALONE (ENG-906). Run with
+# Only control_plane can authenticate. All other modes need HOOP_SIDECAR_FREE_STANDALONE.
 #   terraform -chdir=deploy/gcp-marketplace/sidecar/modules/values init -backend=false
 #   terraform -chdir=deploy/gcp-marketplace/sidecar/modules/values test
 
