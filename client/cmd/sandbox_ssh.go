@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"path"
 	"strings"
 	"time"
 
@@ -129,6 +130,39 @@ func sandboxExec(sc *ssh.Client, command string, stdin io.Reader) (string, error
 		return stdout.String(), fmt.Errorf("%w: %s", err, msg)
 	}
 	return stdout.String(), nil
+}
+
+// OpenShell 0.1.11 ends a command with status 74 when the command leaves more
+// than about 4 MB of its stdin unread, so no command gets more than one part.
+const sandboxUploadPart = 2 << 20
+
+// uploadToSandbox writes r to a file in the sandbox, one command per part. run
+// is sandboxExec on a connection.
+func uploadToSandbox(run func(command string, stdin io.Reader) (string, error), file string, r io.Reader) error {
+	quoted := sandboxShellQuote(file)
+	part := make([]byte, sandboxUploadPart)
+	for first := true; ; first = false {
+		n, err := io.ReadFull(r, part)
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			return err
+		}
+		if n > 0 || first {
+			command := "umask 077 && cat >>" + quoted
+			if first {
+				command = "umask 077 && mkdir -p " + sandboxShellQuote(path.Dir(file)) + " && cat >" + quoted
+			}
+			if _, err := run(command, bytes.NewReader(part[:n])); err != nil {
+				return err
+			}
+		}
+		if err != nil {
+			return nil
+		}
+	}
+}
+
+func sandboxShellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // sandboxKeepalive closes the connection when the peer stops answering, so
