@@ -48,7 +48,7 @@ func newSetupSyncTest(t *testing.T) *setupSyncTest {
 	}
 }
 
-func (s *setupSyncTest) run(script string, stdin io.Reader) ([]byte, error) {
+func (s *setupSyncTest) run(script string, stdin io.Reader) (string, error) {
 	s.calls++
 	if s.before != nil {
 		s.before(s.calls)
@@ -60,9 +60,9 @@ func (s *setupSyncTest) run(script string, stdin io.Reader) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	c.Stdin, c.Stdout, c.Stderr = stdin, &stdout, &stderr
 	if err := c.Run(); err != nil {
-		return nil, errors.New(err.Error() + ": " + stderr.String())
+		return "", errors.New(err.Error() + ": " + stderr.String())
 	}
-	return stdout.Bytes(), nil
+	return stdout.String(), nil
 }
 
 func syncSandboxSetup(out io.Writer, run sandboxSetupExec, agent sandboxAgentSpec, workdir, notes string) error {
@@ -334,11 +334,11 @@ func TestSandboxSetupSyncRefusesPathsFromTheSandbox(t *testing.T) {
 	if err := os.WriteFile(state, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var answer []byte
+	answer := ""
 	run := s.run
-	probe := func(script string, stdin io.Reader) ([]byte, error) {
+	probe := func(script string, stdin io.Reader) (string, error) {
 		out, err := run(script, stdin)
-		if answer == nil {
+		if answer == "" {
 			answer = out
 		}
 		return out, err
@@ -350,7 +350,7 @@ func TestSandboxSetupSyncRefusesPathsFromTheSandbox(t *testing.T) {
 	if out.String() != "" {
 		t.Errorf("output = %q", out.String())
 	}
-	if n := strings.Count(string(answer), strings.TrimPrefix(id, "f ")); n != 4 {
+	if n := strings.Count(answer, strings.TrimPrefix(id, "f ")); n != 4 {
 		t.Errorf("the script read a file outside the folder: %s", answer)
 	}
 	if got, _ := os.ReadFile(outside); string(got) != "o" {
@@ -580,7 +580,7 @@ func TestSandboxSetupSyncSendsParts(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(s.box, "skills/big/data")); !bytes.Equal(got, big) {
 		t.Errorf("the file has %d bytes, want %d", len(got), len(big))
 	}
-	if most > sandboxSetupChunk || s.calls != 4 {
+	if most > sandboxUploadPart || s.calls != 4 {
 		t.Errorf("%d calls, the largest input is %d bytes", s.calls, most)
 	}
 	left, _ := filepath.Glob(filepath.Join(s.box, sandboxSetupStateDir, "tmp.*"))
@@ -734,9 +734,9 @@ func TestSandboxSetupSyncOlderSandbox(t *testing.T) {
 func TestSandboxSetupSyncOnlyForClaude(t *testing.T) {
 	s := newSetupSyncTest(t)
 	s.write(s.mac, "CLAUDE.md", "mine")
-	fail := func(string, io.Reader) ([]byte, error) {
+	fail := func(string, io.Reader) (string, error) {
 		t.Error("a script ran in the sandbox")
-		return nil, nil
+		return "", nil
 	}
 	if err := syncSandboxSetup(io.Discard, fail, sandboxAgents["omp"], "/workspace/r", "# notes\n"); err != nil {
 		t.Fatal(err)
@@ -753,7 +753,7 @@ func TestSandboxSetupSyncBadAnswers(t *testing.T) {
 	s := newSetupSyncTest(t)
 	s.write(s.mac, "CLAUDE.md", "mine")
 	for _, answer := range []string{"hello\n", "f CLAUDE.md\n", "@settings.json %%%\n"} {
-		run := func(string, io.Reader) ([]byte, error) { return []byte(answer), nil }
+		run := func(string, io.Reader) (string, error) { return answer, nil }
 		if err := syncSandboxSetup(io.Discard, run, s.agent, "/workspace/r", ""); err == nil {
 			t.Errorf("%q is accepted", answer)
 		}
@@ -763,12 +763,12 @@ func TestSandboxSetupSyncBadAnswers(t *testing.T) {
 	for _, p := range []string{"/etc/passwd", "../x", "skills/../../x", "skills//x", "skills", "projects/x", `skills\x`, "skills/\x1b[2J", "skills/\u202ex", "skills/\xff"} {
 		hostile += "r " + id + " " + p + "\nf " + p + "\n" + id[2:] + "  " + p + "\n"
 	}
-	seen, err := parseSandboxSetupProbe([]byte(hostile))
+	seen, err := parseSandboxSetupProbe(hostile)
 	if err != nil || len(seen.Was)+len(seen.Now)+len(seen.Blocked) != 0 {
 		t.Errorf("seen = %+v, %v", seen, err)
 	}
 	// The archive is not acknowledged.
-	if err := syncSandboxSetup(io.Discard, func(string, io.Reader) ([]byte, error) { return nil, nil }, s.agent, "/workspace/r", ""); err == nil {
+	if err := syncSandboxSetup(io.Discard, func(string, io.Reader) (string, error) { return "", nil }, s.agent, "/workspace/r", ""); err == nil {
 		t.Error("an empty answer is a success")
 	}
 	if got := printableLine("a\x1b[31mb\nc\u202ed"); got != "a[31mb cd" {

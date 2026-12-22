@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -51,10 +50,7 @@ const (
 	sandboxNotesFile = "rules/hoop-sandbox.md"
 
 	sandboxSetupMaxAnswer = 8 << 20
-	// OpenShell 0.1.11 ends a command with status 74 when it leaves more than
-	// about 4 MB of its stdin unread. A larger archive goes in several commands.
-	sandboxSetupChunk   = 2 << 20
-	sandboxSetupTimeout = 2 * time.Minute
+	sandboxSetupTimeout   = 2 * time.Minute
 )
 
 // The files and folders under ~/.claude that the sync manages, next to
@@ -131,12 +127,7 @@ probe() {
 }
 `
 
-// sandboxSetupChunkScript stores one part of a large archive.
-const sandboxSetupChunkScript = `mkdir -p "$s"
-cat >"$s/tmp.$now.$part"
-`
-
-// sandboxSetupApply installs the archive: the stored parts, then stdin. Before
+// sandboxSetupApply installs the archive: tmp.$now.tgz, then stdin. Before
 // the first change it needs the whole archive, a copy of every version it
 // replaces, and a sandbox that still looks as the plan saw it. Each file lands
 // by rename. files.both lists the old and the new versions, so if the script
@@ -147,7 +138,7 @@ trap 'rm -rf "$s/tmp.$now".*' EXIT
 find "$s" -maxdepth 1 -name 'tmp.*' -mmin +60 -exec rm -rf {} +
 t="$s/tmp.$now.d"
 mkdir "$t"
-{ for f in "$s/tmp.$now".[0-9]*; do if [ -e "$f" ]; then cat "$f"; fi; done; cat; } | tar -xzf - -C "$t"
+{ if [ -e "$s/tmp.$now.tgz" ]; then cat "$s/tmp.$now.tgz"; fi; cat; } | tar -xzf - -C "$t"
 if [ ! -e "$t/end" ]; then echo "the copy ended early" >&2; exit 1; fi
 if [ "$(probe <"$t/paths" | sha256sum | cut -d' ' -f1)" != "$seen" ]; then echo changed; exit 0; fi
 while IFS= read -r p; do
@@ -177,7 +168,7 @@ echo done
 `
 
 // sandboxSetupExec runs a shell script in the sandbox and returns its stdout.
-type sandboxSetupExec func(script string, stdin io.Reader) ([]byte, error)
+type sandboxSetupExec func(script string, stdin io.Reader) (string, error)
 
 type sandboxSetupFile struct {
 	Data []byte
@@ -483,9 +474,10 @@ func (p *sandboxSetupPlan) apply(run sandboxSetupExec, cfg string) (done bool, e
 	if err := p.writeArchive(&archive); err != nil {
 		return false, err
 	}
-	for part := 1000; archive.Len() > sandboxSetupChunk; part++ { // Four digits, so the shell lists the parts in order.
-		script := sandboxSetupCommand(cfg, sandboxSetupProbe+sandboxSetupChunkScript, map[string]string{"now": p.At, "part": strconv.Itoa(part)})
-		if _, err := run(script, bytes.NewReader(archive.Next(sandboxSetupChunk))); err != nil {
+	// The last part goes with the script: a small archive needs one command.
+	if n := (archive.Len() - 1) / sandboxUploadPart * sandboxUploadPart; n > 0 {
+		file := path.Join(cfg, sandboxSetupStateDir, "tmp."+p.At+".tgz")
+		if err := uploadToSandbox(run, file, bytes.NewReader(archive.Next(n))); err != nil {
 			return false, err
 		}
 	}
@@ -494,7 +486,7 @@ func (p *sandboxSetupPlan) apply(run sandboxSetupExec, cfg string) (done bool, e
 	if err != nil {
 		return false, err
 	}
-	switch got := strings.TrimSpace(string(answer)); got {
+	switch got := strings.TrimSpace(answer); got {
 	case "done":
 		return true, nil
 	case "changed":
@@ -635,8 +627,8 @@ func (p *sandboxSetupPlan) print(out io.Writer, setup *sandboxSetup) {
 	}
 }
 
-func parseSandboxSetupProbe(answer []byte) (*sandboxSetupSeen, error) {
-	sum := sha256.Sum256(answer)
+func parseSandboxSetupProbe(answer string) (*sandboxSetupSeen, error) {
+	sum := sha256.Sum256([]byte(answer))
 	seen := &sandboxSetupSeen{
 		Digest:  hex.EncodeToString(sum[:]),
 		Was:     map[string]string{},
@@ -646,7 +638,7 @@ func parseSandboxSetupProbe(answer []byte) (*sandboxSetupSeen, error) {
 	}
 	bad := errors.New("unexpected answer from the sandbox")
 	kinds, sums := map[string]string{}, map[string]string{}
-	for line := range strings.Lines(string(answer)) {
+	for line := range strings.Lines(answer) {
 		line = strings.TrimSuffix(line, "\n")
 		word, rest, _ := strings.Cut(line, " ")
 		switch {
@@ -726,7 +718,7 @@ func readSandboxSetup(dir string) (map[string]sandboxSetupFile, error) {
 
 // sandboxSetupCommand is the command line that runs body with its variables set.
 func sandboxSetupCommand(cfg, body string, vars map[string]string) string {
-	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	q := sandboxShellQuote
 	head := "cfg=" + q(cfg) + "\n"
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
 		head += k + "=" + q(vars[k]) + "\n"
@@ -741,10 +733,10 @@ func sandboxSetupCommand(cfg, body string, vars map[string]string) string {
 // sandboxSetupSSH runs scripts over SSH. Unlike sandboxExec it limits what
 // the sandbox can make this machine hold in memory.
 func sandboxSetupSSH(sc *ssh.Client) sandboxSetupExec {
-	return func(script string, stdin io.Reader) ([]byte, error) {
+	return func(script string, stdin io.Reader) (string, error) {
 		s, err := sc.NewSession()
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		defer s.Close()
 		stdout := &limitedOutput{max: sandboxSetupMaxAnswer, full: s.Close}
@@ -753,15 +745,15 @@ func sandboxSetupSSH(sc *ssh.Client) sandboxSetupExec {
 		_ = s.Setenv("OPENSHELL_NO_LOGIN_SHELL", "1")
 		err = s.Run(script)
 		if stdout.over || stderr.over {
-			return nil, errors.New("the sandbox answered with too much data")
+			return "", errors.New("the sandbox answered with too much data")
 		}
 		var exit *ssh.ExitError
 		if errors.As(err, &exit) {
 			if msg := []rune(printableLine(stderr.String())); len(msg) > 0 {
-				return nil, errors.New(string(msg[:min(len(msg), 300)]))
+				return "", errors.New(string(msg[:min(len(msg), 300)]))
 			}
 		}
-		return stdout.Bytes(), err
+		return stdout.String(), err
 	}
 }
 
