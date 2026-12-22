@@ -43,7 +43,7 @@ func (m model) render() string {
 			stFaint.Render("hoop sidecar: make the terminal at least 60×14"))
 	}
 	if m.edit != nil {
-		return m.editView()
+		return m.editScreen()
 	}
 	h := m.height - chrome
 	mw := menuWidth(m.width)
@@ -332,12 +332,12 @@ func (m model) confirmView(w, h int) string {
 	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, box)
 }
 
-// editErrView says why e could not open the config file, wrapped and never
-// cut: the path is the person's. Any key closes it.
+// editErrView says why e could not open the config file, or why the editor
+// closed, wrapped and never cut: the path is the person's. Any key closes it.
 func (m model) editErrView(w, h int) string {
 	bw := min(max(w-4, 30), 72)
 	body := []string{
-		stDanger.Bold(true).Render("! Could not open the config file"),
+		stDanger.Bold(true).Render("! " + m.editErrTitle),
 		"",
 		lipgloss.NewStyle().Width(bw - 4).Inherit(stText).Render(m.editErr),
 		"",

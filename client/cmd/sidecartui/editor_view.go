@@ -19,6 +19,19 @@ import (
 // pushes the text off the screen.
 const maxStatusRows = 6
 
+// editScreen is the editor, or the dashboard that says it failed. A frame
+// cannot close the editor: the next message does (closeFailedEdit).
+func (m model) editScreen() string {
+	var view string
+	if m.edit.failed == "" {
+		m.edit.guard(func() { view = m.editView() })
+	}
+	if m.edit.failed != "" {
+		return m.closeFailedEdit().render()
+	}
+	return view
+}
+
 func (m model) editView() string {
 	status := m.editStatus(m.width)
 	ph := m.editPaneHeight(len(status))
@@ -156,7 +169,7 @@ func (m model) editLine(i, w int) string {
 		}
 	}
 	text := stText
-	if strings.HasPrefix(strings.TrimSpace(string(rs)), "#") {
+	if isComment(rs) {
 		text = stFaint
 	}
 	if i != b.row {
@@ -166,6 +179,16 @@ func (m model) editLine(i, w int) string {
 		cursor = " "
 	}
 	return text.Render(before.String()) + stCursor.Render(cursor) + text.Render(after.String())
+}
+
+// isComment is whether a line holds only a comment.
+func isComment(rs []rune) bool {
+	for _, r := range rs {
+		if r != ' ' && r != '\t' {
+			return r == '#'
+		}
+	}
+	return false
 }
 
 // editStatus is the lines under the pane: what the check found, then what

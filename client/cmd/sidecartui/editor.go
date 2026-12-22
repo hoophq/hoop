@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -34,12 +36,22 @@ type (
 	// editCheckedMsg is the check of the text of generation gen: the
 	// summary of a text it passed, or its first problem.
 	editCheckedMsg struct {
+		// of is the editor that asked: the answer of a slow check can come
+		// after its editor closed and another opened.
+		of      *editor
 		gen     int
 		summary string
 		prob    *problem
+		// parsed is the text when the parser took it, nil when not.
+		parsed []byte
 	}
 	// editSavedMsg is what a ctrl+s did.
 	editSavedMsg saveResult
+	// editFailedMsg is the panic guardCmd caught in what of started.
+	editFailedMsg struct {
+		of  *editor
+		err string
+	}
 )
 
 // configCheck runs the injected check one call at a time: the check builds
@@ -49,10 +61,24 @@ type configCheck struct {
 	run func(text []byte) (string, error)
 }
 
-func (c *configCheck) check(text []byte) (string, error) {
+// check reports a panic in the boot's check as a problem of the text: the
+// text is a draft, and the process that checks it serves traffic.
+func (c *configCheck) check(text []byte) (summary string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	defer func() {
+		if r := recover(); r != nil {
+			logPanic("the config check failed on the text in the editor", r)
+			summary, err = "", fmt.Errorf("the check failed on this text: %v", r)
+		}
+	}()
 	return c.run(text)
+}
+
+// logPanic writes a recovered panic to the daemon's own log, where the saved
+// copy keeps it.
+func logPanic(msg string, r any) {
+	slog.Error(msg, "error", fmt.Sprint(r), "stack", string(debug.Stack()))
 }
 
 type editor struct {
@@ -65,9 +91,16 @@ type editor struct {
 	// base is what the file held when the editor opened it or last wrote
 	// it: a save refuses to write over anything else (YED-47).
 	base []byte
+	// good is the last text the parser took, nil for none: a text that does
+	// not parse was broken by what changed since (editedProblem).
+	good []byte
 	// gen counts changes to the text; a check result for an older
 	// generation is not shown.
 	gen int
+	// modified is dirty's answer for the text of modifiedGen, -1 for none:
+	// the header asks at every frame, and the text can be 1 MiB.
+	modified    bool
+	modifiedGen int
 
 	// checking: a check runs; again: the text settled while it ran, so
 	// another follows it.
@@ -92,7 +125,39 @@ type editor struct {
 	// askDrop is the "leave without saving?" prompt; dropYes its focused
 	// answer, No by default.
 	askDrop, dropYes bool
+
+	// failed is the panic guard caught, "" for none.
+	failed string
 }
+
+// guard runs one step of the editor. Bubble Tea ends the program on a panic,
+// and runTUI then stops the sidecar: a defect here must cost the unsaved
+// edits, never the listeners. The model closes a failed editor.
+func (e *editor) guard(step func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			e.failed = fmt.Sprint(r)
+			logPanic(editorFailed, r)
+		}
+	}()
+	step()
+}
+
+// guardCmd is guard for what runs off the UI goroutine, where a panic ends
+// the program too.
+func (e *editor) guardCmd(cmd func() tea.Msg) tea.Cmd {
+	return func() (msg tea.Msg) {
+		defer func() {
+			if r := recover(); r != nil {
+				logPanic(editorFailed, r)
+				msg = editFailedMsg{of: e, err: fmt.Sprint(r)}
+			}
+		}()
+		return cmd()
+	}
+}
+
+const editorFailed = "the config editor failed and closed; the sidecar keeps serving"
 
 type conflict struct {
 	disk []byte
@@ -100,10 +165,30 @@ type conflict struct {
 	gone bool
 }
 
+// maxEditBytes is the largest text the editor holds, the limit of the web
+// app's editor too. The whole text is checked after each pause in typing.
+const maxEditBytes = 1 << 20
+
+// readConfigFile reads the file to edit. Only a regular file: opening a named
+// pipe waits for a writer, and the screen would wait with it.
+func readConfigFile(path string) ([]byte, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.New("it is not a regular file")
+	}
+	if fi.Size() > maxEditBytes {
+		return nil, errors.New("it is larger than 1 MiB, the most the editor opens")
+	}
+	return os.ReadFile(path)
+}
+
 // newEditor reads the config file. A file that is not UTF-8 is refused:
 // each bad byte would come back as U+FFFD and the save would change it.
 func newEditor(path string, check *configCheck) (*editor, error) {
-	data, err := os.ReadFile(path)
+	data, err := readConfigFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -111,18 +196,27 @@ func newEditor(path string, check *configCheck) (*editor, error) {
 		return nil, errors.New("it is not UTF-8 text, so it cannot be edited here")
 	}
 	return &editor{
-		path:       path,
-		yaml:       configyaml.IsYAML(path),
-		buf:        newTextBuf(string(data)),
-		check:      check,
-		write:      writeConfigFile,
-		base:       data,
-		checkedGen: -1,
+		path:        path,
+		yaml:        configyaml.IsYAML(path),
+		buf:         newTextBuf(string(data)),
+		check:       check,
+		write:       writeConfigFile,
+		base:        data,
+		checkedGen:  -1,
+		modifiedGen: -1,
 	}, nil
 }
 
 // dirty is whether the text differs from what the file held when read.
-func (e *editor) dirty() bool { return e.buf.String() != string(e.base) }
+func (e *editor) dirty() bool {
+	if e.modifiedGen != e.gen {
+		e.modified, e.modifiedGen = e.buf.String() != string(e.base), e.gen
+	}
+	return e.modified
+}
+
+// setBase records what the file holds now.
+func (e *editor) setBase(text []byte) { e.base, e.modifiedGen = text, -1 }
 
 // changed records an edit and schedules its check. What the last save did
 // is about a text that is gone, so it goes too; the sidecar's answer to a
@@ -137,15 +231,19 @@ func (e *editor) changed() tea.Cmd {
 // startCheck checks the current text off the UI goroutine.
 func (e *editor) startCheck() tea.Cmd {
 	e.checking, e.again = true, false
-	gen, text, c, yamlText := e.gen, []byte(e.buf.String()), e.check, e.yaml
-	return func() tea.Msg {
+	gen, text, good, c, yamlText := e.gen, []byte(e.buf.String()), e.good, e.check, e.yaml
+	return e.guardCmd(func() tea.Msg {
 		s, err := c.check(text)
-		if err != nil {
-			p := findProblem(text, yamlText, err)
-			return editCheckedMsg{gen: gen, prob: &p}
+		if err == nil {
+			return editCheckedMsg{of: e, gen: gen, summary: s, parsed: text}
 		}
-		return editCheckedMsg{gen: gen, summary: s}
-	}
+		p := editedProblem(text, good, yamlText, err)
+		msg := editCheckedMsg{of: e, gen: gen, prob: &p}
+		if !unparsed(err) {
+			msg.parsed = text
+		}
+		return msg
+	})
 }
 
 // due is a settle tick: a check of the text, unless a newer change already
@@ -162,7 +260,13 @@ func (e *editor) due(msg editDueMsg) tea.Cmd {
 }
 
 func (e *editor) checked(msg editCheckedMsg) tea.Cmd {
+	if msg.of != e {
+		return nil
+	}
 	e.checking = false
+	if msg.parsed != nil {
+		e.good = msg.parsed
+	}
 	if msg.gen == e.gen {
 		e.checkedGen, e.summary, e.prob = msg.gen, msg.summary, msg.prob
 	}
@@ -184,12 +288,12 @@ func (e *editor) save() tea.Cmd {
 	}
 	e.saving = true
 	e.note, e.noteDanger, e.await = "", false, false
-	path, text, base, yamlText, c, gen, write := e.path, []byte(e.buf.String()), e.base, e.yaml, e.check, e.gen, e.write
-	return func() tea.Msg {
-		r := saveConfig(path, text, base, yamlText, c, write)
+	path, text, base, good, yamlText, c, gen, write := e.path, []byte(e.buf.String()), e.base, e.good, e.yaml, e.check, e.gen, e.write
+	return e.guardCmd(func() tea.Msg {
+		r := saveConfig(path, text, base, good, yamlText, c, write)
 		r.gen = gen
 		return editSavedMsg(r)
-	}
+	})
 }
 
 type saveKind int
@@ -226,16 +330,16 @@ type saveResult struct {
 // saveConfig is ctrl+s: the check on this exact text, then the file must
 // still hold base, then one rename replaces it. A file that cannot be
 // written gets the text beside it as <file>.new instead.
-func saveConfig(path string, text, base []byte, yamlText bool, c *configCheck, write func(string, []byte) error) saveResult {
+func saveConfig(path string, text, base, good []byte, yamlText bool, c *configCheck, write func(string, []byte) error) saveResult {
 	r := saveResult{text: text}
 	summary, err := c.check(text)
 	if err != nil {
-		p := findProblem(text, yamlText, err)
+		p := editedProblem(text, good, yamlText, err)
 		r.kind, r.prob = saveRefused, &p
 		return r
 	}
 	r.summary = summary
-	disk, err := os.ReadFile(path)
+	disk, err := readConfigFile(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		r.kind, r.gone = saveConflict, true
@@ -302,7 +406,7 @@ func (e *editor) saved(r editSavedMsg) tea.Cmd {
 			e.note = "Not saved, nothing written: " + name + " was removed after you opened it."
 		}
 	case saveWritten:
-		e.base = r.text
+		e.setBase(r.text)
 		e.checkedGen, e.prob, e.summary = r.gen, nil, r.summary
 		e.note, e.await = "Saved "+name+". The sidecar reads its file every 10 seconds and applies what changed.", true
 	case saveBeside:
@@ -340,7 +444,8 @@ func (e *editor) reload() tea.Cmd {
 		return nil
 	}
 	e.buf = newTextBuf(string(c.disk))
-	e.base = c.disk
+	e.setBase(c.disk)
+	e.good = nil
 	cmd := e.changed()
 	e.note, e.noteDanger = "Loaded "+e.path+" from disk. Your edits were dropped.", false
 	return cmd
@@ -459,6 +564,10 @@ func (e *editor) key(k tea.KeyPressMsg, h int) (cmd tea.Cmd, done bool) {
 // paste inserts pasted text as it came, line breaks included.
 func (e *editor) paste(p tea.PasteMsg) tea.Cmd {
 	if e.saving || e.conflict != nil || e.askDrop || p.Content == "" {
+		return nil
+	}
+	if len(p.Content) > maxEditBytes || len(e.buf.String())+len(p.Content) > maxEditBytes {
+		e.note, e.noteDanger = "Not pasted: the text would be larger than 1 MiB, the most the editor holds.", true
 		return nil
 	}
 	e.buf.insert(p.Content)

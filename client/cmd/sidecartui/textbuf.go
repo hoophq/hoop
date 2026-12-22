@@ -194,19 +194,16 @@ func (b *textBuf) scroll(w, h int) {
 	if b.col < b.left {
 		b.left = b.col
 	}
-	// The cursor cell itself needs a column, after the runes before it.
-	for b.left < b.col && runesWidth(b.line()[b.left:b.col])+1 > w {
-		b.left++
+	// The cursor cell itself needs a column, after the runes before it. The
+	// walk is back from the cursor: it ends after one screen of cells, so a
+	// line of any length costs the same.
+	left := b.col
+	for room := w - 1; left > b.left; left-- {
+		if room -= cellWidth(b.line()[left-1]); room < 0 {
+			break
+		}
 	}
-}
-
-// runesWidth is the cells rs take on a terminal.
-func runesWidth(rs []rune) int {
-	n := 0
-	for _, r := range rs {
-		n += cellWidth(r)
-	}
-	return n
+	b.left = left
 }
 
 // cellWidth is the cells one rune takes, as drawn by shownRune.

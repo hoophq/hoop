@@ -30,8 +30,7 @@ type problem struct {
 // findProblem turns a failed check into the first problem and its line.
 // yamlText is whether the file is YAML; JSON gets the decoder's offsets.
 func findProblem(text []byte, yamlText bool, err error) (p problem) {
-	msg, more := firstProblem(err)
-	p = problem{msg: tidyProblem(msg), more: more}
+	p.msg = err.Error()
 	// The line is a help to the message, which the check gave and the
 	// screen always shows. A defect in finding it costs the line, never the
 	// process: the editor runs inside the sidecar.
@@ -40,10 +39,49 @@ func findProblem(text []byte, yamlText bool, err error) (p problem) {
 			p.line = 0
 		}
 	}()
+	msg, more := firstProblem(err)
+	p = problem{msg: tidyProblem(msg), more: more}
 	if n := problemLine(text, yamlText, msg, err); n <= bytes.Count(text, []byte("\n"))+1 {
 		p.line = n
 	}
 	return p
+}
+
+// editedProblem is findProblem for a text that was edited from good, the last
+// one the parser took (nil for none). A text that stopped parsing was broken
+// by what changed since good, so the line moves into that change when the
+// parser gave up outside it: a quote left open is met many lines below, and a
+// ")" typed for a "]" is blamed on its bracket.
+func editedProblem(text, good []byte, yamlText bool, err error) problem {
+	p := findProblem(text, yamlText, err)
+	if good != nil && unparsed(err) {
+		p.line = intoEdit(p.line, good, text)
+	}
+	return p
+}
+
+// unparsed is whether err says the text does not parse, and not that the
+// sidecar refuses what it says. An alias with no anchor parses: deleting the
+// anchor breaks it, and the alias is the line to show.
+func unparsed(err error) bool {
+	var se *json.SyntaxError
+	if errors.As(err, &se) {
+		return true
+	}
+	s := err.Error()
+	return strings.Contains(s, "parse yaml: yaml: ") && !strings.Contains(s, "unmarshal errors:") &&
+		!unknownAnchor.MatchString(s)
+}
+
+// intoEdit is line, moved to the nearest line of text that differs from good.
+func intoEdit(line int, good, text []byte) int {
+	first, _, added := diffRegion(string(good), string(text))
+	last := first + len(added) - 1
+	if len(added) == 0 {
+		// Lines were deleted: the change is where their neighbors meet.
+		first, last = max(first-1, 1), min(first, bytes.Count(text, []byte("\n"))+1)
+	}
+	return min(max(line, first), last)
 }
 
 // firstProblem is the first of a check's problems and how many follow it.
@@ -205,6 +243,9 @@ func problemLine(text []byte, yamlText bool, msg string, err error) int {
 // names the line itself, and this can go.
 func syntaxLine(text []byte) int {
 	text = editorText(text)
+	if !locatable(text) {
+		return 0
+	}
 	_, err := goccyparser.ParseBytes(text, 0)
 	var at interface{ GetToken() *goccytoken.Token }
 	if err == nil || !errors.As(err, &at) || at.GetToken() == nil {
@@ -215,6 +256,47 @@ func syntaxLine(text []byte) int {
 		return n
 	}
 	return tk.Position.Line
+}
+
+// maxLocateBytes and maxLocateDepth bound the text goccy's parser is given.
+const (
+	maxLocateBytes = 256 << 10
+	maxLocateDepth = 200
+)
+
+// locatable is whether goccy's parser may read text. Its memory grows with
+// the square of the nesting (v1.19.2: 183 MB for 10,000 brackets, and past
+// 14 GB for 100,000), and the process it would take down serves traffic. A
+// text over the bounds keeps the line yaml.v3 names.
+// TestADeepTextIsNotLocated.
+func locatable(text []byte) bool {
+	if len(text) > maxLocateBytes {
+		return false
+	}
+	flow, inLine, start := 0, 0, true
+	for i, c := range text {
+		switch c {
+		case '[', '{':
+			flow++
+		case ']', '}':
+			flow = max(flow-1, 0)
+		case '\n':
+			inLine, start = 0, true
+			continue
+		case '-', '?':
+			// "- - - a" opens a list in a list on one line.
+			if start && i+1 < len(text) && text[i+1] == ' ' {
+				inLine++
+			}
+		}
+		if c != ' ' && c != '-' && c != '?' {
+			start = false
+		}
+		if flow > maxLocateDepth || inLine > maxLocateDepth {
+			return false
+		}
+	}
+	return true
 }
 
 // missingCloser is the line where a [ or { that the parse stopped inside
