@@ -25,7 +25,9 @@ import (
 	"sync"
 	"time"
 
+	openshell "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
+	"golang.org/x/oauth2"
 )
 
 // The host keeps the OpenShell gateway on loopback in OIDC mode, because
@@ -128,19 +130,34 @@ func mintSandboxHostToken(key *rsa.PrivateKey, subject, role string, ttl time.Du
 	return signing + "." + enc.EncodeToString(sig), exp, nil
 }
 
-// sandboxHostAdminToken is the token host commands use on the loopback
+// sandboxHostAdminTokens mints the tokens host commands use on the loopback
 // gateway. Only the account that owns the host PKI can read the key.
-func sandboxHostAdminToken() (string, error) {
+type sandboxHostAdminTokens struct{ ttl time.Duration }
+
+func (s sandboxHostAdminTokens) Token() (*oauth2.Token, error) {
 	paths, err := resolveSandboxStackPaths(hostSandboxStack(sandboxHostConfig{}))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	key, err := loadSandboxHostOIDCKey(sandboxHostOIDCKeyPath(paths))
 	if err != nil {
-		return "", fmt.Errorf("read the host token key: %w. Run host commands as the account that ran `hoop sandbox host init`", err)
+		return nil, fmt.Errorf("read the host token key: %w. Run host commands as the account that ran `hoop sandbox host init`", err)
 	}
-	tok, _, err := mintSandboxHostToken(key, sandboxHostAdminSubject, sandboxHostAdminRole, sandboxHostTokenTTL)
-	return tok, err
+	tok, exp, err := mintSandboxHostToken(key, sandboxHostAdminSubject, sandboxHostAdminRole, s.ttl)
+	if err != nil {
+		return nil, err
+	}
+	return &oauth2.Token{AccessToken: tok, TokenType: "Bearer", Expiry: exp}, nil
+}
+
+// newSandboxHostAdminAuth renews the admin token before it expires: a recovery
+// after a reboot can outlive one token.
+func newSandboxHostAdminAuth(ttl time.Duration) (types.AuthProvider, error) {
+	src := sandboxHostAdminTokens{ttl}
+	if _, err := src.Token(); err != nil {
+		return nil, err // an unreadable key fails here, not in each call
+	}
+	return openshell.RefreshableToken(src)
 }
 
 // sandboxHostDeveloper is one enrolled developer. Serial pins the one

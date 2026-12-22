@@ -566,7 +566,7 @@ func runSandboxHostStatus(cmd *cobra.Command, _ []string) error {
 	if len(rows) > 0 {
 		fmt.Fprintln(w, styles.RenderTable([]string{"DEVELOPER", "WORKSPACE", "CERTIFICATE EXPIRES"}, rows))
 	} else {
-		fmt.Fprintln(w, "No developers enrolled.")
+		fmt.Fprintln(w, "No developers enrolled yet. Add one:\n  hoop sandbox host enroll NAME --request LINE\nThe developer gets LINE from `hoop sandbox enroll --request`.")
 	}
 	gw := "not answering"
 	if gwHealthy {
@@ -946,43 +946,73 @@ func runSandboxHostRemove(cmd *cobra.Command, args []string) error {
 	defer client.Close()
 	opCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	if _, err := client.Workspaces().Get(opCtx, ws); openshell.IsNotFound(err) {
+	return deleteSandboxDeveloperWorkspace(opCtx, out, client, user)
+}
+
+// sandboxWorkspaceClient is the part of openshell.Client that a workspace
+// removal uses.
+type sandboxWorkspaceClient interface {
+	Sandboxes() openshell.SandboxInterface
+	Providers() openshell.ProviderInterface
+	Workspaces() openshell.WorkspaceInterface
+}
+
+// deleteSandboxDeveloperWorkspace deletes the developer's workspace and what
+// it holds, in the order OpenShell needs: it refuses to delete a provider that
+// a sandbox uses, and a workspace that still holds a provider or a profile.
+func deleteSandboxDeveloperWorkspace(ctx context.Context, out io.Writer, client sandboxWorkspaceClient, user string) error {
+	ws := sandboxDeveloperWorkspace(user)
+	if _, err := client.Workspaces().Get(ctx, ws); openshell.IsNotFound(err) {
 		fmt.Fprintf(out, "Workspace %s does not exist. %s is removed.\n", ws, user)
 		return nil
 	} else if err != nil {
 		return fmt.Errorf("read workspace %s: %w", ws, err)
 	}
-	sbs, err := client.Sandboxes().ListAll(opCtx, ws)
+	sbs, err := client.Sandboxes().ListAll(ctx, ws)
 	if err != nil {
 		return fmt.Errorf("list sandboxes of %s: %w", ws, err)
 	}
 	// A sandbox that OpenShell refuses to delete must not keep the credentials.
 	var errs []error
 	for _, sb := range sbs {
-		if _, err := deleteSandboxIdempotent(opCtx, client.Sandboxes(), ws, sb.Name); err != nil {
+		if _, err := deleteSandboxIdempotent(ctx, client.Sandboxes(), ws, sb.Name); err != nil {
 			errs = append(errs, fmt.Errorf("delete sandbox %s: %w", sb.Name, err))
 			continue
 		}
 		fmt.Fprintf(out, "Deleted sandbox %s.\n", sb.Name)
 	}
-	providers, err := client.Providers().ListAll(opCtx, ws)
+	providers, err := client.Providers().ListAll(ctx, ws)
 	if err != nil {
 		return fmt.Errorf("list providers of %s: %w", ws, err)
 	}
 	for _, p := range providers {
-		if _, err := client.Providers().Delete(opCtx, ws, p.Name, openshell.DeleteOptions{AllowMissing: true}); err != nil {
+		if _, err := client.Providers().Delete(ctx, ws, p.Name, openshell.DeleteOptions{AllowMissing: true}); err != nil {
 			errs = append(errs, fmt.Errorf("delete credential %s: %w", p.Name, err))
 			continue
 		}
 		fmt.Fprintf(out, "Deleted credential %s.\n", p.Name)
 	}
-	if _, err := client.Workspaces().RemoveMember(opCtx, ws, user, openshell.DeleteOptions{AllowMissing: true}); err != nil {
+	if len(errs) == 0 {
+		profiles, err := client.Providers().Profiles().ListAll(ctx, ws)
+		if err != nil {
+			return fmt.Errorf("list provider profiles of %s: %w", ws, err)
+		}
+		for _, p := range profiles {
+			if p.Scope != "workspace" {
+				continue // built in, or shared by the whole host
+			}
+			if _, err := client.Providers().Profiles().Delete(ctx, ws, p.ID, openshell.DeleteOptions{AllowMissing: true}); err != nil {
+				errs = append(errs, fmt.Errorf("delete provider profile %s: %w", p.ID, err))
+			}
+		}
+	}
+	if _, err := client.Workspaces().RemoveMember(ctx, ws, user, openshell.DeleteOptions{AllowMissing: true}); err != nil {
 		errs = append(errs, fmt.Errorf("remove %s from %s: %w", user, ws, err))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("%s has no access any more, but workspace %s is not empty:\n%w\nRun the same command again to finish", user, ws, err)
 	}
-	if _, err := client.Workspaces().Delete(opCtx, ws, openshell.DeleteOptions{AllowMissing: true}); err != nil {
+	if _, err := client.Workspaces().Delete(ctx, ws, openshell.DeleteOptions{AllowMissing: true}); err != nil {
 		return fmt.Errorf("delete workspace %s: %w", ws, err)
 	}
 	fmt.Fprintf(out, "Deleted workspace %s. %s is removed; enroll them again to give access back.\n", ws, user)

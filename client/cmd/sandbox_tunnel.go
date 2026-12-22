@@ -13,12 +13,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
 // sandboxIAPFile in a gateway bundle says that the gateway is reached
 // through a Google IAP TCP tunnel that hoop opens with gcloud.
 const sandboxIAPFile = "hoop-iap.json"
+
+// sandboxTunnelOpenTimeout is a variable for the tests.
+var sandboxTunnelOpenTimeout = 45 * time.Second
 
 var sandboxTunnels = struct {
 	sync.Mutex
@@ -94,7 +98,7 @@ func startSandboxIAPTunnel(t *sandboxIAPTarget) (int, *exec.Cmd, error) {
 	}
 	exited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(exited) }()
-	deadline := time.Now().Add(45 * time.Second)
+	deadline := time.Now().Add(sandboxTunnelOpenTimeout)
 	for {
 		if sandboxTCPOpen(fmt.Sprintf("localhost:%d", port)) {
 			return port, cmd, nil
@@ -105,8 +109,14 @@ func startSandboxIAPTunnel(t *sandboxIAPTarget) (int, *exec.Cmd, error) {
 		case <-time.After(200 * time.Millisecond):
 		}
 		if time.Now().After(deadline) {
-			_ = cmd.Process.Kill()
-			return 0, nil, fmt.Errorf("the IAP tunnel to %s did not open within 45 s:\n%s", t.Instance, strings.TrimSpace(stderr.String()))
+			// A kill would skip the watchdog's trap and leave gcloud running.
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+			select {
+			case <-exited:
+			case <-time.After(5 * time.Second):
+				_ = cmd.Process.Kill()
+			}
+			return 0, nil, fmt.Errorf("the IAP tunnel to %s did not open within %s:\n%s", t.Instance, sandboxTunnelOpenTimeout, strings.TrimSpace(stderr.String()))
 		}
 	}
 }

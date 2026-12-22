@@ -200,13 +200,11 @@ func newSandboxClient(name string) (*openshell.Client, error) {
 			},
 		}
 		// The host gateway knows identities from tokens only; host commands
-		// mint an admin token with the host key.
+		// mint admin tokens with the host key.
 		if name == sandboxHostGatewayName {
-			tok, err := sandboxHostAdminToken()
-			if err != nil {
+			if config.Auth, err = newSandboxHostAdminAuth(sandboxHostTokenTTL); err != nil {
 				return nil, err
 			}
-			config.Auth = openshell.StaticToken(tok)
 		}
 		iap, err := loadSandboxIAPTarget(cfg.Dir)
 		if err != nil {
