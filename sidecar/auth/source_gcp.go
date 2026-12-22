@@ -154,15 +154,16 @@ func (g *gcpImpersonationSource) ownAccessToken(ctx context.Context) (string, er
 	req.Header.Set("User-Agent", daemon.UserAgent("credential/gcp_impersonation"))
 	resp, err := daemon.GCPMetadataClient().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("the GCP metadata server at %s is unreachable: %w", host, err)
+		return "", outage{fmt.Errorf("the GCP metadata server at %s is unreachable: %w", host, err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxIAMAnswer))
 	if err != nil {
-		return "", fmt.Errorf("reading the GCP metadata server's answer: %w", err)
+		return "", outage{fmt.Errorf("reading the GCP metadata server's answer: %w", err)}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("the GCP metadata server at %s answered %s for an access token: %s", host, resp.Status, daemon.ErrorMessage(raw))
+		return "", outageOn5xx(resp.StatusCode,
+			fmt.Errorf("the GCP metadata server at %s answered %s for an access token: %s", host, resp.Status, daemon.ErrorMessage(raw)))
 	}
 	var body struct {
 		AccessToken string `json:"access_token"`

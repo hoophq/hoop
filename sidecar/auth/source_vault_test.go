@@ -58,6 +58,10 @@ func startVault(t *testing.T) *fakeVault {
 			"metadata": map[string]any{"version": 3},
 		}})
 	}))
+	mux.HandleFunc("GET /v1/secret/data/sealed", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string][]string{"errors": {"Vault is sealed"}})
+	})
 	mux.HandleFunc("GET /v1/kv1/appdb", authed(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]string{"username": "app_ro", "pw": "pw-v1"}})
 	}))
@@ -296,9 +300,71 @@ func TestVaultSourceErrors(t *testing.T) {
 	}
 }
 
-// The Secret Manager source reads the payload as the password with a
-// literal user, or as a user/password document without one.
-func TestGCPSecretManagerSource(t *testing.T) {
+// A failure of Vault itself is an outage: a 5xx answer, or no answer. An
+// answer that refuses the read is not.
+func TestVaultSourceMarksAnOutage(t *testing.T) {
+	f := startVault(t)
+	v := vaultSourceFor(t, f, daemon.VaultAuthConfig{Type: daemon.VaultAuthTokenFile, TokenFile: writeToken(t, "hvs.file")})
+
+	_, err := v.Credential(context.Background(), daemon.CredentialEntry{Name: "rw", Source: daemon.SourceVault, Path: "secret/data/sealed"})
+	if err == nil || !strings.Contains(err.Error(), "Vault is sealed") || !isOutage(err) {
+		t.Errorf("a sealed vault: err = %v, outage = %t, want an outage", err, isOutage(err))
+	}
+
+	_, err = v.Credential(context.Background(), daemon.CredentialEntry{Name: "rw", Source: daemon.SourceVault, Path: "secret/data/missing"})
+	if err == nil || isOutage(err) {
+		t.Errorf("a missing path: err = %v, outage = %t, want an error that is no outage", err, isOutage(err))
+	}
+
+	f.srv.Close()
+
+	_, err = v.Credential(context.Background(), daemon.CredentialEntry{Name: "rw", Source: daemon.SourceVault, Path: "secret/data/appdb"})
+	if err == nil || !strings.Contains(err.Error(), "is unreachable") || !isOutage(err) {
+		t.Errorf("a closed vault: err = %v, outage = %t, want an outage", err, isOutage(err))
+	}
+}
+
+// With Vault down, a login presents the KV secret the last login read. A
+// database role has no last secret: Vault creates its user per session.
+func TestVaultOutageKeepsTheLastSecret(t *testing.T) {
+	f := startVault(t)
+	src := newLastGood(daemon.SourceVault,
+		vaultSourceFor(t, f, daemon.VaultAuthConfig{Type: daemon.VaultAuthTokenFile, TokenFile: writeToken(t, "hvs.file")}))
+	static := daemon.CredentialEntry{Name: "rw", Source: daemon.SourceVault, Path: "secret/data/appdb"}
+	dynamic := daemon.CredentialEntry{Name: "tmp", Source: daemon.SourceVault, Path: "database/creds/appdb-rw"}
+
+	c, err := src.Credential(context.Background(), static)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.User != "app_rw" || c.Password != "pw-v2" {
+		t.Fatalf("credential %+v", c)
+	}
+
+	if _, err := src.Credential(context.Background(), dynamic); err != nil {
+		t.Fatal(err)
+	}
+
+	f.srv.Close()
+
+	c, err = src.Credential(context.Background(), static)
+	if err != nil {
+		t.Fatalf("the static secret with vault down: %v", err)
+	}
+	if c.User != "app_rw" || c.Password != "pw-v2" {
+		t.Errorf("credential %+v, want the last one read", c)
+	}
+
+	if c, err := src.Credential(context.Background(), dynamic); err == nil {
+		t.Errorf("the dynamic secret with vault down: got user %q, want an error", c.User)
+	}
+}
+
+// startSecretManager runs a fake metadata server and a fake Secret Manager,
+// and returns a source that reads from them.
+func startSecretManager(t *testing.T) (*gcpSecretManagerSource, *httptest.Server) {
+	t.Helper()
+
 	meta := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Metadata-Flavor") != "Google" {
 			w.WriteHeader(http.StatusForbidden)
@@ -337,6 +403,39 @@ func TestGCPSecretManagerSource(t *testing.T) {
 	pool := x509.NewCertPool()
 	pool.AddCert(sm.Certificate())
 	g.UseRoots(pool)
+
+	return g, sm
+}
+
+// With Secret Manager down, a login presents the secret the last login read.
+func TestSecretManagerOutageKeepsTheLastSecret(t *testing.T) {
+	g, sm := startSecretManager(t)
+	src := newLastGood(daemon.SourceGCPSecretManager, g)
+	entry := daemon.CredentialEntry{Name: "ro", Source: daemon.SourceGCPSecretManager, Secret: "projects/acme/secrets/appdb-ro/versions/latest", User: "app_ro"}
+
+	c, err := src.Credential(context.Background(), entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.User != "app_ro" || c.Password != "ro-pw" {
+		t.Fatalf("credential %+v", c)
+	}
+
+	sm.Close()
+
+	c, err = src.Credential(context.Background(), entry)
+	if err != nil {
+		t.Fatalf("the secret with Secret Manager down: %v", err)
+	}
+	if c.User != "app_ro" || c.Password != "ro-pw" {
+		t.Errorf("credential %+v, want the last one read", c)
+	}
+}
+
+// The Secret Manager source reads the payload as the password with a
+// literal user, or as a user/password document without one.
+func TestGCPSecretManagerSource(t *testing.T) {
+	g, _ := startSecretManager(t)
 
 	c, err := g.Credential(context.Background(), daemon.CredentialEntry{Name: "ro", Source: daemon.SourceGCPSecretManager, Secret: "projects/acme/secrets/appdb-ro/versions/latest", User: "app_ro"})
 	if err != nil {

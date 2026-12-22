@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/hoophq/hoop/sidecar/daemon"
 	"github.com/hoophq/hoop/sidecar/inspect"
 	"github.com/hoophq/hoop/sidecar/policy"
+	"github.com/hoophq/hoop/sidecar/session"
 	codectypes "github.com/hoophq/libhoop/v2/codec/types"
 )
 
@@ -34,7 +36,10 @@ type laneAuth struct {
 	certProblem string
 	// needsUser is set on a lane that logs in once, with a user.
 	needsUser bool
-	log       *slog.Logger
+	// owner is the person a credential is selected for when the context
+	// names none; "" when the sidecar has no owner.
+	owner string
+	log   *slog.Logger
 }
 
 // buildLaneAuth builds a lane's upstream login. Every error is a config
@@ -59,6 +64,7 @@ func buildLaneAuth(lc daemon.ListenerConfig, name string, deps daemon.AuthDeps,
 		context:     lc.Context,
 		certProblem: lc.CertificateProblem(),
 		needsUser:   !lc.SwapsPerRequest(),
+		owner:       deps.Owner,
 		log:         laneLog,
 	}
 	for _, e := range lc.Credentials.Pool {
@@ -77,17 +83,44 @@ func buildLaneAuth(lc daemon.ListenerConfig, name string, deps daemon.AuthDeps,
 	return a, nil
 }
 
-// Credential is the relay's SelectCredential: select, then read from the
-// source. A refusal wraps codectypes.ErrLoginRefused; a source failure is
-// wrapped too, since the client is refused either way, and logged with its
-// cause, which never reaches the client.
+// person is who a credential is selected for: the caller the lane verified
+// for this login or request, which the relay put in ctx, else the sidecar's
+// owner, else nobody. Never the login user a database client typed.
+func (a *laneAuth) person(ctx context.Context) string {
+	if person := session.PersonFrom(ctx); person != "" {
+		return person
+	}
+
+	return a.owner
+}
+
+// Credential is the relay's SelectCredential: select for the person, write
+// the person into the entry, then read from the source. A refusal wraps
+// codectypes.ErrLoginRefused; a source failure is wrapped too, since the
+// client is refused either way, and logged with its cause, which never
+// reaches the client.
 func (a *laneAuth) Credential(ctx context.Context) (daemon.Credential, error) {
-	entry, err := a.selectEntry(ctx)
+	person := a.person(ctx)
+	ctx = session.WithPerson(ctx, person)
+
+	picked, value, err := a.selectEntry(ctx)
 	if err != nil {
 		return a.refuse("select", err)
 	}
 
-	cred, err := a.sources[entry.Source].Credential(ctx, entry)
+	// A per-person entry with no person is refused here: a shared
+	// credential is never the fallback.
+	entry, err := picked.ForPerson(person)
+	if err != nil {
+		return a.refuse("credential", err)
+	}
+
+	if !value.IsZero() && entry.Source != daemon.SourceOPADecision {
+		return a.refuse("credential", daemon.Refused(
+			"the policy gave a credential_value, and credential %q takes its value from %s", entry.Name, entry.Source))
+	}
+
+	cred, err := a.sources[entry.Source].Credential(withDecisionValue(ctx, value), entry)
 	if err != nil {
 		return a.refuse("credential", err)
 	}
@@ -137,55 +170,50 @@ func (a *laneAuth) Authenticator() codectypes.Authenticator {
 
 func (a *laneAuth) PoolSize() int { return len(a.pool) }
 
-// selectEntry picks the lane's pool entry: the first rule whose every
-// condition holds, or the credential the lane's OPA names. No match is a
-// refusal, not a default: a lane that fell back to its first entry would
-// hand out a credential nobody mapped.
-func (a *laneAuth) selectEntry(ctx context.Context) (daemon.CredentialEntry, error) {
-	var name string
+// selectEntry picks the lane's pool entry for the person of ctx: the first
+// rule whose every condition holds, or the credential the lane's OPA names,
+// with the value the decision gave beside it. No match is a refusal, not a
+// default: a lane that fell back to its first entry would hand out a
+// credential nobody mapped.
+func (a *laneAuth) selectEntry(ctx context.Context) (daemon.CredentialEntry, policy.Secret, error) {
+	var (
+		name  string
+		value policy.Secret
+	)
 	switch {
 	case a.opa != nil:
-		picked, err := a.selectWithOPA(ctx)
+		v, err := a.selectWithOPA(ctx)
 		if err != nil {
-			return daemon.CredentialEntry{}, err
+			return daemon.CredentialEntry{}, policy.Secret{}, err
 		}
-		name = picked
+		name, value = v.Credential, v.CredentialValue
 	default:
+		person := a.person(ctx)
 		for _, r := range a.rules {
-			if ruleMatches(r, a.context) {
+			if r.Matches(a.context, person) {
 				name = r.Credential
 				break
 			}
 		}
 		if name == "" {
-			return daemon.CredentialEntry{}, daemon.Refused("no credential rule matches this listener")
+			return daemon.CredentialEntry{}, policy.Secret{}, daemon.Refused("no credential rule matches this listener")
 		}
 	}
 	for _, e := range a.pool {
 		if e.Name == name {
-			return e, nil
+			return e, value, nil
 		}
 	}
-	return daemon.CredentialEntry{}, daemon.Refused("credential %q is not in the pool", name)
-}
-
-// ruleMatches reports whether every condition of a rule holds for the lane
-// context. An empty When always matches.
-func ruleMatches(r daemon.CredentialRule, laneCtx map[string]string) bool {
-	for key, want := range r.When {
-		k, ok := strings.CutPrefix(key, "context.")
-		if !ok || laneCtx[k] != want {
-			return false
-		}
-	}
-	return true
+	return daemon.CredentialEntry{}, policy.Secret{}, daemon.Refused("credential %q is not in the pool", name)
 }
 
 // selectWithOPA asks the lane's endpoint for the credential: a login
-// statement with the lane context in input.context, answered with
-// `credential` beside `allow`. A denial refuses the login; an allow naming
-// no credential refuses it too, since the policy was asked exactly that.
-func (a *laneAuth) selectWithOPA(ctx context.Context) (string, error) {
+// statement with the lane context in input.context, and the person as
+// input.context.principal, answered with `credential` beside `allow`. A
+// denial refuses the login; an allow naming no credential refuses it too,
+// since the policy was asked exactly that. The verdict may carry the
+// credential's value, for an opa_decision entry.
+func (a *laneAuth) selectWithOPA(ctx context.Context) (policy.Verdict, error) {
 	names := make([]string, 0, len(a.pool))
 	for _, e := range a.pool {
 		names = append(names, e.Name)
@@ -193,6 +221,12 @@ func (a *laneAuth) selectWithOPA(ctx context.Context) (string, error) {
 	pctx := map[string]string{"connection": a.lane}
 	for k, v := range a.context {
 		pctx[k] = v
+	}
+	// After the lane context, which holds no reserved key: the principal
+	// is the lane's to name. With no person the key is absent, as it was
+	// before a lane named one.
+	if person := a.person(ctx); person != "" {
+		pctx["principal"] = person
 	}
 	stmt := inspect.Statement{
 		Protocol:  a.proto,
@@ -204,13 +238,13 @@ func (a *laneAuth) selectWithOPA(ctx context.Context) (string, error) {
 	v := a.opa.EvaluateWith(stmt, &policy.EvalContext{Context: pctx, ConnCtx: ctx})
 	switch {
 	case v.Err != nil && v.Denied:
-		return "", fmt.Errorf("credential selection: %w", v.Err)
+		return policy.Verdict{}, fmt.Errorf("credential selection: %w", v.Err)
 	case v.Denied:
-		return "", daemon.Refused("%s", messageOr(v.Message, "denied by policy"))
+		return policy.Verdict{}, daemon.Refused("%s", messageOr(v.Message, "denied by policy"))
 	case v.Credential == "":
-		return "", daemon.Refused("the policy allowed the login and named no credential")
+		return policy.Verdict{}, daemon.Refused("the policy allowed the login and named no credential")
 	}
-	return v.Credential, nil
+	return v, nil
 }
 
 func messageOr(msg, fallback string) string {
@@ -346,8 +380,9 @@ func (a *laneAuth) UpstreamHeader(cred daemon.Credential) codechttp.SwapResult {
 
 	switch {
 	case cred.Cert != nil:
-		// Offered when the lane dialed; no header carries it.
-		return codechttp.SwapResult{}
+		// Offered when the lane dialed; no header carries it. The codec
+		// refuses a request whose certificate the connection did not offer.
+		return codechttp.SwapResult{Certificate: leaf(cred.Cert)}
 	case entry.WritesHeaderValue():
 		return codechttp.SwapResult{Header: entry.Header, Value: cred.Password}
 	case a.bearer(cred):
@@ -357,6 +392,15 @@ func (a *laneAuth) UpstreamHeader(cred daemon.Credential) codechttp.SwapResult {
 	basic := base64.StdEncoding.EncodeToString([]byte(cred.User + ":" + cred.Password))
 
 	return codechttp.SwapResult{Value: "Basic " + basic}
+}
+
+// leaf is the certificate's leaf, DER, as the upstream handshake offers it.
+func leaf(cert *tls.Certificate) string {
+	if len(cert.Certificate) == 0 {
+		return ""
+	}
+
+	return string(cert.Certificate[0])
 }
 
 // entry is the pool entry of a credential, the zero value when the pool

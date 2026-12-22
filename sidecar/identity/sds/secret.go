@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
@@ -246,6 +247,24 @@ func readFile(path string) ([]byte, os.FileMode, error) {
 func privateMode(path string, mode os.FileMode) error {
 	if perm := mode.Perm(); perm&0o037 != 0 {
 		return fmt.Errorf("%s is writable or executable by group, or open to other (mode %04o); mount it 0400 or 0440", path, perm)
+	}
+
+	return nil
+}
+
+// notExpired refuses a certificate past its NotAfter.
+func notExpired(m material, name string, now time.Time) error {
+	if m.cert == nil {
+		return nil
+	}
+
+	leaf := m.cert.Leaf
+	if leaf == nil {
+		return fmt.Errorf("secret %q: its certificate has no leaf to read NotAfter from", name)
+	}
+
+	if now.After(leaf.NotAfter) {
+		return fmt.Errorf("secret %q: its certificate expired at %s", name, leaf.NotAfter.UTC().Format(time.RFC3339))
 	}
 
 	return nil

@@ -1,6 +1,9 @@
 package daemon
 
 import (
+	"slices"
+	"strings"
+
 	"github.com/hoophq/hoop/sidecar/analyzer"
 	codechttp "github.com/hoophq/hoop/sidecar/codec/http"
 	"github.com/hoophq/hoop/sidecar/inspect"
@@ -42,6 +45,9 @@ import (
 //
 // auth, on a pooled lane, swaps every request's Authorization for the
 // upstream credential it resolves; nil forwards Authorization as written.
+// swapHeaders are the headers the pool writes a credential into
+// (poolHeaders); the codec keeps their values out of the request line of a
+// refused swap.
 //
 // The codecs of one factory share one memory of the credentials the
 // upstream accepted (codechttp.Options.Seen), so a token learned on one
@@ -52,7 +58,7 @@ import (
 // routes too, because the SQL it reads is in them; those bodies then reach
 // policy, the analyzer and the audit trail, as with a lane that holds.
 func newHTTPCodec(cfg *HTTPCodecConfig, credentialHeader string, authenticates, holds bool,
-	origin *codechttp.Origin, auth LaneAuth) func() inspect.Codec {
+	origin *codechttp.Origin, auth LaneAuth, swapHeaders []string) func() inspect.Codec {
 	opts := codechttp.Options{
 		// headerNames is normalized once, the same list validate checked,
 		// nil-safe, and a fresh slice, so the append leaves cfg alone.
@@ -71,6 +77,27 @@ func newHTTPCodec(cfg *HTTPCodecConfig, credentialHeader string, authenticates, 
 	}
 	if auth != nil {
 		opts.Swap = auth.Swap
+		opts.SwapHeaders = swapHeaders
 	}
 	return func() inspect.Codec { return codechttp.New(opts) }
+}
+
+// poolHeaders lists every header a credential of the lane's pool is
+// written into, beside Authorization: the header of each entry that names
+// one. Nil for a lane with no pool.
+func poolHeaders(lc ListenerConfig) []string {
+	if !lc.HasPool() {
+		return nil
+	}
+
+	var headers []string
+
+	for _, e := range lc.Credentials.Pool {
+		known := slices.ContainsFunc(headers, func(h string) bool { return strings.EqualFold(h, e.Header) })
+		if e.Header != "" && !known {
+			headers = append(headers, e.Header)
+		}
+	}
+
+	return headers
 }

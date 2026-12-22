@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/hoophq/hoop/sidecar/inspect"
 )
@@ -106,6 +107,46 @@ func adoptStatement(ws *wireStatement, proto inspect.Protocol, dir inspect.Direc
 		}
 	}
 	return s, nil
+}
+
+// encodeUpstreamCredential renders UpstreamCredential of ABI.md into one
+// buffer, which the caller zeroes. It does not use encoding/json: that
+// encoder keeps what it wrote in a pooled buffer nothing zeroes. The
+// buffer never grows, so no earlier copy is left behind.
+func encodeUpstreamCredential(user, password string) ([]byte, error) {
+	if !utf8.ValidString(user) || !utf8.ValidString(password) {
+		return nil, errors.New("the upstream credential is not UTF-8, and a plug-in receives it as JSON")
+	}
+
+	const shape = `{"user":"","password":""}`
+
+	// One byte becomes six at most (\u00XX).
+	buf := make([]byte, 0, len(shape)+6*(len(user)+len(password)))
+	buf = append(buf, `{"user":`...)
+	buf = appendJSONString(buf, user)
+	buf = append(buf, `,"password":`...)
+	buf = appendJSONString(buf, password)
+
+	return append(buf, '}'), nil
+}
+
+// appendJSONString appends s, valid UTF-8, as a JSON string.
+func appendJSONString(buf []byte, s string) []byte {
+	const hex = "0123456789abcdef"
+
+	buf = append(buf, '"')
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c == '"' || c == '\\':
+			buf = append(buf, '\\', c)
+		case c < 0x20:
+			buf = append(buf, '\\', 'u', '0', '0', hex[c>>4], hex[c&0xf])
+		default:
+			buf = append(buf, c)
+		}
+	}
+
+	return append(buf, '"')
 }
 
 // encodeStatement renders a host statement for the guest, protocol

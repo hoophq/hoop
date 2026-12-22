@@ -232,6 +232,26 @@ func checkCredentialConfig(cfg Config) error {
 	return nil
 }
 
+// personCodec is what NewServer asks of a lane's codec when the lane
+// selects a credential: the header that names the person of each request.
+type personCodec interface {
+	PersonHeader() string
+}
+
+// callerNamesPerson reports a lane whose CredentialHeader holds the name of
+// the person each request's credential is selected for. The codec is the
+// authority: it reads the same header for its per-request swap, so the
+// credential the relay selects when it dials and the one the codec swaps in
+// are selected for one person. A caller token names the lane's caller, not
+// a person, and its codec names no such header.
+func callerNamesPerson(cfg Config) bool {
+	if cfg.CredentialHeader == "" || cfg.SelectCredential == nil {
+		return false
+	}
+	pc, ok := laneCodec(cfg).(personCodec)
+	return ok && strings.EqualFold(pc.PersonHeader(), cfg.CredentialHeader)
+}
+
 // requestIdentity wraps the configured resolver so every identity it
 // returns keeps the connection's facts: the peer address always, and the
 // whole connection identity (an IdentityFn's mTLS subject) when the request

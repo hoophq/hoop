@@ -160,6 +160,12 @@ type Config struct {
 	// CredentialSourcesConfig.
 	Credentials *CredentialSourcesConfig `json:"credentials,omitempty" cap:"credentials"`
 
+	// Owner is the person this sidecar acts for, usually an email. A lane
+	// with a credentials pool and no verified caller records its sessions
+	// under the owner and selects the owner's credential. The control
+	// plane serves the sidecar's first owner; a config file names it.
+	Owner string `json:"owner,omitempty" cap:"owner"`
+
 	// InspectionBudgetBytes bounds the bytes all grpc and spanner lanes
 	// hold together for inspection (ENG-1445). Absent is half the container
 	// memory limit, or no bound when the container has no limit. See
@@ -376,25 +382,53 @@ func (c *Config) UseLicense(ref license.Ref) error {
 // configures a source; an empty block is a valid one for a source whose
 // settings are all per pool entry.
 type CredentialSourcesConfig struct {
-	SecretFiles      *SecretFilesSourceConfig      `json:"secret_files,omitempty"`
-	GCPImpersonation *GCPImpersonationSourceConfig `json:"gcp_impersonation,omitempty"`
-	X509             *X509SourceConfig             `json:"x509,omitempty"`
+	SecretFiles      *SecretFilesSourceConfig      `json:"secret_files,omitempty" label:"Secret files" help:"Reads a user and a password from files on the sidecar host, at every login." ui:"presence"`
+	GCPImpersonation *GCPImpersonationSourceConfig `json:"gcp_impersonation,omitempty" label:"GCP impersonation" help:"Mints an access token for a service account, with the pod's own identity." ui:"presence"`
+	X509             *X509SourceConfig             `json:"x509,omitempty" label:"X.509 certificate" help:"Presents a client certificate from files on the sidecar host." ui:"presence"`
 	// Vault and GCPSecretManager fetch the material from a secret store at
 	// login, over plain HTTPS, so they live in the root module. Each carries
 	// its own capability: the plane serves the block only to a build that
 	// has the source.
-	Vault            *VaultSourceConfig            `json:"vault,omitempty" cap:"credentials.vault"`
-	GCPSecretManager *GCPSecretManagerSourceConfig `json:"gcp_secret_manager,omitempty" cap:"credentials.gcp_secret_manager"`
+	Vault            *VaultSourceConfig            `json:"vault,omitempty" cap:"credentials.vault" label:"HashiCorp Vault" help:"Reads a KV secret, or a database role that creates a user for each session." ui:"presence"`
+	GCPSecretManager *GCPSecretManagerSourceConfig `json:"gcp_secret_manager,omitempty" cap:"credentials.gcp_secret_manager" label:"GCP Secret Manager" help:"Reads a secret version with the pod's Workload Identity." ui:"presence"`
 	// SPIFFE and Kerberos are built by the nested sidecar/identity/spiffe
 	// and sidecar/identity/krb5 modules, linked into hoop-inspect only.
 	// Each carries its own capability so the plane never serves the block
 	// to a build that did not link the module.
-	SPIFFE   *SPIFFESourceConfig   `json:"spiffe,omitempty" cap:"credentials.spiffe"`
-	Kerberos *KerberosSourceConfig `json:"kerberos,omitempty" cap:"credentials.kerberos"`
+	SPIFFE   *SPIFFESourceConfig   `json:"spiffe,omitempty" cap:"credentials.spiffe" label:"SPIFFE" help:"Presents an X509-SVID from the Workload API." ui:"presence"`
+	Kerberos *KerberosSourceConfig `json:"kerberos,omitempty" cap:"credentials.kerberos" label:"Kerberos" help:"Starts GSSAPI from a credential cache or a keytab." ui:"presence"`
 	// EnvoySDS is built by the nested sidecar/identity/sds module, under
 	// the same rule.
-	EnvoySDS *EnvoySDSSourceConfig `json:"envoy_sds,omitempty" cap:"credentials.envoy_sds"`
+	EnvoySDS *EnvoySDSSourceConfig `json:"envoy_sds,omitempty" cap:"credentials.envoy_sds" label:"Envoy SDS" help:"Reads an Envoy secret from an SDS server or from an SDS file." ui:"presence"`
+	// OPADecision takes the value from the lane's own policy decision, so
+	// it lives in sidecar/auth with the selection.
+	OPADecision *OPADecisionSourceConfig `json:"opa_decision,omitempty" cap:"credentials.opa_decision" label:"Policy decision" help:"Presents the value the listener's OPA policy gives with the credential it names." ui:"presence"`
+	// Command runs a program on the sidecar host, so it lives in
+	// sidecar/auth. The directory of the programs is the host's to name
+	// (CommandDirEnv), never this block's.
+	Command *CommandSourceConfig `json:"command,omitempty" cap:"credentials.command" label:"Command" help:"Runs a program on the sidecar host and presents its output. The host names the directory of the programs in HOOP_SIDECAR_COMMAND_DIR." ui:"presence"`
+	// GCPADC is built by the nested sidecar/identity/gcpadc module, under
+	// the rule of SPIFFE and Kerberos.
+	GCPADC *GCPADCSourceConfig `json:"gcp_adc,omitempty" cap:"credentials.gcp_adc" label:"Google ADC file" help:"Mints an access token from an Application Default Credentials file on the sidecar host." ui:"presence"`
 }
+
+// CommandSourceConfig presents the standard output of a program a pool
+// entry names. The block carries nothing; its presence configures the
+// source. See CommandDirEnv.
+type CommandSourceConfig struct{}
+
+// GCPADCSourceConfig mints an access token from a Google Application
+// Default Credentials file: a service account key, or the file gcloud
+// writes for a user.
+type GCPADCSourceConfig struct {
+	// File is read when a token is needed, never when the source is built.
+	File string `json:"file,omitempty" label:"Credentials file" placeholder:"/run/gcp/application_default_credentials.json" help:"The Application Default Credentials file. A path on the sidecar host." ui:"required"`
+}
+
+// OPADecisionSourceConfig presents the value the lane's OPA decision gives
+// as credential_value, beside the credential it names. The block carries
+// nothing; its presence configures the source.
+type OPADecisionSourceConfig struct{}
 
 // VaultSourceConfig reads a pool entry's path from HashiCorp Vault at login:
 // a KV secret, or a database-engine role that mints a user for the session
@@ -403,26 +437,26 @@ type CredentialSourcesConfig struct {
 // file; a token written in the config is refused.
 type VaultSourceConfig struct {
 	// Addr is the Vault address, https.
-	Addr string          `json:"addr,omitempty"`
-	Auth VaultAuthConfig `json:"auth,omitzero"`
+	Addr string          `json:"addr,omitempty" label:"Address" placeholder:"https://vault.example.com:8200" help:"The Vault address. It must be https." ui:"required"`
+	Auth VaultAuthConfig `json:"auth,omitzero" label:"Login" help:"How the sidecar logs in to Vault."`
 	// CAFile adds the CA Vault's certificate chains to, beside the trust
 	// section's pool.
-	CAFile string `json:"ca_file,omitempty"`
+	CAFile string `json:"ca_file,omitempty" label:"CA file" help:"A CA certificate for Vault, added to the trust pool. A path on the sidecar host."`
 	// Namespace is the Vault Enterprise namespace, sent as X-Vault-Namespace.
-	Namespace string `json:"namespace,omitempty"`
+	Namespace string `json:"namespace,omitempty" label:"Namespace" help:"The Vault Enterprise namespace."`
 }
 
 // VaultAuthConfig is how the sidecar logs in to Vault.
 type VaultAuthConfig struct {
 	// Type is kubernetes or token_file.
-	Type string `json:"type,omitempty"`
+	Type string `json:"type,omitempty" label:"Method" enum:"kubernetes,token_file" help:"kubernetes logs in with the pod's service account token. token_file reads a Vault token from a file." ui:"required"`
 	// Role is the Vault role the kubernetes method logs in as.
-	Role string `json:"role,omitempty"`
+	Role string `json:"role,omitempty" label:"Role" help:"The Vault role of the kubernetes method."`
 	// Mount is the auth method's mount path; empty is kubernetes.
-	Mount string `json:"mount,omitempty"`
+	Mount string `json:"mount,omitempty" label:"Mount" placeholder:"kubernetes" help:"The mount path of the kubernetes method. Empty uses kubernetes."`
 	// TokenFile is the service account token the kubernetes method presents
 	// (empty is the pod's mounted token), or the Vault token for token_file.
-	TokenFile string `json:"token_file,omitempty"`
+	TokenFile string `json:"token_file,omitempty" label:"Token file" help:"The service account token of the kubernetes method, or the Vault token of token_file. A path on the sidecar host."`
 }
 
 // GCPSecretManagerSourceConfig reads a pool entry's secret version from
@@ -430,14 +464,14 @@ type VaultAuthConfig struct {
 type GCPSecretManagerSourceConfig struct {
 	// MetadataHost overrides the metadata server, as GCE_METADATA_HOST
 	// does. Empty is metadata.google.internal.
-	MetadataHost string `json:"metadata_host,omitempty"`
+	MetadataHost string `json:"metadata_host,omitempty" label:"Metadata host" placeholder:"metadata.google.internal" help:"Overrides the metadata server. Empty uses metadata.google.internal."`
 }
 
 // SecretFilesSourceConfig reads a user and a password from files under Dir,
 // re-read on every login so a rotated secret is picked up without a
 // restart. A password file group can write or other can read is refused.
 type SecretFilesSourceConfig struct {
-	Dir string `json:"dir,omitempty"`
+	Dir string `json:"dir,omitempty" label:"Directory" placeholder:"/run/hoop-creds" help:"The directory that holds the user and password files. A path on the sidecar host." ui:"required"`
 }
 
 // GCPImpersonationSourceConfig mints an access token for a pool entry's
@@ -446,7 +480,7 @@ type SecretFilesSourceConfig struct {
 type GCPImpersonationSourceConfig struct {
 	// MetadataHost overrides the metadata server, as GCE_METADATA_HOST
 	// does. Empty is metadata.google.internal.
-	MetadataHost string `json:"metadata_host,omitempty"`
+	MetadataHost string `json:"metadata_host,omitempty" label:"Metadata host" placeholder:"metadata.google.internal" help:"Overrides the metadata server. Empty uses metadata.google.internal."`
 }
 
 // X509SourceConfig presents a client certificate named per pool entry. The
@@ -457,14 +491,14 @@ type X509SourceConfig struct{}
 type SPIFFESourceConfig struct {
 	// Socket is the Workload API address. Empty is
 	// unix:///run/spire/sockets/agent.sock.
-	Socket string `json:"socket,omitempty"`
+	Socket string `json:"socket,omitempty" label:"Workload API socket" placeholder:"unix:///run/spire/sockets/agent.sock" help:"Empty uses unix:///run/spire/sockets/agent.sock."`
 }
 
 // KerberosSourceConfig initiates GSSAPI from a credential cache or a keytab.
 type KerberosSourceConfig struct {
-	Cache  string `json:"cache,omitempty"`
-	Keytab string `json:"keytab,omitempty"`
-	Config string `json:"config,omitempty"`
+	Cache  string `json:"cache,omitempty" label:"Credential cache" help:"A ccache file on the sidecar host. Set this or the keytab. {person} is replaced with the person of the login."`
+	Keytab string `json:"keytab,omitempty" label:"Keytab" help:"A keytab file on the sidecar host. Set this or the credential cache."`
+	Config string `json:"config,omitempty" label:"krb5.conf" help:"The krb5.conf file on the sidecar host."`
 }
 
 // EnvoySDSSourceConfig reads an Envoy Secret: from the SDS server at Address,
@@ -472,40 +506,46 @@ type KerberosSourceConfig struct {
 type EnvoySDSSourceConfig struct {
 	// Address is the SDS server: unix:///<path>, or tcp://<host>:<port>
 	// over TLS. Empty is valid when every entry names a path.
-	Address string `json:"address,omitempty"`
+	Address string `json:"address,omitempty" label:"SDS server address" placeholder:"unix:///run/sds.sock" help:"unix:///<path>, or tcp://<host>:<port> over TLS. Leave it empty when every credential names a file."`
 	// NodeID is the node the sidecar reports to the server. Empty is
 	// hoop-sidecar.
-	NodeID string `json:"node_id,omitempty"`
+	NodeID string `json:"node_id,omitempty" label:"Node ID" placeholder:"hoop-sidecar" help:"The node the sidecar reports to the server. Empty uses hoop-sidecar."`
 }
 
 // CredentialsConfig is a listener's upstream credential pool and how the
 // lane picks one entry of it.
 type CredentialsConfig struct {
-	Pool   []CredentialEntry `json:"pool,omitempty"`
-	Select SelectConfig      `json:"select,omitzero"`
+	Pool   []CredentialEntry `json:"pool,omitempty" label:"Pool" help:"The credentials this listener can present. Without OPA selection, keep one."`
+	Select SelectConfig      `json:"select,omitzero" label:"Selection" help:"How the listener picks a credential for a login."`
 }
 
 // CredentialEntry is one credential of a pool: a name the selector picks and
 // the audit trail records, the source that materializes it, and the fields
 // that source reads.
+//
+// One entry serves every person: user, path, secret, principal, cert_file,
+// key_file, spiffe_id and the arguments of command may hold {person}, which
+// the lane replaces with the person of the login before the source reads
+// the entry. See CredentialEntry.ForPerson.
 type CredentialEntry struct {
-	Name   string `json:"name,omitempty"`
-	Source string `json:"source,omitempty"`
+	Name   string `json:"name,omitempty" label:"Name" placeholder:"rw" help:"The selection picks this name, and the audit trail records it." ui:"required"`
+	Source string `json:"source,omitempty" label:"Source" enum:"@credential_sources" help:"Where the sidecar reads this credential." ui:"required"`
 	// secret_files: a literal user or a file holding it, and the password
 	// file. Paths are under credentials.secret_files.dir.
-	User         string `json:"user,omitempty"`
-	PasswordFile string `json:"password_file,omitempty"`
-	UserFile     string `json:"user_file,omitempty"`
-	// gcp_impersonation
-	ServiceAccount string   `json:"service_account,omitempty"`
-	Scopes         []string `json:"scopes,omitempty"`
+	User         string `json:"user,omitempty" label:"User" help:"The upstream user. Leave it empty when the source names the user. {person} is replaced with the person of the login." sources:"secret_files,x509,spiffe,vault,gcp_secret_manager,envoy_sds,command,gcp_adc"`
+	PasswordFile string `json:"password_file,omitempty" label:"Password file" help:"A file under the secret files directory." sources:"secret_files"`
+	UserFile     string `json:"user_file,omitempty" label:"User file" help:"A file that holds the upstream user, in place of User." sources:"secret_files"`
+	// gcp_impersonation; gcp_adc reads scopes alone. Empty is the
+	// cloud-platform scope.
+	ServiceAccount string   `json:"service_account,omitempty" label:"Service account" placeholder:"sa@project.iam.gserviceaccount.com" help:"The service account the sidecar impersonates." sources:"gcp_impersonation"`
+	Scopes         []string `json:"scopes,omitempty" label:"Scopes" help:"The OAuth scopes of the access token." sources:"gcp_impersonation,gcp_adc"`
 	// x509
-	CertFile string `json:"cert_file,omitempty"`
-	KeyFile  string `json:"key_file,omitempty"`
+	CertFile string `json:"cert_file,omitempty" label:"Certificate file" help:"The client certificate, PEM. A path on the sidecar host. {person} is replaced with the person of the login." sources:"x509"`
+	KeyFile  string `json:"key_file,omitempty" label:"Key file" help:"The private key, PEM. A path on the sidecar host. {person} is replaced with the person of the login." sources:"x509"`
 	// spiffe
-	SPIFFEID string `json:"spiffe_id,omitempty"`
+	SPIFFEID string `json:"spiffe_id,omitempty" label:"SPIFFE ID" placeholder:"spiffe://example.org/app" help:"The X509-SVID to present. {person} is replaced with the person of the login." sources:"spiffe"`
 	// kerberos
-	Principal string `json:"principal,omitempty"`
+	Principal string `json:"principal,omitempty" label:"Principal" placeholder:"app@EXAMPLE.COM" help:"The Kerberos principal. Required with a keytab. {person} is replaced with the person of the login." sources:"kerberos"`
 	// vault: the API path read at login. A KV path (secret/data/<name> on
 	// v2, secret/<name> on v1) yields the keys user_key and password_key of
 	// the secret, default user and password; `user` may name the user
@@ -514,23 +554,29 @@ type CredentialEntry struct {
 	// envoy_sds: the file-based SDS file the secret is read from, in place
 	// of the server at credentials.envoy_sds.address. user_key and
 	// password_key name keys of generic_secret.secrets, with no default.
-	Path        string `json:"path,omitempty"`
-	UserKey     string `json:"user_key,omitempty"`
-	PasswordKey string `json:"password_key,omitempty"`
+	Path        string `json:"path,omitempty" label:"Path" help:"vault: the API path to read, such as secret/data/appdb. envoy_sds: an SDS file, in place of the SDS server. {person} is replaced with the person of the login." sources:"vault,envoy_sds"`
+	UserKey     string `json:"user_key,omitempty" label:"User key" help:"The key of the secret that holds the user." sources:"vault,envoy_sds"`
+	PasswordKey string `json:"password_key,omitempty" label:"Password key" help:"The key of the secret that holds the password." sources:"vault,envoy_sds"`
 	// gcp_secret_manager: the secret version, as
 	// projects/<p>/secrets/<s>/versions/<v>. The payload is the password
 	// when `user` is set, else a JSON document holding user and password.
 	// envoy_sds: the name of the SDS secret. A tls_certificate is a client
 	// certificate; generic_secret.secret is the password, unless
 	// password_key names one.
-	Secret string `json:"secret,omitempty"`
+	Secret string `json:"secret,omitempty" label:"Secret" help:"gcp_secret_manager: projects/<project>/secrets/<name>/versions/<version>. envoy_sds: the name of the SDS secret. {person} is replaced with the person of the login." sources:"gcp_secret_manager,envoy_sds"`
+	// command: the program, then its arguments. The program is a file name
+	// in the directory the host names in CommandDirEnv. Its standard output
+	// is the password of user, a bearer token on a lane that swaps per
+	// request, or the value of header.
+	Command []string `json:"command,omitempty" cap:"credentials.command" label:"Command" placeholder:"read-token" help:"The program, then one argument per item. The program is a file name in the directory the sidecar host allows. In an argument, {person} is replaced with the person of the login." sources:"command" ui:"exact"`
 	// http, grpc: the header this credential is written into, as it is read.
 	// value_file (secret_files) or value_key (vault, gcp_secret_manager,
 	// envoy_sds) names the value; header names the field, empty is
-	// Authorization. On envoy_sds, header alone writes generic_secret.secret.
-	Header    string `json:"header,omitempty"`
-	ValueFile string `json:"value_file,omitempty"`
-	ValueKey  string `json:"value_key,omitempty"`
+	// Authorization. On envoy_sds, header alone writes generic_secret.secret;
+	// on command, it writes the output of the program.
+	Header    string `json:"header,omitempty" label:"Header" placeholder:"X-API-Key" help:"The header the value is written into. Empty uses Authorization." protocols:"http,grpc"`
+	ValueFile string `json:"value_file,omitempty" label:"Value file" help:"A file whose content is written into the header as it is." sources:"secret_files" protocols:"http,grpc"`
+	ValueKey  string `json:"value_key,omitempty" label:"Value key" help:"The key of the secret whose value is written into the header as it is." sources:"vault,gcp_secret_manager,envoy_sds" protocols:"http,grpc"`
 }
 
 // SelectConfig picks a pool entry for a login: an ordered rule list, first
@@ -538,15 +584,16 @@ type CredentialEntry struct {
 // `allow`. One or the other. Without OPA the pool holds one credential, and
 // the rules say when the lane presents it.
 type SelectConfig struct {
-	Rules []CredentialRule `json:"rules,omitempty"`
-	OPA   bool             `json:"opa,omitempty"`
+	Rules []CredentialRule `json:"rules,omitempty" label:"Rules" help:"The first rule whose conditions all hold names the credential. A rule with no condition always matches."`
+	OPA   bool             `json:"opa,omitempty" label:"Select with OPA" help:"The listener's OPA endpoint names the credential. It needs an OPA URL on this listener."`
 }
 
 // CredentialRule maps a lane to a credential. When is a conjunction over
-// context.<k>; an empty When always matches.
+// context.<k> and person, the person of the login; an empty When always
+// matches.
 type CredentialRule struct {
-	When       map[string]string `json:"when,omitempty"`
-	Credential string            `json:"credential,omitempty"`
+	When       map[string]string `json:"when,omitempty" label:"When" placeholder:"context.env" help:"Conditions on context.<key>, or on person. All must hold."`
+	Credential string            `json:"credential,omitempty" label:"Credential" help:"The name of a pool entry." ui:"required"`
 }
 
 // ListenerConfig is one protocol endpoint: one Envoy cluster's worth of
@@ -609,8 +656,8 @@ type ListenerConfig struct {
 	// relay terminates it only when its login driver runs: a mysql lane
 	// with a credentials pool takes the field, one without is refused,
 	// because the certificate would bind to nothing and the lane report
-	// healthy. The form keeps mysql off the tag while credentials is a
-	// config-file key.
+	// healthy. The form keeps mysql off the tag: a tag cannot say "with a
+	// pool only".
 	//
 	// Omitting it keeps the documented posture: the relay terminates no
 	// downstream TLS and whatever fronts it owns that leg.
@@ -653,9 +700,9 @@ type ListenerConfig struct {
 
 	// Credentials is the pool of upstream credentials this lane presents
 	// and the rule that picks one per login. The lane terminates the
-	// client's login and asks it for no password. Out of the form: it
-	// needs a top-level source beside it. See CredentialsConfig.
-	Credentials *CredentialsConfig `json:"credentials,omitempty" cap:"credentials" ui:"-"`
+	// client's login and asks it for no password. Each source a pool
+	// entry names needs its top-level block. See CredentialsConfig.
+	Credentials *CredentialsConfig `json:"credentials,omitempty" cap:"credentials" label:"Credentials" help:"The sidecar logs in to the upstream with a credential it holds, and the client sends none. Each source needs its block in the sidecar's Global settings." protocols:"!ssh,ica,mcp,oracle" ui:"presence"`
 
 	// Context is lane-wide facts the credential selector matches as
 	// context.<k>.
@@ -2253,6 +2300,9 @@ func (c *Config) validateLaneAuth(l ListenerConfig, name string) []string {
 			if !c.Credentials.configured(e.Source) {
 				pf("%s names source %s, and the configuration has no credentials.%s block", where, e.Source, e.Source)
 			}
+			for _, field := range e.misplacedPlaceholders() {
+				pf("%s: %s holds %s, which is replaced in %s only", where, field, PersonPlaceholder, orList(perPersonFields))
+			}
 			problems = append(problems, validatePoolEntry(c.Credentials, l, e, name+": "+where)...)
 		}
 
@@ -2288,7 +2338,7 @@ func (c *Config) validateLaneAuth(l ListenerConfig, name string) []string {
 			}
 			for k := range r.When {
 				if !validateRuleKey(k) {
-					pf("%s: when key %q is not context.<k>", where, k)
+					pf("%s: when key %q is not %s or context.<k>", where, k, ruleKeyPerson)
 				}
 			}
 		}
@@ -2328,6 +2378,10 @@ func validatePoolEntry(sources *CredentialSourcesConfig, l ListenerConfig, e Cre
 	perRequest := l.SwapsPerRequest()
 
 	problems = append(problems, validateEntryHeader(l, e, where)...)
+
+	if isPluginLane(l) && (e.Source == SourceX509 || e.Source == SourceSPIFFE || e.Source == SourceKerberos) {
+		pf("a plug-in listener presents a user and a password only, and source %s gives neither", e.Source)
+	}
 
 	switch e.Source {
 	case SourceSecretFiles:
@@ -2401,6 +2455,27 @@ func validatePoolEntry(sources *CredentialSourcesConfig, l ListenerConfig, e Cre
 
 		if err := ValidateEnvoySDSEntry(block, e); err != nil {
 			pf("%v", err)
+		}
+	case SourceOPADecision:
+		if !perRequest {
+			pf("the policy gives the value of a header, and a %s listener logs in with a user; opa_decision is valid on an http or grpc listener", l.Protocol)
+		}
+		if !l.Credentials.Select.OPA {
+			pf("the value comes from the policy decision that names the credential; set credentials.select.opa: true")
+		}
+	case SourceCommand:
+		if err := ValidateCommandEntry(e); err != nil {
+			pf("%v", err)
+		}
+		if e.User == "" && !perRequest {
+			pf("user is required on a %s listener: the output of the program is its password", l.Protocol)
+		}
+	case SourceGCPADC:
+		switch {
+		case e.User == "" && !perRequest:
+			pf("user is required on a %s listener: the access token is its password", l.Protocol)
+		case e.User != "" && perRequest:
+			pf("user does not apply on a %s listener, which sends the access token as a bearer", l.Protocol)
 		}
 	}
 	return problems

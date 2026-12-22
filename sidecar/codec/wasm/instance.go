@@ -33,10 +33,12 @@ type instance struct {
 	// conn tags log lines; mask is non-nil only inside rewrite and flush,
 	// which is how a mask import anywhere else becomes a trap; hostErr
 	// carries the reason a host import aborted the call, which the codec
-	// reports in place of wazero's panic text.
+	// reports in place of wazero's panic text; wipe is set by callSecret
+	// for an input that holds a secret.
 	conn    uint32
 	mask    func(column string, value []byte) []byte
 	hostErr error
+	wipe    bool
 }
 
 // ctxKey carries the *instance to its host imports. The host module is
@@ -92,6 +94,21 @@ func (in *instance) call(conn uint32, name string, args ...uint64) ([]uint64, er
 func (in *instance) callIn(conn uint32, name string, input []byte, args ...uint64) ([]uint64, error) {
 	in.mu.Lock()
 	defer in.mu.Unlock()
+	res, _, err := in.runLocked(conn, name, input, true, false, args...)
+	return res, err
+}
+
+// callSecret is callIn for an input that holds a secret. It zeroes the
+// input when the call ends: the host's buffer always, and the copy in
+// guest memory before the guest's free, while the instance lives.
+func (in *instance) callSecret(conn uint32, name string, input []byte, args ...uint64) ([]uint64, error) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	defer clear(input)
+
+	in.wipe = true
+	defer func() { in.wipe = false }()
+
 	res, _, err := in.runLocked(conn, name, input, true, false, args...)
 	return res, err
 }
@@ -152,6 +169,14 @@ func (in *instance) runLocked(conn uint32, name string, input []byte, hasInput, 
 				// the instance is dead, because its module is closed.
 				if in.dead != nil {
 					return
+				}
+				if in.wipe {
+					clear(input)
+					if !in.mem.Write(ptr, input) {
+						results, out = nil, nil
+						err = in.die(fmt.Errorf("%s: the input of %s was not zeroed in guest memory", in.p.name(), name))
+						return
+					}
 				}
 				if _, ferr := in.fns[expFree].Call(ctx, uint64(ptr), uint64(len(input))); ferr != nil && err == nil {
 					results, out = nil, nil

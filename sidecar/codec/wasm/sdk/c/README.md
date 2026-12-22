@@ -2,7 +2,8 @@
 
 `hoop_codec.h` is the whole SDK: one C99 header with the import
 declarations of module `hoop`, the `HOOP_EXPORT` attribute, the packed
-`u64` helpers every export returns through, and, under
+`u64` helpers every export returns through, `hoop_json_string` to read
+the JSON objects the host passes, and, under
 `HOOP_CODEC_ARENA`, an `alloc`/`free` pair that needs no libc. The
 skeleton at the end of the file is a complete plug-in to copy. The ABI
 it speaks is `../../abi/ABI.md`.
@@ -56,6 +57,34 @@ last act, and the first `alloc` of the next call rewinds the arena. So
 `hoop_take` hands back bytes that survive whatever the export allocates
 after it. The skeleton in the header shows the pattern.
 
-`test.sh` compiles `arena_test.c` with the native C compiler (`CC`,
-default `cc`) and runs it: the lifetime rule above, proven without a wasm
-target. `make test-sidecar-plugins` runs it.
+`test.sh` compiles `arena_test.c` and `json_test.c` with the native C
+compiler (`CC`, default `cc`) and runs them: the lifetime rule above and
+`hoop_json_string`, proven without a wasm target. `make
+test-sidecar-plugins` runs it.
+
+## The upstream credential
+
+A module that names the `upstream_credential` capability (which needs
+`filter`) exports `upstream_credential(conn, json, len) -> u32`. The host
+calls it one time per connection, after `open` and before the first
+`decode` or `filter`, on a lane that holds an upstream credential:
+
+```c
+static uint8_t user[64], password[128];
+static int32_t user_len = -1, password_len = -1;
+
+HOOP_EXPORT("upstream_credential")
+uint32_t my_upstream_credential(uint32_t conn, const uint8_t *json, uint32_t len) {
+    (void)conn;
+    user_len = hoop_json_string(json, len, "user", user, sizeof user);
+    password_len = hoop_json_string(json, len, "password", password, sizeof password);
+    return user_len < 0 || password_len < 0;   /* non-zero refuses the connection */
+}
+```
+
+`hoop_json_string` resolves every JSON escape and returns `-1` for a key
+that is absent or a value that does not fit. Your `filter` then writes the
+protocol's login with these bytes ahead of the client's first bytes.
+Never copy the password into a statement or into `hoop_log`, and
+overwrite your copy once the login is written. The header needs
+`-fno-builtin`, as the build line above has it.

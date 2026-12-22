@@ -36,6 +36,9 @@ import (
 	// the built-in sources and login drivers stay in sidecar/auth's own
 	// module.
 	_ "github.com/hoophq/hoop/sidecar/auth"
+	// The Google ADC credential source, same rule: its use of
+	// golang.org/x/oauth2 stays in sidecar/identity/gcpadc's own module.
+	_ "github.com/hoophq/hoop/sidecar/identity/gcpadc"
 	// The Envoy SDS credential source, same rule: go-control-plane stays in
 	// sidecar/identity/sds's own module.
 	_ "github.com/hoophq/hoop/sidecar/identity/sds"

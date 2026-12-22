@@ -40,6 +40,16 @@ func (s schemaField) appliesTo(protocol string) bool {
 	return !slices.Contains(s.ExceptProtocols, protocol)
 }
 
+// holdsItems reports a field this form cannot author: a list of objects,
+// or an object that holds one.
+func (s schemaField) holdsItems() bool {
+	if s.Type == "items" {
+		return true
+	}
+
+	return slices.ContainsFunc(s.Fields, schemaField.holdsItems)
+}
+
 func loadListenerSchema() ([]schemaField, error) {
 	b, err := daemon.ListenerSchema()
 	if err != nil {
@@ -91,7 +101,7 @@ func newListenerForm(protocol string, prefill map[string]string, source string) 
 	var walk func(list []schemaField, path []string, prefix string, parentShown func() bool, parentRequired bool)
 	walk = func(list []schemaField, path []string, prefix string, parentShown func() bool, parentRequired bool) {
 		for _, s := range list {
-			if s.Key == "protocol" || !s.appliesTo(protocol) {
+			if s.Key == "protocol" || !s.appliesTo(protocol) || s.holdsItems() {
 				continue
 			}
 			p := append(slices.Clone(path), s.Key)

@@ -1609,6 +1609,10 @@ type lane struct {
 	// it too, and composed into the relay's hooks by buildServer and the
 	// endpoint builders.
 	auth LaneAuth
+
+	// owner is the sidecar's owner on a lane with auth, "" on every other
+	// lane: the person a session with no verified caller is recorded under.
+	owner string
 }
 
 // capturesRequestBodies reports whether the lane's codec exposes request
@@ -1714,7 +1718,7 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 				problems = append(problems, authModuleError(name, "credentials").Error())
 				continue
 			}
-			deps := AuthDeps{Roots: roots, Log: slog.Default().With("listener", name)}
+			deps := AuthDeps{Roots: roots, Log: slog.Default().With("listener", name), Owner: cfg.Owner}
 			if opa.enabled() {
 				deps.OPA = opa.client("")
 			}
@@ -1754,6 +1758,7 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 			analyzers:    collectAnalyzers(pol),
 			trustRoots:   roots,
 			auth:         auth,
+			owner:        laneOwner(cfg, auth),
 			maskScope:    laneMaskScope(lc),
 			patternNotes: patternNotes,
 		}
@@ -1960,6 +1965,13 @@ func buildServer(
 		log.Warn("upstream certificate verification is DISABLED",
 			"listener", ln.name, "upstream", lc.Upstream)
 	}
+	if upstreamTLS == nil && lc.HasPool() && inspect.Protocol(lc.Protocol) == inspect.MSSQL {
+		// TDS forces the handshake, and with no upstream_tls the login
+		// driver does not verify the server it sends the credential to.
+		log.Warn("the upstream certificate is not verified, and this listener sends it a credential; "+
+			"set upstream_tls to verify it",
+			"listener", ln.name, "upstream", lc.Upstream)
+	}
 	mysqlAuthKey, err := lc.buildMySQLAuthPrivateKey()
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", ln.name, err)
@@ -2032,6 +2044,7 @@ func buildServer(
 	// unchanged.
 	if ln.auth != nil {
 		cfg.SelectCredential = ln.auth.Credential
+		cfg.Owner = ln.owner
 		cfg.PassthroughUsers = lc.PassthroughUsers
 		log.Info("logging in upstream with this lane's credentials",
 			"listener", ln.name,
@@ -2039,6 +2052,16 @@ func buildServer(
 	}
 
 	return proxy.NewServer(cfg)
+}
+
+// laneOwner is the owner a lane acts for: the sidecar's, on a lane that
+// presents a credential of its own. A lane with no pool is not changed by
+// an owner.
+func laneOwner(cfg *Config, auth LaneAuth) string {
+	if auth == nil {
+		return ""
+	}
+	return cfg.Owner
 }
 
 // buildMasker asks the plugin to compile one lane's "mask" section.

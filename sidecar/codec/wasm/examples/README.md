@@ -7,7 +7,7 @@ fixture under `../testdata/`.
 
 | directory | protocol | language | shows |
 |---|---|---|---|
-| `resp/` | `x-resp`, Redis RESP2 | Rust, `../sdk/rust` | `deny`, `rewrite` masking of bulk strings at any depth, `credential` for AUTH |
+| `resp/` | `x-resp`, Redis RESP2 | Rust, `../sdk/rust` | `deny`, `rewrite` masking of bulk strings at any depth, `credential` for AUTH, `upstream_credential` with `filter` to log in with the lane's credential |
 | `memcache/` | `x-memcache`, the memcached text protocol | Go, `../sdk/tinygo` | a line protocol with data blocks, `deny`, `content` for the AI analyzer |
 | `sqlframe/` | `x-sqlframe`, SQL in a binary frame | freestanding C++, `../sdk/c` | the host classifier through `analyze_sql` and `split_sql`, a `filter` that strips padding |
 

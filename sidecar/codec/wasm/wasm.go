@@ -285,7 +285,9 @@ func (p *Plugin) openOptions(options map[string]string) ([]byte, error) {
 // The returned value implements gate.Reframer and EnableRewrite only when
 // the manifest names the rewrite capability, and analyzer.ContentRenderer
 // only when it names content, through distinct types, so a type
-// assertion answers for this plug-in alone.
+// assertion answers for this plug-in alone. Every codec has the methods
+// of proxy.CredentialPresenter, and PresentsUpstreamCredential answers for
+// the manifest: the relay reads the capability from it.
 func (p *Plugin) NewCodec(options map[string]string) inspect.Codec {
 	c := &codec{p: p}
 	c.err = p.attach(c, options)

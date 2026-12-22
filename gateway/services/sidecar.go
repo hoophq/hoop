@@ -164,6 +164,9 @@ func ParseSidecarConfigurationPatch(raw json.RawMessage) (merge json.RawMessage,
 	// A license is never a sidecar key (see the create and PUT paths). Drop it
 	// rather than reject, so a document round-tripped from GET still patches.
 	delete(fields, "license")
+	// The owner is dropped too: the control plane names it from the
+	// sidecar's owners, never from the stored document.
+	delete(fields, "owner")
 	merged, err := json.Marshal(fields)
 	if err != nil {
 		return nil, false, err

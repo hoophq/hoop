@@ -75,9 +75,10 @@ it is removing a directory.
 | `codec/wasm/` | `github.com/tetratelabs/wazero`, the codec plug-in host; `daemon` only sees `LoadCodecPlugin`. `sdk/` and `examples/` hold the guest side: Rust, TinyGo and C |
 | `telemetry/otlp/` | the OpenTelemetry SDK and its OTLP exporters, behind the `telemetry` block; `daemon` sees only `telemetry.Builder`, injected by `cmd` like `LoadCodecPlugin`. The contract is the root package `telemetry/` |
 | `identity/spiffe/` | `github.com/spiffe/go-spiffe/v2`: the `spiffe` credential source (X509-SVID by `spiffe_id`, through the Workload API); registers through `daemon.RegisterCredentialSource`, linked into `hoop-inspect` only |
-| `identity/krb5/` | `github.com/jcmturner/gokrb5/v8`: the `kerberos` credential source, a ccache or keytab turned into a GSSAPI/SPNEGO initiator for the upstream login; same registration, linked into `hoop-inspect` only |
+| `identity/krb5/` | `github.com/jcmturner/gokrb5/v8`: the `kerberos` credential source, a ccache (one per person with `{person}`) or keytab turned into a GSSAPI/SPNEGO initiator for the upstream login; it keeps the last service ticket through a KDC outage; same registration, linked into `hoop-inspect` only |
+| `identity/gcpadc/` | `golang.org/x/oauth2`: the `gcp_adc` credential source, an access token from a Google ADC file; same registration, linked into `hoop-inspect` and `hoop start sidecar` |
 | `identity/sds/` | `github.com/envoyproxy/go-control-plane/envoy`: the `envoy_sds` credential source, an Envoy `Secret` from an SDS server (gRPC `StreamSecrets`) or a file-based SDS file; same registration, linked into `hoop-inspect` and `hoop start sidecar` |
-| `auth/` | no dependency of its own: the credential-swap runtime a `credentials` block turns on. The built-in sources (`secret_files`, `gcp_impersonation`, `x509`, `vault`, `gcp_secret_manager`), the credential selection and the login drivers under `auth/login`; registers through `daemon.RegisterAuthEngine`, linked into `hoop-inspect` and `hoop start sidecar`. The config, its validation and the source registry stay in `daemon`, so the control plane checks a pooled lane without linking it; a build without it refuses such a lane at Validate |
+| `auth/` | no dependency of its own: the credential-swap runtime a `credentials` block turns on. The built-in sources (`secret_files`, `gcp_impersonation`, `x509`, `vault`, `gcp_secret_manager`, `opa_decision`, `command`), the credential selection and the login drivers under `auth/login`; registers through `daemon.RegisterAuthEngine`, linked into `hoop-inspect` and `hoop start sidecar`. The config, its validation and the source registry stay in `daemon`, so the control plane checks a pooled lane without linking it; a build without it refuses such a lane at Validate |
 | `lexer/conformance/` | PostgreSQL's real parser, test-only |
 
 Adding a dependency to the root still needs a reason. Add a nested module, or
@@ -136,7 +137,7 @@ go test ./...
 go vet ./...
 
 # nested modules are NOT reached by the line above
-for m in cmd config/yaml pii/alcatraz store/sqlite analyzer/vertex descriptors/gcs mcp mcpgateway openshell ica auth identity/spiffe identity/krb5 identity/sds lexer/conformance codec/wasm telemetry/otlp; do
+for m in cmd config/yaml pii/alcatraz store/sqlite analyzer/vertex descriptors/gcs mcp mcpgateway openshell ica auth identity/spiffe identity/krb5 identity/sds identity/gcpadc lexer/conformance codec/wasm telemetry/otlp; do
   (cd "$m" && CGO_ENABLED=0 go test ./...)
 done
 
@@ -285,6 +286,23 @@ done
   built with the zero `Options` has no classifier: it reports statement text
   with `OpUnknown`. That fails closed, but it means a policy naming `select`
   matches nothing.
+
+- **Every pooled protocol has a `*_leak_test.go`** (`auth`, `auth/login`,
+  `proxy`, `codec/clickhouse`, `codec/http`, `daemon`). Each runs a real
+  relay with a marked secret and fails when the client bytes, the log or
+  the audit trail hold it. A new pooled protocol, or a new log line on a
+  login path, needs its case there. The http codec learns the pool's header
+  names at build (`codechttp.Options.SwapHeaders`): a new way for a pool
+  entry to write a header must reach that list.
+
+- **A pooled plug-in lane needs the `upstream_credential` capability, and
+  only the host can tell.** `Config.codecPluginFor` refuses the lane at
+  `buildLanes`; `Validate` on the plane never loads a module, so it accepts
+  it. The relay reaches the guest through `proxy.CredentialPresenter`
+  (`proxy/present.go`), which `codec/wasm` satisfies without importing
+  `proxy`. An optional capability added to `abi/ABI.md` keeps the ABI at
+  version 1; the checked-in `.wasm` files that predate it are the proof, so
+  do not rebuild them for an unrelated change.
 
 - **A plug-in protocol is config-level, never build-level.** `plugins:`
   names the module and its `x-` protocol; `Setup` loads the module on the

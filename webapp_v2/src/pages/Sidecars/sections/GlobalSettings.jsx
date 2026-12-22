@@ -9,10 +9,12 @@ import { useSidecarStore } from '@/stores/useSidecarStore'
 import { formatRelativeTime } from '@/utils/datetime'
 import { showSnackbar } from '@/utils/snackbar'
 import { ADMIN_ADDRESSES, adminWith, analyzerLabel, auditEnabled, hasConfiguration } from '../config'
+import { sourceLabels } from '../credentials'
 import { opaSummary, resolveOPA } from '../features'
 import { configState } from '../status'
 import { saveErrorMessage } from '../useListenerEditor'
 import AuditModal from './AuditModal'
+import CredentialSourcesModal from './CredentialSourcesModal'
 import OwnersRow from './OwnersRow'
 
 // Wide enough for "Configuration", the longest label.
@@ -78,6 +80,7 @@ export default function GlobalSettings({ sidecar, editable, showOwners = false }
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
   const [auditOpen, setAuditOpen] = useState(false)
+  const [credentialsOpen, setCredentialsOpen] = useState(false)
 
   const edit = (key, value) => {
     setEditing(key)
@@ -220,6 +223,10 @@ export default function GlobalSettings({ sidecar, editable, showOwners = false }
                 {model.text}
               </Text>
             </Row>
+            <Row label="Credentials">
+              <Text size="sm">{sourceLabels(config?.credentials).join(', ') || 'Off'}</Text>
+              {canEdit && <EditButton onClick={() => setCredentialsOpen(true)} />}
+            </Row>
             <Row label="Audit" heading>
               {auditEnabled(config) ? (
                 <Badge tag chip variant="light" color="green" c="green" icon={<Check size={12} aria-hidden="true" />}>
@@ -237,7 +244,14 @@ export default function GlobalSettings({ sidecar, editable, showOwners = false }
       </Stack>
 
       {editable && configured && (
-        <AuditModal opened={auditOpen} sidecar={sidecar} onClose={() => setAuditOpen(false)} />
+        <>
+          <AuditModal opened={auditOpen} sidecar={sidecar} onClose={() => setAuditOpen(false)} />
+          <CredentialSourcesModal
+            opened={credentialsOpen}
+            sidecar={sidecar}
+            onClose={() => setCredentialsOpen(false)}
+          />
+        </>
       )}
     </>
   )

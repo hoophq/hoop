@@ -13,9 +13,10 @@ import (
 	"time"
 
 	"github.com/hoophq/hoop/sidecar/daemon"
+	"github.com/hoophq/hoop/sidecar/session"
+	codectypes "github.com/hoophq/libhoop/v2/codec/types"
 	"github.com/jcmturner/gofork/encoding/asn1"
 	"github.com/jcmturner/gokrb5/v8/asn1tools"
-	"github.com/jcmturner/gokrb5/v8/credentials"
 	"github.com/jcmturner/gokrb5/v8/crypto"
 	"github.com/jcmturner/gokrb5/v8/gssapi"
 	"github.com/jcmturner/gokrb5/v8/iana"
@@ -146,6 +147,49 @@ func TestCredentialFromCCacheRereadsTheFile(t *testing.T) {
 	}
 }
 
+// A cache path with {person} is one ccache for each person. A login that
+// names no person is refused: no ccache is a shared fallback.
+func TestTheCCacheIsReadPerPerson(t *testing.T) {
+	f := writeFixtures(t)
+	dir := filepath.Dir(f.conf)
+
+	for _, person := range []string{"alice", "bob"} {
+		tgt := cachedTicket{server: "krbtgt/" + testRealm, marker: "tgt", key: randomKey(t), end: time.Now().Add(time.Hour)}
+		writeCCache(t, filepath.Join(dir, "krb5cc_"+person), person, tgt)
+	}
+
+	cfg := &daemon.KerberosSourceConfig{Cache: filepath.Join(dir, "krb5cc_{person}"), Config: f.conf}
+	src, err := build(&daemon.CredentialSourcesConfig{Kerberos: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, person := range []string{"alice", "bob"} {
+		ctx := session.WithPerson(context.Background(), person)
+
+		// The lane expands the entry's principal before the source sees it.
+		entry := daemon.CredentialEntry{Name: "svc", Principal: person + "@" + testRealm}
+
+		cred, err := src.Credential(ctx, entry)
+		if err != nil {
+			t.Fatalf("%s: %v", person, err)
+		}
+		if cred.User != person+"@"+testRealm {
+			t.Fatalf("%s logs in as %s", person, cred.User)
+		}
+	}
+
+	_, err = src.Credential(context.Background(), daemon.CredentialEntry{Name: "svc"})
+	if !errors.Is(err, codectypes.ErrLoginRefused) {
+		t.Fatalf("with no person the login = %v, want a refusal", err)
+	}
+
+	carol := session.WithPerson(context.Background(), "carol")
+	if _, err := src.Credential(carol, daemon.CredentialEntry{Name: "svc"}); err == nil || !strings.Contains(err.Error(), "krb5cc_carol") {
+		t.Fatalf("a person with no ccache = %v, want the missing file named", err)
+	}
+}
+
 func TestCredentialReportsMissingFiles(t *testing.T) {
 	dir := t.TempDir()
 	src, err := build(&daemon.CredentialSourcesConfig{Kerberos: &daemon.KerberosSourceConfig{Keytab: filepath.Join(dir, "none.keytab"), Config: filepath.Join(dir, "none.conf")}})
@@ -178,7 +222,7 @@ func newExchange(t *testing.T) exchange {
 		SName:   types.NewPrincipalName(nametype.KRB_NT_SRV_INST, "MSSQLSvc/db.test.gokrb5:1433"),
 		EncPart: types.EncryptedData{EType: etypeID.AES256_CTS_HMAC_SHA1_96, KVNO: 2, Cipher: []byte("opaque to the client")},
 	}
-	ctx, err := newContext(credentials.New("testuser1", "TEST.GOKRB5"), tkt, key)
+	ctx, err := newContext("TEST.GOKRB5", types.NewPrincipalName(nametype.KRB_NT_PRINCIPAL, "testuser1"), ticket{tkt: tkt, key: key})
 	if err != nil {
 		t.Fatal(err)
 	}

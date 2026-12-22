@@ -49,6 +49,10 @@ const (
 	CapRewrite    = "rewrite"
 	CapCredential = "credential"
 	CapContent    = "content"
+	// CapUpstream is the capability of a module that presents the lane's
+	// upstream credential. It needs CapFilter: the guest presents the
+	// credential in the bytes its filter returns.
+	CapUpstream = "upstream_credential"
 
 	InstancesPerConnection = "per_connection"
 	InstancesPerLane       = "per_lane"
@@ -66,7 +70,7 @@ const (
 	maxMemoryPages = 65536
 )
 
-var capabilityNames = []string{CapDeny, CapFilter, CapRewrite, CapCredential, CapContent}
+var capabilityNames = []string{CapDeny, CapFilter, CapRewrite, CapCredential, CapContent, CapUpstream}
 
 var optionTypes = []string{"string", "int", "bool", "enum"}
 
@@ -142,6 +146,10 @@ func parseManifest(raw []byte) (Manifest, error) {
 		if slices.Contains(m.Capabilities[:i], c) {
 			return m, fmt.Errorf("manifest: capability %q listed twice", c)
 		}
+	}
+	if m.hasCapability(CapUpstream) && !m.hasCapability(CapFilter) {
+		return m, fmt.Errorf("manifest: capability %q needs capability %q: the guest presents the credential in the bytes filter returns",
+			CapUpstream, CapFilter)
 	}
 	if m.SQLDialect != "" {
 		if _, ok := dialectOf(m.SQLDialect); !ok {

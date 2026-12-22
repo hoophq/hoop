@@ -35,6 +35,12 @@ import (
 const licenseIsNotASidecarKey = `the "license" key does not belong in a sidecar configuration; ` +
 	"the organization's license is served to every sidecar automatically. Set it in Settings -> License"
 
+// ownerIsNotASidecarKey refuses an owner authored in the document. The
+// control plane names the owner from the sidecar's owners on every
+// handshake (composeDocument), so a stored one would never be served.
+const ownerIsNotASidecarKey = `the "owner" key does not belong in a sidecar configuration; ` +
+	"the control plane serves the first owner of the sidecar. Set the owners of the sidecar instead"
+
 // configRevision names a served document. It is a hash rather than a counter
 // because the plane holds no per-sidecar sequence and derives the document on
 // every request: two answers built from the same rows must carry the same
@@ -277,6 +283,10 @@ func Post(c *gin.Context) {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": licenseIsNotASidecarKey})
 		return
 	}
+	if cfg.Owner != "" {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": ownerIsNotASidecarKey})
+		return
+	}
 	if err := services.CheckSidecarConfiguration(cfg); err != nil {
 		answerSidecarWrite(c, err)
 		return
@@ -513,6 +523,10 @@ func Put(c *gin.Context) {
 	}
 	if cfg.License != "" {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": licenseIsNotASidecarKey})
+		return
+	}
+	if cfg.Owner != "" {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": ownerIsNotASidecarKey})
 		return
 	}
 	licenseData, err := models.GetOrgLicenseData(models.DB, ctx.OrgID)
@@ -887,10 +901,17 @@ func composeDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.
 	if err != nil {
 		return servedDocument{}, fingerprint, false, err
 	}
+	// The owner comes from the sidecar's owners, never from the stored
+	// document. It is read before the cache lookup and is part of its key:
+	// a change of owners reaches the sidecar at its next handshake.
+	owner, err := sidecarFirstOwner(models.DB, sc)
+	if err != nil {
+		return servedDocument{}, fingerprint, false, fmt.Errorf("failed loading the owners of this sidecar: %w", err)
+	}
 	// Everything below is a pure function of what was just loaded, so the
 	// answer served last time stands while its inputs do. The license's
 	// verdict is read now: a lapse is a new input.
-	fingerprint = servedFingerprint(sc, bound, library, licenseData, services.SidecarLicenseState(licenseData), hs)
+	fingerprint = servedFingerprint(sc, bound, library, licenseData, services.SidecarLicenseState(licenseData), owner, hs)
 	if cached, ok := cachedServed(sc, fingerprint); ok {
 		return cached, fingerprint, false, nil
 	}
@@ -911,6 +932,8 @@ func composeDocument(sc *models.Sidecar, licenseData json.RawMessage, hs daemon.
 	if err := daemon.CheckServable(served, hs); err != nil {
 		return servedDocument{}, fingerprint, false, services.ErrSidecarCapabilityMissing{Reason: err.Error()}
 	}
+	// A build that does not decode owner gets none, and is not refused.
+	served = daemon.ServeOwner(served, owner, hs)
 	// The free tier caps rules PER PROCESS, and it counts what the served
 	// document authors -- so bound rules push the count up even though the
 	// stored configuration passed the same check when it was written.

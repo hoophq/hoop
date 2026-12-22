@@ -50,7 +50,15 @@ host reports the trap and drops the instance's connections.
 | `hoop_filter` | `filter` | `Filterer` | `filter` |
 | `hoop_rewrite` | `rewrite` | `Rewriter` | `enable_rewrite`, `rewrite`, `flush` |
 | `hoop_credential` | `credential` | `CredentialSource` | `take_credential` |
+| `hoop_upstream_credential` | `upstream_credential` | `UpstreamPresenter` | `upstream_credential` |
 | `hoop_content` | `content` | `ContentRenderer` | `content` |
+
+`hoop_upstream_credential` needs `hoop_filter`: `UpstreamCredential`
+receives the user and the password of a lane that holds an upstream
+credential, one time, before the first byte, and `Filter` writes the
+protocol's login with them ahead of the client's first bytes. Never put
+the password on a statement, in `Log` or in an error. The
+`UpstreamCredential` value prints its user and never its password.
 
 `-target wasm-unknown` is the freestanding target: no WASI, no scheduler,
 and `main` never runs, so you call `Serve` from `init`. TinyGo exports
@@ -66,7 +74,7 @@ here, so every command needs `GOWORK=off`:
 
 ```sh
 GOWORK=off go test ./...
-GOWORK=off go vet -tags hoop_deny,hoop_filter,hoop_rewrite,hoop_credential,hoop_content ./...
+GOWORK=off go vet -tags hoop_deny,hoop_filter,hoop_rewrite,hoop_credential,hoop_content,hoop_upstream_credential ./...
 ```
 
 The package compiles and its tests run with the standard toolchain:

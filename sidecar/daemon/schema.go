@@ -79,7 +79,9 @@ func joinKey(prefix, name string) string {
 }
 
 // ListenerSchema is what the control plane's listener form renders, read
-// from the tags on ListenerConfig. schema.json is its committed output.
+// from the tags on ListenerConfig, and the form of the top-level
+// credentials block, read from the tags on CredentialSourcesConfig.
+// schema.json is its committed output.
 func ListenerSchema() ([]byte, error) {
 	protocols := Protocols()
 	doc := listenerSchema{}
@@ -91,6 +93,13 @@ func ListenerSchema() ([]byte, error) {
 		return nil, err
 	}
 	doc.Fields = fields
+
+	sources, err := schemaFields(reflect.TypeFor[CredentialSourcesConfig](), "credentials", protocols, nil)
+	if err != nil {
+		return nil, err
+	}
+	doc.CredentialSources = sources
+
 	var out bytes.Buffer
 	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false)
@@ -151,12 +160,14 @@ var enumSources = map[string]func() []string{
 	"ssh_identity_sources": func() []string {
 		return []string{identitySourceKeyID, identitySourcePrincipals, identitySourceExtPrefix}
 	},
-	"ssh_destinations": func() []string { return []string{sshDestinationAny} },
+	"ssh_destinations":   func() []string { return []string{sshDestinationAny} },
+	"credential_sources": func() []string { return slices.Clone(knownCredentialSources) },
 }
 
 type listenerSchema struct {
-	Protocols []schemaOption `json:"protocols"`
-	Fields    []schemaField  `json:"fields"`
+	Protocols         []schemaOption `json:"protocols"`
+	Fields            []schemaField  `json:"fields"`
+	CredentialSources []schemaField  `json:"credential_sources"`
 }
 
 type schemaOption struct {
@@ -175,10 +186,12 @@ type schemaField struct {
 	Presence        bool          `json:"presence,omitempty"`
 	Enum            []string      `json:"enum,omitempty"`
 	Open            bool          `json:"open,omitempty"`
+	Exact           bool          `json:"exact,omitempty"` // a list kept as typed: no split on a comma, repeats allowed
 	Default         string        `json:"default,omitempty"`
 	Min             *int          `json:"min,omitempty"` // an integer's lowest value; absent is 0
 	Protocols       []string      `json:"protocols,omitempty"`
 	ExceptProtocols []string      `json:"except_protocols,omitempty"`
+	Sources         []string      `json:"sources,omitempty"` // the credential sources that read the field; absent is all
 	Fields          []schemaField `json:"fields,omitempty"`
 }
 
@@ -222,6 +235,7 @@ func schemaFieldFor(f jsonField, path string, flags, protocols []string) (schema
 		Basic:       slices.Contains(flags, "basic"),
 		Presence:    slices.Contains(flags, "presence"),
 		Open:        slices.Contains(flags, "open"),
+		Exact:       slices.Contains(flags, "exact"),
 		Default:     f.tag.Get("default"),
 	}
 	if sf.Label == "" {
@@ -244,6 +258,12 @@ func schemaFieldFor(f jsonField, path string, flags, protocols []string) (schema
 			sf.Protocols = ps
 		}
 	}
+	for _, s := range tagList(f.tag, "sources") {
+		if !slices.Contains(knownCredentialSources, s) {
+			return sf, fmt.Errorf("%s: sources names %q, which is not a credential source", path, s)
+		}
+		sf.Sources = append(sf.Sources, s)
+	}
 	enum, err := tagEnum(f.tag)
 	if err != nil {
 		return sf, fmt.Errorf("%s: %w", path, err)
@@ -252,6 +272,9 @@ func schemaFieldFor(f jsonField, path string, flags, protocols []string) (schema
 	// open: the enum values are suggestions and any other value is allowed.
 	if sf.Open && len(sf.Enum) == 0 {
 		return sf, fmt.Errorf(`%s: ui:"open" needs an enum to suggest`, path)
+	}
+	if sf.Exact && f.typ.Kind() != reflect.Slice {
+		return sf, fmt.Errorf(`%s: ui:"exact" needs a list`, path)
 	}
 	if sf.Default != "" && !slices.Contains(sf.Enum, sf.Default) {
 		return sf, fmt.Errorf("%s: default %q is not in enum", path, sf.Default)
@@ -282,6 +305,13 @@ func schemaFieldFor(f jsonField, path string, flags, protocols []string) (schema
 	case t.Kind() == reflect.Struct:
 		sf.Type = "object"
 		children, err := schemaFields(t, path, protocols, tagList(f.tag, "fields"))
+		if err != nil {
+			return sf, err
+		}
+		sf.Fields = children
+	case t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Struct:
+		sf.Type = "items"
+		children, err := schemaFields(t.Elem(), path, protocols, tagList(f.tag, "fields"))
 		if err != nil {
 			return sf, err
 		}

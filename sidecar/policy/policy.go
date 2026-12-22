@@ -99,6 +99,11 @@ type Verdict struct {
 	// Set only on an allow from OPA; every other evaluator leaves it empty
 	// and only a caller that asked reads it.
 	Credential string
+
+	// CredentialValue is the value an OPA decision gave for Credential, for
+	// a pool entry whose source is the decision. It prints as a mark; only
+	// the credential selector reveals it.
+	CredentialValue Secret
 }
 
 // Review is the review a denied statement waits on, or the one that ended

@@ -49,6 +49,12 @@ capability, fails load:
 | `rewrite` | `enable_rewrite`, `rewrite`, `flush` | `enable_rewrite(conn)`, `rewrite(conn, ptr, len) -> u64`, `flush(conn) -> u64` | response masking; see Masking |
 | `credential` | `take_credential` | `(conn, ptr, len) -> u64` | trade the handle under `metadata["<protocol>.credential"]` of the request statement at `(ptr,len)` (Statement JSON) for the credential it stands for; returns CredentialResult JSON |
 | `content` | `content` | `(conn, ptr, len) -> u64` | render a Statement JSON for the AI analyzer; returns ContentResult JSON |
+| `upstream_credential` | `upstream_credential` | `(conn, ptr, len) -> u32` | receive the lane's upstream credential at `(ptr,len)` (UpstreamCredential JSON). Non-zero refuses the connection. Needs `filter`; see Upstream credential |
+
+A capability added to this table does not change the ABI version: a module
+built before it names no such capability and exports no such function, so
+it loads and runs as before. A host that predates a capability refuses a
+module that names it, at load.
 
 Optional, not a capability:
 
@@ -195,6 +201,15 @@ is true `statement` MUST be present and MUST carry neither the handle nor
 the credential; the host replaces the statement with it before policy,
 audit or the analyzer see it.
 
+UpstreamCredential, to `upstream_credential`:
+
+```json
+{"user": "app_rw", "password": "s3cret"}
+```
+
+Both keys are always present; either value may be empty. The guest
+ignores a key it does not know.
+
 ContentResult, from `content`:
 
 ```json
@@ -234,6 +249,46 @@ value may differ in length: the guest recomputes every length prefix.
 The host forwards values the guest does not pass through `mask` unmasked;
 the guest decides which bytes are data.
 
+## Upstream credential
+
+A lane with a `credentials` pool logs in upstream with a credential the
+relay holds, and the client sends none. The relay knows no login of a
+plug-in protocol, so the guest presents the credential:
+
+1. After `open` and before the first `decode` or `filter`, the host
+   selects the credential of the connection and calls
+   `upstream_credential(conn, ptr, len)` one time with the
+   UpstreamCredential JSON. The guest keeps the user and the password in
+   its connection state and answers `0`. A non-zero answer refuses the
+   connection: the host closes it and sends nothing upstream.
+2. The guest writes its protocol's login in the bytes `filter` returns,
+   ahead of the client's first bytes, and takes the server's answer to
+   that login out of the bytes it returns to the client. This is why the
+   capability needs `filter`: a manifest that names `upstream_credential`
+   without it fails load.
+3. `decode` reads what `filter` returned, the login included.
+
+The guest's duties:
+
+- The password MUST NOT reach a statement: not its text, not its
+  metadata. The login is the lane's own, so `decode` consumes its bytes
+  and reports no statement for them, or one without the password.
+- The password MUST NOT be passed to `log`, and MUST NOT be in the
+  `error` of a DecodeResult or a RewriteResult: the host logs both and
+  sends the first to the client.
+- The guest drops its copy once the login is written.
+
+The host's part: it calls the export only on a lane with a pool, and a
+lane with a pool on a module without the capability does not start. It
+never logs the credential and puts it on no statement. After the call it
+overwrites the JSON with zeros, in its own buffer and at `(ptr,len)` in
+guest memory, before it calls `free`. A credential that is not a user and
+a password (a client certificate, a Kerberos initiator) refuses the
+connection: a plug-in presents a user and a password only.
+
+A lane without a pool never calls the export; the guest then forwards the
+client's own login as it is.
+
 ## Failure semantics
 
 All of these fail closed, and none of them reaches another connection or
@@ -254,10 +309,13 @@ lane:
   reports an empty credential, which the gate refuses before policy. The
   instance closes, so the connection drops on its next byte, and a
   credential the module still holds dies with it.
+- `upstream_credential` answering non-zero, trapping or passing its
+  deadline refuses the connection before any byte is decoded or
+  forwarded. `decode` and `filter` fail on that connection from then on.
 - `describe` failing, a capability without its export, an export without
-  its capability, an undeclared import, a `protocol` without the `x-`
-  prefix, or a sha256 mismatch refuses the module at load, so the lane
-  never starts.
+  its capability, `upstream_credential` without `filter`, an undeclared
+  import, a `protocol` without the `x-` prefix, or a sha256 mismatch
+  refuses the module at load, so the lane never starts.
 
 ## Conformance
 
@@ -287,6 +345,21 @@ Fixture file, one or more scripts:
 `expect.statements` compares only the fields it names. `expect.error` true
 means `decode` must report an error.
 
+A script may name a `credential`, beside `options`:
+
+```json
+{"name": "the lane logs in first",
+ "credential": {"user": "app", "password": "fixture-pw-7c1e"},
+ "steps": [...]}
+```
+
+The runner then hands it to `upstream_credential` after `open` and before
+the first step, as the relay does. The first client step decodes what
+`filter` built, so its `consumed` counts the guest's login too. A
+`credential` on a module that does not declare the capability fails the
+script. Use a password no statement holds by chance: check 9 searches for
+it.
+
 Generic checks, every module:
 
 1. `describe` returns a valid manifest; exports and imports match it.
@@ -304,3 +377,6 @@ Fixture-driven checks:
 8. Two scripts interleaved step by step on two connections produce, per
    connection, what each produces alone: no state leaks between
    connections, under either instancing mode.
+9. `upstream_credential`, when declared, takes a credential on a new
+   connection (answers `0`), with or without fixtures; and no statement
+   of a script that names a `credential` holds its password.

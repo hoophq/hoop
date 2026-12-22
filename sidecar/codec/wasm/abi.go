@@ -26,6 +26,7 @@ const (
 	expFlush         = "flush"
 	expCredential    = "take_credential"
 	expContent       = "content"
+	expUpstream      = "upstream_credential"
 	expOpen          = "open"
 	expClose         = "close"
 	expInitialize    = "_initialize"
@@ -66,6 +67,7 @@ var (
 		expFlush:         {[]api.ValueType{i32}, []api.ValueType{i64}},
 		expCredential:    sigLen3Packed,
 		expContent:       sigLen3Packed,
+		expUpstream:      {[]api.ValueType{i32, i32, i32}, []api.ValueType{i32}},
 		expOpen:          {[]api.ValueType{i32, i32, i32}, []api.ValueType{i32}},
 		expClose:         {[]api.ValueType{i32}, nil},
 		expInitialize:    {nil, nil},
@@ -81,6 +83,7 @@ var (
 		CapRewrite:    {expEnableRewrite, expRewrite, expFlush},
 		CapCredential: {expCredential},
 		CapContent:    {expContent},
+		CapUpstream:   {expUpstream},
 	}
 
 	importSignatures = map[string]signature{

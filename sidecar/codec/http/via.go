@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+
+	"github.com/hoophq/hoop/sidecar/inspect"
 )
 
 // pseudonym is this process's received-by in the Via field it adds.
@@ -285,6 +287,19 @@ func (f *viaFilter) filter(src []byte) ([]byte, error) {
 		}
 	}
 	return out.bytes(), nil
+}
+
+// scrubSwapped keeps the credentials the swap wrote out of a statement the
+// codec decoded from the forwarded stream; see swapper.scrub.
+func (f *viaFilter) scrubSwapped(stmt *inspect.Statement) {
+	if f.swap == nil {
+		return
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.swap.scrub(stmt)
 }
 
 // fail ends the connection with err: every later call returns it too.

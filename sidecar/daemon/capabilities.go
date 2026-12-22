@@ -92,6 +92,11 @@ const (
 	// CapabilityMCPAnalyzer means this build runs an analyzer on an mcp
 	// listener. Older builds from 1.289.0 decode the block and refuse it there.
 	CapabilityMCPAnalyzer = "mcp_analyzer"
+	// CapabilityCredentialsPerson means this build selects a credential
+	// per person: {person} in a pool entry or in the Kerberos cache path,
+	// and the person key of a selection rule. An older build decodes the
+	// placeholder as text and refuses the rule key.
+	CapabilityCredentialsPerson = "credentials_person"
 
 	capabilityRulePrefix     = "rule:"
 	capabilityProtocolPrefix = "protocol:"
@@ -185,7 +190,7 @@ var behaviourCapabilities = []string{CapabilitySessionEvents}
 
 // valueCapabilities are the value forms this build reads; see the kinds
 // above. CheckServable checks each one by hand.
-var valueCapabilities = []string{CapabilityAddressURL, CapabilityPIINER, CapabilityMCPCallerToken, CapabilityMCPMask, CapabilityMCPAnalyzer}
+var valueCapabilities = []string{CapabilityAddressURL, CapabilityPIINER, CapabilityMCPCallerToken, CapabilityMCPMask, CapabilityMCPAnalyzer, CapabilityCredentialsPerson}
 
 // SidecarCapabilities is what this build sends in CapabilitiesHeader: every
 // cap-tagged field of the config, every rule type and every protocol it
@@ -296,6 +301,9 @@ func CheckServable(cfg Config, hs Handshake) error {
 	if served.usesPIINER() {
 		need("the configuration", "sets pii.ner", CapabilityPIINER)
 	}
+	if k := served.Credentials; k != nil && k.Kerberos != nil && IsPerPerson(k.Kerberos.Cache) {
+		need("the configuration", "names a Kerberos credential cache per person", CapabilityCredentialsPerson)
+	}
 	for _, l := range served.Listeners {
 		where := fmt.Sprintf("listener %q", l.Name)
 		// The action is a string every build decodes, so no cap tag
@@ -334,6 +342,9 @@ func CheckServable(cfg Config, hs Handshake) error {
 					need(where, fmt.Sprintf("draws credential %q from %s", e.Name, e.Source), capabilityCredentialsPrefix+e.Source)
 				}
 			}
+		}
+		if l.Credentials.selectsPerPerson() {
+			need(where, "selects a credential per person", CapabilityCredentialsPerson)
 		}
 		// A plug-in protocol is no build's: the header never lists it, and
 		// the build that decodes a plugins list decodes any lane on one.

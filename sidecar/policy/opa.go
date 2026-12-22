@@ -253,6 +253,43 @@ type opaResultObject struct {
 	// Credential names the upstream credential a login gets. Read by the
 	// sidecar's credential selector alone, on an allow.
 	Credential string `json:"credential"`
+
+	// CredentialValue is the value of that credential, for a pool entry
+	// whose source is the decision itself. It leaves this package as a
+	// Secret and is never quoted in an error.
+	CredentialValue string `json:"credential_value"`
+}
+
+// credentialValueKey is the result key quotedResult keeps out of an error.
+const credentialValueKey = "credential_value"
+
+// quotedResult renders a result the client could not read, for the error
+// that reports it. A result that names a credential value loses it: the
+// error reaches the log and the audit trail.
+func quotedResult(raw json.RawMessage) string {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		// Not an object, so it names no key.
+		return string(raw)
+	}
+
+	if _, ok := fields[credentialValueKey]; !ok {
+		return string(raw)
+	}
+
+	fields[credentialValueKey] = json.RawMessage(`"` + redacted + `"`)
+
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return "a result that holds a credential value"
+	}
+
+	return string(out)
+}
+
+// allowed is an OPA allow, with the credential the decision named.
+func (o opaResultObject) allowed() Verdict {
+	return Verdict{Credential: o.Credential, CredentialValue: NewSecret(o.CredentialValue)}
 }
 
 // AnnotationOPASkipped marks an audit record whose statement OPA never saw.
@@ -448,7 +485,7 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 
 	var obj opaResultObject
 	if err := json.Unmarshal(out.Result, &obj); err != nil {
-		return c.failure(ec, fmt.Errorf("policy/opa: unrecognized result shape: %s", out.Result))
+		return c.failure(ec, fmt.Errorf("policy/opa: unrecognized result shape: %s", quotedResult(out.Result)))
 	}
 
 	// The gate's answer to "is this worth running" travels back through the
@@ -502,14 +539,14 @@ func (c *OPAClient) evaluate(ctx context.Context, stmt inspect.Statement, ec *Ev
 		}
 		return c.OnHold(holdCtx, stmt, ec, ap)
 	case obj.Denied != nil && !*obj.Denied:
-		return Verdict{Credential: obj.Credential}
+		return obj.allowed()
 	case obj.Allow != nil && *obj.Allow:
-		return Verdict{Credential: obj.Credential}
+		return obj.allowed()
 	case obj.Allow != nil && !*obj.Allow:
 		return c.deny(messageOr(obj.Message, "denied by policy"), obj.Rule)
 	}
 
-	return c.failure(ec, fmt.Errorf("policy/opa: result carried neither allow nor denied: %s", out.Result))
+	return c.failure(ec, fmt.Errorf("policy/opa: result carried neither allow nor denied: %s", quotedResult(out.Result)))
 }
 
 // skipped is the verdict for a statement OPA was not asked about. An allow,

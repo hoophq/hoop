@@ -44,6 +44,9 @@ func AdoptSidecarFileTx(tx *gorm.DB, orgID, sidecarID, sidecarName string, file 
 // stops reporting it, so a kept report would read as a second configuration.
 func AdoptSidecarDocumentTx(tx *gorm.DB, orgID, sidecarID, sidecarName string, file daemon.Config) (*models.Sidecar, error) {
 	file.License = ""
+	// A config file names its own owner. The plane serves the first owner
+	// of the sidecar, so the stored document holds none.
+	file.Owner = ""
 	// The flag is recorded explicitly off: the plane owns this document.
 	planeOwned := false
 	file.LoadFromDisk = &planeOwned

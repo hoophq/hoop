@@ -92,6 +92,24 @@ pub trait Codec: Default {
         let _ = stmt;
         None
     }
+
+    /// Receives the lane's upstream credential: the user and the password
+    /// this connection logs in upstream with. The host calls it one time,
+    /// after `open` and before the first `decode` or `filter`, and only on
+    /// a lane that holds a credential. Keep it in the codec and write the
+    /// protocol's login from `filter`, ahead of the client's first bytes.
+    /// `decode` then reads that login: it must not put the password on a
+    /// statement. Never pass the password to `host::log`.
+    ///
+    /// An `Err` refuses the connection, and its text goes to the host log,
+    /// so it must not hold the password. The default refuses: a codec that
+    /// lists the capability and takes no credential would let the client
+    /// in with no login. Capability `upstream_credential`, which needs
+    /// `filter`.
+    fn upstream_credential(&mut self, credential: UpstreamCredential) -> Result<(), String> {
+        let _ = credential;
+        Err("this codec does not present an upstream credential".into())
+    }
 }
 
 /// The codecs of one instance, keyed by the `conn` the host passes.
@@ -230,6 +248,31 @@ impl<C: Codec> Connections<C> {
         })
     }
 
+    /// The `upstream_credential` export. Non-zero refuses the connection:
+    /// 1 for a credential object the SDK cannot read, 2 for a codec that
+    /// refused.
+    pub fn upstream_credential(&self, conn: u32, credential_json: &[u8]) -> u32 {
+        // The parse error is not logged: it can quote the input, which
+        // holds the password.
+        let Ok(credential) = serde_json::from_slice::<UpstreamCredential>(credential_json) else {
+            host::log(
+                host::Level::Error,
+                &format!("hoop-codec: the upstream credential for connection {conn} is not a user and a password"),
+            );
+            return 1;
+        };
+        self.with(conn, "upstream_credential", |codec| match codec.upstream_credential(credential) {
+            Ok(()) => 0,
+            Err(reason) => {
+                host::log(
+                    host::Level::Error,
+                    &format!("hoop-codec: connection {conn} refused its upstream credential: {reason}"),
+                );
+                2
+            }
+        })
+    }
+
     /// Runs `f` on the codec of `conn`. The capability exports have no
     /// error channel, so a connection the host never opened traps: the
     /// host reports the failure and fails that stream closed.
@@ -268,6 +311,9 @@ pub fn describe(manifest: &Manifest, exported: &[Capability]) -> Vec<u8> {
         panic!(
             "hoop-codec: manifest capabilities {declared:?} but export_codec! lists {emitted:?}; the two must name the same set"
         );
+    }
+    if declared.contains(&Capability::UpstreamCredential) && !declared.contains(&Capability::Filter) {
+        panic!("hoop-codec: capability upstream_credential needs filter: the codec presents the credential in the bytes filter returns");
     }
     serde_json::to_vec(manifest).expect("hoop-codec: a Manifest always serializes")
 }

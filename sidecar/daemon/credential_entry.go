@@ -137,6 +137,31 @@ func ValidateGCPSecretManagerEntry(e CredentialEntry) error {
 	return nil
 }
 
+// ValidateCommandEntry checks a command entry. The program is a file name
+// alone: the sidecar host names its directory (CommandDirEnv), and an entry
+// that named a path would pick a program the host did not put in reach.
+func ValidateCommandEntry(e CredentialEntry) error {
+	if len(e.Command) == 0 {
+		return errors.New("command is required: the program, then its arguments")
+	}
+
+	program := e.Command[0]
+
+	switch {
+	case program == "" || program == "." || program == ".." || strings.ContainsAny(program, `/\`):
+		return fmt.Errorf("command names the program %q; write a file name with no directory: the sidecar host names the directory in %s",
+			program, CommandDirEnv)
+	case IsPerPerson(program):
+		return fmt.Errorf("command names the program %q; %s is replaced in the arguments only", program, PersonPlaceholder)
+	}
+
+	if e.Header != "" && e.User != "" {
+		return errors.New("the output of the program is written into a header as it is; user does not apply")
+	}
+
+	return nil
+}
+
 // The address schemes of the envoy_sds block.
 const (
 	EnvoySDSUnixScheme = "unix://"

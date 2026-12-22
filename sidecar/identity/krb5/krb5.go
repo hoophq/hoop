@@ -10,6 +10,11 @@
 // takes effect without a restart. The constructor reads nothing, because
 // Validate builds the source on the control plane where the files do not
 // exist.
+//
+// The ccache path can hold {person}: each person then logs in with a
+// ccache of their own. What the source keeps in memory is the last service
+// ticket of each identity and service, which it presents while the KDC
+// does not answer (kept.go).
 package krb5
 
 import (
@@ -19,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/hoophq/hoop/sidecar/daemon"
+	"github.com/hoophq/hoop/sidecar/session"
 	"github.com/jcmturner/gokrb5/v8/client"
 	"github.com/jcmturner/gokrb5/v8/config"
 	"github.com/jcmturner/gokrb5/v8/credentials"
@@ -41,6 +47,8 @@ type source struct {
 	cache  string
 	keytab string
 	config string
+
+	kept *tickets
 }
 
 func build(cfg *daemon.CredentialSourcesConfig) (daemon.CredentialSource, error) {
@@ -54,7 +62,7 @@ func build(cfg *daemon.CredentialSourcesConfig) (daemon.CredentialSource, error)
 	case k.Cache != "" && k.Keytab != "":
 		return nil, errors.New("credentials.kerberos: cache and keytab are exclusive")
 	}
-	s := &source{cache: k.Cache, keytab: k.Keytab, config: k.Config}
+	s := &source{cache: k.Cache, keytab: k.Keytab, config: k.Config, kept: newTickets()}
 	if s.config == "" {
 		s.config = DefaultConfig
 	}
@@ -62,29 +70,36 @@ func build(cfg *daemon.CredentialSourcesConfig) (daemon.CredentialSource, error)
 }
 
 // Credential builds a Kerberos client for the entry's principal from the
-// configured material and returns it as a GSS initiator. Release destroys
-// the client, which stops the TGT renewal gokrb5 starts after a keytab
-// login; without it every login would leave a goroutine behind. A ticket
-// request that outlived its login delays the destruction until it ends.
-func (s *source) Credential(_ context.Context, entry daemon.CredentialEntry) (daemon.Credential, error) {
+// configured material and returns it as a GSS initiator. A ccache path
+// with {person} is the ccache of the person the context names; with no
+// person the login is refused. Release destroys the client, which stops
+// the TGT renewal gokrb5 starts for a realm a KDC refers the client to;
+// without it such a login would leave a goroutine behind. A ticket request
+// that outlived its login delays the destruction until it ends.
+func (s *source) Credential(ctx context.Context, entry daemon.CredentialEntry) (daemon.Credential, error) {
+	cache, err := daemon.ExpandPerson(s.cache, session.PersonFrom(ctx))
+	if err != nil {
+		return daemon.Credential{}, err
+	}
+
 	conf, err := config.Load(s.config)
 	if err != nil {
 		return daemon.Credential{}, fmt.Errorf("credential %q: krb5.conf %s: %w", entry.Name, s.config, err)
 	}
-	var cl *client.Client
-	var user string
-	if s.cache != "" {
-		cl, user, err = s.fromCache(conf, entry)
+	var gss *initiator
+	if cache != "" {
+		gss, err = fromCache(conf, cache, entry)
 	} else {
-		cl, user, err = s.fromKeytab(conf, entry)
+		gss, err = s.fromKeytab(conf, entry)
 	}
 	if err != nil {
 		return daemon.Credential{}, fmt.Errorf("credential %q: %w", entry.Name, err)
 	}
-	gss := &initiator{client: cl}
+	gss.name = entry.Name
+	gss.kept = s.kept
 
 	return daemon.Credential{
-		User: user,
+		User: gss.principal,
 		GSS:  gss,
 		Release: func(context.Context) error {
 			gss.release()
@@ -93,46 +108,48 @@ func (s *source) Credential(_ context.Context, entry daemon.CredentialEntry) (da
 	}, nil
 }
 
-// fromCache loads the ccache. The ccache names its own principal; an entry
-// naming a different one is a misconfiguration, and an entry naming none
-// takes the ccache's.
-func (s *source) fromCache(conf *config.Config, entry daemon.CredentialEntry) (*client.Client, string, error) {
-	cc, err := credentials.LoadCCache(s.cache)
+// fromCache loads the ccache at path. The ccache names its own principal;
+// an entry naming a different one is a misconfiguration, and an entry
+// naming none takes the ccache's.
+func fromCache(conf *config.Config, path string, entry daemon.CredentialEntry) (*initiator, error) {
+	cc, err := credentials.LoadCCache(path)
 	if err != nil {
-		return nil, "", fmt.Errorf("ccache %s: %w", s.cache, err)
+		return nil, fmt.Errorf("ccache %s: %w", path, err)
 	}
 	held := cc.GetClientPrincipalName().PrincipalNameString() + "@" + cc.GetClientRealm()
 	if entry.Principal != "" && !samePrincipal(entry.Principal, held, conf.LibDefaults.DefaultRealm) {
-		return nil, "", fmt.Errorf("ccache %s holds %s, the entry names %s", s.cache, held, entry.Principal)
+		return nil, fmt.Errorf("ccache %s holds %s, the entry names %s", path, held, entry.Principal)
 	}
 	cl, err := client.NewFromCCache(cc, conf, clientSettings...)
 	if err != nil {
-		return nil, "", fmt.Errorf("ccache %s: %w", s.cache, err)
+		return nil, fmt.Errorf("ccache %s: %w", path, err)
 	}
-	return cl, held, nil
+	return newInitiator(cl, cc, path, held), nil
 }
 
 // fromKeytab loads the keytab and prepares a client for entry.Principal.
 // The TGT is fetched at Initiate, so this touches no KDC.
-func (s *source) fromKeytab(conf *config.Config, entry daemon.CredentialEntry) (*client.Client, string, error) {
+func (s *source) fromKeytab(conf *config.Config, entry daemon.CredentialEntry) (*initiator, error) {
 	if entry.Principal == "" {
-		return nil, "", errors.New("principal is required with a keytab")
+		return nil, errors.New("principal is required with a keytab")
 	}
 	kt, err := keytab.Load(s.keytab)
 	if err != nil {
-		return nil, "", fmt.Errorf("keytab %s: %w", s.keytab, err)
+		return nil, fmt.Errorf("keytab %s: %w", s.keytab, err)
 	}
 	name, realm := splitPrincipal(entry.Principal)
 	if realm == "" {
 		realm = conf.LibDefaults.DefaultRealm
 	}
 	if realm == "" {
-		return nil, "", fmt.Errorf("principal %s names no realm and krb5.conf has no default_realm", entry.Principal)
+		return nil, fmt.Errorf("principal %s names no realm and krb5.conf has no default_realm", entry.Principal)
 	}
 	if !holdsPrincipal(kt, name, realm) {
-		return nil, "", fmt.Errorf("keytab %s has no entry for %s@%s", s.keytab, name, realm)
+		return nil, fmt.Errorf("keytab %s has no entry for %s@%s", s.keytab, name, realm)
 	}
-	return client.NewWithKeytab(name, realm, kt, conf, clientSettings...), name + "@" + realm, nil
+	cl := client.NewWithKeytab(name, realm, kt, conf, clientSettings...)
+
+	return newInitiator(cl, nil, s.keytab, name+"@"+realm), nil
 }
 
 // clientSettings apply to every client. FAST pre-authentication is off

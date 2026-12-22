@@ -1,5 +1,5 @@
 import { guardrailMatchers, laneAnalyzer, maskConfigured } from './resolve'
-import { LISTENER_FIELDS, PROTOCOLS, appliesTo, listenerAccepts } from './schema'
+import { LISTENER_FIELDS, PROTOCOLS, appliesTo, listenerAccepts, sourceApplies } from './schema'
 
 /**
  * Authoring one listener of a sidecar's configuration.
@@ -36,7 +36,8 @@ export function getPath(obj, path) {
 
 export function setPath(obj, path, value) {
   const [key, ...rest] = path.split('.')
-  const next = { ...(obj ?? {}) }
+  // A list stays a list: `credentials.pool.0.name` sets a key of an item.
+  const next = Array.isArray(obj) ? [...obj] : { ...(obj ?? {}) }
   if (rest.length) next[key] = setPath(next[key], rest.join('.'), value)
   else if (value === undefined) delete next[key]
   else next[key] = value
@@ -50,6 +51,7 @@ function normalize(obj, fields) {
     const v = obj[f.key]
     if (f.type === 'list' && typeof v === 'string') obj[f.key] = [v]
     if (f.type === 'object' && v && typeof v === 'object') normalize(v, f.fields ?? [])
+    if (f.type === 'items' && Array.isArray(v)) v.forEach((item) => normalize(item, f.fields ?? []))
   }
   return obj
 }
@@ -90,16 +92,23 @@ function pruneValue(f, v, protocol) {
       // `upstream_tls: {}` dials TLS; only an absent block is plaintext.
       return Object.keys(inner).length || f.presence || f.required ? inner : undefined
     }
+    case 'items': {
+      // An empty item stays, so indexes match the form and schemaErrors names it.
+      const items = v.map((item) => prune(item, f.fields ?? [], protocol))
+      return items.length ? items : undefined
+    }
     default:
       return v
   }
 }
 
-function prune(obj, fields, protocol) {
+export function prune(obj, fields, protocol) {
   const out = { ...obj }
   for (const f of fields) {
-    // The daemon refuses the whole config over a block its protocol cannot carry.
-    const v = appliesTo(f, protocol) ? pruneValue(f, out[f.key], protocol) : undefined
+    // The daemon refuses the whole config over a block its protocol cannot
+    // carry, and a pool entry over a field of another source.
+    const applies = appliesTo(f, protocol) && sourceApplies(f, obj.source)
+    const v = applies ? pruneValue(f, out[f.key], protocol) : undefined
     if (v === undefined) delete out[f.key]
     else out[f.key] = v
   }
@@ -129,7 +138,7 @@ export function formToListener(form) {
 
 function schemaErrors(obj, fields, protocol, prefix, errors) {
   for (const f of fields) {
-    if (!appliesTo(f, protocol)) continue
+    if (!appliesTo(f, protocol) || !sourceApplies(f, obj?.source)) continue
     const path = prefix ? `${prefix}.${f.key}` : f.key
     const value = obj?.[f.key]
     if (f.required && f.type !== 'object' && value === undefined) errors[path] = 'Required.'
@@ -140,6 +149,9 @@ function schemaErrors(obj, fields, protocol, prefix, errors) {
     }
     if (f.type === 'object' && (value !== undefined || f.required)) {
       schemaErrors(value ?? {}, f.fields ?? [], protocol, path, errors)
+    }
+    if (f.type === 'items' && Array.isArray(value)) {
+      value.forEach((item, i) => schemaErrors(item, f.fields ?? [], protocol, `${path}.${i}`, errors))
     }
   }
 }

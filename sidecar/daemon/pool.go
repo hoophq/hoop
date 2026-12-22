@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -24,16 +25,147 @@ func passthrough(users []string) func(user string) bool {
 	return func(user string) bool { return slices.Contains(users, user) }
 }
 
+// The When keys of a credential rule: person, and context.<k>.
+const (
+	ruleKeyPerson  = "person"
+	ruleKeyContext = "context."
+)
+
 // validateRuleKey refuses a When key the selector would never read.
 func validateRuleKey(key string) bool {
-	return strings.HasPrefix(key, "context.") && len(key) > len("context.")
+	return key == ruleKeyPerson || (strings.HasPrefix(key, ruleKeyContext) && len(key) > len(ruleKeyContext))
+}
+
+// Matches reports whether every condition of the rule holds for the lane
+// context and the person of the login. An empty When always matches.
+func (r CredentialRule) Matches(laneCtx map[string]string, person string) bool {
+	for key, want := range r.When {
+		if key == ruleKeyPerson {
+			if person != want {
+				return false
+			}
+
+			continue
+		}
+
+		k, ok := strings.CutPrefix(key, ruleKeyContext)
+		if !ok || laneCtx[k] != want {
+			return false
+		}
+	}
+
+	return true
+}
+
+// perPersonFields names, by JSON key, the entry fields ForPerson replaces
+// the placeholder in. In command, only the arguments: ValidateCommandEntry
+// refuses the placeholder in the program.
+var perPersonFields = []string{"user", "path", "secret", "principal", "cert_file", "key_file", "spiffe_id", "command"}
+
+// ForPerson returns the entry a source reads for one person: every
+// placeholder of a per-person field replaced. An entry with a placeholder
+// and no person it can carry is a refusal; see ExpandPerson.
+func (e CredentialEntry) ForPerson(person string) (CredentialEntry, error) {
+	for _, field := range []*string{&e.User, &e.Path, &e.Secret, &e.Principal, &e.CertFile, &e.KeyFile, &e.SPIFFEID} {
+		value, err := ExpandPerson(*field, person)
+		if err != nil {
+			return CredentialEntry{}, err
+		}
+
+		*field = value
+	}
+
+	if len(e.Command) < 2 {
+		return e, nil
+	}
+
+	// A copy: the pool's own entry keeps the placeholder for the next person.
+	e.Command = slices.Clone(e.Command)
+
+	for i, arg := range e.Command[1:] {
+		value, err := ExpandPerson(arg, person)
+		if err != nil {
+			return CredentialEntry{}, err
+		}
+
+		e.Command[i+1] = value
+	}
+
+	return e, nil
+}
+
+// entryValues calls fn with the JSON key and each text value of every
+// entry field. It walks the struct, so a field added later is seen.
+func (e CredentialEntry) entryValues(fn func(key, value string)) {
+	v := reflect.ValueOf(e)
+
+	for i := range v.NumField() {
+		key, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("json"), ",")
+
+		switch f := v.Field(i); f.Kind() {
+		case reflect.String:
+			fn(key, f.String())
+		case reflect.Slice:
+			for j := range f.Len() {
+				if item := f.Index(j); item.Kind() == reflect.String {
+					fn(key, item.String())
+				}
+			}
+		}
+	}
+}
+
+// IsPerPerson reports an entry that holds the placeholder in any field.
+func (e CredentialEntry) IsPerPerson() bool {
+	found := false
+	e.entryValues(func(_, value string) { found = found || IsPerPerson(value) })
+
+	return found
+}
+
+// misplacedPlaceholders lists the fields that hold the placeholder and are
+// not replaced, by JSON key: the source would read the text as it is.
+func (e CredentialEntry) misplacedPlaceholders() []string {
+	var out []string
+	e.entryValues(func(key, value string) {
+		if IsPerPerson(value) && !slices.Contains(perPersonFields, key) && !slices.Contains(out, key) {
+			out = append(out, key)
+		}
+	})
+
+	return out
+}
+
+// selectsPerPerson reports a pool that names the person: a placeholder in
+// an entry, or a rule on the person. A build that predates both reads the
+// placeholder as text and refuses the rule key.
+func (c *CredentialsConfig) selectsPerPerson() bool {
+	if c == nil {
+		return false
+	}
+
+	for _, e := range c.Pool {
+		if e.IsPerPerson() {
+			return true
+		}
+	}
+
+	for _, r := range c.Select.Rules {
+		if _, ok := r.When[ruleKeyPerson]; ok {
+			return true
+		}
+	}
+
+	return false
 }
 
 // WritesHeaderValue reports an entry an http or grpc lane writes into a
 // header as it is read. On envoy_sds, header alone names the value:
-// generic_secret.secret.
+// generic_secret.secret; on command, the output of the program. An
+// opa_decision entry is always one.
 func (e CredentialEntry) WritesHeaderValue() bool {
-	return e.ValueFile != "" || e.ValueKey != "" || (e.Source == SourceEnvoySDS && e.Header != "")
+	return e.ValueFile != "" || e.ValueKey != "" || e.Source == SourceOPADecision ||
+		((e.Source == SourceEnvoySDS || e.Source == SourceCommand) && e.Header != "")
 }
 
 // SwapsPerRequest reports a lane that swaps a header per request: http and
@@ -96,7 +228,7 @@ var credentialDestinations = []string{"authorization", "proxy-authorization", "c
 // validateEntryHeader checks header, value_file and value_key of a pool
 // entry against its source and its lane. where names the entry.
 func validateEntryHeader(l ListenerConfig, e CredentialEntry, where string) []string {
-	if e.Header == "" && !e.WritesHeaderValue() {
+	if e.Header == "" && e.ValueFile == "" && e.ValueKey == "" {
 		return nil
 	}
 

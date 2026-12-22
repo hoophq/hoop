@@ -75,7 +75,8 @@ func authCodecFactory(lc ListenerConfig, plugins map[inspect.Protocol]CodecPlugi
 		return codecPluginFactory(plugin, lc.Plugin)
 	}
 	if proto == inspect.HTTP {
-		return newHTTPCodec(lc.HTTP, lc.credentialHeader(), lc.authenticatesCaller(), analyzerHolds(lc.Analyzer), lc.origin(), auth)
+		return newHTTPCodec(lc.HTTP, lc.credentialHeader(), lc.authenticatesCaller(), analyzerHolds(lc.Analyzer), lc.origin(), auth,
+			poolHeaders(lc))
 	}
 	return clickhouseCodecFactory(proto, lc.ClickHouse, auth, lc.PassthroughUsers)
 }

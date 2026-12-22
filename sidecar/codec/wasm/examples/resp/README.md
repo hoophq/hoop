@@ -4,12 +4,14 @@ A hoop Sidecar codec plug-in for the Redis wire protocol, RESP2. It turns
 each client command into one statement the lane's rules evaluate, each
 server reply into one audit record, renders a RESP error when a rule
 denies, masks bulk string values in replies, and lifts the AUTH password.
+On a lane with a `credentials` pool it logs in to Redis with the lane's
+credential, and the client sends no AUTH.
 
 | manifest | value |
 |---|---|
 | protocol | `x-resp` |
 | label | Redis RESP |
-| capabilities | `deny`, `rewrite`, `credential` |
+| capabilities | `deny`, `filter`, `rewrite`, `credential`, `upstream_credential` |
 | instances | `per_connection` |
 | option `max_text_bytes` | int, default `4096`: bytes of a command line kept as the statement text |
 | option `max_inline_bytes` | int, default `65536`: longest inline command line before the LF, CR included; a longer one, complete or not, drops the connection as malformed (Redis's own bound) |
@@ -89,6 +91,17 @@ Values never reach the audit trail: a bulk string reports its length.
   No decode output holds the secret. The audit trail sees the handle; the
   Sidecar resolves the credential only on a lane with per-request
   identity. The codec keeps the last 16 unresolved entries.
+- `upstream_credential`, with `filter`: on a lane with a `credentials`
+  pool the Sidecar hands the codec the user and the password before the
+  first byte. `filter` writes `AUTH <user> <password>` ahead of the
+  client's first command (`AUTH <password>` when the credential names no
+  user) and takes the server's `+OK` out of the replies, so the client
+  reads no answer to a command it did not send. `decode` passes the
+  login with no statement: the password is on none, and a rule that
+  refuses `AUTH` does not refuse the lane's own. When Redis refuses the
+  login, the codec logs the server's words and the connection ends with
+  `-ERR x-resp: the upstream refused the credential of this listener`.
+  On a lane with no pool `filter` changes no byte.
 
 ## Build
 
@@ -97,7 +110,7 @@ names the `hoop-codec` crate: a path dependency on `../../sdk/rust` inside the
 hoop repository, the crates.io version in the copy under `hoophq/plugins`.
 
 ```bash
-./build.sh     # dist/resp.wasm, copied to resp.wasm; about 160 KB
+./build.sh     # dist/resp.wasm, copied to resp.wasm; about 175 KB
 cargo test     # the decoder on the host, no wasm needed
 ```
 
@@ -124,8 +137,9 @@ from here.
 MSET and EVAL keys, AUTH, inline commands, an inline line past
 `max_inline_bytes` that arrived whole, a bulk string split across two
 reads, a non-numeric array count, a control byte, server replies with a
-nested array and an error, and a bad server type byte. All eight checks
-pass.
+nested array and an error, a bad server type byte, and two scripts with a
+`credential`: the login ahead of the first command with its `+OK` hidden,
+and a login Redis refuses. All nine checks pass.
 
 ## Run
 
@@ -167,6 +181,46 @@ OK
 The denied connection closes after the error; `redis-cli` reconnects on
 the next command. Every command and reply lands in the audit stream as a
 `statement` record, the denial as a `violation`.
+
+## Log in with the lane's credential
+
+Give the lane a pool and the client needs no password: the Sidecar reads
+the credential at every connection and the codec presents it.
+
+```yaml
+credentials:
+  secret_files:
+    dir: /run/hoop-creds
+
+listeners:
+  - name: cache
+    protocol: x-resp
+    listen: 127.0.0.1:16379
+    upstream: 127.0.0.1:6379
+    credentials:
+      pool:
+        - name: cache-rw
+          source: secret_files
+          user: app            # the Redis ACL user; `default` for requirepass
+          password_file: cache/password
+      select:
+        rules:
+          - credential: cache-rw
+    guardrails:
+      rules:
+        - name: one-login
+          type: metadata
+          metadata:
+            x-resp.command: [AUTH, HELLO]
+          message: this lane logs in with a credential of its own
+```
+
+The session records `credential: cache-rw` and `upstream_user: app`. The
+`one-login` rule keeps a client from changing the Redis user with an AUTH
+of its own; the lane's login is not a statement, so the rule does not
+reach it. A pooled lane needs a module that announces
+`upstream_credential`: the Sidecar refuses to start the lane on one that
+does not.
 
 ## What each rule type can fence
 

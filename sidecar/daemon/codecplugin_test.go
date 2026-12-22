@@ -374,6 +374,79 @@ func TestAPluginLaneWithoutItsModuleIsRefusedAtBuild(t *testing.T) {
 	}
 }
 
+// pooledPluginLane is a plug-in lane with a credentials pool.
+const pooledPluginLane = `, "credentials": {"pool": [{"name": "rw", "source": "secret_files", "user": "app", "password_file": "rw/password"}],
+        "select": {"rules": [{"credential": "rw"}]}}`
+
+// A lane with a credentials pool needs a module that presents the upstream
+// credential. Only the host can tell, so the host refuses the lane by name,
+// with the module and the capability; the plane accepts it from the config.
+func TestAPooledPluginLaneNeedsAModuleThatPresentsTheCredential(t *testing.T) {
+	module, _ := writeModule(t, "wasm")
+	doc := strings.Replace(pluginLaneConfig(module, "", pooledPluginLane), `{`,
+		`{"credentials": {"secret_files": {"dir": "/run/creds"}},`, 1)
+
+	if err := CheckConfigBytes([]byte(doc)); err != nil {
+		t.Fatalf("the plane refused a pooled plug-in lane it cannot load the module of: %v", err)
+	}
+
+	useFakeLoader(t, &fakeCodecPlugin{protocol: "x-acmewire", manifest: acmeManifest}, nil)
+
+	cfg, det, err := Setup(writeConfig(t, doc), nil, nil)
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	defer cfg.closeCodecPlugins()
+
+	_, err = buildLanes(cfg, det, nil)
+	if err == nil {
+		t.Fatal("a pooled lane was built on a module that presents no credential")
+	}
+	for _, want := range []string{"acme: ", module, `does not announce capability "upstream_credential"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not name %q:\n%v", want, err)
+		}
+	}
+}
+
+// A plug-in presents a user and a password. A source that gives a
+// certificate or a Kerberos initiator is refused when the config is checked,
+// not at each connection.
+func TestAPluginLaneRefusesASourceWithNoPassword(t *testing.T) {
+	const pool = `, "credentials": {"pool": [{"name": "cert", "source": "x509", "cert_file": "/c.crt", "key_file": "/c.key"}],
+        "select": {"rules": [{"credential": "cert"}]}}`
+
+	module, _ := writeModule(t, "wasm")
+	doc := strings.Replace(pluginLaneConfig(module, "", pool), `{`, `{"credentials": {"x509": {}},`, 1)
+
+	err := CheckConfigBytes([]byte(doc))
+	if err == nil || !strings.Contains(err.Error(), "a plug-in listener presents a user and a password only, and source x509 gives neither") {
+		t.Fatalf("CheckConfigBytes = %v; want the x509 entry refused on a plug-in listener", err)
+	}
+}
+
+// With the capability announced the module does not stop a pooled lane.
+func TestAPooledPluginLaneTakesAModuleThatPresentsTheCredential(t *testing.T) {
+	module, _ := writeModule(t, "wasm")
+	doc := strings.Replace(pluginLaneConfig(module, "", pooledPluginLane), `{`,
+		`{"credentials": {"secret_files": {"dir": "/run/creds"}},`, 1)
+
+	plugin := &fakeCodecPlugin{protocol: "x-acmewire",
+		manifest: `{"abi":1,"protocol":"x-acmewire","label":"Acme Wire","capabilities":["deny","filter","upstream_credential"]}`}
+	useFakeLoader(t, plugin, nil)
+
+	cfg, _, err := Setup(writeConfig(t, doc), nil, nil)
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	defer cfg.closeCodecPlugins()
+
+	got, err := cfg.codecPluginFor(cfg.Listeners[0])
+	if err != nil || got != plugin {
+		t.Fatalf("codecPluginFor = %v, %v; want the loaded module", got, err)
+	}
+}
+
 // The plugins list is baseline: a document that changes it is a restart,
 // never a swap, because the running lanes hold the loaded module.
 func TestPluginsAreInTheReloadBaseline(t *testing.T) {

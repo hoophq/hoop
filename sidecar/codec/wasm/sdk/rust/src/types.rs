@@ -252,6 +252,23 @@ pub enum Capability {
     Rewrite,
     Credential,
     Content,
+    /// The codec presents the lane's upstream credential. Needs `Filter`.
+    #[serde(rename = "upstream_credential")]
+    UpstreamCredential,
+}
+
+/// The lane's upstream credential, as `Codec::upstream_credential` receives
+/// it. `Debug` prints the user and never the password.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct UpstreamCredential {
+    pub user: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for UpstreamCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpstreamCredential").field("user", &self.user).field("password", &"***").finish()
+    }
 }
 
 /// The host lexer dialect `analyze_sql` and `split_sql` run with.

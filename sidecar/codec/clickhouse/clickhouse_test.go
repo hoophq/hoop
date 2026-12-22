@@ -110,6 +110,31 @@ func TestTerminatingLanePassthroughUserReportsNoCredential(t *testing.T) {
 	}
 }
 
+// On a lane with an owner the session is the owner's before the Hello
+// arrives. The login the codec terminates does not rename it, and the
+// trail keeps the user the client typed beside the upstream user.
+func TestTerminatingLaneKeepsTheOwnersSession(t *testing.T) {
+	sess := session.New(inspect.ClickHouse, session.Identity{Subject: "alice@acme.com", PeerAddr: "10.0.0.1:1"})
+	g, err := gate.New(sess, gate.Config{
+		Protocol: inspect.ClickHouse,
+		CodecFactory: func() inspect.Codec {
+			return clickhouse.NewWithOptions(clickhouse.Options{Authenticate: authenticator})
+		},
+	})
+	if err != nil {
+		t.Fatalf("gate.New: %v", err)
+	}
+	d := g.Request(context.Background(), hello("default", "anything"))
+	if !d.Allowed || !bytes.Equal(d.Payload, hello("svc", "s")) {
+		t.Fatalf("decision = %+v", d)
+	}
+	got := g.Session()
+	want := map[string]string{"upstream_user": "svc", "login_user": "default"}
+	if got.Identity.Subject != "alice@acme.com" || !maps.Equal(got.Metadata, want) {
+		t.Fatalf("session after login = %+v %v, want the owner and %v", got.Identity, got.Metadata, want)
+	}
+}
+
 // A refused Hello reaches the gate as a swap refusal: nothing is
 // forwarded, the audit row names the login user, never the password.
 func TestTerminatingLaneRefusalReachesTheGate(t *testing.T) {
