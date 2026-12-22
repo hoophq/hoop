@@ -576,10 +576,20 @@ var sandboxGitHubMutations = []string{
 
 // sandboxRepoPushRule lets git push to the cloned repository only, and gh use
 // the REST API of that repository, GraphQL reads and sandboxGitHubMutations.
+// A person merges and approves. OpenShell does not see whether a review
+// approves, so it refuses every write to a review.
 func sandboxRepoPushRule(r *sandboxRepo) types.NetworkPolicyRule {
 	repo := "/" + r.Slug() + ".git"
 	allow := func(method, path string) types.L7Rule {
 		return types.L7Rule{Allow: &types.L7Allow{Method: method, Path: path}}
+	}
+	api := "/repos/" + r.Slug()
+	deny := []types.L7DenyRule{
+		{Method: "*", Path: api + "/pulls/*/merge*"}, // merge and merge-async
+		{Method: "*", Path: api + "/merges"},
+	}
+	for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+		deny = append(deny, types.L7DenyRule{Method: method, Path: api + "/pulls/*/reviews*"}, types.L7DenyRule{Method: method, Path: api + "/pulls/*/reviews*/**"})
 	}
 	return types.NetworkPolicyRule{
 		Name: sandboxPushRuleName,
@@ -588,8 +598,8 @@ func sandboxRepoPushRule(r *sandboxRepo) types.NetworkPolicyRule {
 				allow("GET", repo+"/info/refs*"), allow("POST", repo+"/git-upload-pack"), allow("POST", repo+"/git-receive-pack"),
 			}},
 			{Host: "api.github.com", Port: 443, Protocol: "rest", Enforcement: types.NetworkEnforcementModeEnforce, Rules: []types.L7Rule{
-				allow("*", "/repos/"+r.Slug()+"/**"),
-			}},
+				allow("*", api+"/**"),
+			}, DenyRules: deny},
 			{Host: "api.github.com", Port: 443, Path: "/graphql", Protocol: "graphql", Enforcement: types.NetworkEnforcementModeEnforce,
 				// A pull request body of GitHub's maximum size is over OpenShell's 64 KiB default.
 				GraphqlMaxBodyBytes: 512 << 10,

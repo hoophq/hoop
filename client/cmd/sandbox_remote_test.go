@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -311,6 +312,13 @@ func TestSandboxPushRuleLimitsGraphQL(t *testing.T) {
 		t.Error("a sandbox without a push rule counts as outdated")
 	}
 	for name, change := range map[string]func(*types.NetworkPolicyRule){
+		"no deny rules": func(rule *types.NetworkPolicyRule) { rule.Endpoints[1].DenyRules = nil },
+		"one deny rule less": func(rule *types.NetworkPolicyRule) {
+			rule.Endpoints[1].DenyRules = rule.Endpoints[1].DenyRules[1:]
+		},
+		"a deny rule for some queries only": func(rule *types.NetworkPolicyRule) {
+			rule.Endpoints[1].DenyRules[0].Query = map[string]types.L7QueryMatcher{"a": {Glob: "b"}}
+		},
 		"rule of the first version": func(rule *types.NetworkPolicyRule) {
 			rule.Endpoints = rule.Endpoints[:2]
 			rule.Endpoints[1].Rules = append(rule.Endpoints[1].Rules, types.L7Rule{Allow: &types.L7Allow{Method: "POST", Path: "/graphql"}})
@@ -335,6 +343,44 @@ func TestSandboxPushRuleLimitsGraphQL(t *testing.T) {
 		change(&changed)
 		if !sandboxPushRuleOutdated(policy(changed), r) {
 			t.Errorf("%s: the check accepts the rule", name)
+		}
+	}
+}
+
+func TestSandboxPushRuleRefusesMergeAndReview(t *testing.T) {
+	api := sandboxRepoPushRule(&sandboxRepo{Owner: "hoophq", Name: "hoop"}).Endpoints[1]
+	// The same match as OpenShell: "*" stays inside one path segment.
+	matches := func(pattern, path string) bool {
+		re := strings.ReplaceAll(regexp.QuoteMeta(pattern), `\*\*`, ".*")
+		return regexp.MustCompile("^" + strings.ReplaceAll(re, `\*`, "[^/]*") + "$").MatchString(path)
+	}
+	for _, tt := range []struct {
+		method, path string
+		refused      bool
+	}{
+		{"PUT", "/pulls/1/merge", true},
+		{"POST", "/pulls/1/merge", true}, // with X-HTTP-Method-Override
+		{"PUT", "/pulls/1/merge-async", true},
+		{"POST", "/merges", true},
+		{"POST", "/pulls/1/reviews", true},
+		{"PUT", "/pulls/1/reviews/2", true},
+		{"PATCH", "/pulls/1/reviews/2", true},
+		{"DELETE", "/pulls/1/reviews/2", true},
+		{"POST", "/pulls/1/reviews/2/events", true},
+		{"PUT", "/pulls/1/reviews/2/dismissals", true},
+		{"GET", "/pulls/1/reviews", false},
+		{"GET", "/pulls/1/reviews/2/comments", false},
+		{"POST", "/pulls", false},
+		{"PATCH", "/pulls/1", false},
+		{"POST", "/pulls/1/comments", false},
+		{"POST", "/pulls/1/requested_reviewers", false},
+		{"POST", "/issues/1/comments", false},
+	} {
+		got := slices.ContainsFunc(api.DenyRules, func(d types.L7DenyRule) bool {
+			return (d.Method == "*" || d.Method == tt.method) && matches(d.Path, "/repos/hoophq/hoop"+tt.path)
+		})
+		if got != tt.refused {
+			t.Errorf("%s %s refused = %v, want %v", tt.method, tt.path, got, tt.refused)
 		}
 	}
 }

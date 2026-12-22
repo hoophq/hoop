@@ -107,10 +107,12 @@ GitHub gives the token the same permissions on each selected repository. The san
 
 | On | The agent can |
 |---|---|
-| The sandbox's own repository | Read, `git push`, and use its whole REST API, which includes merging a pull request if the token may |
+| The sandbox's own repository | Read, `git push`, and use its REST API, except to merge a pull request or a branch, or to write a review |
 | Every other repository of the token | Read, and these pull request writes: open, edit, close, reopen, mark as draft or ready, request reviewers, assign, label, comment and edit a comment. The comment, assign and label writes also work on issues |
 
-The second row exists because `gh pr` uses GraphQL, and OpenShell sees the name of a GraphQL write but not its repository. All other GraphQL writes are refused, on the sandbox's own repository too. So `gh pr merge`, `gh pr review`, `gh pr revert`, `gh pr update-branch`, `gh issue create` and `--project` do not work. For the sandbox's own repository, use `gh api` with the REST path instead, for example `gh api repos/<owner>/<repository>/issues -f title=...`.
+A person merges and approves. OpenShell does not see whether a review approves or only comments, so every write to a review is refused; comments on a pull request and on its lines work. `git push` can still change the default branch: protect that branch on GitHub.
+
+The second row of the table exists because `gh pr` uses GraphQL, and OpenShell sees the name of a GraphQL write but not its repository. All other GraphQL writes are refused, on the sandbox's own repository too. So `gh pr merge`, `gh pr review`, `gh pr revert`, `gh pr update-branch`, `gh issue create` and `--project` do not work. For the other writes on the sandbox's own repository, use `gh api` with the REST path, for example `gh api repos/<owner>/<repository>/issues -f title=...`.
 
 A sandbox keeps the rules it was made with. `hoop sandbox run` says when they are older than your hoop. To get the current ones, push or fetch the work, run `hoop sandbox delete`, then `hoop sandbox run` again.
 
@@ -282,7 +284,7 @@ hoop sandbox host init --profiles /etc/hoop-sandbox/profiles.yaml
 
 ## Security model
 
-- Push: each sandbox gets a rule that allows `git push` and the `gh` REST API for its own repository only. GraphQL allows reads and a fixed list of pull request writes, which work on every repository of the token, see [GitHub token](#github-token). Without a token, the rule allows only a credential-free clone of that repository.
+- Push: each sandbox gets a rule that allows `git push` and the `gh` REST API for its own repository only, without merges and reviews. GraphQL allows reads and a fixed list of pull request writes, which work on every repository of the token, see [GitHub token](#github-token). Without a token, the rule allows only a credential-free clone of that repository.
 - Packages: node, python3, go and bun in the image may GET from registry.npmjs.org, pypi.org, files.pythonhosted.org, proxy.golang.org and sum.golang.org. No other method, binary or host.
 - Databases: the sidecar listens on loopback. A sandbox reaches a listener only through the OpenShell rule that hoop adds when it creates the sandbox, from the protocol's client binary only (for example `psql`). The agent cannot change its own policy. Every enrolled developer's sandbox reaches every listener; per-sandbox limits need client identity.
 - Developer access: a client certificate per developer, valid one year. The host accepts only the last certificate it signed for each enrolled name.
