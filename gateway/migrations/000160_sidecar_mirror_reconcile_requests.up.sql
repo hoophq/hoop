@@ -9,7 +9,8 @@ SET search_path TO private;
 -- sidecar write path keeps the mirrors in step.
 --
 -- A migration that changes what services.ProjectListeners renders for a stored
--- listener inserts a row (TestAProjectionChangeShipsWithAReconcileMigration).
+-- listener inserts a row whose reason ends with "projection <digest>"
+-- (TestAProjectionChangeShipsWithAReconcileMigration).
 -- To run it by hand, as after a rollback to a gateway that does not write
 -- mirrors or after a bulk SQL load, insert a row and restart the gateway:
 --   INSERT INTO private.sidecar_mirror_reconcile_requests (reason) VALUES ('manual');
@@ -25,6 +26,6 @@ CREATE TABLE IF NOT EXISTS sidecar_mirror_reconcile_requests (
 -- without beta.sidecar_listeners), and any mirror that fell behind since the
 -- last startup.
 INSERT INTO sidecar_mirror_reconcile_requests (reason)
-VALUES ('000160: the listeners 000129 left out, and drift before the startup reconcile was removed');
+VALUES ('000160: the listeners 000129 left out, and drift before the startup reconcile was removed; projection 1179b7fba1c5e77169b6eacf41d416a07231c98007015e1b378f4bdbc6ee073f');
 
 COMMIT;
