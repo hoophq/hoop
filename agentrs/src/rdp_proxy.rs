@@ -704,6 +704,11 @@ fn forced_performance_flags() -> ironrdp_pdu::rdp::client_info::PerformanceFlags
         | PerformanceFlags::DISABLE_THEMING
 }
 
+/// Client PDUs a relay allows before the Client Info PDU: Erect Domain,
+/// Attach User, and one Channel Join per channel (user, I/O, message and up to
+/// 31 static channels; MS-RDPBCGR 1.3.1.1).
+const MAX_CLIENT_PDUS_BEFORE_INFO: usize = 36;
+
 /// Unguarded sessions only (see [`intercept_guarded_client_info`]). Relays
 /// post-CredSSP PDUs from client to server, pumping server→client traffic for
 /// pacing, until the client's Client Info PDU is seen. That PDU is patched to
@@ -732,12 +737,9 @@ where
     C: AsyncWrite + AsyncRead + Unpin + Send + Sync,
     S: AsyncWrite + AsyncRead + Unpin + Send + Sync,
 {
-    // Bound the search: the Client Info PDU arrives a handful of PDUs after the
-    // MCS connect (erect domain, attach user, channel joins). If we somehow do
-    // not see it within a sane number of client PDUs, give up and let
+    // Bound the search: the Client Info PDU follows the MCS connect sequence.
+    // If we somehow do not see it within that sequence, give up and let
     // transparent forwarding take over rather than buffering indefinitely.
-    const MAX_CLIENT_PDUS_BEFORE_INFO: usize = 32;
-
     let mut seen = 0usize;
     loop {
         tokio::select! {
@@ -849,7 +851,6 @@ where
     C: AsyncWrite + AsyncRead + Unpin + Send + Sync,
     S: AsyncWrite + AsyncRead + Unpin + Send + Sync,
 {
-    const MAX_CLIENT_PDUS_BEFORE_INFO: usize = 32;
     // Attach User Confirm plus one Channel Join Confirm per channel: at most
     // 31 static channels, the user, I/O and message channels.
     const MAX_SERVER_PDUS_BEFORE_INFO: usize = 35;
@@ -1272,7 +1273,7 @@ mod perf_flags_tests {
 
     /// Builds a wire frame (`X224(SendDataRequest{ ClientInfoPdu })`) carrying a
     /// Client Info PDU with the given starting performance flags.
-    fn client_info_frame(start: PerformanceFlags) -> Vec<u8> {
+    pub(super) fn client_info_frame(start: PerformanceFlags) -> Vec<u8> {
         client_info_frame_with_trailer(start, &[])
     }
 
@@ -1925,5 +1926,57 @@ mod capability_intercept_tests {
                 "byte 7 = {last:#04x}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn client_info_after_31_static_channels_is_reached() {
+        // User, I/O, message and 31 static channels.
+        let channels = 1007..1007 + 34u16;
+        let joins = channels.clone().map(|channel_id| {
+            mcs_frame(mcs::McsMessage::ChannelJoinRequest(
+                mcs::ChannelJoinRequest {
+                    initiator_id: 1007,
+                    channel_id,
+                },
+            ))
+        });
+        let confirms = channels.map(|channel_id| {
+            mcs_frame(mcs::McsMessage::ChannelJoinConfirm(
+                mcs::ChannelJoinConfirm {
+                    result: 0,
+                    initiator_id: 1007,
+                    requested_channel_id: channel_id,
+                    channel_id,
+                },
+            ))
+        });
+        let client_info = perf_flags_tests::client_info_frame(
+            ironrdp_pdu::rdp::client_info::PerformanceFlags::empty(),
+        );
+        let client_sent = [client_domain_setup()]
+            .into_iter()
+            .chain(joins)
+            .chain([client_info])
+            .collect::<Vec<_>>()
+            .concat();
+        let server_sent = [attach_user_confirm()]
+            .into_iter()
+            .chain(confirms)
+            .collect::<Vec<_>>()
+            .concat();
+        let mut w = wire();
+        w.client_peer.write_all(&client_sent).await.unwrap();
+        w.server_peer.write_all(&server_sent).await.unwrap();
+
+        within(intercept_guarded_client_info(
+            &mut w.client,
+            &mut w.server,
+            IO_CHANNEL_ID,
+        ))
+        .await
+        .expect("the longest MCS connect sequence must reach the Client Info PDU");
+
+        drop(w.client);
+        assert_eq!(relayed(w.client_peer).await, server_sent);
     }
 }
