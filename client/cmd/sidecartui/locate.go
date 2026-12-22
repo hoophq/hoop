@@ -97,7 +97,13 @@ func problemLine(text []byte, yamlText bool, msg string, err error) int {
 			// A decode error names the line of the node itself.
 			return n
 		}
-		return max(n, syntaxLine(text))
+		s := syntaxLine(text)
+		if s > 0 && n > s && noContent(text, n) {
+			// yaml.v3 can name the line after the end of a block, a
+			// comment or a blank line, which holds nothing to fix.
+			return s
+		}
+		return max(n, s)
 	}
 	if !yamlText {
 		// The offsets count bytes of this text only when the file is
@@ -180,56 +186,74 @@ func syntaxLine(text []byte) int {
 	return tk.Position.Line
 }
 
-// unclosedFlow is the [ or { nearest before tk that nothing in the text
-// closes, nil when there is none. A list left open fails at the token after
-// it, often on the next line; the line to fix is the one that opens it. A
-// list that is closed later failed inside, at tk. A ] or } closes the
-// nearest open bracket of its own kind, so the } of a map does not close a
-// list left open inside it.
+// unclosedFlow is the [ or { that tk is inside and that the text leaves
+// open, nil when there is none. A list left open fails at the token after
+// it, often on a later line; the line to fix is the one that opens it. A
+// list that is closed later failed inside, at tk.
+//
+// The first ] or } after the bracket, at its own depth, decides. Of the
+// same kind, it closes the bracket. Of the other kind it is one of two
+// mistakes the text cannot tell apart: this bracket's closer is missing, or
+// that one is in the wrong place. When the bracket is on the line parsing
+// stopped at, or the line before, and a bracket around it is of the
+// closer's kind, the bracket is the line; otherwise the line parsing
+// stopped at is.
 func unclosedFlow(tk *goccytoken.Token) *goccytoken.Token {
-	first := tk
-	for first.Prev != nil {
-		first = first.Prev
+	open := enclosing(tk)
+	if len(open) == 0 {
+		return nil
 	}
-	type opener struct {
-		t      *goccytoken.Token
-		before bool
-	}
-	var open []opener
-	var found *goccytoken.Token
-	leftOpen := func(o opener) {
-		if o.before && (found == nil || o.t.Position.Offset > found.Position.Offset) {
-			found = o.t
-		}
-	}
-	before := true
-	for t := first; t != nil; t = t.Next {
-		if t == tk {
-			before = false
-		}
-		switch t.Type {
-		case goccytoken.SequenceStartType, goccytoken.MappingStartType:
-			open = append(open, opener{t, before})
-		case goccytoken.SequenceEndType, goccytoken.MappingEndType:
-			kind := goccytoken.SequenceStartType
-			if t.Type == goccytoken.MappingEndType {
-				kind = goccytoken.MappingStartType
+	o := open[0]
+	depth := 0
+	for t := o.Next; t != nil; t = t.Next {
+		switch {
+		case isFlowStart(t):
+			depth++
+		case isFlowEnd(t) && depth > 0:
+			depth--
+		case isFlowEnd(t):
+			if closes(t, o) || o.Position.Line < tk.Position.Line-1 {
+				return nil
 			}
-			for i := len(open) - 1; i >= 0; i-- {
-				if open[i].t.Type == kind {
-					for _, o := range open[i+1:] {
-						leftOpen(o)
-					}
-					open = open[:i]
-					break
+			for _, outer := range enclosing(o) {
+				if closes(t, outer) {
+					return o
 				}
 			}
+			return nil
 		}
 	}
-	for _, o := range open {
-		leftOpen(o)
+	return o
+}
+
+// enclosing is the brackets open at tk, nearest first.
+func enclosing(tk *goccytoken.Token) []*goccytoken.Token {
+	var open []*goccytoken.Token
+	depth := 0
+	for t := tk.Prev; t != nil; t = t.Prev {
+		switch {
+		case isFlowEnd(t):
+			depth++
+		case isFlowStart(t) && depth > 0:
+			depth--
+		case isFlowStart(t):
+			open = append(open, t)
+		}
 	}
-	return found
+	return open
+}
+
+func isFlowStart(t *goccytoken.Token) bool {
+	return t.Type == goccytoken.SequenceStartType || t.Type == goccytoken.MappingStartType
+}
+
+func isFlowEnd(t *goccytoken.Token) bool {
+	return t.Type == goccytoken.SequenceEndType || t.Type == goccytoken.MappingEndType
+}
+
+// closes is whether end is the closer of start's kind.
+func closes(end, start *goccytoken.Token) bool {
+	return (start.Type == goccytoken.SequenceStartType) == (end.Type == goccytoken.SequenceEndType)
 }
 
 // aliasLine is the line of the first alias *name, 0 when no alias is named
@@ -242,6 +266,16 @@ func aliasLine(text []byte, name string) int {
 		}
 	}
 	return 0
+}
+
+// noContent is whether line n of text is blank or only a comment.
+func noContent(text []byte, n int) bool {
+	lines := strings.Split(string(text), "\n")
+	if n < 1 || n > len(lines) {
+		return true
+	}
+	l := strings.TrimSpace(lines[n-1])
+	return l == "" || strings.HasPrefix(l, "#")
 }
 
 // lineAt is the line, counted from 1, that holds byte off of text.

@@ -57,6 +57,9 @@ func TestProblemsPointAtTheLineToFix(t *testing.T) {
 			"listen: {a: 1,\n      b: [\"x\", \"y\",\n      c: 2}", 1), 6, ""},
 		{"a map left open inside a list on lines of its own", strings.Replace(twoListeners, "listen: 127.0.0.1:18080",
 			"listen: [\n      {a: 1, b: 2,\n      c\n    ]", 1), 6, ""},
+		{"a stray { inside a map on lines of its own", strings.Replace(twoListeners, "listen: 127.0.0.1:18080",
+			"listen: {a: 1,\n      b{: 2}", 1), 6, ""},
+		{"a list on line 1 left open before a comment", "x-a: [\n  {a: 1},\n  {b: 2}\n# the listeners\n" + twoListeners, 1, ""},
 		{"a bad key inside a map on lines of its own", strings.Replace(twoListeners, "listen: 127.0.0.1:18080",
 			"listen: {\n      a: 1,\n      : bad\n    }", 1), 7, ""},
 	} {
