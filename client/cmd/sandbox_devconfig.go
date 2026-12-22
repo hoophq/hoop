@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 // sandboxSettingsKeys are the settings.json keys copied to a sandbox. It is an
@@ -86,6 +87,12 @@ var sandboxSecretFile = regexp.MustCompile(`(?i)(^\.env|\.env$|\.pem$|\.key$|\.p
 var (
 	sandboxSourceFile = regexp.MustCompile(`(?i)\.([cm]?[jt]sx?|py|go|rs|rb|java|s?css|html)$`)
 	sandboxTopicName  = regexp.MustCompile(`(?i)credentials|token`)
+	// sandboxTokenPage matches a page in a skill that has "token" in its name.
+	// Most are about a subject, such as design tokens, but one can be a list of
+	// tokens, so its text gets a stricter scan.
+	sandboxTokenPage = regexp.MustCompile(`(?i)^skills/[^/]+/(.*/)?[^/]*token[^/]*\.md$`)
+	sandboxLongRun   = regexp.MustCompile(`[A-Za-z0-9_+/=]{20,}`)
+	sandboxPageURL   = regexp.MustCompile(`https?://[^\s)>"'` + "`" + `]+`)
 )
 
 // isSandboxSecretFile judges the file at label by its name. The scan of its
@@ -94,8 +101,22 @@ func isSandboxSecretFile(label string) bool {
 	name := path.Base(filepath.ToSlash(label))
 	if sandboxSourceFile.MatchString(name) || strings.HasPrefix(label, "plugins/") && strings.EqualFold(path.Ext(name), ".md") {
 		name = sandboxTopicName.ReplaceAllString(name, "")
+	} else if sandboxTokenPage.MatchString(label) {
+		name = strings.ReplaceAll(strings.ToLower(name), "token", "")
 	}
 	return sandboxSecretFile.MatchString(name)
+}
+
+// listsTokens reports a page about tokens that holds a long run of letters and
+// digits, which can be a token of an unknown format.
+func listsTokens(label string, raw []byte) bool {
+	if !sandboxTokenPage.MatchString(label) {
+		return false
+	}
+	runs := sandboxLongRun.FindAll(sandboxPageURL.ReplaceAll(raw, nil), -1)
+	return slices.ContainsFunc(runs, func(run []byte) bool {
+		return bytes.ContainsAny(run, "0123456789") && bytes.ContainsFunc(run, unicode.IsLetter)
+	})
 }
 
 // sandboxSecretText matches a literal credential inside a file: known token
@@ -602,7 +623,7 @@ func copySandboxConfigTree(src, dst, label string) (int, []string, error) {
 			switch {
 			case err != nil:
 				it.err = err
-			case holdsSecretText(raw) || definesMCPServers(it.path, raw):
+			case holdsSecretText(raw) || definesMCPServers(it.path, raw) || listsTokens(it.rel, raw):
 				it.skip = "(may hold a secret)"
 			default:
 				it.err = os.WriteFile(it.dst, raw, it.mode)
