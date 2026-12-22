@@ -110,8 +110,10 @@ func mirrorsInSync(sc *models.Sidecar, stored []models.SidecarMirrorState) bool 
 }
 
 // ReconcileAllSidecarListenerConnections runs the reconcile for every org. It
-// logs each sidecar it cannot mirror and goes on. It returns an error when it
-// cannot read the orgs, or the sidecars of an org, after it ran the others.
+// logs each sidecar it cannot mirror and goes on. It returns an error, after it
+// ran the others, when it cannot read the orgs or the sidecars of an org, or
+// cannot write a sidecar for a reason that is not the admin's to fix: a run
+// again may pass.
 func ReconcileAllSidecarListenerConnections(db *gorm.DB) error {
 	orgs, err := models.ListAllOrganizations()
 	if err != nil {
@@ -122,12 +124,25 @@ func ReconcileAllSidecarListenerConnections(db *gorm.DB) error {
 		skipped, err := ReconcileSidecarListenerConnections(db, org.ID)
 		for _, e := range skipped {
 			log.With("org", org.ID).Warnf("sidecar mirrors: %v", e)
+			if !adminMustFixSidecarMirror(e) {
+				failed = append(failed, fmt.Errorf("org %s: %w", org.ID, e))
+			}
 		}
 		if err != nil {
 			failed = append(failed, fmt.Errorf("org %s: %w", org.ID, err))
 		}
 	}
 	return errors.Join(failed...)
+}
+
+// adminMustFixSidecarMirror reports whether err is a sidecar no run can mirror
+// until an admin changes it or what holds its names. Any other error, as a
+// deadlock or a dropped connection, may pass on the next run.
+func adminMustFixSidecarMirror(err error) bool {
+	var invalid ErrSidecarListenerInvalid
+	var nameTaken models.ErrSidecarConnectionNameTaken
+	var inUse models.ErrSidecarConnectionInUse
+	return errors.As(err, &invalid) || errors.As(err, &nameTaken) || errors.As(err, &inUse)
 }
 
 // ReconcileRequestedSidecarListenerConnections runs the reconcile once when a
@@ -137,7 +152,8 @@ func ReconcileAllSidecarListenerConnections(db *gorm.DB) error {
 // syncs its mirrors in its own transaction.
 //
 // The gateway runs it at startup, in the background, after it starts serving.
-// A run that cannot read every org keeps the rows, so the next startup runs
+// A run that cannot read every org, or cannot write a sidecar for a reason
+// that is not the admin's to fix, keeps the rows, so the next startup runs
 // again. It logs and never fails.
 func ReconcileRequestedSidecarListenerConnections(db *gorm.DB) {
 	requests, err := models.SidecarMirrorReconcileRequests(db)

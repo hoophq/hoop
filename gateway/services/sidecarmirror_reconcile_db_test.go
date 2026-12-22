@@ -31,3 +31,28 @@ func TestAReconcileRequestCommittedDuringARunStays(t *testing.T) {
 
 	assert.Equal(t, []string{"late"}, reconcileRequestReasons(t))
 }
+
+// A sidecar the run could not write for a reason that is not the admin's to
+// fix, as a deadlock or a dropped connection, keeps the request: the next
+// startup runs it again.
+func TestAReconcileRunThatCouldNotWriteASidecarKeepsTheRequest(t *testing.T) {
+	orgID := startSeatsDB(t)
+	sc := seatsSidecar(t, orgID, "flaky", "appdb")
+	require.NoError(t, models.CreateSidecar(models.DB, sc))
+	require.NotEmpty(t, reconcileRequestReasons(t), "the migrations ask for a run")
+	exec := func(q string, args ...any) { require.NoError(t, models.DB.Exec(q, args...).Error) }
+	exec(`CREATE FUNCTION private.fail_mirror_write() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'injected write failure'; END $$`)
+	exec(`CREATE TRIGGER fail_mirror_write BEFORE INSERT ON private.connections FOR EACH ROW
+		WHEN (NEW.sidecar_id IS NOT NULL) EXECUTE FUNCTION private.fail_mirror_write()`)
+
+	require.Error(t, ReconcileAllSidecarListenerConnections(models.DB))
+	ReconcileRequestedSidecarListenerConnections(models.DB)
+	assert.NotEmpty(t, reconcileRequestReasons(t), "a run that could not write a sidecar keeps the request")
+	assert.Empty(t, upgradeMirrors(t, orgID))
+
+	exec(`DROP TRIGGER fail_mirror_write ON private.connections`)
+	ReconcileRequestedSidecarListenerConnections(models.DB)
+	assert.Empty(t, reconcileRequestReasons(t))
+	assert.Equal(t, map[string]string{"flaky/appdb": "flaky-appdb database/postgres res=database/postgres"}, upgradeMirrors(t, orgID))
+}
