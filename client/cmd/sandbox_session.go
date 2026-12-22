@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	openshell "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
@@ -118,13 +117,14 @@ rm -rf "$in"
 
 // sandboxStatusScript prints the repository state the CLI reports after a
 // detach: branch, short HEAD, commits ahead of upstream (-1 without one),
-// changed files.
+// changed files, the last 50 commits.
 const sandboxStatusScript = `cd "$HOOP_WORKDIR" 2>/dev/null || exit 0
 b=$(git rev-parse --abbrev-ref HEAD)
 h=$(git rev-parse --short HEAD)
 u=$(git rev-list --count '@{u}..HEAD' 2>/dev/null || echo -1)
 d=$(git status --porcelain | wc -l)
-echo "$b $h $u $d"`
+l=$(git log -50 --first-parent --abbrev=12 --format=%h | tr '\n' ,)
+echo "$b $h $u $d ${l%,}"`
 
 type sandboxRunTarget struct {
 	agent     sandboxAgentSpec
@@ -167,7 +167,7 @@ func runSandboxRepoSession(ctx context.Context, cmd *cobra.Command, client *open
 	mergeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if sb, err := client.Sandboxes().Get(mergeCtx, workspace, name); err == nil && work.Known {
-		if m := checkSandboxMerged(mergeCtx, sb, work); m != nil {
+		if m := checkSandboxMerged(mergeCtx, sb, func() sandboxWork { return work }); m != nil {
 			fmt.Fprintln(out)
 			m.write(out, sb)
 		}
@@ -915,18 +915,6 @@ func sandboxHostHasGitHub(ctx context.Context, client *openshell.Client, workspa
 		}
 	}
 	return false
-}
-
-// parseSandboxGitStatus reads the output of sandboxStatusScript.
-func parseSandboxGitStatus(res string) (branch, head string, ahead, dirty int, ok bool) {
-	f := strings.Fields(res)
-	if len(f) != 4 || strings.ContainsFunc(res, func(r rune) bool { return !unicode.IsPrint(r) && !unicode.IsSpace(r) }) {
-		return "", "", 0, 0, false
-	}
-	var err1, err2 error
-	ahead, err1 = strconv.Atoi(f[2])
-	dirty, err2 = strconv.Atoi(f[3])
-	return f[0], f[1], ahead, dirty, err1 == nil && err2 == nil
 }
 
 // sandboxPendingWork names the work that only the sandbox holds; empty when

@@ -3,6 +3,7 @@ package cmd
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -26,13 +27,14 @@ import (
 
 const (
 	sandboxIdleDefault = 8 * time.Hour
-	// A model request is logged when it starts and when it ends, so the idle
-	// time must be longer than one answer takes.
+	// Activity is read once a minute, so a much shorter time is not exact.
 	sandboxIdleMin = 5 * time.Minute
 	sandboxIdleOff = "off"
 	// A shorter connection is a status check, for example from
 	// `hoop sandbox list`, and not a person at work.
 	sandboxAttachMin = 30 * time.Second
+	// A model request whose end is missing in the log counts this long.
+	sandboxRequestMax = time.Hour
 
 	sandboxIdleStoppedAnnot = "hoop.dev/idle-stopped" // when, RFC 3339
 	sandboxIdleWorkAnnot    = "hoop.dev/idle-work"    // sandboxStatusScript output before the stop
@@ -146,14 +148,24 @@ func sandboxForwardTarget(buf []byte, workspace string) (name string, done bool)
 		return "", false
 	}
 	size := binary.BigEndian.Uint32(buf[1:5])
-	if buf[0] != 0 || size > sandboxForwardInitMax {
+	if buf[0] > 1 || size > sandboxForwardInitMax {
 		return "", true
 	}
 	if uint64(len(buf)-5) < uint64(size) {
 		return "", false
 	}
+	msg := buf[5 : 5+size]
+	if buf[0] == 1 { // compressed; gRPC clients use gzip
+		z, err := gzip.NewReader(bytes.NewReader(msg))
+		if err != nil {
+			return "", true
+		}
+		if msg, err = io.ReadAll(io.LimitReader(z, sandboxForwardInitMax)); err != nil {
+			return "", true
+		}
+	}
 	m := &openshellv1.TcpForwardFrame{}
-	if err := proto.Unmarshal(buf[5:5+size], m); err != nil || m.GetInit().GetWorkspace() != workspace {
+	if err := proto.Unmarshal(msg, m); err != nil || m.GetInit().GetWorkspace() != workspace {
 		return "", true
 	}
 	return m.GetInit().GetSandbox(), true
@@ -163,14 +175,32 @@ func sandboxForwardTarget(buf []byte, workspace string) (name string, done bool)
 type sandboxAuditTail struct {
 	path   string
 	offset int64
-	last   map[string]time.Time // newest model request by principal
+	file   os.FileInfo
+	last   map[string]time.Time          // newest model request by principal
+	open   map[string]sandboxOpenRequest // by session
+	now    func() time.Time
+}
+
+// sandboxOpenRequest is a model request whose answer has not ended.
+type sandboxOpenRequest struct {
+	principal string
+	since     time.Time
 }
 
 // read returns the newest model request of each sandbox, as "sandbox:<id>".
 func (t *sandboxAuditTail) read() (map[string]time.Time, error) {
 	if t.last == nil {
-		t.last = map[string]time.Time{}
+		t.last, t.open = map[string]time.Time{}, map[string]sandboxOpenRequest{}
 	}
+	defer func() {
+		for id, r := range t.open {
+			if now := t.now(); now.Sub(r.since) < sandboxRequestMax {
+				t.last[r.principal] = now
+			} else {
+				delete(t.open, id)
+			}
+		}
+	}()
 	f, err := os.Open(t.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return t.last, nil // no model request yet
@@ -183,9 +213,10 @@ func (t *sandboxAuditTail) read() (map[string]time.Time, error) {
 	if err != nil {
 		return nil, err
 	}
-	if st.Size() < t.offset {
+	if st.Size() < t.offset || t.file != nil && !os.SameFile(t.file, st) {
 		t.offset = 0 // the log was rotated
 	}
+	t.file = st
 	if _, err := f.Seek(t.offset, io.SeekStart); err != nil {
 		return nil, err
 	}
@@ -200,6 +231,8 @@ func (t *sandboxAuditTail) read() (map[string]time.Time, error) {
 		}
 		t.offset += int64(len(line))
 		var ev struct {
+			Kind      string            `json:"kind"`
+			Session   string            `json:"session_id"`
 			Timestamp time.Time         `json:"timestamp"`
 			Principal string            `json:"principal"`
 			Metadata  map[string]string `json:"metadata"`
@@ -209,6 +242,12 @@ func (t *sandboxAuditTail) read() (map[string]time.Time, error) {
 		}
 		if ev.Timestamp.After(t.last[ev.Principal]) {
 			t.last[ev.Principal] = ev.Timestamp
+		}
+		switch ev.Kind {
+		case "session_start":
+			t.open[ev.Session] = sandboxOpenRequest{ev.Principal, ev.Timestamp}
+		case "session_end":
+			delete(t.open, ev.Session)
 		}
 	}
 }
@@ -368,9 +407,10 @@ func (w *sandboxIdleWatch) check(ctx context.Context, key string, sb *openshell.
 			return fmt.Errorf("clear the idle mark: %w", err)
 		}
 	}
+	now := w.Now()
 	last, seen := w.last[key]
 	if !seen {
-		last = w.Now()
+		last = now
 	}
 	_, attached := w.Attached(sb.Workspace, sb.Name)
 	for _, t := range []time.Time{attached, request} {
@@ -378,21 +418,29 @@ func (w *sandboxIdleWatch) check(ctx context.Context, key string, sb *openshell.
 			last = t
 		}
 	}
+	if last.Before(now) {
+		busy, err := w.Command(ctx, sb.ID)
+		if err != nil {
+			w.last[key] = now
+			return err
+		}
+		if busy {
+			last = now
+		}
+	}
 	w.last[key] = last
-	if w.Now().Sub(last) < after {
-		return nil
-	}
-	busy, err := w.Command(ctx, sb.ID)
-	if err != nil {
-		return err
-	}
-	if busy {
-		w.last[key] = w.Now()
+	if now.Sub(last) < after {
 		return nil
 	}
 	work := w.Work(ctx, sb)
-	if connected, _ := w.Attached(sb.Workspace, sb.Name); connected {
-		return nil // someone came back just now
+	// Reading the work takes a moment, and someone may have come back.
+	connected, attached := w.Attached(sb.Workspace, sb.Name)
+	requests, err := w.Requests()
+	if err != nil {
+		return fmt.Errorf("read the audit log: %w", err)
+	}
+	if connected || attached.After(last) || requests["sandbox:"+sb.ID].After(last) {
+		return nil // the next check counts it
 	}
 	w.last[key] = w.Now() // a stop that fails is tried again after the idle time
 	if err := w.Mark(ctx, sb, w.Now().UTC().Format(time.RFC3339), work); err != nil {
@@ -413,7 +461,7 @@ func runSandboxIdleWatch(ctx context.Context, paths localSandboxPaths, attachmen
 		return
 	}
 	defer client.Close()
-	tail := &sandboxAuditTail{path: paths.AuditLog}
+	tail := &sandboxAuditTail{path: paths.AuditLog, now: time.Now}
 	if st, err := os.Stat(paths.AuditLog); err == nil {
 		tail.offset = st.Size() // the count starts now, so older requests do not matter
 	}
@@ -496,8 +544,11 @@ func sandboxIdleLabel(raw string) string {
 	case d == 0:
 		return sandboxIdleOff
 	}
-	s := strings.TrimSuffix(d.String(), "0s")
-	if strings.HasSuffix(s, "h0m") {
+	s := d.String() // 8h0m0s
+	if d%time.Minute == 0 {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if d%time.Hour == 0 {
 		s = strings.TrimSuffix(s, "0m")
 	}
 	return "after " + s + " without activity"

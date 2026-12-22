@@ -109,11 +109,12 @@ func TestParseSandboxAgentState(t *testing.T) {
 }
 
 func TestSandboxGitStatus(t *testing.T) {
-	branch, head, ahead, dirty, ok := parseSandboxGitStatus("feat abc1234 -1 3\n")
+	w := parseSandboxWork("feat abc1234 -1 3 abc1234,0000001\n")
+	branch, head, ahead, dirty, ok := w.Branch, w.Head, w.Ahead, w.Dirty, w.Known && len(w.Commits) == 2
 	if !ok || branch != "feat" || head != "abc1234" || ahead != -1 || dirty != 3 {
 		t.Fatalf("got %q %q %d %d %v", branch, head, ahead, dirty, ok)
 	}
-	if _, _, _, _, ok := parseSandboxGitStatus("garbage"); ok {
+	if parseSandboxWork("garbage").Known {
 		t.Fatal("garbage parsed")
 	}
 	if got := sandboxPendingWork(-1, 3); got != "never pushed, 3 files not committed" {

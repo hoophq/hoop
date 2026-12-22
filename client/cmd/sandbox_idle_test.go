@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -11,8 +12,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,7 +40,7 @@ func TestParseSandboxIdleStop(t *testing.T) {
 	}
 	for raw, want := range map[string]string{
 		"": "after 8h without activity", "off": "off", "90m": "after 1h30m without activity",
-		"10m": "after 10m without activity", "20h": "after 20h without activity", "x": "invalid, sandboxes keep running",
+		"10m": "after 10m without activity", "5m30s": "after 5m30s without activity", "1h0m10s": "after 1h0m10s without activity", "20h": "after 20h without activity", "x": "invalid, sandboxes keep running",
 	} {
 		if got := sandboxIdleLabel(raw); got != want {
 			t.Errorf("label of %q = %q, want %q", raw, got, want)
@@ -85,8 +86,22 @@ func TestSandboxAttachments(t *testing.T) {
 	now = now.Add(time.Hour)
 	expect("detached", "one", false, ended)
 
+	// A client may compress the message.
+	var z bytes.Buffer
+	zw := gzip.NewWriter(&z)
+	raw, _ := io.ReadAll(frame("dev-a", "one"))
+	_, _ = zw.Write(raw[5 : len(raw)-len("rest")])
+	_ = zw.Close()
+	packed := sandboxTestFrame(z.Bytes())
+	packed[0] = 1
+	body, done = a.track("dev-a", io.NopCloser(bytes.NewReader(packed)))
+	_, _ = io.ReadAll(body)
+	expect("compressed", "one", true, ended)
+	expect("compressed", "two", false, never)
+	done()
+
 	// A connection that hides its sandbox keeps all of its own workspace.
-	for _, b := range []io.ReadCloser{frame("dev-b", "one"), io.NopCloser(strings.NewReader("\x01garbage")), io.NopCloser(strings.NewReader("\x00\xff\xff\xff\xff"))} {
+	for _, b := range []io.ReadCloser{frame("dev-b", "one"), io.NopCloser(strings.NewReader("\x01garbage")), io.NopCloser(strings.NewReader("\x01\x00\x00\x00\x02no")), io.NopCloser(strings.NewReader("\x02\x00\x00\x00\x00")), io.NopCloser(strings.NewReader("\x00\xff\xff\xff\xff"))} {
 		body, done = a.track("dev-a", b)
 		_, _ = io.ReadAll(body)
 		now = now.Add(time.Minute)
@@ -135,7 +150,8 @@ func TestSandboxFrontDoorTracksAttachments(t *testing.T) {
 
 func TestSandboxAuditTail(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "audit.jsonl")
-	tail := &sandboxAuditTail{path: path}
+	now := time.Date(2026, 1, 2, 5, 0, 0, 0, time.UTC)
+	tail := &sandboxAuditTail{path: path, now: func() time.Time { return now }}
 	if got, err := tail.read(); err != nil || len(got) != 0 {
 		t.Fatalf("no log yet: %v, %v", got, err)
 	}
@@ -176,6 +192,22 @@ func TestSandboxAuditTail(t *testing.T) {
 	expect("the rest, and a row without a path", map[string]int{"sandbox:a": 1, "sandbox:b": 4, "sandbox:c": 5})
 	write(os.O_TRUNC, row(6, "a", "/v1/messages"))
 	expect("a rotated log", map[string]int{"sandbox:a": 6, "sandbox:b": 4, "sandbox:c": 5})
+
+	// A long answer counts until it ends; without an end, for an hour.
+	session := func(kind, id string, minute int) string {
+		return fmt.Sprintf(`{"kind":%q,"session_id":%q,"timestamp":"2026-01-02T06:%02d:00Z","principal":"sandbox:%s","metadata":{"http.path":"/v1/messages"}}`+"\n", kind, id, minute, id)
+	}
+	if err := os.Rename(path, path+".1"); err != nil { // rotated, and the new log is longer
+		t.Fatal(err)
+	}
+	write(os.O_APPEND, session("session_start", "d", 0)+session("session_start", "e", 1))
+	now = time.Date(2026, 1, 2, 6, 20, 0, 0, time.UTC)
+	expect("two open requests", map[string]int{"sandbox:a": 6, "sandbox:b": 4, "sandbox:c": 5, "sandbox:d": 20, "sandbox:e": 20})
+	write(os.O_APPEND, session("session_end", "d", 21))
+	now = time.Date(2026, 1, 2, 6, 50, 0, 0, time.UTC)
+	expect("one ended", map[string]int{"sandbox:a": 6, "sandbox:b": 4, "sandbox:c": 5, "sandbox:d": 21, "sandbox:e": 50})
+	now = time.Date(2026, 1, 2, 7, 30, 0, 0, time.UTC)
+	expect("the other has no end", map[string]int{"sandbox:a": 6, "sandbox:b": 4, "sandbox:c": 5, "sandbox:d": 21, "sandbox:e": 50})
 }
 
 func TestSandboxRunsCommand(t *testing.T) {
@@ -215,6 +247,7 @@ type idleHost struct {
 	after      time.Duration
 	sandboxes  map[string]*openshell.Sandbox
 	attached   map[string]bool
+	detached   map[string]time.Time // when the last connection ended
 	requests   map[string]time.Time
 	busy       map[string]bool
 	readErr    error // from Requests
@@ -227,7 +260,7 @@ type idleHost struct {
 func newIdleHost(names ...string) *idleHost {
 	h := &idleHost{
 		now: time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC), after: time.Hour,
-		sandboxes: map[string]*openshell.Sandbox{}, attached: map[string]bool{}, requests: map[string]time.Time{}, busy: map[string]bool{},
+		sandboxes: map[string]*openshell.Sandbox{}, attached: map[string]bool{}, detached: map[string]time.Time{}, requests: map[string]time.Time{}, busy: map[string]bool{},
 	}
 	for _, n := range names {
 		h.sandboxes["dev-a/"+n] = &openshell.Sandbox{ID: "id-" + n, Name: n, Workspace: "dev-a", Annotations: map[string]string{}, Status: types.SandboxStatus{Phase: types.SandboxReady}}
@@ -241,7 +274,7 @@ func newIdleHost(names ...string) *idleHost {
 			if h.attached[name] {
 				return true, h.now
 			}
-			return false, time.Time{}
+			return false, h.detached[name]
 		},
 		Requests: func() (map[string]time.Time, error) { return h.requests, h.readErr },
 		Command:  func(_ context.Context, id string) (bool, error) { return h.busy[id], h.commandErr },
@@ -249,7 +282,7 @@ func newIdleHost(names ...string) *idleHost {
 			if h.onWork != nil {
 				h.onWork()
 			}
-			return "main abc1234 0 2"
+			return "main abc1234 0 2 abc1234def56"
 		},
 		Mark: func(_ context.Context, sb *openshell.Sandbox, stopped, work string) error {
 			sb.Annotations[sandboxIdleStoppedAnnot], sb.Annotations[sandboxIdleWorkAnnot] = stopped, work
@@ -320,6 +353,8 @@ func TestSandboxIdleWatchKeepsAWorkingSandbox(t *testing.T) {
 		"unreadable audit log":      func(h *idleHost) { h.readErr = errors.New("no") },
 		"unreadable process list":   func(h *idleHost) { h.commandErr = errors.New("no") },
 		"attached at the last sec.": func(h *idleHost) { h.onWork = func() { h.attached["box"] = true } },
+		"came and went at the end":  func(h *idleHost) { h.onWork = func() { h.detached["box"] = h.now.Add(time.Second) } },
+		"a request at the end":      func(h *idleHost) { h.onWork = func() { h.requests["sandbox:id-box"] = h.now.Add(time.Second) } },
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newIdleHost("box")
@@ -349,6 +384,35 @@ func TestSandboxIdleWatchKeepsAWorkingSandbox(t *testing.T) {
 	}
 }
 
+func TestSandboxIdleWatchCountsFromTheEndOfACommand(t *testing.T) {
+	h := newIdleHost("box")
+	h.busy["id-box"] = true
+	h.run(t, 50*time.Minute)
+	h.busy["id-box"] = false
+	if got := h.run(t, 59*time.Minute); got != nil {
+		t.Fatalf("stopped less than an hour after the command: %v", got)
+	}
+	if got := h.run(t, 2*time.Minute); len(got) != 2 {
+		t.Errorf("not stopped an hour after the command: %v", got)
+	}
+}
+
+func TestSandboxDeleteWarningUnknownWork(t *testing.T) {
+	sb := &openshell.Sandbox{Name: "box", Labels: map[string]string{sandboxRepoKeyLabelKey: "k"}}
+	for phase, want := range map[types.SandboxPhase]bool{
+		types.SandboxStopped: true, types.SandboxError: true, types.SandboxStarting: true, types.SandboxStopping: true, types.SandboxUnknown: true, types.SandboxDeleting: false,
+	} {
+		sb.Status.Phase = phase
+		if got := sandboxDeleteWarning(t.Context(), nil, sb); (got != "") != want {
+			t.Errorf("%s: %q", phase, got)
+		}
+	}
+	sb.Labels = nil
+	if got := sandboxDeleteWarning(t.Context(), nil, sb); got != "" {
+		t.Errorf("a sandbox without a repository: %q", got)
+	}
+}
+
 func TestMarkSandboxIdleSendsOnlyAnnotations(t *testing.T) {
 	c := &idleConfig{}
 	sb := &openshell.Sandbox{Name: "box", Workspace: "dev-a"}
@@ -375,128 +439,189 @@ func (c *idleConfig) Update(_ context.Context, workspace string, u *types.Config
 	return &types.ConfigUpdateResult{}, nil
 }
 
-func TestFindMergedPullRequest(t *testing.T) {
-	const merged = `{"number":7,"state":"closed","merged_at":"2026-01-03T00:00:00Z","head":{"ref":"feat","sha":"abc1234def"}}`
-	const open = `{"number":9,"state":"open","merged_at":null,"head":{"ref":"feat","sha":"fff"}}`
-	const closed = `{"number":8,"state":"closed","merged_at":null,"head":{"ref":"feat","sha":"eee"}}`
-	const otherBranch = `{"number":6,"state":"closed","merged_at":"2026-01-03T00:00:00Z","head":{"ref":"feat2","sha":"ddd"}}`
-	code, body, calls, query := 200, "", 0, ""
+// fakeGitHub answers the paths in it with 200, and all others with 404.
+type fakeGitHub struct {
+	pages map[string]string // "path?page" to body; the page is left out for 1
+	code  int               // for each path, when set
+	calls []string
+}
+
+func newFakeGitHub(t *testing.T) *fakeGitHub {
+	t.Helper()
+	g := &fakeGitHub{pages: map[string]string{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		query = r.URL.Path + "?" + r.URL.RawQuery
 		if r.Header.Get("Authorization") != "" {
 			t.Error("a token was sent")
 		}
-		w.WriteHeader(code)
+		key := r.URL.Path
+		if h := r.URL.Query().Get("head"); h != "" {
+			key += " " + h
+		}
+		if p := r.URL.Query().Get("page"); p != "" && p != "1" {
+			key += " " + p
+		}
+		g.calls = append(g.calls, key)
+		body, ok := g.pages[key]
+		switch {
+		case g.code != 0:
+			w.WriteHeader(g.code)
+		case !ok:
+			w.WriteHeader(http.StatusNotFound)
+		}
 		_, _ = io.WriteString(w, body)
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	old := sandboxGitHubAPI
 	sandboxGitHubAPI = srv.URL
-	defer func() { sandboxGitHubAPI = old }()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	forget := func() { _ = os.Remove(filepath.Join(home, ".hoop", "sandbox", "merged.json")) }
+	t.Cleanup(func() { sandboxGitHubAPI = old })
+	t.Setenv("HOME", t.TempDir())
+	return g
+}
 
+func (g *fakeGitHub) forget() {
+	g.calls = nil
+	_ = os.Remove(filepath.Join(os.Getenv("HOME"), ".hoop", "sandbox", "github.json"))
+}
+
+func fakePull(number int, state, mergedAt, ref, sha string) string {
+	at := "null"
+	if mergedAt != "" {
+		at = strconv.Quote(mergedAt)
+	}
+	return fmt.Sprintf(`{"number":%d,"state":%q,"merged_at":%s,"head":{"ref":%q,"sha":%q}}`, number, state, at, ref, sha)
+}
+
+const (
+	fakeRepo   = `{"default_branch":"main"}`
+	fakePRHead = "abc1234def5678"
+)
+
+func TestCheckSandboxMerged(t *testing.T) {
+	merged := fakePull(7, "closed", "2026-01-03T00:00:00Z", "feat", fakePRHead)
+	open := fakePull(9, "open", "", "feat", "fff1111222")
+	closed := fakePull(8, "closed", "", "feat", "eee1111222")
+	otherWork := fakePull(6, "closed", "2026-01-03T00:00:00Z", "feat", "ddd1111222")
+	many := strings.Repeat(closed+",", 99) + closed
+	const (
+		before = "2026-01-01T00:00:00Z" // the merge
+		after  = "2026-01-04T00:00:00Z"
+		pushed = "feat abc1234 -1 0 abc1234def56,0000001"
+		hint   = "When you no longer need it:\n  hoop sandbox delete box\n"
+		done   = "Branch feat in box is merged (pull request #7).\n" + hint
+		first  = "/repos/o/r/pulls o:feat"
+		inPR   = "/repos/o/r/pulls/7/commits"
+	)
 	for name, tc := range map[string]struct {
-		code int
-		body string
-		want int
+		pages         map[string]string
+		created, work string
+		branch, head  string // when the sandbox was made; feat and 0000000 if empty
+		want          string
+		unread        bool // the sandbox must not be asked
 	}{
-		"merged":                        {200, "[" + merged + "]", 7},
-		"closed again after the merge":  {200, "[" + closed + "," + merged + "]", 7},
-		"new pull request on the name":  {200, "[" + open + "," + merged + "]", 0},
-		"closed without a merge":        {200, "[" + closed + "]", 0},
-		"no pull request":               {200, "[]", 0},
-		"GitHub ignored the filter":     {200, "[" + otherBranch + "]", 0},
-		"private repository":            {404, `{"message":"Not Found"}`, 0},
-		"rate limit":                    {403, `{"message":"rate limit"}`, 0},
-		"an answer that is not a list":  {200, "<html>", 0},
-		"a list next to an error state": {500, "[" + merged + "]", 0},
+		"all pushed, upstream branch deleted": {pages: map[string]string{first: "[" + merged + "]"}, created: before, work: pushed, want: done},
+		"closed again after the merge":        {pages: map[string]string{first: "[" + closed + "," + merged + "]"}, created: before, work: pushed, want: done},
+		"on the second page":                  {pages: map[string]string{first: "[" + many + "]", first + " 2": "[" + merged + "]"}, created: before, work: pushed, want: done},
+		"holds work": {pages: map[string]string{first: "[" + merged + "]"}, created: before, work: "feat 9999999 -1 2 999999999999,abc1234def56",
+			want: "Branch feat in box is merged (pull request #7).\nIt still holds work that is not pushed: 1 commit not pushed, 2 files not committed.\n" + hint},
+		"new commits are pushed": {pages: map[string]string{first: "[" + merged + "]"}, created: before, work: "feat 9999999 0 0 999999999999,abc1234def56", want: done},
+		"commits made elsewhere followed": {pages: map[string]string{first: "[" + merged + "]", inPR: `[{"sha":"0000001999"},{"sha":"` + fakePRHead + `"}]`},
+			created: before, work: "feat 0000001 0 0 0000001999", want: done},
+		"other work was merged from this branch name": {pages: map[string]string{first: "[" + otherWork + "]", "/repos/o/r/pulls/6/commits": `[{"sha":"ddd1111222"}]`}, created: before, work: pushed},
+		"the second merge is the one": {pages: map[string]string{first: "[" + otherWork + "," + merged + "]", "/repos/o/r/pulls/6/commits": `[{"sha":"ddd1111222"}]`},
+			created: before, work: pushed, want: done},
+		"stopped, made from a pushed commit": {pages: map[string]string{first: "[" + merged + "]", inPR: `[{"sha":"0000000111"}]`}, created: before,
+			want: "Branch feat in box is merged (pull request #7).\nHoop cannot check it for work that is not pushed: start it to look first.\n" + hint},
+		"stopped, nothing shows its work is in": {pages: map[string]string{first: "[" + merged + "]", inPR: `[{"sha":"1111111111"}]`}, created: before},
+		"branch name used again":                {pages: map[string]string{first: "[" + merged + "]"}, created: after, work: "feat 9999999 1 0 999999999999,abc1234def56"},
+		"sandbox of the merged state":           {pages: map[string]string{first: "[" + merged + "]"}, created: after, work: pushed, want: done},
+		"the agent changed branch":              {pages: map[string]string{first: "[" + merged + "]", "/repos/o/r/pulls o:next": "[]"}, created: before, work: "next 9999999 1 0 999999999999,abc1234def56"},
+		"the agent made the branch from main":   {pages: map[string]string{first: "[" + merged + "]"}, created: before, branch: "main", work: pushed, want: done},
+		"the agent stays on main":               {pages: map[string]string{}, created: before, branch: "main", work: "main abc1234 0 0 abc1234def56"},
+		"new pull request on the name":          {pages: map[string]string{first: "[" + open + "," + merged + "]"}, created: before, work: pushed, unread: true},
+		"closed without a merge":                {pages: map[string]string{first: "[" + closed + "]"}, created: before, work: pushed, unread: true},
+		"no pull request":                       {pages: map[string]string{first: "[]"}, created: before, work: pushed, unread: true},
+		"GitHub ignored the filter":             {pages: map[string]string{first: "[" + fakePull(7, "closed", "2026-01-03T00:00:00Z", "feat2", fakePRHead) + "]"}, created: before, work: pushed, unread: true},
+		"an answer that is not a list":          {pages: map[string]string{first: "<html>"}, created: before, work: pushed, unread: true},
+		"private repository, branch from main":  {pages: map[string]string{"/repos/o/r": ""}, created: before, branch: "main", work: pushed, unread: true},
+		"merged into the repository it forks": {pages: map[string]string{
+			"/repos/o/r": `{"default_branch":"main","parent":{"full_name":"up/r"}}`, first: "[]", "/repos/up/r/pulls o:feat": "[" + merged + "]",
+		}, created: before, work: pushed, want: "Branch feat in box is merged (pull request up/r#7).\n" + hint},
+		"open in the repository it forks": {pages: map[string]string{
+			"/repos/o/r": `{"default_branch":"main","parent":{"full_name":"up/r"}}`, first: "[" + merged + "]", "/repos/up/r/pulls o:feat": "[" + open + "]",
+		}, created: before, work: pushed, unread: true},
 	} {
-		forget()
-		code, body = tc.code, tc.body
-		pr := findMergedPullRequest(t.Context(), "o/r", "feat")
-		if got := 0; pr != nil {
-			got = pr.Number
-			if got != tc.want {
-				t.Errorf("%s: got #%d, want #%d", name, got, tc.want)
+		t.Run(name, func(t *testing.T) {
+			g := newFakeGitHub(t)
+			g.pages["/repos/o/r"] = fakeRepo
+			maps.Copy(g.pages, tc.pages)
+			at, err := time.Parse(time.RFC3339, tc.created)
+			if err != nil {
+				t.Fatal(err)
 			}
-		} else if tc.want != 0 {
-			t.Errorf("%s: got nothing, want #%d", name, tc.want)
+			sb := &openshell.Sandbox{Name: "box", CreatedAt: at, Annotations: map[string]string{
+				sandboxRepoAnnotation: "o/r", sandboxBranchAnnot: firstNonEmpty(tc.branch, "feat"), sandboxHeadAnnot: "0000000111",
+			}}
+			read := false
+			var out strings.Builder
+			if m := checkSandboxMerged(t.Context(), sb, func() sandboxWork { read = true; return parseSandboxWork(tc.work) }); m != nil {
+				m.write(&out, sb)
+			}
+			if out.String() != tc.want {
+				t.Errorf("got:\n%s\nwant:\n%s\ncalls: %q", out.String(), tc.want, g.calls)
+			}
+			if read == tc.unread {
+				t.Errorf("sandbox asked: %v", read)
+			}
+		})
+	}
+	g := newFakeGitHub(t)
+	for _, slug := range []string{"", "o/r/../x", "o"} {
+		if checkSandboxMerged(t.Context(), &openshell.Sandbox{Annotations: map[string]string{sandboxRepoAnnotation: slug, sandboxBranchAnnot: "feat"}}, nil) != nil || g.calls != nil {
+			t.Errorf("%q was sent to GitHub", slug)
 		}
 	}
-	if !strings.HasPrefix(query, "/repos/o/r/pulls?") || !strings.Contains(query, "head=o%3Afeat") || !strings.Contains(query, "state=all") {
-		t.Errorf("query = %s", query)
+}
+
+func TestGitHubGetKeepsAnswers(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.pages["/repos/o/r"] = fakeRepo
+	get := func() bool {
+		v, ok := githubGet[githubRepo](t.Context(), "/repos/o/r")
+		return ok && v.DefaultBranch == "main"
 	}
-	calls = 0
-	for _, bad := range [][2]string{{"o/r/../x", "feat"}, {"", "feat"}, {"o/r", ""}, {"o/r", "HEAD"}, {"o/r", "main"}} {
-		if findMergedPullRequest(t.Context(), bad[0], bad[1]) != nil || calls != 0 {
-			t.Errorf("%v was sent to GitHub", bad)
+	for code, want := range map[int]bool{0: true, 403: false, 404: false, 500: false} {
+		g.forget()
+		g.code = code
+		if a, b := get(), get(); a != want || b != want || len(g.calls) != 1 {
+			t.Errorf("status %d: %v then %v with %d calls, want %v with 1", code, a, b, len(g.calls), want)
 		}
 	}
 
-	// A list of the same sandboxes asks once; an answer of no use is not kept.
-	for _, tc := range []struct {
-		code, calls int
-		body        string
-	}{{200, 1, "[" + merged + "]"}, {200, 1, "[]"}, {403, 2, ""}} {
-		forget()
-		calls, code, body = 0, tc.code, tc.body
-		first, second := findMergedPullRequest(t.Context(), "o/r", "feat"), findMergedPullRequest(t.Context(), "o/r", "feat")
-		if calls != tc.calls || !reflect.DeepEqual(first, second) {
-			t.Errorf("%d %s: %d calls, %v then %v", tc.code, tc.body, calls, first, second)
+	// A stop with Ctrl-C, or no time left, says nothing about GitHub.
+	g.forget()
+	g.code = 0
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	late, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	for _, ctx := range []context.Context{canceled, late} {
+		g.forget()
+		if _, ok := githubGet[githubRepo](ctx, "/repos/o/r"); ok || !get() {
+			t.Errorf("a request that was not made was kept: %v", ctx.Err())
 		}
 	}
-	cache := filepath.Join(home, ".hoop", "sandbox", "merged.json")
-	for _, raw := range []string{"null", "{", `{"o/r feat":{"at":"2020-01-01T00:00:00Z","pr":null}}`, `{"o/r feat":{"at":"2999-01-01T00:00:00Z","pr":null}}`} {
-		if err := os.WriteFile(cache, []byte(raw), 0o600); err != nil {
+
+	file := filepath.Join(os.Getenv("HOME"), ".hoop", "sandbox", "github.json")
+	raw, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(raw), `Z","ok":true`) {
+		t.Errorf("the time is not UTC: %s, %v", raw, err)
+	}
+	for _, raw := range []string{"null", "{", `{"/repos/o/r":{"at":"2020-01-01T00:00:00Z","ok":false}}`, `{"/repos/o/r":{"at":"2999-01-01T00:00:00Z","ok":false}}`} {
+		if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		code, body = 200, "["+merged+"]"
-		if findMergedPullRequest(t.Context(), "o/r", "feat") == nil {
+		if !get() {
 			t.Errorf("the saved answer %s was used", raw)
-		}
-	}
-	forget()
-
-	// checkSandboxMerged
-	code, body = 200, "["+merged+"]"
-	box := func(created string, work string) (*openshell.Sandbox, sandboxWork) {
-		at, _ := time.Parse(time.RFC3339, created)
-		return &openshell.Sandbox{Name: "box", CreatedAt: at, Annotations: map[string]string{
-			sandboxRepoAnnotation: "o/r", sandboxBranchAnnot: "feat", sandboxHeadAnnot: "0000",
-		}}, parseSandboxWork(work)
-	}
-	for name, tc := range map[string]struct {
-		created, work string
-		want          string
-	}{
-		"all pushed, upstream branch deleted": {"2026-01-01T00:00:00Z", "feat abc1234 -1 0", `Branch feat in box is merged (pull request #7).
-When you no longer need it:
-  hoop sandbox delete box
-`},
-		"holds work": {"2026-01-01T00:00:00Z", "feat 9999999 1 2", `Branch feat in box is merged (pull request #7).
-It still holds work that is not pushed: 1 commit not pushed, 2 files not committed.
-When you no longer need it:
-  hoop sandbox delete box
-`},
-		"stopped": {"2026-01-01T00:00:00Z", "", `Branch feat in box is merged (pull request #7).
-Hoop cannot check it for work that is not pushed: start it to look first.
-When you no longer need it:
-  hoop sandbox delete box
-`},
-		"branch name used again":      {"2026-01-04T00:00:00Z", "feat 9999999 1 0", ""},
-		"the agent changed branch":    {"2026-01-01T00:00:00Z", "next 9999999 1 0", ""},
-		"sandbox of the merged state": {"2026-01-04T00:00:00Z", "feat abc1234 0 0", "Branch feat in box is merged (pull request #7).\nWhen you no longer need it:\n  hoop sandbox delete box\n"},
-	} {
-		sb, work := box(tc.created, tc.work)
-		var out strings.Builder
-		if m := checkSandboxMerged(t.Context(), sb, work); m != nil {
-			m.write(&out, sb)
-		}
-		if out.String() != tc.want {
-			t.Errorf("%s:\n%s\nwant:\n%s", name, out.String(), tc.want)
 		}
 	}
 }
@@ -508,18 +633,18 @@ func TestSandboxDeleteWarningForAStoppedSandbox(t *testing.T) {
 		t.Errorf("stopped by its developer: %q", got)
 	}
 	sb.Annotations[sandboxIdleStoppedAnnot] = "2026-01-02T04:00:00Z"
-	sb.Annotations[sandboxIdleWorkAnnot] = "main abc1234 0 3"
+	sb.Annotations[sandboxIdleWorkAnnot] = "main abc1234 0 3 abc1234def56"
 	if got := sandboxDeleteWarning(t.Context(), nil, sb); got != "Sandbox box holds work that is not pushed (branch main: 3 files not committed)." {
 		t.Errorf("stopped for being idle: %q", got)
 	}
-	sb.Annotations[sandboxIdleWorkAnnot] = "main abc1234 0 0"
+	sb.Annotations[sandboxIdleWorkAnnot] = "main abc1234 0 0 abc1234def56"
 	if got := sandboxDeleteWarning(t.Context(), nil, sb); got != "" {
 		t.Errorf("all pushed: %q", got)
 	}
 }
 
 func TestParseSandboxGitStatusRefusesControlCharacters(t *testing.T) {
-	if parseSandboxWork("main\x1b[2J abc1234 0 0").Known {
+	if parseSandboxWork("main\x1b[2J abc1234 0 0 abc1234").Known {
 		t.Error("a sandbox can write to the developer's terminal")
 	}
 }
