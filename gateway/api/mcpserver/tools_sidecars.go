@@ -269,8 +269,9 @@ func sidecarsEffectiveConfigHandler(ctx context.Context, _ *mcp.CallToolRequest,
 		body, revision, err := apisidecar.EffectiveDocument(item, license)
 		var missing services.ErrSidecarCapabilityMissing
 		var overCap services.ErrSidecarConfigOverCap
+		var held services.ErrSidecarListenersHeld
 		switch {
-		case errors.As(err, &missing) || errors.As(err, &overCap):
+		case errors.As(err, &missing) || errors.As(err, &overCap) || errors.As(err, &held):
 			out.Refusal = err.Error()
 		case err != nil:
 			return nil, nil, fmt.Errorf("failed composing the sidecar configuration: %w", err)
