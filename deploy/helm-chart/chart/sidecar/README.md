@@ -203,8 +203,8 @@ under `deploy/docker-compose/` binds:
 | `controlPlane.tokenExpirationSeconds` | Lifetime of the projected token under `identity: kubernetes`. Default `3600`. An integer, minimum `600`: the chart refuses to render otherwise. The kubelet rotates it |
 | `spiffe.enabled` | Mount the SPIFFE Workload API socket at `/run/spire/sockets`, for the `spiffe` credential source. Default `false` |
 | `spiffe.socketHostPath` | Reach the socket through a `hostPath` to this directory instead of the `csi.spiffe.io` CSI volume. Empty uses the driver. Refused without `spiffe.enabled` |
-| `credentials.secretMounts` | List of `{name, secretName, mountPath, defaultMode}`: one Secret volume and read-only mount each, for the files a lane's credential pool names. `defaultMode` default `0400`. All three names required; a `name` used twice, by another mount or an `extraVolumes` entry, is refused |
-| `kerberos.ccache.hostPath`, `kerberos.ccache.secretName` | The Kerberos credential cache the `kerberos` credential source reads: a node path or a Secret (mounted `0400`). One of the two, or neither |
+| `credentials.secretMounts` | List of `{name, secretName, mountPath, defaultMode}`: one Secret volume and read-only mount each, for the files a lane's credential pool names. `defaultMode` default `0400`. The chart sets the pod `fsGroup` to 10001 for these mounts, so uid 10001 reads the files, which appear as `0440`; `podSecurityContext.fsGroup` overrides it. All three names required; a `name` used twice, by another mount or an `extraVolumes` entry, is refused |
+| `kerberos.ccache.hostPath`, `kerberos.ccache.secretName` | The Kerberos credential cache the `kerberos` credential source reads: a node path or a Secret (mounted `0400`, read through the same `fsGroup` as `credentials.secretMounts`; a node path gets no `fsGroup`). One of the two, or neither |
 | `kerberos.ccache.mountPath` | Where the cache lands, read-only. Default `/run/krb5` |
 | `analytics.enabled` | Usage analytics to Segment. `false` → `HOOP_SIDECAR_ANALYTICS=off`. Default `true` |
 | `analytics.sidecarId` | Stable install identity → `HOOP_SIDECAR_ID`. Default: the release's full name. Hashed before it is sent |
@@ -399,9 +399,13 @@ ignores `HOOP_SIDECAR_ID`.
 
 Mount secrets holding a credential with `defaultMode: 0400`. Kubernetes writes
 secret files `0644` by default and the relay refuses to read a credential at
-that mode, naming it:
+that mode, naming it. The image runs as uid 10001 and Kubernetes writes the
+file as root, so set `fsGroup`: the file appears as `0440`, which the relay
+reads.
 
 ```yaml
+podSecurityContext:
+  fsGroup: 10001             # uid 10001 reads the file through this group
 extraVolumes:
   - name: vertex-key
     secret:
@@ -498,9 +502,13 @@ config:
             - {when: {context.env: prod}, credential: rw}
 ```
 
-Every entry is mounted read-only at `defaultMode: 0400`; the relay refuses a
-credential file anyone else can read. `extraVolumes` can do the same, but it
-cannot forget the mode this way.
+Every entry is mounted read-only at `defaultMode: 0400`. The image runs as
+uid 10001 and Kubernetes writes Secret files as root, so for these mounts
+and `kerberos.ccache.secretName` the chart sets the pod `fsGroup` to 10001:
+uid 10001 reads the files, which appear as `0440`. Set
+`podSecurityContext.fsGroup` to use another group. The relay refuses a
+credential file that group can write or other can read. `extraVolumes` can
+mount the same Secret, but the chart sets no mode and no `fsGroup` for it.
 
 A pool of more than one credential needs `select.opa: true` and an `opa.url`
 on the lane: without OPA a lane presents one credential.

@@ -391,6 +391,9 @@ type CredentialSourcesConfig struct {
 	// to a build that did not link the module.
 	SPIFFE   *SPIFFESourceConfig   `json:"spiffe,omitempty" cap:"credentials.spiffe"`
 	Kerberos *KerberosSourceConfig `json:"kerberos,omitempty" cap:"credentials.kerberos"`
+	// EnvoySDS is built by the nested sidecar/identity/sds module, under
+	// the same rule.
+	EnvoySDS *EnvoySDSSourceConfig `json:"envoy_sds,omitempty" cap:"credentials.envoy_sds"`
 }
 
 // VaultSourceConfig reads a pool entry's path from HashiCorp Vault at login:
@@ -432,7 +435,7 @@ type GCPSecretManagerSourceConfig struct {
 
 // SecretFilesSourceConfig reads a user and a password from files under Dir,
 // re-read on every login so a rotated secret is picked up without a
-// restart. A password file readable by group or other is refused.
+// restart. A password file group can write or other can read is refused.
 type SecretFilesSourceConfig struct {
 	Dir string `json:"dir,omitempty"`
 }
@@ -462,6 +465,17 @@ type KerberosSourceConfig struct {
 	Cache  string `json:"cache,omitempty"`
 	Keytab string `json:"keytab,omitempty"`
 	Config string `json:"config,omitempty"`
+}
+
+// EnvoySDSSourceConfig reads an Envoy Secret: from the SDS server at Address,
+// or from the file a pool entry names in path.
+type EnvoySDSSourceConfig struct {
+	// Address is the SDS server: unix:///<path>, or tcp://<host>:<port>
+	// over TLS. Empty is valid when every entry names a path.
+	Address string `json:"address,omitempty"`
+	// NodeID is the node the sidecar reports to the server. Empty is
+	// hoop-sidecar.
+	NodeID string `json:"node_id,omitempty"`
 }
 
 // CredentialsConfig is a listener's upstream credential pool and how the
@@ -497,16 +511,23 @@ type CredentialEntry struct {
 	// the secret, default user and password; `user` may name the user
 	// instead. A database engine path (database/creds/<role>) yields a user
 	// Vault creates for this session and revokes when it ends.
+	// envoy_sds: the file-based SDS file the secret is read from, in place
+	// of the server at credentials.envoy_sds.address. user_key and
+	// password_key name keys of generic_secret.secrets, with no default.
 	Path        string `json:"path,omitempty"`
 	UserKey     string `json:"user_key,omitempty"`
 	PasswordKey string `json:"password_key,omitempty"`
 	// gcp_secret_manager: the secret version, as
 	// projects/<p>/secrets/<s>/versions/<v>. The payload is the password
 	// when `user` is set, else a JSON document holding user and password.
+	// envoy_sds: the name of the SDS secret. A tls_certificate is a client
+	// certificate; generic_secret.secret is the password, unless
+	// password_key names one.
 	Secret string `json:"secret,omitempty"`
-	// http: the header this credential is written into, as it is read.
-	// value_file (secret_files) or value_key (vault, gcp_secret_manager)
-	// names the value; header names the field, empty is Authorization.
+	// http, grpc: the header this credential is written into, as it is read.
+	// value_file (secret_files) or value_key (vault, gcp_secret_manager,
+	// envoy_sds) names the value; header names the field, empty is
+	// Authorization. On envoy_sds, header alone writes generic_secret.secret.
 	Header    string `json:"header,omitempty"`
 	ValueFile string `json:"value_file,omitempty"`
 	ValueKey  string `json:"value_key,omitempty"`
@@ -2234,6 +2255,14 @@ func (c *Config) validateLaneAuth(l ListenerConfig, name string) []string {
 			}
 			problems = append(problems, validatePoolEntry(c.Credentials, l, e, name+": "+where)...)
 		}
+
+		// Lane problems, reported once and not per entry.
+		for _, problem := range []string{poolCallerProblem(l), poolCertificateProblem(l)} {
+			if problem != "" {
+				pf("%s", problem)
+			}
+		}
+
 		sel := l.Credentials.Select
 
 		if n := len(l.Credentials.Pool); n > 1 && !sel.OPA {
@@ -2296,7 +2325,7 @@ func validatePoolEntry(sources *CredentialSourcesConfig, l ListenerConfig, e Cre
 		problems = append(problems, where+": "+fmt.Sprintf(format, args...))
 	}
 	p := inspect.Protocol(l.Protocol)
-	perRequest := p == inspect.HTTP || isGRPCTransport(l)
+	perRequest := l.SwapsPerRequest()
 
 	problems = append(problems, validateEntryHeader(l, e, where)...)
 
@@ -2362,6 +2391,15 @@ func validatePoolEntry(sources *CredentialSourcesConfig, l ListenerConfig, e Cre
 		}
 	case SourceGCPSecretManager:
 		if err := ValidateGCPSecretManagerEntry(e); err != nil {
+			pf("%v", err)
+		}
+	case SourceEnvoySDS:
+		var block *EnvoySDSSourceConfig
+		if sources != nil {
+			block = sources.EnvoySDS
+		}
+
+		if err := ValidateEnvoySDSEntry(block, e); err != nil {
 			pf("%v", err)
 		}
 	}

@@ -14,6 +14,9 @@ func TestLaneCredentialsAreRefusedWhereTheyCannotWork(t *testing.T) {
 	const pool = `"credentials":{"pool":[{"name":"ro","source":"secret_files","user":"app","password_file":"ro/password"}],"select":{"rules":[{"credential":"ro"}]}}`
 	const sources = `"credentials":{"secret_files":{"dir":"/run/creds"}},`
 	const vault = `"credentials":{"vault":{"addr":"https://vault","auth":{"type":"kubernetes","role":"r"}}},`
+	const sds = `"credentials":{"envoy_sds":{"address":"unix:///run/sds.sock"}},`
+	const sdsFiles = `"credentials":{"envoy_sds":{}},`
+	const mixed = `"credentials":{"secret_files":{"dir":"/run/creds"},"x509":{}},"opa":{"url":"http://opa:8181/v1/data/hoop"},`
 	for _, tc := range []struct{ name, top, listener, want string }{
 		{"identity key", sources, `"protocol":"postgres","identity":{"type":"none"},` + pool,
 			`unknown field "identity"`},
@@ -26,7 +29,7 @@ func TestLaneCredentialsAreRefusedWhereTheyCannotWork(t *testing.T) {
 		{"empty pool", sources, `"protocol":"postgres","credentials":{"pool":[],"select":{"opa":true}}`,
 			"credentials.pool is empty"},
 		{"unknown source", sources, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"consul"}],"select":{"rules":[{"credential":"a"}]}}`,
-			`source "consul" is not secret_files, gcp_impersonation, x509, vault, gcp_secret_manager, spiffe or kerberos`},
+			`source "consul" is not secret_files, gcp_impersonation, x509, vault, gcp_secret_manager, spiffe, kerberos or envoy_sds`},
 		{"vault without addr", `"credentials":{"vault":{"auth":{"type":"kubernetes","role":"r"}}},`, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"vault","path":"secret/data/x"}],"select":{"rules":[{"credential":"a"}]}}`,
 			"credentials.vault: addr is required"},
 		{"vault dynamic path on http", vault, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"vault","path":"database/creds/x"}],"select":{"rules":[{"credential":"a"}]}}`,
@@ -66,19 +69,31 @@ func TestLaneCredentialsAreRefusedWhereTheyCannotWork(t *testing.T) {
 		{"x509 on grpc", `"credentials":{"x509":{}},`, `"protocol":"grpc","credentials":{"pool":[{"name":"a","source":"x509","cert_file":"c","key_file":"k"}],"select":{"rules":[{"credential":"a"}]}}`,
 			"a certificate is offered per connection"},
 		{"value_file on postgres", sources, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"secret_files","value_file":"k"}],"select":{"rules":[{"credential":"a"}]}}`,
-			`header, value_file and value_key write a header on an http listener, not "postgres"`},
+			`header, value_file and value_key write a header on an http or grpc listener, not "postgres"`},
+		{"value_file on spanner", sources, `"protocol":"spanner","credentials":{"pool":[{"name":"a","source":"secret_files","value_file":"k"}],"select":{"rules":[{"credential":"a"}]}}`,
+			`header, value_file and value_key write a header on an http or grpc listener, not "spanner"`},
 		{"header without a value", sources, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"secret_files","password_file":"p","header":"X-API-Key"}],"select":{"rules":[{"credential":"a"}]}}`,
 			"header names where a value is written; set value_file or value_key"},
 		{"value_file with password_file", sources, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"secret_files","password_file":"p","value_file":"k"}],"select":{"rules":[{"credential":"a"}]}}`,
 			"password_file and value_file both name the secret; keep one"},
 		{"value_key on secret_files", sources, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"secret_files","password_file":"p","value_key":"k"}],"select":{"rules":[{"credential":"a"}]}}`,
-			"value_key is a vault or gcp_secret_manager setting, not a secret_files one"},
+			"value_key is a vault, gcp_secret_manager or envoy_sds setting, not a secret_files one"},
 		{"header that is not a name", sources, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"secret_files","value_file":"k","header":"X Key"}],"select":{"rules":[{"credential":"a"}]}}`,
 			`header "X Key" is not a header name`},
 		{"header the lane reads its caller from", sources, `"protocol":"http","identity_header":"X-User","credentials":{"pool":[{"name":"a","source":"secret_files","value_file":"k","header":"X-User"}],"select":{"rules":[{"credential":"a"}]}}`,
 			`header "X-User" is the header this listener reads its caller from`},
 		{"header listed in http.headers", sources, `"protocol":"http","http":{"headers":["X-API-Key"]},"credentials":{"pool":[{"name":"a","source":"secret_files","value_file":"k","header":"X-API-Key"}],"select":{"rules":[{"credential":"a"}]}}`,
 			`http.headers lists "x-api-key", the header this credential is written into`},
+		{"google_identity under a pool", sources, `"protocol":"http","google_identity":{},` + pool,
+			`google_identity reads the caller from header "Authorization", which the credentials pool removes`},
+		{"identity_header Authorization under a pool", sources, `"protocol":"http","identity_header":"Authorization",` + pool,
+			`identity_header reads the caller from header "Authorization", which the credentials pool removes`},
+		{"identity_header Authorization under a raw value", sources, `"protocol":"http","identity_header":"authorization","credentials":{"pool":[{"name":"a","source":"secret_files","value_file":"k"}],"select":{"rules":[{"credential":"a"}]}}`,
+			`identity_header reads the caller from header "authorization", which the credentials pool removes`},
+		{"identity_header the swap removes", sources, `"protocol":"http","identity_header":"Impersonate-User","credentials":{"pool":[{"name":"a","source":"secret_files","value_file":"k","header":"X-API-Key"}],"select":{"rules":[{"credential":"a"}]}}`,
+			`identity_header reads the caller from header "Impersonate-User", which the credentials pool removes`},
+		{"http certificate beside another credential", mixed, `"protocol":"http","upstream_tls":{},"credentials":{"pool":[{"name":"tls","source":"x509","cert_file":"c","key_file":"k"},{"name":"ro","source":"secret_files","user":"app","password_file":"ro/password"}],"select":{"opa":true}}`,
+			`credentials.pool holds 2 credentials, and "tls" is a certificate (source x509)`},
 		{"passthrough on http", sources, `"protocol":"http","passthrough_users":["admin"],` + pool,
 			"passthrough_users is only supported on a database listener"},
 		{"passthrough on oracle", sources, `"protocol":"oracle","passthrough_users":["system"]`,
@@ -93,11 +108,91 @@ func TestLaneCredentialsAreRefusedWhereTheyCannotWork(t *testing.T) {
 			`context key "principal" is one the policy context reserves`},
 		{"secret_files without a dir", `"credentials":{"secret_files":{}},`, `"protocol":"postgres"`,
 			"credentials.secret_files.dir is required"},
+		{"envoy_sds without a secret", sds, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"envoy_sds","user":"u"}],"select":{"rules":[{"credential":"a"}]}}`,
+			"secret is required"},
+		{"envoy_sds without a path or an address", sdsFiles, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"envoy_sds","secret":"s","user":"u"}],"select":{"rules":[{"credential":"a"}]}}`,
+			"path is required, or credentials.envoy_sds.address"},
+		{"envoy_sds address without a scheme", `"credentials":{"envoy_sds":{"address":"sds:8234"}},`, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"envoy_sds","secret":"s","user":"u"}],"select":{"rules":[{"credential":"a"}]}}`,
+			`credentials.envoy_sds: address "sds:8234" is not unix:///<path> or tcp://<host>:<port>`},
+		{"envoy_sds path that is not yaml or json", sdsFiles, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"envoy_sds","secret":"s","path":"/etc/sds/s.pb"}],"select":{"rules":[{"credential":"a"}]}}`,
+			"is not a .yaml, .yml or .json file"},
+		{"envoy_sds header with a user", sds, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"envoy_sds","secret":"s","header":"X-API-Key","user":"u"}],"select":{"rules":[{"credential":"a"}]}}`,
+			"user, user_key and password_key do not apply"},
+		{"envoy_sds header with a password_key", sds, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"envoy_sds","secret":"s","header":"X-API-Key","password_key":"pw"}],"select":{"rules":[{"credential":"a"}]}}`,
+			"user, user_key and password_key do not apply"},
+		{"envoy_sds value_key with a user_key", sds, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"envoy_sds","secret":"s","value_key":"token","user_key":"user"}],"select":{"rules":[{"credential":"a"}]}}`,
+			"user, user_key and password_key do not apply"},
+		{"envoy_sds user beside a user_key", sds, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"envoy_sds","secret":"s","user":"u","user_key":"user","password_key":"pw"}],"select":{"rules":[{"credential":"a"}]}}`,
+			"user and user_key both name the user; keep one"},
+		{"envoy_sds header on postgres", sds, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"envoy_sds","secret":"s","header":"X-API-Key"}],"select":{"rules":[{"credential":"a"}]}}`,
+			`header, value_file and value_key write a header on an http or grpc listener, not "postgres"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := writeConfig(t, `{`+tc.top+`"listeners": [{"listen":":1","upstream":"h:1",`+tc.listener+`}]}`)
 			if got := loadErr(t, p); !strings.Contains(got, tc.want) {
 				t.Errorf("error %q does not say %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A pool entry's header is refused when the sidecar captures it or HTTP
+// reads it; a header an upstream reads its credential from stays valid.
+func TestPoolEntryHeaderDestination(t *testing.T) {
+	const top = `"credentials":{"secret_files":{"dir":"/run/creds"}},`
+	const captured = "is one the sidecar captures to read the review mode"
+	const reserved = "is a header HTTP framing or the sidecar already uses"
+	for _, tc := range []struct{ header, want string }{
+		{"X-Hoop-Approval-Mode", captured},
+		{"X-Hoop-Review-Mode", captured},
+		{"Content-Length", reserved},
+		{"transfer-ENCODING", reserved},
+		{"Host", reserved},
+		{"Via", reserved},
+		{"X-Api-Key", ""},
+		{"Cookie", ""},
+		{"Authorization", ""},
+		{"Proxy-Authorization", ""},
+	} {
+		t.Run(tc.header, func(t *testing.T) {
+			p := writeConfig(t, `{`+top+`"listeners": [{"protocol":"http","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"a","source":"secret_files","value_file":"k","header":"`+tc.header+`"}],"select":{"rules":[{"credential":"a"}]}}}]}`)
+			_, err := LoadConfig(p)
+
+			switch {
+			case tc.want == "" && err != nil:
+				t.Fatalf("refused: %v", err)
+			case tc.want != "" && err == nil:
+				t.Fatal("an invalid config was accepted")
+			case tc.want != "" && !strings.Contains(err.Error(), `header "`+tc.header+`" `+tc.want):
+				t.Errorf("error %q does not say %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A problem of the lane is reported once, whatever the number of entries
+// that show it.
+func TestPoolLaneProblemsAreReportedOnce(t *testing.T) {
+	const top = `"credentials":{"secret_files":{"dir":"/run/creds"},"x509":{}},"opa":{"url":"http://opa:8181/v1/data/hoop"},`
+	const key = `{"name":"a","source":"secret_files","value_file":"k","header":"Authorization"},{"name":"b","source":"secret_files","value_file":"k","header":"Authorization"}`
+	const certs = `{"name":"a","source":"x509","cert_file":"c","key_file":"k"},{"name":"b","source":"x509","cert_file":"c","key_file":"k"}`
+	for _, tc := range []struct {
+		name, listener, says string
+		times                int
+	}{
+		{"caller header, by the lane", `"identity_header":"Authorization","credentials":{"pool":[` + key + `],"select":{"opa":true}}`,
+			"reads the caller from", 1},
+		{"caller header, not by the entries", `"identity_header":"Authorization","credentials":{"pool":[` + key + `],"select":{"opa":true}}`,
+			"reads its caller from", 0},
+		{"certificates", `"upstream_tls":{},"credentials":{"pool":[` + certs + `],"select":{"opa":true}}`,
+			"must be the only entry of the pool", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := writeConfig(t, `{`+top+`"listeners": [{"protocol":"http","listen":":1","upstream":"h:1",`+tc.listener+`}]}`)
+			got := loadErr(t, p)
+
+			if n := strings.Count(got, tc.says); n != tc.times {
+				t.Errorf("error says %q %d times, want %d:\n%s", tc.says, n, tc.times, got)
 			}
 		})
 	}
@@ -110,6 +205,8 @@ func TestLaneCredentialsLoad(t *testing.T) {
 	cert, key := tlsKeypairFiles(t)
 	const files = `"credentials":{"secret_files":{"dir":"/run/creds"}},`
 	const certs = `"credentials":{"x509":{}},"opa":{"url":"http://opa:8181/v1/data/hoop"},`
+	const sds = `"credentials":{"envoy_sds":{"address":"unix:///run/sds.sock"}},`
+	const sdsFiles = `"credentials":{"envoy_sds":{}},`
 	for _, tc := range []struct{ name, top, listener string }{
 		{"tcp postgres", files,
 			`"protocol":"postgres","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"rw","source":"secret_files","user":"app","password_file":"rw/password"}],"select":{"rules":[{"credential":"rw"}]}}`},
@@ -125,12 +222,30 @@ func TestLaneCredentialsLoad(t *testing.T) {
 			`"protocol":"mysql","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"ro","source":"x509","cert_file":"c.pem","key_file":"k.pem"},{"name":"rw","source":"x509","cert_file":"c.pem","key_file":"k.pem"}],"select":{"opa":true}}`},
 		{"http header value from a file", files,
 			`"protocol":"http","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"key","source":"secret_files","value_file":"api/key","header":"X-API-Key"}],"select":{"rules":[{"credential":"key"}]}}`},
+		{"grpc header value from a file", files,
+			`"protocol":"grpc","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"key","source":"secret_files","value_file":"api/key","header":"x-api-key"}],"select":{"rules":[{"credential":"key"}]}}`},
 		{"http header value from vault, into Authorization", `"credentials":{"vault":{"addr":"https://vault","auth":{"type":"kubernetes","role":"r"}}},`,
 			`"protocol":"http","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"kv","source":"vault","path":"secret/data/api","value_key":"token"}],"select":{"rules":[{"credential":"kv"}]}}`},
 		{"http certificate under upstream_tls", `"credentials":{"x509":{}},`,
 			`"protocol":"http","listen":":1","upstream":"h:1","upstream_tls":{},"credentials":{"pool":[{"name":"tls","source":"x509","cert_file":"c.pem","key_file":"k.pem"}],"select":{"rules":[{"credential":"tls"}]}}`},
 		{"http certificate with an https upstream", `"credentials":{"x509":{}},`,
 			`"protocol":"http","listen":":1","upstream":"https://h","credentials":{"pool":[{"name":"tls","source":"x509","cert_file":"c.pem","key_file":"k.pem"}],"select":{"rules":[{"credential":"tls"}]}}`},
+		{"postgres password from an sds server", sds,
+			`"protocol":"postgres","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"db","source":"envoy_sds","secret":"db-password","user":"app"}],"select":{"rules":[{"credential":"db"}]}}`},
+		{"postgres user and password from keys of an sds secret", sds,
+			`"protocol":"postgres","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"db","source":"envoy_sds","secret":"appdb","user_key":"user","password_key":"password"}],"select":{"rules":[{"credential":"db"}]}}`},
+		{"http header value from an sds server", sds,
+			`"protocol":"http","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"key","source":"envoy_sds","secret":"api","header":"X-API-Key"}],"select":{"rules":[{"credential":"key"}]}}`},
+		{"grpc header value from a key of an sds secret", sds,
+			`"protocol":"grpc","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"tok","source":"envoy_sds","secret":"api","value_key":"token"}],"select":{"rules":[{"credential":"tok"}]}}`},
+		{"http secret from an sds file", sdsFiles,
+			`"protocol":"http","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"file","source":"envoy_sds","secret":"api","path":"/etc/sds/api.yaml"}],"select":{"rules":[{"credential":"file"}]}}`},
+		{"http identity_header the swap leaves alone", files,
+			`"protocol":"http","listen":":1","upstream":"h:1","identity_header":"X-User","credentials":{"pool":[{"name":"ro","source":"secret_files","user":"app","password_file":"ro/password"}],"select":{"rules":[{"credential":"ro"}]}}`},
+		{"http caller_token under a pool", files,
+			`"protocol":"http","listen":":1","upstream":"h:1","caller_token":{"file":"/etc/tokens","name":"agents"},"credentials":{"pool":[{"name":"ro","source":"secret_files","user":"app","password_file":"ro/password"}],"select":{"rules":[{"credential":"ro"}]}}`},
+		{"http opa picks among two credentials", `"credentials":{"secret_files":{"dir":"/run/creds"}},"opa":{"url":"http://opa:8181/v1/data/hoop"},`,
+			`"protocol":"http","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"ro","source":"secret_files","user":"app","password_file":"ro/password"},{"name":"rw","source":"secret_files","user":"app","password_file":"rw/password"}],"select":{"opa":true}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := writeConfig(t, `{`+tc.top+`"listeners": [{`+tc.listener+`}]}`)

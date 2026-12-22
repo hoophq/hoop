@@ -1278,7 +1278,7 @@ outright:
   analyzer returns before it has a status, so there is no finding and no
   annotation to notice.
 - An `analyzer.provider` the binary does not link, naming what it does link.
-- A credential file readable by group or other, naming its mode.
+- A credential file that group can write or other can read, naming its mode.
 - An `http` block on a non-HTTP lane, or `authorization` in its header
   allowlist.
 
@@ -3020,7 +3020,7 @@ statuses to write a policy. A model refusal is `ok` at high risk, with reason
 `model_refused`.
 
 **Credentials never appear in the config.** `credentials_file` is a path; the
-file must not be readable by group or other; the material is held in a type
+file must not be writable by group or readable by other; the material is held in a type
 that refuses to print through `%v`, `%#v`, JSON or `slog`; and `/config`
 reports the endpoint host only. An endpoint URL carrying userinfo or a query
 string is refused at startup, because that view sits beside a read interface
@@ -6332,13 +6332,14 @@ listeners:
 
 | Source | Entry fields | Presents |
 |---|---|---|
-| `secret_files` | `user` or `user_file`, `password_file`, under `dir`; re-read per login; a password file readable by group or other is refused | user and password |
+| `secret_files` | `user` or `user_file`, `password_file`, under `dir`; re-read per login; a password file that group can write or other can read is refused (mount it `0400` or `0440`) | user and password |
 | `gcp_impersonation` | `service_account`, `scopes`; the pod's own token from the metadata server mints one through `iamcredentials.googleapis.com`, cached until 5 minutes before it expires | the account as user, the access token as password (a bearer on http) |
 | `x509` | `cert_file`, `key_file`, loaded per login; `user` defaults to the common name | a client certificate |
 | `spiffe` | `spiffe_id`; an X509-SVID from the Workload API | a client certificate |
 | `kerberos` | `principal`; `credentials.kerberos.cache` or `keytab` | a GSSAPI initiator |
-| `vault` | `path`: a KV path (`secret/data/<name>` on v2, `secret/<name>` on v1) read at every login, with `user_key`/`password_key` (default `user`/`password`) or a literal `user`; or a database engine path (`database/creds/<role>`) that mints a user for the session and revokes its lease when the session ends; not valid on http, grpc, spanner or clickhouse, which cannot revoke it. `credentials.vault` names `addr` (https), `auth` (`kubernetes` with `role`, the pod's service account token; or `token_file`), `ca_file`, `namespace`. A token in the config is refused | user and password |
+| `vault` | `path`: a KV path (`secret/data/<name>` on v2, `secret/<name>` on v1) read at every login, with `user_key`/`password_key` (default `user`/`password`) or a literal `user`; or a database engine path (`<mount>/creds/<role>`, with no `data` segment before `creds`; a KV v1 path that ends `creds/<name>` reads as one) that mints a user for the session and revokes its lease when the session ends; not valid on http, grpc, spanner or clickhouse, which cannot revoke it. `credentials.vault` names `addr` (https), `auth` (`kubernetes` with `role`, the pod's service account token; or `token_file`), `ca_file`, `namespace`. A token in the config is refused | user and password |
 | `gcp_secret_manager` | `secret`: `projects/<p>/secrets/<s>/versions/<v>`, read at every login with the pod's Workload Identity; the payload is the password when `user` is set, else a JSON document with `user` and `password` | user and password |
+| `envoy_sds` | `secret`: the name of an Envoy SDS secret. Without `path` it comes from the SDS server at `credentials.envoy_sds.address` (`unix:///<path>`, or `tcp://<host>:<port>` over TLS; `node_id` defaults to `hoop-sidecar`): the sidecar subscribes and keeps the last secret pushed, also while the server is down. With `path` it comes from a file-based SDS file (`.yaml`, `.yml`, `.json`), read at every login; a file that holds an inline key or value and that group can write or other can read is refused | a `tls_certificate`: a client certificate, `user` defaults to the common name. A `generic_secret`: `generic_secret.secret` is the password of `user`; `password_key` and `user_key` name keys of `generic_secret.secrets` instead, with no default |
 
 Without `select.opa` the pool holds one credential, and the rules say when
 the lane presents it: the first match wins, and no match refuses the login.
@@ -6352,13 +6353,31 @@ On an http lane the request's `Authorization` is swapped per request:
 `Bearer` for a credential with no user or a minted token, else `Basic`. An
 entry with `value_file` (`secret_files`) or `value_key` (`vault`; on
 `gcp_secret_manager`, a key of a JSON payload) is written as it is read into
-`header`, `Authorization` when it names none. An `x509` or `spiffe` entry is
+`header`, `Authorization` when it names none. `header` cannot name a header
+HTTP framing or the sidecar uses (`Host`, `Content-Length`, `Via`,
+`X-Hoop-Review-Mode` and the like). On `envoy_sds`, `header` alone
+writes `generic_secret.secret`, and `value_key` names a key of
+`generic_secret.secrets`. An `x509` or `spiffe` entry is
 offered in the upstream TLS handshake instead, so the lane needs
-`upstream_tls` or an `https` upstream; no header is written. A grpc lane
-swaps `Authorization` per RPC. Every pooled SQL lane refuses `SET ROLE`, `RESET
-ROLE`, `SET SESSION AUTHORIZATION`, `EXECUTE AS` and `REVERT` ahead of its
-own rules, observing or not: the role the credential gave the session is the
-sidecar's choice.
+`upstream_tls` or an `https` upstream; no header is written. The certificate
+is offered when the lane dials, so it must be the only entry of an http
+pool. A grpc lane
+swaps per RPC with the same header keys; it refuses `x509` and `spiffe`, so
+its client certificate is `upstream_tls.cert_file`. An `envoy_sds` secret
+shows its type only when it is read, so a `tls_certificate` on a lane that
+cannot offer it refuses the login. A spanner lane swaps
+`Authorization` only. The swap removes `Authorization`,
+`Proxy-Authorization` and every `Impersonate-*` before the caller is read,
+so a pooled http lane refuses `google_identity` and an `identity_header`
+that names one of them; `caller_token` is read first and stays valid.
+
+On a database lane a credential that resolves to no user refuses the login.
+Every pooled SQL lane refuses a statement that switches the session's role
+(`SET ROLE`, `RESET ROLE`, `SET SESSION AUTHORIZATION`, `EXECUTE AS`,
+`REVERT` and their dialect forms) ahead of its own rules, observing or not:
+the role the credential gave the session is the sidecar's choice. The guard
+matches statement text, so dynamic SQL and procedural blocks pass it: give
+the pool credential no role membership or impersonate grant it must not use.
 
 The session records the login user the client named as its principal, and
 the metadata keys `credential` and `upstream_user`; on an http lane, the

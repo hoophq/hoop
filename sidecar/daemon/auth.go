@@ -36,9 +36,9 @@ type LaneAuth interface {
 	// Swap is the http codec's Swap: the header the upstream sees in place
 	// of the client's credential.
 	Swap(ctx context.Context) (codechttp.SwapResult, error)
-	// UpstreamAuthorization is the gRPC server's per-RPC hook: the header
-	// value the upstream sees for a credential already resolved.
-	UpstreamAuthorization(cred Credential) string
+	// UpstreamHeader is the gRPC server's per-RPC hook: the header the
+	// upstream sees for a credential already resolved.
+	UpstreamHeader(cred Credential) codechttp.SwapResult
 	// PoolSize feeds the log line a pooled lane prints.
 	PoolSize() int
 }

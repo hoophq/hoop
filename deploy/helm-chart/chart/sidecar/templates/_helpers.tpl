@@ -149,6 +149,29 @@ Whether the Kerberos credential cache is mounted.
 {{- end -}}
 
 {{/*
+Whether a Secret holding a credential is mounted. A hostPath cache does not
+count: fsGroup does not change a hostPath.
+*/}}
+{{- define "hoopsidecar.mountsCredentialSecret" -}}
+{{- $ccache := .Values.kerberos.ccache | default dict -}}
+{{- if or .Values.credentials.secretMounts $ccache.secretName -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The pod securityContext. The image runs as uid 10001 and the kubelet writes
+Secret files as root: fsGroup 10001 lets it read a credential mount, as 0440.
+*/}}
+{{- define "hoopsidecar.podSecurityContext" -}}
+{{- $ctx := deepCopy (.Values.podSecurityContext | default dict) -}}
+{{- if and (include "hoopsidecar.mountsCredentialSecret" .) (not (hasKey $ctx "fsGroup")) -}}
+{{- $_ := set $ctx "fsGroup" 10001 -}}
+{{- end -}}
+{{- with $ctx -}}
+{{- toYaml . -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Whether the pod has any volume at all, so an install that needs none keeps
 the pod template it had.
 */}}

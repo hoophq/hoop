@@ -131,13 +131,17 @@ func (v *vaultSource) Credential(ctx context.Context, e daemon.CredentialEntry) 
 
 		return daemon.Credential{User: d.Username, Password: d.Password, Release: release}, nil
 	}
-	data, err := vaultKVData(ans.Data)
+	fields, err := vaultKVFields(ans.Data)
 	if err != nil {
 		return daemon.Credential{}, fmt.Errorf("credential %q: %s: %w", e.Name, e.Path, err)
 	}
 
 	if e.ValueKey != "" {
-		value := data[e.ValueKey]
+		value, err := vaultKVString(fields, e.ValueKey)
+		if err != nil {
+			return daemon.Credential{}, fmt.Errorf("credential %q: %s: %w", e.Name, e.Path, err)
+		}
+
 		if value == "" {
 			return daemon.Credential{}, fmt.Errorf("credential %q: %s has no %q key", e.Name, e.Path, e.ValueKey)
 		}
@@ -152,45 +156,59 @@ func (v *vaultSource) Credential(ctx context.Context, e daemon.CredentialEntry) 
 	if passwordKey == "" {
 		passwordKey = "password"
 	}
-	password, ok := data[passwordKey]
-	if !ok || password == "" {
+	password, err := vaultKVString(fields, passwordKey)
+	if err != nil {
+		return daemon.Credential{}, fmt.Errorf("credential %q: %s: %w", e.Name, e.Path, err)
+	}
+
+	if password == "" {
 		return daemon.Credential{}, fmt.Errorf("credential %q: %s has no %q key", e.Name, e.Path, passwordKey)
 	}
+
 	user := e.User
 	if user == "" {
-		user = data[userKey]
+		user, err = vaultKVString(fields, userKey)
+		if err != nil {
+			return daemon.Credential{}, fmt.Errorf("credential %q: %s: %w", e.Name, e.Path, err)
+		}
 	}
+
 	return daemon.Credential{User: user, Password: password}, nil
 }
 
-// vaultKVData unwraps a KV answer: v2 nests the secret under data.data
-// beside metadata, v1 is the secret itself. Values are strings; anything
-// else is refused rather than stringified.
-func vaultKVData(raw json.RawMessage) (map[string]string, error) {
+// vaultKVFields unwraps a KV answer: v2 nests the secret under data.data
+// beside metadata, v1 is the secret itself. The values stay undecoded.
+func vaultKVFields(raw json.RawMessage) (map[string]json.RawMessage, error) {
 	var v2 struct {
 		Data     map[string]json.RawMessage `json:"data"`
 		Metadata json.RawMessage            `json:"metadata"`
 	}
 	if err := json.Unmarshal(raw, &v2); err == nil && v2.Data != nil && v2.Metadata != nil {
-		return stringValues(v2.Data)
+		return v2.Data, nil
 	}
+
 	var v1 map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &v1); err != nil || v1 == nil {
 		return nil, errors.New("the answer holds no data")
 	}
-	return stringValues(v1)
+
+	return v1, nil
 }
 
-func stringValues(m map[string]json.RawMessage) (map[string]string, error) {
-	out := make(map[string]string, len(m))
-	for k, raw := range m {
-		var s string
-		if err := json.Unmarshal(raw, &s); err != nil {
-			return nil, fmt.Errorf("key %q is not a string", k)
-		}
-		out[k] = s
+// vaultKVString reads one key of a KV secret; "" when the key is absent.
+// A value that is not a string is refused rather than stringified.
+func vaultKVString(fields map[string]json.RawMessage, key string) (string, error) {
+	raw, ok := fields[key]
+	if !ok {
+		return "", nil
 	}
-	return out, nil
+
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", fmt.Errorf("key %q is not a string", key)
+	}
+
+	return value, nil
 }
 
 // vaultToken is the token the source calls Vault with. token_file is

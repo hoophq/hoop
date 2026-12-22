@@ -26,8 +26,11 @@ require (
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/charmbracelet/x/ansi v0.11.8 // indirect
+	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
 	github.com/creack/pty v1.1.24 // indirect
 	github.com/daulet/tokenizers v1.27.0 // indirect
+	github.com/envoyproxy/go-control-plane/envoy v1.39.1-0.20260819172001-e6e3fd93e4be // indirect
+	github.com/envoyproxy/protoc-gen-validate v1.3.3 // indirect
 	github.com/go-errors/errors v1.5.1 // indirect
 	github.com/go-faster/city v1.0.1 // indirect
 	github.com/go-faster/errors v0.7.1 // indirect
@@ -70,6 +73,7 @@ require (
 	github.com/pion/transport/v5 v5.0.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/pkg/sftp v1.13.11 // indirect
+	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/rogpeppe/go-internal v1.15.0 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
@@ -122,6 +126,7 @@ require (
 	github.com/hoophq/hoop/sidecar/descriptors/gcs v0.0.0
 	github.com/hoophq/hoop/sidecar/ica v0.0.0
 	github.com/hoophq/hoop/sidecar/identity/krb5 v0.0.0
+	github.com/hoophq/hoop/sidecar/identity/sds v0.0.0
 	github.com/hoophq/hoop/sidecar/identity/spiffe v0.0.0
 	github.com/hoophq/hoop/sidecar/mcp v0.0.0
 	github.com/hoophq/hoop/sidecar/mcpgateway v0.0.0
@@ -156,3 +161,5 @@ replace github.com/hoophq/hoop/sidecar/auth => ../auth
 replace github.com/hoophq/hoop/sidecar/identity/krb5 => ../identity/krb5
 
 replace github.com/hoophq/hoop/sidecar/identity/spiffe => ../identity/spiffe
+
+replace github.com/hoophq/hoop/sidecar/identity/sds => ../identity/sds

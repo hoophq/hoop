@@ -3,8 +3,10 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -107,10 +109,17 @@ func ValidateVaultEntry(e CredentialEntry) error {
 	return nil
 }
 
-// VaultIsDynamic reports a database secrets engine path, whose answer is a
-// leased user rather than a stored secret.
+// VaultIsDynamic reports a database engine path, <mount>/creds/<role> with
+// no data segment before creds. A KV v1 path ending creds/<name> also matches.
 func VaultIsDynamic(path string) bool {
-	return strings.Contains("/"+path, "/creds/")
+	segments := strings.FieldsFunc(path, func(r rune) bool { return r == '/' })
+
+	n := len(segments)
+	if n < 3 || segments[n-2] != "creds" {
+		return false
+	}
+
+	return !slices.Contains(segments[:n-2], "data")
 }
 
 // ValidateGCPSecretManagerEntry checks a gcp_secret_manager entry.
@@ -125,6 +134,72 @@ func ValidateGCPSecretManagerEntry(e CredentialEntry) error {
 	if e.ValueKey != "" && e.User != "" {
 		return errors.New("value_key is written into a header as it is; user does not apply")
 	}
+	return nil
+}
+
+// The address schemes of the envoy_sds block.
+const (
+	EnvoySDSUnixScheme = "unix://"
+	EnvoySDSTCPScheme  = "tcp://"
+)
+
+// Validate checks the envoy_sds block's own fields. An empty address is
+// valid: every entry may name a path.
+func (s *EnvoySDSSourceConfig) Validate() []string {
+	if s.Address == "" {
+		return nil
+	}
+
+	if rest, ok := strings.CutPrefix(s.Address, EnvoySDSUnixScheme); ok {
+		if !strings.HasPrefix(rest, "/") {
+			return []string{fmt.Sprintf("address %q: a unix address is unix:///<absolute path>", s.Address)}
+		}
+
+		return nil
+	}
+
+	if rest, ok := strings.CutPrefix(s.Address, EnvoySDSTCPScheme); ok {
+		host, port, err := net.SplitHostPort(rest)
+		if err != nil || host == "" || port == "" {
+			return []string{fmt.Sprintf("address %q: a tcp address is tcp://<host>:<port>", s.Address)}
+		}
+
+		return nil
+	}
+
+	return []string{fmt.Sprintf("address %q is not unix:///<path> or tcp://<host>:<port>", s.Address)}
+}
+
+// ValidateEnvoySDSEntry checks an envoy_sds entry. A nil block is reported
+// by the caller, which names the missing credentials.envoy_sds block.
+func ValidateEnvoySDSEntry(block *EnvoySDSSourceConfig, e CredentialEntry) error {
+	if e.Secret == "" {
+		return errors.New("secret is required: the name of the SDS secret")
+	}
+
+	if e.Path != "" {
+		switch strings.ToLower(filepath.Ext(e.Path)) {
+		case ".yaml", ".yml", ".json":
+		default:
+			return fmt.Errorf("path %q is not a .yaml, .yml or .json file", e.Path)
+		}
+	}
+
+	if e.Path == "" && block != nil && block.Address == "" {
+		return errors.New("path is required, or credentials.envoy_sds.address: where the secret is read from")
+	}
+
+	writesHeader := e.Header != "" || e.ValueKey != ""
+	namesLogin := e.User != "" || e.UserKey != "" || e.PasswordKey != ""
+
+	if writesHeader && namesLogin {
+		return errors.New("the secret is written into a header as it is; user, user_key and password_key do not apply")
+	}
+
+	if e.User != "" && e.UserKey != "" {
+		return errors.New("user and user_key both name the user; keep one")
+	}
+
 	return nil
 }
 

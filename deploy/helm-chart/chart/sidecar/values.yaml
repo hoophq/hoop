@@ -228,8 +228,12 @@ spiffe:
 # -- Secrets the config document's credential pools read by path, one volume
 # and one read-only mount per entry. For `secret_files` (user/password files),
 # `x509` (client certificate and key) and the kerberos keytab. The relay
-# refuses a credential file that is group- or world-readable, so
+# refuses a credential file that group can write or other can read, so
 # `defaultMode` defaults to 0400 here; set it only to narrow further.
+#
+# The image runs as uid 10001 and Kubernetes writes Secret files as root. For
+# these mounts the chart sets the pod `fsGroup` to 10001, so uid 10001 reads
+# the files, which appear as 0440. `podSecurityContext.fsGroup` overrides it.
 #
 # `extraVolumes` can mount the same thing; this block exists so a pool entry
 # and the Secret behind it are declared the same way in every values file,
@@ -246,7 +250,8 @@ credentials:
 # `hostPath` and `secretName`, or neither:
 #   hostPath    a cache a node-level sssd or kinit keeps fresh. A directory
 #               (sssd's /var/lib/sss/db, or a per-host /run/krb5) or one file
-#   secretName  a Secret holding a long-lived cache, mounted 0400
+#   secretName  a Secret holding a long-lived cache, mounted 0400 and read
+#               through the same `fsGroup` as `credentials.secretMounts`
 # Either lands at `mountPath`, read-only. A keytab is a file: mount it with
 # `credentials.secretMounts` and name it in `credentials.kerberos.keytab`.
 kerberos:
@@ -467,6 +472,9 @@ serviceAccount:
   annotations: {}
 
 # -- Optional pod/container hardening. Empty contexts preserve image defaults.
+# One exception: the chart adds `fsGroup: 10001` when it mounts a credential
+# Secret (`credentials.secretMounts`, `kerberos.ccache.secretName`) and
+# `podSecurityContext.fsGroup` is not set.
 podSecurityContext: {}
 containerSecurityContext: {}
 automountServiceAccountToken: true

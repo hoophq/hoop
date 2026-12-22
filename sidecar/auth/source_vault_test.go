@@ -61,6 +61,25 @@ func startVault(t *testing.T) *fakeVault {
 	mux.HandleFunc("GET /v1/kv1/appdb", authed(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]string{"username": "app_ro", "pw": "pw-v1"}})
 	}))
+	mixed := map[string]any{
+		"user":     "app",
+		"password": "pw-mixed",
+		"api_key":  "sk_live_x",
+		"port":     8443,
+		"tls":      true,
+		"labels":   map[string]string{"env": "prod"},
+	}
+	kv2Mixed := authed(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"data":     mixed,
+			"metadata": map[string]any{"version": 1},
+		}})
+	})
+	mux.HandleFunc("GET /v1/secret/data/mixed", kv2Mixed)
+	mux.HandleFunc("GET /v1/secret/data/app/creds/api", kv2Mixed)
+	mux.HandleFunc("GET /v1/kv1/mixed", authed(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": mixed})
+	}))
 	mux.HandleFunc("GET /v1/database/creds/appdb-rw", authed(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"lease_id": "database/creds/appdb-rw/abc", "lease_duration": 300,
 			"data": map[string]string{"username": "v-k8s-appdb-rw-xyz", "password": "dyn-pw"}})
@@ -164,6 +183,59 @@ func TestVaultSourceReadsKVv1WithCustomKeys(t *testing.T) {
 	_, err = v.Credential(context.Background(), daemon.CredentialEntry{Name: "kv", Source: daemon.SourceVault, Path: "kv1/appdb", ValueKey: "absent"})
 	if err == nil || !strings.Contains(err.Error(), `no "absent" key`) {
 		t.Errorf("value_key missing, got %v", err)
+	}
+}
+
+// A KV secret holds more than the keys an entry reads: only the selected
+// key has to be a string, and a refusal names the key, never its value.
+func TestVaultSourceReadsOnlyTheSelectedKey(t *testing.T) {
+	f := startVault(t)
+	v := vaultSourceFor(t, f, daemon.VaultAuthConfig{Type: daemon.VaultAuthTokenFile, TokenFile: writeToken(t, "hvs.file")})
+
+	for _, tc := range []struct {
+		name     string
+		entry    daemon.CredentialEntry
+		user     string
+		password string
+		wantErr  string
+	}{
+		{name: "kv2 value_key", entry: daemon.CredentialEntry{Path: "secret/data/mixed", ValueKey: "api_key"}, password: "sk_live_x"},
+		{name: "kv1 value_key", entry: daemon.CredentialEntry{Path: "kv1/mixed", ValueKey: "api_key"}, password: "sk_live_x"},
+		{name: "kv2 user and password", entry: daemon.CredentialEntry{Path: "secret/data/mixed"}, user: "app", password: "pw-mixed"},
+		{name: "kv1 user and password", entry: daemon.CredentialEntry{Path: "kv1/mixed"}, user: "app", password: "pw-mixed"},
+		{name: "kv2 under a creds folder", entry: daemon.CredentialEntry{Path: "secret/data/app/creds/api", ValueKey: "api_key"}, password: "sk_live_x"},
+		{name: "kv2 value_key holds a number", entry: daemon.CredentialEntry{Path: "secret/data/mixed", ValueKey: "port"}, wantErr: `key "port" is not a string`},
+		{name: "kv1 value_key holds a number", entry: daemon.CredentialEntry{Path: "kv1/mixed", ValueKey: "port"}, wantErr: `key "port" is not a string`},
+		{name: "password_key holds an object", entry: daemon.CredentialEntry{Path: "secret/data/mixed", PasswordKey: "labels"}, wantErr: `key "labels" is not a string`},
+		{name: "user_key holds a boolean", entry: daemon.CredentialEntry{Path: "kv1/mixed", UserKey: "tls"}, wantErr: `key "tls" is not a string`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.entry.Name = "mixed"
+			tc.entry.Source = daemon.SourceVault
+
+			c, err := v.Credential(context.Background(), tc.entry)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %s", err, tc.wantErr)
+				}
+
+				for _, value := range []string{"8443", "prod", "true"} {
+					if strings.Contains(err.Error(), value) {
+						t.Errorf("the error holds the value %q: %v", value, err)
+					}
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if c.User != tc.user || c.Password != tc.password || c.Release != nil {
+				t.Errorf("credential %+v", c)
+			}
+		})
 	}
 }
 

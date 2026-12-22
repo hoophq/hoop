@@ -104,8 +104,10 @@ import (
 	// The SPIFFE and Kerberos credential sources, same rule: a lane that
 	// swaps credentials must not need a different binary. go-spiffe and
 	// gokrb5 stay in their own modules, and this is the only binary that
-	// links them.
+	// links them. The Envoy SDS source follows the rule too; hoop start
+	// sidecar links it as well.
 	_ "github.com/hoophq/hoop/sidecar/identity/krb5"
+	_ "github.com/hoophq/hoop/sidecar/identity/sds"
 	_ "github.com/hoophq/hoop/sidecar/identity/spiffe"
 	// The MCP server an "mcp" block turns on (ADR-0021), same rule again.
 	_ "github.com/hoophq/hoop/sidecar/mcp"

@@ -16,6 +16,7 @@ use (
 	./sidecar/descriptors/gcs
 	./sidecar/ica
 	./sidecar/identity/krb5
+	./sidecar/identity/sds
 	./sidecar/identity/spiffe
 	./sidecar/lexer/conformance
 	./sidecar/mcp

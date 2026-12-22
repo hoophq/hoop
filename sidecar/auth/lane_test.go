@@ -1,10 +1,12 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -183,8 +185,8 @@ func TestCredentialComposesSelectAndSource(t *testing.T) {
 	if err != nil || res.Header != "" || res.Value != "Basic YXBwOnMzY3JldA==" {
 		t.Fatalf("swap: %+v %v", res, err)
 	}
-	if got := a.UpstreamAuthorization(cred); got != "Basic YXBwOnMzY3JldA==" {
-		t.Errorf("upstream authorization = %q", got)
+	if got := a.UpstreamHeader(cred); got != res {
+		t.Errorf("upstream header = %+v, want %+v", got, res)
 	}
 
 	a.rules = []daemon.CredentialRule{{Credential: "broken"}}
@@ -213,9 +215,16 @@ func (certSource) Credential(context.Context, daemon.CredentialEntry) (daemon.Cr
 	return daemon.Credential{Cert: &tls.Certificate{}}, nil
 }
 
+// headerSource is a source whose credential is a header value.
+type headerSource struct{}
+
+func (headerSource) Credential(context.Context, daemon.CredentialEntry) (daemon.Credential, error) {
+	return daemon.Credential{Password: "Bearer t"}, nil
+}
+
 // On an http lane a value_file entry goes into the header it names, as it
-// is read, and into Authorization when it names none; a certificate writes
-// no header.
+// is read, and into Authorization when it names none; an envoy_sds entry
+// with a header does the same; a certificate writes no header.
 func TestSwapWritesTheEntryHeader(t *testing.T) {
 	dir := t.TempDir()
 	writeMode(t, filepath.Join(dir, "api", "key"), "k-123\n", 0o400)
@@ -228,19 +237,22 @@ func TestSwapWritesTheEntryHeader(t *testing.T) {
 	sources := map[string]daemon.CredentialSource{
 		daemon.SourceSecretFiles: files,
 		daemon.SourceX509:        certSource{},
+		daemon.SourceEnvoySDS:    headerSource{},
 	}
 
 	for _, tc := range []struct {
 		name          string
 		entry         daemon.CredentialEntry
+		upstreamTLS   *daemon.TLSConfig
 		header, value string
 	}{
-		{"a named header", daemon.CredentialEntry{Name: "key", Source: daemon.SourceSecretFiles, ValueFile: "api/key", Header: "X-API-Key"}, "X-API-Key", "k-123"},
-		{"no header name", daemon.CredentialEntry{Name: "key", Source: daemon.SourceSecretFiles, ValueFile: "api/key"}, "", "k-123"},
-		{"a certificate", daemon.CredentialEntry{Name: "tls", Source: daemon.SourceX509, CertFile: "c", KeyFile: "k"}, "", ""},
+		{"a named header", daemon.CredentialEntry{Name: "key", Source: daemon.SourceSecretFiles, ValueFile: "api/key", Header: "X-API-Key"}, nil, "X-API-Key", "k-123"},
+		{"no header name", daemon.CredentialEntry{Name: "key", Source: daemon.SourceSecretFiles, ValueFile: "api/key"}, nil, "", "k-123"},
+		{"a certificate", daemon.CredentialEntry{Name: "tls", Source: daemon.SourceX509, CertFile: "c", KeyFile: "k"}, &daemon.TLSConfig{}, "", ""},
+		{"an envoy_sds header", daemon.CredentialEntry{Name: "sds", Source: daemon.SourceEnvoySDS, Secret: "s", Header: "X-Auth"}, nil, "X-Auth", "Bearer t"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			lc := daemon.ListenerConfig{Protocol: "http", Credentials: &daemon.CredentialsConfig{
+			lc := daemon.ListenerConfig{Protocol: "http", UpstreamTLS: tc.upstreamTLS, Credentials: &daemon.CredentialsConfig{
 				Pool:   []daemon.CredentialEntry{tc.entry},
 				Select: daemon.SelectConfig{Rules: []daemon.CredentialRule{{Credential: tc.entry.Name}}},
 			}}
@@ -258,26 +270,207 @@ func TestSwapWritesTheEntryHeader(t *testing.T) {
 	}
 }
 
+// A certificate the lane cannot offer refuses the login: an http lane with
+// no upstream TLS has no handshake for it, and a grpc lane swaps per request.
+func TestACertificateTheLaneCannotOfferIsRefused(t *testing.T) {
+	sources := map[string]daemon.CredentialSource{daemon.SourceX509: certSource{}}
+
+	for _, protocol := range []string{"http", "grpc"} {
+		t.Run(protocol, func(t *testing.T) {
+			lc := daemon.ListenerConfig{Protocol: protocol, Upstream: "h:1", Credentials: &daemon.CredentialsConfig{
+				Pool:   []daemon.CredentialEntry{{Name: "tls", Source: daemon.SourceX509, CertFile: "c", KeyFile: "k"}},
+				Select: daemon.SelectConfig{Rules: []daemon.CredentialRule{{Credential: "tls"}}},
+			}}
+
+			a, err := buildLaneAuth(lc, "api", daemon.AuthDeps{}, sources)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ctx := context.Background()
+
+			if cred, err := a.Credential(ctx); !errors.Is(err, codectypes.ErrLoginRefused) || cred.Cert != nil {
+				t.Errorf("credential = %+v, %v; want a refusal with no certificate", cred, err)
+			}
+
+			if res, err := a.Swap(ctx); !errors.Is(err, codectypes.ErrLoginRefused) {
+				t.Errorf("swap = %+v, %v; want a refusal", res, err)
+			}
+		})
+	}
+}
+
+// A database lane logs in with a user: a credential that resolves to none
+// is refused there. On a lane that swaps a header it is a bearer token.
+func TestACredentialWithNoUserIsRefusedOnADatabaseLane(t *testing.T) {
+	sources := map[string]daemon.CredentialSource{daemon.SourceEnvoySDS: headerSource{}}
+
+	for _, tc := range []struct {
+		protocol string
+		refused  bool
+	}{
+		{"postgres", true},
+		{"mongodb", true},
+		{"http", false},
+		{"grpc", false},
+		{"spanner", false},
+	} {
+		t.Run(tc.protocol, func(t *testing.T) {
+			lc := daemon.ListenerConfig{Protocol: tc.protocol, Upstream: "h:1", Credentials: &daemon.CredentialsConfig{
+				Pool:   []daemon.CredentialEntry{{Name: "sds", Source: daemon.SourceEnvoySDS, Secret: "s"}},
+				Select: daemon.SelectConfig{Rules: []daemon.CredentialRule{{Credential: "sds"}}},
+			}}
+
+			var logged bytes.Buffer
+			deps := daemon.AuthDeps{Log: slog.New(slog.NewTextHandler(&logged, nil))}
+
+			a, err := buildLaneAuth(lc, "l", deps, sources)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cred, err := a.Credential(context.Background())
+			if !tc.refused {
+				if err != nil || cred.Password != "Bearer t" {
+					t.Fatalf("credential = %+v, %v; want it read", cred, err)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, codectypes.ErrLoginRefused) || cred.Password != "" {
+				t.Fatalf("credential = %+v, %v; want a refusal that holds nothing", cred, err)
+			}
+
+			if got := logged.String(); !strings.Contains(got, `credential \"sds\"`) || !strings.Contains(got, "holds no user") {
+				t.Errorf("the log does not name the entry and the missing user: %s", got)
+			}
+		})
+	}
+}
+
+// An http lane offers a certificate when it dials and selects again per
+// request, so a certificate credential shares its pool with no other entry.
+func TestACertificateIsTheOnlyEntryOfAnHTTPPool(t *testing.T) {
+	sources := map[string]daemon.CredentialSource{
+		daemon.SourceEnvoySDS:    certSource{},
+		daemon.SourceSecretFiles: headerSource{},
+	}
+	cert := daemon.CredentialEntry{Name: "tls", Source: daemon.SourceEnvoySDS, Secret: "s"}
+	key := daemon.CredentialEntry{Name: "key", Source: daemon.SourceSecretFiles, ValueFile: "api/key"}
+
+	for _, tc := range []struct {
+		name    string
+		pool    []daemon.CredentialEntry
+		refused bool
+	}{
+		{"alone", []daemon.CredentialEntry{cert}, false},
+		{"beside another entry", []daemon.CredentialEntry{cert, key}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lc := daemon.ListenerConfig{Protocol: "http", UpstreamTLS: &daemon.TLSConfig{}, Credentials: &daemon.CredentialsConfig{
+				Pool:   tc.pool,
+				Select: daemon.SelectConfig{Rules: []daemon.CredentialRule{{Credential: "tls"}}},
+			}}
+
+			var logged bytes.Buffer
+			deps := daemon.AuthDeps{Log: slog.New(slog.NewTextHandler(&logged, nil))}
+
+			a, err := buildLaneAuth(lc, "api", deps, sources)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			cred, err := a.Credential(context.Background())
+			if !tc.refused {
+				if err != nil || cred.Cert == nil {
+					t.Fatalf("credential = %+v, %v; want the certificate", cred, err)
+				}
+
+				return
+			}
+
+			if !errors.Is(err, codectypes.ErrLoginRefused) || cred.Cert != nil {
+				t.Fatalf("credential = %+v, %v; want a refusal with no certificate", cred, err)
+			}
+
+			if got := logged.String(); !strings.Contains(got, `credential \"tls\"`) || !strings.Contains(got, "only entry of an http pool") {
+				t.Errorf("the log does not name the entry and the pool: %s", got)
+			}
+		})
+	}
+}
+
 // The boundary rule refuses the statements that change the session's role
-// under a swapped credential, and nothing else.
+// under a swapped credential, in each dialect's spelling, and nothing else.
 func TestCredentialBoundaryRule(t *testing.T) {
-	rules, err := policy.NewRules([]policy.Rule{credentialBoundaryRule})
-	if err != nil {
-		t.Fatal(err)
+	sqlLanes := []inspect.Protocol{inspect.Postgres, inspect.MySQL, inspect.MSSQL, inspect.ClickHouse}
+
+	// Refused on every SQL lane.
+	denied := []string{
+		"SET ROLE admin", "  set role admin;", "SET LOCAL ROLE x", "SET SESSION ROLE x", "RESET ROLE",
+		"SET SESSION AUTHORIZATION bob", "EXECUTE AS USER = 'dbo'", "EXECUTE AS LOGIN = 'sa'", "REVERT",
+		"/* hi */ SET ROLE x", "-- c\nSET ROLE x", "-- c\r\nSET ROLE x", "/* a /* b */ c */ SET ROLE x",
+		"SET/**/ROLE x", "SET /* c */ ROLE x", "SET -- c\nROLE x", "RESET/**/ROLE",
 	}
-	denied := []string{"SET ROLE admin", "  set role admin;", "SET LOCAL ROLE x", "SET SESSION ROLE x", "RESET ROLE", "SET SESSION AUTHORIZATION bob",
-		"EXECUTE AS USER = 'dbo'", "EXECUTE AS LOGIN = 'sa'", "REVERT", "/* hi */ SET ROLE x", "-- c\nSET ROLE x"}
-	allowed := []string{"SELECT revert FROM t", "SET search_path TO x", "SET statement_timeout = 1", "EXECUTE as_proc", "SELECT * FROM roles WHERE name = 'SET ROLE'", "RESET search_path"}
-	for _, text := range denied {
-		if v := rules.Evaluate(inspect.Statement{Text: text, Protocol: inspect.Postgres}); !v.Denied {
-			t.Errorf("%q was allowed", text)
-		}
+
+	deniedIn := map[inspect.Protocol][]string{
+		inspect.Postgres: {
+			`SET "role" TO x`, `SET LOCAL "Role" = 'x'`, "SET session_authorization = 'x'",
+			`SET "session_authorization" TO 'x'`, "SET LOCAL SESSION AUTHORIZATION x",
+			"RESET SESSION AUTHORIZATION", "RESET session_authorization", `RESET "role"`,
+			"SELECT set_config('role','x',false)", "SELECT set_config('session_authorization', 'x', false)",
+			"select 1 where pg_catalog.SET_CONFIG ( 'Role' , 'x', true) <> ''",
+			"-- c\rSET ROLE x",
+		},
+		inspect.MySQL: {
+			"# c\nSET ROLE x", "#c\n  # d\nSET ROLE x", "/*! SET ROLE x */", "/*!50000 SET ROLE x */",
+			"/*!50000SET ROLE x*/", "/*M!100100 SET ROLE x */", "/*! SET */ ROLE x", "SET /*!80000 ROLE */ x",
+			"SET DEFAULT ROLE x TO u", "SET DEFAULT ROLE ALL TO u",
+		},
+		inspect.ClickHouse: {
+			"# c\nSET ROLE x", "SET DEFAULT ROLE x TO u",
+		},
+		inspect.MSSQL: {
+			"EXEC AS LOGIN = 'x'", "EXEC AS USER = 'x'", "exec\tas\nuser='x'", "EXEC AS CALLER",
+			"SETUSER 'x'", "SETUSER", "setuser N'x' WITH NORESET",
+			"SELECT 1; EXECUTE AS LOGIN='x'", "SELECT 1 EXECUTE AS USER='x'", "DECLARE @a int\nEXECUTE AS LOGIN='x'",
+			"SELECT 1; EXEC AS USER = 'x'", "SELECT 1 EXECUTE /* c */ AS /* d */ LOGIN = 'x'",
+			"SELECT 1; SETUSER 'x'", "SELECT 1\nSETUSER'x'",
+		},
 	}
-	for _, text := range allowed {
-		if v := rules.Evaluate(inspect.Statement{Text: text, Protocol: inspect.Postgres}); v.Denied {
-			t.Errorf("%q was denied: %s", text, v.Message)
-		}
+
+	// Allowed on every SQL lane: none of these changes the role.
+	allowed := []string{
+		"SELECT revert FROM t", "SELECT role FROM users", "SELECT setuser FROM t", "EXEC dbo.setUser @id",
+		"EXEC dbo.setUser 'x'", "SELECT [setuser] 'x' FROM t",
+		"INSERT INTO notes VALUES ('please revert this')", "SELECT * FROM roles WHERE name = 'SET ROLE'",
+		"CREATE PROCEDURE p WITH EXECUTE AS OWNER AS SELECT 1", "CREATE PROCEDURE p WITH EXECUTE AS 'dbo' AS SELECT 1",
+		"SET search_path TO role_schema", "SET search_path TO x", "SET statement_timeout = 1", "RESET search_path",
+		"SET role_timeout = 1", `SET "role_x" TO 1`, "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
+		"CREATE ROLE x", "GRANT role_x TO y", "EXECUTE as_proc", "EXEC as_proc",
+		"UPDATE users SET role = 'admin'", "UPDATE users /* c */ SET role = 'admin'",
+		"SELECT set_config('search_path', 'role', false)", "SELECT a AS login, b AS [user] FROM t",
 	}
+
+	for _, proto := range sqlLanes {
+		t.Run(string(proto), func(t *testing.T) {
+			rules := credentialBoundary(nil, proto)
+
+			for _, text := range append(slices.Clone(denied), deniedIn[proto]...) {
+				if v := rules.Evaluate(inspect.Statement{Text: text, Protocol: proto}); !v.Denied {
+					t.Errorf("%q was allowed", text)
+				}
+			}
+
+			for _, text := range allowed {
+				if v := rules.Evaluate(inspect.Statement{Text: text, Protocol: proto}); v.Denied {
+					t.Errorf("%q was denied: %s", text, v.Message)
+				}
+			}
+		})
+	}
+
 	// Prepended outside observe, so a dry-run lane still enforces it.
 	obs := policy.Observe{Evaluator: policy.Chain{}}
 	ev := credentialBoundary(obs, inspect.Postgres)
