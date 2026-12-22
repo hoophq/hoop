@@ -9,6 +9,7 @@ import (
 
 	"github.com/hoophq/hoop/sidecar/inspect"
 	"github.com/hoophq/hoop/sidecar/lexer"
+	codecgrpc "github.com/hoophq/libhoop/v2/codec/grpc"
 )
 
 // A spanner lane is a grpc-transport lane (ADR-0013 mechanics, unchanged)
@@ -349,8 +350,8 @@ func spannerCreateDatabaseSQL(rendered string) spannerRequest {
 // statement would make a method fence fire on every query that happens to
 // travel through the fenced method — the rule families must not observe
 // each other's vocabulary.
-func (s *laneStatements) spannerSQL(sql, rendered string, truncated bool, msgIndex, sqlIndex int, database, dialect string, d lexer.Dialect) inspect.Statement {
-	stmt := s.message(inspect.FromClient, rendered, truncated, msgIndex)
+func (s *laneStatements) spannerSQL(sql, rendered string, truncated bool, msgIndex, sqlIndex int, database, dialect string, d lexer.Dialect, rendering codecgrpc.Rendering) inspect.Statement {
+	stmt := s.message(inspect.FromClient, rendered, truncated, msgIndex, rendering)
 	a := inspect.AnalyzeSQLIn(sql, d)
 	stmt.Text = sql
 	stmt.Operation = a.Operation
@@ -380,8 +381,8 @@ func (s *laneStatements) spannerSQL(sql, rendered string, truncated bool, msgInd
 // exists for — a rule naming `unknown` refuses it, and letting it ride as
 // OpCall would make the capture budget a policy bypass: pad the request
 // past max_payload_bytes and the DELETE inside is never analyzed.
-func (s *laneStatements) spannerUnreadable(rendered string, truncated bool, msgIndex int, reason string) inspect.Statement {
-	stmt := s.message(inspect.FromClient, rendered, truncated, msgIndex)
+func (s *laneStatements) spannerUnreadable(rendered string, truncated bool, msgIndex int, reason string, rendering codecgrpc.Rendering) inspect.Statement {
+	stmt := s.message(inspect.FromClient, rendered, truncated, msgIndex, rendering)
 	stmt.Operation = inspect.OpUnknown
 	if reason == "" {
 		reason = "spanner request rendering yielded no SQL on a SQL-bearing method"

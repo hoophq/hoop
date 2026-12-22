@@ -3,8 +3,8 @@
 // lane config lists it — which is what makes the strict/lenient contrast
 // demonstrable:
 //
-//   - the overlay lane (default, lenient) forwards /demo.internal.* with
-//     method-level inspection only and logs the degradation;
+//   - the overlay lane (default, lenient) forwards /demo.internal.*, judges
+//     each request message by field number under "@raw" and logs it once;
 //   - the standalone lane (strict: true) refuses it before the upstream is
 //     dialed, FAILED_PRECONDITION naming the path.
 //

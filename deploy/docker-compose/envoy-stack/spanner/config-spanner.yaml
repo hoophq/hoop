@@ -117,7 +117,8 @@ listeners:
       capture_payload: true
       # ---- possible configuration: strict ------------------------------
       # Off (the default): an RPC the descriptor set does not define is
-      # forwarded with method-level inspection only, and the lane logs it.
+      # forwarded, each request message judged by field number under
+      # "@raw", and the lane logs it once.
       # Flipped on, the same call is refused before the upstream is
       # dialed, FAILED_PRECONDITION naming the path.
       # strict: true

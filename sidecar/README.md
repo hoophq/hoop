@@ -3965,9 +3965,11 @@ lane's `upstream_tls`. The two keys are exclusive.
 
 The schema then comes from the service being policed. A deploy can rename
 a field out from under a mask rule, or leave a field out of what reflection
-reports, and that field then decodes as unknown and is missing from the
-audit trail. `sha256` closes this: a schema with another digest is a
-discovery failure. Unpinned, the lane accepts whatever the upstream reports.
+reports. That field then decodes as unknown (see "Fields outside the
+schema" below): a strict lane refuses every request that sets it, and in a
+response it does not reach the audit trail. `sha256` closes this: a schema
+with another digest is a discovery failure. Unpinned, the lane accepts
+whatever the upstream reports.
 
 Discovery fails when the upstream is unreachable, has reflection off, sends
 a set that does not load, or sends one that does not match the pin. The lane
@@ -3977,8 +3979,9 @@ to 30 s:
 | | `fail_open: false` (default) | `fail_open: true` |
 |---|---|---|
 | RPCs | refused with `UNAVAILABLE` and the failure | forwarded |
-| Audit | an `rpc_refused` activity per RPC | method, metadata and status, with `grpc.schema: unavailable` |
-| Payload rules, analyzer, masking | nothing reaches the upstream | do not run |
+| Audit | an `rpc_refused` activity per RPC | method, metadata and status, with `grpc.schema: unavailable`; with `capture_payload`, each request message too, with `grpc.rendering: raw` |
+| `pii`, `pattern_match`, analyzer | nothing reaches the upstream | with `capture_payload`, run on each request message, read by field number under `@raw`; not on responses |
+| Masking | nothing reaches the upstream | refused at startup with `fail_open: true` |
 
 `/readyz` waits for the first attempt to end, then counts the lane ready in
 both modes: one upstream's lasting failure must not take the sidecar's other
@@ -4005,8 +4008,8 @@ descriptor set, no reflection and no `.proto` at hand. It excludes
 ```
 
 Messages render as JSON keyed by field number,
-`{"1":"INV-1001","2":"ada@example.com"}`, and every statement carries
-`grpc.schema: raw`. Audit, `pii` and `pattern_match` rules and the analyzer
+`{"1":"INV-1001","2":"ada@example.com"}`, every statement carries
+`grpc.schema: raw`, and every message statement `grpc.rendering: raw`. Audit, `pii` and `pattern_match` rules and the analyzer
 read that rendering. It is best effort: the wire does not say whether a
 length-delimited value is a string, bytes or a nested message, so the lane
 guesses (text that starts with a visible character is a string, a value
@@ -4022,6 +4025,75 @@ mask rules, a method with no `string_fields` entry is refused
 such as a number at a path declared a string, refuse the response
 (`INTERNAL`). The listener form turns `raw` on; `string_fields` is set in the
 config file.
+
+**Fields outside the schema.** A client on a newer schema, or one that
+writes the bytes by hand, can send a field number the descriptor set does
+not declare. Protobuf decodes it as an unknown field, and the upstream
+still reads it. A known field number with another wire type is the same
+case. The lane reads the wire bytes of each request message with the
+schema, so it finds these fields at any depth: nested messages, list
+elements, groups, map entries and values, the message inside an `Any`
+(merged when it is sent in parts), and content the decoder discards (a
+replaced oneof member).
+
+- `strict: true` refuses the message before any byte of it reaches the
+  upstream: `INVALID_ARGUMENT` with the paths, for example
+  `repro.v1.Query carries fields outside the schema: 5, owner.3`.
+- `capture_payload: true` without `strict` forwards the message and closes
+  the rendering with the fields under `@unknown`, every value a list:
+  `{"table":"orders","owner":{"name":"ann"},"@unknown":{"5":["DROP TABLE orders"],"owner.3":["admin"]}}`.
+  Known fields render as without it. A path names known fields by name
+  and the unknown one by number, with no list index (`owners.4` collects
+  every element), and `.value.` into a map value. Under
+  `max_payload_bytes` the `@unknown` block stays whole and the known part
+  is cut; a block over the limit alone is cut, with no known part.
+- Neither forwards the field unread.
+
+Without `strict`, a capturing lane never forwards a request message with
+no statement. What the schema cannot render, it judges by field number,
+as `raw` reads it: `{"@raw":{"1":"orders","5":"DROP TABLE orders"}}`, or
+`{"@raw":"base64:..."}` for bytes that are not protobuf. That is: a
+wrapper, `Timestamp`, `Duration`, `FieldMask`, `ListValue`, `Value` or
+`Struct` request that carries a field outside the schema; a message the
+lane cannot scan, or that opens `Any` values worth more than four times
+its size (at least 1 MiB) or nests deeper than 10,000 messages across
+them; a message that does not decode; a message that does not render as
+JSON (an `Any` type the schema lacks, a `Duration` out of range, a NaN in
+a `Value`); every request of a method not in the descriptor set; every
+request a `discover` lane with `fail_open: true` forwards before its
+schema loads. A rule on a field name cannot match a `@raw` value;
+`pattern_match`, `pii`, OPA and the analyzer read it. The lane logs each
+method and reason once, without the message.
+
+Every message statement carries `grpc.rendering`: `schema` (protojson,
+with `@unknown`) or `raw` (a `raw` lane, or `@raw`). The lane sets it, not
+the client: a `Struct` request, or a `Value` that holds an object,
+carries keys the client chooses, `@raw` and `@unknown` included. To
+refuse best-effort statements, read
+`input.metadata["grpc.rendering"] == "raw"`, never the JSON keys.
+
+`strict` refuses the same messages before any byte of them reaches the
+upstream: a field outside the schema, over the `Any` budget or a failed
+scan with `INVALID_ARGUMENT`; a message that does not decode, or an `Any`
+whose type is not in the schema (also without `capture_payload`), with
+`INTERNAL`; a message that does not render as JSON with `INTERNAL`, only
+with `capture_payload`; a method not in the descriptor set with
+`FAILED_PRECONDITION`, before the upstream is dialed. A duplicate map
+key, a oneof set twice and a non-repeated field sent twice are legal and
+not refused: policy sees the last value, as a compliant backend does. On a
+stream, the messages before the refused one reach the upstream, and the
+client gets the refusal also when the upstream already answered.
+
+Responses are not checked: a field outside the schema in a response is
+forwarded, not rendered and not masked. The responses of a method not in
+the descriptor set, and a response that does not decode, are not
+rendered.
+
+An internal error while the lane inspects an RPC refuses only that RPC,
+with `INTERNAL`: `grpc: internal error while inspecting the request` when
+a request message caused it (that message does not reach the upstream),
+`grpc: internal error while inspecting the call` otherwise. The sidecar
+logs the stack, without the message, and other RPCs go on.
 
 **A rendering over `max_payload_bytes`.** `max_payload_bytes` (64 KiB
 unless set) cuts the rendering that policy, the analyzer and the audit trail
@@ -4050,19 +4122,18 @@ upstream unseen by any rule. OPA can refuse such a message on
 - On a bidirectional stream where the upstream already answered, the client
   gets the same status. The refused message never reaches the upstream in
   either case.
-- It measures only the messages the lane renders. A message forwarded
-  before the schema loads (`discover.fail_open`), on a method the
-  descriptors do not define, or that the descriptors cannot decode (lenient
-  lane) is not measured.
+- It measures every message the lane renders. Before the schema loads
+  (`discover.fail_open`), on a method the descriptors do not define, and
+  for a message the descriptors cannot decode (lenient lane), it measures
+  the `@raw` rendering.
 - The limit applies to the rendering (protojson, or the field-number JSON
-  of `raw`), not to the wire bytes. Escaped text makes a rendering longer
-  than its message.
+  of `raw` and `@raw`), not to the wire bytes. Escaped text makes a
+  rendering longer than its message.
 - `refuse_over_limit` does not refuse responses. A response whose rendering
   is over the limit is judged on its first part and reaches the client
   whole. A response over 16 MiB is refused all the same (see below).
 - It needs `capture_payload`: `-validate` refuses it without. It works with
-  `descriptors`, `raw`, `discover` (once the schema loads) and on `spanner`
-  lanes. A control plane serves it only to a sidecar that reports
+  `descriptors`, `raw`, `discover` and on `spanner` lanes. A control plane serves it only to a sidecar that reports
   `grpc_refuse_over_limit`.
 
 **A message over the inspection limit.** A grpc or spanner lane holds a
@@ -4073,10 +4144,14 @@ refusal off.
 - The lane holds a request when it has `capture_payload` or `strict`, and
   a response when it has `capture_payload`, masking or `strict`. It does
   not refuse a message it does not hold.
-- A lane without `strict` or masking forwards a method the descriptors do
-  not define uninspected, so it does not refuse that method's messages. A
-  strict or masking lane refuses the method before it dials the upstream.
-  A discovering lane holds no message before its schema loads.
+- On a method the descriptors do not define, a strict or masking lane
+  refuses the call before it dials the upstream. Without them, a lane with
+  `capture_payload` holds each request message and judges it under `@raw`,
+  and forwards the responses uninspected, at any size. A lane without
+  `capture_payload` forwards every message of that method uninspected.
+- A discovering lane with `fail_open: true` treats every method this way
+  before its schema loads: with `capture_payload`, it holds each request
+  message and no response.
 - A bigger message does not reach the other side. On a stream, the
   messages before it do.
 - The client gets `RESOURCE_EXHAUSTED`,
