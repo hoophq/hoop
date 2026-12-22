@@ -41,6 +41,21 @@ func firstProblem(err error) (string, int) {
 		return cp[0], len(cp) - 1
 	}
 	s := err.Error()
+	// yaml.v3 lists its decode errors one per line; an alias that reuses a
+	// block repeats the block's errors, which count once.
+	if i := strings.Index(s, "unmarshal errors:"); i >= 0 {
+		var items []string
+		seen := map[string]bool{}
+		for _, l := range strings.Split(s[i+len("unmarshal errors:"):], "\n") {
+			if l = strings.TrimSpace(l); l != "" && !seen[l] {
+				seen[l] = true
+				items = append(items, l)
+			}
+		}
+		if len(items) > 0 {
+			return items[0], len(items) - 1
+		}
+	}
 	// A ConfigProblems that was wrapped into a string keeps its list shape.
 	if i := strings.Index(s, "\n  - "); i >= 0 {
 		items := strings.Split(s[i+len("\n  - "):], "\n  - ")
@@ -180,30 +195,30 @@ func syntaxLine(text []byte) int {
 		return 0
 	}
 	tk := at.GetToken()
-	if c := missingCloser(goccylexer.Tokenize(string(text)), tk.Position); c != nil {
-		return c.Position.Line
+	if n := missingCloser(text, goccylexer.Tokenize(string(text)), tk.Position); n > 0 {
+		return n
 	}
 	return tk.Position.Line
 }
 
-// missingCloser is the token after which a [ or { that the parse stopped
-// inside is missing its closer, nil when that bracket is closed and the
-// parse failed inside it, where it stopped.
+// missingCloser is the line where a [ or { that the parse stopped inside
+// is missing its closer, 0 when that bracket is closed and the parse failed
+// inside it, where it stopped.
 //
 // The first ] or } after the bracket, at its own depth, decides. Of the
 // same kind, it closes the bracket. None: the closer is missing, and its
-// place is after the last token before the stop; for a list left open on
-// one line, that is the list's own line. Of the other kind it is one of two
-// mistakes the text cannot tell apart: this bracket's closer is missing, or
-// that one is in the wrong place. When the bracket is on the line parsing
-// stopped at, or the line before, and a bracket around it is of the
-// closer's kind, the bracket's line is the one; otherwise the line parsing
-// stopped at is.
+// line is the first one, from the bracket on to the stop, where a closer
+// makes the text parse; the bracket's own line when none does. Of the
+// other kind it is one of two mistakes the text cannot tell apart: this
+// bracket's closer is missing, or that one is in the wrong place. When the
+// bracket is on the line parsing stopped at, or the line before, and a
+// bracket around it is of the closer's kind, the bracket's line is the one;
+// otherwise the line parsing stopped at is.
 //
 // The walk is over the lexer's tokens of the whole text. The parser's own
 // token links are not, because it inserts tokens (an implicit null for a
 // key with no value yet) that link to no earlier token.
-func missingCloser(toks goccytoken.Tokens, stop *goccytoken.Position) *goccytoken.Token {
+func missingCloser(text []byte, toks goccytoken.Tokens, stop *goccytoken.Position) int {
 	at := len(toks)
 	for i, t := range toks {
 		if t.Position.Line > stop.Line || (t.Position.Line == stop.Line && t.Position.Column >= stop.Column) {
@@ -218,7 +233,7 @@ func missingCloser(toks goccytoken.Tokens, stop *goccytoken.Position) *goccytoke
 	}
 	open := enclosing(toks, from)
 	if len(open) == 0 {
-		return nil
+		return 0
 	}
 	o := open[0]
 	depth := 0
@@ -230,21 +245,50 @@ func missingCloser(toks goccytoken.Tokens, stop *goccytoken.Position) *goccytoke
 			depth--
 		case isFlowEnd(t):
 			if closes(t, toks[o]) || toks[o].Position.Line < stop.Line-1 {
-				return nil
+				return 0
 			}
 			for _, outer := range enclosing(toks, o-1) {
 				if closes(t, toks[outer]) {
-					return toks[o]
+					return toks[o].Position.Line
 				}
 			}
-			return nil
+			return 0
 		}
 	}
 	last := at - 1
 	for last > o && toks[last].Type == goccytoken.CommentType {
 		last--
 	}
-	return toks[max(last, o)]
+	closer := "]"
+	if toks[o].Type == goccytoken.MappingStartType {
+		closer = "}"
+	}
+	first := toks[o].Position.Line
+	for n, tries := first, 0; n <= toks[max(last, o)].Position.Line && tries < maxCloserTries; n++ {
+		if fixed, tried := closerFixes(text, n, closer); fixed {
+			return n
+		} else if tried {
+			tries++
+		}
+	}
+	return first
+}
+
+// maxCloserTries bounds the parses missingCloser runs to place a closer.
+const maxCloserTries = 20
+
+// closerFixes is whether closer at the end of line n makes text parse, as
+// the sidecar parses it. tried is false for a line with nothing to close
+// after: blank, or a comment.
+func closerFixes(text []byte, n int, closer string) (fixed, tried bool) {
+	lines := strings.Split(string(text), "\n")
+	l := strings.TrimRight(lines[n-1], "\r")
+	if t := strings.TrimSpace(l); t == "" || strings.HasPrefix(t, "#") {
+		return false, false
+	}
+	lines[n-1] = l + closer + lines[n-1][len(l):]
+	var doc yaml.Node
+	return yaml.Unmarshal([]byte(strings.Join(lines, "\n")), &doc) == nil, true
 }
 
 // enclosing is the positions of the brackets still open after toks[from],

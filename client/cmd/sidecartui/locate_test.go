@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/rand"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -136,6 +137,21 @@ func TestYAMLv3NamesTheBlockNotTheLine(t *testing.T) {
 	}
 }
 
+// A key repeated inside a block that an alias reuses is one problem, not
+// the same sentence twice.
+func TestARepeatedDecodeErrorCountsOnce(t *testing.T) {
+	text := strings.Replace(editorConfig, "    type: operation\n", "    type: operation\n    type: operation\n", 1) +
+		"    guardrails: {rules: *readonly}\n"
+	_, err := configyaml.LoadYAMLBytes([]byte(text))
+	if err == nil {
+		t.Fatal("the sidecar accepts it")
+	}
+	p := findProblem([]byte(text), true, err)
+	if p.line != 8 || p.more != 0 || strings.Count(p.msg, "already defined") != 1 {
+		t.Errorf("%v: line %d, %q, %d more", err, p.line, p.msg, p.more)
+	}
+}
+
 func TestTidyProblemDropsWhatTheScreenSays(t *testing.T) {
 	for in, want := range map[string]string{
 		`parse config: json: unknown field "x"`:                 `unknown field "x"`,
@@ -179,7 +195,7 @@ listeners:
 // One character typed, replaced or deleted anywhere in the text: most of
 // the syntax errors that make are marked on the edited line or next to it.
 // The rate guards the line rules against a change that fixes one case and
-// moves many others: 91.5% when written, 85.6% for the rule before it.
+// moves many others: 91.1% when written, 85.6% for an earlier rule.
 func TestMostEditsAreMarkedNearTheirLine(t *testing.T) {
 	if _, err := configyaml.LoadYAMLBytes([]byte(flowConfig)); err != nil {
 		t.Fatalf("the seed fails: %v", err)
@@ -223,5 +239,44 @@ func TestMostEditsAreMarkedNearTheirLine(t *testing.T) {
 	t.Logf("%d of %d syntax errors marked within one line of the edit (%.1f%%)", near, total, 100*rate)
 	if total < 1000 || rate < 0.90 {
 		t.Errorf("%d of %d syntax errors marked within one line of the edit (%.1f%%), want 90%% or more", near, total, 100*rate)
+	}
+}
+
+// A list or a map typed one character at a time on a new line under each
+// block key: most of the states the live check sees are marked on the typed
+// line or next to it. 95.2% when written; 91.4% for a rule that put a
+// missing closer after the last token before the stop.
+func TestTypingAListIntoABlockFileIsMarkedNearItsLine(t *testing.T) {
+	keyLine := regexp.MustCompile(`^(\s*)(- )?[a-z_][a-z_-]*: \S`)
+	lines := strings.Split(editorConfig, "\n")
+	total, near := 0, 0
+	for i, l := range lines {
+		m := keyLine.FindStringSubmatch(l)
+		if m == nil || strings.ContainsAny(l, "[]{}") {
+			continue
+		}
+		indent := m[1]
+		if m[2] != "" {
+			indent += "  "
+		}
+		for _, typed := range []string{"tags: [a, b]", "labels: {team: x}", `resources: ["/x/**", "/y/**"]`} {
+			for k := 1; k <= len(typed); k++ {
+				next := append(append(append([]string{}, lines[:i+1]...), indent+typed[:k]), lines[i+1:]...)
+				text := strings.Join(next, "\n")
+				_, err := configyaml.LoadYAMLBytes([]byte(text))
+				if err == nil || !yamlLine.MatchString(err.Error()) || strings.Contains(err.Error(), "unmarshal errors") {
+					continue
+				}
+				total++
+				if got := findProblem([]byte(text), true, err).line; got >= i+1 && got <= i+3 {
+					near++
+				}
+			}
+		}
+	}
+	rate := float64(near) / float64(total)
+	t.Logf("%d of %d typing states marked within one line of the typed line (%.1f%%)", near, total, 100*rate)
+	if total < 200 || rate < 0.93 {
+		t.Errorf("%d of %d typing states marked within one line of the typed line (%.1f%%), want 93%% or more", near, total, 100*rate)
 	}
 }
