@@ -343,10 +343,9 @@ func recordLogin(uinfo idptypes.ProviderUserInfo) {
 // Every request looks the user up by the token's subject, so a sign-in with no
 // user behind it is a 401 on each one, and the web app logs in again, in a loop.
 //
-// Only a user who never signed in is linked: their subject is still the email
-// (an admin created or edited them as active before the first sign-in). One
-// who already has a provider subject is refused: reviews, sessions and the
-// self-approval check are keyed by it, so a new subject would drop them.
+// Only a user who never signed in is linked. One who already has a provider
+// subject is refused: reviews, sessions and the self-approval check are keyed
+// by it, so a new subject would drop them.
 func linkMultiTenantSubject(ctx *models.Context, uinfo idptypes.ProviderUserInfo) (*models.Context, error) {
 	// The email can be on a user of another org too: the subject's own row wins.
 	owner, err := models.GetUserContext(uinfo.Subject)
@@ -359,9 +358,7 @@ func linkMultiTenantSubject(ctx *models.Context, uinfo idptypes.ProviderUserInfo
 		}
 		return owner, nil
 	}
-	// A local user's subject is the email for good, so a password means a user
-	// with a history too.
-	if ctx.UserSubject != ctx.UserEmail || ptr.ToString(ctx.UserHashedPassword) != "" {
+	if !neverSignedIn(ctx) {
 		return nil, fmt.Errorf("the user already signs in with another subject, %s", ctx.UserSubject)
 	}
 	// The email is the only proof of who this is: an unverified one would hand
@@ -390,6 +387,17 @@ func linkMultiTenantSubject(ctx *models.Context, uinfo idptypes.ProviderUserInfo
 	linked := *ctx
 	linked.UserSubject = uinfo.Subject
 	return &linked, nil
+}
+
+// neverSignedIn reports whether the user still has the placeholder subject they
+// were created with: the email (invited, or created by an admin) or the SCIM
+// one. A local user keeps the email as subject for good, so a password means a
+// user with a history.
+func neverSignedIn(ctx *models.Context) bool {
+	if ptr.ToString(ctx.UserHashedPassword) != "" {
+		return false
+	}
+	return ctx.UserSubject == ctx.UserEmail || ctx.UserSubject == models.SCIMPlaceholderSubject(ctx.UserID)
 }
 
 func registerMultiTenantUser(uinfo idptypes.ProviderUserInfo, slackID string) (isNewUser bool, err error) {

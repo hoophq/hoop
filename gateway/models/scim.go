@@ -171,7 +171,7 @@ func CreateOrAdoptSCIMUser(db *gorm.DB, orgID, email, name, externalID string, a
 		}
 
 		id := uuid.NewString()
-		subject := "scim:" + id
+		subject := SCIMPlaceholderSubject(id)
 		if err := tx.Exec(`
 			INSERT INTO private.users (id, org_id, subject, email, name, verified, status, external_id)
 			VALUES (?, ?, ?, ?, ?, true, ?, ?)`,
@@ -189,6 +189,10 @@ func CreateOrAdoptSCIMUser(db *gorm.DB, orgID, email, name, externalID string, a
 	}
 	return &result, created, nil
 }
+
+// SCIMPlaceholderSubject is the subject of a user SCIM creates, until the first
+// sign-in brings the subject of the identity provider.
+func SCIMPlaceholderSubject(userID string) string { return "scim:" + userID }
 
 func UpdateSCIMUser(db *gorm.DB, orgID, id, email, name string, externalID *string, active bool) (*SCIMUser, error) {
 	if _, err := uuid.Parse(id); err != nil {

@@ -28,6 +28,7 @@ func TestMultiTenantCallbackLinksSubject(t *testing.T) {
 	}
 	subtests := []string{
 		"activated_before_the_first_sign-in",
+		"provisioned_by_SCIM_before_the_first_sign-in",
 		"another_sign-in_method_is_refused",
 		"user_with_a_password_is_refused",
 		"unverified_email_is_refused",
@@ -91,6 +92,16 @@ func TestMultiTenantCallbackLinksSubject(t *testing.T) {
 		ctx := contextOf(t, "google-oauth2|eva")
 		assert.Equal(t, "active", ctx.UserStatus)
 		assert.Equal(t, callbackTestOrgID, ctx.OrgID)
+	})
+
+	t.Run("provisioned by SCIM before the first sign-in", func(t *testing.T) {
+		created, _, err := models.CreateOrAdoptSCIMUser(models.DB, callbackTestOrgID, "sol@acme.test", "Sol", "", true)
+		require.NoError(t, err)
+		assert.NotContains(t, signInAs(t, "google-oauth2|sol", "sol@acme.test", &verified), "error=")
+
+		ctx := contextOf(t, "google-oauth2|sol")
+		assert.Equal(t, "active", ctx.UserStatus)
+		assert.Equal(t, created.ID, ctx.UserID)
 	})
 
 	// Reviews and sessions are keyed by the subject. A new one would let the
