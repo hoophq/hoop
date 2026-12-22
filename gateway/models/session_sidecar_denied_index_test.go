@@ -153,6 +153,7 @@ func TestSessionsSidecarDeniedIndexMigration(t *testing.T) {
 		"a gateway without 000159 must start on a database past it")
 	require.Equal(t, 2, indexes("after old gateway"))
 
+	// To the version before 000159, not one step: later migrations exist.
 	migrateTo(t, inst, func(m *migrate.Migrate) error { return m.Migrate(sessionsSidecarDeniedIndexVersion - 1) })
 	require.Equal(t, 0, indexes("down"))
 	withDB(t, inst, func() {
