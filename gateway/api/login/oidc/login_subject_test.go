@@ -28,11 +28,13 @@ func TestMultiTenantCallbackLinksSubject(t *testing.T) {
 	}
 	subtests := []string{
 		"activated_before_the_first_sign-in",
-		"another_sign-in_method",
+		"another_sign-in_method_is_refused",
+		"user_with_a_password_is_refused",
 		"unverified_email_is_refused",
 		"unknown_email_verification_is_refused",
 		"subject_of_another_active_row",
 		"subject_of_an_inactive_row_is_refused",
+		"email_active_in_two_orgs_is_refused",
 	}
 	if os.Getenv(multiTenantChildEnv) != "1" {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestMultiTenantCallbackLinksSubject$", "-test.v")
@@ -91,29 +93,41 @@ func TestMultiTenantCallbackLinksSubject(t *testing.T) {
 		assert.Equal(t, callbackTestOrgID, ctx.OrgID)
 	})
 
-	t.Run("another sign-in method", func(t *testing.T) {
+	// Reviews and sessions are keyed by the subject. A new one would let the
+	// owner of a review approve it, and hide the owner's sessions.
+	t.Run("another sign-in method is refused", func(t *testing.T) {
 		seedCallbackUser(t, "auth0|gil", "gil@acme.test", "active")
-		assert.NotContains(t, signInAs(t, "google-oauth2|gil", "gil@acme.test", &verified), "error=")
+		assert.Contains(t, signInAs(t, "google-oauth2|gil", "gil@acme.test", &verified), "error=")
 
-		ctx := contextOf(t, "google-oauth2|gil")
-		assert.Equal(t, "active", ctx.UserStatus)
-		assert.Equal(t, callbackTestOrgID, ctx.OrgID)
+		subject, _, _ := userRow(t, "gil@acme.test")
+		assert.Equal(t, "auth0|gil", subject)
+		assert.NotContains(t, signInAs(t, "auth0|gil", "gil@acme.test", &verified), "error=")
+	})
+
+	t.Run("user with a password is refused", func(t *testing.T) {
+		seedCallbackUser(t, "pia@acme.test", "pia@acme.test", "active")
+		require.NoError(t, models.DB.Exec(
+			`UPDATE private.users SET hashed_password = 'x' WHERE email = 'pia@acme.test'`).Error)
+		assert.Contains(t, signInAs(t, "google-oauth2|pia", "pia@acme.test", &verified), "error=")
+
+		subject, _, _ := userRow(t, "pia@acme.test")
+		assert.Equal(t, "pia@acme.test", subject)
 	})
 
 	t.Run("unverified email is refused", func(t *testing.T) {
-		seedCallbackUser(t, "google-oauth2|ivo", "ivo@acme.test", "active")
+		seedCallbackUser(t, "ivo@acme.test", "ivo@acme.test", "active")
 		assert.Contains(t, signInAs(t, "auth0|ivo", "ivo@acme.test", &unverified), "error=")
 
 		subject, _, _ := userRow(t, "ivo@acme.test")
-		assert.Equal(t, "google-oauth2|ivo", subject, "an unverified email must not take over the account")
+		assert.Equal(t, "ivo@acme.test", subject, "an unverified email must not take over the account")
 	})
 
 	t.Run("unknown email verification is refused", func(t *testing.T) {
-		seedCallbackUser(t, "google-oauth2|leo", "leo@acme.test", "active")
+		seedCallbackUser(t, "leo@acme.test", "leo@acme.test", "active")
 		assert.Contains(t, signInAs(t, "auth0|leo", "leo@acme.test", nil), "error=")
 
 		subject, _, _ := userRow(t, "leo@acme.test")
-		assert.Equal(t, "google-oauth2|leo", subject)
+		assert.Equal(t, "leo@acme.test", subject)
 	})
 
 	// One email can be active in two orgs, and the email lookup may return the
@@ -140,5 +154,13 @@ func TestMultiTenantCallbackLinksSubject(t *testing.T) {
 		assert.Contains(t, signInAs(t, "google-oauth2|rui", "rui@acme.test", &verified), "error=")
 
 		assert.Equal(t, otherOrgID, contextOf(t, "auth0|rui").OrgID)
+	})
+
+	t.Run("email active in two orgs is refused", func(t *testing.T) {
+		seedTwoRows(t, "gal@acme.test", "gal@acme.test", "auth0|gal", "active")
+		assert.Contains(t, signInAs(t, "google-oauth2|gal", "gal@acme.test", &verified), "error=")
+
+		assert.Equal(t, otherOrgID, contextOf(t, "gal@acme.test").OrgID, "neither row is linked")
+		assert.Equal(t, callbackTestOrgID, contextOf(t, "auth0|gal").OrgID)
 	})
 }

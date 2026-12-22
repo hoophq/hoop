@@ -339,11 +339,14 @@ func recordLogin(uinfo idptypes.ProviderUserInfo) {
 }
 
 // linkMultiTenantSubject returns the context of the active user the token's
-// subject belongs to. The callback found ctx by email, under another subject:
-// the user was activated before the first sign-in (the subject is still the
-// email), or signs in with another method. Every request looks the user up by
-// the token's subject, so without a link each one is a 401 and the web app
-// logs in again, in a loop.
+// subject belongs to. The callback found ctx by email, under another subject.
+// Every request looks the user up by the token's subject, so a sign-in with no
+// user behind it is a 401 on each one, and the web app logs in again, in a loop.
+//
+// Only a user who never signed in is linked: their subject is still the email
+// (an admin created or edited them as active before the first sign-in). One
+// who already has a provider subject is refused: reviews, sessions and the
+// self-approval check are keyed by it, so a new subject would drop them.
 func linkMultiTenantSubject(ctx *models.Context, uinfo idptypes.ProviderUserInfo) (*models.Context, error) {
 	// The email can be on a user of another org too: the subject's own row wins.
 	owner, err := models.GetUserContext(uinfo.Subject)
@@ -356,16 +359,34 @@ func linkMultiTenantSubject(ctx *models.Context, uinfo idptypes.ProviderUserInfo
 		}
 		return owner, nil
 	}
+	// A local user's subject is the email for good, so a password means a user
+	// with a history too.
+	if ctx.UserSubject != ctx.UserEmail || ptr.ToString(ctx.UserHashedPassword) != "" {
+		return nil, fmt.Errorf("the user already signs in with another subject, %s", ctx.UserSubject)
+	}
 	// The email is the only proof of who this is: an unverified one would hand
 	// the account to anyone who signs up with it.
 	if uinfo.EmailVerified == nil || !*uinfo.EmailVerified {
 		return nil, fmt.Errorf("the identity provider did not verify the email")
 	}
+	users, err := models.ListUsersByEmail(uinfo.Email)
+	if err != nil {
+		return nil, fmt.Errorf("failed listing users by email, reason=%v", err)
+	}
+	active := 0
+	for _, u := range users {
+		if u.Status == string(types.UserStatusActive) {
+			active++
+		}
+	}
+	if active > 1 {
+		return nil, fmt.Errorf("the email is active in %d organizations", active)
+	}
 	if err := models.UpdateUserSubject(models.DB, ctx.UserID, ctx.UserSubject, uinfo.Subject); err != nil {
 		return nil, fmt.Errorf("failed updating the user subject, reason=%v", err)
 	}
 	log.With("multitenant", true, "org", ctx.OrgID, "email", uinfo.Email).
-		Infof("linked user to a new subject, from=%s, to=%s", ctx.UserSubject, uinfo.Subject)
+		Infof("linked user to the subject of the first sign-in, subject=%s", uinfo.Subject)
 	linked := *ctx
 	linked.UserSubject = uinfo.Subject
 	return &linked, nil
