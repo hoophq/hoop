@@ -46,6 +46,14 @@ const (
 	// MetadataGRPCMessageIndex is the 1-based ordinal of a per-message
 	// statement within its RPC. Present only when payload capture is on.
 	MetadataGRPCMessageIndex = "grpc.message_index"
+
+	// MetadataGRPCRendering says how the lane rendered a per-message
+	// statement's body: "schema" (protojson; fields outside the schema
+	// close it under "@unknown") or "raw" (by field number: a raw lane, or
+	// the "@raw" form of a message the schema could not render). The lane
+	// sets it, never the client: a Struct request carries any JSON keys,
+	// "@raw" included. Present only when payload capture is on.
+	MetadataGRPCRendering = "grpc.rendering"
 )
 
 // grpcStatusNames maps the 17 canonical gRPC status codes to their

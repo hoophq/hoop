@@ -67,7 +67,8 @@ jobs:
   # pushes an image or a file needs test and every tarball, so a failed
   # build publishes nothing (test outlasts the builds, so this costs no time).
   build-rust-darwin:
-    runs-on: macos-latest
+    # Intel: arm64 Mac runners are scarce (2026-12), and jobs were cancelled in the queue.
+    runs-on: macos-26-intel
     name: Build Darwin Rust Binaries
     environment: production
 

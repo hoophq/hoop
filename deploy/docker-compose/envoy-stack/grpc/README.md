@@ -80,8 +80,9 @@ the same undescribed call (`/demo.internal.Maintenance/Purge`) into both:
 | | overlay lane (default, lenient) | standalone lane (`strict: true`) |
 |---|---|---|
 | method in a listed set | inspected, masked, forwarded | same |
-| method only in `internal.pb` | forwarded with method-level inspection; the lane logs `grpc method not in the descriptor set` | refused **before the upstream is dialed**: `FAILED_PRECONDITION`, message naming the path |
-| undecodable message | forwarded uninspected, logged | ends the RPC with `INTERNAL` |
+| method only in `internal.pb` | forwarded; each request message judged by field number under `@raw` (`grpc.rendering: raw`); the lane logs `grpc request messages judged by field number` once | refused **before the upstream is dialed**: `FAILED_PRECONDITION`, message naming the path |
+| undecodable message | request judged under `@raw` and forwarded, logged once | ends the RPC with `INTERNAL` |
+| request field outside the schema | shown to policy under `@unknown`, forwarded | ends the RPC with `INVALID_ARGUMENT`, naming the path |
 | masking lane, either case | refused regardless — a redactor must not forward what it cannot decode | same |
 
 Multi-set merge rules (`config-grpc.yaml` documents them inline): sets

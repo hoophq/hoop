@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"net"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -26,7 +25,6 @@ func (c *gatedClientConn) Send(data []byte) error {
 }
 func (c *gatedClientConn) Read() (int, []byte, error) { return 0, nil, nil }
 func (c *gatedClientConn) Close() error               { return nil }
-func (c *gatedClientConn) WrapToConnection() net.Conn { return nil }
 
 func newQueueTestSession(t *testing.T, client ConnectionCommunicator, budget int64) *Session {
 	t.Helper()

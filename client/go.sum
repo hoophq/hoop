@@ -345,8 +345,8 @@ github.com/hoophq/alcatraz/ner v0.23.0 h1:6JVKEQALt0Ww5f7bkgOZF/mChRqsveOoAMeB6E
 github.com/hoophq/alcatraz/ner v0.23.0/go.mod h1:5Tg+Umlanahu9LIHSRTP4g7Jx4ESCv6oq2Z8o8I78ZA=
 github.com/hoophq/hoop-openshell v0.3.0 h1:BAT5D3Zh61LnBqLErjWe95uSFoLLkT2EYCQYJsulv2E=
 github.com/hoophq/hoop-openshell v0.3.0/go.mod h1:BR+NJ6/rAHofBB89x1UA9mhHoe7KZH/Y0wV1+YrkDiA=
-github.com/hoophq/libhoop v0.0.0-20261218133859-403123ddd137 h1:5/aUn/ZDKrbPU5yRN1hnbISNLowZlb1sFpzpGEYuMA8=
-github.com/hoophq/libhoop v0.0.0-20261218133859-403123ddd137/go.mod h1:nbH3BtmBrnxgSukNOFCauyjeBCDQ9ZwceTU7wfxrxjQ=
+github.com/hoophq/libhoop v0.0.0-20261222191329-207a707ba212 h1:tonmglm3G8h55M91Vact64C/byq5lJl2M8PEm/G637k=
+github.com/hoophq/libhoop v0.0.0-20261222191329-207a707ba212/go.mod h1:nbH3BtmBrnxgSukNOFCauyjeBCDQ9ZwceTU7wfxrxjQ=
 github.com/hoophq/libhoop-ica v0.13.0 h1:VoxrOdwpq/EVZQXo9uuSCbqXYR19JIxrPGuCuz2eUBw=
 github.com/hoophq/libhoop-ica v0.13.0/go.mod h1:nCG6U5dBE1UTtXE08RocosY4rUwzdjxvuYEuJ0oaK5U=
 github.com/hoophq/mcpproxy v0.3.0 h1:ozi3epfWNYTCEMyKyJTSxCOKphulV6Pg+AFgOy//3h8=

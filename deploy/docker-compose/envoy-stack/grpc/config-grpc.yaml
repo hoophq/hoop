@@ -122,8 +122,9 @@ listeners:
       # values, not just "POST /demo.v1.Ledger/GetInvoice".
       capture_payload: true
       # strict is OFF here, the default: an RPC these sets do not define
-      # (internal.pb's Purge) is forwarded with method-level inspection
-      # only, and the lane logs "method not in the descriptor set". Flip
+      # (internal.pb's Purge) is forwarded, each request message judged
+      # by field number under "@raw" (grpc.rendering: raw), and the lane
+      # logs "grpc request messages judged by field number" once. Flip
       # it on and the same call is refused before the upstream is dialed,
       # FAILED_PRECONDITION naming the path — the standalone stack runs
       # that way (config-standalone.yaml). Masking lanes refuse either
@@ -174,9 +175,9 @@ listeners:
         - /etc/hoop-inspect/descriptors/reports.pb
       capture_payload: true
       # strict off (default): /demo.internal.Maintenance/Purge is not in
-      # the listed sets, so it forwards with method-level inspection only
-      # and the lane logs the degradation. The upstream stays the
-      # authority on methods the operator never described.
+      # the listed sets, so it forwards, judges each request message by
+      # field number under "@raw" and logs that once. The upstream stays
+      # the authority on methods the operator never described.
 
   - name: internal-strict
     protocol: grpc

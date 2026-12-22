@@ -412,6 +412,15 @@ impl PiiGate {
     }
 }
 
+/// Backstop for an owner dropped without close(), e.g. an aborted proxy
+/// task: stop the analysis task so it releases the client sink and logs its
+/// summary instead of waiting forever.
+impl Drop for PiiGate {
+    fn drop(&mut self) {
+        self.shared.cancel.cancel();
+    }
+}
+
 fn enqueue(st: &mut GateState, pdu: GatePdu) {
     st.queued_bytes += pdu.size();
     st.queue.push(pdu);
