@@ -41,7 +41,7 @@ function StepDetails({ id, session, detail, onOpenSession }) {
           <Text fw={600}>Script</Text>
           {script.trim() ? <CodeSnippet code={script} /> : <Text c="dimmed">No content</Text>}
         </Stack>
-        <SimpleTable>
+        <SimpleTable bg="var(--hoop-surface-raised)">
           <SimpleTable.Tbody>
             <SimpleTable.Tr>
               <SimpleTable.Th w="25%">Created by</SimpleTable.Th>
