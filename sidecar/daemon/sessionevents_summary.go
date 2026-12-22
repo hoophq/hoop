@@ -27,8 +27,12 @@ import (
 // rest are counted, and sent as one summary statement per direction and one
 // masked event per entity set, just before the session_end. Nothing that
 // decides or explains a verdict is folded: a denial (KindViolation), the SQL
-// a spanner lane read from a message, and a statement the analyzer judged
-// always go as their own event. The local audit trail keeps every message.
+// a spanner lane read from a message, and a statement that carries
+// an analyzer outcome (risk level, ai_status, review) always go as their
+// own event. A call whose every message carries one is sent message by
+// message: the queue bound holds it, and a full queue drops those
+// statements before a session_start, a session_end or a denial. The local
+// audit trail keeps every message.
 
 const (
 	// sessionEventsMessagesPerCall is how many messages of one call, each
@@ -133,9 +137,13 @@ func omittableMessage(ev audit.Event) (slot int, ok bool) {
 		return 0, false
 	}
 	md := ev.Metadata
-	// The plane files analyzer decisions and reviews from these.
-	if md[analyzer.MetadataRiskLevel] != "" || md[analyzer.MetadataReviewID] != "" {
-		return 0, false
+	// The plane files analyzer decisions and reviews from these, and its
+	// trail shows what the analyzer did with each message: a skipped or
+	// unavailable evaluation is an outcome as much as a risk level is.
+	for _, k := range analyzerOutcomeKeys {
+		if md[k] != "" {
+			return 0, false
+		}
 	}
 	index, err := strconv.Atoi(md[inspect.MetadataGRPCMessageIndex])
 	if err != nil || index <= sessionEventsMessagesPerCall {
@@ -148,6 +156,16 @@ func omittableMessage(ev audit.Event) (slot int, ok bool) {
 		return 1, true
 	}
 	return 0, false
+}
+
+// analyzerOutcomeKeys are the metadata keys that keep a statement out of
+// omittableMessage: the analyzer or a review set one of them on it.
+var analyzerOutcomeKeys = [...]string{
+	analyzer.MetadataRiskLevel,
+	analyzer.MetadataAIStatus,
+	analyzer.MetadataReviewID,
+	analyzer.MetadataHandoffDecision,
+	analyzer.MetadataApprovalDecision,
 }
 
 func (m *omittedMessages) add(ev audit.Event) {

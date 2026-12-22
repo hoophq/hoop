@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hoophq/hoop/sidecar/analyzer"
 	"github.com/hoophq/hoop/sidecar/audit"
 	"github.com/hoophq/hoop/sidecar/inspect"
 	"github.com/hoophq/hoop/sidecar/session"
@@ -422,5 +423,94 @@ func TestGRPCLaneSendsTheControlPlaneABoundedCall(t *testing.T) {
 		if p, l := maskedTotal(c.plane), maskedTotal(c.local); p != l || p == 0 {
 			t.Errorf("%s messages: masked total on the plane %d, in the local trail %d", name, p, l)
 		}
+	}
+}
+
+// A message past the bound that carries only an analyzer status is an
+// outcome, not a plain message: it reaches the plane as its own statement.
+func TestSessionEventsSendAnAnalyzerStatusPastTheBound(t *testing.T) {
+	plane := newEventsPlane(t)
+	s, _ := testSink(t, plane, true, audit.SinkOptions{}, nil)
+	ctx := context.Background()
+	const n, skipped = 20, 15
+	_ = s.Write(ctx, grpcCallEvent("c", audit.KindSessionStart))
+	for i := 1; i <= n; i++ {
+		ev := grpcMessageEvent("c", inspect.FromClient, i, "req")
+		if i == skipped {
+			ev.Metadata[analyzer.MetadataAIStatus] = analyzer.StatusSkipped
+		}
+		_ = s.Write(ctx, ev)
+	}
+	_ = s.Write(ctx, grpcCallEvent("c", audit.KindSessionEnd))
+	_ = s.Close()
+
+	var found bool
+	var omitted string
+	for _, e := range flatten(plane.received()) {
+		md := e.Event.Metadata
+		if v := md[metadataOmittedMessages]; v != "" {
+			omitted = v
+		}
+		if md[inspect.MetadataGRPCMessageIndex] == strconv.Itoa(skipped) {
+			found = md[analyzer.MetadataAIStatus] == analyzer.StatusSkipped
+		}
+	}
+	if !found {
+		t.Errorf("message %d with ai_status %s did not reach the plane", skipped, analyzer.StatusSkipped)
+	}
+	if want := fmt.Sprint(n - sessionEventsMessagesPerCall - 1); omitted != want {
+		t.Errorf("summary stands for %q messages, want %s", omitted, want)
+	}
+}
+
+// Calls whose every message carries an analyzer status fold nothing, so
+// the queue bound holds them: a full queue drops their statements, never a
+// session_start or a session_end.
+func TestSessionEventsBoundCallsOfAnalyzedMessages(t *testing.T) {
+	plane := newEventsPlane(t)
+	release := make(chan struct{})
+	plane.hold = release
+	s, _ := testSink(t, plane, true, audit.SinkOptions{}, func(s *sessionEventSink) {
+		s.flushEvery = time.Millisecond
+		s.queueEvents = 40
+	})
+	ctx := context.Background()
+	sid := func(c int) session.ID { return session.ID(fmt.Sprintf("call-%d", c)) }
+	for c := range 10 {
+		_ = s.Write(ctx, grpcCallEvent(sid(c), audit.KindSessionStart))
+	}
+	for i := 1; i <= 500; i++ {
+		for c := range 10 {
+			ev := grpcMessageEvent(sid(c), inspect.FromServer, i, "resp")
+			ev.Metadata[analyzer.MetadataAIStatus] = analyzer.StatusBudget
+			_ = s.Write(ctx, ev)
+		}
+	}
+	for c := range 10 {
+		_ = s.Write(ctx, grpcCallEvent(sid(c), audit.KindSessionEnd))
+	}
+	s.mu.Lock()
+	queued := len(s.queue)
+	s.mu.Unlock()
+	close(release)
+	_ = s.Close()
+
+	if queued > 40 {
+		t.Errorf("the queue holds %d events, want at most 40", queued)
+	}
+	starts, ends := map[session.ID]bool{}, map[session.ID]bool{}
+	for _, e := range flatten(plane.received()) {
+		switch e.Event.Kind {
+		case audit.KindSessionStart:
+			starts[e.Event.SessionID] = true
+		case audit.KindSessionEnd:
+			ends[e.Event.SessionID] = true
+		}
+	}
+	if len(starts) != 10 || len(ends) != 10 {
+		t.Errorf("the plane got %d session_start and %d session_end, want 10 of each", len(starts), len(ends))
+	}
+	if st := s.snapshot(); st.Dropped == 0 || st.Summarized != 0 {
+		t.Errorf("stats = %+v, want statements dropped and none folded", st)
 	}
 }

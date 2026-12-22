@@ -113,7 +113,7 @@ Release builds can report [usage analytics](https://hoop.dev/docs/setup/configur
 
 Restrict access to listeners and block direct access to the backend. A [credential pool](https://hoop.dev/docs/setup/configuration/hoop-sidecar/credential-injection) supplies upstream credentials but does not authenticate clients. See [inspection limits](https://hoop.dev/docs/setup/configuration/hoop-sidecar/components#known-limits) and [when to use the gateway](../README.md#use-the-gateway-when-the-sidecar-does-not-cover-it).
 
-With session events on, a `grpc` or `spanner` call sends the control plane its first 8 messages each way and its first 8 masked events. The other messages go as one statement per direction, with the count in `session_events.omitted_messages`, and the other masked events as one event per entity set. Denied messages, spanner SQL and statements the analyzer judged always go on their own. A full queue drops `session_start`, `session_end` and `violation` events last. `GET /stats` counts folded events under `session_events.summarized`. The audit file keeps every message.
+With session events on, a `grpc` or `spanner` call sends the control plane its first 8 messages each way and its first 8 masked events. The other messages go as one statement per direction, with the count in `session_events.omitted_messages`, and the other masked events as one event per entity set. Denied messages, spanner SQL and statements with an analyzer outcome (`risk_level`, `ai_status`, `review_id`) always go on their own. A full queue drops `session_start`, `session_end` and `violation` events last. `GET /stats` counts folded events under `session_events.summarized`. The audit file keeps every message.
 
 ## Development
 
