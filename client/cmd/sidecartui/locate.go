@@ -29,9 +29,21 @@ type problem struct {
 
 // findProblem turns a failed check into the first problem and its line.
 // yamlText is whether the file is YAML; JSON gets the decoder's offsets.
-func findProblem(text []byte, yamlText bool, err error) problem {
+func findProblem(text []byte, yamlText bool, err error) (p problem) {
 	msg, more := firstProblem(err)
-	return problem{line: problemLine(text, yamlText, msg, err), msg: tidyProblem(msg), more: more}
+	p = problem{msg: tidyProblem(msg), more: more}
+	// The line is a help to the message, which the check gave and the
+	// screen always shows. A defect in finding it costs the line, never the
+	// process: the editor runs inside the sidecar.
+	defer func() {
+		if r := recover(); r != nil {
+			p.line = 0
+		}
+	}()
+	if n := problemLine(text, yamlText, msg, err); n <= bytes.Count(text, []byte("\n"))+1 {
+		p.line = n
+	}
+	return p
 }
 
 // firstProblem is the first of a check's problems and how many follow it.
@@ -103,11 +115,14 @@ func tidyProblem(msg string) string {
 // ("pg: no protocol") or a value (a TLS file's path), and the text is
 // searched for each, inside the named listener first.
 func problemLine(text []byte, yamlText bool, msg string, err error) int {
+	raw := text
+	text = editorText(text)
 	if m := unknownAnchor.FindStringSubmatch(err.Error()); m != nil {
 		return aliasLine(text, m[1])
 	}
 	if m := yamlLine.FindStringSubmatch(err.Error()); m != nil {
 		n, _ := strconv.Atoi(m[1])
+		n = editorLine(raw, n)
 		if strings.Contains(m[0], "unmarshal errors") {
 			// A decode error names the line of the node itself.
 			return n
@@ -126,11 +141,11 @@ func problemLine(text []byte, yamlText bool, msg string, err error) int {
 		// count another document.
 		var se *json.SyntaxError
 		if errors.As(err, &se) {
-			return lineAt(text, se.Offset-1)
+			return lineAt(raw, se.Offset-1)
 		}
 		var te *json.UnmarshalTypeError
 		if errors.As(err, &te) {
-			return lineAt(text, te.Offset-1)
+			return lineAt(raw, te.Offset-1)
 		}
 	}
 	idx, ok := indexYAML(text)
@@ -189,6 +204,7 @@ func problemLine(text []byte, yamlText bool, msg string, err error) int {
 // block yaml.v3 names. TestYAMLv3NamesTheBlockNotTheLine fails once yaml.v3
 // names the line itself, and this can go.
 func syntaxLine(text []byte) int {
+	text = editorText(text)
 	_, err := goccyparser.ParseBytes(text, 0)
 	var at interface{ GetToken() *goccytoken.Token }
 	if err == nil || !errors.As(err, &at) || at.GetToken() == nil {
@@ -263,33 +279,43 @@ func missingCloser(text []byte, toks goccytoken.Tokens, stop *goccytoken.Positio
 	if toks[o].Type == goccytoken.MappingStartType {
 		closer = "}"
 	}
+	// A closer goes before a comment, or the comment takes it.
+	comment := map[int]int{}
+	for _, t := range toks {
+		if t.Type == goccytoken.CommentType {
+			if _, ok := comment[t.Position.Line]; !ok {
+				comment[t.Position.Line] = t.Position.Column
+			}
+		}
+	}
+	lines := strings.Split(string(text), "\n")
 	first := toks[o].Position.Line
-	for n, tries := first, 0; n <= toks[max(last, o)].Position.Line && tries < maxCloserTries; n++ {
-		if fixed, tried := closerFixes(text, n, closer); fixed {
+	end := min(toks[max(last, o)].Position.Line, len(lines), first+maxCloserLines)
+	for n, tries := first, 0; n >= 1 && n <= end && tries < maxCloserTries; n++ {
+		l := []rune(lines[n-1])
+		at := len(l)
+		if c, ok := comment[n]; ok && c >= 1 && c-1 <= at {
+			at = c - 1
+		}
+		if strings.TrimSpace(string(l[:at])) == "" {
+			continue
+		}
+		tries++
+		fixed := string(l[:at]) + closer + string(l[at:])
+		var doc yaml.Node
+		if yaml.Unmarshal([]byte(strings.Join(lines[:n-1], "\n")+"\n"+fixed+"\n"+strings.Join(lines[n:], "\n")), &doc) == nil {
 			return n
-		} else if tried {
-			tries++
 		}
 	}
 	return first
 }
 
-// maxCloserTries bounds the parses missingCloser runs to place a closer.
-const maxCloserTries = 20
-
-// closerFixes is whether closer at the end of line n makes text parse, as
-// the sidecar parses it. tried is false for a line with nothing to close
-// after: blank, or a comment.
-func closerFixes(text []byte, n int, closer string) (fixed, tried bool) {
-	lines := strings.Split(string(text), "\n")
-	l := strings.TrimRight(lines[n-1], "\r")
-	if t := strings.TrimSpace(l); t == "" || strings.HasPrefix(t, "#") {
-		return false, false
-	}
-	lines[n-1] = l + closer + lines[n-1][len(l):]
-	var doc yaml.Node
-	return yaml.Unmarshal([]byte(strings.Join(lines, "\n")), &doc) == nil, true
-}
+// maxCloserTries and maxCloserLines bound the work missingCloser does to
+// place a closer: parses of the whole text, and lines looked at.
+const (
+	maxCloserTries = 20
+	maxCloserLines = 400
+)
 
 // enclosing is the positions of the brackets still open after toks[from],
 // that one included, nearest first.
@@ -332,6 +358,57 @@ func aliasLine(text []byte, name string) int {
 		}
 	}
 	return 0
+}
+
+// editorText is text with the one line break the editor counts, LF: CRLF
+// becomes LF, and a lone CR and the other breaks YAML counts (NEL, LS, PS)
+// become a space. On other text the parsers count lines that the editor
+// does not show: yaml.v3 each of those breaks, and goccy (v1.19.2) a
+// comment line ended by CRLF twice. TestCRLFLinesAreTheEditorsLines.
+func editorText(text []byte) []byte {
+	if !bytes.ContainsAny(text, "\r\u0085\u2028\u2029") {
+		return text
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	s := string(text)
+	for i, r := range s {
+		switch r {
+		case '\r':
+			if !strings.HasPrefix(s[i+1:], "\n") {
+				b.WriteByte(' ')
+			}
+		case '\u0085', '\u2028', '\u2029':
+			b.WriteByte(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return []byte(b.String())
+}
+
+// editorLine is the editor's line of the line yaml.v3 numbers n in text:
+// yaml.v3 counts CRLF once, and a lone CR, NEL, LS and PS as breaks.
+func editorLine(text []byte, n int) int {
+	line, at := 1, 1
+	s := string(text)
+	for i, r := range s {
+		if at >= n {
+			break
+		}
+		switch r {
+		case '\n':
+			line++
+			at++
+		case '\r':
+			if !strings.HasPrefix(s[i+1:], "\n") {
+				at++
+			}
+		case '\u0085', '\u2028', '\u2029':
+			at++
+		}
+	}
+	return line
 }
 
 // noContent is whether line n of text is blank or only a comment.

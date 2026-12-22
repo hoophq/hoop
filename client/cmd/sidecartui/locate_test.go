@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -195,7 +196,7 @@ listeners:
 // One character typed, replaced or deleted anywhere in the text: most of
 // the syntax errors that make are marked on the edited line or next to it.
 // The rate guards the line rules against a change that fixes one case and
-// moves many others: 91.1% when written, 85.6% for an earlier rule.
+// moves many others: 91.4% when written, 85.6% for an earlier rule.
 func TestMostEditsAreMarkedNearTheirLine(t *testing.T) {
 	if _, err := configyaml.LoadYAMLBytes([]byte(flowConfig)); err != nil {
 		t.Fatalf("the seed fails: %v", err)
@@ -278,5 +279,90 @@ func TestTypingAListIntoABlockFileIsMarkedNearItsLine(t *testing.T) {
 	t.Logf("%d of %d typing states marked within one line of the typed line (%.1f%%)", near, total, 100*rate)
 	if total < 200 || rate < 0.93 {
 		t.Errorf("%d of %d typing states marked within one line of the typed line (%.1f%%), want 93%% or more", near, total, 100*rate)
+	}
+}
+
+// mutations are the texts one character typed, replaced or deleted makes
+// from seed, each once.
+func mutations(seed string, n int) []string {
+	rng := rand.New(rand.NewSource(1468))
+	alphabet := []rune("[]{},:\"'#-\tx")
+	seen := map[string]bool{}
+	var out []string
+	for range n {
+		rs := []rune(seed)
+		p := rng.Intn(len(rs))
+		c := alphabet[rng.Intn(len(alphabet))]
+		switch rng.Intn(3) {
+		case 0:
+			rs = append(rs[:p], append([]rune{c}, rs[p:]...)...)
+		case 1:
+			rs[p] = c
+		default:
+			rs = append(rs[:p], rs[p+1:]...)
+		}
+		if t := string(rs); !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// The editor keeps a CRLF file as CRLF and counts its lines as an LF file's:
+// a problem is marked on the same line in both. A lone CR is not a line
+// break to the editor; its line stays inside the text. Calls problemLine,
+// not findProblem, so a panic fails the test and is not taken as no line.
+func TestCRLFLinesAreTheEditorsLines(t *testing.T) {
+	differ := 0
+	for _, lf := range mutations(flowConfig, 3000) {
+		if strings.Contains(lf, "\r") {
+			continue
+		}
+		_, lfErr := configyaml.LoadYAMLBytes([]byte(lf))
+		if lfErr == nil {
+			continue
+		}
+		crlf := strings.ReplaceAll(lf, "\n", "\r\n")
+		_, err := configyaml.LoadYAMLBytes([]byte(crlf))
+		if err == nil {
+			t.Fatalf("the sidecar takes the CRLF text and not the LF one:\n%s", lf)
+		}
+		lfMsg, _ := firstProblem(lfErr)
+		msg, _ := firstProblem(err)
+		if got, want := problemLine([]byte(crlf), true, msg, err), problemLine([]byte(lf), true, lfMsg, lfErr); got != want {
+			differ++
+			t.Errorf("CRLF line %d, LF line %d:\n%s", got, want, lf)
+		}
+		cr := strings.ReplaceAll(lf, "\n", "\r")
+		if _, err := configyaml.LoadYAMLBytes([]byte(cr)); err != nil {
+			msg, _ := firstProblem(err)
+			if n := problemLine([]byte(cr), true, msg, err); n > 1 {
+				t.Errorf("a text with no LF is one line, marked %d:\n%q", n, cr)
+			}
+		}
+		if differ > 5 {
+			t.Fatal("more than 5 differ")
+		}
+	}
+}
+
+// A list left open above many lines is located at once: the closer search
+// looks at a bounded number of lines, and splits the text once.
+func TestALongFileIsLocatedAtOnce(t *testing.T) {
+	for _, filler := range []string{"\n", "# note\n", "  - b\n"} {
+		text := []byte("log_level: info\nx-tags: [a, b\n" + strings.Repeat(filler, 30000) + "listeners: []\n")
+		_, err := configyaml.LoadYAMLBytes(text)
+		if err == nil {
+			t.Fatalf("the sidecar takes the text with %q", filler)
+		}
+		start := time.Now()
+		p := findProblem(text, true, err)
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%q: located in %v, want under 5s", filler, d)
+		}
+		if p.line != 2 {
+			t.Errorf("%q: line %d, want 2", filler, p.line)
+		}
 	}
 }
