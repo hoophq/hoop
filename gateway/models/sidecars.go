@@ -59,11 +59,12 @@ type Sidecar struct {
 	// sidecar a service account created has none: the column is NULL.
 	KeyHash       string               `gorm:"column:key_hash"`
 	Configuration SidecarConfiguration `gorm:"column:configuration"`
-	// ConfigurationHash names the stored document, computed by the database
-	// on read (md5 of the canonical jsonb text). The handshake uses it to
-	// tell whether the document it served last time is still the one
-	// stored, without encoding the configuration again. Empty on a row a
-	// query did not select it for; a caller treats that as "unknown".
+	// ConfigurationHash names the stored document: md5 of the canonical jsonb
+	// text, a column the database writes with every write of the
+	// configuration (migration 000162). The handshake uses it to tell
+	// whether the document it served last time is still the one stored,
+	// without encoding the configuration again. Empty on a row a query did
+	// not select it for; a caller treats that as "unknown".
 	ConfigurationHash string    `gorm:"column:configuration_hash;->"`
 	CreatedBy         string    `gorm:"column:created_by"`
 	CreatedAt         time.Time `gorm:"column:created_at"`
@@ -116,7 +117,7 @@ type Sidecar struct {
 
 const sidecarColumns = `
 	s.id, s.org_id, s.name, s.created_by, s.created_at, s.configuration,
-	md5(s.configuration::text) AS configuration_hash,
+	s.configuration_hash,
 	s.last_seen_at, s.reported_version, s.served_revision, s.applied_revision, s.last_outcome,
 	s.last_error, s.served_revision_at, s.capabilities, s.identity_issuer, s.identity_subject,
 	s.reported_configuration::text AS reported_configuration, s.reported_configuration_at,
@@ -312,6 +313,51 @@ func ListSidecars(db *gorm.DB, orgID string) ([]Sidecar, error) {
 	return items, nil
 }
 
+// SidecarListRow is a sidecar as the summary list reads it: both
+// configuration documents as the summary the database stores with them
+// (private.sidecar_configuration_summary, migration 000162). No document is
+// read or decoded, so one row with a key this build does not know cannot
+// fail the fleet. Sidecar holds the columns configState reads; its
+// Configuration holds only LoadFromDisk.
+type SidecarListRow struct {
+	Sidecar
+	ConfigurationSummary string `gorm:"column:configuration_summary"`
+	// Nil when the sidecar reported no config file.
+	ReportedSummary *string `gorm:"column:reported_summary"`
+}
+
+// ListSidecarRows reads every sidecar of orgID for the summary list.
+func ListSidecarRows(db *gorm.DB, orgID string) ([]SidecarListRow, error) {
+	var rows []struct {
+		SidecarListRow
+		LoadFromDisk bool `gorm:"column:load_from_disk"`
+	}
+	err := db.Raw(`
+	SELECT s.id, s.org_id, s.name,
+		s.configuration_summary::text AS configuration_summary,
+		COALESCE(s.configuration_summary->'load_from_disk' = 'true'::jsonb, false) AS load_from_disk,
+		s.last_seen_at, s.reported_version, s.served_revision, s.applied_revision, s.last_outcome,
+		s.last_error, s.served_revision_at, s.capabilities,
+		s.reported_configuration_summary::text AS reported_summary
+	FROM private.sidecars s
+	WHERE s.org_id = ?
+	ORDER BY s.name`, orgID).
+		Find(&rows).
+		Error
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SidecarListRow, len(rows))
+	for i, r := range rows {
+		out[i] = r.SidecarListRow
+		if r.LoadFromDisk {
+			fromFile := true
+			out[i].Configuration.LoadFromDisk = &fromFile
+		}
+	}
+	return out, nil
+}
+
 // ListSidecarStates does not decode the configuration, so one row with an
 // unknown key cannot fail the fleet; only LoadFromDisk is set.
 func ListSidecarStates(db *gorm.DB, orgID string) ([]Sidecar, error) {
@@ -414,7 +460,7 @@ func GetSidecarByKeyHash(db *gorm.DB, keyHash string) (*Sidecar, error) {
 	var item Sidecar
 	err := db.Raw(`
 	SELECT s.id, s.org_id, s.name, s.created_by, s.created_at, s.configuration,
-		md5(s.configuration::text) AS configuration_hash, s.required_rules, s.served_listeners
+		s.configuration_hash, s.required_rules, s.served_listeners
 	FROM private.sidecars s
 	WHERE s.key_hash = ?`, keyHash).
 		Scan(&item).
