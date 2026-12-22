@@ -97,7 +97,7 @@ Every step runs over `ssh <host> '<command>'` without a terminal. The host needs
 
    The credential goes to the developer's workspace on the host and stays there. hoop does not keep it on the developer's machine. `hoop sandbox logout claude` removes it from the host, see [Sign out](#sign-out).
 
-   Without a GitHub token, sandboxes clone public repositories only and cannot push; developers fetch the work over SSH. Use a fine-grained personal access token, limited to the repositories the developer works on, with Contents and Pull requests set to read and write. For repositories of an organization, set the organization as the token's resource owner; it may have to approve the token first.
+   Without a GitHub token, sandboxes clone public repositories only and cannot push; developers fetch the work over SSH. Use a fine-grained personal access token, limited to the repositories the developer works on, with Contents and Pull requests set to read and write. For repositories of an organization, set the organization as the token's resource owner; it may have to approve the token first. A new GitHub token reaches only the sandboxes made after it: delete the older ones with `hoop sandbox delete <name>` and run them again with `hoop sandbox run claude`.
 
 ### Idle sandboxes
 
