@@ -61,7 +61,7 @@ type Sidecar struct {
 	Configuration SidecarConfiguration `gorm:"column:configuration"`
 	// ConfigurationHash names the stored document: md5 of the canonical jsonb
 	// text, a column the database writes with every write of the
-	// configuration (migration 000162). The handshake uses it to tell
+	// configuration (migration 000163). The handshake uses it to tell
 	// whether the document it served last time is still the one stored,
 	// without encoding the configuration again. Empty on a row a query did
 	// not select it for; a caller treats that as "unknown".
@@ -315,7 +315,7 @@ func ListSidecars(db *gorm.DB, orgID string) ([]Sidecar, error) {
 
 // SidecarListRow is a sidecar as the summary list reads it: both
 // configuration documents as the summary the database stores with them
-// (private.sidecar_configuration_summary, migration 000162). No document is
+// (private.sidecar_configuration_summary, migration 000163). No document is
 // read or decoded, so one row with a key this build does not know cannot
 // fail the fleet. Sidecar holds the columns configState reads; its
 // Configuration holds only LoadFromDisk.

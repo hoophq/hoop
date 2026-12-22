@@ -518,7 +518,7 @@ type SidecarResponse struct {
 // SidecarResponse the fleet pages read, with the same names and meanings, so
 // a page can hold items of both answers in one list. The two configuration
 // documents keep only the keys the pages read; the database projects them
-// (migration 000162 names the keys). Never write one back: it is not the
+// (migration 000163 names the keys). Never write one back: it is not the
 // stored document.
 type SidecarListItem struct {
 	ID                    string               `json:"id"`
