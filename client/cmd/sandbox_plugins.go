@@ -82,7 +82,13 @@ func collectSandboxPlugins(src, dst, cfg string, enabled any) (*sandboxPlugins, 
 		res.Withheld = sandboxPluginMarkets + " (" + err.Error() + ")"
 		return res, nil
 	}
-	if len(registry.Plugins) > 0 && registry.Version != sandboxPluginRegistryVersion {
+	// With no version, a full registry would look empty, and hoop would remove
+	// the sandbox's plugins.
+	var keys map[string]any
+	if err := readPluginJSON(filepath.Join(src, sandboxPluginRegistry), &keys); err != nil {
+		return nil, err
+	}
+	if len(keys) > 0 && registry.Version != sandboxPluginRegistryVersion {
 		res.Withheld = fmt.Sprintf("%s (version %d of its format is unknown)", sandboxPluginRegistry, registry.Version)
 		return res, nil
 	}

@@ -455,6 +455,7 @@ func TestSandboxPluginsUnreadableRegistryChangesNothing(t *testing.T) {
 	for name, breakIt := range map[string]func(s *setupSyncTest){
 		"not JSON":      func(s *setupSyncTest) { s.write(s.mac, sandboxPluginRegistry, `{"version":2,`) },
 		"other version": func(s *setupSyncTest) { s.write(s.mac, sandboxPluginRegistry, `{"version":3,"plugins":{"a@m":[]}}`) },
+		"no version":    func(s *setupSyncTest) { s.write(s.mac, sandboxPluginRegistry, `{"a@m":[]}`) },
 		"bad markets":   func(s *setupSyncTest) { s.write(s.mac, sandboxPluginMarkets, `[]`) },
 		"link": func(s *setupSyncTest) {
 			if err := os.Rename(filepath.Join(s.mac, "plugins"), filepath.Join(filepath.Dir(s.mac), "moved")); err != nil {
