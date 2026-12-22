@@ -10855,7 +10855,7 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "OK",
+                        "description": "Array of sidecars. With view=summary, an array of openapi.SidecarListItem",
                         "schema": {
                             "type": "array",
                             "items": {
@@ -22725,6 +22725,45 @@ const docTemplate = `{
                     "description": "Version of the sidecar binary",
                     "type": "string",
                     "example": "1.0.0"
+                }
+            }
+        },
+        "openapi.SidecarListItem": {
+            "type": "object",
+            "properties": {
+                "bound_rules": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/openapi.SidecarRuleBinding"
+                    }
+                },
+                "bound_rules_unavailable": {
+                    "type": "boolean"
+                },
+                "config_state": {
+                    "type": "string"
+                },
+                "configuration": {
+                    "type": "object"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "last_seen_at": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "reported_configuration": {
+                    "description": "Absent for a sidecar that reported no config file.",
+                    "type": "object"
+                },
+                "version": {
+                    "type": "string"
                 }
             }
         },

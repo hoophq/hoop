@@ -368,7 +368,8 @@ func Post(c *gin.Context) {
 //	@Tags			Sidecars
 //	@Produce		json
 //	@Param			view		query		string	false	"summary answers the configurations without rule bodies, addresses or credentials"	Enums(summary)
-//	@Success		200			{array}		openapi.SidecarResponse
+//	@Success		200			{array}		openapi.SidecarListItem	"With view=summary"
+//	@Success		200			{array}		openapi.SidecarResponse	"Array of sidecars. With view=summary, an array of openapi.SidecarListItem"
 //	@Failure		400,403,500	{object}	openapi.HTTPError
 //	@Router			/sidecars [get]
 func List(c *gin.Context) {

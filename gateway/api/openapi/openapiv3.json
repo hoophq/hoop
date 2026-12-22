@@ -9389,6 +9389,45 @@
         ],
         "type": "object"
       },
+      "openapi.SidecarListItem": {
+        "properties": {
+          "bound_rules": {
+            "items": {
+              "$ref": "#/components/schemas/openapi.SidecarRuleBinding"
+            },
+            "type": "array"
+          },
+          "bound_rules_unavailable": {
+            "type": "boolean"
+          },
+          "config_state": {
+            "type": "string"
+          },
+          "configuration": {
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reported_configuration": {
+            "description": "Absent for a sidecar that reported no config file.",
+            "type": "object"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "openapi.SidecarListenerSlackChannels": {
         "properties": {
           "channels": {
@@ -24615,7 +24654,7 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "Array of sidecars. With view=summary, an array of openapi.SidecarListItem"
           },
           "400": {
             "content": {
