@@ -9,6 +9,11 @@ import (
 // page asks only about its last save; a few more cover a second tab.
 const editSavesKept = 16
 
+// editFencesKept is how many refused save ids the server keeps, apart from
+// the outcomes: a page asks about an unknown save only after a lost answer,
+// so this many is far past any session, at 64 bytes an id.
+const editFencesKept = 4096
+
 // editSaves holds each save's outcome by the id the page gave it, so a
 // copy of a save and the page's question about a lost answer both get what
 // the first request did.
@@ -16,7 +21,22 @@ type editSaves struct {
 	mu    sync.Mutex
 	byID  map[string]*editSaveRun
 	order []string
+	// fenced are the saves the page asked about before they arrived. A
+	// later save does not push one out, as it pushes out an outcome.
+	fenced     map[string]struct{}
+	fenceOrder []string
 }
+
+// editAbandoned is the answer of a fenced save.
+var editAbandoned = func() *editSaveRun {
+	run := &editSaveRun{done: make(chan struct{})}
+	run.status, run.answer = http.StatusConflict, editSave{
+		Abandoned: true,
+		Error:     "this page stopped waiting for this save before it arrived, so nothing was written",
+	}
+	close(run.done)
+	return run
+}()
 
 // editSaveRun is one save. status and answer are set before done closes,
 // and never after.
@@ -33,6 +53,9 @@ func (e *editSaves) begin(id string) (run *editSaveRun, first bool) {
 	defer e.mu.Unlock()
 	if run, ok := e.byID[id]; ok {
 		return run, false
+	}
+	if _, ok := e.fenced[id]; ok {
+		return editAbandoned, false
 	}
 	return e.add(id), true
 }
@@ -52,16 +75,24 @@ func (e *editSaves) abandon(id string) (run *editSaveRun, seen bool) {
 	if run, ok := e.byID[id]; ok {
 		return run, true
 	}
-	run = e.add(id)
-	e.finish(run, http.StatusConflict, editSave{
-		Abandoned: true,
-		Error:     "this page stopped waiting for this save before it arrived, so nothing was written",
-	})
-	return run, false
+	if _, ok := e.fenced[id]; ok {
+		return editAbandoned, true
+	}
+	if e.fenced == nil {
+		e.fenced = map[string]struct{}{}
+	}
+	e.fenced[id] = struct{}{}
+	e.fenceOrder = append(e.fenceOrder, id)
+	if len(e.fenceOrder) > editFencesKept {
+		delete(e.fenced, e.fenceOrder[0])
+		e.fenceOrder = e.fenceOrder[1:]
+	}
+	return editAbandoned, false
 }
 
 // add makes a running entry. It drops the oldest finished entries past
-// editSavesKept; a running one stays, since its callers wait on it.
+// editSavesKept; a running one stays, since its callers wait on it. A fence
+// is not an entry here, so saves never push one out.
 func (e *editSaves) add(id string) *editSaveRun {
 	if e.byID == nil {
 		e.byID = map[string]*editSaveRun{}

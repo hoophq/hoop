@@ -301,8 +301,9 @@ the cookie gets `401` and reads and writes nothing, on every route.
 While you type, the page runs the `--validate` check on the text (in
 memory: it writes no temporary file) and the checks only this host can run:
 each TLS file (`trust.ca_file`,
-`upstream_tls` and `downstream_tls` files, `mysql_auth_key_file`) can be
-read, and each upstream accepts a TCP connection within 2 s. A TLS file
+`upstream_tls` and `downstream_tls` files, `mysql_auth_key_file`,
+`credentials.vault.ca_file`, and the `cert_file` and `key_file` of each
+x509 entry in a listener's credential pool) can be read, and each upstream accepts a TCP connection within 2 s. A TLS file
 that cannot be read is a problem, because the listener would fail at bind;
 an upstream that does not answer is shown and does not block. Save is on
 only for a text with no problem. It writes the file in one rename (a
@@ -317,10 +318,13 @@ offers the new file as a download, to apply where the file comes from.
 
 Each save carries an id. When its answer is lost (a port-forward that
 drops, a proxy's `502`, no answer within 30 s), the page asks the sidecar
-what became of that save and shows the real outcome. The sidecar waits for
+what became of that save and shows the real outcome. The page trusts only
+answers that carry the sidecar's `X-Hoop-Sidecar-Edit` header, so a proxy's
+own error, JSON or not, is never taken as the outcome. The sidecar waits for
 a save that still runs, and refuses a save that arrives after the page
-asked, so "not saved" stays true. A browser that sends the save again gets
-the first answer, and nothing runs twice.
+asked (it keeps the last 4096 such ids while it runs), so "not saved" stays
+true. A browser that sends the save again gets the first answer, and nothing
+runs twice.
 
 The listener speaks plain HTTP. Keep it on loopback and reach it through
 `kubectl port-forward` or an SSH tunnel; any other address logs a warning.

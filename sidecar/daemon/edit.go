@@ -54,6 +54,8 @@ const (
 	editCookie = "hoop_sidecar_edit"
 	// editHostTimeout bounds each upstream dial of the host checks.
 	editHostTimeout = 2 * time.Second
+	// editMarker is on every answer of the edit listener.
+	editMarker = "X-Hoop-Sidecar-Edit"
 	// editMaxText bounds the text the page sends. A config file is
 	// kilobytes.
 	editMaxText = 4 << 20
@@ -244,6 +246,9 @@ func (s *editServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/save-outcome", s.saveOutcome)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
+		// The page trusts an answer only with this header: a proxy's own
+		// error (a 502, with or without JSON) is not the sidecar's verdict.
+		h.Set(editMarker, "1")
 		h.Set("Cache-Control", "no-store")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Content-Type-Options", "nosniff")

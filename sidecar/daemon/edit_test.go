@@ -887,6 +887,66 @@ func TestEditSaveOutcomeWaitsForARunningSave(t *testing.T) {
 	}
 }
 
+// Every answer of the listener carries the marker, a refusal included: the
+// page takes no answer without it as the sidecar's.
+func TestEditAnswersCarryTheMarker(t *testing.T) {
+	ed, _, token, _ := testEditServer(t, reloadBase)
+	for _, c := range []struct {
+		method, target, body string
+		hdr                  map[string]string
+	}{
+		{"GET", "/api/file", "", nil},
+		{"GET", "/api/file", "", bearer(token)},
+		{"GET", "/", "", bearer(token)},
+		{"POST", "/api/check", `{"text":""}`, bearer(token)},
+		{"POST", "/api/save-outcome", `{"save_id":"x"}`, bearer(token)},
+		{"PUT", "/api/file", `{`, bearer(token)},
+	} {
+		rec := call(t, ed.handler(), c.method, c.target, c.body, c.hdr)
+		if rec.Header().Get(editMarker) != "1" {
+			t.Errorf("%s %s (%d): no %s header", c.method, c.target, rec.Code, editMarker)
+		}
+	}
+}
+
+// A fence outlives the saves that follow it. Here later saves bring the
+// file back to the bytes the late save's etag names, so only the fence
+// keeps the late save out.
+func TestEditSaveFenceOutlivesLaterSaves(t *testing.T) {
+	ed, path, token, _ := testEditServer(t, reloadBase)
+	if state, _, _ := outcome(t, ed, token, "late"); state != "not_received" {
+		t.Fatalf("outcome = %s, want not_received", state)
+	}
+	edited := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
+	cur := reloadBase
+	for i := 0; i < 2*editSavesKept+1; i++ {
+		next := edited
+		if cur == edited {
+			next = reloadBase
+		}
+		rec := call(t, ed.handler(), "PUT", "/api/file", saveWithID(t, next, etagOf([]byte(cur)), fmt.Sprint("s", i)), bearer(token))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("save %d = %d %s", i, rec.Code, rec.Body)
+		}
+		cur = next
+	}
+	if cur != edited {
+		t.Fatalf("the loop ends on %q, want the edited text", cur)
+	}
+	// One more, back to the text the late save's etag names.
+	rec := call(t, ed.handler(), "PUT", "/api/file", saveWithID(t, reloadBase, etagOf([]byte(cur)), "back"), bearer(token))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save back = %d %s", rec.Code, rec.Body)
+	}
+	rec = call(t, ed.handler(), "PUT", "/api/file", saveWithID(t, edited, etagOf([]byte(reloadBase)), "late"), bearer(token))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"abandoned":true`) {
+		t.Fatalf("late PUT = %d %s, want 409 abandoned", rec.Code, rec.Body)
+	}
+	if readFile(t, path) != reloadBase {
+		t.Error("the late save was written")
+	}
+}
+
 // A save of the text the file holds already writes nothing, whatever etag
 // it carries: there is nothing to overwrite. The file is re-read as a save
 // re-reads it.
@@ -964,5 +1024,19 @@ func TestEditSavesKeepsABoundedLedger(t *testing.T) {
 	}
 	if _, first := e.begin(fmt.Sprint("s", 3*editSavesKept-1)); first {
 		t.Error("dropped the newest save")
+	}
+	for i := 0; i < editFencesKept+1; i++ {
+		if _, seen := e.abandon(fmt.Sprint("f", i)); seen {
+			t.Fatalf("f%d: seen before", i)
+		}
+	}
+	if len(e.fenced) != editFencesKept || len(e.fenceOrder) != editFencesKept {
+		t.Errorf("fences kept %d (order %d), want %d", len(e.fenced), len(e.fenceOrder), editFencesKept)
+	}
+	if run, first := e.begin(fmt.Sprint("f", editFencesKept)); first || !run.answer.Abandoned {
+		t.Error("the newest fence lets its save run")
+	}
+	if len(e.byID) != editSavesKept {
+		t.Errorf("fences pushed outcomes out: %d kept, want %d", len(e.byID), editSavesKept)
 	}
 }

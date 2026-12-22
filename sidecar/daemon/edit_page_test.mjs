@@ -1,0 +1,246 @@
+// The edit page's script against a fake sidecar: what the page says and
+// does for each answer a save, a check and a lost save can get. Run by
+// TestEditPageScript (edit_page_test.go) through `node --test`.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { webcrypto as crypto } from 'node:crypto';
+
+const script = readFileSync(new URL('./edit.html', import.meta.url), 'utf8').match(/<script>([\s\S]*)<\/script>/)[1];
+const MARK = 'x-hoop-sidecar-edit';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+class El {
+  constructor(tag) {
+    Object.assign(this, { tagName: tag, children: [], textContent: '', hidden: false, disabled: false, readOnly: false,
+      value: '', className: '', style: {}, scrollTop: 0, selectionStart: 0, selectionEnd: 0, onclick: null, on: {} });
+  }
+  addEventListener(type, fn) { (this.on[type] ||= []).push(fn); }
+  dispatch(type, extra = {}) { for (const fn of this.on[type] || []) fn({ preventDefault() {}, ...extra }); }
+  replaceChildren(...c) { this.children = c; }
+  append(...c) { this.children.push(...c); }
+  setRangeText() {}
+  setSelectionRange() {}
+  focus() {}
+  click() { if (this.onclick) this.onclick(); this.dispatch('click'); }
+  get text() { return this.textContent + this.children.map((c) => (c instanceof El ? c.text : c.textContent)).join(''); }
+}
+
+// answer is what the fake sidecar, or something in front of it, sends:
+//   { status, body }            the sidecar's JSON, with its header
+//   { status, raw, ours: false } a proxy's page or JSON, without the header
+//   'network'                    no answer: the connection dropped
+//   'hang'                       no answer until the page gives up
+function respond(answer, signal) {
+  if (answer === 'network') return Promise.reject(new TypeError('Failed to fetch'));
+  if (answer === 'hang') {
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+  }
+  const ours = answer.ours !== false;
+  const raw = answer.raw !== undefined ? answer.raw : JSON.stringify(answer.body);
+  return Promise.resolve({
+    status: answer.status,
+    headers: { get: (n) => (ours && n.toLowerCase() === MARK ? '1' : null) },
+    text: async () => raw,
+  });
+}
+
+const FILE = { path: '/etc/hoop/config.yaml', name: 'config.yaml', text: 'listeners: []\n', etag: 'e1', version: 'test' };
+const VALID = { summary: '1 listener', ran_host: true, tls: [], upstreams: [] };
+
+// page loads the script with a fake DOM. routes maps "METHOD path" to an
+// answer, or to a function of the request body that returns one.
+async function page(routes) {
+  const ids = {};
+  const sent = [];
+  const document = {
+    getElementById: (id) => (ids[id] ||= new El('div')),
+    createElement: (tag) => new El(tag),
+    createTextNode: (t) => ({ textContent: t }),
+  };
+  const all = {
+    'GET /api/file': { status: 200, body: FILE },
+    'POST /api/check': { status: 200, body: VALID },
+    ...routes,
+  };
+  const fetch = (path, opts) => {
+    const body = opts.body ? JSON.parse(opts.body) : undefined;
+    const key = opts.method + ' ' + path;
+    sent.push({ key, body });
+    let a = all[key];
+    if (typeof a === 'function') a = a(body);
+    if (!a) throw new Error('no fake answer for ' + key);
+    return respond(a, opts.signal);
+  };
+  const ctx = vm.createContext({
+    document, fetch, console, AbortController, DOMException, Blob, crypto,
+    window: { addEventListener() {} },
+    history: { replaceState() {} },
+    location: { search: '?token=t', host: '127.0.0.1:9094', reload() { ctx.reloaded = true; } },
+    URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} },
+    // A hundred times faster: the 700 ms check delay is 7 ms, the 30 s
+    // save limit 300 ms.
+    setTimeout: (fn, ms) => setTimeout(fn, ms / 100),
+    clearTimeout,
+  });
+  vm.runInContext(script, ctx);
+  await sleep(30);
+  const p = {
+    ids, sent, routes: all,
+    title: () => (ids.result.hidden ? '' : ids['result-title'].textContent),
+    puts: () => sent.filter((s) => s.key === 'PUT /api/file'),
+    asks: () => sent.filter((s) => s.key === 'POST /api/save-outcome'),
+    async edit(more = '# edit\n') {
+      ids.text.value += more;
+      ids.text.dispatch('input');
+      await sleep(40);
+    },
+    async save() {
+      ids.save.click();
+      await sleep(40);
+    },
+  };
+  assert.ok(ids.text.value.length > 0, 'the page shows the file');
+  return p;
+}
+
+const saved = (etag = 'e2') => ({ status: 200, body: { written: true, etag, summary: '1 listener', reload: { outcome: 'applied' } } });
+const done = (answer) => ({ status: 200, body: { state: 'done', status: answer.status, answer: answer.body } });
+const notReceived = { status: 200, body: { state: 'not_received' } };
+
+test('a save the sidecar answers is reported as it says', async () => {
+  const p = await page({ 'PUT /api/file': saved() });
+  await p.edit();
+  assert.equal(p.ids.save.disabled, false, 'Save is on for a checked edit');
+  await p.save();
+  assert.match(p.title(), /^Saved \/etc\/hoop\/config\.yaml\. The sidecar applied it\./);
+  assert.equal(p.ids.save.disabled, true);
+  assert.equal(p.ids.dirty.textContent, 'Saved');
+  assert.match(p.puts()[0].body.save_id, /^[0-9a-f]{32}$/);
+  assert.equal(p.asks().length, 0);
+});
+
+for (const [name, answer] of [
+  ['a JSON 502 from a proxy', { status: 502, raw: '{"message":"An invalid response was received from the upstream server"}', ours: false }],
+  ['a JSON 504 from a proxy', { status: 504, raw: '{"error":"upstream request timeout"}', ours: false }],
+  ['an HTML 502 from a proxy', { status: 502, raw: '<html>502 Bad Gateway</html>', ours: false }],
+  ['no answer', 'network'],
+]) {
+  test(`${name} to a save is no verdict: the page asks, and reports a save that landed as saved`, async () => {
+    const p = await page({ 'PUT /api/file': answer, 'POST /api/save-outcome': done(saved()) });
+    await p.edit();
+    await p.save();
+    assert.equal(p.asks().length, 1, 'the page asked what became of the save');
+    assert.equal(p.asks()[0].body.save_id, p.puts()[0].body.save_id);
+    assert.match(p.title(), /^Saved /);
+    assert.equal(p.ids.dirty.textContent, 'Saved');
+  });
+}
+
+test('a save that never reached the sidecar is reported as not saved, and Save sends it again', async () => {
+  const p = await page({ 'PUT /api/file': 'network', 'POST /api/save-outcome': notReceived });
+  await p.edit();
+  await p.save();
+  assert.equal(p.title(), 'Not saved, nothing written. The save never reached the sidecar.');
+  assert.equal(p.ids.save.disabled, false);
+  p.routes['PUT /api/file'] = saved();
+  await p.save();
+  assert.match(p.title(), /^Saved /);
+  assert.notEqual(p.puts()[1].body.save_id, p.puts()[0].body.save_id, 'a new save has a new id');
+});
+
+test('when the question gets no answer too, Save stays off until Try again settles it', async () => {
+  const p = await page({ 'PUT /api/file': 'network', 'POST /api/save-outcome': 'network' });
+  await p.edit();
+  await p.save();
+  assert.match(p.title(), /cannot tell whether the file was written/);
+  assert.equal(p.ids.retry.hidden, false);
+  assert.equal(p.ids.save.disabled, true);
+  await p.edit('# more\n');
+  assert.equal(p.ids.save.disabled, true, 'typing does not turn Save on over an open question');
+  await p.save();
+  assert.equal(p.puts().length, 1, 'no second save while the first is open');
+  p.routes['POST /api/save-outcome'] = { status: 502, raw: '{"message":"bad gateway"}', ours: false };
+  p.ids.retry.onclick();
+  await sleep(40);
+  assert.match(p.title(), /cannot tell whether the file was written/, 'a proxy answer to the question settles nothing');
+  p.routes['POST /api/save-outcome'] = done(saved());
+  p.ids.retry.onclick();
+  await sleep(40);
+  assert.match(p.title(), /^Saved /);
+  assert.equal(p.ids.dirty.textContent, 'Modified', 'the text typed after the save is still to save');
+  assert.equal(p.ids.save.disabled, false);
+});
+
+test('a save with no answer holds Save off, then asks after the limit', async () => {
+  const p = await page({ 'PUT /api/file': 'hang', 'POST /api/save-outcome': done(saved()) });
+  await p.edit();
+  await p.save();
+  assert.equal(p.ids.save.textContent, 'Saving…');
+  assert.equal(p.ids.save.disabled, true);
+  await p.edit('# more\n');
+  assert.equal(p.ids.save.disabled, true, 'typing does not turn Save on during a save');
+  await p.save();
+  assert.equal(p.puts().length, 1, 'no second save during the first');
+  assert.equal(p.asks().length, 0);
+  await sleep(400);
+  assert.equal(p.asks().length, 1, 'the page asked once the limit passed');
+  assert.match(p.title(), /^Saved /);
+  assert.equal(p.ids.save.textContent, 'Save and reload');
+});
+
+test('the sidecar\'s own refusals are reported as refusals', async () => {
+  const p = await page({ 'PUT /api/file': { status: 412, body: { written: false, stale: true, diff: '--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y\n' } } });
+  await p.edit();
+  await p.save();
+  assert.match(p.title(), /^Not saved, nothing written\. The file changed on disk/);
+  assert.equal(p.ids.diff.hidden, false);
+  assert.equal(p.asks().length, 0, 'a refusal is a verdict: nothing to ask');
+
+  p.routes['PUT /api/file'] = { status: 409, body: { written: false, error: '/etc/hoop/config.yaml cannot be written: read-only file system', diff: '--- a\n+++ b\n' } };
+  await p.save();
+  assert.match(p.title(), /cannot be written: read-only file system/);
+  assert.equal(p.ids.download.hidden, false, 'the new file is offered as a download');
+  assert.equal(p.ids.download.textContent, 'Download config.yaml');
+});
+
+test('a save of the text on disk says nothing was written', async () => {
+  const p = await page({ 'PUT /api/file': { status: 200, body: { written: false, unchanged: true, etag: 'e2', reload: { outcome: 'unchanged' } } } });
+  await p.edit();
+  await p.save();
+  assert.match(p.title(), /already holds this text, so nothing was written\. The sidecar applied it\./);
+  assert.equal(p.ids.dirty.textContent, 'Saved');
+});
+
+test('a check answered by a proxy is no verdict on the text', async () => {
+  const p = await page({ 'POST /api/check': { status: 502, raw: '{"message":"bad gateway"}', ours: false } });
+  await p.edit();
+  assert.equal(p.title(), 'The sidecar does not answer.');
+  assert.equal(p.ids.save.disabled, true);
+  assert.match(p.ids['config-check'].text, /Not checked/);
+  p.routes['POST /api/check'] = { status: 200, body: VALID };
+  p.ids.retry.onclick();
+  await sleep(40);
+  assert.equal(p.ids.result.hidden, true);
+  assert.equal(p.ids.save.disabled, false);
+});
+
+test('a token the sidecar refuses ends the page', async () => {
+  const p = await page({ 'PUT /api/file': { status: 401, body: { error: 'missing or wrong token' } } });
+  await p.edit();
+  await p.save();
+  assert.equal(p.title(), 'This link is no longer valid.');
+  assert.equal(p.ids.save.disabled, true);
+  assert.equal(p.ids.save.textContent, 'Save and reload');
+  assert.equal(p.ids.text.readOnly, true);
+});
+
+test('a CRLF file keeps its line ends in a save', async () => {
+  const crlf = { ...FILE, text: 'a: 1\r\nb: 2\r\n' };
+  const p = await page({ 'GET /api/file': { status: 200, body: crlf }, 'PUT /api/file': saved() });
+  assert.equal(p.ids.dirty.textContent, 'Saved', 'a CRLF file is not modified on open');
+  await p.edit('c: 3\n');
+  await p.save();
+  assert.equal(p.puts()[0].body.text, 'a: 1\r\nb: 2\r\nc: 3\r\n');
+});

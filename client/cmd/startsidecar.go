@@ -822,14 +822,15 @@ type sidecarLoginRun struct {
 	freeStandalone bool
 }
 
-// errFreePlanLogsIn refuses --no-login on the free plan, which always runs
-// identified.
-// errEditLogsIn: --edit edits a file the sidecar reloads on its own, and a
-// logged-in sidecar takes its config from the plane.
+// errEditLogsIn refuses --edit on a run that logs in: --edit edits a file
+// the sidecar reloads on its own, and a logged-in sidecar takes its config
+// from the plane.
 var errEditLogsIn = errors.New("--edit needs a sidecar that runs its config file on its own, and this run " +
 	"logs in to a control plane, which takes the config. Run it with a license (--license or " +
 	license.EnvVar + "), or edit the configuration in the web app")
 
+// errFreePlanLogsIn refuses --no-login on the free plan, which always runs
+// identified.
 var errFreePlanLogsIn = errors.New("the free plan runs logged in, so it knows whose sidecar this is: " +
 	"drop --no-login and approve the code it shows, or run with a license " +
 	"(--license, " + license.EnvVar + " or the config file's \"license\" key)")

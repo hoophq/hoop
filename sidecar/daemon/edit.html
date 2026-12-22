@@ -171,8 +171,9 @@ function el(tag, cls, txt) {
 const SAVE_WAIT = 30000;
 
 // api throws 'no answer' when the request got no answer, and 'timeout' when
-// wait ms passed first. json is false when the answer was not the sidecar's
-// JSON, such as a proxy's error page.
+// wait ms passed first. ours is false when the answer is not the sidecar's:
+// it has no X-Hoop-Sidecar-Edit header (a proxy's 502 or 504, with or
+// without JSON) or no JSON body. Such an answer is no verdict on the request.
 async function api(method, path, body, wait) {
   const ctl = new AbortController();
   const t = wait ? setTimeout(() => ctl.abort(), wait) : 0;
@@ -190,15 +191,17 @@ async function api(method, path, body, wait) {
     } catch (e) {
       throw lostWhy();
     }
+    const raw = await res.text().catch(() => { throw lostWhy(); });
+    const notOurs = { status: res.status, body: { error: 'HTTP ' + res.status + ' came from something other than the sidecar' }, ours: false };
+    if (res.headers.get('X-Hoop-Sidecar-Edit') !== '1') return notOurs;
     if (res.status === 401) {
       expired();
       throw new Error('unauthorized');
     }
-    const raw = await res.text().catch(() => { throw lostWhy(); });
     try {
-      return { status: res.status, body: JSON.parse(raw), json: true };
+      return { status: res.status, body: JSON.parse(raw), ours: true };
     } catch (e) {
-      return { status: res.status, body: { error: 'the sidecar answered HTTP ' + res.status + ' with no JSON' }, json: false };
+      return notOurs;
     }
   } finally {
     clearTimeout(t);
@@ -265,7 +268,7 @@ function askAboutSave(title) {
 async function resolveSave() {
   const p = pending;
   const res = await api('POST', '/api/save-outcome', { save_id: p.id }, SAVE_WAIT);
-  if (!res.json) {
+  if (!res.ours) {
     unknownSave('The question about the save got HTTP ' + res.status + ', not the sidecar\'s answer');
     return;
   }
@@ -284,8 +287,11 @@ async function resolveSave() {
   runCheck().catch(failedOn('check'));
 }
 
+let gone = false;     // the token no longer works
 function expired() {
-  save.disabled = true;
+  gone = true;
+  saving = false;
+  update();
   text.readOnly = true;
   show('bad', 'This link is no longer valid.',
     'Open the link from the sidecar log again. It changes each time the sidecar starts.');
@@ -398,7 +404,7 @@ function renderCheck() {
 }
 
 function update() {
-  save.disabled = !dirty() || !check || !!check.problem || check.text !== text.value || lost === 'save' || saving;
+  save.disabled = gone || !dirty() || !check || !!check.problem || check.text !== text.value || lost === 'save' || saving;
   save.textContent = saving ? 'Saving…' : 'Save and reload';
   $('dirty').textContent = dirty() ? 'Modified' : 'Saved';
   lines();
@@ -409,6 +415,7 @@ async function runCheck() {
   const seq = ++checking;
   const body = text.value;
   const res = await api('POST', '/api/check', { text: outgoing() });
+  if (!res.ours) throw new Error('no answer');
   if (lost === 'check' || lost === 'load') {
     lost = null;
     $('result').hidden = true;
@@ -457,7 +464,7 @@ async function doSave() {
     return;
   }
   saving = false;
-  if (!res.json) {
+  if (!res.ours) {
     pending = { id, text: sent };
     askAboutSave('The save got HTTP ' + res.status + ', not the sidecar\'s answer. Asking the sidecar what became of the save.');
     return;
@@ -516,6 +523,7 @@ window.addEventListener('beforeunload', (e) => { if (dirty()) e.preventDefault()
   // The link's token is in a cookie now; drop it from the address bar.
   if (location.search) history.replaceState(null, '', '/');
   const res = await api('GET', '/api/file');
+  if (!res.ours) throw new Error('no answer');
   if (res.status !== 200) {
     text.readOnly = true;
     show('bad', 'Failed to read the config file.', res.body.error || '');
