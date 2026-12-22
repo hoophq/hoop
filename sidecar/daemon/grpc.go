@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/hoophq/hoop/sidecar/analyzer"
 	"github.com/hoophq/hoop/sidecar/audit"
+	codechttp "github.com/hoophq/hoop/sidecar/codec/http"
 	"github.com/hoophq/hoop/sidecar/descriptors"
 	"github.com/hoophq/hoop/sidecar/gate"
 	"github.com/hoophq/hoop/sidecar/inspect"
@@ -26,6 +28,7 @@ import (
 	"github.com/hoophq/hoop/sidecar/session"
 	telem "github.com/hoophq/hoop/sidecar/telemetry"
 	codecgrpc "github.com/hoophq/libhoop/v2/codec/grpc"
+	codectypes "github.com/hoophq/libhoop/v2/codec/types"
 )
 
 // A grpc lane is not a relay lane (ADR-0013). It terminates HTTP/2
@@ -77,7 +80,12 @@ type GRPCCodecConfig struct {
 
 	// CapturePayload renders decoded request and response messages into
 	// per-message Statements so payload-matching rules (pii, pattern_match)
-	// and OPA can read them. Requires Descriptors.
+	// and OPA can read them. Requires Descriptors. Without Strict a request
+	// message never passes with no statement: a field outside the schema
+	// closes the rendering under "@unknown", and a message the schema cannot
+	// render (no decode, an undescribed method, no schema yet) is judged by
+	// field number under "@raw". grpc.rendering says which (libhoop
+	// RenderingFrom).
 	CapturePayload bool `json:"capture_payload,omitempty" label:"Capture the payload" help:"Needed for masking, PII and AI analysis on this listener."`
 
 	// MaxPayloadBytes truncates a captured rendering. Zero uses the lane
@@ -94,14 +102,17 @@ type GRPCCodecConfig struct {
 	// without it nothing renders, so nothing is measured.
 	RefuseOverLimit bool `json:"refuse_over_limit,omitempty" cap:"grpc_refuse_over_limit" label:"Refuse a message over the limit" help:"Refuses a request message larger than max payload bytes instead of forwarding it with only its first part inspected. Needs capture payload."`
 
-	// Strict refuses an RPC whose payload cannot be read: a method the
+	// Strict refuses an RPC whose payload cannot be fully read: a method the
 	// descriptor set does not define is refused before the upstream is
-	// dialed (FAILED_PRECONDITION), and a message that does not decode as
-	// its declared type ends the RPC (INTERNAL). Off, the default, such
-	// payloads are forwarded with method-level inspection only, and each
-	// degradation is logged. A lane with mask rules fails closed either
-	// way: a redactor must not forward what it cannot decode.
-	Strict bool `json:"strict,omitempty" label:"Strict decoding" help:"Refuses an RPC whose payload the descriptors cannot read."`
+	// dialed (FAILED_PRECONDITION), a message that does not decode as its
+	// declared type ends the RPC (INTERNAL), and a request message with a
+	// field outside the schema ends it with INVALID_ARGUMENT naming the
+	// paths, before any byte of it reaches the upstream. Off, the default,
+	// such payloads are forwarded; with CapturePayload each such request
+	// message is judged under "@unknown" or "@raw", and each degradation is
+	// logged once. A lane with mask rules fails closed either way: a
+	// redactor must not forward what it cannot decode.
+	Strict bool `json:"strict,omitempty" label:"Strict decoding" help:"Refuses an RPC whose payload the descriptors cannot fully read, including a request field outside the schema."`
 
 	// Metadata names the request metadata headers to expose to policy,
 	// matched case-insensitively. There is no capture-all, and the same
@@ -165,8 +176,8 @@ const grpcDiscoverFromReflection = "reflection"
 // to expect.
 //
 // While discovery fails the lane still listens. It refuses every RPC with
-// UNAVAILABLE, or with FailOpen forwards them with method-level inspection
-// only, and retries in the background until a schema loads.
+// UNAVAILABLE, or with FailOpen forwards them, and retries in the
+// background until a schema loads.
 type GRPCDiscoverConfig struct {
 	// From names the schema source. "reflection", the only one, is also
 	// what empty means, so `discover: {}` turns discovery on.
@@ -177,10 +188,12 @@ type GRPCDiscoverConfig struct {
 	// accepts whatever the upstream reports.
 	SHA256 string `json:"sha256,omitempty" label:"Pinned SHA-256" placeholder:"output of -grpc-discover" help:"Refuses a schema with another digest, so the service cannot rename a field out from under a mask rule. Empty accepts any schema."`
 
-	// FailOpen forwards RPCs while discovery fails, with method-level
-	// inspection only. Default false: the lane refuses them, because a
-	// lane that cannot decode a message cannot audit or scan it.
-	FailOpen bool `json:"fail_open,omitempty" label:"Fail open" help:"Forwards RPCs while the schema is unavailable, auditing the method and status only. Off refuses them."`
+	// FailOpen forwards RPCs while discovery fails. With CapturePayload
+	// each request message is judged by field number under "@raw"
+	// (grpc.rendering: raw); responses are not rendered. Default false:
+	// the lane refuses them, because without a schema a field name in a
+	// rule matches nothing and a response cannot be read.
+	FailOpen bool `json:"fail_open,omitempty" label:"Fail open" help:"Forwards RPCs while the schema is unavailable. With capture payload, request messages are judged by field number; responses are not read. Off refuses them."`
 }
 
 func (d *GRPCDiscoverConfig) validate(lane string) []string {
@@ -380,6 +393,7 @@ const (
 	grpcPermissionDenied  = 7
 	grpcResourceExhausted = 8
 	grpcUnavailable       = 14
+	grpcUnauthenticated   = 16
 )
 
 // grpcDefaultMaxPayloadBytes is libhoop's default capture limit. A lane
@@ -392,7 +406,9 @@ const grpcDefaultMaxPayloadBytes = 64 << 10
 const grpcOverLimitRule = "inspection-limit"
 
 // metadataGRPCSchema is set to "unavailable" on every statement of an RPC a
-// discovering lane forwarded before its schema loaded.
+// discovering lane forwarded before its schema loaded, and to "raw" on
+// every statement of a raw lane. Per message, grpc.rendering says how the
+// body was read.
 const metadataGRPCSchema = "grpc.schema"
 
 // grpcMetadataAllowlist is the lower-cased metadata a grpc lane exposes to
@@ -408,6 +424,21 @@ func grpcMetadataAllowlist(gc GRPCCodecConfig, holds bool) []string {
 		out = append(out, analyzer.ClientModeHeaders()...)
 	}
 	return out
+}
+
+// grpcUpstreamHeader is the RPC's UpstreamAuthorization hook. libhoop writes
+// Authorization only, so a named header is set on the outgoing request here.
+func grpcUpstreamHeader(res codechttp.SwapResult) func(*http.Request) (string, bool) {
+	if res.Header == "" {
+		return func(*http.Request) (string, bool) { return res.Value, true }
+	}
+
+	return func(r *http.Request) (string, bool) {
+		r.Header.Del("Authorization")
+		r.Header.Set(res.Header, res.Value)
+
+		return "", false
+	}
 }
 
 // buildGRPCServer resolves one grpc lane's transport facts and builds the
@@ -452,8 +483,8 @@ func buildGRPCServer(
 	if n := lc.connLimit(); n > 0 {
 		opts["max_conns"] = strconv.Itoa(n)
 	}
-	// Payload settings need a schema, so a discovering lane's stand-in
-	// server leaves them out until one loads.
+	// Payload settings. A discovering lane's stand-in server takes them
+	// only with fail_open, and libhoop refuses strict and masking there.
 	payloadOpts := map[string]string{}
 	if gc.CapturePayload {
 		payloadOpts["capture_payload"] = "true"
@@ -525,9 +556,20 @@ func buildGRPCServer(
 				identity.Subject = grpcPeerSubject(info.Request)
 			}
 
+			// A pooled lane presents its own credential upstream. A refusal
+			// still opens the session; it ends with the handler's Close.
+			var cred Credential
+			var credErr error
+			if ln.auth != nil {
+				cred, credErr = ln.auth.Credential(ctx)
+			}
+
 			sess := session.New(proto, identity)
 			sess.Connection = ln.name
 			sess.Upstream = lc.Upstream
+			if ln.auth != nil && credErr == nil {
+				sess.Metadata = cred.Metadata()
+			}
 			// Acquired once per RPC: the gate keeps this generation for the RPC's
 			// whole life, and the next RPC reads what a reload swapped in. The
 			// release runs when the gate closes, which is what tells a reload
@@ -586,6 +628,9 @@ func buildGRPCServer(
 				state.stmts.schema = "raw"
 			}
 			handler := state.callbacks()
+			if ln.auth != nil && credErr == nil {
+				handler.UpstreamAuthorization = grpcUpstreamHeader(ln.auth.UpstreamHeader(cred))
+			}
 			if err := g.Start(ctx); err != nil {
 				if failOnAuditError {
 					return handler, &codecgrpc.Status{
@@ -594,6 +639,14 @@ func buildGRPCServer(
 					}, nil
 				}
 				laneLog.Warn("grpc session start not recorded", "error", err)
+			}
+			if credErr != nil {
+				msg := "login refused"
+				if errors.Is(credErr, codectypes.ErrLoginRefused) {
+					msg = credErr.Error()
+				}
+				g.RefuseLogin(ctx, "", msg)
+				return handler, &codecgrpc.Status{Code: grpcUnauthenticated, Message: msg}, nil
 			}
 
 			if gap != nil && gap.refuse {
@@ -656,13 +709,21 @@ func buildGRPCServer(
 				o["listen"] = listen
 			}
 			if schema == nil {
-				return codecgrpc.NewServerWithSchema(o, nil, openFor(gap), laneLog, budget)
+				// Without fail_open the stand-in refuses every RPC at open
+				// and needs no payload setting. With it, the stand-in
+				// judges each request message by field number under "@raw"
+				// instead of forwarding it with no statement. libhoop
+				// refuses strict and masking here: both need a schema.
+				if gc.Discover.FailOpen {
+					maps.Copy(o, payloadOpts)
+				}
+				return codecgrpc.NewServerAwaitingSchema(o, openFor(gap), laneLog, budget)
 			}
 			maps.Copy(o, payloadOpts)
 			return codecgrpc.NewServerWithSchema(o, schema, openFor(nil), laneLog, budget)
 		}
-		// The stand-in takes every setting but the payload ones; building
-		// one now refuses a bad TLS file before the lane is reported built.
+		// Building the stand-in now refuses a bad TLS file, and a payload
+		// setting it cannot honor, before the lane is reported built.
 		if _, err := d.build(nil, ""); err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", ln.name, err)
 		}
@@ -685,7 +746,8 @@ func buildGRPCServer(
 }
 
 // grpcSchemaGap is how a discovering lane's stand-in treats an RPC while it
-// has no schema: refuse it, or forward it with method-level inspection.
+// has no schema: refuse it, or forward it, its request messages judged
+// under "@raw" when the lane captures.
 type grpcSchemaGap struct {
 	refuse bool
 	// reason is the latest discovery failure, read per RPC.
@@ -864,7 +926,9 @@ func (r *grpcRPCState) requestMessage(
 	index int,
 ) *codecgrpc.Status {
 	ctx := r.evalCtx(cbCtx)
-	status := r.judgeRequestMessage(ctx, rendered, truncated, index)
+	// The lane, not the client, says how it rendered the message: a Struct
+	// request carries any JSON keys, "@raw" and "@unknown" included.
+	status := r.judgeRequestMessage(ctx, rendered, truncated, index, codecgrpc.RenderingFrom(cbCtx))
 	if status == nil {
 		// Stamped only when the message is forwarded: a denied one never
 		// leaves, so the upstream's answer cannot be measured from it.
@@ -873,11 +937,11 @@ func (r *grpcRPCState) requestMessage(
 	return status
 }
 
-func (r *grpcRPCState) judgeRequestMessage(ctx context.Context, rendered string, truncated bool, index int) *codecgrpc.Status {
+func (r *grpcRPCState) judgeRequestMessage(ctx context.Context, rendered string, truncated bool, index int, rendering codecgrpc.Rendering) *codecgrpc.Status {
 	// First, on every lane: a verdict on part of a message must not
 	// release the whole of it.
 	if truncated && r.overLimit > 0 {
-		return r.refuseOverLimit(ctx, rendered, index)
+		return r.refuseOverLimit(ctx, rendered, index, rendering)
 	}
 	// A spanner lane reads THROUGH the message when it can: the SQL inside
 	// an ExecuteSql or a DDL batch is what operation and table rules were
@@ -902,11 +966,11 @@ func (r *grpcRPCState) judgeRequestMessage(ctx context.Context, rendered string,
 			dialect, d, ok := r.stmts.spanner.dialectFor(req.database, req.declared)
 			if !ok {
 				return r.evaluateSpannerUnreadable(ctx, rendered, truncated, index,
-					fmt.Sprintf("spanner.dialect is per_database and database %q is not listed", req.database))
+					fmt.Sprintf("spanner.dialect is per_database and database %q is not listed", req.database), rendering)
 			}
 			for i, sql := range req.sqls {
 				dec := r.gate.EvaluateStatement(ctx,
-					r.stmts.spannerSQL(sql, rendered, truncated, index, i+1, req.database, dialect, d))
+					r.stmts.spannerSQL(sql, rendered, truncated, index, i+1, req.database, dialect, d, rendering))
 				r.logDecisionError("request message", dec)
 				if !dec.Allowed {
 					return r.denied(dec)
@@ -915,11 +979,11 @@ func (r *grpcRPCState) judgeRequestMessage(ctx context.Context, rendered string,
 			return nil
 		}
 		if sqlBearing {
-			return r.evaluateSpannerUnreadable(ctx, rendered, truncated, index, "")
+			return r.evaluateSpannerUnreadable(ctx, rendered, truncated, index, "", rendering)
 		}
 	}
 	d := r.gate.EvaluateStatement(ctx,
-		r.stmts.message(inspect.FromClient, rendered, truncated, index))
+		r.stmts.message(inspect.FromClient, rendered, truncated, index, rendering))
 	r.logDecisionError("request message", d)
 	if !d.Allowed {
 		return r.denied(d)
@@ -931,10 +995,10 @@ func (r *grpcRPCState) judgeRequestMessage(ctx context.Context, rendered string,
 // part. Policy would judge the part and the upstream would receive the
 // whole, so a value past the cut would pass every rule unseen. No rule
 // runs: a rule that allows the part says nothing about the rest.
-func (r *grpcRPCState) refuseOverLimit(ctx context.Context, rendered string, index int) *codecgrpc.Status {
+func (r *grpcRPCState) refuseOverLimit(ctx context.Context, rendered string, index int, rendering codecgrpc.Rendering) *codecgrpc.Status {
 	message := fmt.Sprintf(
 		"request message larger than the inspection limit of %d bytes (grpc.max_payload_bytes)", r.overLimit)
-	d := r.gate.Refuse(ctx, r.stmts.message(inspect.FromClient, rendered, true, index),
+	d := r.gate.Refuse(ctx, r.stmts.message(inspect.FromClient, rendered, true, index, rendering),
 		grpcOverLimitRule, gate.SourceStream, message)
 	r.logDecisionError("request message", d)
 	return &codecgrpc.Status{
@@ -961,7 +1025,7 @@ func (r *grpcRPCState) limitRefused(cbCtx context.Context, direction inspect.Dir
 	if direction == inspect.FromServer {
 		r.firstAnswer(ctx)
 	}
-	d := r.gate.Refuse(ctx, r.stmts.message(direction, "", true, index),
+	d := r.gate.Refuse(ctx, r.stmts.message(direction, "", true, index, ""),
 		grpcOverLimitRule, gate.SourceStream, message)
 	r.logDecisionError("inspection limit", d)
 }
@@ -969,8 +1033,8 @@ func (r *grpcRPCState) limitRefused(cbCtx context.Context, direction inspect.Dir
 // evaluateSpannerUnreadable runs the fail-closed statement for a SQL-bearing
 // message whose SQL could not be read. reason "" lets the statement pick
 // the rendering's own explanation.
-func (r *grpcRPCState) evaluateSpannerUnreadable(ctx context.Context, rendered string, truncated bool, index int, reason string) *codecgrpc.Status {
-	d := r.gate.EvaluateStatement(ctx, r.stmts.spannerUnreadable(rendered, truncated, index, reason))
+func (r *grpcRPCState) evaluateSpannerUnreadable(ctx context.Context, rendered string, truncated bool, index int, reason string, rendering codecgrpc.Rendering) *codecgrpc.Status {
+	d := r.gate.EvaluateStatement(ctx, r.stmts.spannerUnreadable(rendered, truncated, index, reason, rendering))
 	r.logDecisionError("request message", d)
 	if !d.Allowed {
 		return r.denied(d)
@@ -987,7 +1051,7 @@ func (r *grpcRPCState) responseMessage(
 	ctx := r.evalCtx(cbCtx)
 	r.firstAnswer(ctx)
 	d := r.gate.EvaluateStatement(ctx,
-		r.stmts.message(inspect.FromServer, rendered, truncated, index))
+		r.stmts.message(inspect.FromServer, rendered, truncated, index, codecgrpc.RenderingFrom(cbCtx)))
 	r.logDecisionError("response message", d)
 	if !d.Allowed {
 		return r.denied(d)

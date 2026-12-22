@@ -40,6 +40,9 @@ import (
 // authenticates makes the codec check the caller token before forwarding a
 // request and remove it after; see codechttp.Options.AuthenticatesCaller.
 //
+// auth, on a pooled lane, swaps every request's Authorization for the
+// upstream credential it resolves; nil forwards Authorization as written.
+//
 // The codecs of one factory share one memory of the credentials the
 // upstream accepted (codechttp.Options.Seen), so a token learned on one
 // connection is kept out of the next one's URL. A reload builds a new
@@ -48,7 +51,8 @@ import (
 // A lane with an http.sql block captures the bodies of requests to its
 // routes too, because the SQL it reads is in them; those bodies then reach
 // policy, the analyzer and the audit trail, as with a lane that holds.
-func newHTTPCodec(cfg *HTTPCodecConfig, credentialHeader string, authenticates, holds bool, origin *codechttp.Origin) func() inspect.Codec {
+func newHTTPCodec(cfg *HTTPCodecConfig, credentialHeader string, authenticates, holds bool,
+	origin *codechttp.Origin, auth LaneAuth) func() inspect.Codec {
 	opts := codechttp.Options{
 		// headerNames is normalized once, the same list validate checked,
 		// nil-safe, and a fresh slice, so the append leaves cfg alone.
@@ -64,6 +68,9 @@ func newHTTPCodec(cfg *HTTPCodecConfig, credentialHeader string, authenticates, 
 		opts.MaxBodyBytes = cfg.MaxBodyBytes
 		opts.SensitiveQueryParams = cfg.SensitiveQueryParams
 		opts.SQL = cfg.SQL.codecOptions()
+	}
+	if auth != nil {
+		opts.Swap = auth.Swap
 	}
 	return func() inspect.Codec { return codechttp.New(opts) }
 }

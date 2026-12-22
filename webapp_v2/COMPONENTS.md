@@ -478,7 +478,7 @@ import StepAccordion from '@/components/StepAccordion'
 ```
 
 ### `ProtectedRoute` / `GatewayProtectedRoute`
-Route guard — checks auth, fetches user, then `adminOnly`, `role` and `licenseFeature`. `GatewayProtectedRoute` adds the agents swap: with `experimental.agents` off, every agent path (`modes/agentPaths.js`) lands on Sidecars or Reviews. Both already wrap every route through the product `Page` (`layout/GatewayPage`). Do not add another instance.
+Route guard — checks auth, fetches user, then `adminOnly`, `role`, `licenseFeature` and `selfhostedOnly`. `GatewayProtectedRoute` adds the agents swap: with `experimental.agents` off, every agent path (`modes/agentPaths.js`) lands on Sidecars or Reviews. Both already wrap every route through the product `Page` (`layout/GatewayPage`). Do not add another instance.
 
 ### `Stepper`
 Horizontal step indicator for a multi-page flow (numbered circles joined by a rule). Controlled by the zero-based `active` step; render the step body below it yourself.
@@ -869,7 +869,16 @@ const isFreeLicense = useUserStore((s) => s.isFreeLicense)
 // Custom copy
 <EnterpriseBanner title="Protect your resource" subtitle="..." badgeLabel="Enterprise" />
 ```
-Props (all optional): `title` (default `"Unlock all protection controls"`), `subtitle` (default `"Unlock unlimited Guardrails, Masking Rules, AI Session Analyzer, and more."`), `badgeLabel` (default `"Enterprise"`). Always gate the render on `useUserStore.isFreeLicense` at the call site. Use `FreeLicenseCallout` for inline informational/limit callouts; use this for the pinned dark upsell surface.
+Props (all optional): `title` (default `"Unlock all protection controls"`), `subtitle` (default `"Unlock unlimited Guardrails, Masking Rules, AI Analyzer, and more."`), `badgeLabel` (default `"Enterprise"`), `primary` and `secondary` (`{ label, onClick }`; `primary` replaces Talk to Sales), `flat` (square corners, for a banner glued to another surface). Always gate the render on `useUserStore.isFreeLicense` at the call site. Use `FreeLicenseCallout` for inline informational/limit callouts; use this for the pinned dark upsell surface.
+
+### `DarkScope`
+Draws its children in the dark scheme while the app stays light: the runbooks runner's theme toggle (CLJS `.dark` on the runner). Values come from `DARK_TOKENS` and Mantine's dark scheme (`darkScopeVariables` in `theme.js`). A portal (Modal, Select dropdown) renders outside the scope and stays light.
+```jsx
+import DarkScope from '@/components/DarkScope'
+
+<DarkScope dark={dark} h="100%" className={classes.runner}>…</DarkScope>
+```
+Props: `dark` (off renders a plain Box), plus any Box prop.
 
 ### `ValueFilter`
 Popover-backed single-value filter dropdown — icon trigger, search input, and a scrollable list. Used for filtering tables by a single column value (resource, type, attribute, tag, …).
@@ -932,6 +941,21 @@ import TagsInput from '@/components/TagsInput'
 />
 ```
 
+
+---
+
+### `DateRangeFilter`
+The `ValueFilter` trigger for a date range: it opens a range calendar and shows the picked days (`DD/MM/YYYY - DD/MM/YYYY`, `…` for a missing bound). Open, it traps focus and starts with a "Clear filter" button when a value is set. `value` is `[start, end]` as `YYYY-MM-DD` or null; `onChange` gets a complete range only, the first click is held until the second.
+
+```jsx
+import { useState } from 'react'
+import { Calendar } from 'lucide-react'
+import DateRangeFilter from '@/components/DateRangeFilter'
+
+const [range, setRange] = useState([null, null])
+
+<DateRangeFilter icon={Calendar} label="Period" value={range} onChange={setRange} onClear={() => setRange([null, null])} />
+```
 
 ---
 
@@ -1288,6 +1312,21 @@ Non-obvious notes only:
   this one. CMDB picks go in `jira_fields` too; the gateway reads nothing else.
   The pure parts (`cascade.js`, `jiraFields.js`) are tested against fixtures the
   CLJS code writes (`npm --prefix ../webapp run fixtures:jira`). Resets on logout.
+- `useParallelModeStore` (`features/ParallelMode`) — Parallel Mode for the
+  Runbooks runner and the Web Terminal. A host page renders
+  `<ParallelModeButton source hostRole>`, `<SelectionModal>` and
+  `<ExecutionSummary>`; on run it calls `prepare()` (reads each role again,
+  pre-fails Jira and required-metadata roles) and then
+  `start({ ...batch, send })`, where `send(role, { batchId, signal })` posts one
+  request and resolves to the gateway reply. `isParallelActive(state)` is true
+  from two roles. Resets on logout.
+- `useActivationStore` (`features/ActivationJourney`) — the activation banner
+  above a run's output, ported from the CLJS terminal banner. A host page
+  renders `<TerminalBanner connection subtype executed>` and calls `advance()`
+  after each run. `terminalBanner()` (`activation.js`) decides the variant;
+  `buildCards`, `<FeatureCards>` and `useFeatureCta(surface, roles)` are shared
+  with the resource setup success step. The dismiss key is the CLJS one.
+  Resets on logout.
 
 ---
 
@@ -1438,6 +1477,7 @@ canOpenWebTerminal(connection) // browser terminal — what an access request of
 canHoopCli(connection)         // reachable with `hoop connect` (everything but custom RDP)
 canAccessNativeClient(connection) // command-palette native-client flow
 canTestConnection({ type, subtype }) // Test Connection action
+canRunRunbooks(connection)     // Runbooks runner role picker: runbooks enabled, no TCP, SSH or HTTP proxy
 supportsAwsIam(subtype)        // AWS IAM Role auth (postgres/mysql only)
 isFreeFormCustomSubtype(subtype) // free-form credentials editor
 ```

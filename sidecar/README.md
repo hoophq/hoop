@@ -1278,7 +1278,7 @@ outright:
   analyzer returns before it has a status, so there is no finding and no
   annotation to notice.
 - An `analyzer.provider` the binary does not link, naming what it does link.
-- A credential file readable by group or other, naming its mode.
+- A credential file that group can write or other can read, naming its mode.
 - An `http` block on a non-HTTP lane, or `authorization` in its header
   allowlist.
 
@@ -3020,7 +3020,7 @@ statuses to write a policy. A model refusal is `ok` at high risk, with reason
 `model_refused`.
 
 **Credentials never appear in the config.** `credentials_file` is a path; the
-file must not be readable by group or other; the material is held in a type
+file must not be writable by group or readable by other; the material is held in a type
 that refuses to print through `%v`, `%#v`, JSON or `slog`; and `/config`
 reports the endpoint host only. An endpoint URL carrying userinfo or a query
 string is refused at startup, because that view sits beside a read interface
@@ -3476,7 +3476,7 @@ dashboard written against the old name goes dark.
 |---|---|---|
 | `hoop.sidecar.connections` | counter | `hoop.lane`, `hoop.protocol` |
 | `hoop.sidecar.connections.active` | gauge | `hoop.lane`, `hoop.protocol` |
-| `hoop.sidecar.statements` | counter | `hoop.lane`, `hoop.protocol`, `hoop.direction`, `hoop.operation`, `hoop.verdict` (`allow`/`deny`), `hoop.deny.source` (denials: the rule type, `opa`, `analyzer`, `review`, `audit`, `stream`, `identity`, `placement`) |
+| `hoop.sidecar.statements` | counter | `hoop.lane`, `hoop.protocol`, `hoop.direction`, `hoop.operation`, `hoop.verdict` (`allow`/`deny`), `hoop.deny.source` (denials: the rule type, `opa`, `analyzer`, `review`, `audit`, `stream`, `identity`, `placement`, `credential`) |
 | `hoop.sidecar.statement.duration` | histogram, seconds | `hoop.lane`, `hoop.protocol`, `hoop.stage`, `hoop.engine`, `hoop.pairing`, `hoop.outcome` |
 | `hoop.sidecar.masked_values` | counter | `hoop.lane`, `hoop.protocol` |
 | `hoop.sidecar.audit.errors` | counter | `hoop.lane` |
@@ -3965,9 +3965,11 @@ lane's `upstream_tls`. The two keys are exclusive.
 
 The schema then comes from the service being policed. A deploy can rename
 a field out from under a mask rule, or leave a field out of what reflection
-reports, and that field then decodes as unknown and is missing from the
-audit trail. `sha256` closes this: a schema with another digest is a
-discovery failure. Unpinned, the lane accepts whatever the upstream reports.
+reports. That field then decodes as unknown (see "Fields outside the
+schema" below): a strict lane refuses every request that sets it, and in a
+response it does not reach the audit trail. `sha256` closes this: a schema
+with another digest is a discovery failure. Unpinned, the lane accepts
+whatever the upstream reports.
 
 Discovery fails when the upstream is unreachable, has reflection off, sends
 a set that does not load, or sends one that does not match the pin. The lane
@@ -3977,8 +3979,9 @@ to 30 s:
 | | `fail_open: false` (default) | `fail_open: true` |
 |---|---|---|
 | RPCs | refused with `UNAVAILABLE` and the failure | forwarded |
-| Audit | an `rpc_refused` activity per RPC | method, metadata and status, with `grpc.schema: unavailable` |
-| Payload rules, analyzer, masking | nothing reaches the upstream | do not run |
+| Audit | an `rpc_refused` activity per RPC | method, metadata and status, with `grpc.schema: unavailable`; with `capture_payload`, each request message too, with `grpc.rendering: raw` |
+| `pii`, `pattern_match`, analyzer | nothing reaches the upstream | with `capture_payload`, run on each request message, read by field number under `@raw`; not on responses |
+| Masking | nothing reaches the upstream | refused at startup with `fail_open: true` |
 
 `/readyz` waits for the first attempt to end, then counts the lane ready in
 both modes: one upstream's lasting failure must not take the sidecar's other
@@ -4005,8 +4008,8 @@ descriptor set, no reflection and no `.proto` at hand. It excludes
 ```
 
 Messages render as JSON keyed by field number,
-`{"1":"INV-1001","2":"ada@example.com"}`, and every statement carries
-`grpc.schema: raw`. Audit, `pii` and `pattern_match` rules and the analyzer
+`{"1":"INV-1001","2":"ada@example.com"}`, every statement carries
+`grpc.schema: raw`, and every message statement `grpc.rendering: raw`. Audit, `pii` and `pattern_match` rules and the analyzer
 read that rendering. It is best effort: the wire does not say whether a
 length-delimited value is a string, bytes or a nested message, so the lane
 guesses (text that starts with a visible character is a string, a value
@@ -4022,6 +4025,75 @@ mask rules, a method with no `string_fields` entry is refused
 such as a number at a path declared a string, refuse the response
 (`INTERNAL`). The listener form turns `raw` on; `string_fields` is set in the
 config file.
+
+**Fields outside the schema.** A client on a newer schema, or one that
+writes the bytes by hand, can send a field number the descriptor set does
+not declare. Protobuf decodes it as an unknown field, and the upstream
+still reads it. A known field number with another wire type is the same
+case. The lane reads the wire bytes of each request message with the
+schema, so it finds these fields at any depth: nested messages, list
+elements, groups, map entries and values, the message inside an `Any`
+(merged when it is sent in parts), and content the decoder discards (a
+replaced oneof member).
+
+- `strict: true` refuses the message before any byte of it reaches the
+  upstream: `INVALID_ARGUMENT` with the paths, for example
+  `repro.v1.Query carries fields outside the schema: 5, owner.3`.
+- `capture_payload: true` without `strict` forwards the message and closes
+  the rendering with the fields under `@unknown`, every value a list:
+  `{"table":"orders","owner":{"name":"ann"},"@unknown":{"5":["DROP TABLE orders"],"owner.3":["admin"]}}`.
+  Known fields render as without it. A path names known fields by name
+  and the unknown one by number, with no list index (`owners.4` collects
+  every element), and `.value.` into a map value. Under
+  `max_payload_bytes` the `@unknown` block stays whole and the known part
+  is cut; a block over the limit alone is cut, with no known part.
+- Neither forwards the field unread.
+
+Without `strict`, a capturing lane never forwards a request message with
+no statement. What the schema cannot render, it judges by field number,
+as `raw` reads it: `{"@raw":{"1":"orders","5":"DROP TABLE orders"}}`, or
+`{"@raw":"base64:..."}` for bytes that are not protobuf. That is: a
+wrapper, `Timestamp`, `Duration`, `FieldMask`, `ListValue`, `Value` or
+`Struct` request that carries a field outside the schema; a message the
+lane cannot scan, or that opens `Any` values worth more than four times
+its size (at least 1 MiB) or nests deeper than 10,000 messages across
+them; a message that does not decode; a message that does not render as
+JSON (an `Any` type the schema lacks, a `Duration` out of range, a NaN in
+a `Value`); every request of a method not in the descriptor set; every
+request a `discover` lane with `fail_open: true` forwards before its
+schema loads. A rule on a field name cannot match a `@raw` value;
+`pattern_match`, `pii`, OPA and the analyzer read it. The lane logs each
+method and reason once, without the message.
+
+Every message statement carries `grpc.rendering`: `schema` (protojson,
+with `@unknown`) or `raw` (a `raw` lane, or `@raw`). The lane sets it, not
+the client: a `Struct` request, or a `Value` that holds an object,
+carries keys the client chooses, `@raw` and `@unknown` included. To
+refuse best-effort statements, read
+`input.metadata["grpc.rendering"] == "raw"`, never the JSON keys.
+
+`strict` refuses the same messages before any byte of them reaches the
+upstream: a field outside the schema, over the `Any` budget or a failed
+scan with `INVALID_ARGUMENT`; a message that does not decode, or an `Any`
+whose type is not in the schema (also without `capture_payload`), with
+`INTERNAL`; a message that does not render as JSON with `INTERNAL`, only
+with `capture_payload`; a method not in the descriptor set with
+`FAILED_PRECONDITION`, before the upstream is dialed. A duplicate map
+key, a oneof set twice and a non-repeated field sent twice are legal and
+not refused: policy sees the last value, as a compliant backend does. On a
+stream, the messages before the refused one reach the upstream, and the
+client gets the refusal also when the upstream already answered.
+
+Responses are not checked: a field outside the schema in a response is
+forwarded, not rendered and not masked. The responses of a method not in
+the descriptor set, and a response that does not decode, are not
+rendered.
+
+An internal error while the lane inspects an RPC refuses only that RPC,
+with `INTERNAL`: `grpc: internal error while inspecting the request` when
+a request message caused it (that message does not reach the upstream),
+`grpc: internal error while inspecting the call` otherwise. The sidecar
+logs the stack, without the message, and other RPCs go on.
 
 **A rendering over `max_payload_bytes`.** `max_payload_bytes` (64 KiB
 unless set) cuts the rendering that policy, the analyzer and the audit trail
@@ -4050,19 +4122,18 @@ upstream unseen by any rule. OPA can refuse such a message on
 - On a bidirectional stream where the upstream already answered, the client
   gets the same status. The refused message never reaches the upstream in
   either case.
-- It measures only the messages the lane renders. A message forwarded
-  before the schema loads (`discover.fail_open`), on a method the
-  descriptors do not define, or that the descriptors cannot decode (lenient
-  lane) is not measured.
+- It measures every message the lane renders. Before the schema loads
+  (`discover.fail_open`), on a method the descriptors do not define, and
+  for a message the descriptors cannot decode (lenient lane), it measures
+  the `@raw` rendering.
 - The limit applies to the rendering (protojson, or the field-number JSON
-  of `raw`), not to the wire bytes. Escaped text makes a rendering longer
-  than its message.
+  of `raw` and `@raw`), not to the wire bytes. Escaped text makes a
+  rendering longer than its message.
 - `refuse_over_limit` does not refuse responses. A response whose rendering
   is over the limit is judged on its first part and reaches the client
   whole. A response over 16 MiB is refused all the same (see below).
 - It needs `capture_payload`: `-validate` refuses it without. It works with
-  `descriptors`, `raw`, `discover` (once the schema loads) and on `spanner`
-  lanes. A control plane serves it only to a sidecar that reports
+  `descriptors`, `raw`, `discover` and on `spanner` lanes. A control plane serves it only to a sidecar that reports
   `grpc_refuse_over_limit`.
 
 **A message over the inspection limit.** A grpc or spanner lane holds a
@@ -4073,10 +4144,14 @@ refusal off.
 - The lane holds a request when it has `capture_payload` or `strict`, and
   a response when it has `capture_payload`, masking or `strict`. It does
   not refuse a message it does not hold.
-- A lane without `strict` or masking forwards a method the descriptors do
-  not define uninspected, so it does not refuse that method's messages. A
-  strict or masking lane refuses the method before it dials the upstream.
-  A discovering lane holds no message before its schema loads.
+- On a method the descriptors do not define, a strict or masking lane
+  refuses the call before it dials the upstream. Without them, a lane with
+  `capture_payload` holds each request message and judges it under `@raw`,
+  and forwards the responses uninspected, at any size. A lane without
+  `capture_payload` forwards every message of that method uninspected.
+- A discovering lane with `fail_open: true` treats every method this way
+  before its schema loads: with `capture_payload`, it holds each request
+  message and no response.
 - A bigger message does not reach the other side. On a stream, the
   messages before it do.
 - The client gets `RESOURCE_EXHAUSTED`,
@@ -6292,6 +6367,107 @@ column like a write verb after THEN. `IDENTIFIER(:t)` hides the table from
 table rules; the operation is still read. Table rules miss the table of
 `SHOW TBLPROPERTIES`, `SHOW COLUMNS`, `SHOW PARTITIONS` and `table_changes()`.
 
+## Upstream credentials
+
+A lane with a `credentials` block terminates the client's login and logs in
+upstream with a credential the sidecar holds. The client never holds the
+database password or the API token. The lane asks the client for nothing:
+any login user, with any or no password, on a unix socket or tcp. It does
+not check who the client is. `credentials` is a config-file key, not yet in
+the control plane's form.
+
+`passthrough_users` lists login users the lane relays unchanged, with their
+own password (`integrated` on mssql relays a Windows login). It is valid on
+postgres, mysql, mssql, mongodb and clickhouse, and only with a pool.
+
+A mongodb client sends no credentials, or `authMechanism=PLAIN` in the URI;
+the lane ignores the PLAIN secret. Its SCRAM is relayed only for a
+pass-through user. Oracle credential swap is not supported. Upstream the
+sidecar logs in with whatever the server asks for: SCRAM, MD5, GSSAPI, a
+certificate.
+
+The pool is per lane; the sources it draws from are process-wide:
+
+```yaml
+credentials:                       # top level: which sources this process has
+  secret_files: {dir: /run/hoop-creds}
+  gcp_impersonation: {}            # metadata_host overrides GCE_METADATA_HOST
+  x509: {}
+listeners:
+  - name: appdb
+    protocol: postgres
+    credentials:
+      pool:
+        - {name: rw, source: secret_files, user_file: appdb-rw/user, password_file: appdb-rw/password}
+      select:
+        rules:                     # no match refuses the login
+          - {when: {context.env: prod}, credential: rw}
+    context: {env: prod}
+```
+
+| Source | Entry fields | Presents |
+|---|---|---|
+| `secret_files` | `user` or `user_file`, `password_file`, under `dir`; re-read per login; a password file that group can write or other can read is refused (mount it `0400` or `0440`) | user and password |
+| `gcp_impersonation` | `service_account`, `scopes`; the pod's own token from the metadata server mints one through `iamcredentials.googleapis.com`, cached until 5 minutes before it expires | the account as user, the access token as password (a bearer on http) |
+| `x509` | `cert_file`, `key_file`, loaded per login; `user` defaults to the common name | a client certificate |
+| `spiffe` | `spiffe_id`; an X509-SVID from the Workload API | a client certificate |
+| `kerberos` | `principal`; `credentials.kerberos.cache` or `keytab` | a GSSAPI initiator |
+| `vault` | `path`: a KV path (`secret/data/<name>` on v2, `secret/<name>` on v1) read at every login, with `user_key`/`password_key` (default `user`/`password`) or a literal `user`; or a database engine path (`<mount>/creds/<role>`, with no `data` segment before `creds`; a KV v1 path that ends `creds/<name>` reads as one) that mints a user for the session and revokes its lease when the session ends; not valid on http, grpc, spanner or clickhouse, which cannot revoke it. `credentials.vault` names `addr` (https), `auth` (`kubernetes` with `role`, the pod's service account token; or `token_file`), `ca_file`, `namespace`. A token in the config is refused | user and password |
+| `gcp_secret_manager` | `secret`: `projects/<p>/secrets/<s>/versions/<v>`, read at every login with the pod's Workload Identity; the payload is the password when `user` is set, else a JSON document with `user` and `password` | user and password |
+| `envoy_sds` | `secret`: the name of an Envoy SDS secret. Without `path` it comes from the SDS server at `credentials.envoy_sds.address` (`unix:///<path>`, or `tcp://<host>:<port>` over TLS; `node_id` defaults to `hoop-sidecar`): the sidecar subscribes and keeps the last secret pushed, also while the server is down. With `path` it comes from a file-based SDS file (`.yaml`, `.yml`, `.json`), read at every login; a file that holds an inline key or value and that group can write or other can read is refused | a `tls_certificate`: a client certificate, `user` defaults to the common name. A `generic_secret`: `generic_secret.secret` is the password of `user`; `password_key` and `user_key` name keys of `generic_secret.secrets` instead, with no default |
+
+Without `select.opa` the pool holds one credential, and the rules say when
+the lane presents it: the first match wins, and no match refuses the login.
+A `when` key is `context.<k>`, a key of the lane's `context`; a rule with no
+`when` always matches. A pool of more than one needs `select.opa: true`,
+which asks the lane's OPA endpoint instead: a `login` statement whose
+`input.context` carries `connection` and the lane's `context`, answered with
+`credential` beside `allow`. Rules or OPA, never both.
+
+On an http lane the request's `Authorization` is swapped per request:
+`Bearer` for a credential with no user or a minted token, else `Basic`. An
+entry with `value_file` (`secret_files`) or `value_key` (`vault`; on
+`gcp_secret_manager`, a key of a JSON payload) is written as it is read into
+`header`, `Authorization` when it names none. `header` cannot name a header
+HTTP framing or the sidecar uses (`Host`, `Content-Length`, `Via`,
+`X-Hoop-Review-Mode` and the like). On `envoy_sds`, `header` alone
+writes `generic_secret.secret`, and `value_key` names a key of
+`generic_secret.secrets`. An `x509` or `spiffe` entry is
+offered in the upstream TLS handshake instead, so the lane needs
+`upstream_tls` or an `https` upstream; no header is written. The certificate
+is offered when the lane dials, so it must be the only entry of an http
+pool. A grpc lane
+swaps per RPC with the same header keys; it refuses `x509` and `spiffe`, so
+its client certificate is `upstream_tls.cert_file`. An `envoy_sds` secret
+shows its type only when it is read, so a `tls_certificate` on a lane that
+cannot offer it refuses the login. A spanner lane swaps
+`Authorization` only. The swap removes `Authorization`,
+`Proxy-Authorization` and every `Impersonate-*` before the caller is read,
+so a pooled http lane refuses `google_identity` and an `identity_header`
+that names one of them; `caller_token` is read first and stays valid.
+
+On a database lane a credential that resolves to no user refuses the login.
+Every pooled SQL lane refuses a statement that switches the session's role
+(`SET ROLE`, `RESET ROLE`, `SET SESSION AUTHORIZATION`, `EXECUTE AS`,
+`REVERT` and their dialect forms) ahead of its own rules, observing or not:
+the role the credential gave the session is the sidecar's choice. The guard
+matches statement text, so dynamic SQL and procedural blocks pass it: give
+the pool credential no role membership or impersonate grant it must not use.
+
+The session records the login user the client named as its principal, and
+the metadata keys `credential` and `upstream_user`; on an http lane, the
+credential resolved when the session opened. A pass-through session records
+no credential. A refused login or request is audited as a violation under
+rule `credential`.
+
+`credentials` and `passthrough_users` need the `sidecar/auth` module, the
+credential-swap runtime linked into `hoop-inspect` and `hoop start sidecar`;
+a build without it refuses such a lane at `-validate`, naming the module,
+while the control plane validates the document without linking it. The
+capabilities header lists `credentials.<source>` for what the build links,
+so the plane serves such a lane only to a build that can run it; `-validate`
+refuses one this build cannot.
+
 ## Guardrails and OPA
 
 Two evaluators under two config sections, layered via `policy.Chain{local,
@@ -7243,9 +7419,15 @@ Compare MSSQL. TDS 8.0 is TLS-on-connect, so an ordinary
 needs none of this.
 
 MySQL negotiates in-band too, but with the opposite ordering: the server
-greets first, then the client sends a 32-byte `SSLRequest`. `downstream_tls`
-is still refused because the relay does not terminate the client's MySQL TLS;
-the codec also fails closed if an SSLRequest reaches it.
+greets first, then the client sends a 32-byte `SSLRequest`. On a lane
+without a credentials pool, `downstream_tls` is refused because the relay
+does not terminate the client's MySQL TLS, and the codec fails closed if an
+SSLRequest reaches it. With a credentials pool the login driver greets the
+client itself under `caching_sha2_password`, terminates the client's TLS
+after its SSLRequest when `downstream_tls` is set, accepts the client's
+response without reading a password, and logs in upstream with the pool
+credential under the upstream's own plugin; `passthrough_users` are bridged
+to the upstream's plugin as before.
 
 `upstream_tls` is supported. The relay removes `CLIENT_SSL` from the greeting
 it gives the plaintext client, sends its own SSLRequest upstream, verifies the
@@ -7291,10 +7473,10 @@ openssl pkey -in mysql-auth.key -pubout -out mysql-auth.pub
 
 
 The sidecar accepts `downstream_tls` on Postgres, ClickHouse, HTTP, gRPC and
-Spanner lanes and refuses it on every other protocol at startup. ClickHouse
-and HTTP start TLS on the first byte; Postgres uses the in-band exchange
-above. The sidecar loads the keypair at startup, so a bad path fails before
-the first client connection.
+Spanner lanes, and on MySQL with a credentials pool, and refuses it on every
+other protocol at startup. ClickHouse and HTTP start TLS on the first byte;
+Postgres and MySQL use their in-band exchanges above. The sidecar loads the
+keypair at startup, so a bad path fails before the first client connection.
 
 ### GSS encryption draws a refusal
 

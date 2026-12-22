@@ -1,0 +1,20 @@
+{
+  "auth_method": "oidc",
+  "admin_role_name": "admin",
+  "auditor_role_name": "auditor",
+  "webapp_users_management_status": "active",
+  "provider_name": "azure",
+  "oidc_config": {
+    "client_assertion_file": "/var/run/secrets/hoop/idp/token",
+    "client_id": "hoop-client",
+    "audience": null,
+    "groups_claim": "company-groups",
+    "issuer_url": "https://login.example.com/tenant/v2.0",
+    "scopes": [
+      "openid",
+      "email",
+      "profile"
+    ]
+  },
+  "saml_config": null
+}

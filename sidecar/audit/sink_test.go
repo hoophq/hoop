@@ -930,3 +930,38 @@ func TestRedactStatementsCoversResourceURICredentials(t *testing.T) {
 		}
 	}
 }
+
+// "allowed" is a verdict. Rows without one must not print "allowed":false,
+// which reads as a denial; a denied statement must keep it.
+func TestJSONLSinkWritesAllowedOnVerdictRowsOnly(t *testing.T) {
+	var buf bytes.Buffer
+	s := NewJSONLSink(&buf, SinkOptions{})
+	for _, ev := range []Event{
+		{Kind: KindSessionStart, SessionID: "s1"},
+		{Kind: KindStatement, SessionID: "s1", Statement: "SELECT 1 WHERE a < 2", Allowed: true},
+		{Kind: KindViolation, SessionID: "s1", Statement: "DELETE FROM t", Allowed: false, Rule: "no-delete"},
+		{Kind: KindMasked, SessionID: "s1", MaskedEntities: []string{"EMAIL_ADDRESS"}, MaskedCount: 1},
+		{Kind: KindSessionEnd, SessionID: "s1"},
+	} {
+		if err := s.Write(context.Background(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+	want := []string{"", `"allowed":true`, `"allowed":false`, "", ""}
+	for i, line := range lines {
+		has := strings.Contains(line, `"allowed"`)
+		if want[i] == "" && has {
+			t.Errorf("line %d has no verdict but prints allowed: %s", i, line)
+		}
+		if want[i] != "" && !strings.Contains(line, want[i]) {
+			t.Errorf("line %d: want %s in %s", i, want[i], line)
+		}
+	}
+	if !strings.Contains(lines[1], "a < 2") {
+		t.Errorf("statement text was HTML-escaped: %s", lines[1])
+	}
+	if got := decodeLines(t, buf.String()); len(got) != 5 || got[0].Allowed || !got[1].Allowed {
+		t.Fatalf("round trip: %+v", got)
+	}
+}

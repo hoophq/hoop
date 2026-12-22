@@ -46,7 +46,7 @@ require (
 	github.com/hoophq/hoop/common v0.0.0-00010101000000-000000000000
 	github.com/hoophq/hoop/sidecar v0.0.0
 	github.com/hoophq/hoop/sidecar/config/yaml v0.0.0-00010101000000-000000000000
-	github.com/hoophq/libhoop v0.0.0-20261218133859-403123ddd137
+	github.com/hoophq/libhoop v0.0.0-20261222191329-207a707ba212
 	github.com/hoophq/mcpproxy v0.3.0
 	github.com/jackc/pgx/v5 v5.9.2
 	github.com/lib/pq v1.12.3

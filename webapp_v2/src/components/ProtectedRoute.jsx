@@ -9,12 +9,13 @@ import AuthPageLoader from '@/components/AuthPageLoader'
 
 // The auth gate: token, /userinfo, /serverinfo, feature flags, then
 // `adminOnly`, `role` (utils/roles: admin passes every role gate, approver
-// passes the routes that name it) and `licenseFeature`.
-function ProtectedRoute({ children, adminOnly = false, role = null, licenseFeature = null }) {
+// passes the routes that name it), `licenseFeature` and `selfhostedOnly`.
+function ProtectedRoute({ children, adminOnly = false, role = null, licenseFeature = null, selfhostedOnly = false }) {
   const location = useLocation()
   const { isAuthenticated, saveRedirectUrl, logout } = useAuthStore()
   const { user, isAdmin, role: userRole, setUser, setLoading, setServerInfo, setFeatureFlags, initIntercom, initAnalytics, initMonitoring } = useUserStore()
   const isLicenseFeatureEnabled = useUserStore((s) => s.isLicenseFeatureEnabled)
+  const isSelfHosted = useUserStore((s) => s.isSelfHosted)
   // A remount with the session already loaded (React <-> CLJS route switch)
   // renders at once; the effect below still refreshes the flags.
   const [initializing, setInitializing] = useState(() => {
@@ -124,6 +125,10 @@ function ProtectedRoute({ children, adminOnly = false, role = null, licenseFeatu
   }
 
   if (!hasRole(userRole, role)) {
+    return <Navigate to="/" replace />
+  }
+
+  if (selfhostedOnly && !isSelfHosted) {
     return <Navigate to="/" replace />
   }
 

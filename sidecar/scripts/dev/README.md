@@ -249,3 +249,29 @@ sqlcmd -Nm -C   Encrypt=Mandatory -> ENCRYPT_ON  -> refused, rule stream-unsafe
 
 See `deploy/docker-compose/envoy-stack/mssql2019/README.md` for a capture of
 the handshake and the reasoning behind each check.
+
+---
+
+# Testing the credential swap
+
+One check over the `credentials/` overlay of the envoy-stack: the sidecar
+terminates the login on the postgres lane and logs in upstream with a
+credential it holds.
+
+```bash
+cd deploy/docker-compose/envoy-stack
+./run.sh --rebuild
+docker compose -f docker-compose.yml -f credentials/docker-compose.credentials.yml up -d --build --wait
+
+cd ../../../sidecar/scripts/dev
+./credentials-check.sh         # verify: swap, boundary, guardrail, audit
+```
+
+The checks, in order: `psql` with any user and no password returns
+`current_user` `appuser`; `SET ROLE app_ro` is refused; a `DELETE` is refused
+by the lane's guardrail; the `session_start` row of `appdb` carries
+`credential` and `upstream_user`; no database password is in the sidecar's
+log.
+
+See `deploy/docker-compose/envoy-stack/credentials/README.md` for the
+topology and what is faked.

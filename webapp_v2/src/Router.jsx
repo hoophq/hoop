@@ -73,10 +73,13 @@ import GatewaySlack from '@/pages/Integrations/Slack/GatewaySlack'
 import IntegrationsWebhooks from '@/pages/Integrations/Webhooks'
 import AwsConnect from '@/pages/Integrations/AwsConnect'
 import AwsConnectSetup from '@/pages/Integrations/AwsConnect/Setup'
+import IntegrationsAuthentication from '@/pages/Integrations/Authentication'
 import ComplianceReport from '@/pages/ComplianceReport'
 import Reviews from '@/pages/Reviews'
 import Sessions from '@/pages/Sessions'
 import BySessionsFlag from '@/modes/BySessionsFlag'
+import Runbooks from '@/pages/Runbooks'
+import ByRunbooksFlag from '@/modes/ByRunbooksFlag'
 import Sidecars from '@/pages/Sidecars'
 import SidecarYamlPage from '@/pages/Sidecars/Yaml'
 import SidecarSetup from '@/pages/Sidecars/Setup'
@@ -203,6 +206,19 @@ function Router() {
             react={
               <Page>
                 <Sessions />
+              </Page>
+            }
+            cljs={CatchAll}
+          />
+        }
+      />
+      <Route
+        path="/runbooks"
+        element={
+          <ByRunbooksFlag
+            react={
+              <Page licenseFeature="runbooks">
+                <Runbooks />
               </Page>
             }
             cljs={CatchAll}
@@ -766,6 +782,14 @@ function Router() {
         element={
           <Page adminOnly licenseFeature="resource-discovery">
             <AwsConnectSetup mode="create" />
+          </Page>
+        }
+      />
+      <Route
+        path="/integrations/authentication"
+        element={
+          <Page adminOnly selfhostedOnly>
+            <IntegrationsAuthentication />
           </Page>
         }
       />

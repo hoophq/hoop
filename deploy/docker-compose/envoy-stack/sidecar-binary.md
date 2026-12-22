@@ -474,8 +474,8 @@ volumes:
 default and the relay refuses that, naming the mode:
 
 ```
-credential file is readable by group or other:
-/run/secrets/vertex/key.json is 0644, want 0600 or stricter
+credential file is writable or executable by group, or open to other:
+/run/secrets/vertex/key.json is 0644, want 0640 or stricter
 ```
 
 Writing the file by hand, use `printf` rather than `echo`, which appends a

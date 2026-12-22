@@ -10,7 +10,7 @@
    - the focus swap (--input-bd: var(--input-bd-focus)) is declared on the
      inner input element, not the wrapper, so it is unaffected either way */
 .wrapper[data-variant='default']:not([data-error]) {
-  --input-bd: var(--mantine-color-gray-4);
+  --input-bd: var(--mantine-color-default-border);
 }
 
 /* Mantine's --input-bg is theme.white (#FCFCFD) — the page background.

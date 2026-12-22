@@ -1,6 +1,7 @@
 package rdp
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -320,6 +321,12 @@ func (r *IronRDPGateway) handle(c *gin.Context) {
 		log.Errorf("CreateSession returned nil session")
 		return
 	}
+
+	// The broker has no handle on the browser websocket (no client
+	// communicator), so close it when the session ends (revoke, expiry, or a
+	// browser that stopped reading): the loops below can be blocked on it.
+	stopCloseOnEnd := context.AfterFunc(session.Context(), func() { _ = ws.Close() })
+	defer stopCloseOnEnd()
 
 	// Initialize RDP session recorder
 	recorder := NewRDPSessionRecorder(

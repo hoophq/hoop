@@ -85,6 +85,15 @@ seed-dev-resources-empty:
 test-seed-resources:
 	node --test scripts/dev/seed-resources/seed.test.mjs
 
+# Runbook repositories, roles and rules for the runbooks runner and Parallel
+# Mode, on a running dev stack. See scripts/dev/seed-runbooks/README.md.
+seed-dev-runbooks:
+	node scripts/dev/seed-runbooks/seed.mjs
+
+# With API_URL set, it also seeds the stack twice and runs runbooks on it.
+test-seed-runbooks:
+	node --test scripts/dev/seed-runbooks/seed.test.mjs
+
 run-dev-presidio:
 	./scripts/dev/run-presidio.sh
 
@@ -352,8 +361,10 @@ merge-artifacts:
 
 # Build all Darwin Rust binaries (for CI) - uses GOOS/GOARCH
 build-rust-darwin-all:
-	GOOS=darwin GOARCH=amd64 $(MAKE) build-rust-single
-	GOOS=darwin GOARCH=arm64 $(MAKE) build-rust-single
+	GOOS=darwin GOARCH=amd64 $(MAKE) build-rust-single RUST_TARGET=x86_64-apple-darwin
+	GOOS=darwin GOARCH=arm64 $(MAKE) build-rust-single RUST_TARGET=aarch64-apple-darwin
+	test "$$(lipo -archs dist/binaries/darwin_amd64/hoop_rs)" = x86_64
+	test "$$(lipo -archs dist/binaries/darwin_arm64/hoop_rs)" = arm64
 # Build all Linux Rust binaries (for CI) - uses GOOS/GOARCH
 build-rust-linux-all:
 	GOOS=linux GOARCH=amd64 $(MAKE) build-rust-single
@@ -565,4 +576,4 @@ gcp-marketplace-sidecar-publish:
 gcp-marketplace-sidecar-test:
 	VERSION=$(VERSION) DIST_FOLDER=$(abspath $(DIST_FOLDER)) ./scripts/gcp-marketplace/sidecar.sh test
 
-.PHONY: test-parity test-twins test-twins-scenario test-twins-browser twins-up twins-down run-dev run-dev-control-plane run-dev-postgres seed-dev-sessions test-seed-sessions seed-dev-resources seed-dev-resources-empty test-seed-resources build-dev-webapp test-oss test-unit test test-sidecar-plugins prepare-mssql-jdbc test-integration test-transport test-gateway test-gateway-pglite test-standalone test-standalone-e2e test-controlplane-readonly test-sidecar-compat test-gateway-pglite generate-openapi-docs build-go build-dev-client build-webapp build-helm-chart build-gateway-bundle extract-webapp publish release-s3 release-s3-latest release-s3-cf-templates-latest release-s3-cf-templates-latest swag-fmt build-rust-darwin-all build-rust-linux-all build-rust-single build-empty-folder build-dev-rust install-rust merge-artifacts generate-wasm build-hsh-tunneld build-hsh-tunneld-all build-release-checksums stage-release-scripts
+.PHONY: test-parity test-twins test-twins-scenario test-twins-browser twins-up twins-down run-dev run-dev-control-plane run-dev-postgres seed-dev-sessions test-seed-sessions seed-dev-resources seed-dev-resources-empty test-seed-resources seed-dev-runbooks test-seed-runbooks build-dev-webapp test-oss test-unit test test-sidecar-plugins prepare-mssql-jdbc test-integration test-transport test-gateway test-gateway-pglite test-standalone test-standalone-e2e test-controlplane-readonly test-sidecar-compat test-gateway-pglite generate-openapi-docs build-go build-dev-client build-webapp build-helm-chart build-gateway-bundle extract-webapp publish release-s3 release-s3-latest release-s3-cf-templates-latest release-s3-cf-templates-latest swag-fmt build-rust-darwin-all build-rust-linux-all build-rust-single build-empty-folder build-dev-rust install-rust merge-artifacts generate-wasm build-hsh-tunneld build-hsh-tunneld-all build-release-checksums stage-release-scripts

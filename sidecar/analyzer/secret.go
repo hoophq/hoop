@@ -57,12 +57,13 @@ func (s Secret) LogValue() slog.Value { return slog.StringValue(s.String()) }
 func (s Secret) IsZero() bool { return len(s.b) == 0 }
 
 // ErrCredentialPerms reports a credential file readable beyond its owner.
-var ErrCredentialPerms = errors.New("sidecar/analyzer: credential file is readable by group or other")
+var ErrCredentialPerms = errors.New("sidecar/analyzer: credential file is writable or executable by group, or open to other")
 
-// ReadSecretFile reads a credential from disk, refusing a file that anyone
-// but its owner can read.
+// ReadSecretFile reads a credential from disk, refusing a file that group
+// can write or run, or other can reach. Group read passes: a Kubernetes
+// fsGroup adds it to a 0400 Secret file.
 //
-// The refusal is the same one ssh applies to a private key, and for the same
+// The refusal follows the one ssh applies to a private key, and for the same
 // reason: a 0644 credential on a shared host is already disclosed, and
 // failing at startup is the only moment an operator will act on it. Reporting
 // the mode in the error matters because the usual cause is a file mode carried
@@ -79,8 +80,8 @@ func ReadSecretFile(path string) (Secret, error) {
 	if info.IsDir() {
 		return Secret{}, fmt.Errorf("sidecar/analyzer: credential path %s is a directory", path)
 	}
-	if mode := info.Mode().Perm(); mode&0o077 != 0 {
-		return Secret{}, fmt.Errorf("%w: %s is %04o, want 0600 or stricter",
+	if mode := info.Mode().Perm(); mode&0o037 != 0 {
+		return Secret{}, fmt.Errorf("%w: %s is %04o, want 0640 or stricter",
 			ErrCredentialPerms, path, mode)
 	}
 	b, err := os.ReadFile(path)
