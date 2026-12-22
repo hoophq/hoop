@@ -274,10 +274,9 @@ func foldSidecarRules(cfg daemon.Config, guardrails, masking, analyzers []models
 		}
 		listeners[idx].Analyzer = mergeAnalyzerBlock(listeners[idx].Analyzer, block)
 	}
-	// A lane block with no action is the base of a bound rule. With no rule it
-	// does nothing, and the sidecar refuses it.
+	// With no rule bound, an override-only block does nothing, and the sidecar refuses it.
 	for i, l := range listeners {
-		if a := l.Analyzer; a != nil && claimed[l.Name] == "" && a.HighRisk == "" && a.MediumRisk == "" && a.LowRisk == "" {
+		if l.Analyzer != nil && claimed[l.Name] == "" && analyzerOverridesOnly(*l.Analyzer) {
 			listeners[i].Analyzer = nil
 		}
 	}
@@ -478,10 +477,42 @@ func CheckStoredSidecarConfiguration(db *gorm.DB, sc *models.Sidecar) error {
 			analyzers = append(analyzers, b)
 		}
 	}
-	if cfg, err = foldSidecarRules(cfg, nil, nil, analyzers); err != nil {
+	return CheckSidecarConfigurationWithAnalyzers(cfg, analyzers)
+}
+
+// CheckSidecarConfigurationWithAnalyzers is CheckSidecarConfiguration for the
+// document served with these analyzer rules bound.
+func CheckSidecarConfigurationWithAnalyzers(cfg daemon.Config, analyzers []models.BoundRule) error {
+	if cfg.LoadFromDisk != nil && *cfg.LoadFromDisk {
+		return nil
+	}
+	bound := map[string]bool{}
+	for _, b := range analyzers {
+		bound[b.ListenerName] = true
+	}
+	var problems []string
+	for _, l := range cfg.Listeners {
+		if l.Analyzer != nil && !bound[l.Name] && analyzerOverridesOnly(*l.Analyzer) {
+			problems = append(problems, daemon.LaneOverrideProblems(l.Analyzer, l.Name)...)
+		}
+	}
+	if len(problems) > 0 {
+		return ErrSidecarConfigInvalid{Err: errors.New(problems[0]), Problems: problems}
+	}
+	cfg, err := foldSidecarRules(cfg, nil, nil, analyzers)
+	if err != nil {
 		return ErrSidecarBindingBroken{Reason: err.Error()}
 	}
 	return CheckSidecarConfiguration(cfg)
+}
+
+// analyzerOverridesOnly reports a lane block holding only what the import
+// split leaves on a lane for a rule to merge over.
+func analyzerOverridesOnly(a daemon.LaneAnalyzerConfig) bool {
+	a.TimeoutSec, a.FailOpen, a.Send, a.MaxInputBytes, a.MaxCalls = 0, nil, "", 0, 0
+	a.RateLimit, a.Cache, a.ResourceCheck, a.SpendApprovalOn = nil, nil, false, ""
+	raw, err := json.Marshal(a)
+	return err == nil && string(raw) == "{}"
 }
 
 // CheckComposedSidecarConfiguration refuses a configuration write whose served

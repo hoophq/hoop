@@ -211,7 +211,7 @@ func TestMovingAFileWithALaneAnalyzerAdoptsIt(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body)
 	require.Len(t, resp.Configuration.Listeners, 1)
 	assert.Nil(t, resp.Configuration.Listeners[0].Analyzer, "the lane keeps no empty block")
-	assert.Contains(t, boundNames(t, sc.ID), "lane-analyzer-appdb-analyzer")
+	assert.ElementsMatch(t, []string{"lane-analyzer-appdb-analyzer", pgDefault, maskDefault}, boundNames(t, sc.ID))
 
 	w = reportHandshake(t, sc, reportBody(t, file))
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body)

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { listenerFeatures } from '@/pages/Sidecars/config'
 import { featureList } from '@/pages/Sidecars/features'
 
 // A document Hoop owns, stored as sent: the rules sit on the listeners.
@@ -87,6 +88,19 @@ describe('the sidecar-level feature card', () => {
     const analyzer = featureList(null, { ...config, listeners: lanes }, bound).find((f) => f.key === 'ai-analyzer')
     expect(analyzer.summary).toBe('1 rule')
     expect(analyzer.rules.map((r) => r.name)).toEqual(['edge-appdb-analyzer'])
+  })
+})
+
+describe('the policy chips of a listener', () => {
+  const lane = { name: 'appdb', protocol: 'postgres', analyzer: { max_calls: 50 } }
+
+  it('shows no analyzer for lane overrides with no rule bound', () => {
+    expect(listenerFeatures(lane, {}, [])).not.toContain('ai-analyzer')
+  })
+
+  it('shows the analyzer once a rule is bound', () => {
+    const bound = [{ kind: 'analyzer', rule_name: 'edge-appdb-analyzer', listener_name: 'appdb' }]
+    expect(listenerFeatures(lane, {}, bound)).toContain('ai-analyzer')
   })
 })
 

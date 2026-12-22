@@ -417,3 +417,17 @@ func TestFoldLeavesOutALaneAnalyzerBaseWithNoRule(t *testing.T) {
 		t.Errorf("the served document was refused: %v", err)
 	}
 }
+
+// Only an override-only block is left out. One that decides with no action
+// stays, so the save check refuses it.
+func TestFoldKeepsAnUnboundLaneAnalyzerThatDecides(t *testing.T) {
+	cfg := daemon.Config{Listeners: []daemon.ListenerConfig{{Name: "appdb",
+		Analyzer: &daemon.LaneAnalyzerConfig{Prompt: "p", MaxCalls: 50}}}}
+	folded, err := foldSidecarRules(cfg, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if folded.Listeners[0].Analyzer == nil {
+		t.Error("a block that decides was left out")
+	}
+}

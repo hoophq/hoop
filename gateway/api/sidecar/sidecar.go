@@ -277,7 +277,7 @@ func Post(c *gin.Context) {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": licenseIsNotASidecarKey})
 		return
 	}
-	if err := services.CheckSidecarConfiguration(cfg); err != nil {
+	if err := services.CheckSidecarConfigurationWithAnalyzers(cfg, nil); err != nil {
 		answerSidecarWrite(c, err)
 		return
 	}
