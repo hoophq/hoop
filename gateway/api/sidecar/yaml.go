@@ -224,7 +224,7 @@ func checkYAML(db *gorm.DB, orgID, nameOrID, text string) ([]string, error) {
 	}
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if _, err := replaceConfiguration(tx, orgID, nameOrID, cfg, licenseData,
-			replaceOptions{guard: fileOwnedGuard, laneMasks: true}); err != nil {
+			replaceOptions{guard: fileOwnedGuard, laneMasks: true, boundLimits: true}); err != nil {
 			return err
 		}
 		return errCheckOnly
@@ -340,7 +340,7 @@ func PutYAML(c *gin.Context) {
 		return nil
 	}
 	item, err := replaceConfiguration(models.DB, ctx.OrgID, c.Param("nameOrID"), cfg, licenseData,
-		replaceOptions{guard: guard, laneMasks: true})
+		replaceOptions{guard: guard, laneMasks: true, boundLimits: true})
 	var changed errRevisionChanged
 	switch {
 	case errors.As(err, &changed):

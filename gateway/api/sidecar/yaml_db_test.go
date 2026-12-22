@@ -512,3 +512,63 @@ func TestARefusedDocumentIsCountedOnce(t *testing.T) {
 	tokenHandshake(t, sc, refused)
 	assert.Equal(t, []string{r2, r3}, sent)
 }
+
+// G21: on the free plan the default guardrail Hoop binds to a new listener
+// takes the plan's one guardrail rule. A text that adds its own rule is
+// refused on that listener's line, at the check and at the save, and
+// nothing is stored: the handshake counts the bound rules, so a stored
+// document over the cap is refused at every check-in and a sidecar that
+// restarts opens no listener.
+func TestARuleTheBoundRulesPutOverThePlanIsRefused(t *testing.T) {
+	startSwitchDB(t)
+	sc := newSidecar(t, "yaml-free-cap")
+	w := callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: yamlLane, Revision: getYAML(t, sc.ID).Revision})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, []string{"appdb"}, guardrailTargets(t, pgDefault))
+
+	mine := yamlLane + `    guardrails:
+      rules:
+        - name: no-truncate
+          type: operation
+          operations: [truncate]
+`
+	problems := checkProblems(t, sc.ID, mine)
+	require.Len(t, problems, 1, problems)
+	assert.True(t, strings.HasPrefix(problems[0], `listener "appdb": Hoop adds the guardrail rule "`+pgDefault+`"`), problems[0])
+	assert.Contains(t, problems[0], `unbind "`+pgDefault+`"`)
+
+	loaded := getYAML(t, sc.ID)
+	w = callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: mine, Revision: loaded.Revision})
+	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+	var refused openapi.SidecarConfigError
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &refused))
+	assert.Equal(t, problems, refused.Problems, "the save answers what the check listed")
+	assert.Equal(t, loaded, getYAML(t, sc.ID), "nothing is stored")
+	row, err := models.GetSidecarByNameOrID(models.DB, switchOrgID, sc.ID)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, handshake(t, row, "").Code, "the stored document still serves")
+
+	// A data masking rule on a second listener: the mask default on appdb
+	// takes the plan's one mask rule.
+	require.Equal(t, []string{"appdb"}, maskTargets(t, maskDefault))
+	orders := yamlLane + `  - name: orders
+    protocol: postgres
+    listen: 127.0.0.1:15433
+    upstream: orders:5432
+    guardrails:
+      rules: []
+    mask:
+      rules:
+        - name: mine
+          entities: [BR_CPF]
+          strategy: redact
+`
+	problems = checkProblems(t, sc.ID, orders)
+	require.Len(t, problems, 1, problems)
+	assert.True(t, strings.HasPrefix(problems[0], `listener "appdb": Hoop adds the data masking rule "`+maskDefault+`"`), problems[0])
+
+	// The same texts pass where the license lifts the caps.
+	licenseSwitchOrg(t)
+	assert.Empty(t, checkProblems(t, sc.ID, mine))
+	assert.Empty(t, checkProblems(t, sc.ID, orders))
+}

@@ -136,3 +136,30 @@ func TestValidateComposedMasksChecksColumnRules(t *testing.T) {
 	assert.Error(t, validateComposedMasks(lane(`[{"name":"a","columns":["  "]}]`)), "blank column")
 	assert.NoError(t, validateComposedMasks(lane(`[{"name":"a","columns":["ssn"],"entity":"US_SSN"},{"name":"b","columns":["mail"]}]`)))
 }
+
+// G21: the bound rules a free-plan refusal names are the ones the served
+// document runs: a displaced mask default and an empty block add none.
+func TestBoundRuleNamesByLane(t *testing.T) {
+	tpl, ok := masking.Default("postgres")
+	require.True(t, ok)
+	catalog, err := json.Marshal(tpl.Sidecar)
+	require.NoError(t, err)
+	spec := func(rules string) json.RawMessage { return json.RawMessage(`{"rules":` + rules + `}`) }
+	got := boundRuleNamesByLane(
+		[]models.BoundRule{
+			{RuleName: "g1", ListenerName: "appdb", Spec: spec(`[{"name":"x","type":"operation","operations":["drop"]}]`)},
+			{RuleName: "empty", ListenerName: "appdb", Spec: spec(`[]`)},
+		},
+		[]models.BoundRule{
+			{RuleName: tpl.ID, ListenerName: "appdb", Spec: catalog},
+			{RuleName: "own", ListenerName: "appdb", Spec: spec(`[{"name":"m","entities":["BR_CPF"],"strategy":"redact"}]`)},
+			{RuleName: tpl.ID, ListenerName: "orders", Spec: catalog},
+		})
+	assert.Equal(t, map[string][]string{"appdb": {"g1", "own"}, "orders": {tpl.ID}}, got)
+}
+
+func TestQuotedNames(t *testing.T) {
+	assert.Equal(t, `"a"`, quotedNames([]string{"a"}))
+	assert.Equal(t, `"a" and "b"`, quotedNames([]string{"a", "b"}))
+	assert.Equal(t, `"a", "b" and "c"`, quotedNames([]string{"a", "b", "c"}))
+}

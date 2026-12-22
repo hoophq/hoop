@@ -169,7 +169,10 @@ func refuseOverCap(c *gin.Context, orgID string, cfg daemon.Config) bool {
 // write locks the sidecar row and writes the document; rules then changes the
 // rule bindings of the sidecar it returned, after its mirrors: the lock order
 // (services.maskLockTx) puts the mirrors before the default and mask locks.
-func writeSidecarConfiguration(db *gorm.DB, licenseData json.RawMessage, write func(tx *gorm.DB) (*models.Sidecar, sidecarRules, error)) (*models.Sidecar, error) {
+// composed, when not nil, runs last, on the document the binding checks
+// passed: a check that composes it can then refuse only for its own reason.
+func writeSidecarConfiguration(db *gorm.DB, licenseData json.RawMessage, write func(tx *gorm.DB) (*models.Sidecar, sidecarRules, error),
+	composed sidecarRules) (*models.Sidecar, error) {
 	var item *models.Sidecar
 	err := db.Transaction(func(tx *gorm.DB) error {
 		sc, rules, err := write(tx)
@@ -199,6 +202,11 @@ func writeSidecarConfiguration(db *gorm.DB, licenseData json.RawMessage, write f
 		}
 		if err := services.CheckComposedSidecarConfiguration(tx, sc); err != nil {
 			return err
+		}
+		if composed != nil {
+			if err := composed(tx, sc); err != nil {
+				return err
+			}
 		}
 		// A listener this write removed or renamed takes its Slack channels
 		// with it, so they never apply to a listener that takes its name later.
@@ -630,6 +638,10 @@ type replaceOptions struct {
 	// bound to it masks (services.CheckLaneMasksAgainstBound). Not on the
 	// forms' PUT: it keeps its answers while the editor's flag is off.
 	laneMasks bool
+	// boundLimits counts the rules bound to the sidecar against the plan's
+	// caps, as the handshake does (services.CheckComposedSidecarLimits). Not
+	// on the forms' PUT, for the same reason.
+	boundLimits bool
 }
 
 // replaceConfiguration is the write of a full replace: cfg replaces the
@@ -639,6 +651,12 @@ type replaceOptions struct {
 // transaction it rolls back.
 func replaceConfiguration(db *gorm.DB, orgID, nameOrID string, cfg daemon.Config, licenseData json.RawMessage,
 	opts replaceOptions) (*models.Sidecar, error) {
+	var composed sidecarRules
+	if opts.boundLimits {
+		composed = func(tx *gorm.DB, sc *models.Sidecar) error {
+			return services.CheckComposedSidecarLimits(tx, sc, licenseData)
+		}
+	}
 	return writeSidecarConfiguration(db, licenseData, func(tx *gorm.DB) (*models.Sidecar, sidecarRules, error) {
 		// Locked, so two owner switches cannot both read the old mode and
 		// each skip the half of the switch the other one did.
@@ -671,7 +689,7 @@ func replaceConfiguration(db *gorm.DB, orgID, nameOrID string, cfg daemon.Config
 			}
 			return services.CheckLaneMasksAgainstBound(tx, sc)
 		}, nil
-	})
+	}, composed)
 }
 
 // writtenResponse is what a write answers: the sidecar with its bindings and
@@ -785,7 +803,7 @@ func Patch(c *gin.Context) {
 			detached = toDetachedRules(out)
 			return err
 		}, nil
-	})
+	}, nil)
 	if err != nil {
 		answerSidecarWrite(c, err)
 		return

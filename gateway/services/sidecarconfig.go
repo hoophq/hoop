@@ -615,6 +615,113 @@ func CheckLaneMasksAgainstBound(db *gorm.DB, sc *models.Sidecar) error {
 	return nil
 }
 
+// CheckComposedSidecarLimits refuses a stored document that fits the plan's
+// rule caps on its own but not with the rules bound to it. The handshake
+// counts the composed document, so such a document stores and is then
+// refused at every check-in, and a sidecar that restarts opens no listener.
+//
+// The count and the caps stay the sidecar's (CheckSidecarConfigurationLimits).
+// This only names the bound rules that took the room: one problem for each
+// listener a bound rule of the kind over its cap sits on, so the YAML editor
+// places it on that listener's line.
+func CheckComposedSidecarLimits(db *gorm.DB, sc *models.Sidecar, licenseData json.RawMessage) error {
+	composed, err := ComposeSidecarConfiguration(db, sc)
+	if err != nil {
+		return err
+	}
+	var overCap ErrSidecarConfigOverCap
+	if err := CheckSidecarConfigurationLimits(composed, licenseData); !errors.As(err, &overCap) {
+		return err
+	}
+	orgID, err := uuid.Parse(sc.OrgID)
+	if err != nil {
+		return fmt.Errorf("failed parsing the sidecar organization id: %w", err)
+	}
+	bound, err := models.ListBoundRulesForSidecar(db, orgID, sc.ID)
+	if err != nil {
+		return fmt.Errorf("%w: failed loading the rules bound to this sidecar: %v", ErrSidecarRulesUnavailable, err)
+	}
+	cfg := daemon.Config(sc.Configuration)
+	var problems []string
+	for _, k := range []struct {
+		kind                string
+		guardrails, masking []models.BoundRule
+	}{
+		{kind: "guardrail", guardrails: bound.Guardrails},
+		{kind: "data masking", masking: bound.Masking},
+	} {
+		folded, err := foldSidecarRules(cfg, k.guardrails, k.masking, nil)
+		if err != nil {
+			return err
+		}
+		if CheckSidecarConfigurationLimits(folded, licenseData) == nil {
+			continue
+		}
+		byLane := boundRuleNamesByLane(k.guardrails, k.masking)
+		for _, l := range cfg.Listeners {
+			names := byLane[l.Name]
+			if len(names) == 0 {
+				continue
+			}
+			rule := "rule"
+			if len(names) > 1 {
+				rule = "rules"
+			}
+			problems = append(problems, fmt.Sprintf(
+				"listener %q: Hoop adds the %s %s %s bound to this listener, and with %s this sidecar "+
+					"runs more %s rules than the plan allows. Remove a %s rule from the text, or unbind %s "+
+					"from this listener", l.Name, k.kind, rule, quotedNames(names), pluralThem(len(names)),
+				k.kind, k.kind, quotedNames(names)))
+		}
+	}
+	if len(problems) == 0 {
+		return overCap
+	}
+	return ErrSidecarBindingBroken{Reason: strings.Join(problems, "; "), Problems: problems}
+}
+
+// boundRuleNamesByLane names, by listener, the bound rules that add a rule to
+// the served document: a lane's mask rules as composition keeps them
+// (withoutDisplacedDefaults), and only blocks with rules.
+func boundRuleNamesByLane(guardrails, masking []models.BoundRule) map[string][]string {
+	addsRules := func(spec json.RawMessage) bool {
+		var block struct {
+			Rules []json.RawMessage `json:"rules"`
+		}
+		return json.Unmarshal(spec, &block) == nil && len(block.Rules) > 0
+	}
+	byLane := map[string][]string{}
+	for _, b := range guardrails {
+		if addsRules(b.Spec) {
+			byLane[b.ListenerName] = append(byLane[b.ListenerName], b.RuleName)
+		}
+	}
+	maskByLane := map[string][]models.BoundRule{}
+	for _, b := range masking {
+		maskByLane[b.ListenerName] = append(maskByLane[b.ListenerName], b)
+	}
+	for lane, rules := range maskByLane {
+		for _, b := range withoutDisplacedDefaults(rules) {
+			if addsRules(b.Spec) {
+				byLane[lane] = append(byLane[lane], b.RuleName)
+			}
+		}
+	}
+	return byLane
+}
+
+// quotedNames renders rule names as a message lists them: "a", "b" and "c".
+func quotedNames(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = fmt.Sprintf("%q", n)
+	}
+	if len(quoted) == 1 {
+		return quoted[0]
+	}
+	return strings.Join(quoted[:len(quoted)-1], ", ") + " and " + quoted[len(quoted)-1]
+}
+
 // laneMaskRule is one mask rule's name and the entity types it detects.
 type laneMaskRule struct {
 	name     string
