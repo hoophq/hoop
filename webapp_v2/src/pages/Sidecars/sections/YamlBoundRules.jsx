@@ -8,7 +8,7 @@ import Button from '@/components/Button'
 import List from '@/components/List'
 import { dataMaskingService } from '@/services/dataMasking'
 import { guardrailsService } from '@/services/guardrails'
-import { rulesLookup } from '../ruleLookup'
+import { missingLinks, rulesLookup } from '../ruleLookup'
 
 const KIND_LABELS = {
   guardrail: 'Guardrail',
@@ -20,7 +20,10 @@ const KIND_LABELS = {
 // flag: a binding carries only the rule's name. The analyzer page is
 // addressed by name, so it needs no lookup.
 function useRulesByName() {
-  const [lookup, setLookup] = useState({ rules: { guardrail: new Map(), datamasking: new Map() }, failed: false })
+  const [lookup, setLookup] = useState({
+    rules: { guardrail: new Map(), datamasking: new Map() },
+    failed: { guardrail: false, datamasking: false },
+  })
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     let live = true
@@ -52,6 +55,7 @@ export default function YamlBoundRules({ sidecar }) {
   const { rules, failed, retry } = useRulesByName()
   const bound = sidecar.bound_rules ?? []
   const listeners = (sidecar.configuration?.listeners ?? []).map((l) => l.name).filter(Boolean)
+  const missing = missingLinks(failed, bound)
 
   return (
     <Stack gap="sm">
@@ -67,8 +71,12 @@ export default function YamlBoundRules({ sidecar }) {
           Failed to read the rules bound to this sidecar.
         </Text>
       )}
-      {failed && bound.some((b) => b.kind !== 'analyzer') && (
-        <Alert color="red" icon={<TriangleAlert size={16} />} title="Failed to read the Guardrail and Data Masking rules">
+      {missing.length > 0 && (
+        <Alert
+          color="red"
+          icon={<TriangleAlert size={16} />}
+          title={`Failed to read the ${missing.map((k) => KIND_LABELS[k]).join(' and ')} rules`}
+        >
           <Stack gap="sm" align="flex-start">
             <Text size="sm">Their Edit links show when the rules load.</Text>
             <Button variant="secondary" size="sm" onClick={retry}>

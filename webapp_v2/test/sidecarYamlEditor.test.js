@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { problemsOf, routeMissing, saveRefusal, textAfterSave } from '@/pages/Sidecars/useYamlEditor'
-import { rulesLookup } from '@/pages/Sidecars/ruleLookup'
+import { missingLinks, rulesLookup } from '@/pages/Sidecars/ruleLookup'
 import { downloadNote } from '@/pages/Sidecars/yamlDownload'
 
 // The service module reads the session at import; these functions never call it.
@@ -98,15 +98,30 @@ describe('rulesLookup', () => {
 
   it('indexes both lists by rule name', () => {
     const lookup = rulesLookup([ok([{ name: 'g', id: '1' }]), ok([{ name: 'm', id: '2' }])])
-    expect(lookup.failed).toBe(false)
+    expect(lookup.failed).toEqual({ guardrail: false, datamasking: false })
     expect(lookup.rules.guardrail.get('g').id).toBe('1')
     expect(lookup.rules.datamasking.get('m').id).toBe('2')
   })
 
-  it('says so when a list could not be read, and keeps the other', () => {
+  it('names the list that could not be read, and keeps the other', () => {
     const lookup = rulesLookup([failed, ok([{ name: 'm', id: '2' }])])
-    expect(lookup.failed).toBe(true)
+    expect(lookup.failed).toEqual({ guardrail: true, datamasking: false })
     expect(lookup.rules.guardrail.size).toBe(0)
     expect(lookup.rules.datamasking.get('m').id).toBe('2')
+  })
+})
+
+describe('missingLinks', () => {
+  const bound = [
+    { kind: 'guardrail', rule_name: 'g' },
+    { kind: 'analyzer', rule_name: 'a' },
+  ]
+
+  it('names a failed list that has a bound rule', () => {
+    expect(missingLinks({ guardrail: true, datamasking: true }, bound)).toEqual(['guardrail'])
+  })
+
+  it('is empty when the failed list has no bound rule', () => {
+    expect(missingLinks({ guardrail: false, datamasking: true }, bound)).toEqual([])
   })
 })

@@ -259,4 +259,6 @@ func TestRedactYAMLTextCommentsAndDocuments(t *testing.T) {
 	}
 	assert.Equal(t, yamlUnparsed, Redact(map[string]any{"yaml": "listeners: []\n---\nlicense: SIGNED\n  bad: [\n"})["yaml"],
 		"a later document that does not parse")
+	assert.Equal(t, "", Redact(map[string]any{"yaml": ""})["yaml"], "an empty text")
+	assert.Equal(t, "", Redact(map[string]any{"yaml": "# license: SIGNED\n"})["yaml"], "a text with comments only")
 }

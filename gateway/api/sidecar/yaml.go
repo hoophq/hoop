@@ -126,7 +126,15 @@ func LimitYAMLBody(c *gin.Context) {
 		YAML string `json:"yaml"`
 	}
 	if len(bytes.TrimSpace(body)) > 0 {
-		if err := json.Unmarshal(body, &probe); err != nil {
+		// Decoded as the audit decodes it too (audit.LogFromMiddleware): a
+		// body the request reads can still fail there, a number out of range
+		// for one.
+		var audited map[string]any
+		err := json.Unmarshal(body, &audited)
+		if err == nil {
+			err = json.Unmarshal(body, &probe)
+		}
+		if err != nil {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"message": "the request body does not decode: " + err.Error()})
 			return
 		}

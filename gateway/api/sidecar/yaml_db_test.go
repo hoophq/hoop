@@ -3,6 +3,7 @@ package apisidecar
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -395,6 +396,13 @@ func TestLimitYAMLBody(t *testing.T) {
 		assert.Nil(t, read, "nothing after it reads the body")
 		assert.Equal(t, http.StatusBadRequest, post([]byte(`["license: SIGNED"]`), chunked), "a body that is not the request")
 		assert.Nil(t, read)
+		for _, body := range []string{
+			`{"yaml":"license: SIGNED","x":1e400}`,
+			`{"yaml":"license: SIGNED","revision":1e400}`,
+		} {
+			assert.Equal(t, http.StatusBadRequest, post([]byte(body), chunked), "a body the audit cannot decode: "+body)
+			assert.Nil(t, read)
+		}
 		assert.Equal(t, http.StatusOK, post(nil, chunked), "an empty body is the handler's to refuse")
 	}
 }
@@ -414,6 +422,9 @@ func TestAYAMLTextWithASecondDocumentIsRefused(t *testing.T) {
 		assert.Equal(t, http.StatusUnprocessableEntity, w.Code, name+": "+w.Body.String())
 	}
 	assert.Contains(t, checkProblems(t, sc.ID, yamlLane+"---\nlisteners: []\n")[0], "more than one YAML document")
+	lines := strings.Count(yamlLane, "\n")
+	assert.Contains(t, checkProblems(t, sc.ID, yamlLane+"---\nlisteners: [\n")[0], fmt.Sprintf("line %d:", lines+2),
+		"a later document's error names its line in the whole text, so the editor marks that line")
 	assert.Empty(t, checkProblems(t, sc.ID, yamlLane+"---\n"), "an empty document at the end")
 	assert.Empty(t, checkProblems(t, sc.ID, "---\n"+yamlLane), "a \"---\" that starts the only document")
 }

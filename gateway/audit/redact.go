@@ -96,6 +96,10 @@ func redactYAMLText(text string) string {
 		redactYAMLNode(&doc)
 		docs = append(docs, &doc)
 	}
+	if len(docs) == 0 {
+		// An empty text, or one with comments only: nothing is left.
+		return ""
+	}
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
 	enc.SetIndent(2)
