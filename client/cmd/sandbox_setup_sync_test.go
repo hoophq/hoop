@@ -784,6 +784,81 @@ func TestSandboxSetupSyncBadAnswers(t *testing.T) {
 	}
 }
 
+func TestCollectSandboxConfigFileLinks(t *testing.T) {
+	s := newSetupSyncTest(t)
+	home := filepath.Dir(s.mac)
+	s.write(home, "dotfiles/claude/CLAUDE.md", "linked")
+	s.write(home, "dotfiles/claude/settings.json", `{"model":"opus","apiKeyHelper":"/bin/`+fakeSecret+`"}`)
+	s.write(home, "dotfiles/claude/keys.json", `{"bindings":[]}`)
+	s.link("../dotfiles/claude/CLAUDE.md", s.mac, "CLAUDE.md")
+	s.link(filepath.Join(home, "dotfiles/claude/settings.json"), s.mac, "settings.json")
+	s.link(filepath.Join(home, "dotfiles/claude/keys.json"), s.mac, "keybindings.json")
+	s.mustSync()
+	want := map[string]string{"CLAUDE.md": "linked", "settings.json": "{\n  \"model\": \"opus\"\n}\n", "keybindings.json": `{"bindings":[]}`}
+	s.want(want)
+
+	s.write(home, "dotfiles/claude/CLAUDE.md", `token: "`+fakeSecret+`"`)
+	s.remove(s.mac, "keybindings.json")
+	s.link(filepath.Join(home, "dotfiles"), s.mac, "keybindings.json")
+	s.remove(s.mac, "settings.json")
+	s.link(filepath.Join(home, "gone"), s.mac, "settings.json")
+	out := s.mustSync()
+	for _, want := range []string{"CLAUDE.md (may hold a secret)", "keybindings.json (not a regular file)", "settings.json (a broken link)"} {
+		if !strings.Contains(out, "  "+want+"\n") {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	s.want(map[string]string{"settings.json": want["settings.json"]})
+}
+
+func TestCollectSandboxSyncedSkills(t *testing.T) {
+	s := newSetupSyncTest(t)
+	entry := func(name, change string) string {
+		e := `{"skillId":"skill_1","name":"` + name + `","source":"plugin","updatedAt":"x","backingPluginId":"p","othersKind":"org"}`
+		old, repl, _ := strings.Cut(change, "=>")
+		return strings.Replace(e, old, repl, 1)
+	}
+	manifest := []string{
+		entry("team", ""), entry("mine", ""), entry("Linked", ""), entry("not-here", ""),
+		entry("pdf", `"source":"plugin"=>"source":"anthropic"`),
+		entry("example", `"source":"plugin"=>"source":"anthropic-example"`),
+		entry("new-source", `"source":"plugin"=>"source":"other"`),
+		entry("no-kind", `,"othersKind":"org"=>`),
+		entry("new-kind", `"othersKind":"org"=>"othersKind":"public"`),
+		entry("no-plugin", `"backingPluginId":"p",=>`),
+		entry("plain-id", `skill_1=>pdf`),
+		entry("twice", ""), entry("twice", `"source":"plugin"=>"source":"anthropic"`),
+	}
+	names := []string{"team", "mine", "pdf", "example", "new-source", "no-kind", "new-kind", "no-plugin", "plain-id", "twice", "unlisted"}
+	for _, n := range names {
+		s.write(s.mac, "skills/synced/acct/"+n+"/SKILL.md", "synced "+n)
+	}
+	s.write(s.mac, "skills/synced/acct/team/run.sh", `token="`+fakeSecret+`"`)
+	s.write(s.mac, "skills/Mine/SKILL.md", "personal")
+	s.link(filepath.Join(s.mac, "skills/synced/acct/pdf"), s.mac, "skills/synced/acct/Linked")
+	s.write(s.mac, "skills/synced/acct/manifest.json", `{"lastUpdated":1,"skills":[`+strings.Join(manifest, ",")+`]}`)
+	s.write(s.mac, "skills/synced/bare/lonely/SKILL.md", "no manifest")
+
+	out := s.mustSync()
+	s.want(map[string]string{"skills/Mine/SKILL.md": "personal", "skills/team/SKILL.md": "synced team"})
+	for _, want := range []string{
+		"skills/team/run.sh (may hold a secret)",
+		"claude.ai skills Linked, example, new-kind, new-source, no-kind, no-plugin, pdf, plain-id, twice, unlisted, lonely (not known to be your organization's own)",
+		"claude.ai skills mine (you have a skill with this name)",
+	} {
+		if !strings.Contains(out, "  "+want+"\n") {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+
+	// A format that changed copies nothing.
+	for _, raw := range []string{"", "[]", `{"skills":{}}`, `{"items":[` + entry("team", "") + `]}`, `{"skills":[{"name":1}]}`} {
+		s.write(s.mac, "skills/synced/acct/manifest.json", raw)
+		s.mustSync()
+		s.want(map[string]string{"skills/Mine/SKILL.md": "personal"})
+	}
+}
+
 func TestCollectSandboxSkillsLinks(t *testing.T) {
 	s := newSetupSyncTest(t)
 	home := filepath.Dir(s.mac)
@@ -809,7 +884,7 @@ func TestCollectSandboxSkillsLinks(t *testing.T) {
 		s.link(target, s.mac, "skills/"+name)
 	}
 	s.link(filepath.Join(s.mac, ".credentials.json"), s.mac, "CLAUDE.md")
-	s.link(filepath.Join(home, "private"), s.mac, "keybindings.json")
+	s.link("/etc/hosts", s.mac, "keybindings.json")
 	s.link(filepath.Join(home, "elsewhere"), s.mac, "rules")
 	s.write(s.mac, "agents/ba\\ck.md", "x")
 
@@ -819,9 +894,9 @@ func TestCollectSandboxSkillsLinks(t *testing.T) {
 	})
 	const notSkill = " (a link to something other than a skill in the Claude Code folder or ~/.agents/skills)"
 	for _, want := range []string{
-		"skills/synced (2 skills from claude.ai)", "skills/good/inner (not a regular file)", "skills/my-credentials (may hold a secret)",
+		"claude.ai skills docs, pdf (not known to be your organization's own)", "skills/good/inner (not a regular file)", "skills/my-credentials (may hold a secret)",
 		"skills/out" + notSkill, "skills/none" + notSkill, "skills/broken" + notSkill, "skills/file" + notSkill, "skills/account" + notSkill, "skills/all" + notSkill,
-		"CLAUDE.md (may hold a secret)", "keybindings.json (a link that leaves the Claude Code folder)", "rules (a link, not a folder)",
+		"CLAUDE.md (may hold a secret)", "keybindings.json (a link that leaves your home folder)", "rules (a link, not a folder)",
 		`"agents/ba\\ck.md" (a character hoop does not copy in the name)`,
 	} {
 		if !strings.Contains(out, "  "+want+"\n") {

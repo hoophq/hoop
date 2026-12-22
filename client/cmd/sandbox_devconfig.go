@@ -240,7 +240,8 @@ func collectSandboxDevConfig(dst, workdir, notes string) (*sandboxDevConfig, err
 }
 
 // readSandboxConfigFile reads one file of the config folder. It returns nil
-// when there is none, and skip when the file is a link out of the folder.
+// when there is none. Dotfiles users link these files to a folder of their
+// own, so a link is fine as long as it ends at a file in the home folder.
 func readSandboxConfigFile(src, name string) (raw []byte, skip string, err error) {
 	path := filepath.Join(src, name)
 	if _, err := os.Lstat(path); os.IsNotExist(err) {
@@ -253,18 +254,29 @@ func readSandboxConfigFile(src, name string) (raw []byte, skip string, err error
 	if err != nil {
 		return nil, "", err
 	}
-	root, err := filepath.EvalSymlinks(src)
-	if err != nil {
-		return nil, "", err
+	roots := []string{src}
+	if home, err := os.UserHomeDir(); err == nil {
+		roots = append(roots, home)
 	}
-	if !isInsideDir(root, target) {
-		return nil, "(a link that leaves the Claude Code folder)", nil
+	if !isInsideAny(roots, target) {
+		return nil, "(a link that leaves your home folder)", nil
+	}
+	if info, err := os.Stat(target); err != nil || !info.Mode().IsRegular() {
+		return nil, "(not a regular file)", err
 	}
 	if sandboxSecretFile.MatchString(filepath.Base(target)) {
 		return nil, "(may hold a secret)", nil
 	}
 	raw, err = os.ReadFile(target)
 	return raw, "", err
+}
+
+// isInsideAny reports path strictly under one of roots, which it resolves.
+func isInsideAny(roots []string, path string) bool {
+	return slices.ContainsFunc(roots, func(root string) bool {
+		root, err := filepath.EvalSymlinks(root)
+		return err == nil && isInsideDir(root, path)
+	})
 }
 
 // isInsideDir reports path strictly under root. Both must be resolved.
@@ -284,18 +296,21 @@ func copySandboxSkills(src, dst, label string) (int, []string, error) {
 	if err := os.MkdirAll(dst, 0o700); err != nil {
 		return 0, nil, err
 	}
-	total := 0
+	total, synced := 0, ""
+	personal := map[string]bool{}
 	var skipped []string
 	for _, e := range entries {
+		personal[strings.ToLower(e.Name())] = true
 		from, name := filepath.Join(src, e.Name()), label+"/"+e.Name()
 		switch {
 		case e.Name() == ".trash":
 			continue
 		case e.Name() == "synced":
-			// Anthropic's skills need a license check, and no documented mark tells
-			// them from the account's own.
-			skills, _ := filepath.Glob(filepath.Join(from, "*", "*", "SKILL.md"))
-			skipped = append(skipped, fmt.Sprintf("%s (%s from claude.ai)", name, plural(len(skills), "skill", "skills")))
+			synced = from // After the others: a personal skill wins over one with its name.
+			if !e.IsDir() {
+				skipped = append(skipped, name+" (not a folder)")
+				synced = ""
+			}
 			continue
 		case sandboxSecretFile.MatchString(e.Name()):
 			skipped = append(skipped, name+" (may hold a secret)")
@@ -307,6 +322,14 @@ func copySandboxSkills(src, dst, label string) (int, []string, error) {
 			}
 		}
 		n, left, err := copySandboxConfigTree(from, filepath.Join(dst, e.Name()), name)
+		if err != nil {
+			return 0, nil, err
+		}
+		total += n
+		skipped = append(skipped, left...)
+	}
+	if synced != "" {
+		n, left, err := copySyncedSandboxSkills(synced, dst, label, personal)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -333,12 +356,92 @@ func linkedSandboxSkill(skills, link string) string {
 	if home, err := os.UserHomeDir(); err == nil {
 		roots = append(roots, filepath.Join(home, ".agents", "skills"))
 	}
-	for _, root := range roots {
-		if root, err := filepath.EvalSymlinks(root); err == nil && isInsideDir(root, target) {
-			return target
+	if !isInsideAny(roots, target) {
+		return ""
+	}
+	return target
+}
+
+// copySyncedSandboxSkills copies the skills that claude.ai syncs to
+// skills/synced/<account>/<name> as personal skills, because Claude Code loads
+// synced/ only with a claude.ai sign-in. It copies the organization's own only:
+// Anthropic's need a license check first.
+func copySyncedSandboxSkills(synced, dst, label string, personal map[string]bool) (int, []string, error) {
+	accounts, err := os.ReadDir(synced)
+	if err != nil {
+		return 0, nil, err
+	}
+	total := 0
+	var skipped, foreign, taken []string
+	for _, account := range accounts {
+		dir := filepath.Join(synced, account.Name())
+		if !account.IsDir() {
+			continue
+		}
+		own := ownSyncedSkills(filepath.Join(dir, "manifest.json"))
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return 0, nil, err
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if name == "manifest.json" {
+				continue
+			}
+			// A link could make another skill look like this one.
+			if info, err := os.Lstat(filepath.Join(dir, name, "SKILL.md")); !own[name] || !e.IsDir() || err != nil || !info.Mode().IsRegular() {
+				foreign = append(foreign, name)
+				continue
+			}
+			if personal[strings.ToLower(name)] {
+				taken = append(taken, name)
+				continue
+			}
+			personal[strings.ToLower(name)] = true
+			n, left, err := copySandboxConfigTree(filepath.Join(dir, name), filepath.Join(dst, name), label+"/"+name)
+			if err != nil {
+				return 0, nil, err
+			}
+			total += n
+			skipped = append(skipped, left...)
 		}
 	}
-	return ""
+	if len(foreign) > 0 {
+		skipped = append(skipped, "claude.ai skills "+strings.Join(foreign, ", ")+" (not known to be your organization's own)")
+	}
+	if len(taken) > 0 {
+		skipped = append(skipped, "claude.ai skills "+strings.Join(taken, ", ")+" (you have a skill with this name)")
+	}
+	return total, skipped, nil
+}
+
+// ownSyncedSkills returns the names of the organization's own skills. The
+// format is not documented (seen with Claude Code 2.1.345), so an entry counts
+// only when every field has the value seen on such a skill.
+func ownSyncedSkills(manifest string) map[string]bool {
+	info, err := os.Lstat(manifest)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	raw, err := os.ReadFile(manifest)
+	if err != nil {
+		return nil
+	}
+	var m struct {
+		Skills []struct{ SkillID, Name, Source, BackingPluginID, OthersKind string }
+	}
+	if json.Unmarshal(raw, &m) != nil {
+		return nil
+	}
+	own := map[string]bool{}
+	for _, s := range m.Skills {
+		ok := s.Source == "plugin" && s.OthersKind == "org" && s.BackingPluginID != "" && strings.HasPrefix(s.SkillID, "skill_")
+		if before, seen := own[s.Name]; seen {
+			ok = ok && before
+		}
+		own[s.Name] = ok
+	}
+	return own
 }
 
 // copySandboxConfigTree copies the files under src. label is the name of src

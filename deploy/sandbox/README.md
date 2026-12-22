@@ -172,8 +172,9 @@ What a new sandbox gets from your folder:
 | Known Claude Code `env` settings, such as `ANTHROPIC_MODEL` | Every other `env` name |
 | `allow` rules on tools, paths and plain commands | `allow` rules on commands with a digit, quote, assignment, URL or flag value |
 | `deny` and `ask` rules | The token in a `deny` or `ask` rule |
-| `~/.claude/CLAUDE.md`, `keybindings.json`, skills, agents, commands, output styles, rules, themes | Files there with a secret-looking name, a token in the text, or `mcpServers` |
-| A skill that is a link to a skill in `~/.claude` or `~/.agents/skills`, as a plain folder | Every other link, and skills from claude.ai (`skills/synced`) |
+| `~/.claude/CLAUDE.md`, `keybindings.json`, skills, agents, commands, output styles, rules, themes. `CLAUDE.md`, `settings.json` and `keybindings.json` can be links to files in your home folder | Files there with a secret-looking name, a token in the text, or `mcpServers` |
+| A skill that is a link to a skill in `~/.claude` or `~/.agents/skills`, as a plain folder | Every other link in these folders |
+| Skills that your organization shares through claude.ai, unless you have a skill of that name | Anthropic's skills from claude.ai |
 | From `~/.claude.json`: theme, editor mode, verbose, auto-update and notification settings | The rest of `~/.claude.json`, including `mcpServers` |
 
 The scan of file text finds known token formats, not every secret: keep secrets out of these files.
