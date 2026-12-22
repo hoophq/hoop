@@ -123,11 +123,14 @@ func (s *setupSyncTest) link(target, root, rel string) {
 	}
 }
 
-// want checks the managed files of the sandbox: name to content.
+// want checks the managed files of the sandbox: name to content. boxPlugins has
+// the plugins.
 func (s *setupSyncTest) want(files map[string]string) {
 	s.Helper()
 	got := treeOf(s.T, s.box)
-	maps.DeleteFunc(got, func(p, _ string) bool { return strings.HasPrefix(p, sandboxSetupStateDir) })
+	maps.DeleteFunc(got, func(p, _ string) bool {
+		return strings.HasPrefix(p, sandboxSetupStateDir) || strings.HasPrefix(p, "plugins/") && validSandboxSetupPath(p)
+	})
 	if !maps.Equal(got, files) {
 		s.Errorf("sandbox = %q, want %q", got, files)
 	}
@@ -463,6 +466,7 @@ func TestSandboxSetupSyncKilledAtEachStep(t *testing.T) {
 	for _, p := range []string{"CLAUDE.md", "skills/a/SKILL.md", "agents/a.md", "commands/gone.md"} {
 		mac.write(mac.mac, p, "old")
 	}
+	mac.installPlugins(testPlugin{id: "p@m", version: "1"}, testPlugin{id: "gone@m", version: "1"})
 	boxes := map[string]*setupSyncTest{}
 	for _, step := range strings.Split(strings.TrimSpace(sandboxSetupApply), "\n") {
 		if strings.HasPrefix(step, "done") || strings.HasPrefix(step, "fi") || strings.HasPrefix(step, "#") {
@@ -497,6 +501,7 @@ func TestSandboxSetupSyncKilledAtEachStep(t *testing.T) {
 		}
 	})
 	mac.write(mac.mac, "settings.json", `{"model":"sonnet"}`)
+	mac.installPlugins(testPlugin{id: "p@m", version: "2"})
 	for _, p := range []string{"CLAUDE.md", "skills/a/SKILL.md", "agents/a.md", "rules/new.md", "rules/short-lived.md"} {
 		mac.write(mac.mac, p, "new")
 	}
@@ -521,15 +526,22 @@ func TestSandboxSetupSyncKilledAtEachStep(t *testing.T) {
 			killed.Add(1)
 		}
 		for p, data := range treeOf(t, s.box) {
-			if strings.HasPrefix(p, sandboxSetupStateDir) || p == "settings.json" {
-				continue
+			if strings.HasPrefix(p, sandboxSetupStateDir) || strings.HasSuffix(p, ".json") {
+				continue // The JSON files have their own checks.
 			}
-			if data != "old" && data != "new" && data != "box" {
+			if !slices.Contains([]string{"old", "new", "box", "p 1", "p 2", "gone 1"}, data) {
 				t.Errorf("killed at %q: %s = %q", step, p, data)
 			}
 		}
 		if m := readTestJSON(t, filepath.Join(s.box, "settings.json"))["model"]; m != "opus" && m != "sonnet" {
 			t.Errorf("killed at %q: model = %v", step, m)
+		}
+		// Between two syncs, the registry and the settings name only plugins that
+		// are there.
+		if v := s.boxPlugins()["p@m"]; v == "2" {
+			if _, err := os.Stat(filepath.Join(s.box, "plugins/cache/m/p/2/commands/c.md")); err != nil {
+				t.Errorf("killed at %q: the registry has a plugin without files", step)
+			}
 		}
 	})
 	// The Mac moves on before the next sync.
@@ -539,6 +551,12 @@ func TestSandboxSetupSyncKilledAtEachStep(t *testing.T) {
 		s.wrap = nil
 		if _, err := s.sync(); err != nil {
 			t.Errorf("killed at %q: the next sync fails: %v", step, err)
+		}
+		if got := s.boxPlugins(); !maps.Equal(got, map[string]string{"p@m": "2"}) {
+			t.Errorf("killed at %q: plugins = %v", step, got)
+		}
+		if got, want := treeOf(t, filepath.Join(s.box, "plugins/cache")), treeOf(t, filepath.Join(s.mac, "plugins/cache")); !maps.Equal(got, want) {
+			t.Errorf("killed at %q: plugin files = %q, want %q", step, got, want)
 		}
 		s.want(map[string]string{
 			"settings.json": "{\n  \"model\": \"sonnet\"\n}\n",
@@ -745,11 +763,11 @@ func TestMergeSandboxSettings(t *testing.T) {
 		var in [3]map[string]any
 		for i, raw := range []string{tc.base, tc.mac, tc.box} {
 			var err error
-			if in[i], err = decodeSandboxSettings([]byte(raw)); err != nil {
+			if in[i], err = decodeSandboxDoc([]byte(raw)); err != nil {
 				t.Fatal(err)
 			}
 		}
-		out, conflict := mergeSandboxSettings(in[0], in[1], in[2])
+		out, conflict := mergeSandboxSettings(in[0], in[1], in[2], true)
 		if got, _ := json.Marshal(out); string(got) != tc.want || conflict != tc.conflict {
 			t.Errorf("%s: %s conflict %v, want %s conflict %v", tc.name, got, conflict, tc.want, tc.conflict)
 		}

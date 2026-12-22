@@ -40,7 +40,7 @@ func collectTestDevConfig(t *testing.T, files map[string]string) (string, *sandb
 	t.Helper()
 	writeTestHome(t, files)
 	dst := filepath.Join(t.TempDir(), "claude")
-	res, err := collectSandboxDevConfig(dst, "/workspace/r", "# notes\n")
+	res, err := collectSandboxDevConfig(dst, "/tmp/claude", "/workspace/r", "# notes\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func TestSandboxDevConfigStopsOnARuleItCannotWiden(t *testing.T) {
 				}
 				writeTestHome(t, map[string]string{".claude/settings.json": string(raw)})
 				dst := filepath.Join(t.TempDir(), "claude")
-				_, err = collectSandboxDevConfig(dst, "/workspace/r", "")
+				_, err = collectSandboxDevConfig(dst, "/tmp/claude", "/workspace/r", "")
 				if err == nil {
 					t.Fatal("the run did not stop")
 				}

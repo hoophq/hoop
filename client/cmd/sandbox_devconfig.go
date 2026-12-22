@@ -112,6 +112,7 @@ var sandboxSecretText = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY` +
 type sandboxDevConfig struct {
 	Copied  []string
 	Skipped []string
+	Plugins *sandboxPlugins
 	// Widened lists the deny and ask rules that replace ones with a secret.
 	Widened []string
 }
@@ -129,8 +130,9 @@ func claudeUserDir() (string, error) {
 
 // collectSandboxDevConfig writes the sandbox's version of the Mac's setup to
 // dst. It is the only filter: a file it leaves out never leaves the Mac. notes
-// go to a rules file of their own, so CLAUDE.md is the same on both sides.
-func collectSandboxDevConfig(dst, workdir, notes string) (*sandboxDevConfig, error) {
+// go to a rules file of their own, so CLAUDE.md is the same on both sides. cfg
+// is the config folder in the sandbox.
+func collectSandboxDevConfig(dst, cfg, workdir, notes string) (*sandboxDevConfig, error) {
 	res := &sandboxDevConfig{}
 	src, err := claudeUserDir()
 	if err != nil {
@@ -145,18 +147,30 @@ func collectSandboxDevConfig(dst, workdir, notes string) (*sandboxDevConfig, err
 		return nil, err
 	}
 	var local map[string]any
+	badSettings := raw != nil && json.Unmarshal(raw, &local) != nil
+	res.Plugins, err = collectSandboxPlugins(src, dst, cfg, local["enabledPlugins"])
+	if err != nil {
+		return nil, err
+	}
 	switch {
 	case skip != "":
 		res.Skipped = append(res.Skipped, "settings.json "+skip)
-	case raw != nil && json.Unmarshal(raw, &local) != nil:
+	case badSettings:
 		// No file in dst: the sync then leaves the sandbox's settings alone.
 		res.Skipped = append(res.Skipped, "settings.json (not valid JSON)")
 	default:
+		// Plugins go with their marketplaces, so the sandbox needs only the
+		// switch of each plugin that is there.
+		delete(local, "enabledPlugins")
+		delete(local, "extraKnownMarketplaces")
 		settings, dropped, widened, err := filterSandboxSettings(local)
 		if err != nil {
 			return nil, err
 		}
 		res.Widened = widened
+		if len(res.Plugins.Enabled) > 0 {
+			settings["enabledPlugins"] = res.Plugins.Enabled
+		}
 		if len(dropped) > 0 {
 			res.Skipped = append(res.Skipped, "settings.json keys "+strings.Join(dropped, ", ")+" (not known to be safe to copy)")
 		}
@@ -213,6 +227,21 @@ func collectSandboxDevConfig(dst, workdir, notes string) (*sandboxDevConfig, err
 		if n > 0 {
 			res.Copied = append(res.Copied, fmt.Sprintf("%s (%s)", dir, plural(n, "file", "files")))
 		}
+	}
+	copied := 0
+	for _, p := range res.Plugins.Plugins {
+		if p.Skip == "" {
+			copied++
+		} else {
+			res.Skipped = append(res.Skipped, "plugin "+p.ID+" ("+p.Skip+")")
+		}
+	}
+	res.Skipped = append(res.Skipped, res.Plugins.Skipped...)
+	if copied > 0 {
+		res.Copied = append(res.Copied, plural(copied, "plugin", "plugins"))
+	}
+	if res.Plugins.Withheld != "" {
+		res.Skipped = append(res.Skipped, "plugins: "+res.Plugins.Withheld)
 	}
 	if notes != "" {
 		p := filepath.Join(dst, sandboxNotesFile)
@@ -479,6 +508,11 @@ func copySandboxConfigTree(src, dst, label string) (int, []string, error) {
 		switch {
 		case strings.EqualFold(it.rel, sandboxNotesFile):
 			it.skip = "(hoop writes its own)"
+		case strings.HasPrefix(label, "plugins/") && (d.Name() == ".in_use" || d.Name() == ".orphaned_at"):
+			if d.IsDir() {
+				return filepath.SkipDir // Claude Code's notes about this machine.
+			}
+			return nil
 		case isSandboxSecretFile(it.rel), d.IsDir() && sandboxSecretFile.MatchString(d.Name()):
 			it.skip = "(may hold a secret)"
 		case path != src && !validSandboxSetupPath(it.rel):

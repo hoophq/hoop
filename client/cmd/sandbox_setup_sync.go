@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -39,7 +40,8 @@ import (
 //     the kept folder.
 //   - Never written by hoop and not on the Mac: never touched.
 //
-// settings.json follows the same rules for each key. What the sandbox answers
+// settings.json follows the same rules for each key, and the two registries of
+// plugins/ for each plugin and marketplace. What the sandbox answers
 // is input from an untrusted machine: it only selects what is sent, and none
 // of it is written on the Mac.
 
@@ -53,12 +55,20 @@ const (
 	sandboxSetupTimeout   = 2 * time.Minute
 )
 
-// The files and folders under ~/.claude that the sync manages, next to
-// settings.json. Nothing outside them is read or written on either side.
+// The files and folders under ~/.claude that the sync manages. Nothing outside
+// them is read or written on either side.
 var (
-	sandboxSetupFiles = []string{"CLAUDE.md", "keybindings.json"}
-	sandboxSetupDirs  = []string{"skills", "agents", "commands", "output-styles", "rules", "themes"}
+	sandboxSetupFiles      = []string{"CLAUDE.md", "keybindings.json"}
+	sandboxSetupDirs       = []string{"skills", "agents", "commands", "output-styles", "rules", "themes"}
+	sandboxSetupPluginDirs = []string{"plugins/cache", "plugins/marketplaces"}
+	// sandboxSetupDocs are merged, not replaced. They go last and in this
+	// order: a setting must not switch on a plugin that is not there yet.
+	sandboxSetupDocs = []string{sandboxPluginMarkets, sandboxPluginRegistry, "settings.json"}
 )
+
+func sandboxSetupManagedDirs() []string {
+	return slices.Concat(sandboxSetupDirs, sandboxSetupPluginDirs)
+}
 
 // validSandboxSetupPath guards both directions. sandboxSetupProbe refuses the
 // same paths, except that it lets non-ASCII characters through.
@@ -67,11 +77,8 @@ func validSandboxSetupPath(p string) bool {
 		strings.ContainsFunc(p, func(r rune) bool { return !unicode.IsPrint(r) }) {
 		return false
 	}
-	dir, _, nested := strings.Cut(p, "/")
-	if !nested {
-		return p == "settings.json" || slices.Contains(sandboxSetupFiles, p)
-	}
-	return slices.Contains(sandboxSetupDirs, dir)
+	return slices.Contains(sandboxSetupDocs, p) || slices.Contains(sandboxSetupFiles, p) ||
+		slices.ContainsFunc(sandboxSetupManagedDirs(), func(dir string) bool { return strings.HasPrefix(p, dir+"/") })
 }
 
 // sandboxSetupProbe defines probe, which prints the sandbox's side for the
@@ -81,7 +88,7 @@ func validSandboxSetupPath(p string) bool {
 //	                          +x are from a sync that may not have finished
 //	f|x|b <path>              on disk (b: a link or a folder is in the way)
 //	<sha256>  <path>          its content
-//	@<name> <base64>          a state file, or settings.json itself
+//	@<name> <base64>          a merged file, its base, or the report
 const sandboxSetupProbe = `set -eu
 export LC_ALL=C
 umask 077
@@ -92,14 +99,14 @@ cd "$cfg"
 for f in "$s" "$s/kept"; do
 	if [ -L "$f" ] || { [ -e "$f" ] && [ ! -d "$f" ]; }; then echo "$cfg/$f is not a folder" >&2; exit 1; fi
 done
-for f in files settings.json report; do
+for f in files report BASES; do
 	if [ -L "$s/$f" ] || { [ -e "$s/$f" ] && [ ! -f "$s/$f" ]; }; then echo "$cfg/$s/$f is not a file" >&2; exit 1; fi
 done
 probe() {
 	if [ -e "$s/files" ]; then sed 's/^/r /' "$s/files"; fi
 	t=$({ cat; if [ -e "$s/files" ]; then cut -d' ' -f3- "$s/files"; fi; } | sort -u | while IFS= read -r p; do
 		case "/$p/" in (*//* | */./* | */../* | *\\* | *[[:cntrl:]]*) continue ;; esac
-		case "$p" in (settings.json | MANAGED) ;; (*) continue ;; esac
+		case "$p" in (MANAGED) ;; (*) continue ;; esac
 		k= d=$p
 		while [ "$d" != "${d%/*}" ]; do
 			d=${d%/*}
@@ -117,7 +124,10 @@ probe() {
 	if [ -z "$t" ]; then return 0; fi
 	printf '%s\n' "$t"
 	printf '%s\n' "$t" | sed -n 's/^[fx] //p' | tr '\n' '\0' | xargs -0 sha256sum /dev/null
-	for f in "$s/settings.json" "$s/report" settings.json; do
+	set --
+	for f in report BASES; do set -- "$@" "$s/$f"; done
+	for f in "$@" DOCS; do
+		if [ -L "${f%/*}" ]; then continue; fi
 		if [ ! -L "$f" ] && [ -f "$f" ]; then
 			printf '@%s ' "$f"
 			base64 <"$f" | tr -d '\n'
@@ -163,9 +173,13 @@ done <"$t/dirs"
 while IFS= read -r p; do
 	if [ ! -e "$p" ] && [ ! -L "$p" ]; then mkdir -p "$(dirname "$p")"; mv "$t/seed/$p" "$p"; fi
 done <"$t/seeds"
+while IFS= read -r p; do
+	mkdir -p "$(dirname "$p")"
+	mv -f "$t/doc/$p" "$p"
+done <"$t/docs"
 tr '\n' '\0' <"$t/delete" | xargs -0 rm -f "$t/none"
 tr '\n' '\0' <"$t/emptied" | xargs -0 rmdir "$t/none" 2>/dev/null || :
-if [ -e "$t/settings.base" ]; then mv -f "$t/settings.base" "$s/settings.json"; fi
+while IFS= read -r f; do mv -f "$t/base/$f" "$s/$f"; done <"$t/bases"
 mv -f "$t/report" "$s/report"
 mv -f "$t/files" "$s/files"
 echo done
@@ -192,14 +206,14 @@ func (f sandboxSetupFile) ID() string {
 
 // sandboxSetupSeen is what the sandbox answered to the probe.
 type sandboxSetupSeen struct {
-	Digest   string
-	Was      map[string]string   // versions the last complete sync wrote
-	Pending  map[string][]string // versions a sync that did not finish may have written
-	Now      map[string]string   // versions on disk
-	Blocked  map[string]bool
-	Base     []byte // the Mac's settings at the last sync
-	Settings []byte
-	Report   string
+	Digest  string
+	Was     map[string]string   // versions the last complete sync wrote
+	Pending map[string][]string // versions a sync that did not finish may have written
+	Now     map[string]string   // versions on disk
+	Blocked map[string]bool
+	Docs    map[string][]byte // the merged files, by path
+	Bases   map[string][]byte // the Mac's version of them at the last sync, by name
+	Report  string
 }
 
 // sandboxSetupApplyError is an error of the script that changes the setup, so
@@ -265,7 +279,7 @@ func loadSandboxSetup(agent sandboxAgentSpec, workdir, notes string) (*sandboxSe
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
-	res, err := collectSandboxDevConfig(tmp, workdir, notes)
+	res, err := collectSandboxDevConfig(tmp, cfg, workdir, notes)
 	if err != nil {
 		return nil, fmt.Errorf("read your Claude Code setup: %w", err)
 	}
@@ -310,22 +324,24 @@ func (s *sandboxSetup) sync(out io.Writer, run sandboxSetupExec) error {
 
 // sandboxSetupPlan is what one sync does in the sandbox.
 type sandboxSetupPlan struct {
-	Seen     *sandboxSetupSeen
-	Paths    []string // the Mac's paths, as the probe got them
-	Send     map[string]sandboxSetupFile
-	Seeds    map[string]sandboxSetupFile
-	Delete   []string
-	Keep     []string          // replaced or deleted, so copied to the kept folder first
-	Blocked  []string          // the sandbox has a link or a folder there
-	Next     map[string]string // the versions this sync records
-	Settings []byte            // the settings base to record; nil keeps the old one
-	Report   string
-	At       string
+	Seen    *sandboxSetupSeen
+	Paths   []string // the Mac's paths, as the probe got them
+	Send    map[string]sandboxSetupFile
+	Seeds   map[string]sandboxSetupFile
+	Delete  []string
+	Keep    []string          // replaced or deleted, so copied to the kept folder first
+	Blocked []string          // the sandbox has a link or a folder there
+	Stay    []string          // changed in the sandbox only
+	Plugins []string          // IDs that this sync adds, removes, updates or switches
+	Next    map[string]string // the versions this sync records
+	Bases   map[string][]byte // the bases to record; the others stay
+	Report  string
+	At      string
 }
 
 func planSandboxSetup(run sandboxSetupExec, setup *sandboxSetup) (*sandboxSetupPlan, error) {
 	mac := setup.Files
-	paths := append(slices.Sorted(maps.Keys(mac)), "settings.json")
+	paths := append(slices.Collect(maps.Keys(mac)), sandboxSetupDocs...)
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
 	answer, err := run(sandboxSetupCommand(setup.Cfg, sandboxSetupProbe+"probe\n", nil), strings.NewReader(strings.Join(paths, "\n")+"\n"))
@@ -338,14 +354,19 @@ func planSandboxSetup(run sandboxSetupExec, setup *sandboxSetup) (*sandboxSetupP
 	}
 	p := &sandboxSetupPlan{
 		Seen: seen, Paths: paths, Report: setup.Report, Seeds: setup.Seeds,
-		Send: map[string]sandboxSetupFile{}, Next: map[string]string{},
+		Send: map[string]sandboxSetupFile{}, Next: map[string]string{}, Bases: map[string][]byte{},
 		At: time.Now().UTC().Format("20060102-150405.000"),
 	}
-	if settings, ok := mac["settings.json"]; ok {
-		if err := p.planSettings(settings); err != nil {
-			return nil, err
+	frozen := setup.Res.Plugins.Withheld != ""
+	for _, doc := range sandboxSetupDocs {
+		if file, ok := mac[doc]; ok {
+			if err := p.planDoc(doc, file.Data, frozen); err != nil {
+				return nil, err
+			}
 		}
 	}
+	slices.Sort(p.Plugins)
+	p.Plugins = slices.Compact(p.Plugins)
 
 	all := map[string]bool{}
 	for path := range mac {
@@ -357,7 +378,9 @@ func planSandboxSetup(run sandboxSetupExec, setup *sandboxSetup) (*sandboxSetupP
 	for path := range seen.Pending {
 		all[path] = true
 	}
-	delete(all, "settings.json")
+	for _, doc := range sandboxSetupDocs {
+		delete(all, doc)
+	}
 	for _, path := range slices.Sorted(maps.Keys(all)) {
 		file, onMac := mac[path]
 		was, now := seen.Was[path], seen.Now[path]
@@ -368,6 +391,10 @@ func planSandboxSetup(run sandboxSetupExec, setup *sandboxSetup) (*sandboxSetupP
 		}
 		boxSame := now == was || slices.Contains(seen.Pending[path], now)
 		switch {
+		case frozen && strings.HasPrefix(path, "plugins/"):
+			if was != "" {
+				p.Next[path] = was
+			}
 		case seen.Blocked[path]:
 			if onMac {
 				p.Blocked = append(p.Blocked, path)
@@ -376,8 +403,9 @@ func planSandboxSetup(run sandboxSetupExec, setup *sandboxSetup) (*sandboxSetupP
 			if was != "" {
 				p.Next[path] = was
 			}
-		case now == want, want == was && !boxSame:
-			// Equal, or changed in the sandbox only.
+		case now == want:
+		case want == was && !boxSame:
+			p.Stay = append(p.Stay, path)
 		default:
 			if !boxSame && now != "" {
 				p.Keep = append(p.Keep, path)
@@ -392,43 +420,98 @@ func planSandboxSetup(run sandboxSetupExec, setup *sandboxSetup) (*sandboxSetupP
 	return p, nil
 }
 
-func (p *sandboxSetupPlan) planSettings(mac sandboxSetupFile) error {
-	if p.Seen.Blocked["settings.json"] {
-		p.Blocked = append(p.Blocked, "settings.json")
-		return nil
-	}
-	local, err := decodeSandboxSettings(mac.Data)
+// planDoc merges one of sandboxSetupDocs. frozen keeps the sandbox's plugins.
+func (p *sandboxSetupPlan) planDoc(doc string, mac []byte, frozen bool) error {
+	local, err := decodeSandboxDoc(mac)
 	if err != nil {
 		return err
 	}
-	base, err := decodeSandboxSettings(p.Seen.Base)
+	name := path.Base(doc)
+	base, err := decodeSandboxDoc(p.Seen.Bases[name])
 	if err != nil {
 		base = map[string]any{}
 	}
-	box, badBox := decodeSandboxSettings(p.Seen.Settings)
-	merged, conflict := mergeSandboxSettings(base, local, box)
-	if badBox != nil {
-		merged = local
+	if frozen && doc == "settings.json" {
+		delete(local, "enabledPlugins")
+		if v, ok := base["enabledPlugins"]; ok {
+			local["enabledPlugins"] = v
+		}
 	}
-	if p.Seen.Now["settings.json"] != "" && (conflict || badBox != nil) {
-		p.Keep = append(p.Keep, "settings.json")
+	if len(local)+len(base) == 0 {
+		return nil // Nothing of the Mac's is or was there.
+	}
+	if p.Seen.Blocked[doc] {
+		p.Blocked = append(p.Blocked, doc)
+		return nil
+	}
+	box, badBox := decodeSandboxDoc(p.Seen.Docs[doc])
+	if doc == sandboxPluginRegistry && badBox == nil {
+		box, badBox = openPluginRegistry(box)
+	}
+	merged, conflict := mergeSandboxSettings(base, local, box, doc == "settings.json")
+	if badBox != nil {
+		merged, box = local, map[string]any{}
+	}
+	if p.Seen.Now[doc] != "" && (conflict || badBox != nil) {
+		p.Keep = append(p.Keep, doc)
 	}
 	if badBox != nil || !reflect.DeepEqual(merged, box) {
-		raw, err := json.MarshalIndent(merged, "", "  ")
+		p.Plugins = append(p.Plugins, changedPlugins(doc, merged, box)...)
+		out := merged
+		if doc == sandboxPluginRegistry {
+			out = map[string]any{"version": sandboxPluginRegistryVersion, "plugins": merged}
+		}
+		raw, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
 			return err
 		}
-		p.Send["settings.json"] = sandboxSetupFile{Data: append(raw, '\n')}
+		p.Send[doc] = sandboxSetupFile{Data: append(raw, '\n')}
+	} else if !reflect.DeepEqual(box, local) {
+		p.Stay = append(p.Stay, doc)
 	}
-	if p.Seen.Base == nil || !reflect.DeepEqual(base, local) {
-		p.Settings = mac.Data
+	if p.Seen.Bases[name] == nil || !reflect.DeepEqual(base, local) {
+		if p.Bases[name], err = json.Marshal(local); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// decodeSandboxSettings reads an object; no data is an empty one. Numbers keep
+// openPluginRegistry returns the plugins of the sandbox's registry by ID.
+func openPluginRegistry(registry map[string]any) (map[string]any, error) {
+	if len(registry) == 0 {
+		return registry, nil
+	}
+	version, _ := registry["version"].(json.Number)
+	plugins, ok := registry["plugins"].(map[string]any)
+	if version.String() != strconv.Itoa(sandboxPluginRegistryVersion) || !ok {
+		return nil, errors.New("unknown plugin registry format")
+	}
+	return plugins, nil
+}
+
+// changedPlugins names the plugins that differ between two versions of doc.
+func changedPlugins(doc string, a, b map[string]any) []string {
+	switch doc {
+	case "settings.json":
+		a, _ = a["enabledPlugins"].(map[string]any)
+		b, _ = b["enabledPlugins"].(map[string]any)
+	case sandboxPluginRegistry:
+	default:
+		return nil
+	}
+	var ids []string
+	for _, id := range slices.Concat(slices.Collect(maps.Keys(a)), slices.Collect(maps.Keys(b))) {
+		if !reflect.DeepEqual(a[id], b[id]) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// decodeSandboxDoc reads an object; no data is an empty one. Numbers keep
 // their text, so a value nobody changed stays equal.
-func decodeSandboxSettings(raw []byte) (map[string]any, error) {
+func decodeSandboxDoc(raw []byte) (map[string]any, error) {
 	out := map[string]any{}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return out, nil
@@ -439,14 +522,15 @@ func decodeSandboxSettings(raw []byte) (map[string]any, error) {
 		return map[string]any{}, err
 	}
 	if out == nil {
-		return map[string]any{}, errors.New("settings.json is not an object")
+		return map[string]any{}, errors.New("not an object")
 	}
 	return out, nil
 }
 
-// mergeSandboxSettings merges key by key. A list is one value. conflict
-// reports a key changed on both sides, where the Mac wins.
-func mergeSandboxSettings(base, mac, box map[string]any) (out map[string]any, conflict bool) {
+// mergeSandboxSettings merges key by key, and with deep also inside each
+// object. A list is one value. conflict reports a key changed on both sides,
+// where the Mac wins.
+func mergeSandboxSettings(base, mac, box map[string]any, deep bool) (out map[string]any, conflict bool) {
 	out = map[string]any{}
 	keys := map[string]any{}
 	maps.Copy(keys, mac)
@@ -458,8 +542,8 @@ func mergeSandboxSettings(base, mac, box map[string]any) (out map[string]any, co
 		bo, _ := b.(map[string]any)
 		mo, macObj := m.(map[string]any)
 		xo, boxObj := x.(map[string]any)
-		if (macObj || !inMac) && (boxObj || !inBox) {
-			sub, c := mergeSandboxSettings(bo, mo, xo)
+		if deep && (macObj || !inMac) && (boxObj || !inBox) {
+			sub, c := mergeSandboxSettings(bo, mo, xo, deep)
 			conflict = conflict || c
 			if len(sub) > 0 || inMac && inBox {
 				out[k] = sub
@@ -484,7 +568,7 @@ func mergeSandboxSettings(base, mac, box map[string]any) (out map[string]any, co
 // apply sends the plan. done is false when the sandbox changed since the
 // probe: plan again.
 func (p *sandboxSetupPlan) apply(run sandboxSetupExec, cfg string) (done bool, err error) {
-	if len(p.Send)+len(p.Seeds)+len(p.Delete) == 0 && p.Settings == nil && p.Report == p.Seen.Report &&
+	if len(p.Send)+len(p.Seeds)+len(p.Delete) == 0 && len(p.Bases) == 0 && p.Report == p.Seen.Report &&
 		len(p.Seen.Pending) == 0 && maps.Equal(p.Next, p.Seen.Was) {
 		return true, nil
 	}
@@ -544,12 +628,20 @@ func (p *sandboxSetupPlan) writeArchive(w io.Writer) error {
 		}
 	}
 	dirs, emptied := map[string]bool{}, map[string]bool{}
-	for name := range p.Send {
+	send, docs := maps.Clone(p.Send), map[string]sandboxSetupFile{}
+	var order []string
+	for _, doc := range sandboxSetupDocs {
+		if f, ok := send[doc]; ok {
+			docs[doc], order = f, append(order, doc)
+			delete(send, doc)
+		}
+	}
+	for name := range send {
 		dirs[path.Dir(name)] = true
 	}
 	for _, name := range p.Delete {
-		// The top folder stays: Claude Code watches it.
-		for d := path.Dir(name); strings.Contains(d, "/"); d = path.Dir(d) {
+		// The managed folder stays: Claude Code watches it.
+		for d := path.Dir(name); strings.Contains(d, "/") && !slices.Contains(sandboxSetupPluginDirs, d); d = path.Dir(d) {
 			emptied[d] = true
 		}
 	}
@@ -560,19 +652,21 @@ func (p *sandboxSetupPlan) writeArchive(w io.Writer) error {
 		"seeds":      lines(slices.Sorted(maps.Keys(p.Seeds))),
 		"delete":     lines(p.Delete),
 		"emptied":    lines(slices.SortedFunc(maps.Keys(emptied), func(a, b string) int { return cmp.Compare(b, a) })),
+		"docs":       lines(order),
+		"bases":      lines(slices.Sorted(maps.Keys(p.Bases))),
 		"files.both": sandboxSetupStateLines(p.Seen.Was, pending),
 		"files":      sandboxSetupStateLines(p.Next, nil),
 		"report":     []byte(p.Report),
 	}
-	if p.Settings != nil {
-		files["settings.base"] = p.Settings
+	for name, base := range p.Bases {
+		files["base/"+name] = base
 	}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
 		if err := add(name, sandboxSetupFile{Data: files[name]}); err != nil {
 			return err
 		}
 	}
-	for prefix, m := range map[string]map[string]sandboxSetupFile{"new/": p.Send, "seed/": p.Seeds} {
+	for prefix, m := range map[string]map[string]sandboxSetupFile{"new/": send, "doc/": docs, "seed/": p.Seeds} {
 		for _, name := range slices.Sorted(maps.Keys(m)) {
 			if err := add(prefix+name, m[name]); err != nil {
 				return err
@@ -617,19 +711,19 @@ func (p *sandboxSetupPlan) print(out io.Writer, setup *sandboxSetup) {
 			did = append(did, plural(n, "file", "files")+" removed")
 		}
 		fmt.Fprintf(out, "Claude Code setup synced: %s.\n", strings.Join(did, ", "))
+		if len(p.Plugins) > 0 {
+			fmt.Fprintln(out, "  Plugins changed. In a session that is open, run `/reload-plugins`:")
+			printSetupPaths(out, "    ", p.Plugins)
+		}
 	}
 	if len(p.Keep) > 0 {
 		fmt.Fprintln(out, "  Changed on both sides, so this machine's version won:")
-		for _, path := range p.Keep {
-			fmt.Fprintf(out, "    %s\n", printableLine(path))
-		}
+		printSetupPaths(out, "    ", p.Keep)
 		fmt.Fprintf(out, "  The sandbox's version is in the sandbox, in\n    %s\n", path.Join(setup.Cfg, sandboxSetupStateDir, "kept", p.At))
 	}
 	if len(p.Blocked) > 0 {
 		fmt.Fprintln(out, "  Not updated, because the sandbox has a link or a folder there:")
-		for _, path := range p.Blocked {
-			fmt.Fprintf(out, "    %s\n", printableLine(path))
-		}
+		printSetupPaths(out, "    ", p.Blocked)
 	}
 	if len(res.Skipped) > 0 && p.Report != p.Seen.Report {
 		fmt.Fprintln(out, "Claude Code setup not copied from this machine:")
@@ -637,11 +731,30 @@ func (p *sandboxSetupPlan) print(out io.Writer, setup *sandboxSetup) {
 			fmt.Fprintf(out, "  %s\n", printableLine(item))
 		}
 	}
-	if len(res.Widened) > 0 && p.Report != p.Seen.Report {
-		fmt.Fprintln(out, "These rules held a secret, so the sandbox gets a wider rule without it:")
-		for _, rule := range res.Widened {
-			fmt.Fprintf(out, "  %s\n", printableLine(rule))
+	if p.Report != p.Seen.Report {
+		printWidenedRules(out, res)
+	}
+}
+
+func printWidenedRules(out io.Writer, res *sandboxDevConfig) {
+	if len(res.Widened) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "These rules held a secret, so the sandbox gets a wider rule without it:")
+	for _, rule := range res.Widened {
+		fmt.Fprintf(out, "  %s\n", printableLine(rule))
+	}
+}
+
+// printSetupPaths prints one name on each line. A plugin can have hundreds.
+func printSetupPaths(out io.Writer, indent string, names []string) {
+	const most = 10
+	for i, name := range names {
+		if i == most && len(names) > most+1 {
+			fmt.Fprintf(out, "%sand %d more\n", indent, len(names)-most)
+			return
 		}
+		fmt.Fprintf(out, "%s%s\n", indent, printableLine(name))
 	}
 }
 
@@ -653,6 +766,8 @@ func parseSandboxSetupProbe(answer string) (*sandboxSetupSeen, error) {
 		Pending: map[string][]string{},
 		Now:     map[string]string{},
 		Blocked: map[string]bool{},
+		Docs:    map[string][]byte{},
+		Bases:   map[string][]byte{},
 	}
 	bad := errors.New("unexpected answer from the sandbox")
 	kinds, sums := map[string]string{}, map[string]string{}
@@ -683,13 +798,14 @@ func parseSandboxSetupProbe(answer string) (*sandboxSetupSeen, error) {
 			if err != nil {
 				return nil, bad
 			}
-			switch word {
-			case "@settings.json":
-				seen.Settings = raw
-			case "@" + sandboxSetupStateDir + "/settings.json":
-				seen.Base = raw
-			case "@" + sandboxSetupStateDir + "/report":
+			name, state := strings.CutPrefix(word, "@"+sandboxSetupStateDir+"/")
+			switch {
+			case !state:
+				seen.Docs[word[1:]] = raw
+			case name == "report":
 				seen.Report = string(raw)
+			default:
+				seen.Bases[name] = raw
 			}
 		default:
 			return nil, bad
@@ -741,11 +857,20 @@ func sandboxSetupCommand(cfg, body string, vars map[string]string) string {
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
 		head += k + "=" + q(vars[k]) + "\n"
 	}
-	managed := slices.Clone(sandboxSetupFiles)
-	for _, d := range sandboxSetupDirs {
+	managed := slices.Concat(sandboxSetupDocs, sandboxSetupFiles)
+	for _, d := range sandboxSetupManagedDirs() {
 		managed = append(managed, d+"/?*")
 	}
-	return "sh -c " + q(head+strings.Replace(body, "MANAGED", strings.Join(managed, " | "), 1))
+	var bases []string
+	for _, doc := range sandboxSetupDocs {
+		bases = append(bases, path.Base(doc))
+	}
+	body = strings.NewReplacer(
+		"MANAGED", strings.Join(managed, " | "),
+		"DOCS", strings.Join(sandboxSetupDocs, " "),
+		"BASES", strings.Join(bases, " "),
+	).Replace(body)
+	return "sh -c " + q(head+body)
 }
 
 // sandboxSetupSSH runs scripts over SSH. Unlike sandboxExec it limits what
