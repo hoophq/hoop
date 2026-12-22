@@ -674,3 +674,29 @@ func TestAPIBasePathStripping(t *testing.T) {
 		t.Errorf("mounted under a base path: status = %d", rr.Code)
 	}
 }
+
+func TestEventRecordJSONKeepsSeq(t *testing.T) {
+	rec := store.EventRecord{Seq: 42, Event: audit.Event{Kind: audit.KindStatement, Statement: "select '<a>'"}}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `,"seq":42`) && !strings.HasPrefix(string(raw), `{"seq":42,`) {
+		t.Fatalf("no seq: %s", raw)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("%s: %v", raw, err)
+	}
+	if got["seq"] != float64(42) || got["statement"] != "select '<a>'" || got["allowed"] != false {
+		t.Fatalf("record JSON = %s", raw)
+	}
+	var back store.EventRecord
+	if err := json.Unmarshal(raw, &back); err != nil || back.Seq != 42 || back.Statement != rec.Statement {
+		t.Fatalf("round trip = %+v, %v", back, err)
+	}
+	raw, err = json.Marshal(store.EventRecord{Seq: 7})
+	if err != nil || !strings.HasPrefix(string(raw), `{"seq":7,`) {
+		t.Fatalf("empty event record = %s, %v", raw, err)
+	}
+}
