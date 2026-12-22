@@ -21,8 +21,9 @@ expect() {
 slack() { # $1=channel $2=message
   jq -n --arg c "$1" --arg m "$2" '{tool_name:"mcp__Slack__slack_send_message",tool_input:{channel_id:$c,message:$m}}'
 }
-comment() { jq -n --arg b "$1" '{tool_name:"mcp__Linear__save_comment",tool_input:{issueId:"ENG-1",body:$b}}'; }
-issue() { jq -n --argjson i "$1" '{tool_name:"mcp__Linear__save_issue",tool_input:$i}'; }
+ISSUE='{"id":"7b0d6f3e-52a1-4c8e-9f1d-2a6b8c4e1f90"}'
+comment() { jq -n --arg b "$1" --argjson i "$ISSUE" '{tool_name:"mcp__Linear__PostComment",tool_input:{target:({type:"Issue"}+$i),body:$b}}'; }
+issue() { jq -n --argjson i "$1" --argjson id "$ISSUE" '{tool_name:"mcp__Linear__UpdateIssue",tool_input:({issue:$id}+$i)}'; }
 call() { jq -n --arg t "$1" '{tool_name:$t,tool_input:{}}'; }
 
 SESSION=https://claude.ai/code/session_012QTQK2LmDLxNGCeRTAu1aQ
@@ -42,17 +43,27 @@ expect 0 "slack: read a thread" "$(call mcp__Slack__slack_read_thread)"
 expect 2 "slack: create a canvas" "$(call mcp__Slack__slack_create_canvas)"
 expect 0 "linear: disclosed comment" "$(comment "$LINEAR_OK")"
 expect 2 "linear: comment without marker" "$(comment 'Spec here')"
-expect 0 "linear: lowercase server name" "$(jq '.tool_name="mcp__linear__save_comment"' <<<"$(comment "$LINEAR_OK")")"
-expect 0 "linear: add a label" "$(issue '{"id":"ENG-1","addLabels":["agent:working"]}')"
-expect 0 "linear: state, labels and a link" "$(issue '{"id":"ENG-1","state":"In Review","removeLabels":["agent:working"],"links":[{"url":"https://x.slack.com/a","title":"t"}]}')"
-expect 2 "linear: change priority" "$(issue '{"id":"ENG-1","priority":1}')"
-expect 2 "linear: change assignee" "$(issue '{"id":"ENG-1","assignee":"me"}')"
-expect 2 "linear: replace all labels" "$(issue '{"id":"ENG-1","labels":["agent:working"]}')"
-expect 2 "linear: rewrite the description" "$(issue '{"id":"ENG-1","description":"new"}')"
-expect 2 "linear: patch the description" "$(issue '{"id":"ENG-1","patch":[{"op":"append","text":"x"}]}')"
-expect 2 "linear: create an issue" "$(issue '{"team":"ENG","addLabels":["x"]}')"
-expect 0 "linear: list issues" "$(call mcp__Linear__list_issues)"
-expect 2 "linear: delete a comment" "$(call mcp__Linear__delete_comment)"
+expect 0 "linear: lowercase server name" "$(jq '.tool_name="mcp__linear__PostComment"' <<<"$(comment "$LINEAR_OK")")"
+expect 0 "linear: add a label" "$(issue '{"labels":[{"type":"add","labels":[{"name":"agent:working"}]}]}')"
+expect 0 "linear: state, labels and a link" "$(issue '{"state":{"name":"In Review"},"labels":[{"type":"remove","labels":[{"name":"agent:working"}]}],"links":[{"url":"https://x.slack.com/a","title":"t"}]}')"
+expect 2 "linear: change priority" "$(issue '{"priority":1}')"
+expect 2 "linear: change assignee" "$(issue '{"assignee":null}')"
+expect 2 "linear: sync a Slack thread" "$(issue '{"shouldSyncSlackThread":true}')"
+expect 2 "linear: rewrite the title" "$(issue '{"title":"new"}')"
+expect 2 "linear: rewrite the description" "$(issue '{"description":"new"}')"
+expect 2 "linear: patch the description" "$(issue '{"description":[{"type":"patch","value":"x"}]}')"
+expect 2 "linear: create an issue" "$(call mcp__Linear__CreateIssue)"
+expect 2 "linear: update issues in bulk" "$(call mcp__Linear__BulkUpdateIssue)"
+for t in SearchEntities RetrieveEntities DescribeEntityTypes ListIssues ListReleases QueryIssueActivity ReadFile; do
+  expect 0 "linear: read with $t" "$(call "mcp__Linear__$t")"
+done
+for t in PrepareFileUpload CreateFile CreateAttachmentFromUpload; do
+  expect 0 "linear: attach with $t" "$(call "mcp__Linear__$t")"
+done
+expect 2 "linear: edit a comment" "$(jq '.tool_name="mcp__Linear__EditComment"' <<<"$(comment "$LINEAR_OK")")"
+expect 2 "linear: delete a comment" "$(call mcp__Linear__DeleteComment)"
+expect 2 "linear: a write named like a read" "$(call mcp__Linear__ListAndArchiveIssues)"
+expect 2 "linear: old tool name" "$(jq '.tool_name="mcp__Linear__save_comment"' <<<"$(comment "$LINEAR_OK")")"
 expect 0 "other tools are not checked" "$(call Bash)"
 
 HOOP_AGENT= expect 0 "interactive session: not checked" "$(slack C0PRODUCT 'hello')"
