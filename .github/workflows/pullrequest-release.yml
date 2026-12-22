@@ -29,7 +29,8 @@ env:
 
 jobs:
   build-rust-darwin:
-    runs-on: macos-latest
+    # Intel: arm64 Mac runners are scarce (2026-12), and jobs were cancelled in the queue.
+    runs-on: macos-26-intel
     name: Build Darwin Rust Binaries
 
     steps:
