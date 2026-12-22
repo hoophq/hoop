@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -79,6 +80,23 @@ var (
 // folder they sit in.
 var sandboxSecretFile = regexp.MustCompile(`(?i)(^\.env|\.env$|\.pem$|\.key$|\.p12$|id_rsa|id_ed25519|credentials|^\.(netrc|npmrc|pypirc|pgpass|mcp\.json)$|secrets?\.(json|ya?ml|toml|txt)$|token)`)
 
+// Code such as token_count.py only names the subject. So does a document in a
+// plugin; a developer's own tokens.md can be the tokens.
+var (
+	sandboxSourceFile = regexp.MustCompile(`(?i)\.([cm]?[jt]sx?|py|go|rs|rb|java|s?css|html)$`)
+	sandboxTopicName  = regexp.MustCompile(`(?i)credentials|token`)
+)
+
+// isSandboxSecretFile judges the file at label by its name. The scan of its
+// text is a second check.
+func isSandboxSecretFile(label string) bool {
+	name := path.Base(filepath.ToSlash(label))
+	if sandboxSourceFile.MatchString(name) || strings.HasPrefix(label, "plugins/") && strings.EqualFold(path.Ext(name), ".md") {
+		name = sandboxTopicName.ReplaceAllString(name, "")
+	}
+	return sandboxSecretFile.MatchString(name)
+}
+
 // sandboxSecretText matches a literal credential inside a file: known token
 // formats, auth headers, URL passwords and quoted assignments.
 var sandboxSecretText = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY` +
@@ -86,7 +104,7 @@ var sandboxSecretText = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY` +
 	`|\b(gh[pousr]_|github_pat_|glpat-|sk-|xox[a-z]-|lin_api_|npm_|AIza|hf_)[\w-]{20,}` +
 	`|\beyJ[\w-]{10,}\.eyJ[\w-]{10,}` +
 	`|(?i:\b(bearer|basic) +[\w.~+/=-]{16,})` +
-	`|://[^/\s:@]*:[^/\s@${}<>]+@` +
+	`|://[^/\s:@"'` + "`" + `|()\[\]\\]*:[^/\s@${}<>]+@` +
 	`|(?i:(token|secret|passw(or)?d|api[_-]?key)["']?\s*[:=]\s*["'][\w.~+/=-]{16,}["'])`)
 
 // sandboxDevConfig is the developer's user-level Claude Code configuration
@@ -260,7 +278,7 @@ func readSandboxConfigFile(src, name string) (raw []byte, skip string, err error
 	if info, err := os.Stat(target); err != nil || !info.Mode().IsRegular() {
 		return nil, "(not a regular file)", err
 	}
-	if sandboxSecretFile.MatchString(filepath.Base(target)) {
+	if isSandboxSecretFile(filepath.Base(target)) {
 		return nil, "(may hold a secret)", nil
 	}
 	raw, err = os.ReadFile(target)
@@ -461,7 +479,7 @@ func copySandboxConfigTree(src, dst, label string) (int, []string, error) {
 		switch {
 		case strings.EqualFold(it.rel, sandboxNotesFile):
 			it.skip = "(hoop writes its own)"
-		case sandboxSecretFile.MatchString(d.Name()):
+		case isSandboxSecretFile(it.rel), d.IsDir() && sandboxSecretFile.MatchString(d.Name()):
 			it.skip = "(may hold a secret)"
 		case path != src && !validSandboxSetupPath(it.rel):
 			it.rel, it.skip = strconv.Quote(it.rel), "(a character hoop does not copy in the name)"

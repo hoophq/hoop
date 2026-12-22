@@ -249,6 +249,9 @@ func TestSandboxDevConfigFiles(t *testing.T) {
 		"skills/demo/run.sh":    "#!/bin/sh\ntoken=\"$(get-token)\"\n",
 		"agents/plain.md":       "---\nname: plain\n---\nbody",
 		"commands/nested/go.md": "go",
+		// The name is a subject here, and the text is a pattern.
+		"skills/demo/token_count.py": "r\"://|(?:[\\w.+-]+@\"",
+		"skills/demo/tokens.css":     ":root{}",
 	}
 	left := map[string]string{
 		"CLAUDE.md":                "key: ghp_" + fakeSecret,
@@ -259,6 +262,11 @@ func TestSandboxDevConfigFiles(t *testing.T) {
 		"skills/demo/.npmrc":       "x=" + fakeSecret,
 		"skills/demo/servers.json": `{"mcpServers":{"a":{"env":{"K":"` + fakeSecret + `"}}}}`,
 		"agents/mcp.md":            "---\nname: mcp\nmcpServers:\n  - a:\n      env:\n        K: " + fakeSecret + "\n---\nbody",
+		"skills/demo/token.ts":     `const token = "` + fakeSecret + `"`,
+		"skills/demo/tokens.md":    fakeSecret,
+		"skills/demo/token.sh":     "TOKEN=" + fakeSecret,
+		"skills/demo/token.js/x":   fakeSecret,
+		"skills/demo/credentials":  fakeSecret,
 		"commands/key.md":          "-----BEGIN RSA PRIVATE KEY-----\n" + fakeSecret,
 	}
 	files := map[string]string{}
@@ -275,6 +283,7 @@ func TestSandboxDevConfigFiles(t *testing.T) {
 		}
 	}
 	for rel := range left {
+		rel = strings.TrimSuffix(rel, "/x") // The whole folder stays behind.
 		if !slices.Contains(res.Skipped, rel+" (may hold a secret)") {
 			t.Errorf("%s is not reported: %q", rel, res.Skipped)
 		}
