@@ -101,6 +101,7 @@ to run an embedded Hoop Sidecar for database, API, and OpenShell inspection.`,
 	sandbox.AddCommand(newSandboxHostCmd())
 	sandbox.AddCommand(newSandboxEnrollCmd())
 	sandbox.AddCommand(newSandboxLoginCmd())
+	sandbox.AddCommand(newSandboxLogoutCmd())
 	rootCmd.AddCommand(sandbox)
 }
 
@@ -215,9 +216,20 @@ func newSandboxClient(name string) (*openshell.Client, error) {
 				return nil, err
 			}
 		}
+		config.Address = sandboxDialAddress(config.Address)
 		return openshell.NewClient(config)
 	}
 	return openshellgateway.NewClient(name)
+}
+
+// sandboxDialAddress keeps gRPC from asking DNS for a service config of
+// localhost, the address of each tunnel: some DNS servers answer only after
+// seconds, and each command would wait. TLS still checks the name.
+func sandboxDialAddress(endpoint string) string {
+	if host, ok := strings.CutPrefix(endpoint, "https://localhost:"); ok {
+		return "passthrough:///localhost:" + host
+	}
+	return endpoint
 }
 
 func checkSandboxGateway(ctx context.Context, client *openshell.Client) error {

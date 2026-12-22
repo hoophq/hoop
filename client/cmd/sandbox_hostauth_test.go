@@ -89,13 +89,26 @@ func (g *fakeSandboxGateway) DeleteProvider(ctx context.Context, _ *openshellv1.
 	return nil, status.Error(codes.PermissionDenied, "workspace role 'admin' required")
 }
 
+func (g *fakeSandboxGateway) ForwardTcp(s openshellv1.OpenShell_ForwardTcpServer) error {
+	m, err := s.Recv()
+	if err != nil {
+		return err
+	}
+	if err := s.Send(&openshellv1.TcpForwardFrame{Payload: &openshellv1.TcpForwardFrame_Data{Data: []byte(m.GetInit().GetSandbox())}}); err != nil {
+		return err
+	}
+	<-s.Context().Done()
+	return nil
+}
+
 type frontDoorFixture struct {
-	gateway *fakeSandboxGateway
-	logs    []string
-	devPath string
-	dial    func(user string, serial int64) *grpc.ClientConn
-	http    func(user string, serial int64) *http.Client
-	url     string
+	attachments *sandboxAttachments
+	gateway     *fakeSandboxGateway
+	logs        []string
+	devPath     string
+	dial        func(user string, serial int64) *grpc.ClientConn
+	http        func(user string, serial int64) *http.Client
+	url         string
 }
 
 func newFrontDoorFixture(t *testing.T) *frontDoorFixture {
@@ -143,7 +156,7 @@ func newFrontDoorFixture(t *testing.T) *frontDoorFixture {
 	}
 	server := issue("server", 2)
 
-	fx := &frontDoorFixture{gateway: &fakeSandboxGateway{}, devPath: filepath.Join(dir, "developers.json")}
+	fx := &frontDoorFixture{attachments: newSandboxAttachments(), gateway: &fakeSandboxGateway{}, devPath: filepath.Join(dir, "developers.json")}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +175,7 @@ func newFrontDoorFixture(t *testing.T) *frontDoorFixture {
 	}
 	f := &sandboxFrontDoor{key: key, devPath: fx.devPath, providers: providers, logCredentialCall: func(user, method, provider string, refused error) {
 		fx.logs = append(fx.logs, fmt.Sprint(user, " ", method, " ", provider, " ", refused))
-	}, tokens: map[string]sandboxCachedToken{}}
+	}, attachments: fx.attachments, tokens: map[string]sandboxCachedToken{}}
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}, ForceAttemptHTTP2: true}
 	t.Cleanup(transport.CloseIdleConnections)
 	front := httptest.NewUnstartedServer(f.handler(&url.URL{Scheme: "https", Host: l.Addr().String()}, transport))

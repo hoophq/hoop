@@ -95,9 +95,26 @@ Every step runs over `ssh <host> '<command>'` without a terminal. The host needs
    hoop sandbox login github                  # optional
    ```
 
-   The credential goes to the developer's workspace on the host and stays there. hoop does not keep it on the developer's machine.
+   The credential goes to the developer's workspace on the host and stays there. hoop does not keep it on the developer's machine. `hoop sandbox logout claude` removes it from the host, see [Sign out](#sign-out).
 
    Without a GitHub token, sandboxes clone public repositories only and cannot push; developers fetch the work over SSH. Use a fine-grained personal access token, limited to the repositories the developer works on, with Contents and Pull requests set to read and write. For repositories of an organization, set the organization as the token's resource owner; it may have to approve the token first.
+
+### Idle sandboxes
+
+The host stops a sandbox after 8 hours without activity. It never deletes one: files, changes that are not committed and the conversation stay, and the next `hoop sandbox run` in the same repository and branch starts it again. To change the time, or to turn this off:
+
+```sh
+hoop sandbox host init --idle-stop 24h   # 5m or more
+hoop sandbox host init --idle-stop off
+```
+
+The change applies within a minute and does not stop any sandbox by itself. Any of these is activity:
+
+- A connection to the sandbox: an attached terminal, also when nobody types, SSH, or an editor.
+- A model request.
+- A running command. A server the agent left running, such as a dev server or a local MCP server, is a running command: that sandbox does not stop.
+
+If the host cannot read one of these, the sandbox keeps running, and `~/.hoop/sandbox/host/logs/frontdoor.log` says why. The time starts again when the host services restart.
 
 ### Remove a developer
 
@@ -158,10 +175,24 @@ hoop sandbox run claude
 - After a detach, hoop prints the branch and the command that brings it to your machine. With `hoop sandbox login github` the agent pushes a branch; without one, you `git fetch` it from the sandbox over SSH (`hoop sandbox ssh-config` once). Nothing syncs back on its own.
 - npm, pip, Go and Bun download packages from registry.npmjs.org, PyPI and proxy.golang.org, read only. Other hosts are refused. Private Go modules and other registries do not work.
 - After a reboot of the host, sandboxes that were running start again with their files, in a new Claude Code conversation.
-- `hoop sandbox list` shows your sandboxes. `hoop sandbox stop` and `hoop sandbox delete` act on the sandbox of the current repository and branch; `delete` asks first when the sandbox holds work that is not pushed, also for a sandbox named on the command line.
+- `hoop sandbox list` shows your sandboxes, and which ones the host stopped for being idle, and when.
+- `hoop sandbox list`, and a detach, warn when the branch of a sandbox is merged on GitHub, also by a squash merge, and say if the sandbox still holds work that is not pushed. hoop never deletes it for you. The check sends no token, so it says nothing about private repositories, or when GitHub does not answer (it allows 60 requests an hour for each network address). hoop keeps an answer for 15 minutes.
+- `hoop sandbox stop` and `hoop sandbox delete` act on the sandbox of the current repository and branch; `delete` asks first when the sandbox holds work that is not pushed, or when hoop cannot check that because the sandbox is stopped.
 - `hoop sandbox ssh-config` writes an SSH host entry. Add `Include ~/.hoop/sandbox/ssh_config` to `~/.ssh/config` once. Then connect VS Code or Cursor with Remote-SSH, or forward a port with `ssh -N -L 3000:localhost:3000 <host name>`.
 
-What a new sandbox gets from your folder:
+### Sign out
+
+```sh
+hoop sandbox logout claude
+```
+
+It removes your Claude sign-in or API key from the host. Your sandboxes stay with their files, and cannot use Claude from then on. It does not revoke the token: do that at [claude.ai](https://claude.ai/settings), under Account ("Where you're logged in") or Claude Code, or delete the API key in the [Claude Console](https://platform.claude.com/settings/keys).
+
+After a new `hoop sandbox login claude`, a Claude Code that is still running keeps the old sign-in. Run `hoop sandbox stop` and `hoop sandbox run claude` in its repository and branch.
+
+For a GitHub token there is no logout: revoke it at [GitHub](https://github.com/settings/tokens).
+
+### What a new sandbox gets from your folder
 
 | Copied | Not copied |
 |---|---|

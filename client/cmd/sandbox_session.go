@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	openshell "github.com/ai-openshell/sdk-go/openshell/v1"
 	"github.com/ai-openshell/sdk-go/openshell/v1/types"
@@ -162,7 +163,15 @@ func runSandboxRepoSession(ctx context.Context, cmd *cobra.Command, client *open
 	if err != nil {
 		return err
 	}
-	printSandboxDetachSummary(ctx, out, client, workspace, name, t, exited)
+	work := printSandboxDetachSummary(ctx, out, client, workspace, name, t, exited)
+	mergeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if sb, err := client.Sandboxes().Get(mergeCtx, workspace, name); err == nil && work.Known {
+		if m := checkSandboxMerged(mergeCtx, sb, work); m != nil {
+			fmt.Fprintln(out)
+			m.write(out, sb)
+		}
+	}
 	return nil
 }
 
@@ -193,6 +202,14 @@ func resumeSandbox(ctx context.Context, out io.Writer, client *openshell.Client,
 		}
 		sb.Status.Phase = types.SandboxStopped
 	} else {
+		if at, ok := sandboxIdleStoppedAt(sb); ok {
+			fmt.Fprintf(out, "The host stopped sandbox %s for being idle on %s.\nIts files and conversation are kept.\n", sb.Name, at.UTC().Format("2006-01-02 15:04 UTC"))
+		}
+		if sb.Status.Phase == types.SandboxStopping {
+			if _, err := client.Sandboxes().WaitStopped(startCtx, workspace, sb.Name); err != nil {
+				return sandboxCommandError(ctx, "wait for the sandbox to stop", err)
+			}
+		}
 		fmt.Fprintf(out, "Starting sandbox %s.\n", sb.Name)
 	}
 	if sb.Status.Phase != types.SandboxProvisioning && sb.Status.Phase != types.SandboxStarting {
@@ -831,7 +848,7 @@ func parseSandboxAgentState(s string) (gen int, waiting, ready bool) {
 	return gen, waiting, ready
 }
 
-func printSandboxDetachSummary(ctx context.Context, out io.Writer, client *openshell.Client, workspace, name string, t sandboxRunTarget, agentExited bool) {
+func printSandboxDetachSummary(ctx context.Context, out io.Writer, client *openshell.Client, workspace, name string, t sandboxRunTarget, agentExited bool) (work sandboxWork) {
 	fmt.Fprint(out, "\r\n")
 	if agentExited {
 		fmt.Fprintf(out, "%s exited. The sandbox %s keeps the repository; run `hoop sandbox run %s` here to resume.\n", t.agent.DisplayName, name, t.agent.ID)
@@ -847,10 +864,10 @@ func printSandboxDetachSummary(ctx context.Context, out io.Writer, client *opens
 	if err != nil {
 		return
 	}
-	branch, head, ahead, dirty, ok := parseSandboxGitStatus(res)
-	if !ok {
+	if work = parseSandboxWork(res); !work.Known {
 		return
 	}
+	branch, head, ahead, dirty := work.Branch, work.Head, work.Ahead, work.Dirty
 	if !sandboxHostHasGitHub(ctx, client, workspace) {
 		// Nothing can push: the developer fetches over the sandbox's SSH host.
 		src := name + ":" + t.repo.Workdir()
@@ -866,7 +883,7 @@ func printSandboxDetachSummary(ctx context.Context, out io.Writer, client *opens
 		default:
 			fmt.Fprintf(out, "Branch %s at %s. Bring it here over SSH:\n  hoop sandbox ssh-config    (once per sandbox)\n  %s\n", branch, head, get)
 		}
-		return
+		return work
 	}
 	get := fmt.Sprintf("git fetch origin %s && git switch %s", branch, branch)
 	if branch == t.repo.Branch {
@@ -880,6 +897,7 @@ func printSandboxDetachSummary(ctx context.Context, out io.Writer, client *opens
 	default:
 		fmt.Fprintf(out, "Branch %s at %s: %s. Ask %s to commit and push, then:\n  %s\n", branch, head, sandboxPendingWork(ahead, dirty), t.agent.DisplayName, get)
 	}
+	return work
 }
 
 // sandboxHostHasGitHub reports whether the host holds a GitHub token. On an
@@ -902,7 +920,7 @@ func sandboxHostHasGitHub(ctx context.Context, client *openshell.Client, workspa
 // parseSandboxGitStatus reads the output of sandboxStatusScript.
 func parseSandboxGitStatus(res string) (branch, head string, ahead, dirty int, ok bool) {
 	f := strings.Fields(res)
-	if len(f) != 4 {
+	if len(f) != 4 || strings.ContainsFunc(res, func(r rune) bool { return !unicode.IsPrint(r) && !unicode.IsSpace(r) }) {
 		return "", "", 0, 0, false
 	}
 	var err1, err2 error
