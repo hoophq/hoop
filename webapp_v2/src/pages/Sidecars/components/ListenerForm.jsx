@@ -98,7 +98,20 @@ function MapInput({ field, value, onChange, ...wrapper }) {
 // An open enum suggests its values and accepts any other.
 function ListInput({ field, value, onChange, ...props }) {
   if (field.enum && !field.open) return <MultiSelect data={field.enum} value={value ?? []} onChange={onChange} {...props} />
-  return <TagsInput placeholder={field.placeholder} data={field.enum} value={value ?? []} onChange={onChange} {...props} />
+  // An exact list is an argument vector: a comma is part of an item, and an
+  // item can repeat.
+  const exact = field.exact ? { allowDuplicates: true, splitChars: [] } : {}
+
+  return (
+    <TagsInput
+      placeholder={field.placeholder}
+      data={field.enum}
+      value={value ?? []}
+      onChange={onChange}
+      {...exact}
+      {...props}
+    />
+  )
 }
 
 // An object's fields. A presence block adds the switch that creates or removes it.

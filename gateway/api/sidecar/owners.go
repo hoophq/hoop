@@ -48,6 +48,17 @@ func normalizeOwners(owners []string) ([]string, string) {
 	return out, ""
 }
 
+// sidecarFirstOwner returns the first owner email of the sidecar, and ""
+// when it has no owners. It is the person the sidecar acts for.
+func sidecarFirstOwner(db *gorm.DB, sidecar *models.Sidecar) (string, error) {
+	emails, err := models.ListSidecarOwnerEmails(db, sidecar.OrgID, sidecar.ID)
+	if err != nil || len(emails) == 0 {
+		return "", err
+	}
+
+	return emails[0], nil
+}
+
 func toOpenAPIOwners(rows []models.SidecarOwner) openapi.SidecarOwners {
 	out := openapi.SidecarOwners{Owners: []openapi.SidecarOwner{}}
 	for _, r := range rows {

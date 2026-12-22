@@ -86,8 +86,16 @@ protocol's native error. The capability list in `export_codec!` and
 they differ.
 
 The optional methods (`filter`, `rewrite`, `flush`, `take_credential`,
-`content`, `open`) have defaults. Add one at a time and list its
-capability when you do.
+`content`, `upstream_credential`, `open`) have defaults. Add one at a
+time and list its capability when you do.
+
+`upstream_credential` receives the user and the password of a lane that
+holds an upstream credential, one time, before the first byte. Keep them
+in the codec and write the protocol's login from `filter`, ahead of the
+client's first bytes; the capability needs `filter` for that reason.
+Never put the password on a statement, in `host::log` or in an error.
+`UpstreamCredential` prints its user and never its password.
+`../../examples/resp` logs in to Redis this way.
 
 ## Build and test
 

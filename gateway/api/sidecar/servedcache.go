@@ -28,11 +28,12 @@ type servedDocument struct {
 // id, with the fingerprint of what it was built from. It is never
 // invalidated: every handshake recomputes the fingerprint from what it
 // already loaded (the stored document's hash from the row, the bound rules,
-// the license and its verdict, the build's version and capabilities) and
-// takes the entry only when it matches. A rule edit, a config write, a
-// license renewal or a lapse, an upgraded sidecar: each changes an input,
-// so the next handshake misses and composes. Per replica, so two gateways
-// agree by construction, through the fingerprint.
+// the license and its verdict, the first owner, the build's version and
+// capabilities) and takes the entry only when it matches. A rule edit, a
+// config write, a license renewal or a lapse, a change of the first owner,
+// an upgraded sidecar: each changes an input, so the next handshake misses
+// and composes. Per replica, so two gateways agree by construction, through
+// the fingerprint.
 //
 // Bounded by clearing: a fleet larger than servedDocumentsMax starts over,
 // which costs it one composition each rather than memory without end.
@@ -51,7 +52,7 @@ type servedEntry struct {
 // servedFingerprint names every input the served document is a function of.
 // An empty configuration hash is a row read by a query that did not compute
 // it; the caller must not consult the cache with that, see cachedServed.
-func servedFingerprint(sc *models.Sidecar, bound models.SidecarBoundRules, library services.RuleLibraryRows, licenseData json.RawMessage, state license.State, hs daemon.Handshake) [32]byte {
+func servedFingerprint(sc *models.Sidecar, bound models.SidecarBoundRules, library services.RuleLibraryRows, licenseData json.RawMessage, state license.State, owner string, hs daemon.Handshake) [32]byte {
 	h := sha256.New()
 	write := func(s string) {
 		var n [8]byte
@@ -78,6 +79,7 @@ func servedFingerprint(sc *models.Sidecar, bound models.SidecarBoundRules, libra
 	}
 	write(string(licenseData))
 	write(string(state))
+	write(owner)
 	write(hs.Version)
 	caps := append([]string(nil), hs.Capabilities...)
 	sort.Strings(caps)

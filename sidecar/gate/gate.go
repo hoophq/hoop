@@ -224,6 +224,19 @@ type LoginTerminator interface {
 	Login() (user string, metadata map[string]string, ok bool)
 }
 
+// CertificateBinder is a client codec that swaps the credential of every
+// request on a connection whose upstream leg offered one client
+// certificate (the HTTP codec). The relay names the certificate it offered
+// when it dialed, the leaf in DER, nil for none; the codec refuses a
+// request whose credential is another one.
+type CertificateBinder interface {
+	BindUpstreamCertificate(leaf []byte)
+}
+
+// MetadataLoginUser is the session metadata key AdoptLogin files the typed
+// login user under.
+const MetadataLoginUser = "login_user"
+
 // Labeled names the protocol for a human. The control-plane listener form
 // reads it for a registered protocol daemon.protocolLabels does not list.
 type Labeled interface {
@@ -538,6 +551,10 @@ type Gate struct {
 	// Filter; cleared once its login user has been adopted.
 	login LoginTerminator
 
+	// inLogin is set from BeginLogin to AdoptLogin: the statements judged
+	// meanwhile are the lane's own login packets.
+	inLogin bool
+
 	// mu guards the counters, which Close reads while a data-path goroutine
 	// may still be incrementing them, and the exchange state below, which
 	// the two pump goroutines of a byte-path gate write from opposite
@@ -815,13 +832,62 @@ var ErrSessionStarted = errors.New("sidecar/gate: session facts are fixed once a
 // mid-session would evaluate two statements of one session against two
 // different actors, and the first one's verdict could not be explained.
 func (g *Gate) Adopt(subject string, metadata map[string]string) error {
+	return g.adopt(subject, metadata, false)
+}
+
+// AdoptLogin is Adopt for a login the lane terminated. The session of such
+// a lane may already name its person (the lane's owner, or a caller the
+// lane verified); the login user the client typed does not replace it, and
+// is kept as metadata login_user so the trail still holds it.
+//
+// After BeginLogin it also ends the login phase: it succeeds once whatever
+// the driver fed through the gate meanwhile, and every statement after it
+// fixes the session facts as Adopt says.
+func (g *Gate) AdoptLogin(user string, metadata map[string]string) error {
+	return g.adopt(user, metadata, true)
+}
+
+// BeginLogin opens the login phase of a lane that terminates the login in
+// the relay. The driver feeds the login packets it builds through the gate
+// so the codec keeps its phase, and a codec may report one as a statement
+// (an mssql LOGIN7). That statement is the lane's own handshake, judged
+// before the lane knows the login user: it does not fix the session facts.
+// The phase ends at AdoptLogin.
+func (g *Gate) BeginLogin() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.statements > 0 {
+	g.inLogin = true
+}
+
+// BindUpstreamCertificate hands the client codec the certificate the relay
+// offered upstream, when the codec checks one; see CertificateBinder. Call
+// it before the first Request.
+func (g *Gate) BindUpstreamCertificate(leaf []byte) {
+	if b, ok := g.client.Codec().(CertificateBinder); ok {
+		b.BindUpstreamCertificate(leaf)
+	}
+}
+
+func (g *Gate) adopt(subject string, metadata map[string]string, keepLogin bool) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	inLogin := keepLogin && g.inLogin
+	if keepLogin {
+		g.inLogin = false
+	}
+	if g.statements > 0 && !inLogin {
 		return ErrSessionStarted
 	}
-	if subject != "" && g.sess.Identity.Subject == "" {
+	switch {
+	case subject == "":
+	case g.sess.Identity.Subject == "":
 		g.sess.Identity.Subject = subject
+	case keepLogin && g.sess.Identity.Subject != subject:
+		metadata = maps.Clone(metadata)
+		if metadata == nil {
+			metadata = make(map[string]string, 1)
+		}
+		metadata[MetadataLoginUser] = subject
 	}
 	if len(metadata) > 0 {
 		md := maps.Clone(g.sess.Metadata)
@@ -1155,7 +1221,7 @@ func (g *Gate) inspect(ctx context.Context, dir inspect.Direction, data []byte) 
 		if g.login != nil && dir == inspect.FromClient && len(data) > 0 {
 			if user, md, ok := g.login.Login(); ok {
 				g.login = nil
-				if err := g.Adopt(user, md); err != nil {
+				if err := g.AdoptLogin(user, md); err != nil {
 					d.Allowed = false
 					d.Rule = "login"
 					d.Message = err.Error()

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	codectypes "github.com/hoophq/libhoop/v2/codec/types"
 	"github.com/jcmturner/gofork/encoding/asn1"
@@ -27,6 +28,20 @@ import (
 // the context that speaks for it.
 type initiator struct {
 	client *client.Client
+	ccache *credentials.CCache // nil with a keytab
+
+	// file and principal name the identity a kept ticket belongs to: the
+	// ccache or keytab path, and the client principal it gave.
+	file      string
+	principal string
+
+	// realm and cname are the client principal as an authenticator names
+	// it. They outlive the client.
+	realm string
+	cname types.PrincipalName
+
+	name string // the pool entry, for the log
+	kept *tickets
 
 	// mu guards the fields below and the client's destruction.
 	mu       sync.Mutex
@@ -34,18 +49,43 @@ type initiator struct {
 	released bool
 }
 
-// Initiate obtains a service ticket for spn (a TGT first, when the client
-// has none yet) and returns a context whose first Step yields the initial
-// token. gokrb5 takes no context, so the KDC exchange runs on its own
-// goroutine and ctx bounds the wait; gokrb5's own socket timeouts end the
-// goroutine after an abandoned wait, and the client lives until then.
+// newInitiator wraps a client built from file, a ccache (cc) or a keytab
+// (cc is nil), for the principal the file gave.
+func newInitiator(cl *client.Client, cc *credentials.CCache, file, principal string) *initiator {
+	return &initiator{
+		client:    cl,
+		ccache:    cc,
+		file:      file,
+		principal: principal,
+		realm:     cl.Credentials.Domain(),
+		cname:     cl.Credentials.CName(),
+	}
+}
+
+// Initiate obtains a service ticket for spn (a TGT first, with a keytab)
+// and returns a context whose first Step yields the initial token. gokrb5
+// takes no context, so the KDC exchange runs on its own goroutine and ctx
+// bounds the wait; gokrb5's own socket timeouts end the goroutine after an
+// abandoned wait, and the client lives until then.
+//
+// The last ticket of this identity for spn is kept. When the KDC does not
+// answer, the kept ticket is presented with a new authenticator, until its
+// end time. With a ticket kept, the wait for the KDC is bounded.
 func (i *initiator) Initiate(ctx context.Context, spn string) (codectypes.GSSContext, error) {
-	type ticket struct {
-		tkt messages.Ticket
-		key types.EncryptionKey
+	type fetched struct {
+		ticket
 		err error
 	}
-	ch := make(chan ticket, 1)
+	ch := make(chan fetched, 1)
+	key := ticketKey{file: i.file, principal: i.principal, spn: spn}
+
+	var bound <-chan time.Time
+	if i.kept.holds(key) {
+		timer := time.NewTimer(i.kept.wait)
+		defer timer.Stop()
+
+		bound = timer.C
+	}
 
 	i.mu.Lock()
 	i.requests++
@@ -54,22 +94,38 @@ func (i *initiator) Initiate(ctx context.Context, spn string) (codectypes.GSSCon
 	go func() {
 		defer i.requestDone()
 
-		if err := i.client.AffirmLogin(); err != nil {
-			ch <- ticket{err: err}
-			return
-		}
-		tkt, key, err := i.client.GetServiceTicket(spn)
-		ch <- ticket{tkt: tkt, key: key, err: err}
+		t, err := i.fetch(spn)
+		i.kept.record(key, i.name, t, err)
+		ch <- fetched{ticket: t, err: err}
 	}()
 
-	select {
-	case <-ctx.Done():
-		return nil, fmt.Errorf("kerberos: service ticket for %s: %w", spn, ctx.Err())
-	case t := <-ch:
-		if t.err != nil {
-			return nil, fmt.Errorf("kerberos: service ticket for %s: %w", spn, t.err)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("kerberos: service ticket for %s: %w", spn, ctx.Err())
+
+		case <-bound:
+			// A nil channel never fires: when nothing is kept any more,
+			// the login waits as one with no kept ticket does.
+			bound = nil
+
+			if t, ok := i.kept.present(key, i.name, i.kept.noAnswer()); ok {
+				return newContext(i.realm, i.cname, t)
+			}
+
+		case f := <-ch:
+			if f.err == nil {
+				return newContext(i.realm, i.cname, f.ticket)
+			}
+
+			if kdcDown(f.err) {
+				if t, ok := i.kept.present(key, i.name, f.err); ok {
+					return newContext(i.realm, i.cname, t)
+				}
+			}
+
+			return nil, fmt.Errorf("kerberos: service ticket for %s: %w", spn, f.err)
 		}
-		return newContext(i.client.Credentials, t.tkt, t.key)
 	}
 }
 
@@ -118,13 +174,15 @@ var (
 	tokIDAPRep = []byte{0x02, 0x00}
 )
 
-func newContext(creds *credentials.Credentials, tkt messages.Ticket, key types.EncryptionKey) (*gssContext, error) {
-	auth, err := types.NewAuthenticator(creds.Domain(), creds.CName())
+// newContext builds the context that presents a ticket for the client
+// principal, with an authenticator of its own.
+func newContext(realm string, cname types.PrincipalName, t ticket) (*gssContext, error) {
+	auth, err := types.NewAuthenticator(realm, cname)
 	if err != nil {
 		return nil, fmt.Errorf("kerberos: authenticator: %w", err)
 	}
 	auth.Cksum = types.Checksum{CksumType: chksumtype.GSSAPI, Checksum: gssChecksum(contextFlags)}
-	apReq, err := messages.NewAPReq(tkt, key, auth)
+	apReq, err := messages.NewAPReq(t.tkt, t.key, auth)
 	if err != nil {
 		return nil, fmt.Errorf("kerberos: ap-req: %w", err)
 	}
@@ -144,7 +202,7 @@ func newContext(creds *credentials.Credentials, tkt messages.Ticket, key types.E
 	if err != nil {
 		return nil, fmt.Errorf("kerberos: negtokeninit: %w", err)
 	}
-	return &gssContext{key: key, auth: auth, init: init}, nil
+	return &gssContext{key: t.key, auth: auth, init: init}, nil
 }
 
 // Step runs the exchange. The first call carries no peer token and returns

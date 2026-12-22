@@ -4,7 +4,8 @@
 # the database sees the pool's role, the shared role cannot be escaped, the
 # lane's guardrail still applies, a Vault secret logs in and outlives a Vault
 # outage, a rotated SDS file is read at the next login and a broken one keeps
-# the last valid secret, and the audit trail names the credential.
+# the last valid secret, a per-person entry presents the owner's credential,
+# and the audit trail names the person and the credential.
 #
 #   cd deploy/docker-compose/envoy-stack && ./run.sh --rebuild
 #   docker compose -f docker-compose.yml -f credentials/docker-compose.credentials.yml up -d --build --wait --renew-anon-volumes
@@ -26,6 +27,8 @@ bad()  { printf '\033[31m  FAIL\033[0m %s\n' "$*"; FAIL=$((FAIL+1)); }
 # The login user is free: the lane asks the client for nothing. PGPASSWORD
 # is not set, and -w makes psql fail instead of asking for a password.
 PGUSER_ANY=whoever
+# The owner config-credentials.yaml names: the person of every session.
+OWNER=alice@acme.test
 PGOPTS="host=envoy port=5432 dbname=appdb sslmode=require user=$PGUSER_ANY"
 pg() { dc exec -T client psql -w "$PGOPTS" "$@" 2>&1; }
 
@@ -156,20 +159,31 @@ else
     ok "file broken, then removed: upstream user app_ro; file valid again: appuser"
 fi
 
-# ------------------------------------------------------- 8. the audit trail
-c_step "8. The audit trail names the credential"
-sleep 1
-LOG="$(sidecar_log)"
-START="$(grep '"kind":"session_start"' <<<"$LOG" | grep '"connection":"appdb"' | grep "\"principal\":\"$PGUSER_ANY\"" | tail -1)"
-if [[ -n "$START" ]] && grep -q '"credential":"rw"' <<<"$START" && grep -q '"upstream_user":"appuser"' <<<"$START" \
-   && ! grep -qE '"identity_[a-z_]+":' <<<"$START"; then
-    ok "session_start: principal $PGUSER_ANY, credential rw, upstream_user appuser"
+# -------------------------------------------------- 8. a per-person entry
+# The entry names /run/hoop-creds/sds/{person}.yaml, and the owner's file
+# holds app_ro.
+c_step "8. A per-person entry presents the owner's credential"
+WHO="$(who_at 15435)"
+if grep -q '^app_ro$' <<<"$WHO"; then
+    ok "lane appdb-person: upstream user app_ro, from the file of $OWNER"
 else
-    bad "session_start metadata is not credential and upstream_user alone: ${START:-<none>}"
+    bad "expected app_ro, got: $WHO"
 fi
 
-# ---------------------------------------------------------- 9. no secret
-c_step "9. No password is in the sidecar's log"
+# ------------------------------------------------------- 9. the audit trail
+c_step "9. The audit trail names the person and the credential"
+sleep 1
+LOG="$(sidecar_log)"
+START="$(grep '"kind":"session_start"' <<<"$LOG" | grep '"connection":"appdb"' | grep "\"principal\":\"$OWNER\"" | tail -1)"
+if [[ -n "$START" ]] && grep -q '"credential":"rw"' <<<"$START" && grep -q '"upstream_user":"appuser"' <<<"$START" \
+   && grep -q "\"login_user\":\"$PGUSER_ANY\"" <<<"$START" && ! grep -qE '"identity_[a-z_]+":' <<<"$START"; then
+    ok "session_start: principal $OWNER, login_user $PGUSER_ANY, credential rw, upstream_user appuser"
+else
+    bad "session_start does not name the owner, the login user, the credential and the upstream user: ${START:-<none>}"
+fi
+
+# --------------------------------------------------------- 10. no secret
+c_step "10. No password is in the sidecar's log"
 SECRETS="$(grep -cF -e apppass -e ro-secret <<<"$LOG")"
 if [[ "$SECRETS" == "0" ]]; then
     ok "no password in the log"

@@ -186,6 +186,7 @@ type schemaField struct {
 	Presence        bool          `json:"presence,omitempty"`
 	Enum            []string      `json:"enum,omitempty"`
 	Open            bool          `json:"open,omitempty"`
+	Exact           bool          `json:"exact,omitempty"` // a list kept as typed: no split on a comma, repeats allowed
 	Default         string        `json:"default,omitempty"`
 	Min             *int          `json:"min,omitempty"` // an integer's lowest value; absent is 0
 	Protocols       []string      `json:"protocols,omitempty"`
@@ -234,6 +235,7 @@ func schemaFieldFor(f jsonField, path string, flags, protocols []string) (schema
 		Basic:       slices.Contains(flags, "basic"),
 		Presence:    slices.Contains(flags, "presence"),
 		Open:        slices.Contains(flags, "open"),
+		Exact:       slices.Contains(flags, "exact"),
 		Default:     f.tag.Get("default"),
 	}
 	if sf.Label == "" {
@@ -270,6 +272,9 @@ func schemaFieldFor(f jsonField, path string, flags, protocols []string) (schema
 	// open: the enum values are suggestions and any other value is allowed.
 	if sf.Open && len(sf.Enum) == 0 {
 		return sf, fmt.Errorf(`%s: ui:"open" needs an enum to suggest`, path)
+	}
+	if sf.Exact && f.typ.Kind() != reflect.Slice {
+		return sf, fmt.Errorf(`%s: ui:"exact" needs a list`, path)
 	}
 	if sf.Default != "" && !slices.Contains(sf.Enum, sf.Default) {
 		return sf, fmt.Errorf("%s: default %q is not in enum", path, sf.Default)

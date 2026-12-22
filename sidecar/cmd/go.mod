@@ -120,6 +120,7 @@ require (
 	github.com/hoophq/hoop/sidecar/auth v0.0.0
 	github.com/hoophq/hoop/sidecar/descriptors/gcs v0.0.0
 	github.com/hoophq/hoop/sidecar/ica v0.0.0
+	github.com/hoophq/hoop/sidecar/identity/gcpadc v0.0.0
 	github.com/hoophq/hoop/sidecar/identity/krb5 v0.0.0
 	github.com/hoophq/hoop/sidecar/identity/sds v0.0.0
 	github.com/hoophq/hoop/sidecar/identity/spiffe v0.0.0
@@ -158,3 +159,5 @@ replace github.com/hoophq/hoop/sidecar/identity/krb5 => ../identity/krb5
 replace github.com/hoophq/hoop/sidecar/identity/spiffe => ../identity/spiffe
 
 replace github.com/hoophq/hoop/sidecar/identity/sds => ../identity/sds
+
+replace github.com/hoophq/hoop/sidecar/identity/gcpadc => ../identity/gcpadc

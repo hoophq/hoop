@@ -101,6 +101,47 @@ func TestGenericChecksAloneWithoutFixtures(t *testing.T) {
 	}
 }
 
+// A script with a credential runs as a lane that holds one: the guest gets
+// it before the first step, and the first client step decodes the login
+// the guest's filter built (a 23-byte x-cfix frame) ahead of the client's
+// own frame.
+func TestAScriptWithACredentialRunsTheGuestsLogin(t *testing.T) {
+	fixture := []byte(`[{"name": "login, then get",
+	  "credential": {"user": "app", "password": "pw-conf-1234"},
+	  "steps": [{"dir": "client", "hex": "05474554206b",
+	    "expect": {"consumed": 29, "statements": [{"text": "GET k"}]}}]}]`)
+
+	out, err := run(t, "cfixture_upstream.wasm", fixture)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !strings.Contains(out, "\n9     ok     upstream_credential: a new connection takes a credential; 1 script(s) with a credential") {
+		t.Fatalf("check 9: %s", out)
+	}
+	if strings.Contains(out, "pw-conf-1234") {
+		t.Fatalf("the report holds the password: %s", out)
+	}
+}
+
+// A credential on a module that cannot present one is a fixture the lane
+// would refuse to start: the script fails, it does not run without it.
+func TestACredentialOnAModuleWithoutTheCapabilityFails(t *testing.T) {
+	fixture := []byte(`[{"name": "login, then get",
+	  "credential": {"user": "app", "password": "pw-conf-1234"},
+	  "steps": [{"dir": "client", "hex": "05474554206b"}]}]`)
+
+	out, err := run(t, "cfixture.wasm", fixture)
+	if err == nil || !strings.HasSuffix(err.Error(), ": 6") {
+		t.Fatalf("Run: %v", err)
+	}
+	if !strings.Contains(out, `script "login, then get": the script names a credential, and the module does not declare upstream_credential`) {
+		t.Fatalf("report: %s", out)
+	}
+	if !strings.Contains(out, "\n9     skip   upstream_credential: capability not declared") {
+		t.Fatalf("check 9: %s", out)
+	}
+}
+
 func TestTrappingDecodeFailsCheck2AndSurfacesInCheck5(t *testing.T) {
 	out, err := run(t, "cfixture_trap.wasm")
 	if err == nil || !strings.HasSuffix(err.Error(), ": 2") {

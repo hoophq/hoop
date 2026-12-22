@@ -17,6 +17,7 @@ import (
 	"github.com/hoophq/hoop/sidecar/audit"
 	"github.com/hoophq/hoop/sidecar/inspect"
 	"github.com/hoophq/hoop/sidecar/proxy"
+	"github.com/hoophq/hoop/sidecar/session"
 )
 
 // lineProto is a line protocol invented for these tests: the client sends
@@ -387,5 +388,149 @@ func TestSelectCredentialNeedsADriver(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("PassthroughUsers without SelectCredential was accepted")
+	}
+}
+
+// personCredential is a SelectCredential that works as a lane with one
+// credential per person does: it records the person it was asked for,
+// refuses when there is none, and names the upstream user after the person.
+func personCredential(persons *atomic.Value) func(context.Context) (proxy.Credential, error) {
+	return func(ctx context.Context) (proxy.Credential, error) {
+		person := session.PersonFrom(ctx)
+		persons.Store(person)
+		if person == "" {
+			return proxy.Credential{}, fmt.Errorf("%w: the credential is per person, and this login names no person", proxy.ErrLoginRefused)
+		}
+		return proxy.Credential{Name: "own", User: "db_" + person, Password: "pw"}, nil
+	}
+}
+
+// On a lane with an owner, a login is the owner's whatever user the client
+// typed: the credential is selected for the owner and the session is
+// recorded under the owner. The typed user stays in the trail as metadata.
+func TestALoginOnAnOwnedLaneIsTheOwners(t *testing.T) {
+	up := newEchoUpstream(t, nil)
+	sink := audit.NewMemorySink(64)
+	var person atomic.Value
+	srv := startServer(t, proxy.Config{
+		Upstream:         up.addr(),
+		Protocol:         lineProto,
+		Connection:       "appdb",
+		Audit:            sink,
+		CodecFactory:     func() inspect.Codec { return lineCodec{} },
+		SelectCredential: personCredential(&person),
+		Owner:            "alice@acme.com",
+	})
+
+	cl, err := net.Dial("tcp", srv.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	_ = cl.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := cl.Write([]byte("login placeholder\n")); err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(cl)
+	if line, _ := br.ReadString('\n'); line != "ok as db_alice@acme.com\n" {
+		t.Fatalf("login answer = %q", line)
+	}
+	if _, err := cl.Write([]byte("SELECT 1\n")); err != nil {
+		t.Fatal(err)
+	}
+	if line, _ := br.ReadString('\n'); line != "SELECT 1\n" {
+		t.Fatalf("echo = %q", line)
+	}
+	cl.Close()
+
+	if got := person.Load(); got != "alice@acme.com" {
+		t.Errorf("the credential was selected for %q, want the owner", got)
+	}
+	want := map[string]string{"login_user": "placeholder", "credential": "own", "upstream_user": "db_alice@acme.com"}
+	for _, e := range waitKind(t, sink, audit.KindSessionEnd) {
+		if e.Principal != "alice@acme.com" {
+			t.Errorf("%s principal = %q, want the owner", e.Kind, e.Principal)
+		}
+		if e.Kind == audit.KindSessionStart && !maps.Equal(e.Metadata, want) {
+			t.Errorf("session_start metadata = %v, want %v", e.Metadata, want)
+		}
+	}
+}
+
+// The login user is what the client typed, and nothing verified it: with no
+// owner a login names no person, whatever its user, so a lane with one
+// credential per person refuses it. The refusal is recorded under the login
+// user, as before a lane had an owner.
+func TestTheLoginUserNeverNamesThePerson(t *testing.T) {
+	up := newEchoUpstream(t, nil)
+	sink := audit.NewMemorySink(64)
+	var person atomic.Value
+	srv := startServer(t, proxy.Config{
+		Upstream:         up.addr(),
+		Protocol:         lineProto,
+		Connection:       "appdb",
+		Audit:            sink,
+		CodecFactory:     func() inspect.Codec { return lineCodec{} },
+		SelectCredential: personCredential(&person),
+	})
+
+	r := dialLine(t, srv, "login alice\n")
+	if line, _ := r.ReadString('\n'); line != "refused\n" {
+		t.Fatalf("login answer = %q", line)
+	}
+
+	if got := person.Load(); got != "" {
+		t.Errorf("the credential was selected for %q, the user the client typed", got)
+	}
+	var violations int
+	for _, e := range waitKind(t, sink, audit.KindSessionEnd) {
+		if e.Principal != "alice" {
+			t.Errorf("%s principal = %q, want the login user", e.Kind, e.Principal)
+		}
+		if e.Kind == audit.KindSessionStart && len(e.Metadata) != 0 {
+			t.Errorf("session_start metadata = %v, want none", e.Metadata)
+		}
+		if e.Kind == audit.KindViolation {
+			violations++
+			if e.Rule != "credential" {
+				t.Errorf("violation rule = %q", e.Rule)
+			}
+		}
+	}
+	if violations != 1 {
+		t.Errorf("violations = %d, want 1", violations)
+	}
+	if got := up.got(); len(got) > 0 {
+		t.Fatalf("upstream received %q on a refused login", got)
+	}
+}
+
+// A login the lane refuses on an owned lane is still the owner's session,
+// and the trail keeps the user the client typed.
+func TestARefusedLoginOnAnOwnedLaneKeepsTheLoginUser(t *testing.T) {
+	up := newEchoUpstream(t, nil)
+	sink := audit.NewMemorySink(64)
+	srv := startServer(t, proxy.Config{
+		Upstream:         up.addr(),
+		Protocol:         lineProto,
+		Connection:       "appdb",
+		Audit:            sink,
+		CodecFactory:     func() inspect.Codec { return lineCodec{} },
+		SelectCredential: lineNoCredential,
+		Owner:            "alice@acme.com",
+	})
+
+	r := dialLine(t, srv, "login placeholder\n")
+	if line, _ := r.ReadString('\n'); line != "refused\n" {
+		t.Fatalf("login answer = %q", line)
+	}
+
+	for _, e := range waitKind(t, sink, audit.KindSessionEnd) {
+		if e.Principal != "alice@acme.com" {
+			t.Errorf("%s principal = %q, want the owner", e.Kind, e.Principal)
+		}
+		if e.Kind == audit.KindSessionStart && !maps.Equal(e.Metadata, map[string]string{"login_user": "placeholder"}) {
+			t.Errorf("session_start metadata = %v, want the login user", e.Metadata)
+		}
 	}
 }

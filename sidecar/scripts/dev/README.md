@@ -264,16 +264,17 @@ cd deploy/docker-compose/envoy-stack
 docker compose -f docker-compose.yml -f credentials/docker-compose.credentials.yml up -d --build --wait --renew-anon-volumes
 
 cd ../../../sidecar/scripts/dev
-./credentials-check.sh         # verify: swap, boundary, guardrail, vault, sds, audit
+./credentials-check.sh         # verify: swap, boundary, guardrail, vault, sds, person, audit
 ```
 
 The checks, in order: `psql` with any user and no password returns
 `current_user` `appuser`; `SET ROLE app_ro` is refused; a `DELETE` is refused
 by the lane's guardrail; a Vault secret logs in; with Vault paused the last
 secret read logs in; a rotated SDS file is read at the next login; a broken
-or removed SDS file keeps the last valid secret; the `session_start` row of
-`appdb` carries `credential` and `upstream_user`; no database password is in
-the sidecar's log.
+or removed SDS file keeps the last valid secret; a per-person entry logs in
+with the owner's own file; the `session_start` row of `appdb` names the owner
+as principal and carries `login_user`, `credential` and `upstream_user`; no
+database password is in the sidecar's log.
 
 See `deploy/docker-compose/envoy-stack/credentials/README.md` for the
 topology and what is faked.

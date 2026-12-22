@@ -540,8 +540,18 @@ func buildGRPCServer(
 			if lc.IdentityHeader != "" {
 				identity.Subject = info.Request.Header.Get(lc.IdentityHeader)
 			}
+
+			// The person a credential is selected for is the caller the
+			// identity header names, never the peer certificate's subject:
+			// that names the client's workload. With none, the lane's auth
+			// selects for the owner.
+			person := identity.Subject
+
 			if identity.Subject == "" {
 				identity.Subject = grpcPeerSubject(info.Request)
+			}
+			if identity.Subject == "" {
+				identity.Subject = ln.owner
 			}
 
 			// A pooled lane presents its own credential upstream. A refusal
@@ -549,7 +559,7 @@ func buildGRPCServer(
 			var cred Credential
 			var credErr error
 			if ln.auth != nil {
-				cred, credErr = ln.auth.Credential(ctx)
+				cred, credErr = ln.auth.Credential(session.WithPerson(ctx, person))
 			}
 
 			sess := session.New(proto, identity)

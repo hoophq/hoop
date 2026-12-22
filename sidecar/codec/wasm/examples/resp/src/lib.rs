@@ -9,12 +9,17 @@
 //! string value in a reply, `credential` lifts the password of AUTH and of
 //! the AUTH clause of HELLO. The password stays in the codec; the
 //! statement carries a handle, so no decode output holds the secret.
+//!
+//! On a lane that holds an upstream credential, `upstream_credential`
+//! receives it and `filter` logs in with it: an AUTH command ahead of the
+//! client's first bytes, whose `+OK` the client never sees. The login is
+//! the lane's own, so `decode` reports no statement for it.
 
 use std::collections::BTreeMap;
 
 use hoop_codec::{
-    Access, Capability, Codec, Decoded, Direction, Instances, Manifest, Operation, OptionSpec, OptionType, Relation,
-    ResultDetail, Rewritten, Statement,
+    host, Access, Capability, Codec, Decoded, Direction, Instances, Manifest, Operation, OptionSpec, OptionType,
+    Relation, ResultDetail, Rewritten, Statement, UpstreamCredential,
 };
 
 const PROTOCOL: &str = "x-resp";
@@ -39,7 +44,13 @@ const MAX_DEPTH: usize = 32;
 pub fn manifest() -> Manifest {
     let mut m = Manifest::new(PROTOCOL, "Redis RESP");
     m.version = env!("CARGO_PKG_VERSION").into();
-    m.capabilities = vec![Capability::Deny, Capability::Rewrite, Capability::Credential];
+    m.capabilities = vec![
+        Capability::Deny,
+        Capability::Filter,
+        Capability::Rewrite,
+        Capability::Credential,
+        Capability::UpstreamCredential,
+    ];
     m.instances = Some(Instances::PerConnection);
     m.options = vec![
         OptionSpec {
@@ -62,7 +73,7 @@ pub fn manifest() -> Manifest {
     m
 }
 
-hoop_codec::export_codec!(Resp, manifest, [deny, rewrite, credential]);
+hoop_codec::export_codec!(Resp, manifest, [deny, filter, rewrite, credential, upstream_credential]);
 
 /// One connection. The rewrite path keeps its own buffer because it
 /// frames the server stream a second time, on the chunks the host
@@ -75,6 +86,44 @@ pub struct Resp {
     rewrite_buf: Vec<u8>,
     next_handle: u64,
     secrets: BTreeMap<u64, String>,
+    login: Login,
+}
+
+/// The lane's own login, on a connection that holds an upstream
+/// credential. Every field is at rest on a lane without one.
+#[derive(Default)]
+struct Login {
+    /// The AUTH command, until `filter` writes it ahead of the client's
+    /// first bytes.
+    command: Option<Vec<u8>>,
+    /// The bytes of that command `decode` still has to pass without a
+    /// statement: they hold the password.
+    unread: usize,
+    /// The server's answer to the login is still to come, and `answer`
+    /// holds the part of it that arrived.
+    awaited: bool,
+    answer: Vec<u8>,
+    /// The server refused the login: the connection ends.
+    refused: bool,
+}
+
+/// The server's answer to the lane's login, as far as it arrived.
+enum Answer {
+    Partial,
+    /// `+OK`, and the size of that reply.
+    Accepted(usize),
+    Refused(String),
+}
+
+/// A command as a RESP array of bulk strings.
+fn encode_command(args: &[&[u8]]) -> Vec<u8> {
+    let mut out = format!("*{}\r\n", args.len()).into_bytes();
+    for arg in args {
+        out.extend_from_slice(format!("${}\r\n", arg.len()).as_bytes());
+        out.extend_from_slice(arg);
+        out.extend_from_slice(b"\r\n");
+    }
+    out
 }
 
 /// Credentials outstanding per connection. The host takes each one on
@@ -461,6 +510,21 @@ impl Codec for Resp {
 
     fn decode(&mut self, dir: Direction, data: &[u8]) -> Result<Decoded, String> {
         let mut out = Decoded::empty();
+        match dir {
+            // The lane's login is at the front of the client stream. It is
+            // passed whole and never parsed: it holds the password.
+            Direction::Client if self.login.unread > 0 => {
+                if data.len() < self.login.unread {
+                    return Ok(out);
+                }
+                out.consumed = self.login.unread;
+                self.login.unread = 0;
+            }
+            Direction::Server if self.login.refused => {
+                return Err("x-resp: the upstream refused the credential of this listener".into());
+            }
+            _ => {}
+        }
         while out.consumed < data.len() {
             let rest = &data[out.consumed..];
             let size = match dir {
@@ -485,6 +549,61 @@ impl Codec for Resp {
     fn deny(&self, _dir: Direction, message: &str) -> Vec<u8> {
         let flat: String = message.chars().map(|c| if c == '\r' || c == '\n' { ' ' } else { c }).collect();
         format!("-ERR {flat}\r\n").into_bytes()
+    }
+
+    /// Keeps the lane's upstream credential as the AUTH command `filter`
+    /// sends: `AUTH <user> <password>`, or `AUTH <password>` when the
+    /// credential names no user (a Redis without ACLs).
+    fn upstream_credential(&mut self, credential: UpstreamCredential) -> Result<(), String> {
+        let mut args: Vec<&[u8]> = vec![b"AUTH"];
+        if !credential.user.is_empty() {
+            args.push(credential.user.as_bytes());
+        }
+        args.push(credential.password.as_bytes());
+        self.login.command = Some(encode_command(&args));
+        Ok(())
+    }
+
+    /// Writes the login ahead of the client's first bytes and takes the
+    /// server's answer to it out of the reply stream: the client sent no
+    /// AUTH, so it must read no answer to one. Every other byte passes
+    /// as it is.
+    fn filter(&mut self, dir: Direction, data: &[u8]) -> Vec<u8> {
+        match dir {
+            Direction::Client => {
+                let Some(mut out) = self.login.command.take() else { return data.to_vec() };
+                self.login.unread = out.len();
+                self.login.awaited = true;
+                out.extend_from_slice(data);
+                out
+            }
+            Direction::Server if self.login.awaited => {
+                self.login.answer.extend_from_slice(data);
+                let answer = match value(&self.login.answer, 0) {
+                    Ok(None) => Answer::Partial,
+                    Ok(Some((Value::Simple(_), size))) => Answer::Accepted(size),
+                    Ok(Some((Value::Error(reason), _))) => Answer::Refused(text(reason)),
+                    _ => Answer::Refused("the answer to AUTH is not a RESP status".into()),
+                };
+                match answer {
+                    // The answer is not whole yet: hold it.
+                    Answer::Partial => Vec::new(),
+                    Answer::Accepted(size) => {
+                        self.login.awaited = false;
+                        std::mem::take(&mut self.login.answer).split_off(size)
+                    }
+                    // The server's own words go to the log. `decode` reads
+                    // the answer next and ends the connection.
+                    Answer::Refused(reason) => {
+                        host::log(host::Level::Warn, &format!("x-resp: the upstream refused the login: {reason}"));
+                        self.login.awaited = false;
+                        self.login.refused = true;
+                        std::mem::take(&mut self.login.answer)
+                    }
+                }
+            }
+            Direction::Server => data.to_vec(),
+        }
     }
 
     fn enable_rewrite(&mut self) {}
@@ -705,6 +824,69 @@ mod tests {
         assert!(c.rewrite(b"$2\r\n", &mut |_, v| v.to_vec()).unwrap().bytes.is_empty());
         assert!(c.flush(&mut |_, v| v.to_vec()).unwrap().bytes.is_empty());
         assert!(c.rewrite(b"+OK\r\n", &mut |_, v| v.to_vec()).unwrap().bytes == b"+OK\r\n");
+    }
+
+    fn credential(user: &str, password: &str) -> UpstreamCredential {
+        UpstreamCredential { user: user.into(), password: password.into() }
+    }
+
+    #[test]
+    fn the_lane_logs_in_ahead_of_the_first_command_and_hides_the_answer() {
+        let mut c = opened();
+        c.upstream_credential(credential("app", "s3cret")).unwrap();
+
+        let get = cmd(&["GET", "k"]);
+        let login = cmd(&["AUTH", "app", "s3cret"]);
+        let sent = c.filter(Direction::Client, &get);
+        assert_eq!(sent, [login.clone(), get.clone()].concat(), "AUTH goes first");
+        assert_eq!(c.filter(Direction::Client, &get), get, "the login goes out once");
+
+        // decode passes the login with no statement, so the password is on none.
+        let d = c.decode(Direction::Client, &sent).unwrap();
+        assert_eq!(d.consumed, sent.len());
+        assert_eq!(d.statements.len(), 1);
+        assert_eq!(d.statements[0].text, "GET k");
+        assert!(!format!("{:?}", d.statements).contains("s3cret"));
+        assert!(c.secrets.is_empty(), "the lane's own login is not a caller's credential");
+
+        // The answer to AUTH arrives in pieces and never reaches the client.
+        assert!(c.filter(Direction::Server, b"+O").is_empty());
+        assert_eq!(c.filter(Direction::Server, b"K\r\n$1\r\nv\r\n"), b"$1\r\nv\r\n");
+        assert_eq!(c.filter(Direction::Server, b"+OK\r\n"), b"+OK\r\n", "a later +OK is the client's");
+    }
+
+    #[test]
+    fn a_login_split_from_its_command_waits_whole() {
+        let mut c = opened();
+        c.upstream_credential(credential("", "pw")).unwrap();
+        let sent = c.filter(Direction::Client, b"PI");
+        let login = cmd(&["AUTH", "pw"]);
+        assert_eq!(sent, [login.clone(), b"PI".to_vec()].concat(), "no user: AUTH <password>");
+
+        let d = c.decode(Direction::Client, &sent[..login.len() - 1]).unwrap();
+        assert_eq!((d.consumed, d.statements.len()), (0, 0));
+        let d = c.decode(Direction::Client, &sent).unwrap();
+        assert_eq!((d.consumed, d.statements.len()), (login.len(), 0), "PI waits for its newline");
+    }
+
+    #[test]
+    fn a_refused_login_ends_the_connection() {
+        let mut c = opened();
+        c.upstream_credential(credential("app", "wrong")).unwrap();
+        c.filter(Direction::Client, &cmd(&["GET", "k"]));
+
+        let answer = b"-WRONGPASS invalid username-password pair\r\n";
+        assert_eq!(c.filter(Direction::Server, answer), answer);
+        let err = c.decode(Direction::Server, answer).unwrap_err();
+        assert!(err.contains("refused the credential"), "{err}");
+        assert!(!err.contains("wrong"), "the error names no part of the credential");
+    }
+
+    #[test]
+    fn a_connection_with_no_upstream_credential_is_not_changed() {
+        let mut c = opened();
+        assert_eq!(c.filter(Direction::Client, b"PING\r\n"), b"PING\r\n");
+        assert_eq!(c.filter(Direction::Server, b"+PONG\r\n"), b"+PONG\r\n");
     }
 
     #[test]

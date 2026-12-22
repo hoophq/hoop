@@ -3,6 +3,7 @@ package codec
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -53,6 +54,81 @@ func (e *echo) Content(stmt Statement) (Content, bool) {
 }
 
 func newEcho() Codec { return &echo{} }
+
+// login presents the upstream credential: its Filter writes a login ahead
+// of the first client bytes.
+type login struct {
+	echo
+	pending []byte
+}
+
+func (l *login) UpstreamCredential(c UpstreamCredential) error {
+	if c.User == "refuse" {
+		return errors.New("this user is not welcome")
+	}
+	l.pending = []byte("LOGIN " + c.User + " " + c.Password + ";")
+	return nil
+}
+
+func (l *login) Filter(dir Direction, data []byte) []byte {
+	if dir != Client {
+		return data
+	}
+	out := append(l.pending, data...)
+	l.pending = nil
+	return out
+}
+
+func newLogin() Codec { return &login{} }
+
+func TestTheUpstreamCredentialReachesTheCodecBeforeTheFirstBytes(t *testing.T) {
+	r := newRegistry(newLogin, Manifest{Protocol: "x-t", Label: "T"})
+	r.open(0, nil)
+
+	// The host escapes what JSON needs; the codec gets the password as it is.
+	if rc := r.upstreamCredential(0, []byte(`{"user":"app","password":"p\"a\\s\u0001"}`)); rc != 0 {
+		t.Fatalf("upstream_credential: %d", rc)
+	}
+	if got := string(r.filter(0, 0, []byte("GET"))); got != "LOGIN app p\"a\\s\x01;GET" {
+		t.Fatalf("filter built %q", got)
+	}
+	if got := string(r.filter(0, 0, []byte("GET"))); got != "GET" {
+		t.Fatalf("the login went out twice: %q", got)
+	}
+
+	r.open(1, nil)
+	for payload, want := range map[string]uint32{
+		`{"user":"refuse","password":"pw"}`: 2,
+		`{"user":"app"}`:                    1,
+		`[]`:                                1,
+		`{"user":"app","password":"pw","expires":"soon"}`: 0,
+	} {
+		if rc := r.upstreamCredential(1, []byte(payload)); rc != want {
+			t.Errorf("upstream_credential(%s) = %d, want %d", payload, rc, want)
+		}
+	}
+}
+
+func TestTheUpstreamCredentialDoesNotPrintItsPassword(t *testing.T) {
+	c := UpstreamCredential{User: "app", Password: "s3cret"}
+	printed := fmt.Sprintf("%v %+v %#v %s", c, c, c, c)
+	if !strings.Contains(printed, "app") || strings.Contains(printed, "s3cret") {
+		t.Fatalf("printed %q", printed)
+	}
+}
+
+func TestUpstreamCredentialNeedsFilter(t *testing.T) {
+	defer func() { declared = nil }()
+	declared = []Capability{CapUpstreamCredential}
+	mustPanic(t, "upstream_credential without filter", func() {
+		newRegistry(newLogin, Manifest{Protocol: "x-t", Label: "T", Capabilities: []Capability{CapUpstreamCredential}}).describe()
+	})
+	declared = []Capability{CapFilter, CapUpstreamCredential}
+	mustPanic(t, "a codec that takes no credential", func() {
+		newRegistry(newEcho, Manifest{Protocol: "x-t", Label: "T", Capabilities: []Capability{CapFilter, CapUpstreamCredential}}).describe()
+	})
+	newRegistry(newLogin, Manifest{Protocol: "x-t", Label: "T", Capabilities: []Capability{CapFilter, CapUpstreamCredential}}).describe()
+}
 
 func parse(t *testing.T, raw []byte) map[string]any {
 	t.Helper()

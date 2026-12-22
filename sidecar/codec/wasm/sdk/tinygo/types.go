@@ -206,7 +206,26 @@ const (
 	CapRewrite    Capability = "rewrite"
 	CapCredential Capability = "credential"
 	CapContent    Capability = "content"
+	// CapUpstreamCredential needs CapFilter: the codec presents the
+	// credential in the bytes Filter returns.
+	CapUpstreamCredential Capability = "upstream_credential"
 )
+
+// UpstreamCredential is the lane's upstream credential, as
+// UpstreamPresenter receives it. It prints its user and never its
+// password.
+type UpstreamCredential struct {
+	User     string `json:"user"`
+	Password string `json:"password"`
+}
+
+// String keeps the password out of a formatted value.
+func (c UpstreamCredential) String() string {
+	return "UpstreamCredential{User:" + c.User + " Password:***}"
+}
+
+// GoString keeps the password out of %#v.
+func (c UpstreamCredential) GoString() string { return c.String() }
 
 // OptionSpec is one per-listener setting the control plane form renders
 // and Open receives as a string.

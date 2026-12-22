@@ -1,7 +1,7 @@
 /// Emits the ABI exports for one `Codec` type.
 ///
 /// ```ignore
-/// hoop_codec::export_codec!(AcmeWire, manifest, [deny, filter, rewrite, credential, content]);
+/// hoop_codec::export_codec!(AcmeWire, manifest, [deny, filter, rewrite, credential, content, upstream_credential]);
 /// ```
 ///
 /// `AcmeWire` implements `Codec` (and `Default`); `manifest` is a
@@ -14,7 +14,8 @@
 /// `describe`, `decode`, `open`, `close` and `_initialize`, which installs
 /// a panic hook that forwards the message to the host log at level error
 /// before the panic becomes a trap. Per capability: `deny`; `filter`;
-/// `enable_rewrite`, `rewrite` and `flush`; `take_credential`; `content`.
+/// `enable_rewrite`, `rewrite` and `flush`; `take_credential`; `content`;
+/// `upstream_credential`.
 ///
 /// The functions carry their ABI names only on wasm32. On a host target
 /// they are ordinary functions, so `cargo test` of a plug-in crate never
@@ -77,6 +78,7 @@ macro_rules! export_codec {
     (@cap rewrite) => { $crate::Capability::Rewrite };
     (@cap credential) => { $crate::Capability::Credential };
     (@cap content) => { $crate::Capability::Content };
+    (@cap upstream_credential) => { $crate::Capability::UpstreamCredential };
 
     (@export deny) => {
         #[cfg_attr(target_arch = "wasm32", export_name = "deny")]
@@ -127,6 +129,14 @@ macro_rules! export_codec {
         #[allow(dead_code)]
         pub extern "C" fn __hoop_content(conn: u32, ptr: u32, len: u32) -> u64 {
             $crate::abi::give(__HOOP_CONNS.content(conn, unsafe { $crate::abi::borrow(ptr, len) }))
+        }
+    };
+
+    (@export upstream_credential) => {
+        #[cfg_attr(target_arch = "wasm32", export_name = "upstream_credential")]
+        #[allow(dead_code)]
+        pub extern "C" fn __hoop_upstream_credential(conn: u32, ptr: u32, len: u32) -> u32 {
+            __HOOP_CONNS.upstream_credential(conn, unsafe { $crate::abi::borrow(ptr, len) })
         }
     };
 }

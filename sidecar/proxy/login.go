@@ -15,6 +15,7 @@ import (
 
 	"github.com/hoophq/hoop/sidecar/gate"
 	"github.com/hoophq/hoop/sidecar/inspect"
+	"github.com/hoophq/hoop/sidecar/session"
 )
 
 // ErrLoginRefused is the sentinel a refused client login wraps. The relay
@@ -168,19 +169,25 @@ func loginFor(p inspect.Protocol) (LoginFunc, bool) {
 }
 
 // checkLoginConfig refuses a SelectCredential on a lane nothing can
-// terminate. http, grpc and clickhouse swap inside their codecs instead.
-func checkLoginConfig(cfg *Config) error {
+// terminate. http, grpc and clickhouse swap inside their codecs instead,
+// and presents reports a codec that presents the credential itself (see
+// CredentialPresenter).
+func checkLoginConfig(cfg *Config, presents bool) error {
 	if cfg.SelectCredential == nil {
 		if len(cfg.PassthroughUsers) > 0 {
 			return errors.New("sidecar/proxy: PassthroughUsers need SelectCredential")
 		}
 		return nil
 	}
+	if presents && len(cfg.PassthroughUsers) > 0 {
+		return errors.New("sidecar/proxy: PassthroughUsers need a login driver; a codec that presents the credential reads no login user")
+	}
 	switch cfg.Protocol {
 	case inspect.HTTP, inspect.GRPC, inspect.ClickHouse:
 	default:
-		if _, ok := loginFor(cfg.Protocol); !ok {
-			return fmt.Errorf("sidecar/proxy: SelectCredential is set but no login driver terminates a %s login", cfg.Protocol)
+		if _, ok := loginFor(cfg.Protocol); !ok && !presents {
+			return fmt.Errorf("sidecar/proxy: SelectCredential is set but no login driver terminates a %s login, "+
+				"and its codec presents no upstream credential", cfg.Protocol)
 		}
 	}
 	return nil
@@ -198,6 +205,23 @@ func tlsClientConfig(cfg *tls.Config, cert *tls.Certificate) *tls.Config {
 		return cert, nil
 	}
 	return c
+}
+
+// offeredLeaf is the leaf, DER, of the certificate tlsClientConfig offers
+// for cert under cfg; nil when it offers none.
+func offeredLeaf(cfg *tls.Config, cert *tls.Certificate) []byte {
+	if cfg == nil || cert == nil || len(cert.Certificate) == 0 {
+		return nil
+	}
+	return cert.Certificate[0]
+}
+
+// selectFor is SelectCredential for one person, which the source reads
+// with session.PersonFrom. "" names none.
+func (s *Server) selectFor(person string) func(context.Context) (Credential, error) {
+	return func(ctx context.Context) (Credential, error) {
+		return s.cfg.SelectCredential(session.WithPerson(ctx, person))
+	}
 }
 
 // cancelKey is the BackendKeyData a client holds.
@@ -248,8 +272,9 @@ func relayCancel(ctx context.Context, pid, key int32) (bool, error) {
 }
 
 // newLoginConn builds the LoginConn for one connection. client is the leg
-// negotiateDownstream returned.
-func (s *Server) newLoginConn(ctx context.Context, client net.Conn, g *gate.Gate, log *slog.Logger) *LoginConn {
+// negotiateDownstream returned, and person is who the connection's
+// credential is selected for, whatever context the driver passes.
+func (s *Server) newLoginConn(ctx context.Context, client net.Conn, g *gate.Gate, log *slog.Logger, person string) *LoginConn {
 	proto := s.cfg.Protocol
 	return &LoginConn{
 		Client: client,
@@ -283,7 +308,7 @@ func (s *Server) newLoginConn(ctx context.Context, client net.Conn, g *gate.Gate
 			Name:         s.cfg.Connection,
 			UpstreamAddr: s.cfg.Upstream,
 		},
-		SelectCredential: s.cfg.SelectCredential,
+		SelectCredential: s.selectFor(person),
 		Passthrough: func(user string) bool {
 			return slices.Contains(s.cfg.PassthroughUsers, user)
 		},

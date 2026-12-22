@@ -193,8 +193,17 @@ type Config struct {
 	// login pass-through, byte for byte. A refusal wraps ErrLoginRefused.
 	// It needs a login driver for the protocol (see LoginFunc), except on
 	// http, grpc and clickhouse, whose codecs swap the credential
-	// themselves.
+	// themselves, and on a lane whose codec presents it (see
+	// CredentialPresenter).
 	SelectCredential func(ctx context.Context) (Credential, error)
+
+	// Owner is the person this lane acts for. A connection that names no
+	// caller is recorded under it, and its credential is selected for it
+	// (session.PersonFrom in SelectCredential). A caller IdentityFn or
+	// RequestIdentity verified outranks it; the login user a client typed
+	// never does, and never names the person a credential is selected
+	// for. The daemon sets it on a lane with SelectCredential only.
+	Owner string
 
 	// PassthroughUsers are the login users a lane with SelectCredential
 	// still relays unchanged, with their own password. Empty means none.
@@ -273,6 +282,15 @@ type Server struct {
 	// h2 terminates HTTP/2 on an http lane and feeds it to handle as
 	// HTTP/1.1. Nil on every other protocol.
 	h2 *h2Lane
+
+	// callerNamesPerson is set on a lane whose CredentialHeader holds the
+	// name of the person each request's credential is selected for; see
+	// callerNamesPerson.
+	callerNamesPerson bool
+
+	// presents is set on a lane whose codec presents the upstream
+	// credential; see CredentialPresenter.
+	presents bool
 }
 
 // NewServer validates the config and returns a Server. It does not listen
@@ -293,6 +311,7 @@ func NewServer(cfg Config) (*Server, error) {
 	// plug-in protocol the registry never saw), so NewServer probes the
 	// factory, and the gate refuses on every connection a codec whose
 	// protocol is not the lane's.
+	presents := false
 	if cfg.CodecFactory != nil {
 		c := cfg.CodecFactory()
 		if c == nil {
@@ -301,6 +320,7 @@ func NewServer(cfg Config) (*Server, error) {
 		if got := c.Protocol(); got != cfg.Protocol {
 			return nil, fmt.Errorf("sidecar/proxy: CodecFactory builds a %q codec for a %q lane", got, cfg.Protocol)
 		}
+		presents = codecPresents(&cfg, c)
 		if closer, ok := c.(io.Closer); ok {
 			_ = closer.Close()
 		}
@@ -316,7 +336,7 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	if err := checkLoginConfig(&cfg); err != nil {
+	if err := checkLoginConfig(&cfg, presents); err != nil {
 		return nil, err
 	}
 	// The MySQL client leg is the relay's own whenever it terminates the
@@ -375,6 +395,8 @@ func NewServer(cfg Config) (*Server, error) {
 		mysqlAuth:           mysqlAuth,
 		mysqlHandshakeSlots: mysqlHandshakeSlots,
 		refusals:            refusalLog{log: cfg.Logger, maxConns: cfg.MaxConns, every: refusalLogEvery},
+		callerNamesPerson:   callerNamesPerson(cfg),
+		presents:            presents,
 	}
 	s.rules.Store(&laneRules{policy: cfg.Policy, masker: cfg.Masker, codecFactory: cfg.CodecFactory,
 		maskScope: cfg.MaskScope})
@@ -714,6 +736,19 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 	}
 
 	identity := base
+
+	// person is who this connection's credential is selected for: the
+	// caller the connection names, the owner when it names none. On a lane
+	// whose credential header is the caller's name, the first request's
+	// caller replaces it. It is never the login user a client types.
+	person := base.Subject
+
+	// A lane with SelectCredential and a driver for its protocol
+	// terminates the login, and the driver dials the upstream itself, so
+	// the credential it selects can shape the dial (a client certificate).
+	login, terminates := loginFor(s.cfg.Protocol)
+	terminates = terminates && s.cfg.SelectCredential != nil
+
 	var requestIdentity gate.RequestIdentity
 	switch {
 	case s.cfg.CredentialHeader != "":
@@ -740,15 +775,23 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 		// closed socket here could not.
 		if id, rerr := requestIdentity.Resolve(ctx, credential); rerr == nil {
 			identity = id
+			if s.callerNamesPerson {
+				person = id.Subject
+			}
 		} else {
 			s.log.Debug("first request's credential did not resolve", "peer", base.PeerAddr, "error", rerr)
 		}
-	case s.cfg.RequestIdentity != nil:
+	case s.cfg.RequestIdentity != nil && !terminates:
 		// A frame lane: the codec lifts the credential from the frame that
 		// carries it (an mssql LOGIN7), which comes after a handshake the
 		// relay has to forward first, so there is nothing to peek here. The
 		// session opens as the connection and the gate rotates it to the
 		// named caller when the login frame is decoded.
+		//
+		// Not on a lane that terminates the login: the frame the codec
+		// decodes there is the driver's own, and names the upstream user of
+		// the credential, never the caller. The driver reports the login
+		// user, and the relay adopts it after the login.
 		requestIdentity = s.requestIdentity(base)
 	}
 
@@ -759,15 +802,19 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 	// An http lane swaps per request in its codec; the session names the
 	// credential, and the certificate the credential carries is offered
 	// when the lane dials. A failure here is refused per request by the
-	// codec.
+	// codec. The codec also refuses a request whose credential is not the
+	// certificate offered here: the handshake is made once.
 	upstreamTLS := s.cfg.UpstreamTLS
 
+	var offered []byte
+
 	if s.cfg.Protocol == inspect.HTTP && s.cfg.SelectCredential != nil {
-		cred, err := s.cfg.SelectCredential(ctx)
+		cred, err := s.selectFor(person)(ctx)
 		if err != nil {
 			s.log.Warn("the lane's credential was not resolved for the session record", "error", err)
 		} else {
 			sess.Metadata = cred.Metadata()
+			offered = offeredLeaf(upstreamTLS, cred.Cert)
 			upstreamTLS = tlsClientConfig(upstreamTLS, cred.Cert)
 
 			if cred.Release != nil {
@@ -806,6 +853,16 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 	ctx, span := s.beginSession(ctx, sess)
 	defer span.end()
 
+	// On a lane whose codec presents the upstream credential, the codecs
+	// the gate builds for this connection are kept to hand it over.
+	factory := rules.codecFactory
+
+	var presenters []CredentialPresenter
+
+	if s.presents && factory != nil {
+		factory = capturePresenters(factory, &presenters)
+	}
+
 	g, err := gate.New(sess, gate.Config{
 		Protocol:         s.cfg.Protocol,
 		Policy:           rules.policy,
@@ -813,7 +870,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 		Masker:           rules.masker,
 		MaskScope:        rules.maskScope,
 		FailOnAuditError: s.cfg.FailOnAuditError,
-		CodecFactory:     rules.codecFactory,
+		CodecFactory:     factory,
 		Metrics:          s.cfg.Metrics,
 		Telemetry:        s.cfg.Telemetry,
 		RequestIdentity:  requestIdentity,
@@ -826,17 +883,13 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 		log.Error("gate setup failed", "error", err)
 		return
 	}
-	// A lane with SelectCredential and a driver for its protocol
-	// terminates the login, and the driver dials the upstream itself, so
-	// the credential it selects can shape the dial (a client certificate).
-	login, terminates := loginFor(s.cfg.Protocol)
-	terminates = terminates && s.cfg.SelectCredential != nil
+	g.BindUpstreamCertificate(offered)
 
 	// A terminated login writes session_start after it, so the row names
-	// the login user and the credential. The teardown starts it too,
-	// idempotently: a login that never got that far still leaves a start
-	// before its end.
-	if !terminates {
+	// the login user and the credential. So does a lane whose codec
+	// presents the credential. The teardown starts it too, idempotently: a
+	// login that never got that far still leaves a start before its end.
+	if !terminates && !s.presents {
 		if err := g.Start(ctx); err != nil {
 			log.Warn("session start not recorded", "error", err)
 		}
@@ -853,6 +906,20 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 			"statements", stmts, "denied", denied,
 			"duration", time.Since(sess.StartedAt).String())
 	}()
+
+	// The codec gets the credential after it opened, before the upstream
+	// is dialed and before a byte is decoded. A refusal ends the
+	// connection with nothing sent upstream.
+	if s.presents {
+		cred, ok := s.presentCredential(ctx, g, sess, span, log, client, person, presenters)
+		if !ok {
+			return
+		}
+
+		defer func() { releaseCredential(ctx, cred, log) }()
+
+		log = sessionLog()
+	}
 
 	var upstream net.Conn
 	if !terminates {
@@ -930,7 +997,11 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 	// this is a client claim.
 	md := startupMetadata(startup, s.cfg.StartupMetadata, s.cfg.AllStartupOptions)
 	if terminates {
-		lc := s.newLoginConn(ctx, client, g, log)
+		// The driver feeds its login packets through the gate. A codec may
+		// report one as a statement, which must not fix the session facts
+		// before the login user is adopted below.
+		g.BeginLogin()
+		lc := s.newLoginConn(ctx, client, g, log, person)
 		result, lerr := s.runLogin(ctx, login, lc)
 		if releaseMySQLHandshake {
 			s.releaseMySQLHandshake()
@@ -958,7 +1029,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 				// The driver read the login and then failed on the
 				// relay's side (dial, upstream login). The trail names
 				// the login user, the credential and the failure.
-				if err := g.Adopt(result.User, result.Credential.Metadata()); err != nil {
+				if err := g.AdoptLogin(result.User, result.Credential.Metadata()); err != nil {
 					log.Error("login facts not adopted", "error", err)
 					return
 				}
@@ -969,7 +1040,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 			// The refusal is the whole session: start, one violation
 			// under rule "credential", end. The driver has already told
 			// the client in its protocol's own frame.
-			if err := g.Adopt(result.User, nil); err != nil {
+			if err := g.AdoptLogin(result.User, nil); err != nil {
 				log.Error("login user not adopted", "error", err)
 				return
 			}
@@ -1001,7 +1072,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 			md = map[string]string{}
 		}
 		maps.Copy(md, result.Credential.Metadata())
-		if err := g.Adopt(result.User, md); err != nil {
+		if err := g.AdoptLogin(result.User, md); err != nil {
 			log.Error("login facts not adopted", "error", err)
 			return
 		}
@@ -1077,14 +1148,18 @@ func (s *Server) dialFailed(ctx context.Context, g *gate.Gate, sess *session.Ses
 }
 
 // connIdentity is the identity an accepted connection carries before any
-// byte is read: IdentityFn's answer, with the peer address always set.
+// byte is read: IdentityFn's answer, with the peer address always set. A
+// connection that names nobody is the lane's owner's.
 func (s *Server) connIdentity(c net.Conn) session.Identity {
-	if s.cfg.IdentityFn == nil {
-		return session.Identity{PeerAddr: c.RemoteAddr().String()}
+	var id session.Identity
+	if s.cfg.IdentityFn != nil {
+		id = s.cfg.IdentityFn(c)
 	}
-	id := s.cfg.IdentityFn(c)
 	if id.PeerAddr == "" {
 		id.PeerAddr = c.RemoteAddr().String()
+	}
+	if id.IsAnonymous() {
+		id.Subject = s.cfg.Owner
 	}
 	return id
 }

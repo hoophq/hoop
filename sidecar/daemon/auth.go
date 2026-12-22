@@ -29,6 +29,10 @@ type LaneAuth interface {
 	// the source. A refusal wraps codectypes.ErrLoginRefused; a source
 	// failure is wrapped too, and logged with its cause, which never
 	// reaches the client.
+	//
+	// The credential is selected for the person ctx names
+	// (session.WithPerson), else for the sidecar's owner; the source reads
+	// the same person from the context it is called with.
 	Credential(ctx context.Context) (Credential, error)
 	// Authenticator is the libhoop form of Credential, for a codec that
 	// terminates the login itself (ClickHouse).
@@ -45,11 +49,14 @@ type LaneAuth interface {
 
 // AuthDeps is what the engine draws on for one lane, resolved by buildLanes:
 // the process trust pool (nil is the host store), the lane's decision
-// endpoint (nil without one) and its logger.
+// endpoint (nil without one), its logger, and the sidecar's owner: the
+// person a credential is selected for when the context names none
+// (session.PersonFrom), "" when the sidecar has none.
 type AuthDeps struct {
 	Roots *x509.CertPool
 	OPA   *policy.OPAClient
 	Log   *slog.Logger
+	Owner string
 }
 
 // AuthEngine is the credential-swap runtime. sidecar/auth registers one from

@@ -522,6 +522,36 @@ and name it in `config.credentials.kerberos.keytab`.
 A `spiffe` pool entry needs the Workload API socket: set
 `spiffe.enabled: true`.
 
+A `gcp_adc` pool entry reads a Google credentials file: mount it with
+`credentials.secretMounts` and name it in `config.credentials.gcp_adc.file`.
+
+A `command` pool entry runs a program in the pod and presents its output.
+The pod names the one directory of those programs in
+`HOOP_SIDECAR_COMMAND_DIR`. The config document cannot name it, so a control
+plane cannot run a program the pod does not hold. The chart has no value for
+it: build the directory into an image, with mode 0755, and set the variable
+with `extraSecret`.
+
+```dockerfile
+FROM hoophq/hoopsidecar:<tag>
+COPY --chmod=0755 read-token /opt/hoop/credential-programs/
+```
+
+```yaml
+image:
+  repository: registry.example.com/hoop-sidecar-programs
+  tag: <tag>
+extraSecret:
+  HOOP_SIDECAR_COMMAND_DIR: /opt/hoop/credential-programs
+```
+
+A ConfigMap or Secret mount does not work as this directory: Kubernetes
+makes the root of such a volume writable by all, and the relay refuses a
+directory or a program that group or other can write. It also refuses a link
+that leaves the directory, and, without the variable, a config that names
+the `command` source. The program runs in the sidecar image as it is: the
+distroless image has no shell for a script.
+
 What a GitOps reconciler sends the control plane for such a sidecar (lanes,
 Slack channels) is in `RECONCILER.md` beside this file.
 

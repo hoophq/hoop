@@ -35,8 +35,12 @@ docker compose -f docker-compose.yml -f credentials/docker-compose.credentials.y
 4. **SDS file.** The `appdb-sds` lane reads an Envoy SDS file at every login,
    so a rotated file needs no restart. A broken or removed file keeps the
    last valid secret.
-5. **Audit.** `session_start` carries `credential` and `upstream_user`. The
-   database password never appears in the trail.
+5. **Person.** The config names an `owner`. The `appdb-person` lane has one
+   entry for every person, `path: /run/hoop-creds/sds/{person}.yaml`, and
+   logs in with the owner's file.
+6. **Audit.** `session_start` names the owner as principal and carries
+   `login_user`, `credential` and `upstream_user`. The database password
+   never appears in the trail.
 
 Set `context.access: ro` in `config-credentials.yaml` and the database sees
 `app_ro`. Any other value refuses the login, and the trail holds one
@@ -56,5 +60,5 @@ violation under rule `credential`.
 | Path | What it is |
 |---|---|
 | `docker-compose.credentials.yml` | the overlay: `creds-seed`, `vault`, `vault-seed`, the read-only role, the sidecar's config and credential volume |
-| `config-credentials.yaml` | sidecar config: the `credentials` sources, the `appdb` lane with `credentials` and `context`, the `appdb-vault` and `appdb-sds` lanes |
+| `config-credentials.yaml` | sidecar config: the `owner`, the `credentials` sources, the `appdb` lane with `credentials` and `context`, the `appdb-vault`, `appdb-sds` and `appdb-person` lanes |
 | `seed-roles.sql` | `app_ro`, SELECT only |

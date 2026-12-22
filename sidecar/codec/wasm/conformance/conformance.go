@@ -20,6 +20,12 @@
 // `expect.error` true means `decode` must report an error, and such a
 // step must be the last of its script: the host drops the connection on
 // a decode error, so nothing after it can run.
+//
+// A script with a `credential` runs on a lane that holds an upstream
+// credential: the runner hands it to `upstream_credential` after `open`
+// and before the first step, as the relay does. The first client step
+// then decodes what `filter` built, the guest's login included, and check
+// 9 searches every statement of the script for the password.
 package conformance
 
 import (
@@ -43,9 +49,24 @@ import (
 
 // Script is one fixture: a named sequence of chunks with expectations.
 type Script struct {
-	Name    string            `json:"name"`
-	Options map[string]string `json:"options,omitempty"`
-	Steps   []Step            `json:"steps"`
+	Name       string            `json:"name"`
+	Options    map[string]string `json:"options,omitempty"`
+	Credential *Credential       `json:"credential,omitempty"`
+	Steps      []Step            `json:"steps"`
+}
+
+// Credential is the upstream credential a script's connection holds. It is
+// a test value: pick a password no statement holds by chance.
+type Credential struct {
+	User     string `json:"user"`
+	Password string `json:"password"`
+}
+
+// upstreamPresenter is the codec side of the upstream_credential
+// capability, as the relay reads it (proxy.CredentialPresenter).
+type upstreamPresenter interface {
+	PresentsUpstreamCredential() bool
+	UpstreamCredential(user, password string) error
 }
 
 // Step is one chunk of one direction.
@@ -104,11 +125,13 @@ func Run(ctx context.Context, module []byte, fixtures [][]byte, out io.Writer) e
 		for _, n := range []int{4, 6, 7, 8} {
 			r.skip(n, "no fixtures")
 		}
+		r.checkUpstream(p, nil, nil)
 		return r.result()
 	}
 	solo := r.checkWhole(p, scripts)
 	r.checkByteAtATime(p, scripts, solo)
 	r.checkInterleaved(p, scripts, solo)
+	r.checkUpstream(p, scripts, solo)
 	return r.result()
 }
 
@@ -251,12 +274,28 @@ type connection struct {
 	leftover map[inspect.Direction][]byte
 }
 
-func open(p *wasm.Plugin, s Script) *connection {
+// open begins a script's connection. A script with a credential hands it
+// over here, before any step.
+func open(p *wasm.Plugin, s Script) (*connection, error) {
 	c := &connection{codec: p.NewCodec(s.Options), leftover: map[inspect.Direction][]byte{}}
 	if f, ok := c.codec.(gate.StreamFilter); ok && slices.Contains(p.Capabilities(), wasm.CapFilter) {
 		c.filter = f
 	}
-	return c
+	if s.Credential == nil {
+		return c, nil
+	}
+
+	presenter, ok := c.codec.(upstreamPresenter)
+	if !ok || !presenter.PresentsUpstreamCredential() {
+		c.close()
+		return nil, fmt.Errorf("the script names a credential, and the module does not declare %s", wasm.CapUpstream)
+	}
+	if err := presenter.UpstreamCredential(s.Credential.User, s.Credential.Password); err != nil {
+		c.close()
+		return nil, fmt.Errorf("upstream_credential: %w", err)
+	}
+
+	return c, nil
 }
 
 func (c *connection) close() { closeCodec(c.codec) }
@@ -305,7 +344,11 @@ func (r *runner) checkWhole(p *wasm.Plugin, scripts []Script) [][]stepResult {
 	statements := 0
 	var failures []string
 	for i, s := range scripts {
-		conn := open(p, s)
+		conn, err := open(p, s)
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("script %q: %v", s.Name, err))
+			continue
+		}
 		for j, st := range s.Steps {
 			res, err := conn.step(st)
 			if err != nil {
@@ -346,7 +389,10 @@ func (r *runner) checkWhole(p *wasm.Plugin, scripts []Script) [][]stepResult {
 func (r *runner) checkByteAtATime(p *wasm.Plugin, scripts []Script, solo [][]stepResult) {
 	failed := false
 	for i, s := range scripts {
-		conn := open(p, s)
+		conn, err := open(p, s)
+		if err != nil {
+			continue // reported by check 6
+		}
 		inspectors := map[inspect.Direction]*inspect.Inspector{}
 		for _, dir := range []inspect.Direction{inspect.FromClient, inspect.FromServer} {
 			insp := inspect.NewWithCodec(conn.codec)
@@ -411,7 +457,15 @@ func (r *runner) checkInterleaved(p *wasm.Plugin, scripts []Script, solo [][]ste
 	pairs := 0
 	for i := range scripts {
 		j := (i + 1) % len(scripts)
-		a, b := open(p, scripts[i]), open(p, scripts[j])
+		a, err := open(p, scripts[i])
+		if err != nil {
+			continue // reported by check 6
+		}
+		b, err := open(p, scripts[j])
+		if err != nil {
+			a.close()
+			continue // reported by check 6
+		}
 		msg := r.interleave([2]*connection{a, b}, [2]Script{scripts[i], scripts[j]}, [2][]stepResult{solo[i], solo[j]})
 		a.close()
 		b.close()
@@ -455,6 +509,56 @@ func (r *runner) interleave(conns [2]*connection, scripts [2]Script, solo [2][]s
 		}
 	}
 	return ""
+}
+
+// Check 9: upstream_credential, when declared, takes a credential on a new
+// connection, and no statement of a script that names a credential holds
+// the password. The search is over the whole replay, where the first
+// client step decodes the login the guest built.
+func (r *runner) checkUpstream(p *wasm.Plugin, scripts []Script, solo [][]stepResult) {
+	if !slices.Contains(p.Capabilities(), wasm.CapUpstream) {
+		r.skip(9, "upstream_credential: capability not declared")
+		return
+	}
+
+	c := p.NewCodec(nil)
+	presenter, ok := c.(upstreamPresenter)
+	if !ok {
+		closeCodec(c)
+		r.fail(9, "upstream_credential: codec does not take a credential")
+		return
+	}
+	err := presenter.UpstreamCredential("conformance", "conformance-check")
+	closeCodec(c)
+	if err != nil {
+		r.fail(9, "upstream_credential on a new connection: %v", err)
+		return
+	}
+
+	searched := 0
+	for i, s := range scripts {
+		if s.Credential == nil || s.Credential.Password == "" {
+			continue
+		}
+		searched++
+		// The statement is searched in its JSON form, so the password is
+		// too: both escape the same way.
+		quoted, err := json.Marshal(s.Credential.Password)
+		if err != nil {
+			r.fail(9, "script %q: credential: %v", s.Name, err)
+			return
+		}
+		password := string(quoted[1 : len(quoted)-1])
+		for j, res := range solo[i] {
+			for _, stmt := range res.stmts {
+				if strings.Contains(mustJSON(stmt), password) {
+					r.fail(9, "script %q step %d: a statement holds the password of the upstream credential", s.Name, j+1)
+					return
+				}
+			}
+		}
+	}
+	r.ok(9, "upstream_credential: a new connection takes a credential; %d script(s) with a credential, no statement holds the password", searched)
 }
 
 // check holds one step's result to its expectation. Empty means it holds.

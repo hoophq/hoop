@@ -278,21 +278,26 @@
                 "gcp_secret_manager",
                 "spiffe",
                 "kerberos",
-                "envoy_sds"
+                "envoy_sds",
+                "opa_decision",
+                "command",
+                "gcp_adc"
               ]
             },
             {
               "key": "user",
               "type": "string",
               "label": "User",
-              "help": "The upstream user. Leave it empty when the source names the user.",
+              "help": "The upstream user. Leave it empty when the source names the user. {person} is replaced with the person of the login.",
               "sources": [
                 "secret_files",
                 "x509",
                 "spiffe",
                 "vault",
                 "gcp_secret_manager",
-                "envoy_sds"
+                "envoy_sds",
+                "command",
+                "gcp_adc"
               ]
             },
             {
@@ -329,14 +334,15 @@
               "label": "Scopes",
               "help": "The OAuth scopes of the access token.",
               "sources": [
-                "gcp_impersonation"
+                "gcp_impersonation",
+                "gcp_adc"
               ]
             },
             {
               "key": "cert_file",
               "type": "string",
               "label": "Certificate file",
-              "help": "The client certificate, PEM. A path on the sidecar host.",
+              "help": "The client certificate, PEM. A path on the sidecar host. {person} is replaced with the person of the login.",
               "sources": [
                 "x509"
               ]
@@ -345,7 +351,7 @@
               "key": "key_file",
               "type": "string",
               "label": "Key file",
-              "help": "The private key, PEM. A path on the sidecar host.",
+              "help": "The private key, PEM. A path on the sidecar host. {person} is replaced with the person of the login.",
               "sources": [
                 "x509"
               ]
@@ -354,7 +360,7 @@
               "key": "spiffe_id",
               "type": "string",
               "label": "SPIFFE ID",
-              "help": "The X509-SVID to present.",
+              "help": "The X509-SVID to present. {person} is replaced with the person of the login.",
               "placeholder": "spiffe://example.org/app",
               "sources": [
                 "spiffe"
@@ -364,7 +370,7 @@
               "key": "principal",
               "type": "string",
               "label": "Principal",
-              "help": "The Kerberos principal. Required with a keytab.",
+              "help": "The Kerberos principal. Required with a keytab. {person} is replaced with the person of the login.",
               "placeholder": "app@EXAMPLE.COM",
               "sources": [
                 "kerberos"
@@ -374,7 +380,7 @@
               "key": "path",
               "type": "string",
               "label": "Path",
-              "help": "vault: the API path to read, such as secret/data/appdb. envoy_sds: an SDS file, in place of the SDS server.",
+              "help": "vault: the API path to read, such as secret/data/appdb. envoy_sds: an SDS file, in place of the SDS server. {person} is replaced with the person of the login.",
               "sources": [
                 "vault",
                 "envoy_sds"
@@ -404,10 +410,21 @@
               "key": "secret",
               "type": "string",
               "label": "Secret",
-              "help": "gcp_secret_manager: projects/<project>/secrets/<name>/versions/<version>. envoy_sds: the name of the SDS secret.",
+              "help": "gcp_secret_manager: projects/<project>/secrets/<name>/versions/<version>. envoy_sds: the name of the SDS secret. {person} is replaced with the person of the login.",
               "sources": [
                 "gcp_secret_manager",
                 "envoy_sds"
+              ]
+            },
+            {
+              "key": "command",
+              "type": "list",
+              "label": "Command",
+              "help": "The program, then one argument per item. The program is a file name in the directory the sidecar host allows. In an argument, {person} is replaced with the person of the login.",
+              "placeholder": "read-token",
+              "exact": true,
+              "sources": [
+                "command"
               ]
             },
             {
@@ -467,7 +484,7 @@
                   "key": "when",
                   "type": "map",
                   "label": "When",
-                  "help": "Conditions on context.<key>. All must hold.",
+                  "help": "Conditions on context.<key>, or on person. All must hold.",
                   "placeholder": "context.env"
                 },
                 {
@@ -1145,7 +1162,7 @@
           "key": "cache",
           "type": "string",
           "label": "Credential cache",
-          "help": "A ccache file on the sidecar host. Set this or the keytab."
+          "help": "A ccache file on the sidecar host. Set this or the keytab. {person} is replaced with the person of the login."
         },
         {
           "key": "keytab",
@@ -1181,6 +1198,37 @@
           "label": "Node ID",
           "help": "The node the sidecar reports to the server. Empty uses hoop-sidecar.",
           "placeholder": "hoop-sidecar"
+        }
+      ]
+    },
+    {
+      "key": "opa_decision",
+      "type": "object",
+      "label": "Policy decision",
+      "help": "Presents the value the listener's OPA policy gives with the credential it names.",
+      "presence": true
+    },
+    {
+      "key": "command",
+      "type": "object",
+      "label": "Command",
+      "help": "Runs a program on the sidecar host and presents its output. The host names the directory of the programs in HOOP_SIDECAR_COMMAND_DIR.",
+      "presence": true
+    },
+    {
+      "key": "gcp_adc",
+      "type": "object",
+      "label": "Google ADC file",
+      "help": "Mints an access token from an Application Default Credentials file on the sidecar host.",
+      "presence": true,
+      "fields": [
+        {
+          "key": "file",
+          "type": "string",
+          "label": "Credentials file",
+          "help": "The Application Default Credentials file. A path on the sidecar host.",
+          "placeholder": "/run/gcp/application_default_credentials.json",
+          "required": true
         }
       ]
     }

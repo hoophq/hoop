@@ -26,7 +26,7 @@ import (
 func TestTheEngineLinksTheBuiltIns(t *testing.T) {
 	caps := daemon.SidecarCapabilities()
 	for _, want := range []string{"credentials.secret_files", "credentials.gcp_impersonation", "credentials.x509",
-		"credentials.vault", "credentials.gcp_secret_manager"} {
+		"credentials.vault", "credentials.gcp_secret_manager", "credentials.opa_decision"} {
 		if !slices.Contains(caps, want) {
 			t.Errorf("the header lacks %q: %v", want, caps)
 		}
@@ -67,7 +67,7 @@ func TestCredentialSelection(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := &laneAuth{lane: "appdb", pool: pool, rules: rules, context: tc.laneCtx}
-			e, err := a.selectEntry(ctx)
+			e, _, err := a.selectEntry(ctx)
 			if tc.err != "" {
 				if !errors.Is(err, codectypes.ErrLoginRefused) || !strings.Contains(err.Error(), tc.err) {
 					t.Fatalf("err = %v, want refusal %q", err, tc.err)
@@ -82,7 +82,7 @@ func TestCredentialSelection(t *testing.T) {
 
 	// A rule with no condition serves a lane with no context.
 	b := &laneAuth{pool: []daemon.CredentialEntry{{Name: "pod"}}, rules: []daemon.CredentialRule{{Credential: "pod"}}}
-	if e, err := b.selectEntry(ctx); err != nil || e.Name != "pod" {
+	if e, _, err := b.selectEntry(ctx); err != nil || e.Name != "pod" {
 		t.Fatalf("an unconditional rule: %q %v", e.Name, err)
 	}
 
@@ -113,7 +113,7 @@ func TestCredentialSelection(t *testing.T) {
 			opa: &policy.OPAClient{URL: srv.URL}, context: map[string]string{"env": "prod", "access": access}}
 	}
 
-	e, err := opaLane("rw").selectEntry(ctx)
+	e, _, err := opaLane("rw").selectEntry(ctx)
 	if err != nil || e.Name != "rw" {
 		t.Fatalf("opa picked %q, %v", e.Name, err)
 	}
@@ -128,13 +128,13 @@ func TestCredentialSelection(t *testing.T) {
 		t.Errorf("login metadata = %v", seen["metadata"])
 	}
 
-	if _, err := opaLane("unnamed").selectEntry(ctx); !errors.Is(err, codectypes.ErrLoginRefused) || !strings.Contains(err.Error(), "named no credential") {
+	if _, _, err := opaLane("unnamed").selectEntry(ctx); !errors.Is(err, codectypes.ErrLoginRefused) || !strings.Contains(err.Error(), "named no credential") {
 		t.Fatalf("an allow naming nothing: %v", err)
 	}
-	if _, err := opaLane("ghost").selectEntry(ctx); !errors.Is(err, codectypes.ErrLoginRefused) || !strings.Contains(err.Error(), `credential "ghost" is not in the pool`) {
+	if _, _, err := opaLane("ghost").selectEntry(ctx); !errors.Is(err, codectypes.ErrLoginRefused) || !strings.Contains(err.Error(), `credential "ghost" is not in the pool`) {
 		t.Fatalf("a credential outside the pool: %v", err)
 	}
-	if _, err := opaLane("none").selectEntry(ctx); !errors.Is(err, codectypes.ErrLoginRefused) || !strings.Contains(err.Error(), "not today") {
+	if _, _, err := opaLane("none").selectEntry(ctx); !errors.Is(err, codectypes.ErrLoginRefused) || !strings.Contains(err.Error(), "not today") {
 		t.Fatalf("a denial: %v", err)
 	}
 }

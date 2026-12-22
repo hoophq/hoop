@@ -49,6 +49,7 @@ func TestLoadRefusesBrokenModules(t *testing.T) {
 		{"cfixture_noprefix.wasm", `protocol "cfix" must match`},
 		{"cfixture_capnoexport.wasm", `capability "filter" but the module does not export "filter"`},
 		{"cfixture_exportnocap.wasm", `exports "deny" but the manifest does not name capability "deny"`},
+		{"cfixture_upstreamnofilter.wasm", `capability "upstream_credential" needs capability "filter"`},
 		{"cfixture_undeclared.wasm", "imports env.bogus"},
 		{"cfixture_nodialect.wasm", "names no sql_dialect"},
 		{"cfixture_wasiundeclared.wasm", "does not say wasi"},

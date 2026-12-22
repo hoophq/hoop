@@ -54,6 +54,36 @@ impl Codec for Echo {
     }
 }
 
+/// A codec that presents the upstream credential: its filter writes a
+/// login ahead of the first client bytes.
+#[derive(Default)]
+struct Login {
+    login: Option<Vec<u8>>,
+}
+
+impl Codec for Login {
+    fn decode(&mut self, _dir: Direction, data: &[u8]) -> Result<Decoded, String> {
+        Ok(Decoded { statements: vec![], consumed: data.len() })
+    }
+
+    fn upstream_credential(&mut self, credential: UpstreamCredential) -> Result<(), String> {
+        if credential.user == "refuse" {
+            return Err("this user is not welcome".into());
+        }
+        self.login = Some(format!("LOGIN {} {};", credential.user, credential.password).into_bytes());
+        Ok(())
+    }
+
+    fn filter(&mut self, dir: Direction, data: &[u8]) -> Vec<u8> {
+        let mut out = match dir {
+            Direction::Client => self.login.take().unwrap_or_default(),
+            Direction::Server => Vec::new(),
+        };
+        out.extend_from_slice(data);
+        out
+    }
+}
+
 fn parse(bytes: Vec<u8>) -> Value {
     serde_json::from_slice(&bytes).expect("export output is JSON")
 }
@@ -286,6 +316,48 @@ fn capability_exports_render_their_result_json() {
 }
 
 #[test]
+fn the_upstream_credential_reaches_the_codec_before_the_first_bytes() {
+    let conns: Connections<Login> = Connections::new();
+    conns.open(0, b"{}");
+
+    // The host escapes what JSON needs; the codec gets the password as it is.
+    assert_eq!(conns.upstream_credential(0, br#"{"user": "app", "password": "p\"a\\s\u0001"}"#), 0);
+    assert_eq!(conns.filter(0, 0, b"GET"), b"LOGIN app p\"a\\s\x01;GET");
+    assert_eq!(conns.filter(0, 0, b"GET"), b"GET", "the login goes out once");
+
+    conns.open(1, b"{}");
+    assert_eq!(conns.upstream_credential(1, br#"{"user": "refuse", "password": "pw"}"#), 2);
+    assert_eq!(conns.upstream_credential(1, br#"{"user": "app"}"#), 1, "a credential with no password is not one");
+    assert_eq!(conns.upstream_credential(1, b"[]"), 1);
+
+    // A key this SDK does not know is the host's to add.
+    assert_eq!(conns.upstream_credential(1, br#"{"user": "app", "password": "pw", "expires": "soon"}"#), 0);
+
+    // A codec that lists the capability and does not implement it refuses.
+    let plain: Connections<Echo> = Connections::new();
+    plain.open(0, b"{}");
+    assert_eq!(plain.upstream_credential(0, br#"{"user": "app", "password": "pw"}"#), 2);
+}
+
+#[test]
+fn the_upstream_credential_does_not_print_its_password() {
+    let credential: UpstreamCredential = serde_json::from_str(r#"{"user": "app", "password": "s3cret"}"#).unwrap();
+    let printed = format!("{credential:?} {credential:#?}");
+    assert!(printed.contains("app") && !printed.contains("s3cret"), "{printed}");
+}
+
+#[test]
+fn upstream_credential_needs_filter() {
+    let mut m = Manifest::new("x-t", "T");
+    m.capabilities = vec![Capability::UpstreamCredential];
+    assert!(std::panic::catch_unwind(|| describe(&m, &[Capability::UpstreamCredential])).is_err());
+
+    m.capabilities = vec![Capability::Filter, Capability::UpstreamCredential];
+    let out = parse(describe(&m, &[Capability::Filter, Capability::UpstreamCredential]));
+    assert_eq!(out["capabilities"], json!(["filter", "upstream_credential"]));
+}
+
+#[test]
 fn direction_from_abi_rejects_anything_but_zero_and_one() {
     assert_eq!(Direction::from_abi(0), Direction::Client);
     assert_eq!(Direction::from_abi(1), Direction::Server);
@@ -304,10 +376,15 @@ mod expands {
     }
     fn manifest() -> crate::Manifest {
         let mut m = crate::Manifest::new("x-nop", "Nop");
-        m.capabilities = vec![crate::Capability::Deny, crate::Capability::Content];
+        m.capabilities = vec![
+            crate::Capability::Deny,
+            crate::Capability::Content,
+            crate::Capability::Filter,
+            crate::Capability::UpstreamCredential,
+        ];
         m
     }
-    crate::export_codec!(Nop, manifest, [deny, content]);
+    crate::export_codec!(Nop, manifest, [deny, content, filter, upstream_credential]);
 
     #[test]
     fn exports_exist_for_the_listed_capabilities_only() {
@@ -315,6 +392,7 @@ mod expands {
         // pins that the macro accepts a subset and emits each wrapper.
         let _: extern "C" fn(u32, u32, u32, u32) -> u64 = __hoop_deny;
         let _: extern "C" fn(u32, u32, u32) -> u64 = __hoop_content;
+        let _: extern "C" fn(u32, u32, u32) -> u32 = __hoop_upstream_credential;
         let _: extern "C" fn() -> u64 = __hoop_describe;
         let _: extern "C" fn(u32, u32, u32, u32) -> u64 = __hoop_decode;
         let _: extern "C" fn(u32) -> u32 = __hoop_alloc;

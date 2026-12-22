@@ -29,12 +29,15 @@ build cfixture_wasi.wasm -DWASI -DEXTRA='",\"wasi\":true"'
 build cfixture_maskabuse.wasm -DMASKABUSE
 build cfixture_flushmask.wasm -DFLUSHMASK
 build cfixture_credential.wasm -DCREDENTIAL
+# The upstream variants include the C SDK header, which needs -fno-builtin.
+build cfixture_upstream.wasm -DUPSTREAM -fno-builtin
 
 # Each of these breaks one load-time rule.
 build cfixture_badabi.wasm -DABI_VERSION='"2"'
 build cfixture_builtin.wasm -DPROTOCOL='"postgres"'
 build cfixture_noprefix.wasm -DPROTOCOL='"cfix"'
 build cfixture_capnoexport.wasm -DCAPS='"[\"deny\",\"filter\"]"'
+build cfixture_upstreamnofilter.wasm -DUPSTREAM -DNOFILTER -fno-builtin
 build cfixture_exportnocap.wasm -DCAPS='"[]"'
 build cfixture_undeclared.wasm -DUNDECLARED
 build cfixture_nodialect.wasm -DSQL

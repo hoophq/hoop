@@ -9,8 +9,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/hoophq/hoop/sidecar/inspect"
+	"github.com/hoophq/hoop/sidecar/session"
 	codechttp "github.com/hoophq/libhoop/v2/codec/http"
 	codectypes "github.com/hoophq/libhoop/v2/codec/types"
 )
@@ -70,18 +72,11 @@ func (c *credentials) admit(req *http.Request) error {
 		return errors.New("this listener authenticates its caller, and no caller check is installed; the connection is closed")
 	}
 	if err := check(value); err != nil {
-		// A vault fills a token into the path as readily as into the
-		// header, and this one names no caller: it is not a token the lane
-		// knows. So the path loses each value the head presents as a
-		// credential, then the segments shaped like one.
-		var needles [][]byte
-		for _, v := range append(authorizationCredentials(req.Header.Values("Authorization")), req.Header.Values(c.header)...) {
-			if v = strings.TrimSpace(v); len(v) >= minSecretBytes {
-				needles = append(needles, []byte(v))
-			}
-		}
-		slices.SortStableFunc(needles, func(a, b []byte) int { return len(b) - len(a) })
-		path := codechttp.NormalizePath(redact(req.URL.Path, needles))
+		// This credential names no caller: it is not a token the lane
+		// knows, and the caller may hold others the lane cannot name. So
+		// the path loses the values the head presents as a credential,
+		// then the segments shaped like one.
+		path := codechttp.NormalizePath(refusedPath(req, defaultSwapHeader, c.header))
 		return &inspect.CredentialRefusal{Request: strings.TrimSpace(req.Method + " " + path), Reason: err}
 	}
 	c.mu.Lock()
@@ -92,6 +87,30 @@ func (c *credentials) admit(req *http.Request) error {
 	}
 	c.handed = append(c.handed, value)
 	return nil
+}
+
+// refusedPath is the path a refusal records in the audit trail: the path
+// of req without the values the request carries in headers, each value
+// whole and without its auth scheme. A vault fills a token into the path
+// as readily as into a header, and a client that holds a key writes it in
+// both. Values under minSecretBytes stay, as the placement guard leaves
+// them.
+func refusedPath(req *http.Request, headers ...string) string {
+	var needles [][]byte
+
+	for _, header := range headers {
+		values := req.Header.Values(header)
+
+		for _, v := range append(authorizationCredentials(values), values...) {
+			if v = strings.TrimSpace(v); len(v) >= minSecretBytes {
+				needles = append(needles, []byte(v))
+			}
+		}
+	}
+
+	slices.SortStableFunc(needles, func(a, b []byte) int { return len(b) - len(a) })
+
+	return redact(req.URL.Path, needles)
 }
 
 // presented is the credential one request head carries, as admit checks
@@ -194,6 +213,13 @@ type SwapResult struct {
 	// Value is the field's whole value, written as it is. "" writes no
 	// field: the credential is the certificate of the upstream connection.
 	Value string
+
+	// Certificate is the leaf, DER, of the client certificate this
+	// credential is; "" for a credential that is none. The relay offers a
+	// certificate once, when it dials, so a request passes only when this
+	// is the certificate its connection offered (BindUpstreamCertificate).
+	// A string so that two results still compare with ==.
+	Certificate string
 }
 
 const defaultSwapHeader = "Authorization"
@@ -243,24 +269,138 @@ func (r SwapResult) field(eol []byte) ([]byte, error) {
 // effect on the next request even on a pooled connection.
 type swapper struct {
 	resolve func(ctx context.Context) (SwapResult, error)
+
+	// personHeader, lowercased, is the header that names the person of
+	// each request; "" when the lane reads none. See Codec.PersonHeader.
+	personHeader string
+
+	// callerHeader is the header the lane reads its caller from, "" when
+	// it reads none. poolHeaders are the headers a credential of the
+	// lane's pool is written into, beside Authorization
+	// (Options.SwapHeaders). A refusal keeps their values out of the
+	// request line it records; see refusedHeaders.
+	callerHeader string
+	poolHeaders  []string
+
+	// offered is the leaf, DER, of the client certificate this
+	// connection's upstream leg offered; "" when it offered none.
+	offered string
+
+	// wrote holds, lowercased, every header this connection's swap wrote
+	// a credential into. The gate decodes a head after the swap, so the
+	// codec keeps these out of the statements it reports; see scrub.
+	wrote map[string]struct{}
 }
 
-// result resolves the lane's credential for one request.
+// remember records the header a result wrote its credential into.
+func (s *swapper) remember(res SwapResult) {
+	if res.Value == "" {
+		return
+	}
+
+	header := strings.ToLower(res.header())
+	if _, ok := s.wrote[header]; ok {
+		return
+	}
+
+	if s.wrote == nil {
+		s.wrote = map[string]struct{}{}
+	}
+
+	s.wrote[header] = struct{}{}
+}
+
+// scrub removes from stmt's captured headers every header the swap wrote:
+// what the head holds there is the upstream's credential, never a value the
+// client sent, whoever allowlisted the name. An emptied map becomes nil, as
+// libhoop reports no captured headers.
+func (s *swapper) scrub(stmt *inspect.Statement) {
+	d := stmt.HTTP
+	if d == nil || len(d.Headers) == 0 {
+		return
+	}
+
+	for header := range s.wrote {
+		delete(d.Headers, header)
+	}
+
+	if len(d.Headers) == 0 {
+		d.Headers = nil
+	}
+}
+
+// refusedHeaders names every header whose value a refused request may hold
+// as a credential: Authorization and Proxy-Authorization, the header the
+// lane reads its caller from, and every header a pool entry writes, where
+// a client that holds a key for the upstream sends its own.
+func (s *swapper) refusedHeaders() []string {
+	headers := make([]string, 0, 3+len(s.poolHeaders))
+	headers = append(headers, defaultSwapHeader, "Proxy-Authorization", s.callerHeader)
+
+	return append(headers, s.poolHeaders...)
+}
+
+// result resolves the lane's credential for one request, for the person
+// the request names.
 //
 // A refusal is a SwapRefusal, which the gate records under rule
 // "credential"; any other failure is the lane's, and ends the connection
-// through the filter's deny path.
+// through the filter's deny path. The request line of a refusal holds no
+// credential the request carried: the gate writes it into the audit trail.
 func (s *swapper) result(req *http.Request) (SwapResult, error) {
-	res, err := s.resolve(context.Background())
+	ctx := context.Background()
+	if s.personHeader != "" {
+		ctx = session.WithPerson(ctx, headerPerson(req.Header.Values(s.personHeader)))
+	}
+
+	res, err := s.resolve(ctx)
+	if err == nil {
+		err = s.checkCertificate(res)
+	}
+
 	if err != nil {
 		if errors.Is(err, codectypes.ErrLoginRefused) {
-			return SwapResult{}, &inspect.SwapRefusal{Request: strings.TrimSpace(req.Method + " " + req.URL.Path), Reason: err}
+			path := refusedPath(req, s.refusedHeaders()...)
+
+			return SwapResult{}, &inspect.SwapRefusal{Request: strings.TrimSpace(req.Method + " " + path), Reason: err}
 		}
 
 		return SwapResult{}, fmt.Errorf("the upstream credential could not be resolved: %w", err)
 	}
 
+	s.remember(res)
+
 	return res, nil
+}
+
+// checkCertificate refuses a credential whose TLS identity is not the one
+// this connection has: the upstream reads the certificate of the handshake,
+// which was made once, for the credential the lane resolved when it dialed.
+func (s *swapper) checkCertificate(res SwapResult) error {
+	switch {
+	case res.Certificate == s.offered:
+		return nil
+	case s.offered == "":
+		return fmt.Errorf("%w: this request's credential is a client certificate, and the upstream connection offered none", codectypes.ErrLoginRefused)
+	case res.Certificate == "":
+		return fmt.Errorf("%w: this request's credential is not the client certificate the upstream connection offered", codectypes.ErrLoginRefused)
+	}
+
+	return fmt.Errorf("%w: this request's credential is another client certificate than the one the upstream connection offered", codectypes.ErrLoginRefused)
+}
+
+// headerPerson is the person an identity header names: its trimmed value,
+// with repeated lines joined by ", " as libhoop renders them; "" when it
+// names nobody (absent, or only white space and commas). It is the subject
+// proxy.HeaderIdentity resolves from the same value, so the person a
+// credential is selected for is the person the session is recorded under.
+func headerPerson(values []string) string {
+	value := strings.Join(values, ", ")
+	if strings.TrimFunc(value, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) == "" {
+		return ""
+	}
+
+	return strings.TrimSpace(value)
 }
 
 // addField appends one header line. A name holding a separator or a value

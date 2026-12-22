@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +18,9 @@ func TestLaneCredentialsAreRefusedWhereTheyCannotWork(t *testing.T) {
 	const sds = `"credentials":{"envoy_sds":{"address":"unix:///run/sds.sock"}},`
 	const sdsFiles = `"credentials":{"envoy_sds":{}},`
 	const mixed = `"credentials":{"secret_files":{"dir":"/run/creds"},"x509":{}},"opa":{"url":"http://opa:8181/v1/data/hoop"},`
+	const command = `"credentials":{"command":{}},`
+	const adc = `"credentials":{"gcp_adc":{"file":"/run/gcp/adc.json"}},`
+	const rule = `"select":{"rules":[{"credential":"a"}]}`
 	for _, tc := range []struct{ name, top, listener, want string }{
 		{"identity key", sources, `"protocol":"postgres","identity":{"type":"none"},` + pool,
 			`unknown field "identity"`},
@@ -29,7 +33,7 @@ func TestLaneCredentialsAreRefusedWhereTheyCannotWork(t *testing.T) {
 		{"empty pool", sources, `"protocol":"postgres","credentials":{"pool":[],"select":{"opa":true}}`,
 			"credentials.pool is empty"},
 		{"unknown source", sources, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"consul"}],"select":{"rules":[{"credential":"a"}]}}`,
-			`source "consul" is not secret_files, gcp_impersonation, x509, vault, gcp_secret_manager, spiffe, kerberos or envoy_sds`},
+			`source "consul" is not secret_files, gcp_impersonation, x509, vault, gcp_secret_manager, spiffe, kerberos, envoy_sds, opa_decision, command or gcp_adc`},
 		{"vault without addr", `"credentials":{"vault":{"auth":{"type":"kubernetes","role":"r"}}},`, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"vault","path":"secret/data/x"}],"select":{"rules":[{"credential":"a"}]}}`,
 			"credentials.vault: addr is required"},
 		{"vault dynamic path on http", vault, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"vault","path":"database/creds/x"}],"select":{"rules":[{"credential":"a"}]}}`,
@@ -53,9 +57,23 @@ func TestLaneCredentialsAreRefusedWhereTheyCannotWork(t *testing.T) {
 		{"rule names a stranger", sources, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"secret_files","user":"u","password_file":"p"}],"select":{"rules":[{"credential":"b"}]}}`,
 			`names credential "b", which is not in the pool`},
 		{"rule with a bad key", sources, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"secret_files","user":"u","password_file":"p"}],"select":{"rules":[{"when":{"identity.subject":"x"},"credential":"a"}]}}`,
-			`when key "identity.subject" is not context.<k>`},
+			`when key "identity.subject" is not person or context.<k>`},
 		{"rule with an empty context key", sources, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"secret_files","user":"u","password_file":"p"}],"select":{"rules":[{"when":{"context.":"x"},"credential":"a"}]}}`,
-			`when key "context." is not context.<k>`},
+			`when key "context." is not person or context.<k>`},
+		{"placeholder in a field that is not replaced", sources, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"secret_files","user":"{person}","password_file":"{person}/password"}],"select":{"rules":[{"credential":"a"}]}}`,
+			`credentials.pool[0]: password_file holds {person}, which is replaced in user, path, secret, principal, cert_file, key_file, spiffe_id or command only`},
+		{"placeholder in a header", vault, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"vault","path":"secret/data/{person}","value_key":"token","header":"X-{person}"}],"select":{"rules":[{"credential":"a"}]}}`,
+			`credentials.pool[0]: header holds {person}`},
+		{"placeholder in a scope", `"credentials":{"gcp_impersonation":{}},`, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"gcp_impersonation","service_account":"sa@p.iam.gserviceaccount.com","scopes":["https://scope/{person}"]}],"select":{"rules":[{"credential":"a"}]}}`,
+			`credentials.pool[0]: scopes holds {person}`},
+		{"opa_decision on a database listener", `"credentials":{"opa_decision":{}},"opa":{"url":"http://opa:8181/v1/data/hoop"},`, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"opa_decision"}],"select":{"opa":true}}`,
+			"opa_decision is valid on an http or grpc listener"},
+		{"opa_decision under rules", `"credentials":{"opa_decision":{}},`, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"opa_decision","header":"X-API-Key"}],"select":{"rules":[{"credential":"a"}]}}`,
+			"the value comes from the policy decision that names the credential; set credentials.select.opa: true"},
+		{"opa_decision with a value_key", `"credentials":{"opa_decision":{}},"opa":{"url":"http://opa:8181/v1/data/hoop"},`, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"opa_decision","value_key":"token"}],"select":{"opa":true}}`,
+			"value_key is a vault, gcp_secret_manager or envoy_sds setting, not a opa_decision one"},
+		{"opa_decision without its block", `"opa":{"url":"http://opa:8181/v1/data/hoop"},`, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"opa_decision"}],"select":{"opa":true}}`,
+			"names source opa_decision, and the configuration has no credentials.opa_decision block"},
 		{"secret_files without a user on postgres", sources, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"secret_files","password_file":"p"}],"select":{"rules":[{"credential":"a"}]}}`,
 			"user or user_file is required on a postgres listener"},
 		{"secret_files outside the dir", sources, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"secret_files","user":"u","password_file":"/etc/shadow"}],"select":{"rules":[{"credential":"a"}]}}`,
@@ -126,6 +144,36 @@ func TestLaneCredentialsAreRefusedWhereTheyCannotWork(t *testing.T) {
 			"user and user_key both name the user; keep one"},
 		{"envoy_sds header on postgres", sds, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"envoy_sds","secret":"s","header":"X-API-Key"}],"select":{"rules":[{"credential":"a"}]}}`,
 			`header, value_file and value_key write a header on an http or grpc listener, not "postgres"`},
+		{"command without a program", command, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"command"}],` + rule + `}`,
+			"command is required: the program, then its arguments"},
+		{"command with a path", command, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"command","command":["/usr/bin/vault","read"]}],` + rule + `}`,
+			`command names the program "/usr/bin/vault"; write a file name with no directory: the sidecar host names the directory in HOOP_SIDECAR_COMMAND_DIR`},
+		{"command that climbs out", command, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"command","command":[".."]}],` + rule + `}`,
+			"write a file name with no directory"},
+		{"command with a program per person", command, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"command","command":["token-{person}"]}],` + rule + `}`,
+			`command names the program "token-{person}"; {person} is replaced in the arguments only`},
+		{"command without a user on postgres", command, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"command","command":["token"]}],` + rule + `}`,
+			"user is required on a postgres listener: the output of the program is its password"},
+		{"command header with a user", command, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"command","command":["token"],"header":"X-API-Key","user":"u"}],` + rule + `}`,
+			"the output of the program is written into a header as it is; user does not apply"},
+		{"command header on postgres", command, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"command","command":["token"],"user":"u","header":"X-API-Key"}],` + rule + `}`,
+			`header, value_file and value_key write a header on an http or grpc listener, not "postgres"`},
+		{"command with a value_key", command, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"command","command":["token"],"value_key":"token"}],` + rule + `}`,
+			"value_key is a vault, gcp_secret_manager or envoy_sds setting, not a command one"},
+		{"command without its block", "", `"protocol":"http","credentials":{"pool":[{"name":"a","source":"command","command":["token"]}],` + rule + `}`,
+			"names source command, and the configuration has no credentials.command block"},
+		{"gcp_adc without a file", `"credentials":{"gcp_adc":{}},`, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"gcp_adc"}],` + rule + `}`,
+			"credentials.gcp_adc.file is required"},
+		{"gcp_adc file per person", `"credentials":{"gcp_adc":{"file":"/run/gcp/{person}.json"}},`, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"gcp_adc"}],` + rule + `}`,
+			"credentials.gcp_adc.file holds {person}, which is not replaced there"},
+		{"gcp_adc without a user on postgres", adc, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"gcp_adc"}],` + rule + `}`,
+			"user is required on a postgres listener: the access token is its password"},
+		{"gcp_adc with a user on http", adc, `"protocol":"http","credentials":{"pool":[{"name":"a","source":"gcp_adc","user":"u"}],` + rule + `}`,
+			"user does not apply on a http listener, which sends the access token as a bearer"},
+		{"kerberos keytab per person", `"credentials":{"kerberos":{"keytab":"/etc/krb5/{person}.keytab"}},`, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"kerberos","principal":"{person}"}],` + rule + `}`,
+			"credentials.kerberos.keytab holds {person}, which is replaced in credentials.kerberos.cache only"},
+		{"kerberos config per person", `"credentials":{"kerberos":{"cache":"/run/krb5/{person}","config":"/etc/krb5/{person}.conf"}},`, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"kerberos"}],` + rule + `}`,
+			"credentials.kerberos.config holds {person}, which is replaced in credentials.kerberos.cache only"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := writeConfig(t, `{`+tc.top+`"listeners": [{"listen":":1","upstream":"h:1",`+tc.listener+`}]}`)
@@ -246,6 +294,30 @@ func TestLaneCredentialsLoad(t *testing.T) {
 			`"protocol":"http","listen":":1","upstream":"h:1","caller_token":{"file":"/etc/tokens","name":"agents"},"credentials":{"pool":[{"name":"ro","source":"secret_files","user":"app","password_file":"ro/password"}],"select":{"rules":[{"credential":"ro"}]}}`},
 		{"http opa picks among two credentials", `"credentials":{"secret_files":{"dir":"/run/creds"}},"opa":{"url":"http://opa:8181/v1/data/hoop"},`,
 			`"protocol":"http","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"ro","source":"secret_files","user":"app","password_file":"ro/password"},{"name":"rw","source":"secret_files","user":"app","password_file":"rw/password"}],"select":{"opa":true}}`},
+		{"one entry for every person, picked by a person rule", `"credentials":{"vault":{"addr":"https://vault","auth":{"type":"kubernetes","role":"r"}}},"owner":"alice@acme.com",`,
+			`"protocol":"postgres","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"own","source":"vault","user":"{person}","path":"secret/data/{person}"}],"select":{"rules":[{"when":{"person":"alice@acme.com"},"credential":"own"}]}}`},
+		{"a secret manager secret per person", `"credentials":{"gcp_secret_manager":{}},`,
+			`"protocol":"postgres","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"own","source":"gcp_secret_manager","user":"{person}","secret":"projects/p/secrets/db-{person}/versions/latest"}],"select":{"rules":[{"credential":"own"}]}}`},
+		{"a certificate per person", `"credentials":{"x509":{}},`,
+			`"protocol":"postgres","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"own","source":"x509","cert_file":"/run/certs/{person}.crt","key_file":"/run/certs/{person}.key"}],"select":{"rules":[{"credential":"own"}]}}`},
+		{"a kerberos principal and an svid per person", `"credentials":{"kerberos":{"keytab":"/etc/krb5.keytab"},"spiffe":{}},"opa":{"url":"http://opa:8181/v1/data/hoop"},`,
+			`"protocol":"postgres","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"krb","source":"kerberos","principal":"{person}"},{"name":"svid","source":"spiffe","spiffe_id":"spiffe://acme.com/person/{person}"}],"select":{"opa":true}}`},
+		{"an sds file per person", sdsFiles,
+			`"protocol":"postgres","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"own","source":"envoy_sds","secret":"db-{person}","path":"/etc/sds/{person}.yaml","user_key":"user","password_key":"password"}],"select":{"rules":[{"credential":"own"}]}}`},
+		{"http value from the policy decision", `"credentials":{"opa_decision":{}},"opa":{"url":"http://opa:8181/v1/data/hoop"},`,
+			`"protocol":"http","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"key","source":"opa_decision","header":"X-API-Key"}],"select":{"opa":true}}`},
+		{"grpc value from the policy decision, into Authorization", `"credentials":{"opa_decision":{}},"opa":{"url":"http://opa:8181/v1/data/hoop"},`,
+			`"protocol":"grpc","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"key","source":"opa_decision"}],"select":{"opa":true}}`},
+		{"http bearer from a program, with the person as an argument", `"credentials":{"command":{}},`,
+			`"protocol":"http","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"tok","source":"command","command":["token","--for","{person}"]}],"select":{"rules":[{"credential":"tok"}]}}`},
+		{"grpc header value from a program", `"credentials":{"command":{}},`,
+			`"protocol":"grpc","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"key","source":"command","command":["api-key"],"header":"x-api-key"}],"select":{"rules":[{"credential":"key"}]}}`},
+		{"postgres password from a program", `"credentials":{"command":{}},`,
+			`"protocol":"postgres","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"db","source":"command","user":"{person}","command":["db-password","{person}"]}],"select":{"rules":[{"credential":"db"}]}}`},
+		{"http bearer from an adc file", `"credentials":{"gcp_adc":{"file":"/run/gcp/adc.json"}},`,
+			`"protocol":"http","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"gcp","source":"gcp_adc","scopes":["https://www.googleapis.com/auth/bigquery"]}],"select":{"rules":[{"credential":"gcp"}]}}`},
+		{"postgres password from an adc file", `"credentials":{"gcp_adc":{"file":"/run/gcp/adc.json"}},`,
+			`"protocol":"postgres","listen":":1","upstream":"h:1","credentials":{"pool":[{"name":"gcp","source":"gcp_adc","user":"{person}"}],"select":{"rules":[{"credential":"gcp"}]}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := writeConfig(t, `{`+tc.top+`"listeners": [{`+tc.listener+`}]}`)
@@ -299,6 +371,98 @@ func TestLaneCredentialsAreRefusedWithoutTheAuthModule(t *testing.T) {
 	}
 	if _, err := Validate(&plain, nil); err != nil {
 		t.Fatalf("Validate refused a plain lane: %v", err)
+	}
+}
+
+// Every text field of an entry either takes the placeholder or is refused
+// by name: none reads it as it is written. A field added to the entry is
+// covered by default.
+func TestEveryEntryFieldTakesThePlaceholderOrRefusesIt(t *testing.T) {
+	entry := reflect.TypeFor[CredentialEntry]()
+
+	for i := range entry.NumField() {
+		field := entry.Field(i)
+		key, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+
+		t.Run(key, func(t *testing.T) {
+			var e CredentialEntry
+
+			switch v := reflect.ValueOf(&e).Elem().Field(i); v.Kind() {
+			case reflect.String:
+				v.SetString("a-" + PersonPlaceholder)
+			case reflect.Slice:
+				// After a first item with none: the program of a command
+				// takes no placeholder, and ValidateCommandEntry refuses it.
+				v.Set(reflect.ValueOf([]string{"a", "a-" + PersonPlaceholder}))
+			default:
+				t.Fatalf("field %s is a %s: say how it holds a placeholder", key, v.Kind())
+			}
+
+			expanded, err := e.ForPerson("alice@acme.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			replaced := !expanded.IsPerPerson()
+			refused := slices.Contains(e.misplacedPlaceholders(), key)
+
+			if replaced == refused {
+				t.Errorf("replaced = %v and refused by name = %v; want exactly one", replaced, refused)
+			}
+
+			if replaced != slices.Contains(perPersonFields, key) {
+				t.Errorf("replaced = %v, and the list a refusal prints says otherwise: %v", replaced, perPersonFields)
+			}
+		})
+	}
+}
+
+// A released build reads {person} as text and refuses the person rule key,
+// so the plane serves a per-person pool only to a build that selects per
+// person.
+func TestAPerPersonPoolNeedsTheCapability(t *testing.T) {
+	lane := func(entry CredentialEntry, rule CredentialRule) Config {
+		return Config{Listeners: []ListenerConfig{{Name: "appdb", Protocol: "postgres", Listen: ":1", Upstream: "h:1",
+			Credentials: &CredentialsConfig{Pool: []CredentialEntry{entry}, Select: SelectConfig{Rules: []CredentialRule{rule}}}}}}
+	}
+
+	shared := CredentialEntry{Name: "rw", Source: SourceSecretFiles, User: "app", PasswordFile: "rw/password"}
+	always := CredentialRule{Credential: "rw"}
+
+	// A build that has the pool keys and the source, from before the placeholder.
+	old := Handshake{Version: "1.300.0", Capabilities: []string{"protocol:postgres", "rule:operation",
+		"credentials", "credentials.secret_files", "credentials.kerberos"}}
+	current := Handshake{Capabilities: append(SidecarCapabilities(), "credentials.secret_files", "credentials.kerberos")}
+
+	perPerson := shared
+	perPerson.User = PersonPlaceholder
+
+	kerberos := Config{Credentials: &CredentialSourcesConfig{Kerberos: &KerberosSourceConfig{Cache: "/run/krb5/" + PersonPlaceholder}}}
+
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{"a placeholder in an entry", lane(perPerson, always), `listener "appdb" selects a credential per person`},
+		{"a rule on the person", lane(shared, CredentialRule{When: map[string]string{"person": "alice@acme.com"}, Credential: "rw"}),
+			`listener "appdb" selects a credential per person`},
+		{"a kerberos cache per person", kerberos, "the configuration names a Kerberos credential cache per person"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := CheckServable(tc.cfg, current); err != nil {
+				t.Errorf("this build was refused: %v", err)
+			}
+
+			err := CheckServable(tc.cfg, old)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), CapabilityCredentialsPerson) {
+				t.Errorf("an older build was served it: %v", err)
+			}
+		})
+	}
+
+	if err := CheckServable(lane(shared, always), old); err != nil {
+		t.Errorf("a shared credential was refused to an older build: %v", err)
 	}
 }
 

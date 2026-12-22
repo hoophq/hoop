@@ -47,9 +47,9 @@ import (
 
 // Options configures one lane's HTTP codec.
 //
-// Every field but CredentialHeader, AuthenticatesCaller, Origin, Swap and
-// Seen is forwarded to libhoop's codechttp.Options unchanged; see there
-// for their defaults.
+// Every field but CredentialHeader, AuthenticatesCaller, Origin, Swap,
+// SwapHeaders and Seen is forwarded to libhoop's codechttp.Options
+// unchanged; see there for their defaults.
 type Options struct {
 	CaptureBody bool
 
@@ -93,7 +93,17 @@ type Options struct {
 	// field the client wrote reaches the upstream. Nil forwards each
 	// request's Authorization as the client wrote it. Like
 	// AuthenticatesCaller, it makes the lane strict.
+	//
+	// ctx names the person of the request (session.PersonFrom) on a lane
+	// whose CredentialHeader is the caller's name; see Codec.PersonHeader.
 	Swap func(ctx context.Context) (SwapResult, error)
+
+	// SwapHeaders names every header a credential of the lane's pool is
+	// written into, beside Authorization. A client that holds a key for
+	// the upstream sends it in the same header, so a refused swap keeps
+	// the values of these headers out of the request line it records.
+	// Read with Swap only.
+	SwapHeaders []string
 
 	// Seen is the lane's memory of the Authorization credentials its
 	// upstream accepted, which the request filter keeps out of every
@@ -187,9 +197,44 @@ func New(o Options) *Codec {
 		c.via.auth = &c.creds
 	}
 	if o.Swap != nil {
-		c.via.swap = &swapper{resolve: o.Swap}
+		c.via.swap = &swapper{resolve: o.Swap, callerHeader: header, poolHeaders: o.SwapHeaders}
+		if header != "" && !o.AuthenticatesCaller && !SwapRemoves(header) {
+			c.via.swap.personHeader = header
+		}
 	}
 	return c
+}
+
+// PersonHeader is the lowercased header whose value names the person each
+// request's credential is selected for, "" when the lane names none per
+// request. It is the credential header of a lane that swaps, when that
+// header is the caller's name and not a secret: a caller token names the
+// lane's own caller, and the swap removes Authorization before a caller is
+// read from it. The resolver reads the person with session.PersonFrom. The
+// relay asks this at startup, so its dial-time selection and the swap name
+// the same person.
+func (c *Codec) PersonHeader() string {
+	if c.via.swap == nil {
+		return ""
+	}
+
+	return c.via.swap.personHeader
+}
+
+// BindUpstreamCertificate names the client certificate the relay offered
+// when it dialed this connection's upstream: its leaf, DER, nil when it
+// offered none. A request whose credential is any other certificate is
+// refused. A codec that was told nothing refuses every certificate
+// credential.
+func (c *Codec) BindUpstreamCertificate(leaf []byte) {
+	if c.via.swap == nil {
+		return
+	}
+
+	c.via.mu.Lock()
+	defer c.via.mu.Unlock()
+
+	c.via.swap.offered = string(leaf)
 }
 
 // AuthenticateCallers installs the check the request filter runs on every
@@ -263,6 +308,9 @@ func (c *Codec) fixup(dir inspect.Direction, stmts []inspect.Statement) error {
 		}
 		cleanResource(&stmts[i])
 		stripConnectGatewayPrefix(&stmts[i])
+		// Before the lift: a header the swap wrote is never read as the
+		// caller's credential.
+		c.via.scrubSwapped(&stmts[i])
 		if e := c.creds.lift(&stmts[i]); e != nil && liftErr == nil {
 			liftErr = e
 		}

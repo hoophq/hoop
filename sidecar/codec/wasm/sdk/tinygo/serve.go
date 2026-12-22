@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 )
 
@@ -77,6 +78,21 @@ type ContentRenderer interface {
 	Content(stmt Statement) (Content, bool)
 }
 
+// UpstreamPresenter presents the lane's upstream credential. Tag
+// hoop_upstream_credential, which needs hoop_filter.
+//
+// The host calls UpstreamCredential one time, after Open and before the
+// first Decode or Filter, and only on a lane that holds a credential. The
+// codec keeps the user and the password and writes the protocol's login
+// from Filter, ahead of the client's first bytes. Decode then reads that
+// login: it must not put the password on a statement. Never pass the
+// password to Log.
+type UpstreamPresenter interface {
+	// UpstreamCredential returns an error to refuse the connection. The
+	// error text goes to the host log, so it must not hold the password.
+	UpstreamCredential(credential UpstreamCredential) error
+}
+
 // registry is the codecs of one instance keyed by the conn the host
 // passes: one entry under per_connection instancing, one per open
 // connection under per_lane. The ABI serializes calls into an instance,
@@ -123,6 +139,9 @@ func (r *registry) describe() []byte {
 	if fmt.Sprint(want) != fmt.Sprint(have) {
 		panic(fmt.Sprintf("hoop-codec: manifest capabilities %v but the build tags export %v; the two must name the same set", want, have))
 	}
+	if slices.Contains(have, CapUpstreamCredential) && !slices.Contains(have, CapFilter) {
+		panic("hoop-codec: capability upstream_credential needs filter: the codec presents the credential in the bytes Filter returns")
+	}
 	probe := r.factory()
 	for _, c := range have {
 		var ok bool
@@ -137,6 +156,8 @@ func (r *registry) describe() []byte {
 			_, ok = probe.(CredentialSource)
 		case CapContent:
 			_, ok = probe.(ContentRenderer)
+		case CapUpstreamCredential:
+			_, ok = probe.(UpstreamPresenter)
 		}
 		if !ok {
 			panic(fmt.Sprintf("hoop-codec: capability %s is declared but %T does not implement its interface", c, probe))
@@ -250,6 +271,32 @@ func (r *registry) content(conn uint32, stmtJSON []byte) []byte {
 		return mustJSON(contentResult{OK: false})
 	}
 	return mustJSON(contentResult{OK: true, Text: content.Text, CacheKey: content.CacheKey})
+}
+
+// upstreamCredential returns 0, or 1 for a credential object the SDK
+// cannot read, or 2 for a codec that refused.
+func (r *registry) upstreamCredential(conn uint32, credentialJSON []byte) uint32 {
+	presenter := capability[UpstreamPresenter](r, conn, "upstream_credential")
+	// A decoder that skips a missing key would hand the codec an empty
+	// password, so both keys are looked up first. The decode error is not
+	// logged: it can quote the input, which holds the password.
+	var keys map[string]json.RawMessage
+	var credential UpstreamCredential
+	err := json.Unmarshal(credentialJSON, &keys)
+	if err == nil {
+		err = json.Unmarshal(credentialJSON, &credential)
+	}
+	_, hasUser := keys["user"]
+	_, hasPassword := keys["password"]
+	if err != nil || !hasUser || !hasPassword {
+		Log(LevelError, fmt.Sprintf("hoop-codec: the upstream credential for connection %d is not a user and a password", conn))
+		return 1
+	}
+	if err := presenter.UpstreamCredential(credential); err != nil {
+		Log(LevelError, fmt.Sprintf("hoop-codec: connection %d refused its upstream credential: %v", conn, err))
+		return 2
+	}
+	return 0
 }
 
 func parseStatement(stmtJSON []byte) Statement {

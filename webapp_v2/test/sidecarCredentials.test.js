@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { formToListener, listenerToForm, setPath, validateListener } from '@/pages/Sidecars/listeners'
 import { formToSources } from '@/pages/Sidecars/credentials'
 import { Field } from '@/pages/Sidecars/components/ListenerForm'
-import { CREDENTIAL_SOURCE_FIELDS } from '@/pages/Sidecars/schema'
+import { CREDENTIAL_SOURCE_FIELDS, LISTENER_FIELDS } from '@/pages/Sidecars/schema'
 
 const lane = (pool) =>
   listenerToForm({
@@ -21,6 +21,19 @@ describe('a listener credentials pool', () => {
     const [saved] = formToListener(lane([entry])).credentials.pool
 
     expect(saved).toEqual({ name: 'kv', source: 'vault', path: 'secret/data/appdb' })
+  })
+
+  // A command entry with no program is refused, and an ADC entry that lost
+  // its scopes would mint a token for the default scope.
+  it('saves the program of a command entry and the scopes of an ADC entry', () => {
+    const command = { name: 'tok', source: 'command', user: 'app', command: ['read-token', '--for', '{person}'], scopes: ['s'] }
+    const adc = { name: 'gcp', source: 'gcp_adc', user: 'app', scopes: ['https://www.googleapis.com/auth/bigquery'], command: ['x'] }
+    const saved = formToListener(lane([command, adc])).credentials.pool
+
+    expect(saved).toEqual([
+      { name: 'tok', source: 'command', user: 'app', command: ['read-token', '--for', '{person}'] },
+      { name: 'gcp', source: 'gcp_adc', user: 'app', scopes: ['https://www.googleapis.com/auth/bigquery'] },
+    ])
   })
 
   it('keeps the pool a list when a field of an entry is set', () => {
@@ -62,5 +75,19 @@ describe('the credential sources block', () => {
     const input = Field({ field, path: 'vault.auth.type', form: { vault: {} }, setField: () => {}, errors: {} })
 
     expect(input.props.value).toBeNull()
+  })
+
+  // A command is an argument vector: `--out a --out a,b` must reach the
+  // sidecar item by item.
+  it('keeps a command argument as it is typed', () => {
+    const credentials = LISTENER_FIELDS.find((f) => f.key === 'credentials')
+    const pool = credentials.fields.find((f) => f.key === 'pool')
+    const field = pool.fields.find((f) => f.key === 'command')
+    const form = { credentials: { pool: [{ source: 'command' }] } }
+    const list = Field({ field, path: 'credentials.pool.0.command', form, setField: () => {}, errors: {} })
+    const input = list.type(list.props)
+
+    expect(input.props.allowDuplicates).toBe(true)
+    expect(input.props.splitChars).toEqual([])
   })
 })

@@ -13,9 +13,11 @@
  *
  * The header declares the four imports of module `hoop`, the attribute an
  * export carries, the packed-u64 helpers every export returns through,
- * and, under HOOP_CODEC_ARENA, an `alloc`/`free` pair that needs no libc
- * and lives one export call at a time (see hoop_arena_reset). The
- * skeleton at the end of this file is a complete plug-in to copy.
+ * hoop_json_string to read the JSON objects the host passes (the options
+ * of `open`, the credential of `upstream_credential`), and, under
+ * HOOP_CODEC_ARENA, an `alloc`/`free` pair that needs no libc and lives
+ * one export call at a time (see hoop_arena_reset). The skeleton at the
+ * end of this file is a complete plug-in to copy.
  *
  * Everything is C99 and nothing here needs a libc: a module that links
  * nothing imports nothing the host would refuse.
@@ -100,6 +102,235 @@ static inline uint32_t hoop_strlen(const char *s) {
         n++;
     }
     return n;
+}
+
+/*
+ * Reading a JSON object the host passed, with no libc and no allocation.
+ *
+ * hoop_json_string copies the string value of the top-level key `key` of
+ * the object at (json, len) into out, with every JSON escape resolved to
+ * UTF-8, and returns its length in bytes. It writes no terminator. It
+ * returns -1 when the key is absent, its value is not a string, the text
+ * is not a JSON object, or the value needs more than cap bytes. Keys it
+ * is not asked for are skipped, whatever their value.
+ *
+ * It reads the two payloads whose values are strings: the Options object
+ * of `open`, and the UpstreamCredential object of `upstream_credential`.
+ *
+ * The upstream_credential export (capability "upstream_credential", which
+ * needs "filter"):
+ *
+ *   static uint8_t user[64], password[128];
+ *   static int32_t user_len = -1, password_len = -1;
+ *
+ *   HOOP_EXPORT("upstream_credential")
+ *   uint32_t my_upstream_credential(uint32_t conn, const uint8_t *json, uint32_t len) {
+ *       (void)conn;
+ *       user_len = hoop_json_string(json, len, "user", user, sizeof user);
+ *       password_len = hoop_json_string(json, len, "password", password, sizeof password);
+ *       return user_len < 0 || password_len < 0;   // non-zero refuses the connection
+ *   }
+ *
+ * The host calls it one time per connection, after `open` and before the
+ * first `decode` or `filter`, on a lane that holds an upstream credential.
+ * Your `filter` then writes the protocol's login with these bytes ahead of
+ * the client's first bytes. Never copy the password into a statement or
+ * into hoop_log, and overwrite your copy once the login is written.
+ */
+
+static inline uint32_t hoop_json_space(const uint8_t *s, uint32_t n, uint32_t i) {
+    while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) {
+        i++;
+    }
+    return i;
+}
+
+static inline int hoop_json_hex4(const uint8_t *s, uint32_t *value) {
+    uint32_t v = 0;
+    for (uint32_t k = 0; k < 4; k++) {
+        uint8_t c = s[k];
+        v <<= 4;
+        if (c >= '0' && c <= '9') {
+            v |= (uint32_t)(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            v |= (uint32_t)(c - 'a' + 10);
+        } else if (c >= 'A' && c <= 'F') {
+            v |= (uint32_t)(c - 'A' + 10);
+        } else {
+            return 0;
+        }
+    }
+    *value = v;
+    return 1;
+}
+
+/* Reads the JSON string whose opening quote is s[i]. It writes the
+ * resolved bytes to out when out is not NULL, sets *end to the index after
+ * the closing quote and returns the resolved length; -1 on a malformed
+ * string or one longer than cap. */
+static inline int32_t hoop_json_read(const uint8_t *s, uint32_t n, uint32_t i, uint8_t *out, uint32_t cap, uint32_t *end) {
+    uint32_t w = 0;
+    if (i >= n || s[i] != '"') {
+        return -1;
+    }
+    i++;
+    while (i < n) {
+        uint8_t utf8[4];
+        uint32_t count = 1, cp = s[i++];
+        if (cp == '"') {
+            *end = i;
+            return (int32_t)w;
+        }
+        if (cp < 0x20) {
+            return -1;
+        }
+        utf8[0] = (uint8_t)cp;
+        if (cp == '\\') {
+            if (i >= n) {
+                return -1;
+            }
+            switch (s[i++]) {
+            case '"': cp = '"'; break;
+            case '\\': cp = '\\'; break;
+            case '/': cp = '/'; break;
+            case 'b': cp = 8; break;
+            case 'f': cp = 12; break;
+            case 'n': cp = 10; break;
+            case 'r': cp = 13; break;
+            case 't': cp = 9; break;
+            case 'u':
+                if (n - i < 4 || !hoop_json_hex4(s + i, &cp)) {
+                    return -1;
+                }
+                i += 4;
+                if (cp >= 0xD800 && cp <= 0xDBFF) {
+                    uint32_t low;
+                    if (n - i < 6 || s[i] != '\\' || s[i + 1] != 'u' || !hoop_json_hex4(s + i + 2, &low) ||
+                        low < 0xDC00 || low > 0xDFFF) {
+                        return -1;
+                    }
+                    i += 6;
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                    return -1;
+                }
+                break;
+            default:
+                return -1;
+            }
+            if (cp < 0x80) {
+                utf8[0] = (uint8_t)cp;
+            } else if (cp < 0x800) {
+                utf8[0] = (uint8_t)(0xC0 | (cp >> 6));
+                utf8[1] = (uint8_t)(0x80 | (cp & 0x3F));
+                count = 2;
+            } else if (cp < 0x10000) {
+                utf8[0] = (uint8_t)(0xE0 | (cp >> 12));
+                utf8[1] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F));
+                utf8[2] = (uint8_t)(0x80 | (cp & 0x3F));
+                count = 3;
+            } else {
+                utf8[0] = (uint8_t)(0xF0 | (cp >> 18));
+                utf8[1] = (uint8_t)(0x80 | ((cp >> 12) & 0x3F));
+                utf8[2] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F));
+                utf8[3] = (uint8_t)(0x80 | (cp & 0x3F));
+                count = 4;
+            }
+        }
+        for (uint32_t k = 0; k < count; k++) {
+            if (out != NULL) {
+                if (w >= cap) {
+                    return -1;
+                }
+                out[w] = utf8[k];
+            }
+            w++;
+        }
+    }
+    return -1;
+}
+
+/* Moves *at past one JSON value. It stops at the comma or the brace that
+ * follows the value; 0 when a string inside the value is malformed. */
+static inline int hoop_json_skip(const uint8_t *s, uint32_t n, uint32_t *at) {
+    uint32_t i = *at, depth = 0;
+    while (i < n) {
+        uint8_t c = s[i];
+        if (c == '"') {
+            uint32_t end;
+            if (hoop_json_read(s, n, i, NULL, 0, &end) < 0) {
+                return 0;
+            }
+            i = end;
+        } else if (c == '{' || c == '[') {
+            depth++;
+            i++;
+            continue;
+        } else if (c == '}' || c == ']') {
+            if (depth == 0) {
+                break;
+            }
+            depth--;
+            i++;
+        } else if (c == ',' && depth == 0) {
+            break;
+        } else {
+            i++;
+            continue;
+        }
+        if (depth == 0) {
+            break;
+        }
+    }
+    *at = i;
+    return 1;
+}
+
+static inline int32_t hoop_json_string(const uint8_t *json, uint32_t len, const char *key, uint8_t *out, uint32_t cap) {
+    uint32_t key_len = 0;
+    while (key[key_len] != '\0') {
+        key_len++;
+    }
+    uint32_t i = hoop_json_space(json, len, 0);
+    if (i >= len || json[i] != '{') {
+        return -1;
+    }
+    i = hoop_json_space(json, len, i + 1);
+    while (i < len && json[i] != '}') {
+        uint8_t name[64];
+        uint32_t end;
+        int32_t name_len = hoop_json_read(json, len, i, NULL, 0, &end);
+        if (name_len < 0) {
+            return -1;
+        }
+        int match = (uint32_t)name_len == key_len && key_len <= sizeof name;
+        if (match) {
+            hoop_json_read(json, len, i, name, sizeof name, &end);
+            for (uint32_t k = 0; k < key_len; k++) {
+                if (name[k] != (uint8_t)key[k]) {
+                    match = 0;
+                }
+            }
+        }
+        i = hoop_json_space(json, len, end);
+        if (i >= len || json[i] != ':') {
+            return -1;
+        }
+        i = hoop_json_space(json, len, i + 1);
+        if (match) {
+            return hoop_json_read(json, len, i, out, cap, &end);
+        }
+        if (!hoop_json_skip(json, len, &i)) {
+            return -1;
+        }
+        i = hoop_json_space(json, len, i);
+        if (i < len && json[i] == ',') {
+            i = hoop_json_space(json, len, i + 1);
+        } else if (i >= len || json[i] != '}') {
+            return -1;
+        }
+    }
+    return -1;
 }
 
 /*

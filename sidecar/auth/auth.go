@@ -1,10 +1,10 @@
 // Package auth links the credential-swap runtime into a sidecar binary:
 // the built-in credential sources (secret_files, gcp_impersonation, x509,
-// vault, gcp_secret_manager), the lane's credential selection and the login
-// drivers. daemon/auth.go defines the contract; the config, its validation
-// and the registries stay in the root module, so the control plane checks a
-// pooled lane without linking any of this. A binary gets it by importing
-// this package.
+// vault, gcp_secret_manager, opa_decision, command), the lane's credential
+// selection and the login drivers. daemon/auth.go defines the contract; the config,
+// its validation and the registries stay in the root module, so the control
+// plane checks a pooled lane without linking any of this. A binary gets it
+// by importing this package.
 package auth
 
 import (
@@ -22,6 +22,8 @@ func init() {
 	daemon.RegisterCredentialSource(daemon.SourceX509, buildX509Source)
 	daemon.RegisterCredentialSource(daemon.SourceVault, keepLast(daemon.SourceVault, buildVaultSource))
 	daemon.RegisterCredentialSource(daemon.SourceGCPSecretManager, keepLast(daemon.SourceGCPSecretManager, buildGCPSecretManagerSource))
+	daemon.RegisterCredentialSource(daemon.SourceOPADecision, buildOPADecisionSource)
+	daemon.RegisterCredentialSource(daemon.SourceCommand, buildCommandSource)
 
 	daemon.RegisterAuthEngine(engine{})
 }

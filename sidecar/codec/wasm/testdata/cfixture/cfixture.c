@@ -9,6 +9,13 @@
 // prove the failure semantics.
 #include <stdint.h>
 
+#ifdef UPSTREAM
+// The one variant that uses the C SDK: it reads the credential with
+// hoop_json_string, so the tests prove that helper against the host's own
+// encoder.
+#include "../../sdk/c/hoop_codec.h"
+#endif
+
 typedef uint32_t u32;
 typedef uint64_t u64;
 
@@ -42,6 +49,10 @@ IMPORT("wasi_snapshot_preview1", "fd_write") u32 fd_write(u32 fd, const ciovec *
 #define CAPS "[\"deny\",\"rewrite\"]"
 #elif defined(CREDENTIAL)
 #define CAPS "[\"deny\",\"credential\"]"
+#elif defined(UPSTREAM) && defined(NOFILTER)
+#define CAPS "[\"deny\",\"upstream_credential\"]"
+#elif defined(UPSTREAM)
+#define CAPS "[\"deny\",\"filter\",\"upstream_credential\"]"
 #else
 #define CAPS "[\"deny\"]"
 #endif
@@ -146,6 +157,15 @@ static u64 finish(void) { return pack(ob, on); }
 // seq counts the frames each connection decoded.
 static u32 seq[16], opens, closes, initialized;
 
+#ifdef UPSTREAM
+// The upstream credential of each connection. login is 0 with none, 1 when
+// the credential waits for the first client bytes, 2 when filter wrote the
+// login frame and decode has not passed it yet, 3 after.
+static unsigned char cred_user[16][64], cred_pass[16][64];
+static u32 cred_user_n[16], cred_pass_n[16];
+static unsigned char login[16];
+#endif
+
 EXPORT("_initialize") void cfix_initialize(void) { initialized = 1; }
 
 EXPORT("describe") u64 cfix_describe(void) {
@@ -169,6 +189,9 @@ static int contains(const char *s, u32 n, const char *needle) {
 EXPORT("open") u32 cfix_open(u32 conn, const char *opts, u32 n) {
   hoop_log(0, opts, n);
   seq[conn & 15] = 0;
+#ifdef UPSTREAM
+  login[conn & 15] = 0;
+#endif
   opens++;
   return contains(opts, n, "\"refuse\":\"true\"") ? 1 : 0;
 }
@@ -224,6 +247,15 @@ EXPORT("decode") u64 cfix_decode(u32 conn, u32 dir, const unsigned char *in, u32
       return finish();
     }
     const unsigned char *text = in + off + 1;
+#ifdef UPSTREAM
+    // The login frame is the lane's own: it holds the password, so it is
+    // consumed and never reported.
+    if (dir == 0 && login[conn & 15] == 2) {
+      login[conn & 15] = 3;
+      off += 1 + len;
+      continue;
+    }
+#endif
     if (count++) put(",", 1);
 #ifdef GROW
     u32 pages = parse_u32(text, len);
@@ -276,6 +308,44 @@ EXPORT("deny") u64 cfix_deny(u32 conn, u32 dir, const char *msg, u32 n) {
   put(msg, n);
   return finish();
 }
+#endif
+
+#ifdef UPSTREAM
+// upstream_credential keeps the user and the password of the connection.
+// A credential whose user is "refuse" is refused, so a test can prove the
+// host closes the connection on a non-zero answer.
+EXPORT("upstream_credential") u32 cfix_upstream_credential(u32 conn, const unsigned char *json, u32 n) {
+  u32 c = conn & 15;
+  int32_t un = hoop_json_string(json, n, "user", cred_user[c], sizeof(cred_user[c]));
+  int32_t pn = hoop_json_string(json, n, "password", cred_pass[c], sizeof(cred_pass[c]));
+  if (un < 0 || pn < 0) return 1;
+  if (un == 6 && contains((const char *)cred_user[c], 6, "refuse")) return 2;
+  cred_user_n[c] = (u32)un;
+  cred_pass_n[c] = (u32)pn;
+  login[c] = 1;
+  return 0;
+}
+
+#ifndef NOFILTER
+// filter writes the login frame, "LOGIN <user> <password>", ahead of the
+// first client bytes, and forgets the password.
+EXPORT("filter") u64 cfix_filter(u32 conn, u32 dir, const unsigned char *in, u32 n) {
+  u32 c = conn & 15;
+  begin(256u + n);
+  if (dir == 0 && login[c] == 1) {
+    char len = (char)(6u + cred_user_n[c] + 1u + cred_pass_n[c]);
+    put(&len, 1);
+    puts_("LOGIN ");
+    put((const char *)cred_user[c], cred_user_n[c]);
+    put(" ", 1);
+    put((const char *)cred_pass[c], cred_pass_n[c]);
+    for (u32 i = 0; i < sizeof(cred_pass[c]); i++) cred_pass[c][i] = 0;
+    login[c] = 2;
+  }
+  put((const char *)in, n);
+  return finish();
+}
+#endif
 #endif
 
 #ifdef FLUSHMASK

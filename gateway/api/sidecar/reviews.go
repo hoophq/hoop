@@ -1355,8 +1355,8 @@ func createSidecarReview(sidecar *models.Sidecar, listenerName, display, stateme
 // owners, else the stand-in reviewOwnerEmail.
 func sidecarReviewOwnerEmail(db *gorm.DB, sidecar *models.Sidecar) string {
 	if db != nil && sidecar != nil {
-		if emails, err := models.ListSidecarOwnerEmails(db, sidecar.OrgID, sidecar.ID); err == nil && len(emails) > 0 {
-			return emails[0]
+		if owner, err := sidecarFirstOwner(db, sidecar); err == nil && owner != "" {
+			return owner
 		}
 	}
 	return reviewOwnerEmail

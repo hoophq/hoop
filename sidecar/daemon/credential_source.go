@@ -4,7 +4,10 @@ import (
 	"context"
 	"crypto/x509"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/hoophq/hoop/sidecar/proxy"
@@ -12,10 +15,14 @@ import (
 )
 
 // The source vocabulary a pool entry may name. The built-in sources register
-// from sidecar/auth's init; spiffe, kerberos and envoy_sds from the nested
-// sidecar/identity modules, so a build without a module knows the name and
-// refuses the lane on the host (checkAuthEngine, checkCredentialSources),
-// while the control plane accepts it.
+// from sidecar/auth's init; spiffe, kerberos, envoy_sds and gcp_adc from the
+// nested sidecar/identity modules, so a build without a module knows the
+// name and refuses the lane on the host (checkAuthEngine,
+// checkCredentialSources), while the control plane accepts it.
+//
+// opa_decision reads no store: the lane's policy decision gives the value
+// beside the credential it names. command runs a program of the directory
+// the host names in CommandDirEnv.
 const (
 	SourceSecretFiles      = "secret_files"
 	SourceGCPImpersonation = "gcp_impersonation"
@@ -25,13 +32,37 @@ const (
 	SourceSPIFFE           = "spiffe"
 	SourceKerberos         = "kerberos"
 	SourceEnvoySDS         = "envoy_sds"
+	SourceOPADecision      = "opa_decision"
+	SourceCommand          = "command"
+	SourceGCPADC           = "gcp_adc"
 )
+
+// CommandDirEnv names the one directory the command source runs a program
+// from. The host sets it and no config key does: a served document cannot
+// run a program on a host that did not allow it.
+const CommandDirEnv = "HOOP_SIDECAR_COMMAND_DIR"
+
+// CommandDir is the directory CommandDirEnv names, cleaned. Only the
+// sidecar host can answer, so Config.Validate never calls it.
+func CommandDir() (string, error) {
+	dir := strings.TrimSpace(os.Getenv(CommandDirEnv))
+
+	switch {
+	case dir == "":
+		return "", fmt.Errorf("credential source %q runs a program from the directory the sidecar host names in %s, and the variable is not set",
+			SourceCommand, CommandDirEnv)
+	case !filepath.IsAbs(dir):
+		return "", fmt.Errorf("%s is %q, and the directory of credential source %q is an absolute path", CommandDirEnv, dir, SourceCommand)
+	}
+
+	return filepath.Clean(dir), nil
+}
 
 // KubernetesTokenFile is the pod's projected service account token, what a
 // source presents when it logs in as the pod.
 const KubernetesTokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 
-var knownCredentialSources = []string{SourceSecretFiles, SourceGCPImpersonation, SourceX509, SourceVault, SourceGCPSecretManager, SourceSPIFFE, SourceKerberos, SourceEnvoySDS}
+var knownCredentialSources = []string{SourceSecretFiles, SourceGCPImpersonation, SourceX509, SourceVault, SourceGCPSecretManager, SourceSPIFFE, SourceKerberos, SourceEnvoySDS, SourceOPADecision, SourceCommand, SourceGCPADC}
 
 // Credential is what a source materializes for one login: the relay's own
 // type, so a source fills what the driver presents upstream. A source fills
@@ -123,6 +154,12 @@ func (c *CredentialSourcesConfig) configured(name string) bool {
 		return c.Kerberos != nil
 	case SourceEnvoySDS:
 		return c.EnvoySDS != nil
+	case SourceOPADecision:
+		return c.OPADecision != nil
+	case SourceCommand:
+		return c.Command != nil
+	case SourceGCPADC:
+		return c.GCPADC != nil
 	}
 	return false
 }
@@ -136,8 +173,26 @@ func (c *CredentialSourcesConfig) validate() []string {
 	if c.SecretFiles != nil && c.SecretFiles.Dir == "" {
 		problems = append(problems, "credentials.secret_files.dir is required: the directory the user and password files are under")
 	}
-	if k := c.Kerberos; k != nil && k.Cache != "" && k.Keytab != "" {
-		problems = append(problems, "credentials.kerberos names both a cache and a keytab; keep one")
+	if k := c.Kerberos; k != nil {
+		if k.Cache != "" && k.Keytab != "" {
+			problems = append(problems, "credentials.kerberos names both a cache and a keytab; keep one")
+		}
+
+		// The source replaces the placeholder in cache alone.
+		for _, f := range []struct{ key, value string }{{"keytab", k.Keytab}, {"config", k.Config}} {
+			if IsPerPerson(f.value) {
+				problems = append(problems, fmt.Sprintf("credentials.kerberos.%s holds %s, which is replaced in credentials.kerberos.cache only",
+					f.key, PersonPlaceholder))
+			}
+		}
+	}
+	if a := c.GCPADC; a != nil {
+		switch {
+		case a.File == "":
+			problems = append(problems, "credentials.gcp_adc.file is required: the Application Default Credentials file on the sidecar host")
+		case IsPerPerson(a.File):
+			problems = append(problems, fmt.Sprintf("credentials.gcp_adc.file holds %s, which is not replaced there", PersonPlaceholder))
+		}
 	}
 	if v := c.Vault; v != nil {
 		for _, p := range v.Validate() {
@@ -170,19 +225,29 @@ func (c *Config) sourcesInUse() []string {
 }
 
 // checkCredentialSources refuses a configured source block, or a pool entry
-// naming one, that this build did not link. Run and Validate call it;
+// naming one, that this build did not link, and a command entry on a host
+// that names no directory for its programs. Run and Validate call it;
 // Config.Validate does not, because the control plane validates with the
-// same decoder and links no module.
+// same decoder, links no module and is not the host.
 func checkCredentialSources(cfg *Config) error {
+	inUse := cfg.sourcesInUse()
+
 	for _, name := range knownCredentialSources {
 		if _, ok := registeredCredentialSource(name); ok {
 			continue
 		}
-		if cfg.Credentials.configured(name) || slices.Contains(cfg.sourcesInUse(), name) {
+		if cfg.Credentials.configured(name) || slices.Contains(inUse, name) {
 			return fmt.Errorf("credential source %q is not linked into this build; "+
 				"use the hoop-inspect binary, which imports %s", name, sourceModuleFor(name))
 		}
 	}
+
+	if slices.Contains(inUse, SourceCommand) {
+		if _, err := CommandDir(); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -195,6 +260,8 @@ func sourceModuleFor(source string) string {
 		return "sidecar/identity/spiffe"
 	case SourceEnvoySDS:
 		return "sidecar/identity/sds"
+	case SourceGCPADC:
+		return "sidecar/identity/gcpadc"
 	}
 	return "sidecar/auth"
 }

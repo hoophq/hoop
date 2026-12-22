@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -76,6 +77,11 @@ type CodecPluginConfig struct {
 // a plug-in from claiming a shipped name, and what the control plane grants
 // by the `plugins` capability alone.
 var pluginProtocolName = regexp.MustCompile(`^x-[a-z0-9_-]+$`)
+
+// codecCapUpstreamCredential is the manifest capability of a module that
+// presents a lane's upstream credential (codec/wasm/abi/ABI.md). A lane
+// with a credentials pool needs it.
+const codecCapUpstreamCredential = "upstream_credential"
 
 // codecPluginFetchTimeout bounds one module download, the way the daemon
 // bounds a grpc descriptor fetch: a stall is a startup that never
@@ -350,6 +356,10 @@ func (c *Config) closeCodecPlugins() error {
 // codecPluginFor returns the loaded plug-in a listener runs, or an error for
 // a plug-in lane whose module is not loaded: a lane built without it would
 // bind a port and decode nothing.
+//
+// It also refuses a lane with a credentials pool on a module that cannot
+// present one: the lane would relay the client's own login and present
+// nothing. Only the host can tell, since only the host loads the module.
 func (c *Config) codecPluginFor(lc ListenerConfig) (CodecPlugin, error) {
 	if !isPluginLane(lc) {
 		return nil, nil
@@ -359,7 +369,33 @@ func (c *Config) codecPluginFor(lc ListenerConfig) (CodecPlugin, error) {
 		return nil, fmt.Errorf("protocol %q is a plug-in protocol and no loaded plug-in declares it; "+
 			"a lane cannot run without its module", lc.Protocol)
 	}
+	if lc.HasPool() && !c.codecPluginAnnounces(lc.Protocol, codecCapUpstreamCredential) {
+		return nil, fmt.Errorf("credentials needs a module that presents the upstream credential, and module %s "+
+			"(protocol %s) does not announce capability %q; remove the pool, or load a module that announces it",
+			c.codecPluginModule(lc.Protocol), lc.Protocol, codecCapUpstreamCredential)
+	}
 	return plugin, nil
+}
+
+// codecPluginAnnounces reports whether the loaded module of protocol names
+// capability in its manifest.
+func (c *Config) codecPluginAnnounces(protocol, capability string) bool {
+	for _, info := range c.codecPluginInfo {
+		if info.Protocol == protocol {
+			return slices.Contains(info.Capabilities, capability)
+		}
+	}
+	return false
+}
+
+// codecPluginModule is the module the `plugins` entry of protocol names.
+func (c *Config) codecPluginModule(protocol string) string {
+	for _, p := range c.Plugins {
+		if p.Protocol == protocol {
+			return p.Module
+		}
+	}
+	return "(no plugins entry)"
 }
 
 // codecPluginFactory is the lane's codec factory for a plug-in lane: one

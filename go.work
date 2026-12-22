@@ -15,6 +15,7 @@ use (
 	./sidecar/config/yaml
 	./sidecar/descriptors/gcs
 	./sidecar/ica
+	./sidecar/identity/gcpadc
 	./sidecar/identity/krb5
 	./sidecar/identity/sds
 	./sidecar/identity/spiffe

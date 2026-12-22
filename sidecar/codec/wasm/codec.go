@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/hoophq/hoop/sidecar/analyzer"
 	"github.com/hoophq/hoop/sidecar/inspect"
@@ -29,9 +30,18 @@ type codec struct {
 	// with the reason. A nil interface in its place would panic.
 	err error
 
-	mu     sync.Mutex
-	closed bool
+	// refused is set when the guest did not take the upstream credential.
+	// Decode and Filter then fail, so no byte leaves on the connection.
+	refused atomic.Bool
+
+	mu        sync.Mutex
+	closed    bool
+	presented bool
 }
+
+// errCredentialRefused is what Decode and Filter report after the guest
+// refused the upstream credential.
+var errCredentialRefused = errors.New("the plug-in did not take the upstream credential")
 
 // The capability wrappers. deny, filter and credential degrade in place
 // (a nil frame, the identity filter, ok=false), because the gate copes
@@ -87,6 +97,9 @@ func (c *codec) Decode(dir inspect.Direction, data []byte) ([]inspect.Statement,
 	if c.err != nil {
 		return nil, 0, c.fail(c.err)
 	}
+	if c.refused.Load() {
+		return nil, 0, c.fail(errCredentialRefused)
+	}
 	out, err := c.in.callInOut(c.conn, expDecode, data, uint64(c.conn), dirCode(dir))
 	if err != nil {
 		return nil, 0, c.fail(err)
@@ -133,7 +146,61 @@ func (c *codec) Filter(dir inspect.Direction, data []byte) ([]byte, error) {
 	if c.err != nil {
 		return nil, c.err
 	}
+	if c.refused.Load() {
+		return nil, errCredentialRefused
+	}
 	return c.in.callInOut(c.conn, expFilter, data, uint64(c.conn), dirCode(dir))
+}
+
+// PresentsUpstreamCredential reports the upstream_credential capability:
+// the guest presents the lane's upstream credential itself. With
+// UpstreamCredential it implements proxy.CredentialPresenter.
+func (c *codec) PresentsUpstreamCredential() bool {
+	return c.p.manifest.hasCapability(CapUpstream)
+}
+
+// UpstreamCredential hands the guest the user and the password of the
+// lane's upstream credential, through its `upstream_credential` export.
+// The relay calls it one time, after open and before the first Decode or
+// Filter. An error refuses the connection: the guest answered non-zero,
+// or the call failed.
+//
+// The secret is never logged, and no error holds it. The JSON that carried
+// it is zeroed, in this process and in guest memory, when the call ends.
+func (c *codec) UpstreamCredential(user, password string) error {
+	if !c.PresentsUpstreamCredential() {
+		return fmt.Errorf("%s: the module does not announce capability %q", c.p.name(), CapUpstream)
+	}
+	if c.err != nil {
+		return c.err
+	}
+
+	c.mu.Lock()
+	again := c.presented
+	c.presented = true
+	c.mu.Unlock()
+
+	if again {
+		return fmt.Errorf("%s: this connection has its upstream credential already", c.p.name())
+	}
+
+	payload, err := encodeUpstreamCredential(user, password)
+	if err != nil {
+		c.refused.Store(true)
+		return fmt.Errorf("%s: %w", c.p.name(), err)
+	}
+
+	res, err := c.in.callSecret(c.conn, expUpstream, payload, uint64(c.conn))
+	if err != nil {
+		c.refused.Store(true)
+		return err
+	}
+	if code := uint32(res[0]); code != 0 {
+		c.refused.Store(true)
+		return fmt.Errorf("%s: upstream_credential refused the connection (code %d)", c.p.name(), code)
+	}
+
+	return nil
 }
 
 // DenyFrame implements gate.DenyFramer. Nil when the manifest names no
