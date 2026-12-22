@@ -54,8 +54,16 @@ const (
 	editCookie = "hoop_sidecar_edit"
 	// editHostTimeout bounds each upstream dial of the host checks.
 	editHostTimeout = 2 * time.Second
-	// editMaxBody bounds a request body. A config file is kilobytes.
-	editMaxBody = 4 << 20
+	// editMaxText bounds the text the page sends. A config file is
+	// kilobytes.
+	editMaxText = 4 << 20
+	// editMaxBody bounds a request body: the text in JSON, where one byte
+	// can take six (\u001f), and the other fields.
+	editMaxBody = 6*editMaxText + 64<<10
+	// editSaveWait bounds how long a save waits for an earlier one, and
+	// how long the outcome route waits for a save that still runs: the
+	// page gives up at 30 s.
+	editSaveWait = 30 * time.Second
 )
 
 // editPage is the whole page: one HTML file with its style and script
@@ -68,8 +76,12 @@ var editPage []byte
 // SetupWith refuses it for a process with no config file, and for one that
 // connects to a control plane: the page edits a file the process reloads on
 // its own, as SIGHUP does, and under a plane SIGHUP does not reload the file.
-func WithConfigEditor(listen string) Option {
-	return func(o *setupOptions) { o.editListen = listen }
+//
+// parse checks a text as the loader checks the file: the config edit page
+// needs no temporary file, so a read-only root file system with a read-only
+// config folder still gets the check, the diff and the download.
+func WithConfigEditor(listen string, parse BytesLoader) Option {
+	return func(o *setupOptions) { o.editListen, o.editParse = listen, parse }
 }
 
 // checkEditable is that refusal. It runs before the handshake, so a start it
@@ -121,9 +133,14 @@ type editServer struct {
 	// cookie is the cookie's name: editCookie and the port.
 	cookie string
 
+	// parse checks a text: WithConfigEditor's BytesLoader.
+	parse BytesLoader
+
 	// saveMu serializes saves: two tabs that save at once must not both
 	// pass the compare against the file on disk.
 	saveMu sync.Mutex
+	// saves holds the outcome of each save by the id the page gave it.
+	saves editSaves
 }
 
 func newEditServer(cfg *Config, rl *reloader, log *slog.Logger) *editServer {
@@ -137,6 +154,7 @@ func newEditServer(cfg *Config, rl *reloader, log *slog.Logger) *editServer {
 		hostTimeout: editHostTimeout,
 		write:       writeFileAtomic,
 		cookie:      editCookie,
+		parse:       cfg.editParse,
 	}
 }
 
@@ -223,6 +241,7 @@ func (s *editServer) handler() http.Handler {
 	mux.HandleFunc("GET /api/file", s.file)
 	mux.HandleFunc("POST /api/check", s.checkRoute)
 	mux.HandleFunc("PUT /api/file", s.save)
+	mux.HandleFunc("POST /api/save-outcome", s.saveOutcome)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
@@ -354,14 +373,20 @@ func decodeEditBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
 		var big *http.MaxBytesError
 		if errors.As(err, &big) {
-			writeAdminJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
-				"error": fmt.Sprintf("the text is larger than %d MiB, the most this page takes", editMaxBody>>20)})
+			textTooLarge(w)
 			return false
 		}
 		writeAdminJSON(w, http.StatusBadRequest, map[string]any{"error": "the body is not the JSON this route takes: " + err.Error()})
 		return false
 	}
 	return true
+}
+
+// textTooLarge answers a text over editMaxText. A body over editMaxBody
+// holds one too: a smaller text never takes that much JSON.
+func textTooLarge(w http.ResponseWriter) {
+	writeAdminJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+		"error": fmt.Sprintf("the text is larger than %d MiB, the most this page takes", editMaxText>>20)})
 }
 
 // editProblem is the first thing that keeps a text from being saved. Line
@@ -405,6 +430,10 @@ func (s *editServer) checkRoute(w http.ResponseWriter, r *http.Request) {
 		Text string `json:"text"`
 	}
 	if !decodeEditBody(w, r, &in) {
+		return
+	}
+	if len(in.Text) > editMaxText {
+		textTooLarge(w)
 		return
 	}
 	writeAdminJSON(w, http.StatusOK, s.check(r.Context(), []byte(in.Text)))
@@ -462,31 +491,12 @@ func (s *editServer) check(ctx context.Context, text []byte) editCheck {
 // It returns the document whenever the text loads, with or without an
 // error from the checks after the load, so the host checks still run.
 func (s *editServer) validate(text []byte) (*Config, []LaneInfo, error) {
-	if s.cfg.load == nil {
-		return nil, nil, errors.New("this build retained no config loader, so the page cannot check a text")
+	if s.parse == nil {
+		return nil, nil, errors.New("this build gave the config edit page no config parser, so it cannot check a text")
 	}
-	// The loader takes a path, and the extension picks the parser. Paths
-	// in the file resolve against the process's working directory, not
-	// the file's folder, so a copy elsewhere checks the same.
-	pattern := "hoop-sidecar-edit-*" + filepath.Ext(s.path)
-	tmp, err := os.CreateTemp("", pattern)
-	if err != nil {
-		// A read-only root file system has no temporary folder; the config
-		// file's own folder may still take the copy for the moment of the
-		// check.
-		var ferr error
-		if tmp, ferr = os.CreateTemp(filepath.Dir(s.path), "."+pattern); ferr != nil {
-			return nil, nil, fmt.Errorf("the check needs a temporary file, and neither %s (TMPDIR) nor %s takes one: %s",
-				os.TempDir(), filepath.Dir(s.path), errCause(err))
-		}
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	_, werr := tmp.Write(text)
-	cerr := tmp.Close()
-	if err := errors.Join(werr, cerr); err != nil {
-		return nil, nil, fmt.Errorf("the check needs a temporary file: %s", errCause(err))
-	}
-	doc, err := s.cfg.load(tmp.Name())
+	// Paths in the file resolve against the process's working directory,
+	// not the file's folder, so the text checks as the file would.
+	doc, err := s.parse(s.path, text)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -733,14 +743,20 @@ func lineContaining(text []byte, s string) int {
 // editSave is PUT /api/file. Written says whether the file changed; every
 // other field says why not, or what the re-read concluded.
 type editSave struct {
-	Written bool         `json:"written"`
-	ETag    string       `json:"etag,omitempty"`
-	Summary string       `json:"summary,omitempty"`
-	Reload  *editReload  `json:"reload,omitempty"`
-	Problem *editProblem `json:"problem,omitempty"`
+	Written bool `json:"written"`
+	// Unchanged: the file already held the text, so nothing was written;
+	// the file was re-read as a save re-reads it.
+	Unchanged bool         `json:"unchanged,omitempty"`
+	ETag      string       `json:"etag,omitempty"`
+	Summary   string       `json:"summary,omitempty"`
+	Reload    *editReload  `json:"reload,omitempty"`
+	Problem   *editProblem `json:"problem,omitempty"`
 	// Stale: the file changed on disk after the page read it.
-	Stale bool   `json:"stale,omitempty"`
-	Error string `json:"error,omitempty"`
+	Stale bool `json:"stale,omitempty"`
+	// Abandoned: the page asked for this save's outcome before the save
+	// arrived, so the save was refused when it did.
+	Abandoned bool   `json:"abandoned,omitempty"`
+	Error     string `json:"error,omitempty"`
 	// Diff is what the save would have changed, for a person to apply
 	// where the file comes from.
 	Diff string `json:"diff,omitempty"`
@@ -753,63 +769,149 @@ type editReload struct {
 	Reason  string `json:"reason,omitempty"`
 }
 
-// save checks the text again, writes it in one rename and runs the re-read
-// SIGHUP runs. The reloader's lock is held from the compare to the end of
-// the re-read, so the file watcher cannot read the file between the write
-// and the re-read, and nobody can write it between the compare and the
-// rename through this process.
+// save is PUT /api/file. The page gives each save an id. A request with an
+// id this server has seen gets the first request's answer and runs nothing:
+// a browser sends a request again when a kept-alive connection closes
+// before the answer, and the copy must not meet a file its own first copy
+// wrote.
 func (s *editServer) save(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Text string `json:"text"`
-		ETag string `json:"etag"`
+		Text   string `json:"text"`
+		ETag   string `json:"etag"`
+		SaveID string `json:"save_id"`
 	}
 	if !decodeEditBody(w, r, &in) {
 		return
 	}
-	text := []byte(in.Text)
+	if len(in.Text) > editMaxText {
+		textTooLarge(w)
+		return
+	}
+	if in.SaveID == "" {
+		status, out := s.saveText(r.Context(), []byte(in.Text), in.ETag)
+		writeAdminJSON(w, status, out)
+		return
+	}
+	if !validSaveID(in.SaveID) {
+		writeAdminJSON(w, http.StatusBadRequest, editSave{Error: "save_id is 1 to 64 letters, digits, - or _"})
+		return
+	}
+	run, first := s.saves.begin(in.SaveID)
+	if first {
+		// The save runs to its end even when the client goes: its outcome
+		// is what the outcome route reports.
+		status, out := s.saveText(context.WithoutCancel(r.Context()), []byte(in.Text), in.ETag)
+		s.saves.finish(run, status, out)
+	}
+	if !wait(r.Context(), run.done) {
+		writeAdminJSON(w, http.StatusServiceUnavailable, editSave{Error: "an earlier copy of this save still runs"})
+		return
+	}
+	writeAdminJSON(w, run.status, run.answer)
+}
 
+// saveOutcome is POST /api/save-outcome: what became of a save whose answer
+// the page lost. It waits for a save that still runs. A save this server
+// never got is marked abandoned, and is refused if it arrives later, so
+// "not received" stays true.
+func (s *editServer) saveOutcome(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		SaveID string `json:"save_id"`
+	}
+	if !decodeEditBody(w, r, &in) {
+		return
+	}
+	if !validSaveID(in.SaveID) {
+		writeAdminJSON(w, http.StatusBadRequest, map[string]any{"error": "save_id is 1 to 64 letters, digits, - or _"})
+		return
+	}
+	run, seen := s.saves.abandon(in.SaveID)
+	if seen && !wait(r.Context(), run.done) {
+		writeAdminJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "the save still runs; ask again"})
+		return
+	}
+	if !seen || run.answer.Abandoned {
+		writeAdminJSON(w, http.StatusOK, map[string]any{"state": "not_received"})
+		return
+	}
+	writeAdminJSON(w, http.StatusOK, map[string]any{"state": "done", "status": run.status, "answer": run.answer})
+}
+
+// wait waits for done, at most editSaveWait, and not past ctx.
+func wait(ctx context.Context, done <-chan struct{}) bool {
+	if isClosed(done) {
+		return true
+	}
+	t := time.NewTimer(editSaveWait)
+	defer t.Stop()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+	case <-t.C:
+	}
+	return false
+}
+
+func isClosed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
+// saveText checks the text again, writes it in one rename and runs the
+// re-read SIGHUP runs. The reloader's lock is held from the compare to the
+// end of the re-read, so the file watcher cannot read the file between the
+// write and the re-read, and nobody can write it between the compare and
+// the rename through this process.
+func (s *editServer) saveText(ctx context.Context, text []byte, etag string) (int, editSave) {
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
 	// Outside the reloader's lock: the check can take seconds (it proves
 	// an analyzer credential), and the heartbeat and the file watcher must
 	// not wait on it.
-	chk := s.check(r.Context(), text)
+	chk := s.check(ctx, text)
 	if chk.Problem != nil {
-		writeAdminJSON(w, http.StatusUnprocessableEntity, editSave{Problem: chk.Problem})
-		return
+		return http.StatusUnprocessableEntity, editSave{Problem: chk.Problem}
 	}
 
 	rl := s.rl
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	if rl.planeOwned {
-		writeAdminJSON(w, http.StatusConflict, editSave{
-			Error: "the control plane owns this sidecar's configuration now; edit it in the web app"})
-		return
+		return http.StatusConflict, editSave{
+			Error: "the control plane owns this sidecar's configuration now; edit it in the web app"}
 	}
 	current, err := os.ReadFile(s.path)
 	if err != nil {
-		writeAdminJSON(w, http.StatusInternalServerError, editSave{Error: s.path + " cannot be read: " + errCause(err)})
-		return
+		return http.StatusInternalServerError, editSave{Error: s.path + " cannot be read: " + errCause(err)}
 	}
-	if etagOf(current) != in.ETag {
-		writeAdminJSON(w, http.StatusPreconditionFailed, editSave{
+	// The file holds the text already (another tab saved it, or a person
+	// typed it): there is nothing to overwrite, so the etag does not
+	// matter, and nothing is written.
+	unchanged := bytes.Equal(current, text)
+	if !unchanged && etagOf(current) != etag {
+		return http.StatusPreconditionFailed, editSave{
 			Stale: true,
 			Diff:  unifiedDiff(s.path+" (on disk)", s.path+" (this page)", current, text),
-		})
-		return
+		}
 	}
-	if err := s.write(s.path, text); err != nil {
-		s.log.Warn("the config edit page could not write the config file; nothing was written",
-			"path", s.path, "error", err)
-		writeAdminJSON(w, http.StatusConflict, editSave{
-			Error: err.Error(),
-			Diff:  unifiedDiff(s.path, s.path+" (edited)", current, text),
-		})
-		return
+	if unchanged {
+		s.log.Info("the config edit page found its text in the config file already; re-reading it", "path", s.path)
+	} else {
+		if err := s.write(s.path, text); err != nil {
+			s.log.Warn("the config edit page could not write the config file; nothing was written",
+				"path", s.path, "error", err)
+			return http.StatusConflict, editSave{
+				Error: err.Error(),
+				Diff:  unifiedDiff(s.path, s.path+" (edited)", current, text),
+			}
+		}
+		s.log.Info("the config edit page saved the config file; re-reading it", "path", s.path)
 	}
-
-	s.log.Info("the config edit page saved the config file; re-reading it", "path", s.path)
 	out := rl.forceReadFile(s.log)
 	if path := strings.TrimSpace(rl.licenseFile().Value); path != "" {
 		rl.pollLicense(s.log, true)
@@ -821,12 +923,13 @@ func (s *editServer) save(w http.ResponseWriter, r *http.Request) {
 	case reloadRetry:
 		reason = "the saved file did not load; the sidecar keeps the running config and reads the file again on its next check"
 	}
-	writeAdminJSON(w, http.StatusOK, editSave{
-		Written: true,
-		ETag:    etagOf(text),
-		Summary: chk.Summary,
-		Reload:  &editReload{Outcome: out.String(), Reason: reason},
-	})
+	return http.StatusOK, editSave{
+		Written:   !unchanged,
+		Unchanged: unchanged,
+		ETag:      etagOf(text),
+		Summary:   chk.Summary,
+		Reload:    &editReload{Outcome: out.String(), Reason: reason},
+	}
 }
 
 // writeFileAtomic replaces path with data in one rename: a reader, the file

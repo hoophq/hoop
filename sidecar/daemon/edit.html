@@ -166,50 +166,68 @@ function el(tag, cls, txt) {
   return n;
 }
 
-async function api(method, path, body) {
-  let res;
+// SAVE_WAIT is how long a save, or the question about a lost one, waits
+// for an answer. The sidecar waits as long for a save that still runs.
+const SAVE_WAIT = 30000;
+
+// api throws 'no answer' when the request got no answer, and 'timeout' when
+// wait ms passed first. json is false when the answer was not the sidecar's
+// JSON, such as a proxy's error page.
+async function api(method, path, body, wait) {
+  const ctl = new AbortController();
+  const t = wait ? setTimeout(() => ctl.abort(), wait) : 0;
+  const lostWhy = () => new Error(ctl.signal.aborted ? 'timeout' : 'no answer');
   try {
-    res = await fetch(path, {
-      method,
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      cache: 'no-store',
-    });
-  } catch (e) {
-    throw new Error('no answer');
+    let res;
+    try {
+      res = await fetch(path, {
+        method,
+        headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        cache: 'no-store',
+        signal: ctl.signal,
+      });
+    } catch (e) {
+      throw lostWhy();
+    }
+    if (res.status === 401) {
+      expired();
+      throw new Error('unauthorized');
+    }
+    const raw = await res.text().catch(() => { throw lostWhy(); });
+    try {
+      return { status: res.status, body: JSON.parse(raw), json: true };
+    } catch (e) {
+      return { status: res.status, body: { error: 'the sidecar answered HTTP ' + res.status + ' with no JSON' }, json: false };
+    }
+  } finally {
+    clearTimeout(t);
   }
-  if (res.status === 401) {
-    expired();
-    throw new Error('unauthorized');
-  }
-  let data;
-  try {
-    data = await res.json();
-  } catch (e) {
-    data = { error: 'the sidecar answered HTTP ' + res.status + ' with no JSON' };
-  }
-  return { status: res.status, body: data };
 }
 
 // lost is the request that got no answer: 'load', 'check' or 'save'. The
 // sidecar stopped, or the port-forward dropped. Null once a request is
-// answered again. A save with no answer may have landed, so the page reads
-// the file before it says either way.
+// answered again. A save with no answer may have landed: pending holds it,
+// and the page asks the sidecar what became of it, at once and on Try again.
 let lost = null;
-let lostSent = null;
+let pending = null;   // { id, text } of the save whose answer was lost
+let saving = false;   // a save is on its way
+const noAnswer = (err) => err && (err.message === 'no answer' || err.message === 'timeout');
+
 function failedOn(op) {
   return (err) => {
     if (err && err.message === 'unauthorized') return;
-    if (!err || err.message !== 'no answer') {
+    if (!noAnswer(err)) {
       show('bad', 'This page failed.', String(err && err.message || err), null, null, () => location.reload());
       return;
     }
-    // A save stays the open question until the file is read again.
+    // A save stays the open question until the sidecar says what became
+    // of it.
     if (lost !== 'save') lost = op;
     if (lost === 'save') {
-      show('bad', 'The sidecar did not answer the save, so this page cannot tell whether the file was written.',
-        'Check that the sidecar still runs with --edit. Try again reads the file on disk and says which.',
-        null, null, retry);
+      unknownSave(err.message === 'timeout'
+        ? 'The sidecar did not answer within ' + SAVE_WAIT / 1000 + ' s'
+        : 'The sidecar did not answer');
     } else {
       show('bad', 'The sidecar does not answer.',
         'Check that the sidecar still runs with --edit, then try again.', null, null, retry);
@@ -218,35 +236,51 @@ function failedOn(op) {
   };
 }
 
+function unknownSave(why) {
+  lost = 'save';
+  show('bad', why + ', so this page cannot tell whether the file was written.',
+    'Check that the sidecar still runs with --edit. Try again asks the sidecar what became of the save.',
+    null, null, retry);
+  update();
+}
+
 function retry() {
   if (lost === 'load' || !file) { location.reload(); return; }
-  if (lost === 'save') { resolveSave().catch(failedOn('save')); return; }
+  if (lost === 'save') { askAboutSave('Asking the sidecar what became of the save.'); return; }
   runCheck().catch(failedOn('check'));
 }
 
-// resolveSave reads the file after a save that got no answer. The text on
-// disk says what happened: this page's text, the text it read, or another.
+// askAboutSave runs resolveSave with title on screen. A save whose answer
+// was lost asks at once: the question often gets through where the answer
+// did not.
+function askAboutSave(title) {
+  lost = 'save';
+  show('warn', title, 'The sidecar waits up to ' + SAVE_WAIT / 1000 + ' s for a save that still runs.');
+  update();
+  resolveSave().catch(failedOn('save'));
+}
+
+// resolveSave asks the sidecar what became of the save whose answer was
+// lost. A save it never got stays refused, so "not saved" stays true.
 async function resolveSave() {
-  const res = await api('GET', '/api/file');
-  if (res.status !== 200) {
-    show('bad', 'Failed to read the config file.', res.body.error || '', null, null, retry);
+  const p = pending;
+  const res = await api('POST', '/api/save-outcome', { save_id: p.id }, SAVE_WAIT);
+  if (!res.json) {
+    unknownSave('The question about the save got HTTP ' + res.status + ', not the sidecar\'s answer');
     return;
   }
-  const disk = opened(res.body);
-  const sent = lostSent;
-  lost = null;
-  lostSent = null;
-  if (disk.text === sent) {
-    file = disk;
-    show('ok', 'Saved ' + file.path + '. The answer to the save was lost, and the file on disk holds your text.',
-      'The sidecar log says how the reload went.');
-  } else if (disk.etag === file.etag) {
-    show('warn', 'Not saved, nothing written. The file on disk is as this page read it.', 'Save writes your text.');
-  } else {
-    show('warn', 'Not saved by this page. The file changed on disk after this page read it.',
-      'Save shows what your text would change in the file on disk now.');
+  if (res.status !== 200) {
+    show('bad', 'The sidecar did not say what became of the save.', res.body.error || '', null, null, retry);
+    return;
   }
-  update();
+  pending = null;
+  lost = null;
+  if (res.body.state === 'done') {
+    showSaveAnswer(res.body.answer, p.text);
+  } else {
+    show('warn', 'Not saved, nothing written. The save never reached the sidecar.', 'Save sends your text again.');
+    update();
+  }
   runCheck().catch(failedOn('check'));
 }
 
@@ -364,7 +398,8 @@ function renderCheck() {
 }
 
 function update() {
-  save.disabled = !dirty() || !check || !!check.problem || check.text !== text.value || lost === 'save';
+  save.disabled = !dirty() || !check || !!check.problem || check.text !== text.value || lost === 'save' || saving;
+  save.textContent = saving ? 'Saving…' : 'Save and reload';
   $('dirty').textContent = dirty() ? 'Modified' : 'Saved';
   lines();
   renderCheck();
@@ -396,23 +431,51 @@ function schedule() {
   timer = setTimeout(() => runCheck().catch(failedOn('check')), 700);
 }
 
+function newSaveId() {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+// doSave sends the text with a new id. A save whose answer is lost, late or
+// not the sidecar's JSON may have landed: it waits in pending for Try again.
 async function doSave() {
-  save.disabled = true;
+  if (saving || pending) return;
   const sent = outgoing();
-  lostSent = sent;
-  const res = await api('PUT', '/api/file', { text: sent, etag: file.etag });
-  lost = null;
-  lostSent = null;
-  const b = res.body;
-  if (b.written) {
+  const id = newSaveId();
+  saving = true;
+  $('result').hidden = true;
+  update();
+  let res;
+  try {
+    res = await api('PUT', '/api/file', { text: sent, etag: file.etag, save_id: id }, SAVE_WAIT);
+  } catch (err) {
+    saving = false;
+    if (!noAnswer(err)) throw err;
+    pending = { id, text: sent };
+    askAboutSave((err.message === 'timeout' ? 'The sidecar did not answer the save within ' + SAVE_WAIT / 1000 + ' s'
+      : 'The sidecar did not answer the save') + '. Asking it what became of the save.');
+    return;
+  }
+  saving = false;
+  if (!res.json) {
+    pending = { id, text: sent };
+    askAboutSave('The save got HTTP ' + res.status + ', not the sidecar\'s answer. Asking the sidecar what became of the save.');
+    return;
+  }
+  showSaveAnswer(res.body, sent);
+}
+
+function showSaveAnswer(b, sent) {
+  if (b.written || b.unchanged) {
     file = opened({ path: file.path, name: file.name, version: file.version, text: sent, etag: b.etag });
+    const what = b.written ? 'Saved ' + file.path + '.' : file.path + ' already holds this text, so nothing was written.';
     const r = b.reload || {};
     if (r.outcome === 'applied' || r.outcome === 'unchanged') {
-      show('ok', 'Saved ' + file.path + '. The sidecar applied it.', b.summary || '');
+      show('ok', what + ' The sidecar applied it.', b.summary || '');
     } else if (r.outcome === 'restart') {
-      show('warn', 'Saved ' + file.path + '. Restart the sidecar to apply it.', r.reason || '');
+      show('warn', what + ' Restart the sidecar to apply it.', r.reason || '');
     } else {
-      show('bad', 'Saved ' + file.path + ', but the sidecar kept the running config.', r.reason || '');
+      show('bad', what + ' The sidecar kept the running config.', r.reason || '');
     }
   } else if (b.stale) {
     show('warn', 'Not saved, nothing written. The file changed on disk after this page read it.',

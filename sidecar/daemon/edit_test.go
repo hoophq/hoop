@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -28,6 +29,7 @@ func testEditServer(t *testing.T, raw string) (*editServer, string, string, *byt
 	t.Helper()
 	rl, path, buf := testFileReloader(t, raw)
 	ed := newEditServer(rl.running, rl, slog.New(slog.NewTextHandler(buf, nil)))
+	ed.parse = jsonText
 	token, err := newEditToken()
 	if err != nil {
 		t.Fatal(err)
@@ -40,6 +42,9 @@ func testEditServer(t *testing.T, raw string) (*editServer, string, string, *byt
 	}
 	return ed, path, token, buf
 }
+
+// jsonText is the BytesLoader of a JSON config file.
+func jsonText(_ string, data []byte) (*Config, error) { return LoadConfigBytes(data) }
 
 func sha256Sum(s string) [32]byte { return sha256.Sum256([]byte(s)) }
 
@@ -538,7 +543,7 @@ func TestConfigEditorOption(t *testing.T) {
 	if cfg.editListen != "" {
 		t.Errorf("editListen = %q without the option, want off", cfg.editListen)
 	}
-	cfg, _, err = SetupWith(path, LoadConfig, nil, WithConfigEditor(EditListenDefault))
+	cfg, _, err = SetupWith(path, LoadConfig, nil, WithConfigEditor(EditListenDefault, jsonText))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -579,7 +584,7 @@ func TestConfigEditorRefusesAPlaneBeforeTheHandshake(t *testing.T) {
 	t.Setenv(ControlPlaneURLEnv, srv.URL)
 	path := writeConfig(t, reloadBase)
 	_, _, err := SetupWith(path, LoadConfig, nil, WithControlPlaneToken("hsc_x"), WithoutBootRetry(),
-		WithConfigEditor(EditListenDefault))
+		WithConfigEditor(EditListenDefault, jsonText))
 	if err == nil || !strings.Contains(err.Error(), "the config edit page needs a sidecar that runs its config file on its own") {
 		t.Fatalf("err = %v, want the refusal", err)
 	}
@@ -712,33 +717,252 @@ func TestWriteFileAtomicRefusesAFileItCannotWrite(t *testing.T) {
 	}
 }
 
-// A text over the body limit is refused as too large, with a reason the
-// page shows as a problem, not as a check result.
+// The bound is on the text, not on its JSON: a text of quotes takes twice
+// its size in JSON and still checks.
 func TestEditCheckRefusesATextOverTheLimit(t *testing.T) {
 	ed, _, token, _ := testEditServer(t, reloadBase)
-	big := `{"text":"` + strings.Repeat("a", editMaxBody) + `"}`
+	big := `{"text":"` + strings.Repeat("a", editMaxText+1) + `"}`
 	rec := call(t, ed.handler(), "POST", "/api/check", big, bearer(token))
 	if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "larger than 4 MiB") {
 		t.Fatalf("POST /api/check = %d %s, want 413 and the reason", rec.Code, rec.Body)
 	}
+	rec = call(t, ed.handler(), "PUT", "/api/file", saveBody(t, strings.Repeat("a", editMaxText+1), "x"), bearer(token))
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("PUT /api/file = %d %s, want 413", rec.Code, rec.Body)
+	}
+	quotes := `{"text":"` + strings.Repeat(`\"`, 3<<20) + `"}`
+	rec = call(t, ed.handler(), "POST", "/api/check", quotes, bearer(token))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("a 3 MiB text in 6 MiB of JSON: POST /api/check = %d, want 200 (a check, not a size refusal)", rec.Code)
+	}
 }
 
-// With no temporary folder (a read-only root file system), the check copies
-// the text beside the config file and still runs.
-func TestEditCheckWithoutATemporaryFolder(t *testing.T) {
+// The check parses the text in memory: with no temporary folder and a
+// config folder nobody may write (a read-only root file system and a
+// ConfigMap), it still runs, and it leaves no file anywhere.
+func TestEditCheckWritesNoFile(t *testing.T) {
 	ed, path, _, _ := testEditServer(t, reloadBase)
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "absent"))
-	got := ed.check(context.Background(), []byte(reloadBase))
-	if got.Problem != nil {
-		t.Fatalf("problem = %+v, want the check to run", got.Problem)
-	}
-	entries, err := os.ReadDir(filepath.Dir(path))
+	dir := filepath.Dir(path)
+	before, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range entries {
-		if strings.Contains(e.Name(), "hoop-sidecar-edit-") {
-			t.Errorf("left %s beside the config file", e.Name())
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	got := ed.check(context.Background(), []byte(reloadBase))
+	if got.Problem != nil || !got.RanHost {
+		t.Fatalf("check = %+v, want it to run", got)
+	}
+	after, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(before) {
+		t.Errorf("the config folder held %d entries before the check and %d after", len(before), len(after))
+	}
+}
+
+// A start with the page and no parser is refused: the page could check
+// nothing.
+func TestConfigEditorNeedsAParser(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.json")
+	if err := os.WriteFile(path, []byte(reloadBase), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := SetupWith(path, LoadConfig, nil, WithConfigEditor(EditListenDefault, nil))
+	if err == nil || !strings.Contains(err.Error(), "no config parser") {
+		t.Fatalf("err = %v, want the refusal", err)
+	}
+}
+
+func saveWithID(t *testing.T, text, etag, id string) string {
+	t.Helper()
+	b, err := json.Marshal(map[string]string{"text": text, "etag": etag, "save_id": id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func outcome(t *testing.T, ed *editServer, token, id string) (state string, status int, answer editSave) {
+	t.Helper()
+	rec := call(t, ed.handler(), "POST", "/api/save-outcome", `{"save_id":"`+id+`"}`, bearer(token))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/save-outcome = %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		State  string   `json:"state"`
+		Status int      `json:"status"`
+		Answer editSave `json:"answer"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out.State, out.Status, out.Answer
+}
+
+// A browser sends a PUT again when the kept-alive connection closes before
+// the answer. The copy gets the first answer, and nothing runs twice: it
+// must not meet the file its first copy wrote and call it changed on disk.
+func TestEditSaveCopyGetsTheFirstAnswer(t *testing.T) {
+	ed, path, token, buf := testEditServer(t, reloadBase)
+	edited := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
+	body := saveWithID(t, edited, etagOf([]byte(reloadBase)), "s1")
+	first := call(t, ed.handler(), "PUT", "/api/file", body, bearer(token))
+	again := call(t, ed.handler(), "PUT", "/api/file", body, bearer(token))
+	if first.Code != http.StatusOK || again.Code != first.Code || again.Body.String() != first.Body.String() {
+		t.Fatalf("first = %d %s\nagain = %d %s\nwant the same 200", first.Code, first.Body, again.Code, again.Body)
+	}
+	if n := strings.Count(buf.String(), "saved the config file"); n != 1 || ed.rl.gen != 1 {
+		t.Errorf("saves logged = %d, generation = %d; want 1 and 1", n, ed.rl.gen)
+	}
+	if got := readFile(t, path); got != edited {
+		t.Errorf("file:\n%s\nwant the saved text", got)
+	}
+	state, status, answer := outcome(t, ed, token, "s1")
+	if state != "done" || status != http.StatusOK || !answer.Written {
+		t.Errorf("outcome = %s %d %+v, want done 200 written", state, status, answer)
+	}
+}
+
+// The page asks about a save whose answer it lost. A save the sidecar never
+// got is "not received", and it is refused if it arrives later, so the
+// answer stays true.
+func TestEditSaveOutcomeFencesASaveThatNeverArrived(t *testing.T) {
+	ed, path, token, _ := testEditServer(t, reloadBase)
+	if state, _, _ := outcome(t, ed, token, "late"); state != "not_received" {
+		t.Fatalf("outcome = %s, want not_received", state)
+	}
+	edited := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
+	rec := call(t, ed.handler(), "PUT", "/api/file", saveWithID(t, edited, etagOf([]byte(reloadBase)), "late"), bearer(token))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"abandoned":true`) {
+		t.Fatalf("late PUT = %d %s, want 409 abandoned", rec.Code, rec.Body)
+	}
+	if got := readFile(t, path); got != reloadBase {
+		t.Error("the late save was written")
+	}
+	if state, _, _ := outcome(t, ed, token, "late"); state != "not_received" {
+		t.Errorf("second outcome = %s, want not_received", state)
+	}
+}
+
+// The outcome of a save that still runs is its end, not the file before
+// it: the question waits for the save.
+func TestEditSaveOutcomeWaitsForARunningSave(t *testing.T) {
+	ed, path, token, _ := testEditServer(t, reloadBase)
+	entered, release := make(chan struct{}), make(chan struct{})
+	write := ed.write
+	ed.write = func(p string, b []byte) error {
+		close(entered)
+		<-release
+		return write(p, b)
+	}
+	edited := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
+	go call(t, ed.handler(), "PUT", "/api/file", saveWithID(t, edited, etagOf([]byte(reloadBase)), "slow"), bearer(token))
+	<-entered
+	type res struct {
+		state  string
+		answer editSave
+	}
+	got := make(chan res, 1)
+	go func() {
+		state, _, answer := outcome(t, ed, token, "slow")
+		got <- res{state, answer}
+	}()
+	select {
+	case r := <-got:
+		t.Fatalf("outcome answered %s before the save ended", r.state)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	r := <-got
+	if r.state != "done" || !r.answer.Written {
+		t.Fatalf("outcome = %s %+v, want done and written", r.state, r.answer)
+	}
+	if readFile(t, path) != edited {
+		t.Error("the file does not hold the save")
+	}
+}
+
+// A save of the text the file holds already writes nothing, whatever etag
+// it carries: there is nothing to overwrite. The file is re-read as a save
+// re-reads it.
+func TestEditSaveOfTheTextOnDiskIsNotStale(t *testing.T) {
+	ed, path, token, _ := testEditServer(t, reloadBase)
+	edited := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
+	if err := os.WriteFile(path, []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writes := 0
+	write := ed.write
+	ed.write = func(p string, b []byte) error { writes++; return write(p, b) }
+	rec := call(t, ed.handler(), "PUT", "/api/file", saveBody(t, edited, etagOf([]byte(reloadBase))), bearer(token))
+	var out editSave
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || out.Written || !out.Unchanged || out.ETag != etagOf([]byte(edited)) || out.Reload == nil {
+		t.Fatalf("save = %d %+v, want 200 unchanged with the etag and the re-read", rec.Code, out)
+	}
+	if writes != 0 {
+		t.Errorf("wrote the file %d times, want 0", writes)
+	}
+	if out.Reload.Outcome != "applied" {
+		t.Errorf("re-read = %+v, want applied: the file on disk held an edit the sidecar did not run", out.Reload)
+	}
+}
+
+// A save runs to its end when its client goes, so its outcome is known.
+func TestEditSaveRunsWhenTheClientGoes(t *testing.T) {
+	ed, path, token, _ := testEditServer(t, reloadBase)
+	edited := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest("PUT", "/api/file", strings.NewReader(saveWithID(t, edited, etagOf([]byte(reloadBase)), "gone"))).WithContext(ctx)
+	for k, v := range bearer(token) {
+		req.Header.Set(k, v)
+	}
+	ed.handler().ServeHTTP(httptest.NewRecorder(), req)
+	if readFile(t, path) != edited {
+		t.Fatal("the save stopped with its client")
+	}
+	if state, status, _ := outcome(t, ed, token, "gone"); state != "done" || status != http.StatusOK {
+		t.Errorf("outcome = %s %d, want done 200", state, status)
+	}
+}
+
+func TestEditSaveIDIsChecked(t *testing.T) {
+	ed, _, token, _ := testEditServer(t, reloadBase)
+	for _, id := range []string{strings.Repeat("a", 65), "a b", "a/b"} {
+		rec := call(t, ed.handler(), "PUT", "/api/file", saveWithID(t, reloadBase, "x", id), bearer(token))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("save_id %q: PUT = %d, want 400", id, rec.Code)
 		}
+	}
+}
+
+// The ledger keeps editSavesKept finished saves, and never drops one that
+// runs: its callers wait on it.
+func TestEditSavesKeepsABoundedLedger(t *testing.T) {
+	var e editSaves
+	running, _ := e.begin("running")
+	for i := 0; i < 3*editSavesKept; i++ {
+		run, first := e.begin(fmt.Sprint("s", i))
+		if !first {
+			t.Fatalf("s%d: not first", i)
+		}
+		e.finish(run, http.StatusOK, editSave{Written: true})
+	}
+	if len(e.byID) != editSavesKept || len(e.order) != editSavesKept {
+		t.Errorf("kept %d (order %d), want %d", len(e.byID), len(e.order), editSavesKept)
+	}
+	if got, first := e.begin("running"); first || got != running {
+		t.Error("dropped a save that runs")
+	}
+	if _, first := e.begin(fmt.Sprint("s", 3*editSavesKept-1)); first {
+		t.Error("dropped the newest save")
 	}
 }

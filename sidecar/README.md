@@ -298,9 +298,9 @@ constant time. The page trades it for an `HttpOnly`, `SameSite=Strict`
 cookie and drops it from the address bar. A request without the token or
 the cookie gets `401` and reads and writes nothing, on every route.
 
-While you type, the page runs the `--validate` check on the text (on a
-temporary copy in `TMPDIR`, or beside the config file when a read-only root
-file system has no `TMPDIR`) and the checks only this host can run: each TLS file (`trust.ca_file`,
+While you type, the page runs the `--validate` check on the text (in
+memory: it writes no temporary file) and the checks only this host can run:
+each TLS file (`trust.ca_file`,
 `upstream_tls` and `downstream_tls` files, `mysql_auth_key_file`) can be
 read, and each upstream accepts a TCP connection within 2 s. A TLS file
 that cannot be read is a problem, because the listener would fail at bind;
@@ -314,6 +314,13 @@ it, save refuses and shows the diff. If the file cannot be written (the
 process cannot write it, a read-only mount, a ConfigMap, a single-file bind
 mount that a rename cannot replace), save writes nothing, shows the diff and
 offers the new file as a download, to apply where the file comes from.
+
+Each save carries an id. When its answer is lost (a port-forward that
+drops, a proxy's `502`, no answer within 30 s), the page asks the sidecar
+what became of that save and shows the real outcome. The sidecar waits for
+a save that still runs, and refuses a save that arrives after the page
+asked, so "not saved" stays true. A browser that sends the save again gets
+the first answer, and nothing runs twice.
 
 The listener speaks plain HTTP. Keep it on loopback and reach it through
 `kubectl port-forward` or an SSH tunnel; any other address logs a warning.

@@ -72,6 +72,10 @@ var Version = "unknown"
 // github.com/hoophq/hoop/sidecar/config/yaml's Load, or nil for JSON only.
 type Loader func(path string) (*Config, error)
 
+// BytesLoader parses data as the Loader parses the file at path, without
+// reading path. The config edit page checks a text with it.
+type BytesLoader func(path string, data []byte) (*Config, error)
+
 // PluginBuilder constructs the detection plugin from a config's "pii"
 // section, the raw JSON of Config.PII.
 //
@@ -105,6 +109,7 @@ type setupOptions struct {
 	logWriter       io.Writer
 	onReady         func()
 	editListen      string
+	editParse       BytesLoader
 }
 
 // WithoutBootRetry makes a failed first handshake return at once, whatever
@@ -214,6 +219,9 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 	if o.editListen != "" {
 		// Refused here, before the handshake and before anything binds: a
 		// page that cannot edit what runs stops the start, not a log line.
+		if o.editParse == nil {
+			return nil, nil, errors.New("this build gave the config edit page no config parser, so it cannot check a text")
+		}
 		if err := checkEditable(path, local, o.planeURL); err != nil {
 			return nil, nil, err
 		}
@@ -260,7 +268,7 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 	cfg.logWriter = o.logWriter
 	cfg.onReady = o.onReady
 	cfg.configPath = path
-	cfg.editListen = o.editListen
+	cfg.editListen, cfg.editParse = o.editListen, o.editParse
 	setConfigFormat(cfg, path)
 	cfg.lic = resolveLicenseFor(cfg.cp, o.licenseFlag, cfg.License)
 	if cfg.lic.State() == license.StateInvalid {

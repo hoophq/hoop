@@ -804,7 +804,7 @@ func sidecarEditOption(cmd *cobra.Command) (daemon.Option, error) {
 		return nil, fmt.Errorf("--edit-listen %q is not a host:port, such as %s", sidecarEditListenFlag,
 			daemon.EditListenDefault)
 	}
-	return daemon.WithConfigEditor(sidecarEditListenFlag), nil
+	return daemon.WithConfigEditor(sidecarEditListenFlag, configyaml.LoadBytes), nil
 }
 
 // sidecarLoginRun is what decides whether a run logs in.
