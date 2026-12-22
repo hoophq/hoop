@@ -1,8 +1,9 @@
 import { Box, Group, SimpleGrid, Stack, Text, Title, useMantineTheme } from '@mantine/core';
 import Badge from '@/components/Badge';
 import Code from '@/components/Code';
+import DarkScope from '@/components/DarkScope';
 import Table from '@/components/Table';
-import { theme as ownTheme, HOOP_TOKENS, LIGHT_TOKENS, TOKEN_GROUPS } from '@/theme';
+import { theme as ownTheme, DARK_TOKENS, HOOP_TOKENS, LIGHT_TOKENS, TOKEN_GROUPS } from '@/theme';
 import GrayScale from './GrayScale';
 import { Section, SubSection, Swatch } from './parts';
 import { useComputed } from './parts/helpers';
@@ -144,6 +145,11 @@ function RoleTokens() {
           </SubSection>
         );
       })}
+      <SubSection title="Dark scope" description="DARK_TOKENS: the values inside a DarkScope (components/DarkScope).">
+        <DarkScope dark p="md" bg="var(--hoop-surface-raised)">
+          <TokenRows tokens={DARK_TOKENS} />
+        </DarkScope>
+      </SubSection>
     </Section>
   );
 }

@@ -1,0 +1,11 @@
+.section {
+  padding: var(--mantine-spacing-xsAlt);
+}
+
+.chevron[data-expanded] {
+  transform: rotate(90deg);
+}
+
+.progress {
+  border-bottom: 1px solid var(--hoop-border-subtle);
+}
