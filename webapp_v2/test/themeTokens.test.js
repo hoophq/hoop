@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { theme, cssVariablesResolver, HOOP_TOKENS, LIGHT_TOKENS, TOKEN_GROUPS } from '@/theme'
+import { theme, cssVariablesResolver, DARK_TOKENS, HOOP_TOKENS, LIGHT_TOKENS, TOKEN_GROUPS } from '@/theme'
 
 // theme.js is the one source of the visual system, and the design-system pages
 // (`npm run design`) render from it.
@@ -25,7 +25,7 @@ describe('cssVariablesResolver', () => {
 })
 
 describe('role tokens', () => {
-  it.each(Object.entries({ ...HOOP_TOKENS, ...LIGHT_TOKENS }))('%s has a known group and a note', (_, token) => {
+  it.each([...Object.entries({ ...HOOP_TOKENS, ...LIGHT_TOKENS }), ...Object.entries(DARK_TOKENS)])('%s has a known group and a note', (_, token) => {
     expect(Object.keys(TOKEN_GROUPS)).toContain(token.group)
     expect(token.note.trim()).not.toBe('')
   })

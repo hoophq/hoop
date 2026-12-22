@@ -3,7 +3,7 @@ import api from './api'
 export const runbooksService = {
   // { file_name, connection_name, repository?, parameters, correlation_id?,
   //   jira_fields?, cmdb_fields? } → { session_id, has_review, ... }
-  exec: (payload) => api.post('/runbooks/exec', payload),
+  exec: (payload, config) => api.post('/runbooks/exec', payload, config),
   // { repositories: [{ repository, commit, items: [{ name, ... }] }], errors: [] }
   list: (connectionName) =>
     api.get('/runbooks', {
