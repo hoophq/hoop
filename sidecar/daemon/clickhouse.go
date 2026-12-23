@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	codecclickhouse "github.com/hoophq/hoop/sidecar/codec/clickhouse"
+	codechttp "github.com/hoophq/hoop/sidecar/codec/http"
 	"github.com/hoophq/hoop/sidecar/inspect"
 )
 
@@ -63,20 +64,23 @@ func clickhouseCodecFactory(proto inspect.Protocol, cfg *ClickHouseCodecConfig, 
 // loaded set, and the caller proved the lane's module is in it
 // (Config.codecPluginFor).
 func laneCodecFactory(lc ListenerConfig, plugins map[inspect.Protocol]CodecPlugin) func() inspect.Codec {
-	return authCodecFactory(lc, plugins, nil)
+	return authCodecFactory(lc, plugins, nil, nil)
 }
 
 // authCodecFactory is laneCodecFactory for a lane that may terminate its
 // login: auth reaches the http and clickhouse codecs, which swap the
 // credential themselves; the relay's drivers take it from proxy.Config.
-func authCodecFactory(lc ListenerConfig, plugins map[inspect.Protocol]CodecPlugin, auth LaneAuth) func() inspect.Codec {
+// replay is ListenerConfig.replayOptions; without it, a lane that checks
+// queries with a dry run refuses them.
+func authCodecFactory(lc ListenerConfig, plugins map[inspect.Protocol]CodecPlugin, auth LaneAuth,
+	replay *codechttp.ReplayOptions) func() inspect.Codec {
 	proto := inspect.Protocol(lc.Protocol)
 	if plugin, ok := plugins[proto]; ok && isPluginLane(lc) {
 		return codecPluginFactory(plugin, lc.Plugin)
 	}
 	if proto == inspect.HTTP {
 		return newHTTPCodec(lc.HTTP, lc.credentialHeader(), lc.authenticatesCaller(), analyzerHolds(lc.Analyzer), lc.origin(), auth,
-			poolHeaders(lc))
+			poolHeaders(lc), replay)
 	}
 	return clickhouseCodecFactory(proto, lc.ClickHouse, auth, lc.PassthroughUsers)
 }

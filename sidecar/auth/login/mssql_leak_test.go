@@ -3,6 +3,7 @@ package login
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -216,6 +217,7 @@ func TestAnMSSQLLoginLeaksNoPassword(t *testing.T) {
 			sink := audit.NewMemorySink(64)
 			addr := startLeakRelay(t, proxy.Config{
 				Upstream:        upstream,
+				UpstreamTLS:     &tls.Config{InsecureSkipVerify: true},
 				Protocol:        inspect.MSSQL,
 				Connection:      "erp",
 				Audit:           sink,

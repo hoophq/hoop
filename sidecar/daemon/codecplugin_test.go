@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -409,19 +410,131 @@ func TestAPooledPluginLaneNeedsAModuleThatPresentsTheCredential(t *testing.T) {
 	}
 }
 
-// A plug-in presents a user and a password. A source that gives a
-// certificate or a Kerberos initiator is refused when the config is checked,
-// not at each connection.
-func TestAPluginLaneRefusesASourceWithNoPassword(t *testing.T) {
-	const pool = `, "credentials": {"pool": [{"name": "cert", "source": "x509", "cert_file": "/c.crt", "key_file": "/c.key"}],
-        "select": {"rules": [{"credential": "cert"}]}}`
+// The relay offers a certificate when it dials, so a plug-in lane with one
+// in its pool originates TLS and names no other client certificate.
+func TestAPluginLaneTakesACertificateUnderUpstreamTLS(t *testing.T) {
+	const x509 = `{"name": "a", "source": "x509", "cert_file": "/c.crt", "key_file": "/c.key"}`
+	const spiffe = `{"name": "a", "source": "spiffe", "spiffe_id": "spiffe://acme.com/app"}`
+	const kerberos = `{"name": "a", "source": "kerberos", "principal": "{person}"}`
 
-	module, _ := writeModule(t, "wasm")
-	doc := strings.Replace(pluginLaneConfig(module, "", pool), `{`, `{"credentials": {"x509": {}},`, 1)
+	const noTLS = "a certificate is offered in the upstream TLS handshake; set upstream_tls"
 
-	err := CheckConfigBytes([]byte(doc))
-	if err == nil || !strings.Contains(err.Error(), "a plug-in listener presents a user and a password only, and source x509 gives neither") {
-		t.Fatalf("CheckConfigBytes = %v; want the x509 entry refused on a plug-in listener", err)
+	for _, tc := range []struct{ name, entry, tls, want string }{
+		{"x509", x509, `, "upstream_tls": {}`, ""},
+		{"spiffe", spiffe, `, "upstream_tls": {}`, ""},
+		{"x509 with no TLS", x509, "", noTLS},
+		{"spiffe with no TLS", spiffe, "", noTLS},
+		{"x509 beside a client certificate", x509, `, "upstream_tls": {"cert_file": "/l.crt", "key_file": "/l.key"}`,
+			"upstream_tls.cert_file and this credential both name the client certificate; keep one"},
+		{"kerberos needs no TLS", kerberos, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lane := tc.tls + `, "credentials": {"pool": [` + tc.entry + `], "select": {"rules": [{"credential": "a"}]}}`
+			doc := strings.Replace(pluginLaneConfig("a.wasm", "", lane), `{`,
+				`{"credentials": {"x509": {}, "spiffe": {}, "kerberos": {"keytab": "/k"}},`, 1)
+
+			err := CheckConfigBytes([]byte(doc))
+
+			switch {
+			case tc.want == "" && err != nil:
+				t.Fatalf("refused: %v", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Fatalf("CheckConfigBytes = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// Each entry of a pool needs the capability that presents it, and a
+// certificate needs none: the relay offers it. Every entry is checked, not
+// the first alone.
+func TestAPluginModuleNeedsTheCapabilityOfEachEntry(t *testing.T) {
+	password := CredentialEntry{Name: "pw", Source: SourceSecretFiles, User: "app", PasswordFile: "pw"}
+	cert := CredentialEntry{Name: "tls", Source: SourceX509}
+	svid := CredentialEntry{Name: "svid", Source: SourceSPIFFE}
+	krb := CredentialEntry{Name: "krb", Source: SourceKerberos}
+	sdsCert := CredentialEntry{Name: "sds", Source: SourceEnvoySDS, Secret: "tls"}
+	sdsPassword := CredentialEntry{Name: "sds", Source: SourceEnvoySDS, Secret: "db", User: "app"}
+
+	for _, tc := range []struct {
+		name  string
+		caps  []string
+		pool  []CredentialEntry
+		lacks string
+	}{
+		{"certificates, no capability", nil, []CredentialEntry{cert, svid, sdsCert}, ""},
+		{"kerberos, no capability", nil, []CredentialEntry{krb}, codecCapUpstreamGSS},
+		{"kerberos on a password module", []string{codecCapUpstreamCredential}, []CredentialEntry{krb}, codecCapUpstreamGSS},
+		{"kerberos", []string{codecCapUpstreamGSS}, []CredentialEntry{krb}, ""},
+		{"a password on a kerberos module", []string{codecCapUpstreamGSS}, []CredentialEntry{password}, codecCapUpstreamCredential},
+		{"a password after a certificate", nil, []CredentialEntry{cert, password}, codecCapUpstreamCredential},
+		{"an sds secret with a user", nil, []CredentialEntry{sdsPassword}, codecCapUpstreamCredential},
+		{"all three", []string{codecCapUpstreamCredential, codecCapUpstreamGSS}, []CredentialEntry{cert, password, krb}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plugin := &fakeCodecPlugin{protocol: "x-acme"}
+			cfg := &Config{
+				Plugins:         []CodecPluginConfig{{Protocol: "x-acme", Module: "a.wasm"}},
+				codecPlugins:    map[inspect.Protocol]CodecPlugin{"x-acme": plugin},
+				codecPluginInfo: []CodecPluginInfo{{Protocol: "x-acme", Capabilities: tc.caps}},
+			}
+
+			_, err := cfg.codecPluginFor(ListenerConfig{Protocol: "x-acme", Credentials: &CredentialsConfig{Pool: tc.pool}})
+
+			if tc.lacks == "" {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+
+				return
+			}
+
+			want := `module a.wasm (protocol x-acme) does not announce capability "` + tc.lacks + `"`
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("codecPluginFor = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
+// A released build refuses a certificate and a Kerberos credential on a
+// plug-in listener, so the plane holds such a lane back from it.
+func TestAPluginCertificateOrKerberosPoolNeedsTheCapability(t *testing.T) {
+	current := Handshake{Capabilities: append(SidecarCapabilities(),
+		"credentials.x509", "credentials.spiffe", "credentials.kerberos", "credentials.secret_files")}
+
+	old := Handshake{Capabilities: slices.DeleteFunc(slices.Clone(current.Capabilities),
+		func(c string) bool { return c == CapabilityPluginCredentials })}
+
+	for source, needs := range map[string]bool{
+		SourceX509: true, SourceSPIFFE: true, SourceKerberos: true, SourceSecretFiles: false,
+	} {
+		t.Run(source, func(t *testing.T) {
+			lane := ListenerConfig{Name: "acme", Protocol: "x-acme", Listen: ":1", Upstream: "h:1",
+				Credentials: &CredentialsConfig{Pool: []CredentialEntry{{Name: "a", Source: source}}}}
+			cfg := Config{Listeners: []ListenerConfig{lane}}
+
+			if err := CheckServable(cfg, current); err != nil {
+				t.Errorf("this build was refused: %v", err)
+			}
+
+			err := CheckServable(cfg, old)
+
+			switch {
+			case !needs && err != nil:
+				t.Errorf("an older build was refused a password: %v", err)
+			case needs && (err == nil || !strings.Contains(err.Error(),
+				`listener "acme" draws a certificate or a Kerberos credential on a plug-in listener`)):
+				t.Errorf("an older build was served it: %v", err)
+			}
+		})
+	}
+
+	// The same source on a shipped protocol needs no new capability.
+	pg := Config{Listeners: []ListenerConfig{{Name: "pg", Protocol: "postgres", Listen: ":1", Upstream: "h:1",
+		Credentials: &CredentialsConfig{Pool: []CredentialEntry{{Name: "a", Source: SourceX509}}}}}}
+	if err := CheckServable(pg, old); err != nil {
+		t.Errorf("a postgres certificate was refused to an older build: %v", err)
 	}
 }
 

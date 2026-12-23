@@ -280,27 +280,30 @@ func validateEntryHeader(l ListenerConfig, e CredentialEntry, where string) []st
 	return problems
 }
 
-// validateHTTPCertificate checks that an http lane can offer a certificate
-// credential: the lane originates TLS, and names no client certificate of
-// its own. where names the entry.
-func validateHTTPCertificate(l ListenerConfig, where string) []string {
-	if p := httpCertificateProblem(l); p != "" {
+// validateDialCertificate checks that an http or plug-in lane can offer a
+// certificate credential when it dials: the lane originates TLS, and names
+// no client certificate of its own. where names the entry.
+func validateDialCertificate(l ListenerConfig, where string) []string {
+	if p := dialCertificateProblem(l); p != "" {
 		return []string{where + ": " + p}
 	}
 
 	return nil
 }
 
-// httpCertificateProblem says why an http lane cannot offer a certificate
-// credential; "" when it can, and on any other protocol.
-func httpCertificateProblem(l ListenerConfig) string {
-	if inspect.Protocol(l.Protocol) != inspect.HTTP {
+// dialCertificateProblem says why an http or plug-in lane cannot offer a
+// certificate credential; "" when it can, and on any other protocol, whose
+// login driver offers it.
+func dialCertificateProblem(l ListenerConfig) string {
+	if inspect.Protocol(l.Protocol) != inspect.HTTP && !isPluginLane(l) {
 		return ""
 	}
 
 	t := l.upstreamTLS()
 
 	switch {
+	case t == nil && isPluginLane(l):
+		return "a certificate is offered in the upstream TLS handshake; set upstream_tls"
 	case t == nil:
 		return "a certificate is offered in the upstream TLS handshake; set upstream_tls, or an https upstream URL"
 	case t.CertFile != "" || t.KeyFile != "":
@@ -317,5 +320,17 @@ func (l ListenerConfig) CertificateProblem() string {
 		return fmt.Sprintf("a certificate is offered per connection, and a %s listener swaps the credential per request", l.Protocol)
 	}
 
-	return httpCertificateProblem(l)
+	return dialCertificateProblem(l)
+}
+
+// poolHoldsCertificate reports a pool with an entry that is a client
+// certificate, or can be one: only the secret tells on envoy_sds.
+func (l ListenerConfig) poolHoldsCertificate() bool {
+	if !l.HasPool() {
+		return false
+	}
+
+	return slices.ContainsFunc(l.Credentials.Pool, func(e CredentialEntry) bool {
+		return e.Source == SourceX509 || e.Source == SourceSPIFFE || e.Source == SourceEnvoySDS
+	})
 }

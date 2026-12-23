@@ -37,6 +37,22 @@ type codec struct {
 	mu        sync.Mutex
 	closed    bool
 	presented bool
+	// gssErr is the failure of a step of the Kerberos exchange. Decode and
+	// Filter report it, so nothing leaves on the connection whatever the
+	// guest does with the error it was given.
+	gssErr error
+}
+
+// blocked is why no byte may leave on this connection; nil when it may.
+func (c *codec) blocked() error {
+	if c.refused.Load() {
+		return errCredentialRefused
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	return c.gssErr
 }
 
 // errCredentialRefused is what Decode and Filter report after the guest
@@ -97,11 +113,14 @@ func (c *codec) Decode(dir inspect.Direction, data []byte) ([]inspect.Statement,
 	if c.err != nil {
 		return nil, 0, c.fail(c.err)
 	}
-	if c.refused.Load() {
-		return nil, 0, c.fail(errCredentialRefused)
+	if err := c.blocked(); err != nil {
+		return nil, 0, c.fail(err)
 	}
 	out, err := c.in.callInOut(c.conn, expDecode, data, uint64(c.conn), dirCode(dir))
 	if err != nil {
+		return nil, 0, c.fail(err)
+	}
+	if err := c.blocked(); err != nil {
 		return nil, 0, c.fail(err)
 	}
 	if len(out) == 0 {
@@ -146,10 +165,17 @@ func (c *codec) Filter(dir inspect.Direction, data []byte) ([]byte, error) {
 	if c.err != nil {
 		return nil, c.err
 	}
-	if c.refused.Load() {
-		return nil, errCredentialRefused
+	if err := c.blocked(); err != nil {
+		return nil, err
 	}
-	return c.in.callInOut(c.conn, expFilter, data, uint64(c.conn), dirCode(dir))
+	out, err := c.in.callInOut(c.conn, expFilter, data, uint64(c.conn), dirCode(dir))
+	if err != nil {
+		return nil, err
+	}
+	if err := c.blocked(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // PresentsUpstreamCredential reports the upstream_credential capability:
@@ -175,13 +201,8 @@ func (c *codec) UpstreamCredential(user, password string) error {
 		return c.err
 	}
 
-	c.mu.Lock()
-	again := c.presented
-	c.presented = true
-	c.mu.Unlock()
-
-	if again {
-		return fmt.Errorf("%s: this connection has its upstream credential already", c.p.name())
+	if err := c.takeCredentialOnce(); err != nil {
+		return err
 	}
 
 	payload, err := encodeUpstreamCredential(user, password)
@@ -201,6 +222,82 @@ func (c *codec) UpstreamCredential(user, password string) error {
 	}
 
 	return nil
+}
+
+// takeCredentialOnce refuses a second upstream credential, of either kind.
+func (c *codec) takeCredentialOnce() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.presented {
+		return fmt.Errorf("%s: this connection has its upstream credential already", c.p.name())
+	}
+	c.presented = true
+
+	return nil
+}
+
+// PresentsUpstreamGSS reports the upstream_gss capability: the guest
+// carries the tokens of a Kerberos login. With GSSService and UpstreamGSS
+// it implements proxy.GSSPresenter.
+func (c *codec) PresentsUpstreamGSS() bool {
+	return c.p.manifest.hasCapability(CapUpstreamGSS)
+}
+
+// GSSService is the manifest's gss_service.
+func (c *codec) GSSService() string { return c.p.manifest.GSSService }
+
+// UpstreamGSS hands the guest the user and the first token of a Kerberos
+// login, through its `upstream_gss` export, and gives its gss_step import
+// step for the server's tokens. The relay calls it one time, under the
+// rules of UpstreamCredential. A step that fails ends the connection.
+func (c *codec) UpstreamGSS(user string, token []byte, step func([]byte) ([]byte, bool, error)) error {
+	if !c.PresentsUpstreamGSS() {
+		return fmt.Errorf("%s: the module does not announce capability %q", c.p.name(), CapUpstreamGSS)
+	}
+	if c.err != nil {
+		return c.err
+	}
+	if err := c.takeCredentialOnce(); err != nil {
+		return err
+	}
+
+	if err := c.startGSS(user, token, step); err != nil {
+		c.refused.Store(true)
+		c.in.setGSS(c.conn, nil)
+
+		return err
+	}
+
+	return nil
+}
+
+func (c *codec) startGSS(user string, token []byte, step gssStepFunc) error {
+	payload, err := encodeUpstreamGSS(user, token)
+	if err != nil {
+		return fmt.Errorf("%s: %w", c.p.name(), err)
+	}
+
+	c.in.setGSS(c.conn, func(in []byte) ([]byte, bool, error) {
+		next, done, err := step(in)
+		if err != nil {
+			c.mu.Lock()
+			c.gssErr = fmt.Errorf("%s: the Kerberos login failed: %w", c.p.name(), err)
+			c.mu.Unlock()
+		}
+
+		return next, done, err
+	})
+
+	res, err := c.in.callSecret(c.conn, expUpstreamGSS, payload, uint64(c.conn))
+	if err != nil {
+		return err
+	}
+	if code := uint32(res[0]); code != 0 {
+		return fmt.Errorf("%s: upstream_gss refused the connection (code %d)", c.p.name(), code)
+	}
+
+	return c.blocked()
 }
 
 // DenyFrame implements gate.DenyFramer. Nil when the manifest names no
@@ -325,6 +422,7 @@ func (c *codec) Close() error {
 	if c.err == nil && c.p.shape.exports[expClose] {
 		_, err = c.in.call(c.conn, expClose, uint64(c.conn))
 	}
+	c.in.setGSS(c.conn, nil)
 	if c.owned {
 		c.in.close()
 	}

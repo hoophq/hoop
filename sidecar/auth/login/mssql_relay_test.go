@@ -2,6 +2,7 @@ package login
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"io"
 	"log/slog"
@@ -31,6 +32,10 @@ func startMSSQLRelay(t *testing.T, upstream string, sink audit.Sink, cfg proxy.C
 	cfg.Connection = "erp"
 	cfg.Audit = sink
 	cfg.RequestIdentity = proxy.LoginIdentity{}
+	if cfg.SelectCredential != nil {
+		// The fake server is self-signed.
+		cfg.UpstreamTLS = &tls.Config{InsecureSkipVerify: true}
+	}
 	cfg.Logger = slog.New(slog.DiscardHandler)
 
 	srv, err := proxy.NewServer(cfg)

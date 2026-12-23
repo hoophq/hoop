@@ -99,3 +99,46 @@ pub fn base64(bytes: &[u8]) -> String {
     }
     out
 }
+
+/// The inverse of `base64`. `None` for text that is not standard base64
+/// with padding.
+pub fn from_base64(text: &str) -> Option<Vec<u8>> {
+    let text = text.as_bytes();
+    if text.len() % 4 != 0 {
+        return None;
+    }
+
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let last = text.len() / 4;
+    for (i, chunk) in text.chunks(4).enumerate() {
+        let pad = chunk.iter().rev().take_while(|c| **c == b'=').count();
+        if pad > 2 || (pad > 0 && i + 1 != last) {
+            return None;
+        }
+
+        let mut n = 0u32;
+        for c in &chunk[..4 - pad] {
+            n = (n << 6) | sextet(*c)?;
+        }
+        n <<= 6 * pad;
+
+        // Bits the padding drops must be zero.
+        if n & ((1 << (8 * pad)) - 1) != 0 {
+            return None;
+        }
+        out.extend_from_slice(&n.to_be_bytes()[1..4 - pad]);
+    }
+    Some(out)
+}
+
+fn sextet(c: u8) -> Option<u32> {
+    let n = match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' => 62,
+        b'/' => 63,
+        _ => return None,
+    };
+    Some(u32::from(n))
+}

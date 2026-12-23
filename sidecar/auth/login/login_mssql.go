@@ -306,29 +306,34 @@ func mssqlReadLogin7(first, rest io.Reader) ([]byte, error) {
 }
 
 // mssqlUpstreamTLS runs the TLS handshake inside PRELOGIN packets toward
-// the upstream and returns the conn the session continues on. Without a
-// lane config the server certificate is not verified: TDS forces the
-// handshake whether or not the operator trusts anything, as every driver
-// under Encrypt=false does.
+// the upstream and returns the conn the session continues on. The server
+// certificate is verified for the host of addr. Without a lane config the
+// host trust store verifies it: LOGIN7 carries the credential, so only
+// insecure_skip_verify sends it to a server nobody vouches for.
 func mssqlUpstreamTLS(ctx context.Context, up net.Conn, lane *tls.Config, addr string) (*tls.Conn, error) {
-	var cfg *tls.Config
-	if lane == nil {
-		cfg = &tls.Config{InsecureSkipVerify: true}
-	} else {
+	cfg := &tls.Config{}
+	if lane != nil {
 		cfg = lane.Clone()
-		if cfg.ServerName == "" && !cfg.InsecureSkipVerify {
-			host, _, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, fmt.Errorf("mssql login: upstream address %q: %w", addr, err)
-			}
-			cfg.ServerName = host
+	}
+
+	if cfg.ServerName == "" && !cfg.InsecureSkipVerify {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("mssql login: upstream address %q: %w", addr, err)
 		}
+		cfg.ServerName = host
 	}
 	// SQL Server expects one TLS record per TDS packet.
 	cfg.DynamicRecordSizingDisabled = true
 	framed := mssqlauth.NewFramedConn(up)
 	tc := tls.Client(framed, cfg)
 	if err := tc.HandshakeContext(ctx); err != nil {
+		var untrusted *tls.CertificateVerificationError
+		if errors.As(err, &untrusted) {
+			return nil, fmt.Errorf("mssql login: the upstream certificate is not trusted: %w; "+
+				"name its CA in upstream_tls.ca_file or trust.ca_file, or set upstream_tls.insecure_skip_verify", err)
+		}
+
 		return nil, fmt.Errorf("mssql login: upstream TLS handshake: %w", err)
 	}
 	framed.Upgrade()

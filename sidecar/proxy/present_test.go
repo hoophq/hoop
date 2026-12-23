@@ -307,17 +307,26 @@ func (neverInitiates) Initiate(context.Context, string) (codectypes.GSSContext, 
 	return nil, errors.New("not used")
 }
 
-// A codec presents a user and a password only: a certificate or a Kerberos
-// initiator refuses the connection, with the cause in the log, and goes
-// back to its source at once.
-func TestAPresentingLaneRefusesACredentialThatIsNotAPassword(t *testing.T) {
+// A credential of a kind the lane cannot present refuses the connection,
+// with the cause in the log, and goes back to its source at once.
+func TestAPresentingLaneRefusesAKindItCannotPresent(t *testing.T) {
+	password := func() inspect.Codec { return &presentCodec{} }
+	nothing := func() inspect.Codec { return &presentCodec{off: true} }
+
 	for _, tc := range []struct {
-		name string
-		cred proxy.Credential
-		want string
+		name    string
+		factory func() inspect.Codec
+		cred    proxy.Credential
+		want    string
 	}{
-		{"a certificate", proxy.Credential{Name: "mtls", Cert: &tls.Certificate{}}, `credential "mtls" is a certificate`},
-		{"kerberos", proxy.Credential{Name: "krb", User: "app", GSS: neverInitiates{}}, `credential "krb" is a Kerberos initiator`},
+		{"a certificate with no upstream TLS", password, proxy.Credential{Name: "mtls", Cert: &tls.Certificate{}},
+			`credential "mtls" is a certificate, and this listener opens no upstream TLS to offer it in`},
+		{"kerberos on a password codec", password, proxy.Credential{Name: "krb", User: "app", GSS: neverInitiates{}},
+			`credential "krb" is a Kerberos initiator, and this listener's module does not announce upstream_gss`},
+		{"kerberos on a codec that takes nothing", nothing, proxy.Credential{Name: "krb", User: "app", GSS: neverInitiates{}},
+			`credential "krb" is a Kerberos initiator, and this listener's module does not announce upstream_gss`},
+		{"a password on a codec that takes nothing", nothing, proxy.Credential{Name: "pw", User: "app", Password: "s3cret-1f"},
+			`credential "pw" is a user and a password, and this listener's module does not announce upstream_credential`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			up := newEchoUpstream(t, []byte("ok\n"))
@@ -333,9 +342,11 @@ func TestAPresentingLaneRefusesACredentialThatIsNotAPassword(t *testing.T) {
 				Upstream:         up.addr(),
 				Protocol:         presentProto,
 				Audit:            sink,
-				CodecFactory:     presentFactory,
+				CodecFactory:     tc.factory,
 				Logger:           slog.New(slog.NewTextHandler(logs, nil)),
 				SelectCredential: func(context.Context) (proxy.Credential, error) { return cred, nil },
+
+				PresentsCertificate: true,
 			})
 
 			if got := ask(t, srv, "GET k\n"); got != "" {
@@ -354,7 +365,7 @@ func TestAPresentingLaneRefusesACredentialThatIsNotAPassword(t *testing.T) {
 				t.Errorf("violation = %+v, want rule credential naming %s", violation, tc.want)
 			}
 
-			if !strings.Contains(logs.String(), "presents a user and a password only") {
+			if !strings.Contains(logs.String(), "this listener cannot present the credential") {
 				t.Errorf("the log does not say why:\n%s", logs.String())
 			}
 

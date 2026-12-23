@@ -12,7 +12,9 @@
 // exist.
 //
 // The ccache path can hold {person}: each person then logs in with a
-// ccache of their own. What the source keeps in memory is the last service
+// ccache of their own. With `credentials.kerberos.service` no person needs
+// a ccache: the service account in the keytab gets each ticket in the
+// person's name (s4u.go). What the source keeps in memory is the last service
 // ticket of each identity and service, which it presents while the KDC
 // does not answer (kept.go).
 package krb5
@@ -44,9 +46,10 @@ func init() {
 
 // source is the `kerberos` credential source for one process.
 type source struct {
-	cache  string
-	keytab string
-	config string
+	cache   string
+	keytab  string
+	config  string
+	service string // the account that delegates; empty without S4U
 
 	kept *tickets
 }
@@ -61,8 +64,10 @@ func build(cfg *daemon.CredentialSourcesConfig) (daemon.CredentialSource, error)
 		return nil, errors.New("credentials.kerberos: one of cache or keytab is required")
 	case k.Cache != "" && k.Keytab != "":
 		return nil, errors.New("credentials.kerberos: cache and keytab are exclusive")
+	case k.Service != "" && k.Keytab == "":
+		return nil, errors.New("credentials.kerberos.service needs credentials.kerberos.keytab, which holds the key of the service account")
 	}
-	s := &source{cache: k.Cache, keytab: k.Keytab, config: k.Config, kept: newTickets()}
+	s := &source{cache: k.Cache, keytab: k.Keytab, config: k.Config, service: k.Service, kept: newTickets()}
 	if s.config == "" {
 		s.config = DefaultConfig
 	}
@@ -87,10 +92,13 @@ func (s *source) Credential(ctx context.Context, entry daemon.CredentialEntry) (
 		return daemon.Credential{}, fmt.Errorf("credential %q: krb5.conf %s: %w", entry.Name, s.config, err)
 	}
 	var gss *initiator
-	if cache != "" {
+	switch {
+	case cache != "":
 		gss, err = fromCache(conf, cache, entry)
-	} else {
-		gss, err = s.fromKeytab(conf, entry)
+	case s.service != "":
+		gss, err = s.forPerson(conf, entry)
+	default:
+		gss, err = s.fromKeytab(conf, entry.Principal)
 	}
 	if err != nil {
 		return daemon.Credential{}, fmt.Errorf("credential %q: %w", entry.Name, err)
@@ -127,22 +135,45 @@ func fromCache(conf *config.Config, path string, entry daemon.CredentialEntry) (
 	return newInitiator(cl, cc, path, held), nil
 }
 
-// fromKeytab loads the keytab and prepares a client for entry.Principal.
-// The TGT is fetched at Initiate, so this touches no KDC.
-func (s *source) fromKeytab(conf *config.Config, entry daemon.CredentialEntry) (*initiator, error) {
-	if entry.Principal == "" {
+// forPerson prepares the service account's client to get tickets in the
+// name of the entry's principal.
+func (s *source) forPerson(conf *config.Config, entry daemon.CredentialEntry) (*initiator, error) {
+	if name, _ := splitPrincipal(entry.Principal); name == "" {
+		return nil, errors.New("principal is required with credentials.kerberos.service: the person to log in as")
+	}
+
+	// The KDC accepts only a forwardable ticket as evidence. The config is
+	// loaded for this login, so nothing else reads the change.
+	conf.LibDefaults.Forwardable = true
+
+	gss, err := s.fromKeytab(conf, s.service)
+	if err != nil {
+		return nil, err
+	}
+
+	p := personOf(entry.Principal, gss.realm)
+	gss.person = &p
+	gss.principal = p.String()
+
+	return gss, nil
+}
+
+// fromKeytab loads the keytab and prepares a client for principal. The
+// TGT is fetched at Initiate, so this touches no KDC.
+func (s *source) fromKeytab(conf *config.Config, principal string) (*initiator, error) {
+	if principal == "" {
 		return nil, errors.New("principal is required with a keytab")
 	}
 	kt, err := keytab.Load(s.keytab)
 	if err != nil {
 		return nil, fmt.Errorf("keytab %s: %w", s.keytab, err)
 	}
-	name, realm := splitPrincipal(entry.Principal)
+	name, realm := splitPrincipal(principal)
 	if realm == "" {
 		realm = conf.LibDefaults.DefaultRealm
 	}
 	if realm == "" {
-		return nil, fmt.Errorf("principal %s names no realm and krb5.conf has no default_realm", entry.Principal)
+		return nil, fmt.Errorf("principal %s names no realm and krb5.conf has no default_realm", principal)
 	}
 	if !holdsPrincipal(kt, name, realm) {
 		return nil, fmt.Errorf("keytab %s has no entry for %s@%s", s.keytab, name, realm)

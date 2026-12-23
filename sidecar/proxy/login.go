@@ -170,8 +170,7 @@ func loginFor(p inspect.Protocol) (LoginFunc, bool) {
 
 // checkLoginConfig refuses a SelectCredential on a lane nothing can
 // terminate. http, grpc and clickhouse swap inside their codecs instead,
-// and presents reports a codec that presents the credential itself (see
-// CredentialPresenter).
+// and presents reports a lane that needs no driver (see codecPresents).
 func checkLoginConfig(cfg *Config, presents bool) error {
 	if cfg.SelectCredential == nil {
 		if len(cfg.PassthroughUsers) > 0 {

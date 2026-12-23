@@ -4,15 +4,19 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jcmturner/gofork/encoding/asn1"
 	"github.com/jcmturner/gokrb5/v8/crypto"
+	"github.com/jcmturner/gokrb5/v8/crypto/rfc4757"
 	"github.com/jcmturner/gokrb5/v8/iana"
 	"github.com/jcmturner/gokrb5/v8/iana/asnAppTag"
 	"github.com/jcmturner/gokrb5/v8/iana/errorcode"
@@ -20,6 +24,7 @@ import (
 	"github.com/jcmturner/gokrb5/v8/iana/keyusage"
 	"github.com/jcmturner/gokrb5/v8/iana/msgtype"
 	"github.com/jcmturner/gokrb5/v8/iana/nametype"
+	"github.com/jcmturner/gokrb5/v8/iana/patype"
 	"github.com/jcmturner/gokrb5/v8/keytab"
 	"github.com/jcmturner/gokrb5/v8/messages"
 	"github.com/jcmturner/gokrb5/v8/types"
@@ -37,6 +42,10 @@ const (
 	kdcSilent          // takes the request and closes with no answer
 	kdcHangs           // takes the request and holds the connection
 	kdcRefuses         // answers with a KRB error
+
+	kdcRefusesProxy // refuses S4U2Proxy: the service may not delegate
+	kdcSwapsSelf    // answers S4U2Self for another client
+	kdcSwapsProxy   // answers S4U2Proxy for another client
 )
 
 // fakeKDC answers AS and TGS requests over TCP with replies gokrb5
@@ -57,6 +66,9 @@ type fakeKDC struct {
 	lifetime time.Duration
 	serial   int
 	issued   map[string]types.EncryptionKey // ticket marker → session key
+	evidence map[string]types.PrincipalName // marker of an S4U2Self ticket → its client
+	stored   map[string]string              // name asked for → name in the directory
+	forUser  types.PrincipalName            // the last name S4U2Self asked for
 	asked    []string
 	held     []net.Conn
 }
@@ -76,6 +88,8 @@ func startKDC(t *testing.T, keytabPath string) *fakeKDC {
 		crossKey: randomKey(t),
 		lifetime: time.Hour,
 		issued:   map[string]types.EncryptionKey{},
+		evidence: map[string]types.PrincipalName{},
+		stored:   map[string]string{},
 	}
 
 	kt, err := keytab.Load(keytabPath)
@@ -215,7 +229,7 @@ func (k *fakeKDC) serve(conn net.Conn) {
 	case req[0]&0x1f == asnAppTag.ASREQ:
 		rep, err = k.asRep(req)
 	case req[0]&0x1f == asnAppTag.TGSREQ:
-		rep, err = k.tgsRep(req)
+		rep, err = k.tgsRep(req, mode)
 	default:
 		err = fmt.Errorf("unknown request tag %#x", req[0])
 	}
@@ -256,12 +270,27 @@ func (k *fakeKDC) asRep(b []byte) ([]byte, error) {
 	return rep.Marshal()
 }
 
-func (k *fakeKDC) tgsRep(b []byte) ([]byte, error) {
+func (k *fakeKDC) tgsRep(b []byte, mode kdcMode) ([]byte, error) {
 	var req messages.TGSReq
 	if err := req.Unmarshal(b); err != nil {
 		return nil, err
 	}
 	body := req.ReqBody
+
+	delegated := types.IsFlagSet(&body.KDCOptions, cnameInAddlTkt)
+
+	switch {
+	case delegated && mode == kdcRefusesProxy:
+		refused := messages.NewKRBError(body.SName, body.Realm, errorcode.KDC_ERR_BADOPTION, "not allowed to delegate")
+
+		return refused.Marshal()
+
+	case delegated:
+		return k.proxyRep(req, mode)
+
+	case req.PAData.Contains(patype.PA_FOR_USER):
+		return k.selfRep(req, mode)
+	}
 
 	// The reply is under the session key of the TGT the request carries:
 	// the TGT of the realm that is asked.
@@ -272,9 +301,6 @@ func (k *fakeKDC) tgsRep(b []byte) ([]byte, error) {
 
 	k.mu.Lock()
 	k.asked = append(k.asked, "TGS "+body.SName.PrincipalNameString()+"@"+body.Realm)
-	k.serial++
-	marker := fmt.Sprintf("ticket-%d", k.serial)
-	end := time.Now().Add(k.lifetime)
 	k.mu.Unlock()
 
 	sessionKey := randomKey(k.t)
@@ -282,25 +308,157 @@ func (k *fakeKDC) tgsRep(b []byte) ([]byte, error) {
 		sessionKey = k.crossKey
 	}
 
+	_, rep, err := k.issue(body, body.CName, sessionKey, tgtKey)
+
+	return rep, err
+}
+
+// issue answers a TGS request with a new ticket for client.
+func (k *fakeKDC) issue(body messages.KDCReqBody, client types.PrincipalName, sessionKey, tgtKey types.EncryptionKey) (string, []byte, error) {
 	k.mu.Lock()
+	k.serial++
+	marker := fmt.Sprintf("ticket-%d", k.serial)
+	end := time.Now().Add(k.lifetime)
 	k.issued[marker] = sessionKey
 	k.mu.Unlock()
 
 	enc, err := k.encPart(body, sessionKey, end, tgtKey, keyusage.TGS_REP_ENCPART_SESSION_KEY, 0)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 
 	rep := messages.TGSRep{KDCRepFields: messages.KDCRepFields{
 		PVNO:    iana.PVNO,
 		MsgType: msgtype.KRB_TGS_REP,
 		CRealm:  testRealm,
-		CName:   body.CName,
+		CName:   client,
 		Ticket:  testTicket(body.SName, body.Realm, marker),
 		EncPart: enc,
 	}}
+	raw, err := rep.Marshal()
 
-	return rep.Marshal()
+	return marker, raw, err
+}
+
+// selfRep answers S4U2Self: a ticket to the requester in the name that
+// PA-FOR-USER asks for, as the directory stores it.
+func (k *fakeKDC) selfRep(req messages.TGSReq, mode kdcMode) ([]byte, error) {
+	if err := k.checkRequester(req); err != nil {
+		return nil, err
+	}
+
+	var asked forUser
+	for _, pa := range req.PAData {
+		if pa.PADataType != patype.PA_FOR_USER {
+			continue
+		}
+		if _, err := asn1.Unmarshal(pa.PADataValue, &asked); err != nil {
+			return nil, err
+		}
+	}
+
+	// MS-SFU 2.2.1, computed apart from the code under test.
+	data := []byte{byte(asked.UserName.NameType), 0, 0, 0}
+	data = append(data, strings.Join(asked.UserName.NameString, "")+asked.UserRealm+asked.AuthPackage...)
+
+	sum, err := rfc4757.Checksum(k.tgtKey.KeyValue, 17, data)
+	if err != nil {
+		return nil, err
+	}
+	if asked.Cksum.CksumType != -138 || !bytes.Equal(asked.Cksum.Checksum, sum) {
+		return nil, fmt.Errorf("the PA-FOR-USER checksum is %+v", asked.Cksum)
+	}
+	if asked.AuthPackage != "Kerberos" || asked.UserRealm != testRealm {
+		return nil, fmt.Errorf("PA-FOR-USER = %+v", asked)
+	}
+	if req.ReqBody.SName.PrincipalNameString() != "testuser1" {
+		return nil, fmt.Errorf("S4U2Self for a ticket to %s", req.ReqBody.SName.PrincipalNameString())
+	}
+
+	user := asked.UserName.PrincipalNameString()
+
+	k.mu.Lock()
+	k.asked = append(k.asked, "SELF "+user)
+	k.forUser = asked.UserName
+	if name, ok := k.stored[user]; ok {
+		user = name
+	}
+	k.mu.Unlock()
+
+	if mode == kdcSwapsSelf {
+		user = "mallory"
+	}
+	client := types.NewPrincipalName(nametype.KRB_NT_PRINCIPAL, user)
+
+	marker, rep, err := k.issue(req.ReqBody, client, randomKey(k.t), k.tgtKey)
+	if err != nil {
+		return nil, err
+	}
+
+	k.mu.Lock()
+	k.evidence[marker] = client
+	k.mu.Unlock()
+
+	return rep, nil
+}
+
+// proxyRep answers S4U2Proxy: a ticket for the client of the evidence.
+func (k *fakeKDC) proxyRep(req messages.TGSReq, mode kdcMode) ([]byte, error) {
+	if err := k.checkRequester(req); err != nil {
+		return nil, err
+	}
+
+	tickets := req.ReqBody.AdditionalTickets
+	if len(tickets) != 1 {
+		return nil, fmt.Errorf("S4U2Proxy with %d additional tickets", len(tickets))
+	}
+
+	k.mu.Lock()
+	client, ok := k.evidence[string(tickets[0].EncPart.Cipher)]
+	k.asked = append(k.asked, "PROXY "+client.PrincipalNameString()+" "+req.ReqBody.SName.PrincipalNameString())
+	k.mu.Unlock()
+
+	if !ok {
+		return nil, errors.New("the evidence is not a ticket S4U2Self issued")
+	}
+
+	if mode == kdcSwapsProxy {
+		client = types.NewPrincipalName(nametype.KRB_NT_PRINCIPAL, "mallory")
+	}
+	_, rep, err := k.issue(req.ReqBody, client, randomKey(k.t), k.tgtKey)
+
+	return rep, err
+}
+
+// checkRequester reads the AP-REQ of a request: the service account sent
+// it, and its checksum covers the whole body.
+func (k *fakeKDC) checkRequester(req messages.TGSReq) error {
+	var apReq messages.APReq
+	if err := apReq.Unmarshal(req.PAData[0].PADataValue); err != nil {
+		return err
+	}
+	if err := apReq.DecryptAuthenticator(k.tgtKey); err != nil {
+		return err
+	}
+	auth := apReq.Authenticator
+
+	if auth.CName.PrincipalNameString() != "testuser1" || auth.CRealm != testRealm {
+		return fmt.Errorf("the requester is %s@%s", auth.CName.PrincipalNameString(), auth.CRealm)
+	}
+
+	body, err := req.ReqBody.Marshal()
+	if err != nil {
+		return err
+	}
+	etype, err := crypto.GetEtype(k.tgtKey.KeyType)
+	if err != nil {
+		return err
+	}
+	if !etype.VerifyChecksum(k.tgtKey.KeyValue, body, auth.Cksum.Checksum, keyusage.TGS_REQ_PA_TGS_REQ_AP_REQ_AUTHENTICATOR_CHKSUM) {
+		return errors.New("the authenticator's checksum does not cover the body")
+	}
+
+	return nil
 }
 
 // encPart is the part of a KDC reply the client decrypts: the session key

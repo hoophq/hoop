@@ -279,6 +279,90 @@ func TestASlowCommandIsStoppedAtTheTimeout(t *testing.T) {
 	}
 }
 
+// The last token of a program stays in use while the program says its store
+// is down, or does not end. Any other failure is an answer: the token is
+// forgotten. An expired token is never presented.
+func TestACommandOutageKeepsTheLastToken(t *testing.T) {
+	expired := testJWT(`{"exp":1700000000}`)
+	valid := testJWT(`{"exp":4102444800}`)
+
+	const (
+		down   = "exit 75"
+		refuse = "exit 1"
+		hang   = "exec sleep 5"
+	)
+
+	type step struct {
+		body string
+		want string // the token, or empty for a refusal
+	}
+
+	for _, tc := range []struct {
+		name  string
+		wait  time.Duration
+		steps []step
+	}{
+		{"the store is down", 0, []step{{"echo tok-1", "tok-1"}, {down, "tok-1"}, {down, "tok-1"}, {"echo tok-2", "tok-2"}}},
+		{"a refusal, then the store is down", 0, []step{{"echo tok-1", "tok-1"}, {refuse, ""}, {down, ""}}},
+		{"the program does not end", 50 * time.Millisecond, []step{{"echo tok-1", "tok-1"}, {hang, "tok-1"}}},
+		{"a token that did not expire", 0, []step{{"echo " + valid, valid}, {down, valid}}},
+		{"a token that expired", 0, []step{{"echo " + expired, expired}, {down, ""}}},
+		{"nothing kept", 0, []step{{down, ""}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, inner := commandDir(t)
+			script(t, filepath.Join(dir, "token"), `eval "$(cat mode)"`, 0o755)
+
+			src := newLastGood(daemon.SourceCommand, inner)
+			forCommands(src)
+
+			if tc.wait != 0 {
+				src.wait = tc.wait
+			}
+
+			entry := daemon.CredentialEntry{Name: "api", Source: daemon.SourceCommand, Command: []string{"token"}}
+
+			for i, s := range tc.steps {
+				writeMode(t, filepath.Join(dir, "mode"), s.body, 0o600)
+
+				cred, err := src.Credential(context.Background(), entry)
+				if (err != nil) != (s.want == "") || cred.Password != s.want {
+					t.Fatalf("step %d (%s): token %q, %v; want %q", i, s.body, cred.Password, err, s.want)
+				}
+			}
+		})
+	}
+}
+
+// The token of one person is never the answer for another.
+func TestACommandOutageKeepsPersonsApart(t *testing.T) {
+	dir, inner := commandDir(t)
+	script(t, filepath.Join(dir, "token"), `[ -e down ] && exit 75; echo "token-of-$1"`, 0o755)
+
+	src := newLastGood(daemon.SourceCommand, inner)
+	forCommands(src)
+
+	lane := commandLane(t, "postgres", "", daemon.CredentialEntry{Name: "own", Source: daemon.SourceCommand,
+		User: "app", Command: []string{"token", "{person}"}}, src)
+	alice := session.WithPerson(context.Background(), "alice@acme.com")
+	bob := session.WithPerson(context.Background(), "bob@acme.com")
+
+	if _, err := lane.Credential(alice); err != nil {
+		t.Fatal(err)
+	}
+
+	writeMode(t, filepath.Join(dir, "down"), "", 0o600)
+
+	cred, err := lane.Credential(alice)
+	if err != nil || cred.Password != "token-of-alice@acme.com" {
+		t.Errorf("alice in the outage = %q, %v; want her last token", cred.Password, err)
+	}
+
+	if cred, err := lane.Credential(bob); err == nil {
+		t.Errorf("bob, with nothing kept, got %q", cred.Password)
+	}
+}
+
 // The control plane accepts a command entry: it validates the document and
 // is not the host. The host refuses it until the variable names the
 // directory, and no config key can name it.

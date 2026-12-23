@@ -41,7 +41,7 @@ func (c *scriptedConn) SetWriteDeadline(time.Time) error { return nil }
 func TestAFinalRequestIsDeliveredBeforeTheConnectionEnds(t *testing.T) {
 	src := &scriptedConn{data: []byte("DELETE FROM users"), err: io.EOF}
 	ended := make(chan error, 1)
-	next, stop := readAhead(src, 0, func(cause error) { ended <- cause })
+	next, stop := readAhead(src, 0, func(cause error) { ended <- cause }, nil)
 	defer stop()
 
 	chunk, err := next()
@@ -63,7 +63,7 @@ func TestAFinalRequestIsDeliveredBeforeTheConnectionEnds(t *testing.T) {
 func TestAHangupWithNoBytesEndsTheConnectionAtOnce(t *testing.T) {
 	src := &scriptedConn{err: io.EOF}
 	ended := make(chan error, 1)
-	next, stop := readAhead(src, 0, func(cause error) { ended <- cause })
+	next, stop := readAhead(src, 0, func(cause error) { ended <- cause }, nil)
 	defer stop()
 
 	if _, err := next(); !errors.Is(err, io.EOF) {

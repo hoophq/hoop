@@ -6,6 +6,8 @@
 # Needs clang with the wasm32 target and wasm-ld on PATH: `brew install
 # llvm lld` on macOS (CC=/opt/homebrew/opt/llvm/bin/clang), or any LLVM
 # >= 15 elsewhere.
+#
+# -fno-builtin: with no libc, a copy loop must not become a memcpy call.
 set -eu
 cd "$(dirname "$0")"
 CC=${CC:-clang}
@@ -13,7 +15,7 @@ CC=${CC:-clang}
 build() {
   out=$1
   shift
-  "$CC" --target=wasm32-unknown-unknown -nostdlib -O2 -fuse-ld=lld \
+  "$CC" --target=wasm32-unknown-unknown -nostdlib -fno-builtin -O2 -fuse-ld=lld \
     -Wl,--no-entry -Wl,--strip-all -o "../$out" "$@" cfixture.c
   echo "built $out ($(wc -c <"../$out" | tr -d ' ') bytes)"
 }
@@ -29,16 +31,17 @@ build cfixture_wasi.wasm -DWASI -DEXTRA='",\"wasi\":true"'
 build cfixture_maskabuse.wasm -DMASKABUSE
 build cfixture_flushmask.wasm -DFLUSHMASK
 build cfixture_credential.wasm -DCREDENTIAL
-# The upstream variants include the C SDK header, which needs -fno-builtin.
-build cfixture_upstream.wasm -DUPSTREAM -fno-builtin
+build cfixture_upstream.wasm -DUPSTREAM
+build cfixture_upstreamgss.wasm -DUPSTREAMGSS -DEXTRA='",\"gss_service\":\"cfix\""'
 
 # Each of these breaks one load-time rule.
 build cfixture_badabi.wasm -DABI_VERSION='"2"'
 build cfixture_builtin.wasm -DPROTOCOL='"postgres"'
 build cfixture_noprefix.wasm -DPROTOCOL='"cfix"'
 build cfixture_capnoexport.wasm -DCAPS='"[\"deny\",\"filter\"]"'
-build cfixture_upstreamnofilter.wasm -DUPSTREAM -DNOFILTER -fno-builtin
+build cfixture_upstreamnofilter.wasm -DUPSTREAM -DNOFILTER
 build cfixture_exportnocap.wasm -DCAPS='"[]"'
 build cfixture_undeclared.wasm -DUNDECLARED
 build cfixture_nodialect.wasm -DSQL
 build cfixture_wasiundeclared.wasm -DWASI
+build cfixture_gssnocap.wasm -DGSSNOCAP

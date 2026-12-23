@@ -75,7 +75,7 @@ it is removing a directory.
 | `codec/wasm/` | `github.com/tetratelabs/wazero`, the codec plug-in host; `daemon` only sees `LoadCodecPlugin`. `sdk/` and `examples/` hold the guest side: Rust, TinyGo and C |
 | `telemetry/otlp/` | the OpenTelemetry SDK and its OTLP exporters, behind the `telemetry` block; `daemon` sees only `telemetry.Builder`, injected by `cmd` like `LoadCodecPlugin`. The contract is the root package `telemetry/` |
 | `identity/spiffe/` | `github.com/spiffe/go-spiffe/v2`: the `spiffe` credential source (X509-SVID by `spiffe_id`, through the Workload API); registers through `daemon.RegisterCredentialSource`, linked into `hoop-inspect` only |
-| `identity/krb5/` | `github.com/jcmturner/gokrb5/v8`: the `kerberos` credential source, a ccache (one per person with `{person}`) or keytab turned into a GSSAPI/SPNEGO initiator for the upstream login; it keeps the last service ticket through a KDC outage; same registration, linked into `hoop-inspect` only |
+| `identity/krb5/` | `github.com/jcmturner/gokrb5/v8`: the `kerberos` credential source, a ccache (one per person with `{person}`) or keytab turned into a GSSAPI/SPNEGO initiator for the upstream login, or with `service` a ticket in each person's name (S4U, `s4u.go`); it keeps the last service ticket through a KDC outage; same registration, linked into `hoop-inspect` only |
 | `identity/gcpadc/` | `golang.org/x/oauth2`: the `gcp_adc` credential source, an access token from a Google ADC file; same registration, linked into `hoop-inspect` and `hoop start sidecar` |
 | `identity/sds/` | `github.com/envoyproxy/go-control-plane/envoy`: the `envoy_sds` credential source, an Envoy `Secret` from an SDS server (gRPC `StreamSecrets`) or a file-based SDS file; same registration, linked into `hoop-inspect` and `hoop start sidecar` |
 | `auth/` | no dependency of its own: the credential-swap runtime a `credentials` block turns on. The built-in sources (`secret_files`, `gcp_impersonation`, `x509`, `vault`, `gcp_secret_manager`, `opa_decision`, `command`), the credential selection and the login drivers under `auth/login`; registers through `daemon.RegisterAuthEngine`, linked into `hoop-inspect` and `hoop start sidecar`. The config, its validation and the source registry stay in `daemon`, so the control plane checks a pooled lane without linking it; a build without it refuses such a lane at Validate |
@@ -295,12 +295,14 @@ done
   names at build (`codechttp.Options.SwapHeaders`): a new way for a pool
   entry to write a header must reach that list.
 
-- **A pooled plug-in lane needs the `upstream_credential` capability, and
-  only the host can tell.** `Config.codecPluginFor` refuses the lane at
+- **A pooled plug-in lane needs the capability its credential takes, and
+  only the host can tell:** `upstream_credential` for a user and password,
+  `upstream_gss` for Kerberos, none for a client certificate, which the relay
+  offers when it dials. `Config.codecPluginFor` refuses the lane at
   `buildLanes`; `Validate` on the plane never loads a module, so it accepts
-  it. The relay reaches the guest through `proxy.CredentialPresenter`
-  (`proxy/present.go`), which `codec/wasm` satisfies without importing
-  `proxy`. An optional capability added to `abi/ABI.md` keeps the ABI at
+  it. The relay reaches the guest through `proxy.CredentialPresenter` and
+  `proxy.GSSPresenter` (`proxy/present.go`), which `codec/wasm` satisfies
+  without importing `proxy`. An optional capability added to `abi/ABI.md` keeps the ABI at
   version 1; the checked-in `.wasm` files that predate it are the proof, so
   do not rebuild them for an unrelated change.
 
@@ -350,6 +352,7 @@ The module root holds no Go files: `go.mod`, this file and `README.md` only.
 | `jsonsql/` | the SQL a JSON document carries (a field, a JSON-RPC tools/call), for any protocol; `codec/http`'s `http.sql` is its first seam |
 | `codec/` | registration seam: wires libhoop's decoders to the classifier; `codec/http` also wraps the Inspector with the relay's HTTP additions |
 | `policy/` | statement to verdict; local rules, then OPA |
+| `bigquery/` | evaluator: repeats a BigQuery query as a dry run through `policy.Replayer`, records the `bigquery` finding and applies the byte limit. The codec holds the token |
 | `license/` | verifies the signed license that lifts the rule caps; a stdlib twin of `common/license`. `internal/trust` owns the key, `licensetest` signs for tests |
 | `analyzer/` | the model-backed evaluator, third in the policy chain |
 | `gate/` | orders inspection, policy, audit and masking into one decision |

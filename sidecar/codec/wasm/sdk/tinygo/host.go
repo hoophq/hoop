@@ -2,6 +2,7 @@ package codec
 
 import (
 	"encoding/json"
+	"errors"
 	"unsafe"
 )
 
@@ -52,6 +53,31 @@ func mask(column string, value []byte) []byte {
 	cptr, cn := stringRegion(column)
 	vptr, vn := region(value)
 	return take(hostMask(cptr, cn, vptr, vn))
+}
+
+// GSSStep hands the upstream's SPNEGO token to the host, which holds the
+// Kerberos exchange of this connection; see GSSPresenter. next is the
+// token to send to the upstream, empty for none. No client byte may go
+// upstream before done is true. An error means the exchange failed and the
+// connection must close.
+//
+// It is legal only on a connection that received UpstreamGSS: the host
+// traps a call from any other. A module that calls it must be built with
+// hoop_upstream_gss, or the host refuses it at load.
+func GSSStep(token []byte) (next []byte, done bool, err error) {
+	return parseGSSStep(take(hostGSSStep(region(token))))
+}
+
+func parseGSSStep(raw []byte) (next []byte, done bool, err error) {
+	var step gssStepResult
+	if json.Unmarshal(raw, &step) != nil {
+		// The decode error is left out: it can quote the token.
+		panic("hoop-codec: gss_step returned malformed JSON")
+	}
+	if step.Error != "" {
+		return nil, false, errors.New(step.Error)
+	}
+	return step.Token, step.Done, nil
 }
 
 func stringRegion(s string) (ptr, n uint32) {

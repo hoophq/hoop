@@ -11,11 +11,15 @@ import (
 	"github.com/jcmturner/gokrb5/v8/types"
 )
 
-// ticket is a Kerberos ticket, its session key and its end time.
+// ticket is a Kerberos ticket, its session key, its end time and the
+// client it speaks for.
 type ticket struct {
 	tkt messages.Ticket
 	key types.EncryptionKey
 	end time.Time
+
+	realm string
+	cname types.PrincipalName
 }
 
 // fetch returns a ticket for spn: one the ccache holds, or one the KDC
@@ -23,6 +27,10 @@ type ticket struct {
 // gokrb5's own exchanges, because that call returns no end time and the
 // client gives no other way to read it.
 func (i *initiator) fetch(spn string) (ticket, error) {
+	if i.person != nil {
+		return i.s4u(spn)
+	}
+
 	// gokrb5 uses a service ticket of the ccache from its start time on.
 	if t, start, ok := i.cached(spn); ok && time.Now().After(start) {
 		return t, nil
@@ -33,12 +41,7 @@ func (i *initiator) fetch(spn string) (ticket, error) {
 		return ticket{}, err
 	}
 
-	sname := types.NewPrincipalName(nametype.KRB_NT_PRINCIPAL, spn)
-
-	realm := i.client.Config.ResolveRealm(sname.NameString[len(sname.NameString)-1])
-	if realm == "" {
-		realm = i.realm
-	}
+	sname, realm := i.service(spn)
 
 	// A service of another realm needs that realm's TGT, which the
 	// client's own realm issues.
@@ -52,6 +55,19 @@ func (i *initiator) fetch(spn string) (ticket, error) {
 	}
 
 	return i.exchange(sname, realm, tgt)
+}
+
+// service returns the principal of spn and its realm: the one krb5.conf
+// maps its host to, or the client's.
+func (i *initiator) service(spn string) (types.PrincipalName, string) {
+	sname := types.NewPrincipalName(nametype.KRB_NT_PRINCIPAL, spn)
+
+	realm := i.client.Config.ResolveRealm(sname.NameString[len(sname.NameString)-1])
+	if realm == "" {
+		realm = i.realm
+	}
+
+	return sname, realm
 }
 
 // tgt returns the ticket-granting ticket of the client's realm: the one
@@ -76,7 +92,7 @@ func (i *initiator) tgt() (ticket, error) {
 		return ticket{}, err
 	}
 
-	return ticket{tkt: rep.Ticket, key: rep.DecryptedEncPart.Key, end: rep.DecryptedEncPart.EndTime}, nil
+	return i.own(rep.Ticket, rep.DecryptedEncPart.Key, rep.DecryptedEncPart.EndTime), nil
 }
 
 // cached returns a ticket the ccache holds for a server and that is before
@@ -98,7 +114,7 @@ func (i *initiator) cached(server string) (ticket, time.Time, bool) {
 			continue
 		}
 
-		return ticket{tkt: tkt, key: c.Key, end: c.EndTime}, c.StartTime, true
+		return i.own(tkt, c.Key, c.EndTime), c.StartTime, true
 	}
 
 	return ticket{}, time.Time{}, false
@@ -111,7 +127,12 @@ func (i *initiator) exchange(sname types.PrincipalName, realm string, tgt ticket
 		return ticket{}, err
 	}
 
-	return ticket{tkt: rep.Ticket, key: rep.DecryptedEncPart.Key, end: rep.DecryptedEncPart.EndTime}, nil
+	return i.own(rep.Ticket, rep.DecryptedEncPart.Key, rep.DecryptedEncPart.EndTime), nil
+}
+
+// own is a ticket that speaks for the client's own principal.
+func (i *initiator) own(tkt messages.Ticket, key types.EncryptionKey, end time.Time) ticket {
+	return ticket{tkt: tkt, key: key, end: end, realm: i.realm, cname: i.cname}
 }
 
 // kdcDown reports a failure to reach the KDC: no address, no connection,

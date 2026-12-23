@@ -87,7 +87,7 @@ func (g *gcpSecretManagerSource) Credential(ctx context.Context, e daemon.Creden
 		return daemon.Credential{}, outage{fmt.Errorf("credential %q: reading Secret Manager's answer: %w", e.Name, err)}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return daemon.Credential{}, outageOn5xx(resp.StatusCode,
+		return daemon.Credential{}, outageOnStatus(resp.StatusCode,
 			fmt.Errorf("credential %q: Secret Manager answered %s for %s: %s", e.Name, resp.Status, e.Secret, daemon.ErrorMessage(raw)))
 	}
 	var ans struct {

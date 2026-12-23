@@ -17,6 +17,9 @@ func hostSplitSQL(ptr, n uint32) uint64
 //go:wasmimport hoop mask
 func hostMask(cptr, cn, vptr, vn uint32) uint64
 
+//go:wasmimport hoop gss_step
+func hostGSSStep(ptr, n uint32) uint64
+
 //go:wasmimport hoop log
 func hostLog(level, ptr, n uint32)
 

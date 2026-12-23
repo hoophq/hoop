@@ -57,8 +57,11 @@ import (
 // A lane with an http.sql block captures the bodies of requests to its
 // routes too, because the SQL it reads is in them; those bodies then reach
 // policy, the analyzer and the audit trail, as with a lane that holds.
+//
+// replay, on a lane with an http.bigquery block, is where the codec sends a
+// dry run; nil repeats no request.
 func newHTTPCodec(cfg *HTTPCodecConfig, credentialHeader string, authenticates, holds bool,
-	origin *codechttp.Origin, auth LaneAuth, swapHeaders []string) func() inspect.Codec {
+	origin *codechttp.Origin, auth LaneAuth, swapHeaders []string, replay *codechttp.ReplayOptions) func() inspect.Codec {
 	opts := codechttp.Options{
 		// headerNames is normalized once, the same list validate checked,
 		// nil-safe, and a fresh slice, so the append leaves cfg alone.
@@ -68,6 +71,7 @@ func newHTTPCodec(cfg *HTTPCodecConfig, credentialHeader string, authenticates, 
 		CaptureRequestBody:  holds,
 		Origin:              origin,
 		Seen:                codechttp.NewSeenCredentials(),
+		Replay:              replay,
 	}
 	if cfg != nil {
 		opts.CaptureBody = cfg.CaptureBody

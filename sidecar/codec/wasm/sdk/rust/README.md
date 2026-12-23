@@ -86,7 +86,7 @@ protocol's native error. The capability list in `export_codec!` and
 they differ.
 
 The optional methods (`filter`, `rewrite`, `flush`, `take_credential`,
-`content`, `upstream_credential`, `open`) have defaults. Add one at a
+`content`, `upstream_credential`, `upstream_gss`, `open`) have defaults. Add one at a
 time and list its capability when you do.
 
 `upstream_credential` receives the user and the password of a lane that
@@ -96,6 +96,25 @@ client's first bytes; the capability needs `filter` for that reason.
 Never put the password on a statement, in `host::log` or in an error.
 `UpstreamCredential` prints its user and never its password.
 `../../examples/resp` logs in to Redis this way.
+
+`upstream_gss` carries a Kerberos login. The host runs the exchange, with
+the principal `<gss_service>/<upstream host>`; set `gss_service` in the
+manifest and list `filter`. The codec carries the SPNEGO tokens:
+
+1. `upstream_gss` receives the user and the first token. Keep the token.
+2. `filter` for the client writes the token in the protocol's login
+   message and holds the client's bytes.
+3. `filter` for the server gives each token of the upstream to
+   `host::gss_step`. Keep the `token` it answers. On an `error`, return
+   nothing: the host closes the connection.
+4. The host then calls `filter` for the client with no bytes. Return the
+   next token, or the held bytes once `done` is true. No client byte may
+   go upstream before that.
+
+A client call with real bytes can come before that empty one, so each
+client call returns what waits first. Never put a token on a statement or
+in `host::log`. The host offers no per-message wrap, so a protocol that
+needs a SASL GSSAPI security layer is not supported.
 
 ## Build and test
 

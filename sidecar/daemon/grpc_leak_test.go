@@ -312,7 +312,7 @@ func TestARefusedHTTPSwapLeaksNoPoolHeaderKey(t *testing.T) {
 				ValueKey: "key", Header: "X-API-Key"}},
 			Select: SelectConfig{Rules: []CredentialRule{{Credential: "key"}}},
 		}}}
-	ln.codecFactory = authCodecFactory(ln.cfg, nil, auth)
+	ln.codecFactory = authCodecFactory(ln.cfg, nil, auth, nil)
 
 	srv, err := buildServer(ln, AuditConfig{}, sink, nil, nil, log)
 	if err != nil {

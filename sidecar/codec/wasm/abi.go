@@ -27,6 +27,7 @@ const (
 	expCredential    = "take_credential"
 	expContent       = "content"
 	expUpstream      = "upstream_credential"
+	expUpstreamGSS   = "upstream_gss"
 	expOpen          = "open"
 	expClose         = "close"
 	expInitialize    = "_initialize"
@@ -35,6 +36,7 @@ const (
 	impAnalyzeSQL  = "analyze_sql"
 	impSplitSQL    = "split_sql"
 	impMask        = "mask"
+	impGSSStep     = "gss_step"
 	impLog         = "log"
 	wasiModuleName = "wasi_snapshot_preview1"
 )
@@ -68,6 +70,7 @@ var (
 		expCredential:    sigLen3Packed,
 		expContent:       sigLen3Packed,
 		expUpstream:      {[]api.ValueType{i32, i32, i32}, []api.ValueType{i32}},
+		expUpstreamGSS:   {[]api.ValueType{i32, i32, i32}, []api.ValueType{i32}},
 		expOpen:          {[]api.ValueType{i32, i32, i32}, []api.ValueType{i32}},
 		expClose:         {[]api.ValueType{i32}, nil},
 		expInitialize:    {nil, nil},
@@ -78,18 +81,20 @@ var (
 	// announce it. checkCapabilities enforces both directions: a capability
 	// needs all of its exports, and any of these exports needs its capability.
 	capabilityExports = map[string][]string{
-		CapDeny:       {expDeny},
-		CapFilter:     {expFilter},
-		CapRewrite:    {expEnableRewrite, expRewrite, expFlush},
-		CapCredential: {expCredential},
-		CapContent:    {expContent},
-		CapUpstream:   {expUpstream},
+		CapDeny:        {expDeny},
+		CapFilter:      {expFilter},
+		CapRewrite:     {expEnableRewrite, expRewrite, expFlush},
+		CapCredential:  {expCredential},
+		CapContent:     {expContent},
+		CapUpstream:    {expUpstream},
+		CapUpstreamGSS: {expUpstreamGSS},
 	}
 
 	importSignatures = map[string]signature{
 		impAnalyzeSQL: {[]api.ValueType{i32, i32}, []api.ValueType{i64}},
 		impSplitSQL:   {[]api.ValueType{i32, i32}, []api.ValueType{i64}},
 		impMask:       sigLen4Packed,
+		impGSSStep:    {[]api.ValueType{i32, i32}, []api.ValueType{i64}},
 		impLog:        {[]api.ValueType{i32, i32, i32}, nil},
 	}
 )
@@ -99,6 +104,7 @@ type moduleShape struct {
 	exports     map[string]bool // ABI function exports present
 	importsWASI bool
 	importsSQL  bool // analyze_sql or split_sql, which need a dialect
+	importsGSS  bool // gss_step, which needs upstream_gss
 }
 
 // inspectModule checks the compiled module's imports and exports against
@@ -121,6 +127,9 @@ func inspectModule(c wazero.CompiledModule) (moduleShape, error) {
 			}
 			if name == impAnalyzeSQL || name == impSplitSQL {
 				shape.importsSQL = true
+			}
+			if name == impGSSStep {
+				shape.importsGSS = true
 			}
 		case wasiModuleName:
 			shape.importsWASI = true
@@ -178,6 +187,9 @@ func checkCapabilities(m Manifest, shape moduleShape) error {
 	}
 	if shape.importsSQL && m.SQLDialect == "" {
 		return fmt.Errorf("module imports hoop.%s or hoop.%s but the manifest names no sql_dialect", impAnalyzeSQL, impSplitSQL)
+	}
+	if shape.importsGSS && !m.hasCapability(CapUpstreamGSS) {
+		return fmt.Errorf("module imports hoop.%s but the manifest does not name capability %q", impGSSStep, CapUpstreamGSS)
 	}
 	if shape.importsWASI != m.WASI {
 		if m.WASI {

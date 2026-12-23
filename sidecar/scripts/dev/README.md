@@ -278,3 +278,12 @@ database password is in the sidecar's log.
 
 See `deploy/docker-compose/envoy-stack/credentials/README.md` for the
 topology and what is faked.
+
+---
+
+# Testing Kerberos delegation (S4U)
+
+`./kerberos-s4u-check.sh` starts a Samba domain controller in Docker, then
+runs `TestS4UAgainstARealKDC` of `sidecar/identity/krb5` against it: one
+service account gets a ticket in each person's name, and the target's keytab
+opens it. The script removes its container on exit.

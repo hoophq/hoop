@@ -609,6 +609,21 @@
               "help": "What a refused client is told: the value to ask for instead. Required with Refuse."
             }
           ]
+        },
+        {
+          "key": "bigquery",
+          "type": "object",
+          "label": "BigQuery dry run",
+          "help": "Before each query, repeats it as a dry run with the same token. OPA reads the result as input.findings.bigquery. A failed dry run refuses the query. Request bodies are captured.",
+          "presence": true,
+          "fields": [
+            {
+              "key": "max_bytes",
+              "type": "integer",
+              "label": "Max bytes",
+              "help": "Refuses a query that reads more bytes. 0 sets no limit."
+            }
+          ]
         }
       ]
     },
@@ -1175,6 +1190,13 @@
           "type": "string",
           "label": "krb5.conf",
           "help": "The krb5.conf file on the sidecar host."
+        },
+        {
+          "key": "service",
+          "type": "string",
+          "label": "Service principal",
+          "help": "The sidecar's own account in the keytab. With it, each credential's principal is a person, and the sidecar asks the KDC for a ticket in that person's name (constrained delegation). No person needs a credential cache.",
+          "placeholder": "hoop-sidecar@EXAMPLE.COM"
         }
       ]
     },

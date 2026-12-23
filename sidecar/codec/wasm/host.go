@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	crand "crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +36,10 @@ type sqlAnalysis struct {
 
 // errMaskOutsideRewrite is the ABI's "a trap elsewhere" for the mask import.
 var errMaskOutsideRewrite = errors.New("hoop.mask called outside rewrite or flush")
+
+// errNoExchange is the trap of the gss_step import on a connection that
+// received no upstream_gss.
+var errNoExchange = errors.New("hoop.gss_step called on a connection with no Kerberos exchange")
 
 // instantiateHost builds the `hoop` module in r. Every import reads the
 // calling instance from the context run attached, because one host module
@@ -84,6 +89,31 @@ func instantiateHost(ctx context.Context, r wazero.Runtime, dialect lexer.Dialec
 			stack[0] = in.returnBytes(ctx, impMask, in.mask(column, value))
 		}), []api.ValueType{i32, i32, i32, i32}, []api.ValueType{i64}).
 		Export(impMask)
+
+	b.NewFunctionBuilder().
+		WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, _ api.Module, stack []uint64) {
+			in := fromContext(ctx)
+			step := in.gss[in.conn]
+			if step == nil {
+				in.abort(errNoExchange)
+			}
+
+			var ans gssStep
+
+			token, done, err := step(in.readBytes(stack[0], stack[1]))
+			if err != nil {
+				ans.Error = err.Error()
+			} else {
+				ans.Token, ans.Done = base64.StdEncoding.EncodeToString(token), done
+			}
+
+			out, err := json.Marshal(ans)
+			if err != nil {
+				in.abort(fmt.Errorf("hoop.gss_step: %w", err))
+			}
+			stack[0] = in.returnBytes(ctx, impGSSStep, out)
+		}), []api.ValueType{i32, i32}, []api.ValueType{i64}).
+		Export(impGSSStep)
 
 	b.NewFunctionBuilder().
 		WithGoModuleFunction(api.GoModuleFunc(func(ctx context.Context, _ api.Module, stack []uint64) {

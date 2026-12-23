@@ -29,6 +29,10 @@ type instance struct {
 	mu   sync.Mutex
 	dead error
 
+	// gss is the Kerberos exchange of each connection that has one, by
+	// conn. The gss_step import runs it. mu guards it.
+	gss map[uint32]gssStepFunc
+
 	// Per-call state the host imports read through the call's context.
 	// conn tags log lines; mask is non-nil only inside rewrite and flush,
 	// which is how a mask import anywhere else becomes a trap; hostErr
@@ -39,6 +43,26 @@ type instance struct {
 	mask    func(column string, value []byte) []byte
 	hostErr error
 	wipe    bool
+}
+
+// gssStepFunc takes one token of the server and returns the next one to
+// send; done reports the exchange complete.
+type gssStepFunc func(token []byte) (next []byte, done bool, err error)
+
+// setGSS gives conn its exchange, or ends it with nil.
+func (in *instance) setGSS(conn uint32, step gssStepFunc) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+
+	if step == nil {
+		delete(in.gss, conn)
+		return
+	}
+
+	if in.gss == nil {
+		in.gss = map[uint32]gssStepFunc{}
+	}
+	in.gss[conn] = step
 }
 
 // ctxKey carries the *instance to its host imports. The host module is

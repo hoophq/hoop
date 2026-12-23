@@ -492,6 +492,10 @@ type KerberosSourceConfig struct {
 	Cache  string `json:"cache,omitempty" label:"Credential cache" help:"A ccache file on the sidecar host. Set this or the keytab. {person} is replaced with the person of the login."`
 	Keytab string `json:"keytab,omitempty" label:"Keytab" help:"A keytab file on the sidecar host. Set this or the credential cache."`
 	Config string `json:"config,omitempty" label:"krb5.conf" help:"The krb5.conf file on the sidecar host."`
+
+	// Service turns on S4U: the sidecar logs in to the KDC as this account
+	// and asks for a ticket in the name of each entry's principal.
+	Service string `json:"service,omitempty" cap:"kerberos_service" label:"Service principal" placeholder:"hoop-sidecar@EXAMPLE.COM" help:"The sidecar's own account in the keytab. With it, each credential's principal is a person, and the sidecar asks the KDC for a ticket in that person's name (constrained delegation). No person needs a credential cache."`
 }
 
 // EnvoySDSSourceConfig reads an Envoy Secret: from the SDS server at Address,
@@ -1963,6 +1967,7 @@ func (c *Config) validateLane(lc ListenerConfig, name string, onHost bool) []str
 				name, lc.Protocol))
 		}
 		problems = append(problems, lc.HTTP.validate(name)...)
+		problems = append(problems, validateBigQuery(lc, opa, name)...)
 		// The gate queues and spends an approval on an HTTP request
 		// statement only. An approval the analyzer asked for on SQL read
 		// out of a body would never be spent, so one approval would
@@ -2372,10 +2377,6 @@ func validatePoolEntry(sources *CredentialSourcesConfig, l ListenerConfig, e Cre
 
 	problems = append(problems, validateEntryHeader(l, e, where)...)
 
-	if isPluginLane(l) && (e.Source == SourceX509 || e.Source == SourceSPIFFE || e.Source == SourceKerberos) {
-		pf("a plug-in listener presents a user and a password only, and source %s gives neither", e.Source)
-	}
-
 	switch e.Source {
 	case SourceSecretFiles:
 		if err := secretFilesShape(e); err != nil {
@@ -2410,7 +2411,7 @@ func validatePoolEntry(sources *CredentialSourcesConfig, l ListenerConfig, e Cre
 			pf("a certificate is offered per connection, and a %s listener swaps the credential per request; use secret_files or gcp_impersonation", l.Protocol)
 		}
 
-		problems = append(problems, validateHTTPCertificate(l, where)...)
+		problems = append(problems, validateDialCertificate(l, where)...)
 	case SourceSPIFFE:
 		if e.SPIFFEID == "" {
 			pf("spiffe_id is required")
@@ -2419,10 +2420,13 @@ func validatePoolEntry(sources *CredentialSourcesConfig, l ListenerConfig, e Cre
 			pf("an X509-SVID is offered per connection, and a %s listener swaps the credential per request", l.Protocol)
 		}
 
-		problems = append(problems, validateHTTPCertificate(l, where)...)
+		problems = append(problems, validateDialCertificate(l, where)...)
 	case SourceKerberos:
 		if perRequest {
 			pf("kerberos initiates GSSAPI on a database login, not valid on %s", l.Protocol)
+		}
+		if sources != nil && sources.Kerberos != nil && sources.Kerberos.Service != "" && e.Principal == "" {
+			pf("principal is required with credentials.kerberos.service: the person to log in as, such as %s", PersonPlaceholder)
 		}
 	case SourceVault:
 		if err := ValidateVaultEntry(e); err != nil {
@@ -2579,8 +2583,12 @@ func buildPolicy(lane string, gc GuardrailsConfig, la *LaneAnalyzerConfig,
 // buildLanePolicy is buildPolicy for a document that may be served: a served
 // one compiles its rules as the release before ENG-1239 did, a resource
 // pattern no request can reach included (policy.CompileRules).
+//
+// extra are the producers the lane's protocol block adds. They run before
+// the analyzer, because one of their refusals saves a model call, and OPA
+// decides after them.
 func buildLanePolicy(lane string, gc GuardrailsConfig, la *LaneAnalyzerConfig,
-	opa *OPAConfig, det Plugin, ac *analyzerDeps, served bool) (policy.Evaluator, error) {
+	opa *OPAConfig, det Plugin, ac *analyzerDeps, served bool, extra ...policy.Evaluator) (policy.Evaluator, error) {
 	// DEPRECATED ai_analysis rules are lifted out before Rules sees them:
 	// they need a provider and a deadline, which a local matcher has no
 	// business holding, and Rules refuses one that reaches it.
@@ -2608,10 +2616,11 @@ func buildLanePolicy(lane string, gc GuardrailsConfig, la *LaneAnalyzerConfig,
 	}
 
 	// A lane is two-phase when anything on it defers, whether that is an
-	// ai_analysis risk level or a local rule reporting a match. Both need a
-	// decision placed AFTER them, because a policy reading input.findings
-	// has to run after the thing that fills it.
-	twoPhase := opa.enabled() && (opa.Gate || anyDeferred(gc.Rules) || analyzerDefers(la))
+	// ai_analysis risk level or a local rule reporting a match, or when
+	// extra reports a finding. All need a decision placed AFTER them,
+	// because a policy reading input.findings has to run after the thing
+	// that fills it.
+	twoPhase := opa.enabled() && (opa.Gate || anyDeferred(gc.Rules) || analyzerDefers(la) || len(extra) > 0)
 
 	switch {
 	case !opa.enabled():
@@ -2623,6 +2632,7 @@ func buildLanePolicy(lane string, gc GuardrailsConfig, la *LaneAnalyzerConfig,
 	case opa.Gate:
 		chain = append(chain, opa.client(policy.PhaseGate))
 	}
+	chain = append(chain, extra...)
 
 	// The lane's own analyzer block runs first, then any DEPRECATED
 	// rule-form analyzers in concatenation order. All of them sit after

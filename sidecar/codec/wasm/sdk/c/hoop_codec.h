@@ -11,10 +11,11 @@
  * optimizer from turning a copy loop into a memcpy call there is no libc
  * to satisfy. Linking needs wasm-ld (LLVM's lld).
  *
- * The header declares the four imports of module `hoop`, the attribute an
+ * The header declares the five imports of module `hoop`, the attribute an
  * export carries, the packed-u64 helpers every export returns through,
  * hoop_json_string to read the JSON objects the host passes (the options
- * of `open`, the credential of `upstream_credential`), and, under
+ * of `open`, the credential of `upstream_credential`), hoop_json_base64
+ * and hoop_gss_answer to read the Kerberos tokens, and, under
  * HOOP_CODEC_ARENA, an `alloc`/`free` pair that needs no libc and lives
  * one export call at a time (see hoop_arena_reset). The skeleton at the
  * end of this file is a complete plug-in to copy.
@@ -69,6 +70,12 @@ HOOP_IMPORT("split_sql") uint64_t hoop_split_sql(const char *sql, uint32_t len);
  * in length. Legal only on the stack of rewrite or flush: the host traps
  * a call from anywhere else. */
 HOOP_IMPORT("mask") uint64_t hoop_mask(const char *column, uint32_t column_len, const uint8_t *value, uint32_t value_len);
+
+/* Hand the upstream's SPNEGO token to the host, which holds the Kerberos
+ * exchange of this connection; returns GSSStep JSON, which hoop_gss_answer
+ * reads. Only for a module that announces upstream_gss, and only on a
+ * connection that received that call: the host traps any other. */
+HOOP_IMPORT("gss_step") uint64_t hoop_gss_step(const uint8_t *token, uint32_t len);
 
 /* One log line, tagged by the host with the lane and connection. */
 HOOP_IMPORT("log") void hoop_log(uint32_t level, const char *message, uint32_t len);
@@ -286,7 +293,9 @@ static inline int hoop_json_skip(const uint8_t *s, uint32_t n, uint32_t *at) {
     return 1;
 }
 
-static inline int32_t hoop_json_string(const uint8_t *json, uint32_t len, const char *key, uint8_t *out, uint32_t cap) {
+/* Finds the top-level key `key` of the object at (json, len) and returns
+ * the index of its value, or -1. */
+static inline int32_t hoop_json_find(const uint8_t *json, uint32_t len, const char *key) {
     uint32_t key_len = 0;
     while (key[key_len] != '\0') {
         key_len++;
@@ -318,7 +327,7 @@ static inline int32_t hoop_json_string(const uint8_t *json, uint32_t len, const 
         }
         i = hoop_json_space(json, len, i + 1);
         if (match) {
-            return hoop_json_read(json, len, i, out, cap, &end);
+            return i < len ? (int32_t)i : -1;
         }
         if (!hoop_json_skip(json, len, &i)) {
             return -1;
@@ -331,6 +340,121 @@ static inline int32_t hoop_json_string(const uint8_t *json, uint32_t len, const 
         }
     }
     return -1;
+}
+
+static inline int32_t hoop_json_string(const uint8_t *json, uint32_t len, const char *key, uint8_t *out, uint32_t cap) {
+    uint32_t end;
+    int32_t at = hoop_json_find(json, len, key);
+    return at < 0 ? -1 : hoop_json_read(json, len, (uint32_t)at, out, cap, &end);
+}
+
+/*
+ * The Kerberos login (capability "upstream_gss", which needs "filter" and
+ * the manifest key "gss_service").
+ *
+ *   static uint8_t token[16384];
+ *   static int32_t token_len = -1;
+ *
+ *   HOOP_EXPORT("upstream_gss")
+ *   uint32_t my_upstream_gss(uint32_t conn, const uint8_t *json, uint32_t len) {
+ *       (void)conn;
+ *       token_len = hoop_json_base64(json, len, "token", token, sizeof token);
+ *       return token_len < 0;                      // non-zero refuses the connection
+ *   }
+ *
+ * The host calls it one time per connection, after `open` and before the
+ * first `decode` or `filter`, on a lane that holds a Kerberos credential.
+ * Your `filter` writes the token in the protocol's own login message and
+ * holds the client's bytes. Give each token the upstream answers to the
+ * host:
+ *
+ *   uint32_t answer_len;
+ *   int done;
+ *   const uint8_t *answer = hoop_take(hoop_gss_step(reply, reply_len), &answer_len);
+ *   token_len = hoop_gss_answer(answer, answer_len, token, sizeof token, &done);
+ *
+ * No client byte may go upstream before `done` is 1. A token_len of -1
+ * means the exchange failed: call __builtin_trap(), and the host closes the
+ * connection. Never copy a token into a statement or into hoop_log.
+ *
+ * After a call that used hoop_gss_step, the host calls `filter` for the
+ * client with no bytes. Each client call returns what waits first: the
+ * next token, or the held bytes once `done` is 1.
+ */
+
+static inline int32_t hoop_base64_value(uint8_t c) {
+    if (c >= 'A' && c <= 'Z') {
+        return c - 'A';
+    }
+    if (c >= 'a' && c <= 'z') {
+        return c - 'a' + 26;
+    }
+    if (c >= '0' && c <= '9') {
+        return c - '0' + 52;
+    }
+    return c == '+' ? 62 : c == '/' ? 63 : -1;
+}
+
+/* hoop_json_base64 reads the string value of the top-level key `key` as
+ * standard base64 with padding, writes the decoded bytes to out and returns
+ * their count. It returns -1 where hoop_json_string does, and for text that
+ * is not base64. It decodes in place, so cap must hold the base64 text: 4
+ * bytes for each 3 decoded. */
+static inline int32_t hoop_json_base64(const uint8_t *json, uint32_t len, const char *key, uint8_t *out, uint32_t cap) {
+    int32_t n = hoop_json_string(json, len, key, out, cap);
+    if (n < 0 || n % 4 != 0) {
+        return -1;
+    }
+
+    int32_t w = 0;
+    for (int32_t i = 0; i < n; i += 4) {
+        int32_t pad = out[i + 3] != '=' ? 0 : out[i + 2] != '=' ? 1 : 2;
+        if (pad > 0 && i + 4 != n) {
+            return -1;
+        }
+
+        uint32_t bits = 0;
+        for (int32_t k = 0; k < 4 - pad; k++) {
+            int32_t v = hoop_base64_value(out[i + k]);
+            if (v < 0) {
+                return -1;
+            }
+            bits = (bits << 6) | (uint32_t)v;
+        }
+        bits <<= 6 * pad;
+
+        /* Bits the padding drops must be zero. */
+        if ((bits & ((1u << (8 * pad)) - 1)) != 0) {
+            return -1;
+        }
+        for (int32_t k = 0; k < 3 - pad; k++) {
+            out[w++] = (uint8_t)(bits >> (16 - 8 * k));
+        }
+    }
+    return w;
+}
+
+/* hoop_gss_answer reads the GSSStep JSON of hoop_gss_step. It writes the
+ * next token for the upstream to out, sets *done and returns the token's
+ * length; 0 means nothing to send. It returns -1, with *done 0, when the
+ * host reports an error or the answer cannot be read. hoop_json_string
+ * reads the error's text under the key "error". cap is as for
+ * hoop_json_base64. */
+static inline int32_t hoop_gss_answer(const uint8_t *json, uint32_t len, uint8_t *out, uint32_t cap, int *done) {
+    *done = 0;
+
+    /* out is NULL: only the length of the error text is read. */
+    if (hoop_json_string(json, len, "error", NULL, 0) != 0) {
+        return -1;
+    }
+    int32_t n = hoop_json_base64(json, len, "token", out, cap);
+    if (n < 0) {
+        return -1;
+    }
+
+    int32_t at = hoop_json_find(json, len, "done");
+    *done = at >= 0 && json[at] == 't';
+    return n;
 }
 
 /*

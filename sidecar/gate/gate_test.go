@@ -932,6 +932,58 @@ func TestGateFiltersBeforeDecodeAndForward(t *testing.T) {
 	}
 }
 
+// holdingCodec holds client bytes until release is set.
+type holdingCodec struct {
+	filteringCodec
+	held    []byte
+	release bool
+}
+
+func (c *holdingCodec) Filter(_ inspect.Direction, data []byte) ([]byte, error) {
+	c.held = append(c.held, data...)
+	if !c.release {
+		return nil, nil
+	}
+
+	out := c.held
+	c.held = nil
+
+	return out, nil
+}
+
+// A call with no bytes takes what the filter held, and the released bytes
+// are decoded before they leave. With nothing held it does nothing.
+func TestAnEmptyRequestTakesTheBytesTheFilterHeld(t *testing.T) {
+	codec := &holdingCodec{}
+	g, err := gate.New(newSession(), gate.Config{
+		Protocol:     inspect.Postgres,
+		CodecFactory: func() inspect.Codec { return codec },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	ctx := context.Background()
+
+	if d := g.Request(ctx, []byte("hello")); !d.Allowed || len(d.Payload) != 0 {
+		t.Fatalf("held request = %+v", d)
+	}
+
+	codec.release = true
+
+	if d := g.Request(ctx, nil); !d.Allowed || string(d.Payload) != "hello" {
+		t.Fatalf("released request = %+v", d)
+	}
+
+	if len(codec.decoded) != 1 || string(codec.decoded[0]) != "hello" {
+		t.Fatalf("decoder saw %q, want the released bytes", codec.decoded)
+	}
+
+	if d := g.Request(ctx, nil); !d.Allowed || len(d.Payload) != 0 || len(codec.decoded) != 1 {
+		t.Fatalf("empty request with nothing held = %+v, decoded %q", d, codec.decoded)
+	}
+}
+
 func TestGateFailsClosedWhenStreamFilterFails(t *testing.T) {
 	codec := &filteringCodec{}
 	g, err := gate.New(newSession(), gate.Config{

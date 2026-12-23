@@ -121,7 +121,7 @@ func TestAPooledHTTPLaneSelectsForTheCallerAndRecordsTheOwner(t *testing.T) {
 
 	ln := lane{name: "api", auth: auth, owner: "owner@acme.com", cfg: ListenerConfig{Name: "api", Protocol: "http",
 		Listen: "127.0.0.1:0", Upstream: strings.TrimPrefix(upstream.URL, "http://"), IdentityHeader: "X-User"}}
-	ln.codecFactory = authCodecFactory(ln.cfg, nil, auth)
+	ln.codecFactory = authCodecFactory(ln.cfg, nil, auth, nil)
 
 	addr := startHTTPLane(t, ln, sink)
 
@@ -168,7 +168,7 @@ func TestACallerTokenNameIsNotAPerson(t *testing.T) {
 	lanes := []lane{{name: "api", auth: auth, owner: "owner@acme.com", cfg: ListenerConfig{Name: "api", Protocol: "http",
 		Listen: "127.0.0.1:0", Upstream: strings.TrimPrefix(upstream.URL, "http://"),
 		CallerToken: &CallerTokenConfig{File: tokens, Name: "claude-agents"}}}}
-	lanes[0].codecFactory = authCodecFactory(lanes[0].cfg, nil, auth)
+	lanes[0].codecFactory = authCodecFactory(lanes[0].cfg, nil, auth, nil)
 
 	if _, err := openCallerTokens(lanes, nil); err != nil {
 		t.Fatal(err)

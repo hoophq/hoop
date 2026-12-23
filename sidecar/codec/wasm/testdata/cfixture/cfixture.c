@@ -9,9 +9,9 @@
 // prove the failure semantics.
 #include <stdint.h>
 
-#ifdef UPSTREAM
-// The one variant that uses the C SDK: it reads the credential with
-// hoop_json_string, so the tests prove that helper against the host's own
+#if defined(UPSTREAM) || defined(UPSTREAMGSS)
+// The variants that use the C SDK: they read the credential and the GSS
+// answers with its helpers, so the tests prove those against the host's own
 // encoder.
 #include "../../sdk/c/hoop_codec.h"
 #endif
@@ -31,6 +31,9 @@ IMPORT("hoop", "mask") u64 hoop_mask(const char *c, u32 cn, const char *v, u32 v
 #endif
 #ifdef UNDECLARED
 IMPORT("env", "bogus") void env_bogus(void);
+#endif
+#ifdef GSSNOCAP
+IMPORT("hoop", "gss_step") u64 cfix_gss_step(const char *p, u32 n);
 #endif
 #ifdef WASI
 typedef struct { const void *buf; u32 len; } ciovec;
@@ -53,6 +56,8 @@ IMPORT("wasi_snapshot_preview1", "fd_write") u32 fd_write(u32 fd, const ciovec *
 #define CAPS "[\"deny\",\"upstream_credential\"]"
 #elif defined(UPSTREAM)
 #define CAPS "[\"deny\",\"filter\",\"upstream_credential\"]"
+#elif defined(UPSTREAMGSS)
+#define CAPS "[\"deny\",\"filter\",\"upstream_gss\"]"
 #else
 #define CAPS "[\"deny\"]"
 #endif
@@ -166,6 +171,16 @@ static u32 cred_user_n[16], cred_pass_n[16];
 static unsigned char login[16];
 #endif
 
+#ifdef UPSTREAMGSS
+// The Kerberos login of each connection. tok is the token to send next;
+// sent counts the AUTH frames filter wrote and decode has not passed yet;
+// reply gathers the server's answer frame; held keeps the client's bytes
+// until the exchange is done.
+static unsigned char tok[16][256], reply[16][256], held[16][512];
+static u32 tok_n[16], reply_n[16], held_n[16];
+static unsigned char gss_on[16], gss_done[16], sent[16];
+#endif
+
 EXPORT("_initialize") void cfix_initialize(void) { initialized = 1; }
 
 EXPORT("describe") u64 cfix_describe(void) {
@@ -191,6 +206,11 @@ EXPORT("open") u32 cfix_open(u32 conn, const char *opts, u32 n) {
   seq[conn & 15] = 0;
 #ifdef UPSTREAM
   login[conn & 15] = 0;
+#endif
+#ifdef UPSTREAMGSS
+  u32 g = conn & 15;
+  gss_on[g] = gss_done[g] = sent[g] = 0;
+  tok_n[g] = reply_n[g] = held_n[g] = 0;
 #endif
   opens++;
   return contains(opts, n, "\"refuse\":\"true\"") ? 1 : 0;
@@ -224,6 +244,9 @@ EXPORT("decode") u64 cfix_decode(u32 conn, u32 dir, const unsigned char *in, u32
 #ifdef UNDECLARED
   if (n == 0xFFFFFFFFu) env_bogus();
 #endif
+#ifdef GSSNOCAP
+  if (n == 0xFFFFFFFFu) cfix_gss_step("", 0);
+#endif
 #ifdef MASKABUSE
   hoop_mask("c", 1, "v", 1);
 #endif
@@ -252,6 +275,14 @@ EXPORT("decode") u64 cfix_decode(u32 conn, u32 dir, const unsigned char *in, u32
     // consumed and never reported.
     if (dir == 0 && login[conn & 15] == 2) {
       login[conn & 15] = 3;
+      off += 1 + len;
+      continue;
+    }
+#endif
+#ifdef UPSTREAMGSS
+    // An AUTH frame holds a token: consumed and never reported.
+    if (dir == 0 && sent[conn & 15] != 0) {
+      sent[conn & 15]--;
       off += 1 + len;
       continue;
     }
@@ -346,6 +377,79 @@ EXPORT("filter") u64 cfix_filter(u32 conn, u32 dir, const unsigned char *in, u32
   return finish();
 }
 #endif
+#endif
+
+#ifdef UPSTREAMGSS
+// upstream_gss keeps the first token of the connection. The user "refuse"
+// is refused, as in upstream_credential.
+EXPORT("upstream_gss") u32 cfix_upstream_gss(u32 conn, const unsigned char *json, u32 n) {
+  u32 c = conn & 15;
+  unsigned char user[64];
+  int32_t un = hoop_json_string(json, n, "user", user, sizeof(user));
+  int32_t tn = hoop_json_base64(json, n, "token", tok[c], sizeof(tok[c]));
+  if (un < 0 || tn <= 0) return 1;
+  if (un == 6 && contains((const char *)user, 6, "refuse")) return 2;
+  tok_n[c] = (u32)tn;
+  gss_on[c] = 1;
+  return 0;
+}
+
+static void gss_answer(u32 c, const unsigned char *token, u32 n) {
+  u64 a = hoop_gss_step(token, n);
+  const unsigned char *ap = (const unsigned char *)(u32)(a >> 32);
+  int done;
+  int32_t next = hoop_gss_answer(ap, (u32)a, tok[c], sizeof(tok[c]), &done);
+  cfix_free((u32)ap, (u32)a);
+  tok_n[c] = next > 0 ? (u32)next : 0;
+  gss_done[c] = (unsigned char)done;
+}
+
+// filter writes each token as the frame "AUTH <token>", gives the server's
+// answer frame to the host, and forwards client bytes only after the
+// exchange is done. On a connection with no exchange it changes nothing,
+// but a server frame that names STEPNOW calls gss_step, which must trap.
+EXPORT("filter") u64 cfix_filter(u32 conn, u32 dir, const unsigned char *in, u32 n) {
+  u32 c = conn & 15;
+  u32 at = 0;
+
+  if (dir == 1) {
+    if (!gss_on[c] && contains((const char *)in, n, "STEPNOW")) gss_answer(c, in, n);
+
+    // The server answers a token that was sent; bytes ahead of that are its
+    // greeting.
+    while (gss_on[c] && !gss_done[c] && tok_n[c] == 0 && at < n) {
+      reply[c][reply_n[c]++] = in[at++];
+      if (reply_n[c] == 1u + reply[c][0]) {
+        gss_answer(c, reply[c] + 1, reply[c][0]);
+        reply_n[c] = 0;
+      }
+    }
+
+    begin(1u + n);
+    put((const char *)in + at, n - at);
+    return finish();
+  }
+
+  begin(1024u + n);
+  if (tok_n[c] != 0) {
+    char len = (char)(5u + tok_n[c]);
+    put(&len, 1);
+    puts_("AUTH ");
+    put((const char *)tok[c], tok_n[c]);
+    for (u32 i = 0; i < sizeof(tok[c]); i++) tok[c][i] = 0;
+    tok_n[c] = 0;
+    sent[c]++;
+  }
+  if (gss_on[c] && !gss_done[c]) {
+    if (held_n[c] + n > sizeof(held[c])) __builtin_trap();
+    for (u32 i = 0; i < n; i++) held[c][held_n[c]++] = in[i];
+    return finish();
+  }
+  put((const char *)held[c], held_n[c]);
+  held_n[c] = 0;
+  put((const char *)in, n);
+  return finish();
+}
 #endif
 
 #ifdef FLUSHMASK

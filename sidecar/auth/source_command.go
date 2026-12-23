@@ -27,6 +27,10 @@ const (
 	// maxCommandOutput bounds the secret. A token is hundreds of bytes;
 	// anything near this is not one.
 	maxCommandOutput = 64 << 10
+
+	// commandTempFail is EX_TEMPFAIL of sysexits.h: the program's store is
+	// down.
+	commandTempFail = 75
 )
 
 // commandSource presents the standard output of a program, run at every
@@ -140,6 +144,8 @@ func ownerWrites(dir, parent string) error {
 // run starts the program with the entry's arguments, no shell and no
 // standard input, in the host's directory and with the sidecar's
 // environment. Its standard error is discarded: it may hold the secret.
+// A program that was stopped, or that exits with commandTempFail, is an
+// outage; any other failure is the program's answer.
 func (s *commandSource) run(ctx context.Context, dir, path string, argv []string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
@@ -158,9 +164,14 @@ func (s *commandSource) run(ctx context.Context, dir, path string, argv []string
 
 		switch {
 		case ctx.Err() != nil:
-			return "", fmt.Errorf("command %s was stopped before it finished: %w", name, ctx.Err())
+			return "", outage{fmt.Errorf("command %s was stopped before it finished: %w", name, ctx.Err())}
 		case errors.As(err, &exit):
-			return "", fmt.Errorf("command %s failed: %s", name, exit.ProcessState)
+			failed := fmt.Errorf("command %s failed: %s", name, exit.ProcessState)
+			if exit.ExitCode() == commandTempFail {
+				return "", outage{failed}
+			}
+
+			return "", failed
 		}
 
 		return "", fmt.Errorf("command %s: %w", name, err)

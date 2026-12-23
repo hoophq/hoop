@@ -3,11 +3,16 @@ package login
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"strings"
 	"sync"
@@ -29,6 +34,8 @@ import (
 type mssqlFakeServer struct {
 	accept func(user, password string) bool
 	sspi   func(token []byte) (challenge []byte, ok bool)
+	// cert replaces the self-signed certificate that names no host.
+	cert *tls.Certificate
 
 	mu        sync.Mutex
 	login     *mssqlauth.Login
@@ -61,6 +68,10 @@ func (s *mssqlFakeServer) serve(conn net.Conn) error {
 	cfg, err := mssqlauth.LoginTLSConfig()
 	if err != nil {
 		return err
+	}
+	if s.cert != nil {
+		cfg = cfg.Clone()
+		cfg.Certificates = []tls.Certificate{*s.cert}
 	}
 	framed := mssqlauth.NewFramedConn(conn)
 	tc := tls.Server(framed, cfg)
@@ -295,6 +306,8 @@ func newMSSQLHarness(t *testing.T, server *mssqlFakeServer) *mssqlHarness {
 			return up, nil
 		},
 		Lane: proxy.LaneInfo{Protocol: inspect.MSSQL, Name: "mssql", UpstreamAddr: "db.internal:1433"},
+		// The fake server is self-signed.
+		UpstreamTLS: &tls.Config{InsecureSkipVerify: true},
 		Inspect: func(dir inspect.Direction, pkt []byte) error {
 			h.mu.Lock()
 			h.fed = append(h.fed, inspectRecord{dir, append([]byte(nil), pkt...)})
@@ -698,6 +711,100 @@ func TestMSSQLLoginRefusesAnUpstreamWithoutEncryption(t *testing.T) {
 	_, err := h.wait(done)
 	if err == nil || !strings.Contains(err.Error(), "does not support encryption") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// mssqlServerCert is a certificate for host, and the pool that trusts it.
+func mssqlServerCert(t *testing.T, host string) (*tls.Certificate, *x509.CertPool) {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		DNSNames:     []string{host},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+
+	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, roots
+}
+
+// A server nobody vouches for gets no LOGIN7, so no password: with no lane
+// config, and with trusted roots but a certificate for another host.
+func TestMSSQLLoginRefusesAnUntrustedUpstream(t *testing.T) {
+	cert, roots := mssqlServerCert(t, "other.internal")
+
+	for name, lane := range map[string]*tls.Config{
+		"no lane config": nil,
+		"another host":   {RootCAs: roots},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := &mssqlFakeServer{cert: cert, accept: func(string, string) bool { return true }}
+			h := newMSSQLHarness(t, server)
+			h.lc.UpstreamTLS = lane
+			h.lc.SelectCredential = mssqlSelect(proxy.Credential{Name: "app", User: "svc_app", Password: "hunter2"})
+			done := h.run()
+
+			fc := mssqlConnect(t, h.client, mssqlauth.EncryptOff)
+			fc.login(t, mssqlTestLogin("alice", "s3cret"))
+
+			_, err := h.wait(done)
+			if err == nil || !strings.Contains(err.Error(), "the upstream certificate is not trusted") ||
+				!strings.Contains(err.Error(), "upstream_tls.insecure_skip_verify") {
+				t.Fatalf("err = %v, want the certificate refused", err)
+			}
+
+			if err := <-h.serveErr; err == nil {
+				t.Error("the server ended its login with no error")
+			}
+
+			server.mu.Lock()
+			defer server.mu.Unlock()
+
+			if server.login != nil {
+				t.Errorf("the untrusted server got LOGIN7 for %q", server.login.UserName)
+			}
+		})
+	}
+}
+
+// The lane's roots verify the server for the host of the lane's upstream.
+func TestMSSQLLoginVerifiesWithTheLaneRoots(t *testing.T) {
+	cert, roots := mssqlServerCert(t, "db.internal")
+	server := &mssqlFakeServer{cert: cert, accept: func(u, p string) bool { return u == "svc_app" && p == "hunter2" }}
+	h := newMSSQLHarness(t, server)
+	h.lc.UpstreamTLS = &tls.Config{RootCAs: roots}
+	h.lc.SelectCredential = mssqlSelect(proxy.Credential{Name: "app", User: "svc_app", Password: "hunter2"})
+	done := h.run()
+
+	fc := mssqlConnect(t, h.client, mssqlauth.EncryptOff)
+	fc.login(t, mssqlTestLogin("alice", "s3cret"))
+
+	if resp := fc.response(t); !resp.LoginAck || resp.Err != nil {
+		t.Fatalf("client saw %+v", resp)
+	}
+
+	if _, err := h.wait(done); err != nil {
+		t.Fatal(err)
 	}
 }
 

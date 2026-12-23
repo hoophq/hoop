@@ -307,7 +307,7 @@ func (v *vaultSource) call(ctx context.Context, token, method, path string, body
 			Errors []string `json:"errors"`
 		}
 		_ = json.Unmarshal(raw, &e)
-		return outageOn5xx(resp.StatusCode, fmt.Errorf("vault answered %s for %s: %s", resp.Status, path, strings.Join(e.Errors, "; ")))
+		return outageOnStatus(resp.StatusCode, fmt.Errorf("vault answered %s for %s: %s", resp.Status, path, strings.Join(e.Errors, "; ")))
 	}
 	if into == nil || len(raw) == 0 {
 		return nil

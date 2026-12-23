@@ -61,6 +61,11 @@ type HTTPCodecConfig struct {
 	// own, so operation and table rules judge it. It captures request
 	// bodies. See httpsql.go.
 	SQL *HTTPSQLConfig `json:"sql,omitempty" cap:"http_sql" label:"SQL in request bodies" help:"Reads the SQL a JSON API carries in its request body, so operation and table rules judge it. Request bodies are captured."`
+
+	// BigQuery repeats each query as a dry run before it is forwarded. The
+	// bodies it reads stay out of the trail unless CaptureBody is set. See
+	// bigquery.go.
+	BigQuery *BigQueryConfig `json:"bigquery,omitempty" cap:"http_bigquery" label:"BigQuery dry run" help:"Before each query, repeats it as a dry run with the same token. OPA reads the result as input.findings.bigquery. A failed dry run refuses the query. Request bodies are captured." ui:"presence"`
 }
 
 // headerNames is the allowlist as the codec receives it: trimmed and

@@ -24,6 +24,9 @@ type fakeVault struct {
 	logins  atomic.Int64
 	revoked atomic.Value // last lease id
 	ttl     int
+
+	// throttled makes the appdb secret answer 429.
+	throttled atomic.Bool
 }
 
 func startVault(t *testing.T) *fakeVault {
@@ -53,6 +56,10 @@ func startVault(t *testing.T) *fakeVault {
 		}
 	}
 	mux.HandleFunc("GET /v1/secret/data/appdb", authed(func(w http.ResponseWriter, r *http.Request) {
+		if f.throttled.Load() {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
 			"data":     map[string]string{"user": "app_rw", "password": "pw-v2"},
 			"metadata": map[string]any{"version": 3},
@@ -321,6 +328,29 @@ func TestVaultSourceMarksAnOutage(t *testing.T) {
 	_, err = v.Credential(context.Background(), daemon.CredentialEntry{Name: "rw", Source: daemon.SourceVault, Path: "secret/data/appdb"})
 	if err == nil || !strings.Contains(err.Error(), "is unreachable") || !isOutage(err) {
 		t.Errorf("a closed vault: err = %v, outage = %t, want an outage", err, isOutage(err))
+	}
+}
+
+// A Vault that throttles did not judge the secret: the last one stays.
+func TestVaultThrottlingKeepsTheLastSecret(t *testing.T) {
+	f := startVault(t)
+	v := vaultSourceFor(t, f, daemon.VaultAuthConfig{Type: daemon.VaultAuthTokenFile, TokenFile: writeToken(t, "hvs.file")})
+	src := newLastGood(daemon.SourceVault, v)
+	entry := daemon.CredentialEntry{Name: "rw", Source: daemon.SourceVault, Path: "secret/data/appdb"}
+
+	if _, err := src.Credential(context.Background(), entry); err != nil {
+		t.Fatal(err)
+	}
+
+	f.throttled.Store(true)
+
+	if _, err := v.Credential(context.Background(), entry); !isOutage(err) {
+		t.Errorf("a throttled read: err = %v, want an outage", err)
+	}
+
+	c, err := src.Credential(context.Background(), entry)
+	if err != nil || c.User != "app_rw" || c.Password != "pw-v2" {
+		t.Errorf("credential %+v, %v, want the last one read", c, err)
 	}
 }
 

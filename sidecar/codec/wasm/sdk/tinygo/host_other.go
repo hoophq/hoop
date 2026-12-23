@@ -18,6 +18,8 @@ func hostSplitSQL(ptr, n uint32) uint64 { unavailable("split_sql"); return 0 }
 
 func hostMask(cptr, cn, vptr, vn uint32) uint64 { unavailable("mask"); return 0 }
 
+func hostGSSStep(ptr, n uint32) uint64 { unavailable("gss_step"); return 0 }
+
 func unavailable(name string) {
 	panic("hoop-codec: host import hoop." + name + " is only available inside the relay (TinyGo wasm build)")
 }

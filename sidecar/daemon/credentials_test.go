@@ -174,6 +174,12 @@ func TestLaneCredentialsAreRefusedWhereTheyCannotWork(t *testing.T) {
 			"credentials.kerberos.keytab holds {person}, which is replaced in credentials.kerberos.cache only"},
 		{"kerberos config per person", `"credentials":{"kerberos":{"cache":"/run/krb5/{person}","config":"/etc/krb5/{person}.conf"}},`, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"kerberos"}],` + rule + `}`,
 			"credentials.kerberos.config holds {person}, which is replaced in credentials.kerberos.cache only"},
+		{"kerberos service per person", `"credentials":{"kerberos":{"keytab":"/etc/krb5.keytab","service":"{person}@EXAMPLE.COM"}},`, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"kerberos","principal":"{person}"}],` + rule + `}`,
+			"credentials.kerberos.service holds {person}, which is replaced in credentials.kerberos.cache only"},
+		{"kerberos service without a keytab", `"credentials":{"kerberos":{"cache":"/run/krb5/cc","service":"hoop@EXAMPLE.COM"}},`, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"kerberos","principal":"{person}"}],` + rule + `}`,
+			"credentials.kerberos.service needs credentials.kerberos.keytab, which holds the key of the service account"},
+		{"kerberos service without a person", `"credentials":{"kerberos":{"keytab":"/etc/krb5.keytab","service":"hoop@EXAMPLE.COM"}},`, `"protocol":"postgres","credentials":{"pool":[{"name":"a","source":"kerberos"}],` + rule + `}`,
+			"principal is required with credentials.kerberos.service: the person to log in as, such as {person}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := writeConfig(t, `{`+tc.top+`"listeners": [{"listen":":1","upstream":"h:1",`+tc.listener+`}]}`)

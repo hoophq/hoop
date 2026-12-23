@@ -64,8 +64,9 @@ const (
 
 // Engines a StagePolicy record names in hoop.engine.
 const (
-	EngineRules = "rules"
-	EngineOPA   = "opa"
+	EngineRules    = "rules"
+	EngineOPA      = "opa"
+	EngineBigQuery = "bigquery"
 )
 
 // Pairing says how a request was matched to its response for an upstream

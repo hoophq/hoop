@@ -26,11 +26,18 @@
 // and before the first step, as the relay does. The first client step
 // then decodes what `filter` built, the guest's login included, and check
 // 9 searches every statement of the script for the password.
+//
+// A script with a `gss` runs on a lane that holds a Kerberos credential:
+// its first token goes to `upstream_gss`, and `gss.steps` answers the
+// guest's gss_step calls in order. After a step in which the guest called
+// it, the runner asks `filter` for the client bytes it held, as the relay
+// does, and the statements they decode to end that step's statements.
 package conformance
 
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -52,6 +59,7 @@ type Script struct {
 	Name       string            `json:"name"`
 	Options    map[string]string `json:"options,omitempty"`
 	Credential *Credential       `json:"credential,omitempty"`
+	GSS        *GSS              `json:"gss,omitempty"`
 	Steps      []Step            `json:"steps"`
 }
 
@@ -60,6 +68,39 @@ type Script struct {
 type Credential struct {
 	User     string `json:"user"`
 	Password string `json:"password"`
+}
+
+// GSS is the Kerberos login a script's connection holds. Tokens are base64
+// in the file, and test values as a password is.
+type GSS struct {
+	User  string    `json:"user"`
+	Token []byte    `json:"token"`
+	Steps []GSSStep `json:"steps"`
+}
+
+// GSSStep is one gss_step call: the token the guest must hand over, and the
+// answer it gets.
+type GSSStep struct {
+	In   []byte `json:"in"`
+	Out  []byte `json:"out,omitempty"`
+	Done bool   `json:"done,omitempty"`
+}
+
+// tokens lists every token of the login.
+func (g *GSS) tokens() [][]byte {
+	out := [][]byte{g.Token}
+	for _, s := range g.Steps {
+		out = append(out, s.In, s.Out)
+	}
+
+	return out
+}
+
+// gssPresenter is the codec side of the upstream_gss capability, as the
+// relay reads it (proxy.GSSPresenter).
+type gssPresenter interface {
+	PresentsUpstreamGSS() bool
+	UpstreamGSS(user string, token []byte, step func([]byte) ([]byte, bool, error)) error
 }
 
 // upstreamPresenter is the codec side of the upstream_credential
@@ -126,12 +167,14 @@ func Run(ctx context.Context, module []byte, fixtures [][]byte, out io.Writer) e
 			r.skip(n, "no fixtures")
 		}
 		r.checkUpstream(p, nil, nil)
+		r.checkUpstreamGSS(p, nil, nil)
 		return r.result()
 	}
 	solo := r.checkWhole(p, scripts)
 	r.checkByteAtATime(p, scripts, solo)
 	r.checkInterleaved(p, scripts, solo)
 	r.checkUpstream(p, scripts, solo)
+	r.checkUpstreamGSS(p, scripts, solo)
 	return r.result()
 }
 
@@ -272,6 +315,10 @@ type connection struct {
 	codec    inspect.Codec
 	filter   gate.StreamFilter
 	leftover map[inspect.Direction][]byte
+
+	// stepped is set when the guest took a token of the server, until the
+	// client bytes it can now release are read.
+	stepped bool
 }
 
 // open begins a script's connection. A script with a credential hands it
@@ -280,6 +327,12 @@ func open(p *wasm.Plugin, s Script) (*connection, error) {
 	c := &connection{codec: p.NewCodec(s.Options), leftover: map[inspect.Direction][]byte{}}
 	if f, ok := c.codec.(gate.StreamFilter); ok && slices.Contains(p.Capabilities(), wasm.CapFilter) {
 		c.filter = f
+	}
+	if s.GSS != nil {
+		if err := c.startGSS(s.GSS); err != nil {
+			c.close()
+			return nil, err
+		}
 	}
 	if s.Credential == nil {
 		return c, nil
@@ -296,6 +349,52 @@ func open(p *wasm.Plugin, s Script) (*connection, error) {
 	}
 
 	return c, nil
+}
+
+// startGSS hands over the login, with an exchange that follows its steps.
+func (c *connection) startGSS(g *GSS) error {
+	presenter, ok := c.codec.(gssPresenter)
+	if !ok || !presenter.PresentsUpstreamGSS() {
+		return fmt.Errorf("the script names a gss, and the module does not declare %s", wasm.CapUpstreamGSS)
+	}
+
+	calls := 0
+	step := func(in []byte) ([]byte, bool, error) {
+		calls++
+		if calls > len(g.Steps) {
+			return nil, false, fmt.Errorf("gss_step call %d, and the script names %d", calls, len(g.Steps))
+		}
+
+		want := g.Steps[calls-1]
+		if !bytes.Equal(in, want.In) {
+			return nil, false, fmt.Errorf("gss_step call %d got another token than the script names", calls)
+		}
+		c.stepped = true
+
+		return want.Out, want.Done, nil
+	}
+
+	if err := presenter.UpstreamGSS(g.User, g.Token, step); err != nil {
+		return fmt.Errorf("upstream_gss: %w", err)
+	}
+
+	return nil
+}
+
+// released returns the client bytes the guest gives up after a gss_step;
+// none when it called none.
+func (c *connection) released() ([]byte, error) {
+	if !c.stepped {
+		return nil, nil
+	}
+	c.stepped = false
+
+	out, err := c.filter.Filter(inspect.FromClient, nil)
+	if err != nil {
+		return nil, fmt.Errorf("filter: %w", err)
+	}
+
+	return out, nil
 }
 
 func (c *connection) close() { closeCodec(c.codec) }
@@ -316,6 +415,21 @@ func (c *connection) step(st Step) (stepResult, error) {
 		return stepResult{err: err}, nil
 	}
 	c.leftover[dir] = slices.Clone(input[n:])
+
+	held, err := c.released()
+	if err != nil {
+		return stepResult{err: err}, nil
+	}
+	if len(held) > 0 {
+		input := append(c.leftover[inspect.FromClient], held...)
+		late, used, err := c.codec.Decode(inspect.FromClient, input)
+		if err != nil {
+			return stepResult{err: err}, nil
+		}
+		c.leftover[inspect.FromClient] = slices.Clone(input[used:])
+		stmts = append(stmts, late...)
+	}
+
 	return stepResult{stmts: stmts, consumed: n}, nil
 }
 
@@ -410,6 +524,7 @@ func (r *runner) checkByteAtATime(p *wasm.Plugin, scripts []Script, solo [][]ste
 				break // reported by check 6
 			}
 			var got stepResult
+			var late []inspect.Statement
 			for _, b := range data {
 				chunk := []byte{b}
 				if conn.filter != nil {
@@ -424,7 +539,18 @@ func (r *runner) checkByteAtATime(p *wasm.Plugin, scripts []Script, solo [][]ste
 					got.err = err
 					break
 				}
+
+				held, err := conn.released()
+				if err == nil && len(held) > 0 {
+					stmts, err = inspectors[inspect.FromClient].Inspect(inspect.FromClient, held)
+					late = append(late, stmts...)
+				}
+				if err != nil {
+					got.err = err
+					break
+				}
 			}
+			got.stmts = append(got.stmts, late...)
 			want := solo[i][j]
 			if (want.err != nil) != (got.err != nil) {
 				r.fail(7, "script %q step %d: whole replay error %v, byte-at-a-time error %v", s.Name, j+1, want.err, got.err)
@@ -559,6 +685,68 @@ func (r *runner) checkUpstream(p *wasm.Plugin, scripts []Script, solo [][]stepRe
 		}
 	}
 	r.ok(9, "upstream_credential: a new connection takes a credential; %d script(s) with a credential, no statement holds the password", searched)
+}
+
+// Check 10: upstream_gss, when declared, takes a token on a new connection,
+// and no statement of a script that names a gss holds one of its tokens, as
+// it is or in base64.
+func (r *runner) checkUpstreamGSS(p *wasm.Plugin, scripts []Script, solo [][]stepResult) {
+	if !slices.Contains(p.Capabilities(), wasm.CapUpstreamGSS) {
+		r.skip(10, "upstream_gss: capability not declared")
+		return
+	}
+
+	c := p.NewCodec(nil)
+	presenter, ok := c.(gssPresenter)
+	if !ok {
+		closeCodec(c)
+		r.fail(10, "upstream_gss: codec does not take a token")
+		return
+	}
+	err := presenter.UpstreamGSS("conformance@EXAMPLE.COM", []byte("conformance-check"),
+		func([]byte) ([]byte, bool, error) { return nil, true, nil })
+	closeCodec(c)
+	if err != nil {
+		r.fail(10, "upstream_gss on a new connection: %v", err)
+		return
+	}
+
+	searched := 0
+	for i, s := range scripts {
+		if s.GSS == nil {
+			continue
+		}
+		searched++
+		for j, res := range solo[i] {
+			if holdsToken(res.stmts, s.GSS.tokens()) {
+				r.fail(10, "script %q step %d: a statement holds a token of the Kerberos login", s.Name, j+1)
+				return
+			}
+		}
+	}
+	r.ok(10, "upstream_gss: a new connection takes a token; %d script(s) with a gss, no statement holds a token", searched)
+}
+
+func holdsToken(stmts []inspect.Statement, tokens [][]byte) bool {
+	for _, stmt := range stmts {
+		text := mustJSON(stmt)
+
+		for _, token := range tokens {
+			if len(token) == 0 {
+				continue
+			}
+
+			// Searched as the statement's JSON escapes it. Marshal of a
+			// string does not fail.
+			quoted, _ := json.Marshal(string(token))
+			if strings.Contains(text, string(quoted[1:len(quoted)-1])) ||
+				strings.Contains(text, base64.StdEncoding.EncodeToString(token)) {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // check holds one step's result to its expectation. Empty means it holds.

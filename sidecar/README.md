@@ -6292,6 +6292,53 @@ column like a write verb after THEN. `IDENTIFIER(:t)` hides the table from
 table rules; the operation is still read. Table rules miss the table of
 `SHOW TBLPROPERTIES`, `SHOW COLUMNS`, `SHOW PARTITIONS` and `table_changes()`.
 
+### BigQuery: a dry run before each query
+
+**An `http.bigquery` block repeats each query as a dry run, with the token of
+the request, before the query is forwarded.** BigQuery answers which tables
+the query reads and how many bytes, and charges nothing. The token is the
+one the lane forwards: the user's own on a lane with no pool, the pool's on a
+lane with one.
+
+```yaml
+listeners:
+  - name: bigquery
+    protocol: http
+    listen: 127.0.0.1:8086
+    upstream: https://bigquery.googleapis.com
+    http:
+      bigquery:
+        max_bytes: 10737418240   # 10 GiB; leave it out to set no limit
+    opa: {url: "http://127.0.0.1:8181/v1/data/bigquery/allow"}
+```
+
+- **OPA reads the result** in its decide call, as `input.findings.bigquery`:
+  `values` holds `referenced_tables` (`project.dataset.table`),
+  `total_bytes_processed`, `accuracy` and `statement_type`. The status is
+  `ok`, or `skipped` with reason `not_a_query` or `policy`.
+- **`max_bytes`** refuses a query that reads more, under rule
+  `bigquery_max_bytes`. With a limit, a script and a query whose size BigQuery
+  cannot tell are refused too. The block needs `max_bytes`, an `opa.url`, or
+  both.
+- **What is checked:** `jobs.query` and `jobs.insert`. A load, copy or extract
+  job carries no query and is not dry-run. The batch endpoint and the
+  BigQuery MCP endpoint can carry a query this check does not read, so the
+  lane refuses them. Media uploads (`/upload/bigquery/v2/...`), which load
+  jobs use, are forwarded with no check: refuse them with an `http_resource`
+  rule where people do not load files.
+- **It fails closed.** When BigQuery refuses the dry run or does not answer,
+  or the body is over `http.max_body_bytes`, the query is refused under rule
+  `bigquery_dry_run`. So is a body with a repeated key, or with a
+  `jobs.query` field the sidecar does not know: the dry run would not match
+  the query.
+- **Cost:** one more request to BigQuery per query. A query a guardrail
+  refused makes none. With `opa.gate`, a policy that answers
+  `request: {"bigquery": false}` skips the dry run, and `max_bytes` with it.
+- The lane captures request bodies to read them; they are recorded only under
+  `http.capture_body`. The token is in no log, audit event or OPA input. An
+  `x509` or `spiffe` pool entry cannot be used with the block. The audit
+  record holds `bigquery.bytes_processed` and `bigquery.statement_type`.
+
 ## Upstream credentials
 
 A lane with a `credentials` block terminates the client's login and logs in
@@ -6301,9 +6348,14 @@ any login user, with any or no password, on a unix socket or tcp. It does
 not check who the client is. In the control plane, the sources are in the
 sidecar's Global settings and the pool is on the listener.
 
-A pooled mssql lane with no `upstream_tls` does not verify the server it
-sends the credential to, as a driver under `Encrypt=false` does not; the
-sidecar logs a warning at startup. `upstream_tls: {}` verifies it.
+A pooled mssql lane verifies the server before it sends the credential, also
+with no `upstream_tls`: the certificate must be valid for the upstream host
+under the host's trust store and the `trust` bundle. Up to 1.362.0 such a lane
+verified nothing. For a private CA, name it in `upstream_tls.ca_file` or
+`trust.ca_file`. The certificate SQL Server makes for itself at start
+(`SSL_Self_Signed_Fallback`) names no host and cannot be verified: install one
+that names the host, or set `upstream_tls.insecure_skip_verify: true` to keep
+the old behavior. A lane with no pool does not change.
 
 `passthrough_users` lists login users the lane relays unchanged, with their
 own password (`integrated` on mssql relays a Windows login). It is valid on
@@ -6340,10 +6392,10 @@ listeners:
 | `gcp_impersonation` | `service_account`, `scopes`; the pod's own token from the metadata server mints one through `iamcredentials.googleapis.com`, cached until 5 minutes before it expires | the account as user, the access token as password (a bearer on http) |
 | `x509` | `cert_file`, `key_file`, loaded per login; `user` defaults to the common name | a client certificate |
 | `spiffe` | `spiffe_id`; an X509-SVID from the Workload API | a client certificate |
-| `kerberos` | `principal`; `credentials.kerberos.cache` or `keytab`. `cache` may hold `{person}` (`/run/krb5/krb5cc_{person}`): each person logs in upstream with a ccache of their own. The sidecar keeps the last service ticket of each identity and service in memory: when the KDC does not answer, a new login presents it until its end time, after a wait of 3 seconds; a KRB error from the KDC forgets it | a GSSAPI initiator |
+| `kerberos` | `principal`; `credentials.kerberos.cache` or `keytab`. `cache` may hold `{person}` (`/run/krb5/krb5cc_{person}`): each person logs in upstream with a ccache of their own. With `keytab` and `service` no person needs a ccache, see Kerberos delegation below. The sidecar keeps the last service ticket of each identity and service in memory: when the KDC does not answer, a new login presents it until its end time, after a wait of 3 seconds; a KRB error from the KDC forgets it | a GSSAPI initiator |
 | `vault` | `path`: a KV path (`secret/data/<name>` on v2, `secret/<name>` on v1) read at every login, with `user_key`/`password_key` (default `user`/`password`) or a literal `user`; or a database engine path (`<mount>/creds/<role>`, with no `data` segment before `creds`; a KV v1 path that ends `creds/<name>` reads as one) that mints a user for the session and revokes its lease when the session ends; not valid on http, grpc, spanner or clickhouse, which cannot revoke it. `credentials.vault` names `addr` (https), `auth` (`kubernetes` with `role`, the pod's service account token; or `token_file`), `ca_file`, `namespace`. A token in the config is refused | user and password |
 | `gcp_secret_manager` | `secret`: `projects/<p>/secrets/<s>/versions/<v>`, read at every login with the pod's Workload Identity; the payload is the password when `user` is set, else a JSON document with `user` and `password` | user and password |
-| `command` | `command`: the argument vector, `[read-token, --for, "{person}"]`. The first item is the program, a file name with no directory and no placeholder; `{person}` is replaced in every argument after it. It runs only from the directory the host names in `HOOP_SIDECAR_COMMAND_DIR`: no config key names that directory, so a control plane cannot run a program the host did not put there, and without the variable the sidecar refuses to start a config that uses the source. The program is a regular file inside the directory after links are followed, and group or other cannot write it, the directory, or a directory under it that holds the program. It runs with no shell and no standard input, with the sidecar's environment, for 10 s at most, at every login or request. Its output, less trailing white space, is the secret: at most 64 KiB, never empty. Standard error is discarded. `credentials.command: {}` turns it on | with `user`, that user and the output as password (required on a database lane); with no user, the output as a bearer token on http, grpc and spanner; with `header`, the output as it is in that header |
+| `command` | `command`: the argument vector, `[read-token, --for, "{person}"]`. The first item is the program, a file name with no directory and no placeholder; `{person}` is replaced in every argument after it. It runs only from the directory the host names in `HOOP_SIDECAR_COMMAND_DIR`: no config key names that directory, so a control plane cannot run a program the host did not put there, and without the variable the sidecar refuses to start a config that uses the source. The program is a regular file inside the directory after links are followed, and group or other cannot write it, the directory, or a directory under it that holds the program. It runs with no shell and no standard input, with the sidecar's environment, for 10 s at most, at every login or request. Its output, less trailing white space, is the secret: at most 64 KiB, never empty. Standard error is discarded. Exit code 75 says the program's own store is down, see the outage rules below. `credentials.command: {}` turns it on | with `user`, that user and the output as password (required on a database lane); with no user, the output as a bearer token on http, grpc and spanner; with `header`, the output as it is in that header |
 | `gcp_adc` | `scopes` (default `https://www.googleapis.com/auth/cloud-platform`) and `user`. `credentials.gcp_adc.file` is a Google Application Default Credentials file of type `service_account`, `authorized_user`, `external_account`, `external_account_authorized_user` or `impersonated_service_account`, read when a token is needed; a file group can write or other can read is refused. The token is kept per scope set until 5 minutes before it expires | on http, grpc and spanner the access token as a bearer, and `user` is refused; on a database lane `user` is required and the token is its password |
 | `opa_decision` | `header`; the value is the `credential_value` the lane's OPA decision gives beside `credential`. Valid on http and grpc, and only with `select.opa: true`. `credentials.opa_decision: {}` turns it on | the value, as it is, in `header` (`Authorization` when it names none) |
 | `envoy_sds` | `secret`: the name of an Envoy SDS secret. Without `path` it comes from the SDS server at `credentials.envoy_sds.address` (`unix:///<path>`, or `tcp://<host>:<port>` over TLS; `node_id` defaults to `hoop-sidecar`): the sidecar subscribes and keeps the last secret pushed, also while the server is down. With `path` it comes from a file-based SDS file (`.yaml`, `.yml`, `.json`), read at every login; a file that holds an inline key or value and that group can write or other can read is refused. A file that is missing or not valid presents the last valid secret read. A certificate past its `NotAfter` refuses the login, in both modes | a `tls_certificate`: a client certificate, `user` defaults to the common name. A `generic_secret`: `generic_secret.secret` is the password of `user`; `password_key` and `user_key` name keys of `generic_secret.secrets` instead, with no default |
@@ -6395,6 +6447,37 @@ outside `A-Z a-z 0-9 . _ @ + -`, or `..`, is refused too. The outage cache
 keeps a per-person credential under its own person. A control plane serves a
 per-person pool only to a sidecar that reports `credentials_person`.
 
+**Kerberos delegation.** `credentials.kerberos.service` names the sidecar's
+own account in the keytab. For each login the sidecar asks the KDC for a
+ticket in the person's name (S4U2Self, then S4U2Proxy), so the database sees
+the person, and no person gives the sidecar a password or a ccache.
+
+```yaml
+credentials:
+  kerberos: {keytab: /etc/krb5/hoop.keytab, service: hoop-sidecar@EXAMPLE.COM}
+listeners:
+  - name: appdb
+    protocol: postgres
+    credentials:
+      pool: [{name: own, source: kerberos, principal: "{person}"}]
+      select: {rules: [{credential: own}]}
+```
+
+- In Active Directory, allow the service account to delegate to the
+  database's SPN with "Use any authentication protocol" (constrained), or
+  name the account on the database's account (resource-based). Nothing else is
+  allowed to it: the directory decides which services the sidecar can reach
+  as a person.
+- The service account needs an SPN of its own, any will do: the KDC issues
+  the first ticket to it.
+- `principal` is required. A name with no `@`, or with the service's realm
+  after it, is an account name. Any other suffix, as in `alice@example.com`,
+  is a user principal name that the KDC resolves.
+- The person is the verified caller or the owner, never the login user the
+  client typed. Who holds the keytab can act as any person the directory lets
+  the account delegate: protect it as a domain secret.
+- The service, the database and the person are in one realm.
+
 With `opa_decision` the policy gives the value itself:
 `{"allow": true, "credential": "key", "credential_value": "<value>"}`. An
 `opa_decision` entry with no `credential_value` refuses, and so does a
@@ -6432,20 +6515,30 @@ so a pooled http lane refuses `google_identity` and an `identity_header`
 that names one of them; `caller_token` is read first and stays valid.
 
 A `vault` KV secret and a `gcp_secret_manager` secret outlive an outage of
-their store: when it does not answer, or answers 5xx, the lane presents the
+their store: when it does not answer, or answers 429 or 5xx, the lane presents the
 last value it read, kept in memory until the store answers again or the
 sidecar restarts. A first login during an outage is refused. A 403 or a 404
 is an answer: it refuses the login and drops the kept value. A Vault
 database user is never kept.
 
-A lane on a plug-in protocol can hold a pool when its module announces the
-`upstream_credential` capability (`codec/wasm/abi/ABI.md`). The sidecar
-selects the credential for the person of the connection and hands the module
-the user and the password before the first byte; the module writes its
-protocol's login. A lane with a pool on a module without the capability does
-not start on the host. A plug-in presents a user and a password only: an
-`x509`, `spiffe` or `kerberos` entry fails validation, and `passthrough_users`
-does not apply. `codec/wasm/examples/resp` logs in to Redis this way.
+The output of a `command` is kept too. Exit code 75 (`EX_TEMPFAIL`) says the
+program could not reach its store: the lane presents the last output for the
+same person and arguments. A program that does not end in time counts the same;
+with an output kept, the wait is 8 seconds. A JWT is never presented at or
+after its `exp`. Any other failure refuses the login and drops the kept output.
+
+A lane on a plug-in protocol can hold a pool. The sidecar selects the
+credential for the person of the connection before the first byte. What the
+module must announce (`codec/wasm/abi/ABI.md`) depends on the entry:
+
+| Entry | Capability | Who logs in |
+|---|---|---|
+| user and password | `upstream_credential` | the module writes its protocol's login. `codec/wasm/examples/resp` logs in to Redis this way |
+| `x509`, `spiffe`, an `envoy_sds` certificate | none | the sidecar offers the certificate in the TLS handshake when it dials. The lane needs `upstream_tls`, with no `cert_file` of its own. A protocol that starts TLS after its first messages is not covered |
+| `kerberos` | `upstream_gss` | the module carries the SPNEGO tokens; the sidecar makes them, for `<gss_service>/<upstream host>`. A SASL GSSAPI security layer (Kafka, Hive) is not covered |
+
+A lane whose module lacks the capability does not start on the host.
+`passthrough_users` does not apply to a plug-in lane.
 
 On a database lane a credential that resolves to no user refuses the login.
 Every pooled SQL lane refuses a statement that switches the session's role

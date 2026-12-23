@@ -2,6 +2,7 @@ package wasm
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -128,6 +129,32 @@ func encodeUpstreamCredential(user, password string) ([]byte, error) {
 	buf = appendJSONString(buf, password)
 
 	return append(buf, '}'), nil
+}
+
+// encodeUpstreamGSS renders UpstreamGSS of ABI.md, under the rules of
+// encodeUpstreamCredential.
+func encodeUpstreamGSS(user string, token []byte) ([]byte, error) {
+	if !utf8.ValidString(user) {
+		return nil, errors.New("the upstream user is not UTF-8, and a plug-in receives it as JSON")
+	}
+
+	const shape = `{"user":"","token":""}`
+
+	buf := make([]byte, 0, len(shape)+6*len(user)+base64.StdEncoding.EncodedLen(len(token)))
+	buf = append(buf, `{"user":`...)
+	buf = appendJSONString(buf, user)
+	buf = append(buf, `,"token":"`...)
+	buf = base64.StdEncoding.AppendEncode(buf, token)
+
+	return append(buf, `"}`...), nil
+}
+
+// gssStep is GSSStep of ABI.md: what the gss_step import answers. Every key
+// is always present.
+type gssStep struct {
+	Token string `json:"token"` // base64
+	Done  bool   `json:"done"`
+	Error string `json:"error"`
 }
 
 // appendJSONString appends s, valid UTF-8, as a JSON string.

@@ -69,6 +69,7 @@ func TestBuildRequiresExactlyOneMaterial(t *testing.T) {
 		"no block": {},
 		"neither":  {Kerberos: &daemon.KerberosSourceConfig{Config: "/x"}},
 		"both":     {Kerberos: &daemon.KerberosSourceConfig{Cache: "/c", Keytab: "/k"}},
+		"service":  {Kerberos: &daemon.KerberosSourceConfig{Cache: "/c", Service: "svc"}},
 	} {
 		if _, err := build(cfg); err == nil {
 			t.Errorf("%s: want error", name)
@@ -222,7 +223,8 @@ func newExchange(t *testing.T) exchange {
 		SName:   types.NewPrincipalName(nametype.KRB_NT_SRV_INST, "MSSQLSvc/db.test.gokrb5:1433"),
 		EncPart: types.EncryptedData{EType: etypeID.AES256_CTS_HMAC_SHA1_96, KVNO: 2, Cipher: []byte("opaque to the client")},
 	}
-	ctx, err := newContext("TEST.GOKRB5", types.NewPrincipalName(nametype.KRB_NT_PRINCIPAL, "testuser1"), ticket{tkt: tkt, key: key})
+	client := types.NewPrincipalName(nametype.KRB_NT_PRINCIPAL, "testuser1")
+	ctx, err := newContext(ticket{tkt: tkt, key: key, realm: testRealm, cname: client})
 	if err != nil {
 		t.Fatal(err)
 	}

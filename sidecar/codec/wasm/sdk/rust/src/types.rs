@@ -255,6 +255,10 @@ pub enum Capability {
     /// The codec presents the lane's upstream credential. Needs `Filter`.
     #[serde(rename = "upstream_credential")]
     UpstreamCredential,
+    /// The codec carries the lane's Kerberos login. Needs `Filter` and
+    /// `Manifest::gss_service`.
+    #[serde(rename = "upstream_gss")]
+    UpstreamGss,
 }
 
 /// The lane's upstream credential, as `Codec::upstream_credential` receives
@@ -269,6 +273,56 @@ impl std::fmt::Debug for UpstreamCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UpstreamCredential").field("user", &self.user).field("password", &"***").finish()
     }
+}
+
+/// The lane's Kerberos login, as `Codec::upstream_gss` receives it. The
+/// host runs the exchange; the codec carries its tokens. `Debug` prints
+/// the user and never the token.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct UpstreamGss {
+    /// The principal the login is for, such as `alice@EXAMPLE.COM`.
+    pub user: String,
+    /// The first SPNEGO token to send to the upstream.
+    #[serde(deserialize_with = "base64_bytes")]
+    pub token: Vec<u8>,
+}
+
+impl std::fmt::Debug for UpstreamGss {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpstreamGss").field("user", &self.user).field("token", &"***").finish()
+    }
+}
+
+/// The host's answer to one token of the upstream; see `host::gss_step`.
+/// `Debug` never prints the token.
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct GssStep {
+    /// The next token to send to the upstream. Empty: nothing to send.
+    #[serde(default, deserialize_with = "base64_bytes")]
+    pub token: Vec<u8>,
+    /// The upstream proved who it is. No client byte may go upstream
+    /// before this is true.
+    #[serde(default)]
+    pub done: bool,
+    /// Not empty: the exchange failed, and the connection must close.
+    #[serde(default)]
+    pub error: String,
+}
+
+impl std::fmt::Debug for GssStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GssStep")
+            .field("token", &"***")
+            .field("done", &self.done)
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
+// The error does not quote the text: it is a login token.
+fn base64_bytes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+    let text = String::deserialize(d)?;
+    crate::abi::from_base64(&text).ok_or_else(|| serde::de::Error::custom("the token is not base64"))
 }
 
 /// The host lexer dialect `analyze_sql` and `split_sql` run with.
@@ -333,6 +387,11 @@ pub struct Manifest {
     pub capabilities: Vec<Capability>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sql_dialect: Option<SqlDialect>,
+    /// The service of the Kerberos principal the host logs in to:
+    /// `<gss_service>/<upstream host>`. Set it with, and only with,
+    /// `Capability::UpstreamGss`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gss_service: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_reassembly: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -361,6 +420,7 @@ impl Manifest {
             version: String::new(),
             capabilities: Vec::new(),
             sql_dialect: None,
+            gss_service: None,
             max_reassembly: None,
             instances: None,
             wasi: false,

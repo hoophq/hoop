@@ -31,7 +31,8 @@ type initiator struct {
 	ccache *credentials.CCache // nil with a keytab
 
 	// file and principal name the identity a kept ticket belongs to: the
-	// ccache or keytab path, and the client principal it gave.
+	// ccache or keytab path, and the client principal it gave. With S4U
+	// the principal is the person.
 	file      string
 	principal string
 
@@ -39,6 +40,10 @@ type initiator struct {
 	// it. They outlive the client.
 	realm string
 	cname types.PrincipalName
+
+	// person is set with S4U: the client is the service account, and each
+	// service ticket is in this person's name.
+	person *person
 
 	name string // the pool entry, for the log
 	kept *tickets
@@ -110,17 +115,17 @@ func (i *initiator) Initiate(ctx context.Context, spn string) (codectypes.GSSCon
 			bound = nil
 
 			if t, ok := i.kept.present(key, i.name, i.kept.noAnswer()); ok {
-				return newContext(i.realm, i.cname, t)
+				return newContext(t)
 			}
 
 		case f := <-ch:
 			if f.err == nil {
-				return newContext(i.realm, i.cname, f.ticket)
+				return newContext(f.ticket)
 			}
 
 			if kdcDown(f.err) {
 				if t, ok := i.kept.present(key, i.name, f.err); ok {
-					return newContext(i.realm, i.cname, t)
+					return newContext(t)
 				}
 			}
 
@@ -174,10 +179,10 @@ var (
 	tokIDAPRep = []byte{0x02, 0x00}
 )
 
-// newContext builds the context that presents a ticket for the client
-// principal, with an authenticator of its own.
-func newContext(realm string, cname types.PrincipalName, t ticket) (*gssContext, error) {
-	auth, err := types.NewAuthenticator(realm, cname)
+// newContext builds the context that presents a ticket for the client it
+// speaks for, with an authenticator of its own.
+func newContext(t ticket) (*gssContext, error) {
+	auth, err := types.NewAuthenticator(t.realm, t.cname)
 	if err != nil {
 		return nil, fmt.Errorf("kerberos: authenticator: %w", err)
 	}

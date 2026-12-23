@@ -53,6 +53,7 @@ func TestLoadRefusesBrokenModules(t *testing.T) {
 		{"cfixture_undeclared.wasm", "imports env.bogus"},
 		{"cfixture_nodialect.wasm", "names no sql_dialect"},
 		{"cfixture_wasiundeclared.wasm", "does not say wasi"},
+		{"cfixture_gssnocap.wasm", `imports hoop.gss_step but the manifest does not name capability "upstream_gss"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.file, func(t *testing.T) {
@@ -68,6 +69,32 @@ func TestLoadRefusesBrokenModules(t *testing.T) {
 	}
 	if _, err := Load(context.Background(), []byte("not wasm")); err == nil || !strings.Contains(err.Error(), "compile") {
 		t.Fatalf("garbage module: %v", err)
+	}
+}
+
+// gss_service names the principal the host asks a ticket for: it goes with
+// the capability, and cannot name a host or a realm.
+func TestTheManifestHoldsTheGSSServiceToItsCapability(t *testing.T) {
+	const both = `"capabilities":["filter","upstream_gss"]`
+
+	for _, tc := range []struct{ name, keys, want string }{
+		{"complete", both + `,"gss_service":"HTTP"`, ""},
+		{"no service", both, `capability "upstream_gss" needs gss_service`},
+		{"no capability", `"capabilities":["filter"],"gss_service":"HTTP"`, `gss_service needs capability "upstream_gss"`},
+		{"no filter", `"capabilities":["upstream_gss"],"gss_service":"HTTP"`, `capability "upstream_gss" needs capability "filter"`},
+		{"a host in the service", both + `,"gss_service":"HTTP/other.example.com"`, `gss_service "HTTP/other.example.com" must match`},
+		{"a realm in the service", both + `,"gss_service":"HTTP@OTHER"`, `gss_service "HTTP@OTHER" must match`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseManifest([]byte(`{"abi":1,"protocol":"x-a","label":"A",` + tc.keys + `}`))
+
+			switch {
+			case tc.want == "" && err != nil:
+				t.Fatalf("refused: %v", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Fatalf("parseManifest = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }
 

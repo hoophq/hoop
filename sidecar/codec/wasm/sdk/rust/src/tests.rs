@@ -84,6 +84,33 @@ impl Codec for Login {
     }
 }
 
+/// A codec that carries a Kerberos login: it holds the client's bytes and
+/// writes the token first.
+#[derive(Default)]
+struct Gss {
+    token: Option<Vec<u8>>,
+    held: Vec<u8>,
+}
+
+impl Codec for Gss {
+    fn decode(&mut self, _dir: Direction, data: &[u8]) -> Result<Decoded, String> {
+        Ok(Decoded { statements: vec![], consumed: data.len() })
+    }
+
+    fn upstream_gss(&mut self, login: UpstreamGss) -> Result<(), String> {
+        if login.user == "refuse" {
+            return Err("this user is not welcome".into());
+        }
+        self.token = Some(login.token);
+        Ok(())
+    }
+
+    fn filter(&mut self, _dir: Direction, data: &[u8]) -> Vec<u8> {
+        self.held.extend_from_slice(data);
+        self.token.take().unwrap_or_default()
+    }
+}
+
 fn parse(bytes: Vec<u8>) -> Value {
     serde_json::from_slice(&bytes).expect("export output is JSON")
 }
@@ -107,6 +134,11 @@ fn base64_is_standard_with_padding() {
         (b"\xff\xfe\xfd", "//79"),
     ] {
         assert_eq!(abi::base64(raw), want, "{raw:?}");
+        assert_eq!(abi::from_base64(want).as_deref(), Some(raw), "{want:?}");
+    }
+
+    for bad in ["Zg", "Zg=", "Z===", "====", "Zg==Zg==", "Zh==", "Zm9=", "Z=9v", "Zm9 ", "Zm-_"] {
+        assert_eq!(abi::from_base64(bad), None, "{bad:?}");
     }
 }
 
@@ -358,6 +390,79 @@ fn upstream_credential_needs_filter() {
 }
 
 #[test]
+fn the_kerberos_login_reaches_the_codec_before_the_first_bytes() {
+    let conns: Connections<Gss> = Connections::new();
+    conns.open(0, b"{}");
+    assert_eq!(conns.upstream_gss(0, br#"{"user": "alice@EXAMPLE.COM", "token": "//79"}"#), 0);
+    assert_eq!(conns.filter(0, 0, b"GET"), b"\xff\xfe\xfd");
+    assert_eq!(conns.filter(0, 0, b"GET"), b"", "the token goes out once");
+
+    conns.open(1, b"{}");
+    for (payload, want) in [
+        (r#"{"user": "refuse", "token": "Zm9v"}"#, 2),
+        (r#"{"user": "alice"}"#, 1),
+        (r#"{"token": "Zm9v"}"#, 1),
+        (r#"{"user": "alice", "token": "not base64"}"#, 1),
+        ("[]", 1),
+        (r#"{"user": "alice", "token": "Zm9v", "expires": "soon"}"#, 0),
+    ] {
+        assert_eq!(conns.upstream_gss(1, payload.as_bytes()), want, "{payload}");
+    }
+
+    // A codec that lists the capability and does not implement it refuses.
+    let plain: Connections<Echo> = Connections::new();
+    plain.open(0, b"{}");
+    assert_eq!(plain.upstream_gss(0, br#"{"user": "alice", "token": "Zm9v"}"#), 2);
+}
+
+#[test]
+fn gss_step_parses_the_host_answer() {
+    let step: GssStep = serde_json::from_str(r#"{"token": "Zm9v", "done": true, "error": ""}"#).unwrap();
+    assert_eq!(step, GssStep { token: b"foo".to_vec(), done: true, error: String::new() });
+
+    let failed: GssStep = serde_json::from_str(r#"{"token": "", "done": false, "error": "clock skew"}"#).unwrap();
+    assert!(!failed.done && failed.token.is_empty());
+    assert_eq!(failed.error, "clock skew");
+
+    let short: GssStep = serde_json::from_str("{}").unwrap();
+    assert!(!short.done, "an answer without done is not done");
+}
+
+#[test]
+fn a_kerberos_token_is_never_printed() {
+    let login = UpstreamGss { user: "alice".into(), token: b"s3cret".to_vec() };
+    let step = GssStep { token: b"s3cret".to_vec(), done: false, error: "clock skew".into() };
+    let printed = format!("{login:?} {login:#?} {step:?} {step:#?}");
+    assert!(printed.contains("alice") && printed.contains("clock skew"), "{printed}");
+
+    // A derived Debug prints a Vec<u8> as numbers.
+    assert!(!printed.contains("s3cret") && !printed.contains("115"), "{printed}");
+}
+
+#[test]
+fn upstream_gss_needs_filter_and_a_service() {
+    let both = [Capability::Filter, Capability::UpstreamGss];
+    let refused = |m: &Manifest, exported: &[Capability]| std::panic::catch_unwind(|| describe(m, exported)).is_err();
+    let mut m = Manifest::new("x-t", "T");
+
+    m.gss_service = Some("acme".into());
+    m.capabilities = vec![Capability::UpstreamGss];
+    assert!(refused(&m, &[Capability::UpstreamGss]), "no filter");
+
+    m.capabilities = vec![Capability::Filter];
+    assert!(refused(&m, &[Capability::Filter]), "a service without the capability");
+
+    m.capabilities = both.to_vec();
+    m.gss_service = None;
+    assert!(refused(&m, &both), "no service");
+
+    m.gss_service = Some("acme".into());
+    let out = parse(describe(&m, &both));
+    assert_eq!(out["capabilities"], json!(["filter", "upstream_gss"]));
+    assert_eq!(out["gss_service"], "acme");
+}
+
+#[test]
 fn direction_from_abi_rejects_anything_but_zero_and_one() {
     assert_eq!(Direction::from_abi(0), Direction::Client);
     assert_eq!(Direction::from_abi(1), Direction::Server);
@@ -381,10 +486,12 @@ mod expands {
             crate::Capability::Content,
             crate::Capability::Filter,
             crate::Capability::UpstreamCredential,
+            crate::Capability::UpstreamGss,
         ];
+        m.gss_service = Some("nop".into());
         m
     }
-    crate::export_codec!(Nop, manifest, [deny, content, filter, upstream_credential]);
+    crate::export_codec!(Nop, manifest, [deny, content, filter, upstream_credential, upstream_gss]);
 
     #[test]
     fn exports_exist_for_the_listed_capabilities_only() {
@@ -393,6 +500,7 @@ mod expands {
         let _: extern "C" fn(u32, u32, u32, u32) -> u64 = __hoop_deny;
         let _: extern "C" fn(u32, u32, u32) -> u64 = __hoop_content;
         let _: extern "C" fn(u32, u32, u32) -> u32 = __hoop_upstream_credential;
+        let _: extern "C" fn(u32, u32, u32) -> u32 = __hoop_upstream_gss;
         let _: extern "C" fn() -> u64 = __hoop_describe;
         let _: extern "C" fn(u32, u32, u32, u32) -> u64 = __hoop_decode;
         let _: extern "C" fn(u32) -> u32 = __hoop_alloc;

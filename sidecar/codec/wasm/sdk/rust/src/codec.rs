@@ -110,6 +110,30 @@ pub trait Codec: Default {
         let _ = credential;
         Err("this codec does not present an upstream credential".into())
     }
+
+    /// Receives the lane's Kerberos login: the user and the first SPNEGO
+    /// token. The host calls it one time, after `open` and before the first
+    /// `decode` or `filter`, and only on a lane that holds such a
+    /// credential; a connection gets this call or `upstream_credential`,
+    /// never both.
+    ///
+    /// Write the token from `filter`, in the protocol's own login message,
+    /// and hold the client's bytes. Give each token the upstream answers to
+    /// `host::gss_step`. No client byte may go upstream before that answers
+    /// `done`. On an `error` return nothing: the host closes the connection.
+    /// Never put a token on a statement or pass it to `host::log`.
+    ///
+    /// After a call that used `gss_step`, the host calls `filter` for the
+    /// client with no bytes. Each client call returns what waits first: the
+    /// next token, or the held bytes once `done`.
+    ///
+    /// An `Err` refuses the connection, and its text goes to the host log,
+    /// so it must not hold the token. The default refuses. Capability
+    /// `upstream_gss`, which needs `filter` and `Manifest::gss_service`.
+    fn upstream_gss(&mut self, login: UpstreamGss) -> Result<(), String> {
+        let _ = login;
+        Err("this codec does not carry a Kerberos login".into())
+    }
 }
 
 /// The codecs of one instance, keyed by the `conn` the host passes.
@@ -273,6 +297,29 @@ impl<C: Codec> Connections<C> {
         })
     }
 
+    /// The `upstream_gss` export. Non-zero refuses the connection: 1 for a
+    /// login object the SDK cannot read, 2 for a codec that refused.
+    pub fn upstream_gss(&self, conn: u32, login_json: &[u8]) -> u32 {
+        // The parse error is not logged: it can quote the token.
+        let Ok(login) = serde_json::from_slice::<UpstreamGss>(login_json) else {
+            host::log(
+                host::Level::Error,
+                &format!("hoop-codec: the upstream login for connection {conn} is not a user and a token"),
+            );
+            return 1;
+        };
+        self.with(conn, "upstream_gss", |codec| match codec.upstream_gss(login) {
+            Ok(()) => 0,
+            Err(reason) => {
+                host::log(
+                    host::Level::Error,
+                    &format!("hoop-codec: connection {conn} refused its upstream login: {reason}"),
+                );
+                2
+            }
+        })
+    }
+
     /// Runs `f` on the codec of `conn`. The capability exports have no
     /// error channel, so a connection the host never opened traps: the
     /// host reports the failure and fails that stream closed.
@@ -314,6 +361,13 @@ pub fn describe(manifest: &Manifest, exported: &[Capability]) -> Vec<u8> {
     }
     if declared.contains(&Capability::UpstreamCredential) && !declared.contains(&Capability::Filter) {
         panic!("hoop-codec: capability upstream_credential needs filter: the codec presents the credential in the bytes filter returns");
+    }
+    let gss = declared.contains(&Capability::UpstreamGss);
+    if gss && !declared.contains(&Capability::Filter) {
+        panic!("hoop-codec: capability upstream_gss needs filter: the codec sends the tokens in the bytes filter returns");
+    }
+    if gss != manifest.gss_service.is_some() {
+        panic!("hoop-codec: capability upstream_gss and the manifest's gss_service go together: name both or neither");
     }
     serde_json::to_vec(manifest).expect("hoop-codec: a Manifest always serializes")
 }

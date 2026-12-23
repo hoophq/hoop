@@ -4,8 +4,8 @@
 // A plug-in implements Codec, and the capability interfaces it supports,
 // then calls Serve from an init function. The package carries the
 // required exports; each optional export is in a file behind a build tag
-// (hoop_deny, hoop_filter, hoop_rewrite, hoop_credential, hoop_content),
-// so the exports of the module match the capabilities of the manifest by
+// (hoop_deny, hoop_filter, hoop_rewrite, hoop_credential, hoop_content,
+// hoop_upstream_credential, hoop_upstream_gss), so the exports of the module match the capabilities of the manifest by
 // construction. See README.md for the build line.
 package codec
 
@@ -209,6 +209,9 @@ const (
 	// CapUpstreamCredential needs CapFilter: the codec presents the
 	// credential in the bytes Filter returns.
 	CapUpstreamCredential Capability = "upstream_credential"
+	// CapUpstreamGSS needs CapFilter and Manifest.GSSService: the codec
+	// sends the Kerberos tokens in the bytes Filter returns.
+	CapUpstreamGSS Capability = "upstream_gss"
 )
 
 // UpstreamCredential is the lane's upstream credential, as
@@ -226,6 +229,24 @@ func (c UpstreamCredential) String() string {
 
 // GoString keeps the password out of %#v.
 func (c UpstreamCredential) GoString() string { return c.String() }
+
+// UpstreamGSS is the lane's Kerberos login, as GSSPresenter receives it.
+// The host runs the exchange; the codec carries its tokens. It prints its
+// user and never its token.
+type UpstreamGSS struct {
+	// User is the principal the login is for, such as alice@EXAMPLE.COM.
+	User string `json:"user"`
+	// Token is the first SPNEGO token to send to the upstream.
+	Token []byte `json:"token"`
+}
+
+// String keeps the token out of a formatted value.
+func (g UpstreamGSS) String() string {
+	return "UpstreamGSS{User:" + g.User + " Token:***}"
+}
+
+// GoString keeps the token out of %#v.
+func (g UpstreamGSS) GoString() string { return g.String() }
 
 // OptionSpec is one per-listener setting the control plane form renders
 // and Open receives as a string.
@@ -245,12 +266,16 @@ const ABIVersion = 1
 // plug-in's to fill. Capabilities must name the same set as the build
 // tags the build turned on, and describe traps when they differ.
 type Manifest struct {
-	ABI              int          `json:"abi"`
-	Protocol         string       `json:"protocol"`
-	Label            string       `json:"label"`
-	Version          string       `json:"version,omitempty"`
-	Capabilities     []Capability `json:"capabilities,omitempty"`
-	SQLDialect       string       `json:"sql_dialect,omitempty"`
+	ABI          int          `json:"abi"`
+	Protocol     string       `json:"protocol"`
+	Label        string       `json:"label"`
+	Version      string       `json:"version,omitempty"`
+	Capabilities []Capability `json:"capabilities,omitempty"`
+	SQLDialect   string       `json:"sql_dialect,omitempty"`
+	// GSSService is the service of the Kerberos principal the host logs in
+	// to: <GSSService>/<upstream host>. Set it with, and only with,
+	// CapUpstreamGSS.
+	GSSService       string       `json:"gss_service,omitempty"`
 	MaxReassembly    int          `json:"max_reassembly,omitempty"`
 	Instances        string       `json:"instances,omitempty"`
 	WASI             bool         `json:"wasi,omitempty"`
@@ -280,6 +305,12 @@ type credentialResult struct {
 	OK         bool       `json:"ok"`
 	Credential string     `json:"credential,omitempty"`
 	Statement  *Statement `json:"statement,omitempty"`
+}
+
+type gssStepResult struct {
+	Token []byte `json:"token"`
+	Done  bool   `json:"done"`
+	Error string `json:"error"`
 }
 
 type contentResult struct {

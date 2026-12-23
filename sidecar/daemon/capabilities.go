@@ -97,6 +97,10 @@ const (
 	// and the person key of a selection rule. An older build decodes the
 	// placeholder as text and refuses the rule key.
 	CapabilityCredentialsPerson = "credentials_person"
+	// CapabilityPluginCredentials means this build presents a certificate
+	// or a Kerberos credential on a plug-in listener. An older build
+	// decodes the pool entry and refuses it there.
+	CapabilityPluginCredentials = "plugin_credentials"
 
 	capabilityRulePrefix     = "rule:"
 	capabilityProtocolPrefix = "protocol:"
@@ -190,7 +194,7 @@ var behaviourCapabilities = []string{CapabilitySessionEvents}
 
 // valueCapabilities are the value forms this build reads; see the kinds
 // above. CheckServable checks each one by hand.
-var valueCapabilities = []string{CapabilityAddressURL, CapabilityPIINER, CapabilityMCPCallerToken, CapabilityMCPMask, CapabilityMCPAnalyzer, CapabilityCredentialsPerson}
+var valueCapabilities = []string{CapabilityAddressURL, CapabilityPIINER, CapabilityMCPCallerToken, CapabilityMCPMask, CapabilityMCPAnalyzer, CapabilityCredentialsPerson, CapabilityPluginCredentials}
 
 // SidecarCapabilities is what this build sends in CapabilitiesHeader: every
 // cap-tagged field of the config, every rule type and every protocol it
@@ -350,6 +354,11 @@ func CheckServable(cfg Config, hs Handshake) error {
 		// the build that decodes a plugins list decodes any lane on one.
 		if analyzer.IsPluginProtocol(inspect.Protocol(l.Protocol)) {
 			need(where, "speaks the plug-in protocol "+l.Protocol, CapabilityPlugins)
+			if l.HasPool() && slices.ContainsFunc(l.Credentials.Pool, func(e CredentialEntry) bool {
+				return e.Source == SourceX509 || e.Source == SourceSPIFFE || e.Source == SourceKerberos
+			}) {
+				need(where, "draws a certificate or a Kerberos credential on a plug-in listener", CapabilityPluginCredentials)
+			}
 			continue
 		}
 		need(where, "speaks "+l.Protocol, capabilityProtocolPrefix+l.Protocol)

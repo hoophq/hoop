@@ -78,10 +78,13 @@ type CodecPluginConfig struct {
 // by the `plugins` capability alone.
 var pluginProtocolName = regexp.MustCompile(`^x-[a-z0-9_-]+$`)
 
-// codecCapUpstreamCredential is the manifest capability of a module that
-// presents a lane's upstream credential (codec/wasm/abi/ABI.md). A lane
-// with a credentials pool needs it.
-const codecCapUpstreamCredential = "upstream_credential"
+// The manifest capabilities of a module that presents a lane's upstream
+// credential (codec/wasm/abi/ABI.md): a user and a password, or the tokens
+// of a Kerberos login. See codecCapFor.
+const (
+	codecCapUpstreamCredential = "upstream_credential"
+	codecCapUpstreamGSS        = "upstream_gss"
+)
 
 // codecPluginFetchTimeout bounds one module download, the way the daemon
 // bounds a grpc descriptor fetch: a stall is a startup that never
@@ -369,12 +372,41 @@ func (c *Config) codecPluginFor(lc ListenerConfig) (CodecPlugin, error) {
 		return nil, fmt.Errorf("protocol %q is a plug-in protocol and no loaded plug-in declares it; "+
 			"a lane cannot run without its module", lc.Protocol)
 	}
-	if lc.HasPool() && !c.codecPluginAnnounces(lc.Protocol, codecCapUpstreamCredential) {
-		return nil, fmt.Errorf("credentials needs a module that presents the upstream credential, and module %s "+
-			"(protocol %s) does not announce capability %q; remove the pool, or load a module that announces it",
-			c.codecPluginModule(lc.Protocol), lc.Protocol, codecCapUpstreamCredential)
+	if !lc.HasPool() {
+		return plugin, nil
 	}
+
+	for _, e := range lc.Credentials.Pool {
+		capability := codecCapFor(e)
+		if capability == "" || c.codecPluginAnnounces(lc.Protocol, capability) {
+			continue
+		}
+
+		return nil, fmt.Errorf("credentials needs a module that presents the upstream credential %q (source %s), and module %s "+
+			"(protocol %s) does not announce capability %q; remove the credential, or load a module that announces it",
+			e.Name, e.Source, c.codecPluginModule(lc.Protocol), lc.Protocol, capability)
+	}
+
 	return plugin, nil
+}
+
+// codecCapFor is the capability a module needs to present a pool entry; ""
+// when the relay presents it alone, as a certificate in the TLS handshake.
+func codecCapFor(e CredentialEntry) string {
+	switch e.Source {
+	case SourceX509, SourceSPIFFE:
+		return ""
+	case SourceKerberos:
+		return codecCapUpstreamGSS
+	case SourceEnvoySDS:
+		// With no user the secret can only be a certificate. The relay
+		// refuses anything else at the login.
+		if e.User == "" && e.UserKey == "" && e.PasswordKey == "" {
+			return ""
+		}
+	}
+
+	return codecCapUpstreamCredential
 }
 
 // codecPluginAnnounces reports whether the loaded module of protocol names

@@ -123,6 +123,65 @@ func TestAScriptWithACredentialRunsTheGuestsLogin(t *testing.T) {
 	}
 }
 
+// A script with a gss runs the exchange: the client's frame is decoded in
+// the step whose server token ends it, not in the step that sent it. The
+// tokens are "conf-tok-1", "conf-srv-1", "conf-tok-2" and "conf-srv-2".
+const gssFixture = `[{"name": "kerberos, then get",
+	  "gss": {"user": "alice@EXAMPLE.COM", "token": "Y29uZi10b2stMQ==", "steps": [
+	    {"in": "Y29uZi1zcnYtMQ==", "out": "Y29uZi10b2stMg=="},
+	    {"in": "Y29uZi1zcnYtMg==", "done": true}]},
+	  "steps": [
+	    {"dir": "client", "hex": "05474554206b", "expect": {"consumed": 16, "statements": []}},
+	    {"dir": "server", "hex": "0a636f6e662d7372762d31", "expect": {"consumed": 0, "statements": []}},
+	    {"dir": "server", "hex": "0a636f6e662d7372762d32", "expect": {"consumed": 0, "statements": [{"text": "GET k"}]}},
+	    {"dir": "client", "hex": "05474554206a", "expect": {"consumed": 6, "statements": [{"text": "GET j"}]}}]}]`
+
+func TestAScriptWithAGSSRunsTheExchange(t *testing.T) {
+	out, err := run(t, "cfixture_upstreamgss.wasm", []byte(gssFixture))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, want := range []string{
+		"\n7     ok", "\n8     ok",
+		"\n10    ok     upstream_gss: a new connection takes a token; 1 script(s) with a gss",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("report lacks %q: %s", want, out)
+		}
+	}
+}
+
+// The script names what the guest hands to gss_step. Another token fails
+// the script, and so does a gss on a module without the capability.
+func TestAGSSScriptThatTheModuleDoesNotFollowFails(t *testing.T) {
+	other := strings.Replace(gssFixture, "Y29uZi1zcnYtMQ==", "b3RoZXI=", 1)
+
+	for _, tc := range []struct{ module, fixture, want string }{
+		{"cfixture_upstreamgss.wasm", other, "gss_step call 1 got another token than the script names"},
+		{"cfixture.wasm", gssFixture, "the script names a gss, and the module does not declare upstream_gss"},
+	} {
+		out, err := run(t, tc.module, []byte(tc.fixture))
+		if err == nil || !strings.HasSuffix(err.Error(), ": 6") {
+			t.Fatalf("Run: %v", err)
+		}
+		if !strings.Contains(out, tc.want) {
+			t.Fatalf("report lacks %q: %s", tc.want, out)
+		}
+	}
+}
+
+// A statement that holds a token fails check 10. The server's answer after
+// the exchange repeats the first token in clear.
+func TestATokenOnAStatementFailsTheModule(t *testing.T) {
+	leak := strings.Replace(gssFixture, `{"dir": "client", "hex": "05474554206a", "expect": {"consumed": 6, "statements": [{"text": "GET j"}]}}`,
+		`{"dir": "server", "hex": "0a636f6e662d746f6b2d31"}`, 1)
+
+	out, err := run(t, "cfixture_upstreamgss.wasm", []byte(leak))
+	if err == nil || !strings.HasSuffix(err.Error(), ": 10") {
+		t.Fatalf("Run: %v: %s", err, out)
+	}
+}
+
 // A credential on a module that cannot present one is a fixture the lane
 // would refuse to start: the script fails, it does not run without it.
 func TestACredentialOnAModuleWithoutTheCapabilityFails(t *testing.T) {

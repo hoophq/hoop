@@ -194,8 +194,16 @@ type Config struct {
 	// It needs a login driver for the protocol (see LoginFunc), except on
 	// http, grpc and clickhouse, whose codecs swap the credential
 	// themselves, and on a lane whose codec presents it (see
-	// CredentialPresenter).
+	// CredentialPresenter and GSSPresenter) or that sets
+	// PresentsCertificate.
 	SelectCredential func(ctx context.Context) (Credential, error)
+
+	// PresentsCertificate says SelectCredential can give a client
+	// certificate on a lane whose codec is told no credential: the relay
+	// offers it in the upstream TLS handshake, and the codec relays the
+	// client's bytes. It is for a protocol with no login driver that opens
+	// TLS on connect.
+	PresentsCertificate bool
 
 	// Owner is the person this lane acts for. A connection that names no
 	// caller is recorded under it, and its credential is selected for it
@@ -288,8 +296,8 @@ type Server struct {
 	// callerNamesPerson.
 	callerNamesPerson bool
 
-	// presents is set on a lane whose codec presents the upstream
-	// credential; see CredentialPresenter.
+	// presents is set on a lane that presents the upstream credential with
+	// no login driver; see codecPresents.
 	presents bool
 }
 
@@ -857,7 +865,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 	// the gate builds for this connection are kept to hand it over.
 	factory := rules.codecFactory
 
-	var presenters []CredentialPresenter
+	var presenters []inspect.Codec
 
 	if s.presents && factory != nil {
 		factory = capturePresenters(factory, &presenters)
@@ -909,14 +917,20 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 
 	// The codec gets the credential after it opened, before the upstream
 	// is dialed and before a byte is decoded. A refusal ends the
-	// connection with nothing sent upstream.
+	// connection with nothing sent upstream. A certificate is offered in
+	// the dial below.
+	var gssWake <-chan struct{}
+
 	if s.presents {
-		cred, ok := s.presentCredential(ctx, g, sess, span, log, client, person, presenters)
+		cred, wake, ok := s.presentCredential(ctx, g, sess, span, log, client, person, presenters)
 		if !ok {
 			return
 		}
 
 		defer func() { releaseCredential(ctx, cred, log) }()
+
+		gssWake = wake
+		upstreamTLS = tlsClientConfig(upstreamTLS, cred.Cert)
 
 		log = sessionLog()
 	}
@@ -1131,12 +1145,12 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 	go func() {
 		defer wg.Done()
 		defer upstream.Close()
-		s.pump(connCtx, endConn, g, client, upstream, inspect.FromClient, clock, span, nil, log)
+		s.pump(connCtx, endConn, g, client, upstream, inspect.FromClient, clock, span, nil, gssWake, log)
 	}()
 	go func() {
 		defer wg.Done()
 		defer client.Close()
-		s.pump(connCtx, endConn, g, upstream, client, inspect.FromServer, clock, span, side, log)
+		s.pump(connCtx, endConn, g, upstream, client, inspect.FromServer, clock, span, side, nil, log)
 	}()
 
 	wg.Wait()
@@ -1238,6 +1252,11 @@ func (s *Server) dialUpstreamTLS(ctx context.Context, tlsCfg *tls.Config) (net.C
 // A read error ends the connection's context through end, naming the side
 // that stopped, before anything is closed: whatever waits on the connection
 // learns why before the teardown reaches it.
+//
+// wake is set on the client side of a connection with a GSSAPI exchange. A
+// value makes the pump ask the gate, with no bytes, for client bytes the
+// codec can release. This pump does it because it alone writes upstream, so
+// released bytes keep their order.
 func (s *Server) pump(
 	ctx context.Context,
 	end context.CancelCauseFunc,
@@ -1247,6 +1266,7 @@ func (s *Server) pump(
 	clock *upstreamClock,
 	span *sessionSpan,
 	side *sidePath,
+	wake <-chan struct{},
 	log *slog.Logger,
 ) {
 	// A re-framing codec holds rows back until its result set ends. Release
@@ -1318,7 +1338,7 @@ func (s *Server) pump(
 	// The client side reads ahead: see readAhead.
 	var read func() ([]byte, error)
 	if dir == inspect.FromClient {
-		next, stop := readAhead(src, s.cfg.IdleTimeout, end)
+		next, stop := readAhead(src, s.cfg.IdleTimeout, end, wake)
 		defer stop()
 		read = next
 	} else {
@@ -1349,7 +1369,7 @@ func (s *Server) pump(
 				side.abort(endCause(dir, readErr))
 			}
 		}
-		if len(chunk) > 0 {
+		if len(chunk) > 0 || (wake != nil && readErr == nil) {
 			// The server negotiated TLS with US, not with the client, so it
 			// may offer channel binding the client cannot satisfy. Drop that
 			// mechanism before anything else looks at the bytes; see
@@ -1501,9 +1521,12 @@ func (s *Server) reader(src net.Conn) func() ([]byte, error) {
 // at most one chunk ahead: a client that pipelined past a held statement is
 // not seen hanging up until the pump drains it.
 //
+// A value on wake makes next return no bytes and no error. nil never does.
+//
 // stop releases the goroutine once the pump is gone. It may still be blocked
 // in Read; closing src, which handle does, releases that.
-func readAhead(src net.Conn, idle time.Duration, end context.CancelCauseFunc) (next func() ([]byte, error), stop func()) {
+func readAhead(src net.Conn, idle time.Duration, end context.CancelCauseFunc,
+	wake <-chan struct{}) (next func() ([]byte, error), stop func()) {
 	type result struct {
 		data []byte
 		err  error
@@ -1538,8 +1561,12 @@ func readAhead(src net.Conn, idle time.Duration, end context.CancelCauseFunc) (n
 		}
 	}()
 	next = func() ([]byte, error) {
-		r := <-results
-		return r.data, r.err
+		select {
+		case r := <-results:
+			return r.data, r.err
+		case <-wake:
+			return nil, nil
+		}
 	}
 	return next, func() { close(quit) }
 }

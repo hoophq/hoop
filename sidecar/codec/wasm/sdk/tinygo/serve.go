@@ -93,6 +93,27 @@ type UpstreamPresenter interface {
 	UpstreamCredential(credential UpstreamCredential) error
 }
 
+// GSSPresenter carries the lane's Kerberos login. Tag hoop_upstream_gss,
+// which needs hoop_filter and Manifest.GSSService.
+//
+// The host calls UpstreamGSS one time, after Open and before the first
+// Decode or Filter, and only on a lane that holds such a credential; a
+// connection gets this call or UpstreamCredential, never both. The codec
+// writes the token from Filter, in the protocol's own login message, and
+// holds the client's bytes. It gives each token the upstream answers to
+// GSSStep. No client byte may go upstream before GSSStep reports done. On
+// an error Filter returns nothing: the host closes the connection. Never
+// put a token on a statement or pass it to Log.
+//
+// After a call that used GSSStep, the host calls Filter for the client
+// with no bytes. Each client call returns what waits first: the next
+// token, or the held bytes once done.
+type GSSPresenter interface {
+	// UpstreamGSS returns an error to refuse the connection. The error
+	// text goes to the host log, so it must not hold the token.
+	UpstreamGSS(login UpstreamGSS) error
+}
+
 // registry is the codecs of one instance keyed by the conn the host
 // passes: one entry under per_connection instancing, one per open
 // connection under per_lane. The ABI serializes calls into an instance,
@@ -142,6 +163,13 @@ func (r *registry) describe() []byte {
 	if slices.Contains(have, CapUpstreamCredential) && !slices.Contains(have, CapFilter) {
 		panic("hoop-codec: capability upstream_credential needs filter: the codec presents the credential in the bytes Filter returns")
 	}
+	gss := slices.Contains(have, CapUpstreamGSS)
+	if gss && !slices.Contains(have, CapFilter) {
+		panic("hoop-codec: capability upstream_gss needs filter: the codec sends the tokens in the bytes Filter returns")
+	}
+	if gss != (r.manifest.GSSService != "") {
+		panic("hoop-codec: capability upstream_gss and the manifest's gss_service go together: name both or neither")
+	}
 	probe := r.factory()
 	for _, c := range have {
 		var ok bool
@@ -158,6 +186,8 @@ func (r *registry) describe() []byte {
 			_, ok = probe.(ContentRenderer)
 		case CapUpstreamCredential:
 			_, ok = probe.(UpstreamPresenter)
+		case CapUpstreamGSS:
+			_, ok = probe.(GSSPresenter)
 		}
 		if !ok {
 			panic(fmt.Sprintf("hoop-codec: capability %s is declared but %T does not implement its interface", c, probe))
@@ -294,6 +324,33 @@ func (r *registry) upstreamCredential(conn uint32, credentialJSON []byte) uint32
 	}
 	if err := presenter.UpstreamCredential(credential); err != nil {
 		Log(LevelError, fmt.Sprintf("hoop-codec: connection %d refused its upstream credential: %v", conn, err))
+		return 2
+	}
+	return 0
+}
+
+// upstreamGSS returns 0, or 1 for a login object the SDK cannot read, or 2
+// for a codec that refused.
+func (r *registry) upstreamGSS(conn uint32, loginJSON []byte) uint32 {
+	presenter := capability[GSSPresenter](r, conn, "upstream_gss")
+
+	// As in upstreamCredential: both keys must be there, and the decode
+	// error is not logged because it can quote the token.
+	var keys map[string]json.RawMessage
+	var login UpstreamGSS
+	err := json.Unmarshal(loginJSON, &keys)
+	if err == nil {
+		err = json.Unmarshal(loginJSON, &login)
+	}
+	_, hasUser := keys["user"]
+	_, hasToken := keys["token"]
+	if err != nil || !hasUser || !hasToken {
+		Log(LevelError, fmt.Sprintf("hoop-codec: the upstream login for connection %d is not a user and a token", conn))
+		return 1
+	}
+
+	if err := presenter.UpstreamGSS(login); err != nil {
+		Log(LevelError, fmt.Sprintf("hoop-codec: connection %d refused its upstream login: %v", conn, err))
 		return 2
 	}
 	return 0

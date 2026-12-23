@@ -177,9 +177,12 @@ func (c *CredentialSourcesConfig) validate() []string {
 		if k.Cache != "" && k.Keytab != "" {
 			problems = append(problems, "credentials.kerberos names both a cache and a keytab; keep one")
 		}
+		if k.Service != "" && k.Keytab == "" {
+			problems = append(problems, "credentials.kerberos.service needs credentials.kerberos.keytab, which holds the key of the service account")
+		}
 
 		// The source replaces the placeholder in cache alone.
-		for _, f := range []struct{ key, value string }{{"keytab", k.Keytab}, {"config", k.Config}} {
+		for _, f := range []struct{ key, value string }{{"keytab", k.Keytab}, {"config", k.Config}, {"service", k.Service}} {
 			if IsPerPerson(f.value) {
 				problems = append(problems, fmt.Sprintf("credentials.kerberos.%s holds %s, which is replaced in credentials.kerberos.cache only",
 					f.key, PersonPlaceholder))

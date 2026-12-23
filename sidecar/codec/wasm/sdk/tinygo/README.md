@@ -51,6 +51,7 @@ host reports the trap and drops the instance's connections.
 | `hoop_rewrite` | `rewrite` | `Rewriter` | `enable_rewrite`, `rewrite`, `flush` |
 | `hoop_credential` | `credential` | `CredentialSource` | `take_credential` |
 | `hoop_upstream_credential` | `upstream_credential` | `UpstreamPresenter` | `upstream_credential` |
+| `hoop_upstream_gss` | `upstream_gss` | `GSSPresenter` | `upstream_gss` |
 | `hoop_content` | `content` | `ContentRenderer` | `content` |
 
 `hoop_upstream_credential` needs `hoop_filter`: `UpstreamCredential`
@@ -59,6 +60,25 @@ credential, one time, before the first byte, and `Filter` writes the
 protocol's login with them ahead of the client's first bytes. Never put
 the password on a statement, in `Log` or in an error. The
 `UpstreamCredential` value prints its user and never its password.
+
+`hoop_upstream_gss` needs `hoop_filter` and `Manifest.GSSService`. The host
+runs a Kerberos exchange with `<GSSService>/<upstream host>`, and the codec
+carries its SPNEGO tokens:
+
+1. `UpstreamGSS` receives the user and the first token. Keep the token.
+2. `Filter` for the client writes the token in the protocol's login
+   message and holds the client's bytes.
+3. `Filter` for the server gives each token of the upstream to `GSSStep`.
+   Keep the token it answers. On an error, return nothing: the host closes
+   the connection.
+4. The host then calls `Filter` for the client with no bytes. Return the
+   next token, or the held bytes once done. No client byte may go upstream
+   before that.
+
+A client call with real bytes can come before that empty one, so each
+client call returns what waits first. Never put a token on a statement or
+in `Log`. The host offers no per-message wrap, so a protocol that needs a
+SASL GSSAPI security layer is not supported.
 
 `-target wasm-unknown` is the freestanding target: no WASI, no scheduler,
 and `main` never runs, so you call `Serve` from `init`. TinyGo exports
@@ -74,7 +94,7 @@ here, so every command needs `GOWORK=off`:
 
 ```sh
 GOWORK=off go test ./...
-GOWORK=off go vet -tags hoop_deny,hoop_filter,hoop_rewrite,hoop_credential,hoop_content,hoop_upstream_credential ./...
+GOWORK=off go vet -tags hoop_deny,hoop_filter,hoop_rewrite,hoop_credential,hoop_content,hoop_upstream_credential,hoop_upstream_gss ./...
 ```
 
 The package compiles and its tests run with the standard toolchain:

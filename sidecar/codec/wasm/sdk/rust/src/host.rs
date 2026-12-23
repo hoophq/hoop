@@ -10,7 +10,7 @@
 //! import instead of linking against nothing.
 
 use crate::abi;
-use crate::types::SqlAnalysis;
+use crate::types::{GssStep, SqlAnalysis};
 
 /// A log level the host understands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +29,7 @@ mod imports {
         pub fn analyze_sql(ptr: u32, len: u32) -> u64;
         pub fn split_sql(ptr: u32, len: u32) -> u64;
         pub fn mask(cptr: u32, clen: u32, vptr: u32, vlen: u32) -> u64;
+        pub fn gss_step(ptr: u32, len: u32) -> u64;
         pub fn log(level: u32, ptr: u32, len: u32);
     }
 }
@@ -45,6 +46,9 @@ mod imports {
     }
     pub unsafe fn mask(_: u32, _: u32, _: u32, _: u32) -> u64 {
         unavailable("mask")
+    }
+    pub unsafe fn gss_step(_: u32, _: u32) -> u64 {
+        unavailable("gss_step")
     }
     fn unavailable(name: &str) -> ! {
         panic!("hoop-codec: host import hoop.{name} is only available inside the relay (target wasm32)")
@@ -85,6 +89,19 @@ pub(crate) fn mask(column: &str, value: &[u8]) -> Vec<u8> {
             value.len() as u32,
         ))
     }
+}
+
+/// Hands the upstream's SPNEGO token to the host, which holds the Kerberos
+/// exchange of this connection. See `Codec::upstream_gss`.
+///
+/// Legal only on a connection that received `upstream_gss`; the host traps
+/// a call from any other. A module that calls it must announce
+/// `Capability::UpstreamGss`, or the host refuses it at load.
+pub fn gss_step(token: &[u8]) -> GssStep {
+    let raw = unsafe { abi::take(imports::gss_step(token.as_ptr() as usize as u32, token.len() as u32)) };
+
+    // The parse error can quote the token, and a panic reaches the log.
+    serde_json::from_slice(&raw).unwrap_or_else(|_| panic!("hoop-codec: gss_step returned malformed JSON"))
 }
 
 /// Writes one line to the relay log, tagged with the lane and connection.

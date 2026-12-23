@@ -130,6 +130,108 @@ func TestUpstreamCredentialNeedsFilter(t *testing.T) {
 	newRegistry(newLogin, Manifest{Protocol: "x-t", Label: "T", Capabilities: []Capability{CapFilter, CapUpstreamCredential}}).describe()
 }
 
+// gssLogin carries a Kerberos login: its Filter writes the token first and
+// holds the client's bytes.
+type gssLogin struct {
+	echo
+	token, held []byte
+}
+
+func (g *gssLogin) UpstreamGSS(login UpstreamGSS) error {
+	if login.User == "refuse" {
+		return errors.New("this user is not welcome")
+	}
+	g.token = login.Token
+	return nil
+}
+
+func (g *gssLogin) Filter(dir Direction, data []byte) []byte {
+	g.held = append(g.held, data...)
+	out := g.token
+	g.token = nil
+	return out
+}
+
+func newGSSLogin() Codec { return &gssLogin{} }
+
+func TestTheKerberosLoginReachesTheCodecBeforeTheFirstBytes(t *testing.T) {
+	r := newRegistry(newGSSLogin, Manifest{Protocol: "x-t", Label: "T"})
+	r.open(0, nil)
+
+	if rc := r.upstreamGSS(0, []byte(`{"user":"alice@EXAMPLE.COM","token":"//79"}`)); rc != 0 {
+		t.Fatalf("upstream_gss: %d", rc)
+	}
+	if got := string(r.filter(0, 0, []byte("GET"))); got != "\xff\xfe\xfd" {
+		t.Fatalf("filter built %q", got)
+	}
+	if got := string(r.filter(0, 0, []byte("GET"))); got != "" {
+		t.Fatalf("the token went out twice: %q", got)
+	}
+
+	r.open(1, nil)
+	for payload, want := range map[string]uint32{
+		`{"user":"refuse","token":"Zm9v"}`:      2,
+		`{"user":"alice"}`:                      1,
+		`{"token":"Zm9v"}`:                      1,
+		`{"user":"alice","token":"not base64"}`: 1,
+		`[]`:                                    1,
+		`{"user":"alice","token":"Zm9v","expires":"soon"}`: 0,
+	} {
+		if rc := r.upstreamGSS(1, []byte(payload)); rc != want {
+			t.Errorf("upstream_gss(%s) = %d, want %d", payload, rc, want)
+		}
+	}
+}
+
+func TestGSSStepParsesTheHostAnswer(t *testing.T) {
+	next, done, err := parseGSSStep([]byte(`{"token":"Zm9v","done":true,"error":""}`))
+	if string(next) != "foo" || !done || err != nil {
+		t.Fatalf("last step: %q, %v, %v", next, done, err)
+	}
+
+	next, done, err = parseGSSStep([]byte(`{"token":"Zm9v","done":true,"error":"clock skew"}`))
+	if len(next) != 0 || done || err == nil || err.Error() != "clock skew" {
+		t.Fatalf("failed step: %q, %v, %v", next, done, err)
+	}
+
+	msg := panicMessage(t, "malformed answer", func() { parseGSSStep([]byte(`{"token":"s3cret!"}`)) })
+	if strings.Contains(msg, "s3cret") {
+		t.Fatalf("the trap quotes the token: %q", msg)
+	}
+}
+
+func TestTheKerberosTokenIsNeverPrinted(t *testing.T) {
+	g := UpstreamGSS{User: "alice", Token: []byte("s3cret")}
+	printed := fmt.Sprintf("%v %+v %#v %s", g, g, g, g)
+
+	// A plain struct prints a []byte as numbers, or as hex with %#v.
+	for _, leak := range []string{"s3cret", "115", "0x73"} {
+		if strings.Contains(printed, leak) {
+			t.Fatalf("printed %q", printed)
+		}
+	}
+	if !strings.Contains(printed, "alice") {
+		t.Fatalf("printed %q", printed)
+	}
+}
+
+func TestUpstreamGSSNeedsFilterAndAService(t *testing.T) {
+	restore := declared
+	defer func() { declared = restore }()
+
+	describe := func(factory func() Codec, service string, caps ...Capability) func() {
+		return func() {
+			declared = caps
+			newRegistry(factory, Manifest{Protocol: "x-t", Label: "T", GSSService: service, Capabilities: caps}).describe()
+		}
+	}
+	mustPanic(t, "no filter", describe(newGSSLogin, "acme", CapUpstreamGSS))
+	mustPanic(t, "no service", describe(newGSSLogin, "", CapFilter, CapUpstreamGSS))
+	mustPanic(t, "a service without the capability", describe(newGSSLogin, "acme", CapFilter))
+	mustPanic(t, "a codec that carries no login", describe(newLogin, "acme", CapFilter, CapUpstreamGSS))
+	describe(newGSSLogin, "acme", CapFilter, CapUpstreamGSS)()
+}
+
 func parse(t *testing.T, raw []byte) map[string]any {
 	t.Helper()
 	var v map[string]any

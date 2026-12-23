@@ -15,13 +15,11 @@ go 1.26.12
 
 require (
 	github.com/hoophq/hoop/sidecar v0.0.0
+	github.com/hoophq/libhoop v0.0.0-20261218133859-403123ddd137
 	github.com/tetratelabs/wazero v1.12.0
 )
 
-require (
-	github.com/hoophq/libhoop v0.0.0-20261218133859-403123ddd137 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-)
+require golang.org/x/sys v0.50.0 // indirect
 
 replace github.com/hoophq/hoop/sidecar => ../..
 

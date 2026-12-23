@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -221,6 +223,115 @@ func TestLastGoodIgnoresAReadTheCallerStopped(t *testing.T) {
 	inner.fails(errStoreDown)
 	if c, err := l.Credential(context.Background(), entry); err != nil || c.Password != "pw-1" {
 		t.Errorf("an outage after a stopped read: %+v, %v, want the kept credential", c, err)
+	}
+}
+
+// A store that throttles or fails did not judge the credential. Any other
+// refusal is its answer.
+func TestOutageOnStatus(t *testing.T) {
+	for status, want := range map[int]bool{
+		http.StatusBadRequest:          false,
+		http.StatusForbidden:           false,
+		http.StatusNotFound:            false,
+		http.StatusTooManyRequests:     true,
+		http.StatusInternalServerError: true,
+		http.StatusServiceUnavailable:  true,
+	} {
+		err := outageOnStatus(status, errForbidden)
+		if isOutage(err) != want || !errors.Is(err, errForbidden) {
+			t.Errorf("status %d: %v, outage = %t, want %t", status, err, isOutage(err), want)
+		}
+	}
+}
+
+// A kept credential past its end is not presented, and it is gone.
+func TestLastGoodDropsAKeptCredentialAtItsEnd(t *testing.T) {
+	inner := &stubSource{}
+	l, _ := lastGoodFor(inner)
+	entry := daemon.CredentialEntry{Name: "api", Command: []string{"token"}}
+
+	now := time.Now()
+	end := now.Add(time.Minute)
+	l.now = func() time.Time { return now }
+	l.expiry = func(daemon.Credential) time.Time { return end }
+
+	inner.answers("tok-1")
+	if _, err := l.Credential(context.Background(), entry); err != nil {
+		t.Fatal(err)
+	}
+
+	inner.fails(errStoreDown)
+	if c, err := l.Credential(context.Background(), entry); err != nil || c.Password != "tok-1" {
+		t.Fatalf("before the end: %+v, %v, want the kept credential", c, err)
+	}
+
+	now = end
+	if c, err := l.Credential(context.Background(), entry); !errors.Is(err, errStoreDown) {
+		t.Errorf("at the end: %+v, %v, want the outage", c, err)
+	}
+
+	if len(l.kept) != 0 {
+		t.Error("the expired credential is still kept")
+	}
+}
+
+// Two command entries of one user differ by their command alone.
+func TestLastGoodKeepsCommandsApart(t *testing.T) {
+	inner := &stubSource{}
+	l, _ := lastGoodFor(inner)
+
+	inner.answer = func(_ context.Context, e daemon.CredentialEntry) (daemon.Credential, error) {
+		return daemon.Credential{User: e.User, Password: "token-of-" + e.Command[1]}, nil
+	}
+
+	alice := daemon.CredentialEntry{Name: "own", User: "app", Command: []string{"token", "alice"}}
+	bob := daemon.CredentialEntry{Name: "own", User: "app", Command: []string{"token", "bob"}}
+
+	for _, e := range []daemon.CredentialEntry{alice, bob} {
+		if _, err := l.Credential(context.Background(), e); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	inner.fails(errStoreDown)
+
+	for _, e := range []daemon.CredentialEntry{alice, bob} {
+		c, err := l.Credential(context.Background(), e)
+		if want := "token-of-" + e.Command[1]; err != nil || c.Password != want {
+			t.Errorf("command %q: %+v, %v, want %s", e.Command, c, err, want)
+		}
+	}
+}
+
+// testJWT is an unsigned token with payload as its claims.
+func testJWT(payload string) string {
+	enc := base64.RawURLEncoding.EncodeToString
+
+	return enc([]byte(`{"alg":"none"}`)) + "." + enc([]byte(payload)) + ".sig"
+}
+
+func TestTokenExpiry(t *testing.T) {
+	end := time.Unix(1700000000, 0)
+	token := testJWT(`{"sub":"alice","exp":1700000000}`)
+
+	for _, tc := range []struct {
+		name, password string
+		want           time.Time
+	}{
+		{"a JWT", token, end},
+		{"a bearer JWT", "Bearer " + token, end},
+		{"a bearer JWT in lower case", "bearer " + token, end},
+		{"a fraction of a second", testJWT(`{"exp":1700000000.9}`), end},
+		{"an opaque token", "s3cr3t", time.Time{}},
+		{"three parts that are no JWT", "a.b!.c", time.Time{}},
+		{"a JWT with no exp", testJWT(`{"sub":"alice"}`), time.Time{}},
+		{"an exp that is no number", testJWT(`{"exp":"soon"}`), time.Time{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tokenExpiry(daemon.Credential{Password: tc.password}); !got.Equal(tc.want) {
+				t.Errorf("expiry = %s, want %s", got, tc.want)
+			}
+		})
 	}
 }
 

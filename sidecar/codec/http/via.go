@@ -112,6 +112,7 @@ type viaFilter struct {
 	origin *Origin      // nil forwards Host as the client wrote it
 	auth   *credentials // non-nil on a lane that authenticates its caller
 	swap   *swapper     // non-nil on a lane that swaps the credential
+	replay *replayer    // non-nil on a lane that repeats requests (replay.go)
 	guard  placementGuard
 
 	held    []byte      // viaHead: the head so far; viaChunkLine: the line so far
@@ -352,12 +353,14 @@ func (f *viaFilter) finishHead(out *splice) error {
 	if f.auth != nil {
 		fields = dropField(fields, f.auth.header)
 	}
-	var swapped []byte
+	var (
+		res     SwapResult
+		swapped []byte
+	)
 	if f.swap != nil {
 		// After admit: the caller is checked before anything is resolved
 		// for them.
-		res, err := f.swap.result(req)
-		if err != nil {
+		if res, err = f.swap.result(req); err != nil {
 			return err
 		}
 
@@ -366,6 +369,9 @@ func (f *viaFilter) finishHead(out *splice) error {
 		}
 
 		fields = dropFields(fields, res.drops)
+	}
+	if err := f.queueReplay(req, res); err != nil {
+		return err
 	}
 	if f.origin != nil {
 		f.origin.writeHead(out, fields, req, eol)
@@ -398,12 +404,15 @@ func (f *viaFilter) finishHead(out *splice) error {
 }
 
 // strict reports a lane whose rewrite the upstream relies on: the origin
-// reads the Host it was promised, a dropped header must never arrive, and
-// a swapped credential must never be the client's own. Such a lane refuses
-// a head it cannot parse and passes a connection through only once the
-// server grants the switch, where a Via-only lane lets it go as written,
-// scanned for the credentials it knows.
-func (f *viaFilter) strict() bool { return f.origin != nil || f.auth != nil || f.swap != nil }
+// reads the Host it was promised, a dropped header must never arrive, a
+// swapped credential must never be the client's own, and a repeated request
+// must be judged before it leaves. Such a lane refuses a head it cannot parse
+// and passes a connection through only once the server grants the switch,
+// where a Via-only lane lets it go as written, scanned for the credentials
+// it knows.
+func (f *viaFilter) strict() bool {
+	return f.origin != nil || f.auth != nil || f.swap != nil || f.replay != nil
+}
 
 // promise names what the lane does to every request, for the error that
 // refuses a stream it cannot do it to.
@@ -417,6 +426,9 @@ func (f *viaFilter) promise() string {
 	}
 	if f.swap != nil {
 		does = append(does, "replaces the credential of every request")
+	}
+	if f.replay != nil {
+		does = append(does, "checks a copy of a request before it forwards it")
 	}
 	if len(does) == 0 {
 		return "this listener checks the credentials in every request"

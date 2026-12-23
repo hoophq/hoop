@@ -31,6 +31,8 @@
 //   - Credential placement (placement.go): the same filter refuses a
 //     request that carries a credential the lane knows outside its header,
 //     because a vault fills a token into a URL or a body too.
+//   - Replay (replay.go): an evaluator sends a changed copy of a request to
+//     the upstream before the request leaves, and never sees its credential.
 package http
 
 import (
@@ -48,8 +50,8 @@ import (
 // Options configures one lane's HTTP codec.
 //
 // Every field but CredentialHeader, AuthenticatesCaller, Origin, Swap,
-// SwapHeaders and Seen is forwarded to libhoop's codechttp.Options
-// unchanged; see there for their defaults.
+// SwapHeaders, Seen, SQL and Replay is forwarded to libhoop's
+// codechttp.Options unchanged; see there for their defaults.
 type Options struct {
 	CaptureBody bool
 
@@ -117,6 +119,12 @@ type Options struct {
 	// routes; other requests keep theirs only under CaptureBody or
 	// CaptureRequestBody. See sqlbody.go.
 	SQL *SQLOptions
+
+	// Replay, when set, lets an evaluator repeat a request (Codec.Replay).
+	// Request bodies are captured for it and kept on the statement only
+	// under CaptureBody or CaptureRequestBody. Like Swap, it makes the lane
+	// strict: a request the filter cannot frame is refused. See replay.go.
+	Replay *ReplayOptions
 }
 
 // Codec is libhoop's HTTP Inspector with the relay's additions.
@@ -133,9 +141,12 @@ type Codec struct {
 	creds credentials
 	via   viaFilter
 	sql   *sqlReader
+	// replay is nil on a lane that repeats no request; via holds the same.
+	replay *replayer
 	// keepBodies is whether the operator asked for request bodies. The
-	// Inspector captures every request body on a lane that reads SQL, and
-	// withSQL drops those that reach no SQL route unless this is set.
+	// Inspector captures every request body on a lane that reads SQL or
+	// repeats requests, and the codec drops those that reach no SQL route
+	// unless this is set.
 	keepBodies bool
 }
 
@@ -171,7 +182,7 @@ func New(o Options) *Codec {
 	c := &Codec{
 		Inspector: codechttp.New(codechttp.Options{
 			CaptureBody:          o.CaptureBody,
-			CaptureRequestBody:   o.CaptureRequestBody || o.SQL != nil,
+			CaptureRequestBody:   o.CaptureRequestBody || o.SQL != nil || o.Replay != nil,
 			MaxBodyBytes:         o.MaxBodyBytes,
 			Headers:              headers,
 			SensitiveQueryParams: o.SensitiveQueryParams,
@@ -187,8 +198,10 @@ func New(o Options) *Codec {
 		via:   viaFilter{origin: o.Origin},
 		sql:   newSQLReader(o.SQL),
 
+		replay:     newReplayer(o.Replay),
 		keepBodies: o.CaptureBody || o.CaptureRequestBody,
 	}
+	c.via.replay = c.replay
 	c.via.guard.seen = o.Seen
 	if c.via.guard.seen == nil {
 		c.via.guard.seen = NewSeenCredentials()
@@ -279,12 +292,24 @@ func (c *Codec) Decode(dir inspect.Direction, data []byte) ([]inspect.Statement,
 	if liftErr := c.fixup(dir, stmts); liftErr != nil {
 		err = errors.Join(liftErr, err)
 	}
-	if c.sql != nil && dir == inspect.FromClient {
+	if dir != inspect.FromClient {
+		return stmts, n, err
+	}
+	if c.replay != nil {
+		// Before withSQL, which drops bodies too.
+		if replayErr := c.replay.store(stmts); replayErr != nil {
+			err = errors.Join(replayErr, err)
+		}
+	}
+	switch {
+	case c.sql != nil:
 		var sqlErr error
 		stmts, sqlErr = c.withSQL(stmts)
 		if sqlErr != nil {
 			err = errors.Join(sqlErr, err)
 		}
+	case c.replay != nil && !c.keepBodies:
+		dropBodies(stmts)
 	}
 	return stmts, n, err
 }

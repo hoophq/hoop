@@ -172,6 +172,10 @@ type SidePath interface {
 // A filter may hold an incomplete prefix and return no bytes. Any error is
 // fatal: once a filter has retained or changed bytes, forwarding the original
 // chunk cannot reconstruct the stream.
+//
+// A call with no bytes asks for the bytes the filter held and can release
+// now. The relay makes it on a lane whose codec runs a GSSAPI exchange: the
+// server's answer releases client bytes, and no client read is due.
 type StreamFilter interface {
 	Filter(dir inspect.Direction, data []byte) ([]byte, error)
 }
@@ -647,6 +651,9 @@ type Gate struct {
 	check inspect.ResourceCheck
 	side  SidePath
 
+	// replayer is nil when the client codec repeats no request.
+	replayer policy.Replayer
+
 	conn policy.ConnState
 }
 
@@ -741,6 +748,7 @@ func New(sess *session.Session, cfg Config) (*Gate, error) {
 	if rc, ok := clientCodec.(ResourceChecker); ok && policy.UsesResourceCheck(cfg.Policy) {
 		g.check = rc.NewResourceCheck()
 	}
+	g.replayer, _ = clientCodec.(policy.Replayer)
 	if lt, ok := clientCodec.(LoginTerminator); ok {
 		g.login = lt
 	}
@@ -1170,7 +1178,7 @@ func (g *Gate) inspect(ctx context.Context, dir inspect.Direction, data []byte) 
 	if dir == inspect.FromServer {
 		filter = g.serverFilter
 	}
-	if filter != nil && len(data) > 0 {
+	if filter != nil {
 		filtered, err := filter.Filter(dir, data)
 		var refusal *inspect.CredentialRefusal
 		if errors.As(err, &refusal) {
@@ -2012,6 +2020,7 @@ func (g *Gate) evaluate(ctx context.Context, stmt inspect.Statement) (policy.Ver
 	if g.check != nil && g.side != nil {
 		ec.ResourceCheck = resourceCheck{check: g.check, side: g.side, skip: chunkSkips(ctx)}
 	}
+	ec.Replayer = g.replayer
 	g.seedExchange(stmt, ec)
 	v := ce.EvaluateWith(stmt, ec)
 	g.recordExchange(stmt, ec, &v)

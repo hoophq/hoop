@@ -1671,7 +1671,7 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 			}
 			aiNotes = notes
 		}
-		pol, err := buildLanePolicy(name, gc, la, opa, det, ac, cfg.served)
+		pol, err := buildLanePolicy(name, gc, la, opa, det, ac, cfg.served, lc.producers()...)
 		if err != nil {
 			problems = append(problems, name+": "+err.Error())
 			continue
@@ -1701,7 +1701,12 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 			// of every rule, enforcing or not.
 			pol = engine.CredentialBoundary(pol, inspect.Protocol(lc.Protocol))
 		}
-		factory := authCodecFactory(lc, cfg.codecPlugins, auth)
+		replay, err := lc.replayOptions(roots)
+		if err != nil {
+			problems = append(problems, name+": "+err.Error())
+			continue
+		}
+		factory := authCodecFactory(lc, cfg.codecPlugins, auth, replay)
 		var pluginFactory func() inspect.Codec
 		if plugin != nil {
 			pluginFactory = factory
@@ -1935,11 +1940,12 @@ func buildServer(
 			"listener", ln.name, "upstream", lc.Upstream)
 	}
 	if upstreamTLS == nil && lc.HasPool() && inspect.Protocol(lc.Protocol) == inspect.MSSQL {
-		// TDS forces the handshake, and with no upstream_tls the login
-		// driver does not verify the server it sends the credential to.
-		log.Warn("the upstream certificate is not verified, and this listener sends it a credential; "+
-			"set upstream_tls to verify it",
-			"listener", ln.name, "upstream", lc.Upstream)
+		// TDS forces the handshake. The login driver verifies the server
+		// it sends the credential to, with the process trust pool.
+		upstreamTLS, err = (&TLSConfig{}).BuildTLS(ln.trustRoots)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", ln.name, err)
+		}
 	}
 	mysqlAuthKey, err := lc.buildMySQLAuthPrivateKey()
 	if err != nil {
@@ -2015,6 +2021,7 @@ func buildServer(
 		cfg.SelectCredential = ln.auth.Credential
 		cfg.Owner = ln.owner
 		cfg.PassthroughUsers = lc.PassthroughUsers
+		cfg.PresentsCertificate = isPluginLane(lc) && lc.poolHoldsCertificate()
 		log.Info("logging in upstream with this lane's credentials",
 			"listener", ln.name,
 			"credentials", ln.auth.PoolSize())

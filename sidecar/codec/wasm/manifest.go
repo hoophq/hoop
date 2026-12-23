@@ -28,6 +28,9 @@ type Manifest struct {
 	CallTimeoutMS    int              `json:"call_timeout_ms,omitempty"`
 	MemoryLimitPages uint32           `json:"memory_limit_pages,omitempty"`
 	Options          []ManifestOption `json:"options,omitempty"`
+	// GSSService is the service part of the upstream's Kerberos principal:
+	// the host asks for a ticket to <gss_service>/<upstream host>.
+	GSSService string `json:"gss_service,omitempty"`
 }
 
 // ManifestOption is one per-listener setting the plug-in accepts. The
@@ -53,6 +56,9 @@ const (
 	// upstream credential. It needs CapFilter: the guest presents the
 	// credential in the bytes its filter returns.
 	CapUpstream = "upstream_credential"
+	// CapUpstreamGSS is the capability of a module that carries the tokens
+	// of a Kerberos login the host runs. It needs CapFilter too.
+	CapUpstreamGSS = "upstream_gss"
 
 	InstancesPerConnection = "per_connection"
 	InstancesPerLane       = "per_lane"
@@ -70,7 +76,7 @@ const (
 	maxMemoryPages = 65536
 )
 
-var capabilityNames = []string{CapDeny, CapFilter, CapRewrite, CapCredential, CapContent, CapUpstream}
+var capabilityNames = []string{CapDeny, CapFilter, CapRewrite, CapCredential, CapContent, CapUpstream, CapUpstreamGSS}
 
 var optionTypes = []string{"string", "int", "bool", "enum"}
 
@@ -79,6 +85,10 @@ var optionTypes = []string{"string", "int", "bool", "enum"}
 // prefix is what lets the control plane grant every plug-in protocol under
 // one `plugins` capability instead of naming each.
 var protocolNamePattern = regexp.MustCompile(`^x-[a-z0-9_-]+$`)
+
+// gssServicePattern keeps a "/" and an "@" out of the service, so a module
+// cannot name another host or realm in the principal.
+var gssServicePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 
 // builtinProtocols are the names a plug-in may not claim even if the
 // pattern allowed them: the constants libhoop defines, whether or not this
@@ -147,9 +157,19 @@ func parseManifest(raw []byte) (Manifest, error) {
 			return m, fmt.Errorf("manifest: capability %q listed twice", c)
 		}
 	}
-	if m.hasCapability(CapUpstream) && !m.hasCapability(CapFilter) {
-		return m, fmt.Errorf("manifest: capability %q needs capability %q: the guest presents the credential in the bytes filter returns",
-			CapUpstream, CapFilter)
+	for _, c := range []string{CapUpstream, CapUpstreamGSS} {
+		if m.hasCapability(c) && !m.hasCapability(CapFilter) {
+			return m, fmt.Errorf("manifest: capability %q needs capability %q: the guest presents the credential in the bytes filter returns",
+				c, CapFilter)
+		}
+	}
+	switch {
+	case m.hasCapability(CapUpstreamGSS) && m.GSSService == "":
+		return m, fmt.Errorf("manifest: capability %q needs gss_service, the service part of the upstream's Kerberos principal", CapUpstreamGSS)
+	case !m.hasCapability(CapUpstreamGSS) && m.GSSService != "":
+		return m, fmt.Errorf("manifest: gss_service needs capability %q", CapUpstreamGSS)
+	case m.GSSService != "" && !gssServicePattern.MatchString(m.GSSService):
+		return m, fmt.Errorf("manifest: gss_service %q must match %s", m.GSSService, gssServicePattern)
 	}
 	if m.SQLDialect != "" {
 		if _, ok := dialectOf(m.SQLDialect); !ok {

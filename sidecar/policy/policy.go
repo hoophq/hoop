@@ -136,6 +136,10 @@ const (
 	SourceOPA      = "opa"
 	SourceAnalyzer = "analyzer"
 
+	// SourceBigQuery is a refusal over a query's dry run, and the key of
+	// its finding (package bigquery).
+	SourceBigQuery = "bigquery"
+
 	// SourceReview is a Chain refusal over the review step itself, such as
 	// two producers asking for one statement.
 	SourceReview = "review"
@@ -261,6 +265,9 @@ type EvalContext struct {
 
 	// ResourceCheck is nil when the lane's codec has no check.
 	ResourceCheck ResourceChecker
+
+	// Replayer is nil when the lane's codec cannot repeat a request.
+	Replayer Replayer
 
 	// Conn is what evaluators keep for the connection between its
 	// statements. Nil keeps nothing.

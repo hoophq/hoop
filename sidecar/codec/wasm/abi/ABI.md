@@ -50,6 +50,7 @@ capability, fails load:
 | `credential` | `take_credential` | `(conn, ptr, len) -> u64` | trade the handle under `metadata["<protocol>.credential"]` of the request statement at `(ptr,len)` (Statement JSON) for the credential it stands for; returns CredentialResult JSON |
 | `content` | `content` | `(conn, ptr, len) -> u64` | render a Statement JSON for the AI analyzer; returns ContentResult JSON |
 | `upstream_credential` | `upstream_credential` | `(conn, ptr, len) -> u32` | receive the lane's upstream credential at `(ptr,len)` (UpstreamCredential JSON). Non-zero refuses the connection. Needs `filter`; see Upstream credential |
+| `upstream_gss` | `upstream_gss` | `(conn, ptr, len) -> u32` | receive the first token of a Kerberos login at `(ptr,len)` (UpstreamGSS JSON). Non-zero refuses the connection. Needs `filter` and the manifest key `gss_service`; see Kerberos login |
 
 A capability added to this table does not change the ABI version: a module
 built before it names no such capability and exports no such function, so
@@ -79,6 +80,7 @@ by `conn`; `open` and `close` bracket each one.
 | `analyze_sql` | `(ptr, len) -> u64` | classify SQL text with the host lexer in the manifest's `sql_dialect`; returns SQLAnalysis JSON |
 | `split_sql` | `(ptr, len) -> u64` | split a multi-statement text with the host lexer; returns a JSON array of strings |
 | `mask` | `(cptr, clen, vptr, vlen) -> u64` | mask one cell: column name at `(cptr,clen)`, value at `(vptr,vlen)`; returns the value to forward. Only inside `rewrite`/`flush`; a trap elsewhere |
+| `gss_step` | `(ptr, len) -> u64` | give the host a token the server sent; returns GSSStep JSON. Needs the capability `upstream_gss`; a trap on a connection that received no `upstream_gss` call |
 | `log` | `(level: u32, ptr, len)` | a log line at level `0` debug, `1` info, `2` warn, `3` error, tagged with the lane and connection |
 
 A module that imports anything else fails load, except `wasi_snapshot_preview1`
@@ -123,6 +125,7 @@ functions work.
 | `call_timeout_ms` | no | deadline per export call; default 2000 |
 | `memory_limit_pages` | no | 64 KiB pages the instance may grow to; default 1024 (64 MiB) |
 | `options` | no | per-listener settings the form renders and `open` receives; `type` is `string`, `int`, `bool` or `enum` |
+| `gss_service` | no | the service part of the upstream's Kerberos principal, `[A-Za-z][A-Za-z0-9_-]*`; required with the capability `upstream_gss`, refused without it |
 
 ## Payloads
 
@@ -210,6 +213,23 @@ UpstreamCredential, to `upstream_credential`:
 Both keys are always present; either value may be empty. The guest
 ignores a key it does not know.
 
+UpstreamGSS, to `upstream_gss`:
+
+```json
+{"user": "alice@EXAMPLE.COM", "token": "<base64>"}
+```
+
+GSSStep, from `gss_step`:
+
+```json
+{"token": "<base64>", "done": true, "error": ""}
+```
+
+`token` is the next token for the server, empty when there is none. `done`
+true means the exchange is complete. `error` non-empty means it failed.
+Base64 is the standard alphabet with padding, and every key of both is
+always present.
+
 ContentResult, from `content`:
 
 ```json
@@ -279,15 +299,62 @@ The guest's duties:
 - The guest drops its copy once the login is written.
 
 The host's part: it calls the export only on a lane with a pool, and a
-lane with a pool on a module without the capability does not start. It
-never logs the credential and puts it on no statement. After the call it
-overwrites the JSON with zeros, in its own buffer and at `(ptr,len)` in
-guest memory, before it calls `free`. A credential that is not a user and
-a password (a client certificate, a Kerberos initiator) refuses the
-connection: a plug-in presents a user and a password only.
+lane whose pool holds a password or a Kerberos credential does not start on
+a module without the capability for it. It never logs the credential and
+puts it on no statement. After the call it overwrites the JSON with zeros,
+in its own buffer and at `(ptr,len)` in guest memory, before it calls
+`free`.
 
 A lane without a pool never calls the export; the guest then forwards the
 client's own login as it is.
+
+A client certificate needs no capability. The host offers it in the TLS
+handshake it opens to the upstream on connect, and tells the module
+nothing: the guest relays the client's bytes, as on a lane without a pool.
+A protocol that starts TLS inside its own stream is not covered.
+
+A pool may hold credentials of different kinds. A connection gets
+`upstream_credential`, `upstream_gss` or neither, never both.
+
+## Kerberos login
+
+With `upstream_gss` the host runs the Kerberos exchange and the guest
+carries its tokens. The host asks for a ticket to
+`<gss_service>/<upstream host>`. Tokens are SPNEGO, with mutual
+authentication.
+
+1. After `open` and before the first `decode` or `filter`, the host calls
+   `upstream_gss(conn, ptr, len)` one time with the UpstreamGSS JSON. The
+   guest keeps the token and answers `0`. A non-zero answer refuses the
+   connection, and nothing goes upstream.
+2. The guest writes the token in its protocol's login message, ahead of the
+   client's first bytes, in what `filter` returns. It holds the client's
+   own bytes.
+3. When the server's answer passes through `filter`, the guest takes the
+   token out of it, does not return it to the client, and calls `gss_step`.
+4. After that call the host calls `filter` for the client direction with no
+   bytes, `(ptr, len)` = `(0, 0)`. The guest returns the next token's
+   message, or, once `done` is true, the client bytes it held. Client bytes
+   can arrive before this call: any client call returns what waits first,
+   and an empty call with nothing to release returns nothing. The host
+   decodes and judges what the guest returns, as any client bytes.
+
+The guest's duties:
+
+- It MUST NOT return a client byte from `filter` for the upstream before
+  `gss_step` answered `done: true`. Until then the server has not proved
+  who it is.
+- A non-empty `error` means close: the guest returns nothing. The host fails
+  the connection when the export returns, whatever the guest does.
+- A token has the rules of the password above: on no statement, not in
+  `log`, not in an `error`. `decode` consumes the login messages and reports
+  no statement for them.
+
+The host overwrites the UpstreamGSS JSON with zeros as it does the
+credential. A call to `gss_step` after `done` answers with an `error`.
+
+The host offers no per-message wrap: a protocol that needs a SASL GSSAPI
+security layer after the login is not supported.
 
 ## Failure semantics
 
@@ -312,10 +379,14 @@ lane:
 - `upstream_credential` answering non-zero, trapping or passing its
   deadline refuses the connection before any byte is decoded or
   forwarded. `decode` and `filter` fail on that connection from then on.
+  `upstream_gss` has the same rule.
+- A `gss_step` that answers an `error` fails the connection when the export
+  that called it returns: its output is dropped.
 - `describe` failing, a capability without its export, an export without
-  its capability, `upstream_credential` without `filter`, an undeclared
-  import, a `protocol` without the `x-` prefix, or a sha256 mismatch
-  refuses the module at load, so the lane never starts.
+  its capability, `upstream_credential` or `upstream_gss` without `filter`,
+  `gss_step` imported without `upstream_gss`, an undeclared import, a
+  `protocol` without the `x-` prefix, or a sha256 mismatch refuses the
+  module at load, so the lane never starts.
 
 ## Conformance
 
@@ -360,6 +431,23 @@ the first step, as the relay does. The first client step decodes what
 script. Use a password no statement holds by chance: check 9 searches for
 it.
 
+A script may name a `gss` in its place:
+
+```json
+{"name": "the lane logs in with kerberos",
+ "gss": {"user": "alice@EXAMPLE.COM", "token": "Zml4dHVyZS10b2stMQ==",
+         "steps": [{"in": "Zml4dHVyZS1zcnYtMQ==", "out": "", "done": true}]},
+ "steps": [...]}
+```
+
+`token`, `in` and `out` are base64. The runner hands `user` and `token` to
+`upstream_gss`, and `gss.steps` answers the `gss_step` calls in order: a
+call with another token than `in`, or one more call, fails the script.
+After a step in which the guest called `gss_step`, the runner makes the
+empty client `filter` call, and the statements it releases come last in the
+statements of that step; `consumed` does not count them. Check 10 searches
+the statements for every token.
+
 Generic checks, every module:
 
 1. `describe` returns a valid manifest; exports and imports match it.
@@ -380,3 +468,6 @@ Fixture-driven checks:
 9. `upstream_credential`, when declared, takes a credential on a new
    connection (answers `0`), with or without fixtures; and no statement
    of a script that names a `credential` holds its password.
+10. `upstream_gss`, when declared, takes a token on a new connection
+    (answers `0`), with or without fixtures; and no statement of a script
+    that names a `gss` holds one of its tokens.

@@ -162,7 +162,7 @@ func (g *gcpImpersonationSource) ownAccessToken(ctx context.Context) (string, er
 		return "", outage{fmt.Errorf("reading the GCP metadata server's answer: %w", err)}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", outageOn5xx(resp.StatusCode,
+		return "", outageOnStatus(resp.StatusCode,
 			fmt.Errorf("the GCP metadata server at %s answered %s for an access token: %s", host, resp.Status, daemon.ErrorMessage(raw)))
 	}
 	var body struct {
