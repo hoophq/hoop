@@ -24,7 +24,7 @@ const { useUserStore } = await import('@/stores/useUserStore')
 const { stripMssqlContext, parseMatrix, isTabular } = await import(
   '@/features/SessionDetails/viewers/exec/output'
 )
-const { createRunGuard, hasRows } = await import('@/features/RunWorkspace/helpers')
+const { createRunGuard, hasRows, outputMatrix } = await import('@/features/RunWorkspace/helpers')
 const { canRunInTerminal } = await import('@/utils/connectionPolicy')
 
 const ok = (data, status = 200) => Promise.resolve({ data, status })
@@ -520,5 +520,24 @@ describe('terminal store', () => {
     await useTerminalStore.getState().run({ script: 'x', connection: 'pg', metadata: {}, envVars: {} })
     expect(useTerminalStore.getState().exec.status).toBe('failure')
     expect(showSnackbar).toHaveBeenCalledWith({ level: 'error', text: 'Failed to execute script', description: 'denied' })
+  })
+})
+
+describe('schema tree load', () => {
+  it('loads again after a pick of the same role cleared the tree', () => {
+    const loaded = { roleName: 'pg', kind: 'postgres' }
+    expect(helpers.schemaNeedsLoad({ role: 'pg', kind: 'postgres', loaded })).toBe(false)
+    expect(helpers.schemaNeedsLoad({ role: 'pg', kind: 'postgres', loaded: { roleName: null, kind: null } })).toBe(true)
+    expect(helpers.schemaNeedsLoad({ role: 'my', kind: 'mysql', loaded })).toBe(true)
+    expect(helpers.schemaNeedsLoad({ role: null, kind: 'postgres', loaded: { roleName: null, kind: null } })).toBe(false)
+  })
+})
+
+describe('run output table', () => {
+  it('keeps the Oracle header: a run has no line before it', () => {
+    const output = 'ID\tNAME\n1\tAna Silva\n'
+    const parsed = outputMatrix({ sql: true, output, tabularTab: true })
+    expect(parsed.heads).toEqual(['ID', 'NAME'])
+    expect(parsed.body).toEqual([['1', 'Ana Silva']])
   })
 })

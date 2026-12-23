@@ -1,4 +1,4 @@
-import { CLIENT_DOWNLOAD_LIMIT } from '@/features/SessionDetails/viewers/exec/output'
+import { CLIENT_DOWNLOAD_LIMIT, parseMatrix } from '@/features/SessionDetails/viewers/exec/output'
 
 export function roleKind(role) {
   if (!role) return undefined
@@ -73,6 +73,10 @@ export const runBlocked = ({ preparing, formOpen, execStatus, batchStatus }) =>
 // Above the client download limit the gateway serves downloads, so only the Tabular tab needs the matrix.
 export const needsMatrix = ({ sql, output, tabularTab }) =>
   Boolean(sql && output) && (tabularTab || output.length <= CLIENT_DOWNLOAD_LIMIT)
+
+// A run returns its output from the header on; only the stored Oracle session output has a line before it.
+export const outputMatrix = ({ sql, output, tabularTab }) =>
+  needsMatrix({ sql, output, tabularTab }) ? parseMatrix(output) : null
 
 // The gateway attributes the session to the webapp from this header, as for the CLJS app.
 export const EXEC_HEADERS = { 'User-Client': 'webapp.core' }

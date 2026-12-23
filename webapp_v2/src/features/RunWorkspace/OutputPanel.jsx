@@ -11,13 +11,12 @@ import {
   SQL_SUBTYPES,
   isClipped,
   isTabular,
-  parseMatrix,
   sanitizeOutput,
   splitLines,
 } from '@/features/SessionDetails/viewers/exec/output'
 import VirtualLines from '@/features/SessionDetails/viewers/exec/VirtualLines'
 import { useUserStore } from '@/stores/useUserStore'
-import { clockTime, hasRows, needsMatrix, timeElapsed } from './helpers'
+import { clockTime, hasRows, outputMatrix, timeElapsed } from './helpers'
 import classes from './RunWorkspace.module.css'
 
 const ResultsTable = lazy(() => import('@/features/SessionDetails/viewers/exec/ResultsTable'))
@@ -151,8 +150,8 @@ export default function OutputPanel({ exec, role, subtype, parallel, dark, onDet
   )
   const lines = useMemo(() => splitLines(output), [output])
   const clipped = useMemo(() => lines.filter(isClipped).length, [lines])
-  const buildMatrix = needsMatrix({ sql, output, tabularTab: current === TABULAR })
-  const parsed = useMemo(() => (buildMatrix ? parseMatrix(output, subtype) : null), [buildMatrix, output, subtype])
+  const tabularTab = current === TABULAR
+  const parsed = useMemo(() => outputMatrix({ sql, output, tabularTab }), [sql, output, tabularTab])
   // Unparsed, a newline after the header is enough to offer CSV and JSON, as in CLJS.
   const tabular = parsed ? isTabular(parsed) : Boolean(sql) && hasRows(output)
   const sessionId = exec.data?.session_id
