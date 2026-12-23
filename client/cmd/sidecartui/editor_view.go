@@ -22,7 +22,11 @@ import (
 const maxStatusRows = 6
 
 // minPaneRows is the least the pane takes, border included.
-const minPaneRows = 4
+// minConflictRows shows the title, and a label and a line of each version.
+const (
+	minPaneRows     = 4
+	minConflictRows = 7
+)
 
 // editScreen is the editor, or the dashboard that says it failed. A frame
 // cannot close the editor: the next message does (closeFailedEdit).
@@ -62,7 +66,21 @@ func (m model) editView() string {
 // editPaneHeight is the pane's rows, border included: the screen less the
 // header, the hints and the status lines.
 func (m model) editPaneHeight(status int) int {
-	return max(m.height-lipgloss.Height(m.editHeader())-1-status, minPaneRows)
+	return max(m.height-lipgloss.Height(m.editHeader())-1-status, m.minBodyRows())
+}
+
+// minBodyRows is the least that what the page shows now takes. The status lines
+// give way to it: a dialog shows whole, and a conflict shows both versions.
+func (m model) minBodyRows() int {
+	switch {
+	case m.confirmQuit:
+		return lipgloss.Height(m.confirmView(m.width, 0))
+	case m.edit.askDrop:
+		return lipgloss.Height(m.dropView(m.width, 0))
+	case m.edit.conflict != nil:
+		return minConflictRows
+	}
+	return minPaneRows
 }
 
 // editRows is how many lines of text the pane shows.
@@ -72,10 +90,14 @@ func (m model) editRows() int {
 
 func (m model) editHeader() string {
 	e := m.edit
-	left := stBrand.Render("hoop sidecar") + " " + stFaint.Render(m.version+" · edit ") + stStrong.Render(e.path)
-	if e.dirty() {
-		left += stFaint.Render(" · ") + stText.Render("modified")
+	mark := func(path string) string {
+		s := stBrand.Render("hoop sidecar") + " " + stFaint.Render(m.version+" · edit ") + stStrong.Render(path)
+		if e.dirty() {
+			s += stFaint.Render(" · ") + stText.Render("modified")
+		}
+		return s
 	}
+	left := mark(e.path)
 	pos := fmt.Sprintf("Ln %d, Col %d", e.buf.row+1, e.buf.col+1)
 	right := stFaint.Render(pos + " · the sidecar keeps serving while you edit")
 	short := stFaint.Render(pos)
@@ -91,10 +113,24 @@ func (m model) editHeader() string {
 		right = short
 	}
 	if lipgloss.Width(left)+lipgloss.Width(right)+2 > m.width {
-		// The path is the person's: it wraps under, never cut.
-		return lipgloss.NewStyle().Width(m.width).Render(left) + under
+		// The path is the person's: it wraps under, and only one that would
+		// take a quarter of the screen loses its start.
+		wrapped := lipgloss.NewStyle().Width(m.width)
+		rows := max(m.height/4, 2)
+		for n := rows * m.width; n > 0 && lipgloss.Height(wrapped.Render(left)) > rows; n -= 10 {
+			left = mark(pathEnd(e.path, n))
+		}
+		return wrapped.Render(left) + under
 	}
 	return left + strings.Repeat(" ", max(m.width-lipgloss.Width(left)-lipgloss.Width(right), 1)) + right
+}
+
+// pathEnd is path in w cells: the end names the file, so the start goes.
+func pathEnd(path string, w int) string {
+	if skip := ansi.StringWidth(path) - w; skip > 0 {
+		return ansi.TruncateLeft(path, skip+1, "…")
+	}
+	return path
 }
 
 func (m model) editHints() string {
@@ -209,7 +245,8 @@ func (m model) editStatus(w int) []string {
 	e := m.edit
 	cols := max(w-1, 10)
 	wrap := func(st lipgloss.Style, s string, rows int) []string {
-		ls := strings.Split(ansi.Wrap(s, cols, ""), "\n")
+		// Render draws a tab as four cells, which Wrap counts as none.
+		ls := strings.Split(ansi.Wrap(strings.ReplaceAll(s, "\t", "    "), cols, ""), "\n")
 		if len(ls) > rows {
 			ls = ls[:rows]
 			ls[rows-1] = ansi.Truncate(ls[rows-1], cols-1, "") + "…"
@@ -219,7 +256,10 @@ func (m model) editStatus(w int) []string {
 		}
 		return ls
 	}
-	free := max(m.height-lipgloss.Height(m.editHeader())-1-minPaneRows, 2)
+	free := m.height - lipgloss.Height(m.editHeader()) - 1 - m.minBodyRows()
+	if free < 2 {
+		return nil // a dialog on a small screen: it asks, and the answer brings these back
+	}
 	var note []string
 	switch {
 	case e.note == "":
@@ -288,13 +328,13 @@ func (m model) conflictView(w, h int) string {
 	room := max(free/2, 1)
 	cols := max(w-5, 1)
 	block := func(label string, ls, other []string) {
-		lines = append(lines, stLabel.Render(label))
+		shown := min(len(ls), room)
+		if label = stLabel.Render(label); shown < len(ls) {
+			label += stFaint.Render(fmt.Sprintf(" · %d of %d lines", shown, len(ls)))
+		}
+		lines = append(lines, label)
 		if len(ls) == 0 {
 			lines = append(lines, stFaint.Render("  (no lines)"))
-		}
-		shown := len(ls)
-		if shown > room {
-			shown = max(room-1, 1)
 		}
 		for i, l := range ls[:shown] {
 			o := ""
@@ -302,9 +342,6 @@ func (m model) conflictView(w, h int) string {
 				o = other[i]
 			}
 			lines = append(lines, stFaint.Render(fmt.Sprintf("%4d ", start+i))+stText.Render(changedPart(l, o, cols)))
-		}
-		if shown < len(ls) && room > 1 {
-			lines = append(lines, stFaint.Render(fmt.Sprintf("  … %d more lines", len(ls)-shown)))
 		}
 	}
 	block("WHEN YOU OPENED IT", was, now)
@@ -362,7 +399,7 @@ func (m model) dropView(w, h int) string {
 	body := []string{
 		stStrong.Render("Leave without saving?"),
 		"",
-		lipgloss.NewStyle().Width(bw - 4).Render("Your edits to " + e.path + " are not saved. Leaving drops them; the file keeps what it holds now."),
+		lipgloss.NewStyle().Width(bw - 4).Render("Your edits to " + pathEnd(e.path, bw-4) + " are not saved. Leaving drops them; the file keeps what it holds now."),
 		"",
 		lipgloss.PlaceHorizontal(bw-4, lipgloss.Right, no+"  "+yes),
 	}

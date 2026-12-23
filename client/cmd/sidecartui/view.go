@@ -321,7 +321,7 @@ func (m model) confirmView(w, h int) string {
 	open := len(m.st.OpenSessions())
 	what := fmt.Sprintf("Every listener closes and %d open connection(s) end.", open)
 	if m.edit != nil && m.edit.dirty() {
-		what += " Your edits to " + m.edit.path + " are not saved and are lost."
+		what += " Your edits to " + pathEnd(m.edit.path, bw-4) + " are not saved and are lost."
 	}
 	body := []string{
 		stStrong.Render("Stop the sidecar?"),

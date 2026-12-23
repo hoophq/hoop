@@ -535,7 +535,7 @@ func TestASmallScreenShowsWhatMatters(t *testing.T) {
 	writeFile(t, path, strings.NewReplacer("127.0.0.1", "127.0.0.2", "http", "postgres").Replace(editorConfig))
 	m = send(t, m, ek("ctrl+s"))
 	out := screen(m)
-	for _, want := range []string{"WHEN YOU OPENED IT", "protocol: http", "ON DISK NOW", "protocol: postgres", "2 more lines", "! Not saved, nothing written"} {
+	for _, want := range []string{"WHEN YOU OPENED IT", "protocol: http", "ON DISK NOW", "protocol: postgres", "2 of 3 lines", "! Not saved, nothing written"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the screen does not show %q:\n%s", want, out)
 		}
@@ -549,10 +549,70 @@ func TestASmallScreenShowsWhatMatters(t *testing.T) {
 	if out := flat(screen(m)); !strings.HasSuffix(out, "end") {
 		t.Errorf("a note is cut where the screen has room:\n%s", out)
 	}
+	m.edit.note = strings.Repeat("a\ttab ", 20)
+	for _, l := range strings.Split(screen(m), "\n") {
+		if w := ansi.StringWidth(l); w > 60 {
+			t.Errorf("a row of %d cells on a screen of 60: %q", w, l)
+		}
+	}
 	m.edit.note = strings.Repeat("a long note ", 200)
 	out = strings.TrimRight(screen(m), " ")
 	if h := strings.Count(out, "\n") + 1; h != 20 || !strings.HasSuffix(out, "…") {
 		t.Errorf("%d rows on a screen of 20, and the cut note ends with %q", h, out[len(out)-20:])
+	}
+}
+
+// Every page of the editor is as high as the terminal, for a path of any length,
+// and shows what it asks or tells.
+func TestEveryPageFitsTheTerminal(t *testing.T) {
+	for _, dirs := range []int{0, 1, 4, 20} {
+		dir := filepath.Join(t.TempDir(), strings.Repeat("a long-named folder of the payments-platform team/", 2*dirs))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "sidecar.yaml")
+		for name, tc := range map[string]struct {
+			open func(m model) model
+			want []string
+		}{
+			"edit":    {func(m model) model { return m }, []string{"# payments sidecar", "✓ No problems"}},
+			"refused": {func(m model) model { return send(t, breakLogLevel(t, m), ek("ctrl+s")) }, []string{"✕ Ln", "! Not saved, nothing written"}},
+			"conflict": {func(m model) model {
+				writeFile(t, path, strings.Replace(editorConfig, "protocol: http", "protocol: postgres", 1))
+				return send(t, m, ek("ctrl+s"))
+			}, []string{"WHEN YOU OPENED IT", "protocol: http", "ON DISK NOW", "protocol: postgres", "! Not saved, nothing written"}},
+			"leave": {func(m model) model {
+				m.edit.note, m.edit.noteDanger = strings.Repeat("a long note ", 60), true
+				return send(t, m, ek("esc"))
+			}, []string{"Leave without saving?", "No, keep editing", "Yes, drop edits"}},
+			"quit": {func(m model) model {
+				m.edit.note, m.edit.noteDanger = strings.Repeat("a long note ", 60), true
+				m.confirmQuit = true
+				return m
+			}, []string{"Stop the sidecar?", "No, keep running", "Yes, stop"}},
+		} {
+			writeFile(t, path, editorConfig)
+			m, _ := editModel(t, path)
+			m = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 30})
+			m = typeKeys(t, m, "e", "down", "end", " ", "#")
+			if name == "edit" || name == "refused" {
+				m = typeKeys(t, m, "backspace", "backspace", "home", "up")
+			}
+			m = tc.open(m)
+			for _, size := range [][2]int{{60, 14}, {80, 16}, {80, 24}, {120, 30}, {200, 50}} {
+				m = send(t, m, tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+				out := screen(m)
+				if h := strings.Count(out, "\n") + 1; h != size[1] {
+					t.Errorf("%s at %v, path of %d: %d rows", name, size, len(path), h)
+				}
+				cells := strings.Join(strings.Fields(out), "") // a wrap can split any word
+				for _, want := range append(tc.want, "/sidecar.yaml") {
+					if !strings.Contains(cells, strings.Join(strings.Fields(want), "")) {
+						t.Errorf("%s at %v, path of %d: no %q:\n%s", name, size, len(path), want, out)
+					}
+				}
+			}
+		}
 	}
 }
 
