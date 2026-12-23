@@ -21,6 +21,15 @@ const initial = {
   columns: {},
 }
 
+// A saved database the role no longer lists would still steer the next run, unseen in the tree.
+function keepSavedDatabase(names) {
+  const saved = readStorage(SELECTED_DATABASE_KEY)
+  if (!saved) return false
+  if (names.includes(saved)) return true
+  writeStorage(SELECTED_DATABASE_KEY, null)
+  return false
+}
+
 export const useTerminalSchemaStore = create((set, get) => {
   let requestId = 0
   const current = (id, roleName) => id === requestId && get().roleName === roleName
@@ -61,16 +70,21 @@ export const useTerminalSchemaStore = create((set, get) => {
         if (shape === 'databases') {
           const { data } = await connectionsService.databases(roleName)
           if (!current(id, roleName)) return
-          set({ status: 'success', databases: data?.databases || [] })
+          const databases = data?.databases || []
+          set({ status: 'success', databases })
           // The tree reopens the database the script runs on.
-          const saved = readStorage(SELECTED_DATABASE_KEY)
-          if (saved && (data?.databases || []).includes(saved)) get().toggleDatabase(saved)
+          if (keepSavedDatabase(databases)) get().toggleDatabase(readStorage(SELECTED_DATABASE_KEY))
           return
         }
         const { data } = await connectionsService.tables(roleName)
         if (!current(id, roleName)) return
-        if (shape === 'schemas') set({ status: 'success', schemas: schemasOf(data) })
-        else set({ status: 'success', databases: tablesAsList(data) })
+        if (shape === 'schemas') {
+          set({ status: 'success', schemas: schemasOf(data) })
+          return
+        }
+        const tables = tablesAsList(data)
+        keepSavedDatabase(tables)
+        set({ status: 'success', databases: tables })
       } catch (err) {
         if (!current(id, roleName)) return
         const fallback = shape === 'databases' ? 'Failed to load databases' : 'Failed to load database schema'

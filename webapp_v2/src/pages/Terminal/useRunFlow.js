@@ -71,6 +71,9 @@ export async function planSingleRun(script) {
   return { step: PLAN.RUN, request }
 }
 
+// A role picked while the run was planned, or a form was open, must not receive it.
+export const requestRoleSelected = (request) => useTerminalStore.getState().role?.name === request.connection
+
 export const terminalRunBlocked = ({ preparing, formOpen }) =>
   runBlocked({
     preparing,
@@ -91,6 +94,10 @@ export function useRunFlow() {
   const jiraLoad = useRef(0)
 
   const execute = (request, requiredMetadata = {}, extra) => {
+    if (!requestRoleSelected(request)) {
+      showSnackbar({ level: 'error', text: 'The resource role changed. Run the script again.' })
+      return Promise.resolve()
+    }
     const store = useTerminalStore.getState()
     const metadata = store.metadata(requiredMetadata)
     store.clearMetadataUnlessKept()

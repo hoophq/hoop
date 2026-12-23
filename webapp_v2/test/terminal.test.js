@@ -18,7 +18,9 @@ const helpers = await import('@/pages/Terminal/helpers')
 const schema = await import('@/pages/Terminal/schema')
 const { useTerminalStore } = await import('@/pages/Terminal/store')
 const { useTerminalSchemaStore } = await import('@/pages/Terminal/schemaStore')
-const { PLAN, ANALYZE_BEFORE_FORMS_FLAG, planSingleRun, terminalRunBlocked } = await import('@/pages/Terminal/useRunFlow')
+const { PLAN, ANALYZE_BEFORE_FORMS_FLAG, planSingleRun, requestRoleSelected, terminalRunBlocked } = await import(
+  '@/pages/Terminal/useRunFlow'
+)
 const { useParallelModeStore } = await import('@/features/ParallelMode/store')
 const { useUserStore } = await import('@/stores/useUserStore')
 const { stripMssqlContext, parseMatrix, isTabular } = await import(
@@ -284,6 +286,22 @@ describe('schema tree', () => {
       expect(calls).toEqual([['/connections/pg/columns', { params: { database: 'shop', table: 'orders', schema: 'public' } }]])
     })
 
+    it('forgets a saved database the role no longer lists', async () => {
+      storage.set('selected-database', 'gone')
+      await useTerminalSchemaStore.getState().load(pg, 'postgres')
+      expect(storage.has('selected-database')).toBe(false)
+      expect(useTerminalSchemaStore.getState().openDatabase).toBe(null)
+
+      storage.set('selected-database', 'gone')
+      api.get.mockImplementation(() => ok({ schemas: [{ name: '', tables: ['orders'] }] }))
+      await useTerminalSchemaStore.getState().load({ name: 'dy', type: 'custom', subtype: 'dynamodb' }, 'dynamodb')
+      expect(storage.has('selected-database')).toBe(false)
+
+      storage.set('selected-database', 'orders')
+      await useTerminalSchemaStore.getState().load({ name: 'dy', type: 'custom', subtype: 'dynamodb' }, 'dynamodb')
+      expect(storage.get('selected-database')).toBe('orders')
+    })
+
     it('forgets the database when the role changes', () => {
       storage.set('selected-database', 'shop')
       useTerminalSchemaStore.getState().clear()
@@ -302,6 +320,14 @@ describe('run guard', () => {
     expect(terminalRunBlocked({ preparing: false, formOpen: false })).toBe(false)
     expect(terminalRunBlocked({ preparing: false, formOpen: true })).toBe(true)
     useParallelModeStore.setState({ execution })
+  })
+
+  it('sends a planned run only to the role still selected', () => {
+    useTerminalStore.setState({ role: { name: 'pg' } })
+    expect(requestRoleSelected({ connection: 'pg' })).toBe(true)
+    useTerminalStore.setState({ role: { name: 'mysql' } })
+    expect(requestRoleSelected({ connection: 'pg' })).toBe(false)
+    useTerminalStore.getState().reset()
   })
 })
 

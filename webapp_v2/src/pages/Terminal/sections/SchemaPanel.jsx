@@ -48,7 +48,7 @@ export default function SchemaPanel({ role, collapsed, onToggleCollapse }) {
                 </Text>
               </Stack>
             ) : (
-              <SchemaTree roleName={role.name} />
+              <SchemaTree key={role.name} roleName={role.name} />
             )}
           </Box>
         </ScrollArea>
