@@ -44,7 +44,6 @@ function CommandPaletteRoot({
       onQueryChange={onQueryChange}
       onSpotlightClose={onClose}
       shortcut={['mod + K']}
-      tagsToIgnore={[]}
       triggerOnContentEditable
       clearQueryOnClose={false}
     >
