@@ -3,7 +3,6 @@ package idp
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -329,18 +328,16 @@ func (v userInfoTokenVerifier) hasServerConfigChanged(providerType idptypes.Prov
 			newc = *new
 		}
 
-		newConfigStr := fmt.Sprintf("authmethod=%v,apikey=%v,grpcurl=%v,shared-signing-key=%v,license-data=%v",
-			toStr(newc.AuthMethod), toStr(newc.ApiKey), toStr(newc.GrpcServerURL), toStr(newc.SharedSigningKey),
-			string(newc.OrgLicenseData))
+		newConfigStr := fmt.Sprintf("authmethod=%v,apikey=%v,grpcurl=%v,shared-signing-key=%v",
+			toStr(newc.AuthMethod), toStr(newc.ApiKey), toStr(newc.GrpcServerURL), toStr(newc.SharedSigningKey))
 
 		var oldc models.ServerAuthConfig
 		if old != nil {
 			oldc = *old
 		}
 
-		oldConfigStr := fmt.Sprintf("authmethod=%v,apikey=%v,grpcurl=%v,shared-signing-key=%v,license-data=%v",
-			toStr(oldc.AuthMethod), toStr(oldc.ApiKey), toStr(oldc.GrpcServerURL), toStr(oldc.SharedSigningKey),
-			string(oldc.OrgLicenseData))
+		oldConfigStr := fmt.Sprintf("authmethod=%v,apikey=%v,grpcurl=%v,shared-signing-key=%v",
+			toStr(oldc.AuthMethod), toStr(oldc.ApiKey), toStr(oldc.GrpcServerURL), toStr(oldc.SharedSigningKey))
 		return newConfigStr != oldConfigStr
 	case idptypes.ProviderTypeOIDC, idptypes.ProviderTypeIDP:
 		var newc models.ServerAuthConfig
@@ -352,9 +349,9 @@ func (v userInfoTokenVerifier) hasServerConfigChanged(providerType idptypes.Prov
 			oid = *newc.OidcConfig
 		}
 
-		newConfigStr := fmt.Sprintf("authmethod=%v,apikey=%v,grpcurl=%v,issuer=%v,clientid=%v,clientsecret=%v,clientassertionfile=%v,audience=%v,scopes=%v,groupsclaim=%v,license-data=%v,mcp=%v",
+		newConfigStr := fmt.Sprintf("authmethod=%v,apikey=%v,grpcurl=%v,issuer=%v,clientid=%v,clientsecret=%v,clientassertionfile=%v,audience=%v,scopes=%v,groupsclaim=%v,mcp=%v",
 			toStr(newc.AuthMethod), toStr(newc.ApiKey), toStr(newc.GrpcServerURL), oid.IssuerURL, oid.ClientID, oid.ClientSecret,
-			oid.ClientAssertionFile, oid.Audience, oid.Scopes, oid.GroupsClaim, string(newc.OrgLicenseData), mcpConfigFingerprint(newc.McpAuthConfig))
+			oid.ClientAssertionFile, oid.Audience, oid.Scopes, oid.GroupsClaim, mcpConfigFingerprint(newc.McpAuthConfig))
 
 		var oldc models.ServerAuthConfig
 		if old != nil {
@@ -366,9 +363,9 @@ func (v userInfoTokenVerifier) hasServerConfigChanged(providerType idptypes.Prov
 			oldOidc = *oldc.OidcConfig
 		}
 
-		oldConfigStr := fmt.Sprintf("authmethod=%v,apikey=%v,grpcurl=%v,issuer=%v,clientid=%v,clientsecret=%v,clientassertionfile=%v,audience=%v,scopes=%v,groupsclaim=%v,license-data=%v,mcp=%v",
+		oldConfigStr := fmt.Sprintf("authmethod=%v,apikey=%v,grpcurl=%v,issuer=%v,clientid=%v,clientsecret=%v,clientassertionfile=%v,audience=%v,scopes=%v,groupsclaim=%v,mcp=%v",
 			toStr(oldc.AuthMethod), toStr(oldc.ApiKey), toStr(oldc.GrpcServerURL), oldOidc.IssuerURL, oldOidc.ClientID, oldOidc.ClientSecret,
-			oldOidc.ClientAssertionFile, oldOidc.Audience, oldOidc.Scopes, oldOidc.GroupsClaim, string(oldc.OrgLicenseData), mcpConfigFingerprint(oldc.McpAuthConfig))
+			oldOidc.ClientAssertionFile, oldOidc.Audience, oldOidc.Scopes, oldOidc.GroupsClaim, mcpConfigFingerprint(oldc.McpAuthConfig))
 
 		return newConfigStr != oldConfigStr
 	case idptypes.ProviderTypeSAML:
@@ -381,9 +378,8 @@ func (v userInfoTokenVerifier) hasServerConfigChanged(providerType idptypes.Prov
 			saml = *newc.SamlConfig
 		}
 
-		newConfigStr := fmt.Sprintf("authmethod=%v,apikey=%v,grpcurl=%v,idp-metadata-url=%v,groupsclaim=%v,shared-signing-key=%v,license-data=%v",
-			toStr(newc.AuthMethod), toStr(newc.ApiKey), toStr(newc.GrpcServerURL), saml.IdpMetadataURL, saml.GroupsClaim, toStr(newc.SharedSigningKey),
-			string(newc.OrgLicenseData))
+		newConfigStr := fmt.Sprintf("authmethod=%v,apikey=%v,grpcurl=%v,idp-metadata-url=%v,groupsclaim=%v,shared-signing-key=%v",
+			toStr(newc.AuthMethod), toStr(newc.ApiKey), toStr(newc.GrpcServerURL), saml.IdpMetadataURL, saml.GroupsClaim, toStr(newc.SharedSigningKey))
 
 		var oldc models.ServerAuthConfig
 		if old != nil {
@@ -395,9 +391,8 @@ func (v userInfoTokenVerifier) hasServerConfigChanged(providerType idptypes.Prov
 			oldSaml = *oldc.SamlConfig
 		}
 
-		oldConfigStr := fmt.Sprintf("authmethod=%v,apikey=%v,grpcurl=%v,idp-metadata-url=%v,groupsclaim=%v,shared-signing-key=%v,license-data=%v",
-			toStr(oldc.AuthMethod), toStr(oldc.ApiKey), toStr(oldc.GrpcServerURL), oldSaml.IdpMetadataURL, oldSaml.GroupsClaim, toStr(oldc.SharedSigningKey),
-			string(oldc.OrgLicenseData))
+		oldConfigStr := fmt.Sprintf("authmethod=%v,apikey=%v,grpcurl=%v,idp-metadata-url=%v,groupsclaim=%v,shared-signing-key=%v",
+			toStr(oldc.AuthMethod), toStr(oldc.ApiKey), toStr(oldc.GrpcServerURL), oldSaml.IdpMetadataURL, oldSaml.GroupsClaim, toStr(oldc.SharedSigningKey))
 
 		return newConfigStr != oldConfigStr
 	}
@@ -460,7 +455,6 @@ func NewUserInfoTokenVerifierProvider() (UserInfoTokenVerifier, idptypes.ServerC
 
 	// set server configuration falling back to appconfig
 	appc := appconfig.Get()
-	var orgLicenseData json.RawMessage
 
 	// legacy api key organization id
 	orgID := strings.Split(appc.ApiKey(), "|")[0]
@@ -469,14 +463,12 @@ func NewUserInfoTokenVerifierProvider() (UserInfoTokenVerifier, idptypes.ServerC
 		if serverAuthConfig.OrgID != "" {
 			orgID = serverAuthConfig.OrgID
 		}
-		orgLicenseData = serverAuthConfig.OrgLicenseData
 	}
 	serverConfig := idptypes.ServerConfig{
-		OrgID:          orgID,
-		OrgLicenseData: orgLicenseData,
-		AuthMethod:     providerType,
-		ApiKey:         appc.ApiKey(),
-		GrpcURL:        appc.GrpcURL(),
+		OrgID:      orgID,
+		AuthMethod: providerType,
+		ApiKey:     appc.ApiKey(),
+		GrpcURL:    appc.GrpcURL(),
 	}
 
 	if serverAuthConfig != nil {
