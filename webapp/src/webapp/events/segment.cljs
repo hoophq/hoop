@@ -12,7 +12,11 @@
        ;; If analytics tracking is disabled, don't load segment
        {}
        ;; Otherwise, load segment
-       (let [segment-analytics (.load AnalyticsBrowser #js{:writeKey config/segment-write-key})]
+       ;; Segment's Intercom destination boots the messenger without user_hash,
+       ;; and Intercom's Messenger Security rejects it. :initialize-intercom owns it.
+       (let [segment-analytics (.load AnalyticsBrowser
+                                      #js{:writeKey config/segment-write-key}
+                                      #js{:integrations #js{:Intercom false}})]
          (merge
           {:db (assoc db :segment->analytics segment-analytics)}
           (when event-callback

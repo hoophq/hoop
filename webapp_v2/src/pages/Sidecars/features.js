@@ -14,6 +14,7 @@ import {
   SOURCE_DISTRIBUTED,
   SOURCE_INHERITED,
   SOURCE_LISTENER,
+  analyzerBlockActs,
   guardrailMatchers,
   guardrailMode,
   laneAnalyzer,
@@ -253,7 +254,7 @@ function maskRows(listener, config, boundRules) {
 function analyzerRows(listener, config, boundRules) {
   const { block, deprecated } = laneAnalyzer(listener, config)
   const rows = distributedRules(boundRules, listener, FEATURE_KIND['ai-analyzer'])
-  if (block) {
+  if (analyzerBlockActs(block)) {
     rows.push({ id: 'analyzer-block', name: 'Analyzer', detail: analyzerDetail(block), source: SOURCE_LISTENER })
   }
   for (const [i, entry] of deprecated.entries()) {

@@ -135,7 +135,7 @@ func writeSidecarConfiguration(db *gorm.DB, licenseData json.RawMessage, write f
 		if err != nil {
 			return err
 		}
-		if err := services.CheckSidecarConfiguration(daemon.Config(sc.Configuration)); err != nil {
+		if err := services.CheckStoredSidecarConfiguration(tx, sc); err != nil {
 			return err
 		}
 		if err := services.ValidateListenerAIRules(tx, sc); err != nil {
@@ -299,7 +299,7 @@ func Post(c *gin.Context) {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": err.Error()})
 		return
 	}
-	if err := services.CheckSidecarConfiguration(cfg); err != nil {
+	if err := services.CheckSidecarConfigurationWithAnalyzers(cfg, nil); err != nil {
 		answerSidecarWrite(c, err)
 		return
 	}

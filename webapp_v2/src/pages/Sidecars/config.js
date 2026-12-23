@@ -1,5 +1,5 @@
 import { ShieldCheck, Sparkles, VenetianMask } from 'lucide-react'
-import { guardrailMatchers, laneAnalyzer, maskRules } from './resolve'
+import { analyzerBlockActs, guardrailMatchers, laneAnalyzer, maskRules } from './resolve'
 import { protocolLabel } from './schema'
 
 // Reading a sidecar's stored configuration (daemon.Config,
@@ -93,7 +93,8 @@ export function boundRuleNames(sidecars, selection, kind) {
 
 export function listenerFeatures(listener, config, boundRules) {
   const on = new Set(boundFeatures(boundRules, listener?.name))
-  if (laneAnalyzer(listener, config).on) on.add('ai-analyzer')
+  const { block, deprecated } = laneAnalyzer(listener, config)
+  if (analyzerBlockActs(block) || deprecated.length > 0) on.add('ai-analyzer')
   if (maskRules(listener, config).length > 0) on.add('data-masking')
   if (guardrailMatchers(listener, config).length > 0) on.add('guardrails')
   return FEATURE_ORDER.filter((f) => on.has(f))
