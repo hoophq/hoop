@@ -91,7 +91,7 @@ async function page(routes) {
   vm.runInContext(script, ctx);
   await sleep(30);
   const p = {
-    ids, sent, routes: all,
+    ids, sent, routes: all, ctx,
     title: () => (ids.result.hidden ? '' : ids['result-title'].textContent),
     body: () => ids['result-body'].textContent,
     async download() {
@@ -340,6 +340,61 @@ test('a line copied between two edits does not move the line ends of the lines i
   await p.edit('');
   await p.save();
   assert.equal(p.puts()[0].body.text, 'a: 11\r\nm: n\r\n\r\nx: 0\r\nk: v\nm: n\n\nz: 99\r\nq: 1\r\n');
+});
+
+// lcs is the length of a longest common subsequence, by the textbook table.
+function lcs(a, b) {
+  const t = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) t[i][j] = a[i] === b[j] ? t[i + 1][j + 1] + 1 : Math.max(t[i + 1][j], t[i][j + 1]);
+  }
+  return t[0][0];
+}
+
+test('the line diff keeps a longest run of lines, and gives up past its limit', async () => {
+  const { ctx } = await page({});
+  let seed = 7;
+  const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  for (let t = 0; t < 2000; t++) {
+    const a = Array.from({ length: 1 + rand(12) }, () => 'l' + rand(4));
+    const b = [];
+    for (const l of a) {
+      if (rand(5) === 0) continue;
+      if (rand(6) === 0) b.push('n' + rand(4));
+      b.push(l);
+      if (rand(7) === 0) b.push('l' + rand(4));
+    }
+    const kept = ctx.keptLines(a, b, a.length + b.length);
+    let last = -1, count = 0;
+    kept.forEach((j, i) => {
+      if (j < 0) return;
+      assert.ok(j > last && a[j] === b[i], `a kept line out of order or changed: ${a} / ${b}`);
+      last = j;
+      count++;
+    });
+    assert.equal(count, lcs(a, b), `not a longest run: ${a} / ${b}`);
+    const d = a.length + b.length - 2 * count;
+    if (d > 0) assert.equal(ctx.keptLines(a, b, d - 1), null, 'it did not give up below the distance');
+  }
+});
+
+test('a text too changed to diff in time keeps line ends by an in-order match', async () => {
+  // 3000 lines, a third with LF; 1495 of them edited, and a copy of line
+  // 2982 put after line 0. The diff would take too long, so the page
+  // matches lines in order: the copy takes line 2982 and its LF, and the
+  // lines it skips take the file's usual CRLF.
+  const lines = Array.from({ length: 3000 }, (_, i) => 'k' + i + ': v');
+  const text = lines.map((l, i) => l + (i % 3 ? '\r\n' : '\n')).join('');
+  const p = await page({ 'GET /api/file': { status: 200, body: { ...FILE, text } }, 'PUT /api/file': saved() });
+  const edited = lines.map((l, i) => (i % 2 && i < 2990 ? 'k' + i + ': w' : l));
+  edited.splice(1, 0, 'k2982: v');
+  p.ids.text.value = edited.join('\n') + '\n';
+  await p.edit('');
+  await p.save();
+  const sent = p.puts()[0].body.text;
+  assert.ok(sent.startsWith('k0: v\nk2982: v\nk1: w\r\nk2: v\r\n'), sent.slice(0, 60));
+  assert.ok(sent.includes('\nk6: v\r\n'), 'a line the match skipped keeps the usual end');
+  assert.ok(sent.endsWith('k2997: v\nk2998: v\r\nk2999: v\r\n'), 'the lines after the last edit keep their own');
 });
 
 test('a CRLF file keeps its line ends in a save', async () => {
