@@ -1,4 +1,4 @@
-import { Spotlight, SpotlightRoot, SpotlightSearch } from '@mantine/spotlight'
+import { Spotlight, SpotlightActionsList, SpotlightRoot, SpotlightSearch } from '@mantine/spotlight'
 import classes from './Spotlight.module.css'
 
 export const SpotlightTheme = Spotlight.extend({
@@ -26,4 +26,8 @@ export const SpotlightRootTheme = SpotlightRoot.extend({
 
 export const SpotlightSearchTheme = SpotlightSearch.extend({
   defaultProps: { size: 'md' },
+})
+
+export const SpotlightActionsListTheme = SpotlightActionsList.extend({
+  defaultProps: { type: 'auto' },
 })

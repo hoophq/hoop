@@ -3,6 +3,7 @@ export {
   SpotlightAction,
   SpotlightActionsList,
   SpotlightEmpty,
+  SpotlightFooter,
   SpotlightRoot,
   SpotlightSearch,
   createSpotlight,

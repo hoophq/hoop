@@ -35,8 +35,17 @@
 }
 
 .actionsList.actionsList {
+  --spotlight-actions-list-padding: var(--mantine-spacing-smAlt);
   border-top-color: var(--hoop-border-subtle);
   padding: 0 var(--mantine-spacing-md) var(--mantine-spacing-md) var(--mantine-spacing-md);
+}
+
+.actionsList.actionsList :global(.mantine-ScrollArea-thumb) {
+  background-color: var(--mantine-color-gray-5);
+}
+
+.actionsList.actionsList :global(.mantine-ScrollArea-scrollbar):hover :global(.mantine-ScrollArea-thumb) {
+  background-color: var(--mantine-color-gray-6);
 }
 
 /* Action items — mirror the CLJS cmdk palette so mouse hover and keyboard
