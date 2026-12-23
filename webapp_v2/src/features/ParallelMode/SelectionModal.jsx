@@ -125,12 +125,14 @@ export default function SelectionModal() {
         aria-label="Search resource roles"
         rightSection={
           <Badge
-            chip
+            size="lg"
+            pl="smAlt"
+            pr="xsAlt"
             tag
             fullLabel
             variant="light"
             color="green"
-            leftSection={<FastForward size={14} aria-hidden />}
+            leftSection={<FastForward size={16} aria-hidden />}
             rightSection={
               <Badge color="green" variant="filled" aria-hidden>
                 {count}
