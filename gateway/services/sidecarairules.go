@@ -18,11 +18,6 @@ import (
 	"gorm.io/gorm"
 )
 
-// ENG-662: an analyzer block's ai_rules.<level> may let the AI apply rules of
-// the organization's guardrail and data masking libraries to one statement.
-// The level names them in its guardrails and mask options; composition serves
-// them in the document's rule_library.
-
 // aiRuleKind is one feature whose library rules a level may let the AI apply.
 type aiRuleKind struct {
 	// key is the level field, as the sidecar spells it.

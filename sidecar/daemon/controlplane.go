@@ -1057,7 +1057,7 @@ func runningFileReport(rl *reloader) json.RawMessage {
 // owns the seen/handled bookkeeping: it swaps rule-only drift into the
 // running lanes, answers "restart to apply it" for everything a live
 // process cannot change, and retries a document whose failure can clear
-// without another edit (ADR-0014).
+// without another edit.
 func (cp *controlPlane) heartbeat(ctx context.Context, log *slog.Logger, rl *reloader) {
 	every := cp.every
 	if every == 0 {

@@ -28,14 +28,11 @@ locals {
   # config that puts admin anywhere else.
   admin_listen = "0.0.0.0:19000"
 
-  # The free tier enforces one guardrail rule, so a preset is one rule.
-  # read-only is the agents-read-only rule of
-  # deploy/gcp-agent-runtime/postgres/deploy/sidecar/sidecar.yaml, measured
-  # on postgres. It never names unknown: on a wire lane that refuses every
-  # result set, SELECT 1 included (ENG-545). call covers DO, CALL and EXECUTE.
-  # Known gaps, in the README: EXPLAIN ANALYSE, EXPLAIN ("analyze") and
-  # SELECT ... INTO pass as select (ENG-803); SAVEPOINT, LISTEN and
-  # DISCARD ALL are denied as other (ENG-905).
+  # The free tier permits one rule. Match the Postgres agents-read-only preset in
+  # deploy/gcp-agent-runtime/postgres/deploy/sidecar/sidecar.yaml. Never deny
+  # unknown on a wire lane: it blocks every result set, even SELECT 1.
+  # call covers DO, CALL and EXECUTE. EXPLAIN ANALYSE, EXPLAIN ("analyze") and
+  # SELECT ... INTO pass as select. SAVEPOINT, LISTEN and DISCARD ALL fail as other.
   guardrail_presets = {
     none = {}
     read-only = {
@@ -102,8 +99,7 @@ locals {
     control_plane = yamlencode({ controlPlane = { url = var.control_plane_url } })
   }[var.config_source]
 
-  # A sidecar that runs its own file has nobody to approve a login code, so
-  # the free tier runs with no login (ENG-906). control_plane has a credential.
+  # Only control_plane has a credential. File-based deployments cannot approve a login code.
   standalone_values = var.config_source == "control_plane" ? "" : yamlencode({
     extraSecret = { HOOP_SIDECAR_FREE_STANDALONE = "true" }
   })

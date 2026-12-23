@@ -1,11 +1,7 @@
 # Running `hoop start sidecar` from the agent image
 
-The inspection relay ships **inside the images you already pull**. No separate
-binary, no separate image, no extra registry credential. It is a subcommand of
-the same `hoop` binary that runs the agent.
-
-**Which name your image has depends on its tag.** The command was renamed, and
-the image is immutable, so an older tag only answers to the older name:
+Use the `hoop` binary in an existing agent or gateway image. Match the
+command to the image tag:
 
 | Image tag | Command | Config variable |
 |---|---|---|
@@ -13,38 +9,21 @@ the image is immutable, so an older tag only answers to the older name:
 | 1.126.0 – 1.148.x | `hoop start inspect` | `HOOP_INSPECT_CONFIG` |
 | below 1.126.0 | not available | — |
 
-On 1.149.0 and newer both names work: `inspect` is a deprecated alias that
-prints a notice naming `sidecar`, and `HOOP_SIDECAR_CONFIG` falls back to
-`HOOP_INSPECT_CONFIG`. A manifest written before the rename keeps working
-after an upgrade. The reverse is not true, so **do not paste `sidecar` into a
-deployment pinned below 1.149.0** — it exits with an unknown-command error.
-
-The rest of this page pins 1.149.0 and uses the current spelling.
-
-| Image | Where it lives | Tag to pull |
-|---|---|---|
-| `hoophq/hoopdev` | agent (this is almost certainly yours) | `1.149.0` |
-| `hoophq/hoop` | gateway | `1.149.0` |
-
-Both are multiarch (`linux/amd64`, `linux/arm64`).
-
-Pin the tag rather than `latest`, so a later pull cannot move the binary
-underneath a test you are in the middle of.
+From 1.149.0, `inspect` is a deprecated alias and `HOOP_INSPECT_CONFIG`
+remains a fallback. Older images do not recognize `sidecar`. These examples
+pin the agent image (`hoophq/hoopdev`) to 1.149.0; the gateway image is
+`hoophq/hoop`. Both support `linux/amd64` and `linux/arm64`.
 
 ```bash
 docker pull hoophq/hoopdev:1.149.0
 docker run --rm --entrypoint hoop hoophq/hoopdev:1.149.0 start sidecar --help
 ```
 
-Three ways to run it, cheapest first. All three use the same binary and the
-same config file; they differ only in how the process gets started.
+## Write and validate the config
 
----
-
-## Before anything: write a config
-
-One file is the whole configuration. Nothing else is read. Minimal Postgres
-lane, which denies destructive SQL and masks two fields on the way back:
+Use a disposable Postgres database reachable as `appdb:5432`. Keep the
+unauthenticated API on port 19002 private. This standalone example denies
+destructive SQL and masks the `ssn` column on the way back:
 
 ```yaml
 # config.yaml
@@ -59,9 +38,6 @@ audit:
   memory_buffer: 256
   query_sessions: 500       # required for GET /api/sessions; omit it and that route 404s
   fail_open: false          # the default: a statement whose audit write failed is refused
-
-pii:                        # optional; omit it and all 55 entity types are active
-  entities: [EMAIL_ADDRESS, US_SSN]
 
 guardrails:                 # Hoop's own rules, inherited by every listener
   mode: enforce             # the default; observe evaluates and records, denying nothing
@@ -80,7 +56,6 @@ listeners:
     mask:
       rules:
         - {name: ssn-column, columns: [ssn], strategy: partial, keep_last: 4}
-        - {name: emails, entities: [EMAIL_ADDRESS], strategy: redact}
 ```
 
 Check it before you deploy it. This starts no listener and needs nothing
@@ -99,24 +74,22 @@ config OK: 1 listener(s)
   appdb            postgres  enforcing 1 rule(s) + masking
 ```
 
-Mount a license and pass `--license`, or set `HOOP_LICENSE`, to lift those
-caps for the features it names.
+The free tier allows one mask rule. To also mask email, supply a license
+with `--license` or `HOOP_LICENSE` and append this rule under `mask.rules`:
 
-That line is the **resolved** lane, so the rule count includes anything it
-inherited from the top-level defaults. Validation builds every lane, which
-catches what a syntax check cannot: a key typo, a bad regex, mask rules on a
-protocol whose codec cannot mask, and both spellings of a renamed field set at
-one scope.
+```yaml
+- {name: emails, entities: [EMAIL_ADDRESS], strategy: redact}
+```
 
-Full config reference, every rule type and every masking strategy:
-[`sidecar/README.md`](../../../sidecar/README.md).
+Check the resolved rule count after inheritance. See the
+[configuration reference](https://hoop.dev/docs/setup/configuration/hoop-sidecar/config-file) for rule types and masking.
 
 ---
 
 ## Option 1 — exec into a running container (fastest, no rebuild)
 
-Nothing to build and no restart, so the agent keeps its gateway connection.
-Good for a first look; the relay dies with the container.
+Use the running agent container for a temporary test. Replace
+`<agent-container>` and `<pod>` with the actual names.
 
 ```bash
 # 1. Put the config inside the container that is already running.
@@ -173,16 +146,9 @@ docker build -t my-hoop-inspect:1.149.0 .
 docker run -d --name inspect -p 15432:15432 -p 19000:19000 -p 127.0.0.1:19002:19002 my-hoop-inspect:1.149.0
 ```
 
-`--config` also reads `HOOP_SIDECAR_CONFIG`, which is why the `CMD` carries no
-flags. Setting the variable is what a Kubernetes deployment wants anyway: mount
-the ConfigMap, set the variable, pass no arguments.
-
-The `RUN ... --validate` line is worth keeping. A typo becomes a red build on
-your laptop instead of a CrashLoopBackOff at 3am.
-
-Bake the config only while you are iterating locally. For anything shared,
-mount it and drop the `COPY`, so a policy change is a ConfigMap edit rather
-than a rebuild.
+`HOOP_SIDECAR_CONFIG` supplies the path. For shared images, mount the file
+instead of baking it in. Remove `COPY` and the build-time `RUN` and validate
+the mounted config before rollout.
 
 ---
 
@@ -243,24 +209,25 @@ nothing else.
 
 ## Prove it works
 
-Against a lane configured like the one above:
+Only run this test against disposable data. Set `PGHOST` to the relay host
+and use a trusted private network.
 
 ```bash
 # Masked on the way back.
-PGPASSWORD=… PGSSLMODE=disable psql -h <relay-host> -p 15432 -U appuser -d appdb \
-  -c 'SELECT name, email, ssn FROM customers;'
+export PGPORT=15432 PGSSLMODE=disable PGUSER=appuser PGDATABASE=appdb
+psql -c 'SELECT name, ssn FROM customers;'
 ```
 
 ```
- name  |          email           |     ssn
--------+--------------------------+-------------
- Alice | [REDACTED:EMAIL_ADDRESS] | ***-**-4321
- Bob   | [REDACTED:EMAIL_ADDRESS] | ***-**-9876
+ name  |     ssn
+-------+-------------
+ Alice | ***-**-4321
+ Bob   | ***-**-9876
 ```
 
 ```bash
 # Refused, in a real pgwire error frame with your own message.
-… psql … -c 'DELETE FROM customers WHERE id = 1;'
+psql -c 'DELETE FROM customers WHERE id = 1;'
 ```
 
 ```
@@ -269,11 +236,9 @@ FATAL:  destructive statements are not permitted on appdb
 
 The row is still there. The statement never reached the database.
 
-**`PGSSLMODE=disable` is required on the CLIENT.** Nothing terminates
-downstream TLS at the relay, so a client that negotiates TLS end-to-end leaves
-no plaintext to parse and inspection is impossible. The hop from the relay to
-the database is encrypted separately, and independently: see
-[Upstream TLS](../../../sidecar/README.md#upstream-tls).
+**This example uses plaintext.** It sets no `downstream_tls`, so the client
+uses `PGSSLMODE=disable`. Encryption on the database hop is independent;
+see [upstream TLS](https://hoop.dev/docs/setup/configuration/hoop-sidecar/config-file#upstream-tls).
 
 ### Read the evidence
 
@@ -303,19 +268,11 @@ in the audit stream on stdout as one JSON line:
 
 ## Turning on AI risk analysis
 
-The AI analyzer is a per-listener component, declared beside `guardrails` and
-`mask`. It sends a statement to a language model and denies on the risk it
-reports. It works on both lane types: SQL on a postgres listener, request
-bodies on an HTTP one. The relay holds the provider credential; there is no
-gateway call.
-
-Two blocks share the work. The top-level `analyzer:` section holds the
-provider plus the defaults every listener inherits; each lane's own
-`analyzer:` block holds the trigger, the risk→action map and any default it
-overrides. (The old spelling — a `type: ai_analysis` rule under
-`guardrails.rules` — is deprecated but still loads: it builds the same
-evaluator, prints a deprecation naming the listener block, and `-strict`
-fails on it.)
+For this example, merge the top-level `analyzer` and the `appdb` listener
+settings below into `config.yaml`. The sidecar sends matching statements
+to the provider. Check what data may leave your network before enabling it.
+See [risk analysis](https://hoop.dev/docs/setup/configuration/hoop-sidecar/risk-analysis) for provider setup,
+prompts, trigger rules and cache behavior.
 
 ```yaml
 analyzer:
@@ -341,45 +298,17 @@ listeners:
       message: refused by risk analysis
 ```
 
-`--validate` reports it, and for Vertex it mints one token so a bad key or a
-missing `roles/aiplatform.user` binding fails here rather than on the first
-risky statement:
+For Vertex, `--validate` attempts to mint a token. Check the credential and
+`roles/aiplatform.user` binding if validation fails. Limit costs with a
+trigger, a cache and a call budget. Without a trigger the model can receive
+every statement shape.
 
-```
-config OK: 1 listener(s)
-  license: missing, running the free tier. Add one with the license flag, the HOOP_LICENSE environment variable, or the "license" key in the config file
-  limits: 1 guardrail rule(s), 1 data masking rule(s)
-  appdb            postgres  enforcing 1 rule(s) + masking + ai analyzer
-```
-
-### Three knobs decide what it costs
-
-An ORM issues the same statement shape thousands of times per session, so
-these are not optimizations you can skip:
-
-| Knob | Effect |
-|---|---|
-| `trigger` | Only these operations, tables or resources are classified. Everything else is free. Omit it and EVERY statement on the lane is classified (a model call per statement shape; `-validate` prints a note); under `opa.gate: true` an omitted trigger means Rego decides instead. |
-| `cache` | Keys on the statement SHAPE. `WHERE id = 1` and `WHERE id = 2` are one verdict. |
-| `max_calls` | Call budget, keyed on the listener name. Past it, statements fall through to the local rules. |
-
-All three default to the top-level `analyzer:` value; a block that names one
-overrides it for that lane alone, as do `send`, `fail_open`, `timeout_sec`
-and `max_input_bytes`.
-
-Read the hit rate before you enable `block` anywhere:
-
-```bash
-curl -s localhost:19002/stats | python3 -m json.tool
-```
-
-Roll out with every tier on `warn`, watch `by_risk` in `/api/stats` for a
-week, then move `high` to `block`.
+For a trial, set all three risk levels to `warn`. Review `by_risk` in
+`/api/stats` before enabling `block`.
 
 ### For an HTTP lane, turn on body capture
 
-The HTTP codec exposes nothing by default. Without a body the model sees `POST
-/orders` and nothing else:
+To include a POST payload, enable body capture on the HTTP listener:
 
 ```yaml
   - name: api
@@ -395,54 +324,23 @@ The HTTP codec exposes nothing by default. Without a body the model sees `POST
       high: block
 ```
 
-A request with no body is classified from its request line and the headers
-the lane allowlists; `capture_body` is what adds a POST's payload.
-
-With it on, `POST /orders/12345?export=all` reaches the model as the request
-line the client sent, the resource the trigger matched, and the body:
-
-```
-POST /orders/12345?export=all
-Resource: /orders/*
-Content-Type: application/json
-
-{"status": "cancelled"}
-```
-
-The literal id and the query string are intent, so the model sees them; the
-cache keys on the resource, the query string and the body, so two ids
-sending the same query and body are one call and a different `?export=`
-value is another. `send: redacted` runs the detector over this whole text,
-path included.
+Only allowlist headers the model may see. The input includes the path and
+query string. `send: redacted` runs detection over the whole input.
 
 ### Reading the verdicts
 
-Every classified statement carries its risk into the audit trail, allowed ones
-included, and the store keeps the highest risk a session reached:
+Audit entries include risk even for allowed statements. Each session
+reports the highest risk it reached.
 
 ```bash
 curl -s 'localhost:19002/api/sessions?limit=5' | python3 -m json.tool
 curl -s localhost:19002/api/stats              | python3 -m json.tool
 ```
 
-```json
-{"id": "45edf2c8…", "connection": "appdb", "verdict": "clean",
- "risk_level": "medium"}
-```
-
-A blocked statement reaches the developer the same way any other denial does,
-carrying the model's own one-line title:
-
-```
-FATAL:  unbounded delete against the customer ledger
-```
-
 ### The credential
 
-The config holds a **path**, never the key. There is no environment-variable
-option and no `${VAR}` interpolation, on purpose: `/proc/<pid>/environ`,
-`docker inspect` and a core dump all expose a process's environment, while a
-`0400` file exposes it to none of them.
+Use a file path, not the secret itself, in the config. Keep credentials
+out of environment variables and container metadata.
 
 **On GKE, GCE or Cloud Run, use no credential at all.** Omit
 `credentials_file` and Vertex resolves Application Default Credentials, so the
@@ -485,38 +383,11 @@ newline:
 printf '%s' "$KEY" > /run/secrets/anthropic-key && chmod 600 $_
 ```
 
-Once loaded, the key is held in a type that renders `[REDACTED]` through
-`%v`, JSON marshalling and structured logs alike, and `/config` reports the
-endpoint host and whether a custom prompt is set, never the credential.
-
 ### The fail-open default
 
-This evaluator defaults to `fail_open: true`, while the local rules and OPA
-fail closed. It depends on a third-party API rather than a service you run,
-and refusing every `UPDATE` during a vendor outage turns "we could not score
-this statement" into "the database is down".
-
-The local rules and OPA still ran and still allowed, so a silent analyzer
-means "guarded by everything except the optional expensive layer". The error
-still reaches the audit trail. Set `fail_open: false` where the classification
-is a compliance requirement.
-
-### Writing your own prompt
-
-`analyzer.prompt` at the top level sets the risk guidance for every lane; a
-listener block's own `prompt:` beats it for that lane.
-
-The top-level prompt reaches **every lane**, so keep it protocol-neutral and
-put SQL- or HTTP-specific wording on the listener's block. Guidance reading
-"you are classifying SQL against a customer database" follows an HTTP
-statement to the model and has it reasoning about `DROP` while it looks at a
-JSON body.
-
-Either way, two instructions are appended and cannot be removed: call exactly
-one risk tool, and never quote a literal value from the statement. The second
-is why a verdict never repeats the identifier it objected to into your audit
-log.
-
+On a provider outage, `fail_open: true` logs the error but lets statements
+through if local rules and OPA allow them. Set `fail_open: false` if a
+classification is mandatory.
 ---
 
 ## What costs people time
@@ -541,17 +412,8 @@ jq -r 'select(.metadata["guardrails.would_deny"]) | .metadata["guardrails.would_
       1 no-schema-changes
 ```
 
-It costs what enforcement costs, because nothing reports what would have been
-denied without evaluating it. A lane that wants the work skipped sets
+`observe` still evaluates the rules. To skip evaluation, use
 `guardrails: {rules: []}`.
-
-**Omitting `pii` activates every entity type.** The section used to be
-required before anything could detect, and it now subtracts from a detector
-holding all 55. A `pii` guardrail rule naming an entity the section never
-listed used to be refused at startup; that check is gone with the requirement
-behind it. Narrow with `pii.ignored` where the noisy recognizers cost you:
-`US_SSN` fires on about a third of random nine-digit business ids, and `URL`
-matches every HTTP response body.
 
 **Masking column rules beat detection.** `{columns: [ssn]}` masks whatever is
 in that column, whatever it looks like. Entity rules depend on the detector
@@ -559,25 +421,12 @@ recognizing the value, and the detector deliberately refuses obvious fixtures
 like `123-45-6789`. Use a column rule when the protocol names the value, an
 entity rule when it does not.
 
-**The analyzer on an HTTP lane sees what the `http:` block exposes.** Both
-keys are optional. Without them a POST is judged from its request line and a
-GET from its path; `capture_body: true` adds the payload and `headers:` the
-listed headers. A lane that holds for review captures the request body by
-itself. The same block on a postgres lane needs nothing extra, because the
-statement text is there either way.
-
 ---
 
 ## Where to go next
 
-- [`sidecar/README.md`](../../../sidecar/README.md) — full config reference,
-  every rule type, masking strategies, unix sockets, upstream TLS, OPA.
+- [Sidecar configuration](https://hoop.dev/docs/setup/configuration/hoop-sidecar/config-file): listener settings, masking, Unix sockets, upstream TLS and OPA.
 - [`deploy/docker-compose/envoy-stack`](./README.md):
   a runnable stack: Envoy terminating TLS, OPA answering reachability, the
   relay behind it, Postgres and an HTTP service behind that. `./run.sh` then
   `./demo.sh`.
-- [ADR-0005](https://github.com/hoophq/adr/blob/main/0005-sidecar-flow.md) — the code
-  path behind each command, a per-command runbook and a troubleshooting table.
-  [Risk analysis](https://github.com/hoophq/adr/blob/main/0005-sidecar-flow.md#risk-analysis-the-ai-session-analyzer)
-  covers the fail-open default, the cache key, and the half of the prompt a
-  config cannot replace.

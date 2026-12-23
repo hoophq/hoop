@@ -7,7 +7,7 @@
 ;; The gateway matches ?search= with ILIKE '%term%' over name, subtype, type,
 ;; resource_name and status. cmdk's client-side scorer is off (see
 ;; components/modal/main.cljs :should-filter? false), so this is the only
-;; matcher. EVL-243.
+;; matcher.
 
 (def ^:private search-debounce-ms 300)
 

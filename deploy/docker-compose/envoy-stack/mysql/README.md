@@ -33,27 +33,17 @@ docker compose -f docker-compose.yml -f mysql/docker-compose.mysql.yml \
         -e 'SELECT name, email FROM customers'
 ```
 
-The client leg is plaintext for inspection. The upstream leg is verified TLS.
-
 ## MySQL TLS split
 
-The parent stack encrypts both legs of the postgres lane. The MySQL lane uses
-the same upstream boundary but cannot use Envoy for the client leg because
-MySQL negotiates TLS **in-band** after the server's greeting.
+Like the [standalone MySQL stack](../../mysql-stack/README.md#mysql-tls-split),
+this overlay uses **plaintext between client and sidecar**. Envoy cannot
+terminate MySQL’s in-band TLS upgrade. `--ssl-mode=PREFERRED` continues in
+plaintext; `REQUIRED` fails before authentication. Use a trusted network.
 
-- **Client leg.** Envoy's `tcp_proxy` cannot terminate that exchange. The
-  relay clears `CLIENT_SSL` from the greeting it forwards, so a default
-  `--ssl-mode=PREFERRED` client continues in plaintext and remains
-  inspectable. A `REQUIRED` client fails before authentication.
-- **Upstream leg.** The relay reads the database greeting, sends a MySQL
-  `SSLRequest`, verifies the generated CA, and authenticates inside TLS.
-  `mysqldb` runs with `require_secure_transport=ON`; the demo's
-  `SHOW SESSION STATUS LIKE 'Ssl_cipher'` reports the negotiated cipher.
-
-For MySQL's `caching_sha2_password` and `sha256_password`, the relay completes
-the plaintext client's RSA exchange and sends the recovered password only
-inside the verified upstream TLS session. Other plugin packets pass through
-with sequence numbers translated around the inserted `SSLRequest`.
+The sidecar verifies the generated CA before sending the recovered password
+upstream. `mysqldb` requires secure transport; the demo checks the cipher
+with `SHOW SESSION STATUS LIKE 'Ssl_cipher'`. The relay translates packet
+sequence numbers around the inserted `SSLRequest`.
 
 ## What the demo shows
 

@@ -163,8 +163,7 @@ func PostReview(c *gin.Context) {
 		return
 	}
 
-	// EVL-286 stores a sidecar rule without checking its reviewer settings, so
-	// this is the first place they are checked.
+	// Stored rules can have unchecked reviewer settings.
 	if err := approvableSidecarRule(rule); err != nil {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": err.Error()})
 		return
@@ -988,9 +987,7 @@ func newSlackReviewRequest(sidecar *models.Sidecar, rev *models.Review, listener
 // here is one a gateway files reviews against today, and this project changes
 // the control plane only.
 //
-// The control plane stores a sidecar rule after checking its name, its access
-// type and that it targets no connection (EVL-286). Nothing checks the fields
-// below, so they are checked here instead of trusted.
+// Storage checks only the name, access type and absence of a connection target.
 func approvableSidecarRule(rule *models.AccessRequestRule) error {
 	seen := make(map[string]struct{}, len(rule.ReviewersGroups))
 	for _, groupName := range rule.ReviewersGroups {
@@ -1038,7 +1035,7 @@ func approvableSidecarRule(rule *models.AccessRequestRule) error {
 // Authorization comes from the sidecar's STORED configuration, never from the
 // body: the request could otherwise name any rule in the organization and pick
 // its own approvers. The listener must exist in that configuration and its
-// analyzer block must name this rule (EVL-294).
+// analyzer block must name this rule.
 func authorizedApprovalRule(db *gorm.DB, sidecar *models.Sidecar, listenerName, ruleName string) (*models.AccessRequestRule, error) {
 	refuse := ruleNotAuthorized{listenerName: listenerName, ruleName: ruleName}
 
@@ -1114,15 +1111,9 @@ func authorizedRiskLevel(db *gorm.DB, sidecar *models.Sidecar, listenerName stri
 // level's action to defer.
 func authorizedOPADecideLevel(db *gorm.DB, sidecar *models.Sidecar, listenerName string,
 	level analyzer.RiskLevel) (*daemon.LevelApprover, string, string, error) {
-	var cfg daemon.Config
-	if db == nil {
-		cfg = daemon.Config(sidecar.Configuration)
-	} else {
-		composed, err := services.ComposeSidecarConfiguration(db, sidecar)
-		if err != nil {
-			return nil, "", "", fmt.Errorf("failed composing the sidecar configuration: %w", err)
-		}
-		cfg = composed
+	cfg, err := composedConfig(db, sidecar)
+	if err != nil {
+		return nil, "", "", err
 	}
 	var matched *daemon.ListenerConfig
 	matches := 0
@@ -1198,17 +1189,30 @@ func approverFromOPA(opa *openapi.SidecarOPAApproval, fallback *daemon.LevelAppr
 }
 
 // composedListeners are the listeners of the document served to this
-// sidecar: composed with its bound rules. Without a database (the
-// authorization table tests), the stored ones.
+// sidecar: composed with its bound rules, less the listeners still held for a
+// required rule. Without a database (the authorization table tests), the
+// stored ones.
 func composedListeners(db *gorm.DB, sidecar *models.Sidecar) ([]daemon.ListenerConfig, error) {
+	composed, err := composedConfig(db, sidecar)
+	return composed.Listeners, err
+}
+
+// composedConfig is the document the handshake serves this sidecar. A held
+// listener is not in it, so no review is filed under one: the sidecar does
+// not run it. Every listener held is a document with none.
+func composedConfig(db *gorm.DB, sidecar *models.Sidecar) (daemon.Config, error) {
 	if db == nil {
-		return sidecar.Configuration.Listeners, nil
+		return daemon.Config(sidecar.Configuration), nil
 	}
-	composed, err := services.ComposeSidecarConfiguration(db, sidecar)
+	composed, err := services.ComposeServedSidecarConfiguration(db, sidecar)
+	var held services.ErrSidecarListenersHeld
+	if errors.As(err, &held) {
+		return daemon.Config{}, nil
+	}
 	if err != nil {
-		return nil, fmt.Errorf("failed composing the sidecar configuration: %w", err)
+		return daemon.Config{}, fmt.Errorf("failed composing the sidecar configuration: %w", err)
 	}
-	return composed.Listeners, nil
+	return composed, nil
 }
 
 // listenerHoldsForHuman returns the listener's analyzer block when it holds

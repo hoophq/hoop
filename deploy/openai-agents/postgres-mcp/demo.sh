@@ -39,9 +39,9 @@ for t in jq python3; do command -v "$t" >/dev/null || { echo "$t is required" >&
     || { echo "The test overlay is not up. Run ./run.sh --test first." >&2; exit 1; }
 
 TOKEN=$(sed -n 's/^DBHUB_AUTH_TOKEN=//p' .env)
-# An address an Agents API MCP call came from (ENG-860).
+# Observed Agents API MCP source address.
 OPENAI_IP=9.129.44.24
-# A sandbox's own egress (ENG-860 c6b), in chatgpt-agents.json only.
+# Sandbox egress appears only in chatgpt-agents.json.
 SANDBOX_IP=20.55.172.114
 # Anthropic's MCP egress, the Claude twin's range: another cloud, outside the list.
 ANTHROPIC_IP=160.79.104.5
@@ -214,7 +214,7 @@ for s in "WITH g AS (DELETE FROM customers RETURNING *) SELECT count(*) FROM g" 
     contains "$(sql "/* demo-$RUN-$i */ $s" | text_of)" "$REFUSAL" "the sidecar refuses: ${s:0:56}"
 done
 expect "$($DIRECT 'SELECT count(*) FROM customers')" 3 "3 rows remain"
-# What the classifier misses (ENG-803), the login refuses.
+# The database login must block writes that the classifier misses.
 expect "$(sql "/* demo-$RUN-21 */ SELECT * INTO TEMP scratch FROM customers" | is_error)" true \
     "the login refuses a temporary table"
 # The read-only default answers first, and set_config() can lift it; the
@@ -242,7 +242,7 @@ if [[ -n "$restarted" ]]; then
     done
     expect "$healthy" 1 "dbhub is healthy again"
 else
-    fail "dbhub survived: bytebase/dbhub#479 or ENG-800 is fixed. Update the dbhub comment in docker-compose.yml, the README limit and this check."
+    fail "dbhub did not restart after a refused write. Check bytebase/dbhub#479 and update the docker-compose.yml comment, README limit and this check."
 fi
 expect "$($DIRECT 'SELECT count(*) FROM customers')" 3 "3 rows remain"
 

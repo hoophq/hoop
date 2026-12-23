@@ -8,8 +8,6 @@ import RuleTrafficBadge from '@/components/RuleTrafficBadge'
 export default function RuleListItem({ rule, traffic, onConfigure }) {
   return (
     <List.Row>
-      {/* The name and description show in full, at their earlier sizes
-          (design call, DES-272). */}
       <List.Cell>
         <Stack gap="xs">
           <Group gap="sm">

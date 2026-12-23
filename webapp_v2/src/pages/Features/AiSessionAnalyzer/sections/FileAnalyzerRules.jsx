@@ -33,7 +33,7 @@ export function FileAnalyzerRulesUnreported({ count }) {
   )
 }
 
-// DES-259: config-file rules, read-only, shaped like the Hoop rules list.
+// Config-file rules, read-only, shaped like the Hoop rules list.
 // The action opens the sidecar, whose page reads the reported file.
 export default function FileAnalyzerRules({ rules }) {
   const navigate = useNavigate()

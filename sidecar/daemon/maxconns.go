@@ -2,12 +2,7 @@ package daemon
 
 import "fmt"
 
-// DefaultMaxConns is the connection limit of a listener that leaves
-// max_conns unset. Unlimited let an overload grow memory with the open
-// sessions until the OOM kill, and the restart reconnected every client at
-// once (ENG-1231). 200 per listener fits the smallest row of the sizing
-// table in sidecar/README.md, "Connection limit": three listeners in
-// 128Mi / 256Mi.
+// DefaultMaxConns bounds memory per listener to prevent reconnect storms after OOM.
 const DefaultMaxConns = 200
 
 // MaxConnsUnlimited is the max_conns value that removes the limit.

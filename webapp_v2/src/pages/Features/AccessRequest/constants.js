@@ -2,7 +2,7 @@ export const LIST_PATH = '/features/access-request'
 export const NEW_PATH = '/features/access-request/new'
 export const EDIT_PATH = '/features/access-request/edit'
 
-// Still a ClojureScript page (B1.2 / EVL-139) — React Router hands the path to
+// Still a ClojureScript page. React Router hands the path to
 // the CLJS catch-all, so the upgrade flow keeps working until it is migrated.
 export const UPGRADE_PLAN_PATH = '/upgrade-plan'
 

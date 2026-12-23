@@ -10,7 +10,7 @@ import (
 )
 
 // State is the flag snapshot of one gateway stream. The zero value has every
-// flag off, so a stream that sends no snapshot fails closed (DEP-289).
+// flag off, so a stream that sends no snapshot fails closed.
 type State struct {
 	mu    sync.RWMutex
 	flags map[string]bool

@@ -1,10 +1,12 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -12,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 // sandboxSettingsKeys are the settings.json keys copied to a sandbox. It is an
@@ -64,7 +67,7 @@ var (
 
 // sandboxRuleSecret matches a long literal given to a secret-named variable or
 // flag. Losing a deny or ask rule would make the sandbox less strict than the
-// Mac, so one that matches this or sandboxSecretText is widened, not dropped.
+// Mac, so one that matches this or holdsSecretText is widened, not dropped.
 var sandboxRuleSecret = regexp.MustCompile(`(?i)((token|secret|passw(or)?d|api[_-]?key)[\w-]*=|-[\w-]*(token|secret|passw(or)?d|api[_-]?key)[\w-]* +)["']?[\w.~+=-][\w.~+/=-]{15,}`)
 
 var (
@@ -79,21 +82,119 @@ var (
 // folder they sit in.
 var sandboxSecretFile = regexp.MustCompile(`(?i)(^\.env|\.env$|\.pem$|\.key$|\.p12$|id_rsa|id_ed25519|credentials|^\.(netrc|npmrc|pypirc|pgpass|mcp\.json)$|secrets?\.(json|ya?ml|toml|txt)$|token)`)
 
+// Code such as token_count.py only names the subject. So does a document in a
+// plugin; a developer's own tokens.md can be the tokens.
+var (
+	sandboxSourceFile = regexp.MustCompile(`(?i)\.([cm]?[jt]sx?|py|go|rs|rb|java|s?css|html)$`)
+	sandboxTopicName  = regexp.MustCompile(`(?i)credentials|token`)
+	// sandboxTokenPage matches a page in a skill that has "token" in its name.
+	// Most are about a subject, such as design tokens, but one can be a list of
+	// tokens, so its text gets a stricter scan.
+	sandboxTokenPage = regexp.MustCompile(`(?i)^skills/[^/]+/(.*/)?[^/]*token[^/]*\.md$`)
+	sandboxLongRun   = regexp.MustCompile(`[A-Za-z0-9_+/=]{20,}`)
+	sandboxPageURL   = regexp.MustCompile(`https?://[^\s)>"'` + "`" + `]+`)
+	// sandboxBareSecret matches a line that gives a secret's name a value, with
+	// or without quotes.
+	sandboxBareSecret = regexp.MustCompile(`(?im)^[^\n:=]*?(token|secret|passw(?:or)?d|api[_-]?key)\w*["']?[ \t]*[:=][ \t]*["']?([\w.~+/=-]{8,})["']?[ \t]*[;,]?[ \t]*(?:#.*)?\r?$`)
+	// sandboxCodeValue matches a name in code, such as config.password, and a
+	// number.
+	sandboxCodeValue = regexp.MustCompile(`^([A-Za-z_]+(\.[A-Za-z_]+)*|[\d._]+)$`)
+)
+
+// isSandboxSecretFile judges the file at label by its name. The scan of its
+// text is a second check.
+func isSandboxSecretFile(label string) bool {
+	name := path.Base(filepath.ToSlash(label))
+	if sandboxSourceFile.MatchString(name) || strings.HasPrefix(label, "plugins/") && strings.EqualFold(path.Ext(name), ".md") {
+		name = sandboxTopicName.ReplaceAllString(name, "")
+	} else if sandboxTokenPage.MatchString(label) {
+		name = strings.ReplaceAll(strings.ToLower(name), "token", "")
+	}
+	return sandboxSecretFile.MatchString(name)
+}
+
+// assignsSecret reports a file that only its kind excuses from the check of its
+// name, such as credentials.py, and that gives a secret's name a value.
+func assignsSecret(label string, raw []byte) bool {
+	return sandboxSecretFile.MatchString(path.Base(filepath.ToSlash(label))) &&
+		holdsSecretValue(sandboxBareSecret, raw, func(name, value []byte) bool {
+			return sandboxCodeValue.Match(value) || sandboxPlaceholder.Match(value) ||
+				strings.EqualFold(string(name), "token") && sandboxPlainWords.Match(value)
+		})
+}
+
+// listsTokens reports a page about tokens that holds a long run of letters and
+// digits, which can be a token of an unknown format.
+func listsTokens(label string, raw []byte) bool {
+	if !sandboxTokenPage.MatchString(label) {
+		return false
+	}
+	runs := sandboxLongRun.FindAll(sandboxPageURL.ReplaceAll(raw, nil), -1)
+	return slices.ContainsFunc(runs, func(run []byte) bool {
+		return bytes.ContainsAny(run, "0123456789") && bytes.ContainsFunc(run, unicode.IsLetter)
+	})
+}
+
 // sandboxSecretText matches a literal credential inside a file: known token
-// formats, auth headers, URL passwords and quoted assignments.
+// formats and URL passwords. holdsSecretText adds auth headers and assignments.
 var sandboxSecretText = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY` +
 	`|\b(AKIA|ASIA)[0-9A-Z]{16}\b` +
 	`|\b(gh[pousr]_|github_pat_|glpat-|sk-|xox[a-z]-|lin_api_|npm_|AIza|hf_)[\w-]{20,}` +
 	`|\beyJ[\w-]{10,}\.eyJ[\w-]{10,}` +
-	`|(?i:\b(bearer|basic) +[\w.~+/=-]{16,})` +
-	`|://[^/\s:@]*:[^/\s@${}<>]+@` +
-	`|(?i:(token|secret|passw(or)?d|api[_-]?key)["']?\s*[:=]\s*["'][\w.~+/=-]{16,}["'])`)
+	`|://[^/\s:@"'` + "`" + `|()\[\]\\]*:[^/\s@${}<>]+@`)
+
+var (
+	// sandboxAuthValue matches the credential of an auth header. Group 1 is set
+	// for a header field or a quoted value, and empty in running text.
+	sandboxAuthValue = regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*["']?|["'])?\b(?:bearer|basic) +([\w.~+/=-]{16,})`)
+	// sandboxAssignedSecret matches a quoted literal given to a secret's name.
+	sandboxAssignedSecret = regexp.MustCompile(`(?i)(token|secret|passw(?:or)?d|api[_-]?key)["']?\s*[:=]\s*["']([\w.~+/=-]{16,})["']`)
+	// sandboxPlainWords matches words with marks between them. No digit, no
+	// capital inside a word and no long run of letters: a token has one of them.
+	sandboxPlainWords = regexp.MustCompile(`^([A-Za-z][a-z]{0,19}[._~+/-]+)*([A-Za-z][a-z]{0,19})?$`)
+	// sandboxPlaceholder matches a name that stands for a value, as in
+	// "my-service-api-key".
+	sandboxPlaceholder = regexp.MustCompile(`^(?i:my|your)[_-].*(?i:key|token|secret)$`)
+)
+
+// holdsSecretText reports a literal credential in raw. Running text such as
+// "basic publish/subscribe" and a placeholder are none.
+func holdsSecretText(raw []byte) bool {
+	return sandboxSecretText.Match(raw) ||
+		holdsSecretValue(sandboxAuthValue, raw, func(field, value []byte) bool {
+			return len(field) == 0 && sandboxPlainWords.Match(value)
+		}) ||
+		holdsSecretValue(sandboxAssignedSecret, raw, func(name, value []byte) bool {
+			// A person can choose such words as a password.
+			return !bytes.HasPrefix(bytes.ToLower(name), []byte("passw")) &&
+				sandboxPlaceholder.Match(value) && sandboxPlainWords.Match(value)
+		})
+}
+
+// holdsSecretValue reports a match of re whose groups 1 and 2 are not harmless.
+func holdsSecretValue(re *regexp.Regexp, raw []byte, harmless func(name, value []byte) bool) bool {
+	for {
+		m := re.FindSubmatchIndex(raw)
+		if m == nil {
+			return false
+		}
+		var name []byte
+		if m[2] >= 0 {
+			name = raw[m[2]:m[3]]
+		}
+		if !harmless(name, raw[m[4]:m[5]]) {
+			return true
+		}
+		raw = raw[m[4]:] // A harmless value can hold the start of the next match.
+	}
+}
 
 // sandboxDevConfig is the developer's user-level Claude Code configuration
 // as it lands in the sandbox, plus what was left behind and why.
 type sandboxDevConfig struct {
 	Copied  []string
 	Skipped []string
+	Plugins *sandboxPlugins
 	// Widened lists the deny and ask rules that replace ones with a secret.
 	Widened []string
 }
@@ -111,8 +212,9 @@ func claudeUserDir() (string, error) {
 
 // collectSandboxDevConfig writes the sandbox's version of the Mac's setup to
 // dst. It is the only filter: a file it leaves out never leaves the Mac. notes
-// go to a rules file of their own, so CLAUDE.md is the same on both sides.
-func collectSandboxDevConfig(dst, workdir, notes string) (*sandboxDevConfig, error) {
+// go to a rules file of their own, so CLAUDE.md is the same on both sides. cfg
+// is the config folder in the sandbox.
+func collectSandboxDevConfig(dst, cfg, workdir, notes string) (*sandboxDevConfig, error) {
 	res := &sandboxDevConfig{}
 	src, err := claudeUserDir()
 	if err != nil {
@@ -127,18 +229,30 @@ func collectSandboxDevConfig(dst, workdir, notes string) (*sandboxDevConfig, err
 		return nil, err
 	}
 	var local map[string]any
+	badSettings := raw != nil && json.Unmarshal(raw, &local) != nil
+	res.Plugins, err = collectSandboxPlugins(src, dst, cfg, local["enabledPlugins"])
+	if err != nil {
+		return nil, err
+	}
 	switch {
 	case skip != "":
 		res.Skipped = append(res.Skipped, "settings.json "+skip)
-	case raw != nil && json.Unmarshal(raw, &local) != nil:
+	case badSettings:
 		// No file in dst: the sync then leaves the sandbox's settings alone.
 		res.Skipped = append(res.Skipped, "settings.json (not valid JSON)")
 	default:
+		// Plugins go with their marketplaces, so the sandbox needs only the
+		// switch of each plugin that is there.
+		delete(local, "enabledPlugins")
+		delete(local, "extraKnownMarketplaces")
 		settings, dropped, widened, err := filterSandboxSettings(local)
 		if err != nil {
 			return nil, err
 		}
 		res.Widened = widened
+		if len(res.Plugins.Enabled) > 0 {
+			settings["enabledPlugins"] = res.Plugins.Enabled
+		}
 		if len(dropped) > 0 {
 			res.Skipped = append(res.Skipped, "settings.json keys "+strings.Join(dropped, ", ")+" (not known to be safe to copy)")
 		}
@@ -155,7 +269,7 @@ func collectSandboxDevConfig(dst, workdir, notes string) (*sandboxDevConfig, err
 		if err != nil {
 			return nil, err
 		}
-		if skip == "" && (sandboxSecretText.Match(raw) || definesMCPServers(name, raw)) {
+		if skip == "" && (holdsSecretText(raw) || definesMCPServers(name, raw)) {
 			skip = "(may hold a secret)"
 		}
 		if skip != "" {
@@ -195,6 +309,21 @@ func collectSandboxDevConfig(dst, workdir, notes string) (*sandboxDevConfig, err
 		if n > 0 {
 			res.Copied = append(res.Copied, fmt.Sprintf("%s (%s)", dir, plural(n, "file", "files")))
 		}
+	}
+	copied := 0
+	for _, p := range res.Plugins.Plugins {
+		if p.Skip == "" {
+			copied++
+		} else {
+			res.Skipped = append(res.Skipped, "plugin "+p.ID+" ("+p.Skip+")")
+		}
+	}
+	res.Skipped = append(res.Skipped, res.Plugins.Skipped...)
+	if copied > 0 {
+		res.Copied = append(res.Copied, plural(copied, "plugin", "plugins"))
+	}
+	if res.Plugins.Withheld != "" {
+		res.Skipped = append(res.Skipped, "plugins: "+res.Plugins.Withheld)
 	}
 	if notes != "" {
 		p := filepath.Join(dst, sandboxNotesFile)
@@ -260,7 +389,7 @@ func readSandboxConfigFile(src, name string) (raw []byte, skip string, err error
 	if info, err := os.Stat(target); err != nil || !info.Mode().IsRegular() {
 		return nil, "(not a regular file)", err
 	}
-	if sandboxSecretFile.MatchString(filepath.Base(target)) {
+	if isSandboxSecretFile(filepath.Base(target)) {
 		return nil, "(may hold a secret)", nil
 	}
 	raw, err = os.ReadFile(target)
@@ -461,7 +590,12 @@ func copySandboxConfigTree(src, dst, label string) (int, []string, error) {
 		switch {
 		case strings.EqualFold(it.rel, sandboxNotesFile):
 			it.skip = "(hoop writes its own)"
-		case sandboxSecretFile.MatchString(d.Name()):
+		case strings.HasPrefix(label, "plugins/") && (d.Name() == ".in_use" || d.Name() == ".orphaned_at"):
+			if d.IsDir() {
+				return filepath.SkipDir // Claude Code's notes about this machine.
+			}
+			return nil
+		case isSandboxSecretFile(it.rel), d.IsDir() && sandboxSecretFile.MatchString(d.Name()):
 			it.skip = "(may hold a secret)"
 		case path != src && !validSandboxSetupPath(it.rel):
 			it.rel, it.skip = strconv.Quote(it.rel), "(a character hoop does not copy in the name)"
@@ -505,7 +639,7 @@ func copySandboxConfigTree(src, dst, label string) (int, []string, error) {
 			switch {
 			case err != nil:
 				it.err = err
-			case sandboxSecretText.Match(raw) || definesMCPServers(it.path, raw):
+			case holdsSecretText(raw) || definesMCPServers(it.path, raw) || listsTokens(it.rel, raw) || assignsSecret(it.rel, raw):
 				it.skip = "(may hold a secret)"
 			default:
 				it.err = os.WriteFile(it.dst, raw, it.mode)
@@ -624,7 +758,7 @@ func filterSandboxPermissions(local map[string]any) (out map[string]any, dropped
 }
 
 func holdsSandboxSecret(s string) bool {
-	return sandboxSecretText.MatchString(s) || sandboxRuleSecret.MatchString(s)
+	return holdsSecretText([]byte(s)) || sandboxRuleSecret.MatchString(s)
 }
 
 // widenSandboxRule keeps the program and the plain subcommands in front of the

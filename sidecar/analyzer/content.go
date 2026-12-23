@@ -159,11 +159,8 @@ func stripSQLLiterals(s string) string {
 	return out.String()
 }
 
-// StatementShape returns text with every value removed, for the control
-// plane: the approval routing agent reads the shape of a held statement and
-// no value in it (ENG-663). ok is false for a protocol with no shape, for a
-// SQL statement the lexer cannot read in full, and for a mongodb command
-// that does not decode.
+// StatementShape strips values before approval routing. It returns false for
+// unsupported protocols, incomplete SQL parses and invalid MongoDB commands.
 //
 // A SQL shape is the lexer's tokens under the protocol's dialect (see
 // lexer.Shape): strings, numbers, binds and quoted names are ?, comments are
@@ -737,8 +734,7 @@ func AnalyzableOperations(p inspect.Protocol) ([]inspect.Operation, bool) {
 // rule written against that verdict would be acting on noise. Both are
 // already better served by a pattern rule scoped with `operations`.
 //
-// A shell never reaches here at all: it produces no statements, because v1
-// reconstructs no keystrokes (ADR-0015).
+// Shell input has no statement boundaries.
 type sshBuilder struct{}
 
 // sshAnalyzable is the operation set this builder answers for.

@@ -116,10 +116,7 @@ func TestParseSidecarConfigurationPatch(t *testing.T) {
 	}
 }
 
-// The control plane stores a listener analyzer block that names an approval
-// rule. DisallowUnknownFields is what makes this a real check: before the
-// field existed the write was refused, and the rule EVL-287 authorizes a
-// review against had nowhere to live.
+// Strict decoding must accept the approval rule used to authorize reviews.
 func TestParseSidecarConfigurationKeepsTheApprovalRule(t *testing.T) {
 	raw := `{"listeners":[{"name":"pg","protocol":"postgres","listen":"0.0.0.0:5432",` +
 		`"upstream":"db:5432","analyzer":{"high":"require_review",` +

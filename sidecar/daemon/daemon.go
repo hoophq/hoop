@@ -570,8 +570,7 @@ func ReportDeprecations(w io.Writer, notes []string) {
 		fmt.Fprintln(w, "warn: deprecated config:", n)
 	}
 	if len(notes) > 0 {
-		fmt.Fprintln(w, "warn: these fields keep working for now and are removed in a "+
-			"future release. See ADR-0011 in hoophq/adr.")
+		fmt.Fprintln(w, "warn: replace deprecated fields before upgrading.")
 	}
 }
 
@@ -1152,8 +1151,7 @@ func RunContext(parentCtx context.Context, cfg *Config, det Plugin) error {
 
 	// A relay lane pumps bytes through a Gate and runs proxy.Server; an
 	// endpoint lane terminates the protocol itself and runs the server
-	// libhoop built: the grpc transport (ADR-0013) or the ssh endpoint
-	// (ADR-0015). Both shapes register in one laneSet, which /stats,
+	// libhoop built for gRPC or SSH. Both register in one laneSet, which /stats,
 	// /readyz, the usage ticker and the shutdown loop read, and which a
 	// reload that adds or removes a listener grows and shrinks. The
 	// runtime is the one build path startup and reload share. This loop
@@ -1235,7 +1233,7 @@ func RunContext(parentCtx context.Context, cfg *Config, det Plugin) error {
 
 	// The reloader swaps rule-only drift into the servers built above,
 	// starts and stops the lanes a document adds and removes, and keeps
-	// the restart log for everything else (ADR-0014). One source feeds it
+	// the restart log for everything else. One source feeds it
 	// per process: the plane's heartbeat, or the config file's watcher.
 	// Both share the run context, so shutdown stops them with everything
 	// else.
@@ -1522,7 +1520,7 @@ type lane struct {
 	masker gate.Masker
 
 	// maskScope ties a mask the lane's analyzer applies to one statement
-	// to its response (ENG-662); none on a lane whose analyzer masks no
+	// to its response; none on a lane whose analyzer masks no
 	// response. See laneMaskScope.
 	maskScope gate.MaskScope
 
@@ -1658,9 +1656,7 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 	for i, lc := range cfg.Listeners {
 		name := lc.displayName(i)
 		gc, opa, mc := cfg.resolve(lc)
-		// A served document runs every resource pattern as before ENG-1239,
-		// and the lane warns about each one a config file would refuse.
-		// Validation refused them all in a config file. See patternreach.go.
+		// Warn instead of rejecting patterns in previously served rules.
 		laneNotes := servedPatternNotes(lc, gc.Rules)
 		patternNotes := laneNotes
 
@@ -2059,7 +2055,7 @@ func buildServer(
 // grpc — and spanner, which shares its transport — takes neither of
 // gate.MaskSupported's paths: the lane rewrites decoded fields and
 // re-encodes the message itself, which is possible exactly when it holds a
-// descriptor set (ADR-0013). grpcDescriptors is that fact; every other
+// descriptor set. grpcDescriptors is that fact; every other
 // protocol ignores it.
 //
 // pluginFactory is set for a plug-in lane and nil otherwise. The registry
@@ -2396,11 +2392,7 @@ func serveAdmin(
 			Masking   bool     `json:"masking"`
 			MaskNote  string   `json:"mask_note,omitempty"`
 
-			// Observing, Guardrails and OPAURL are the ADR-0011
-			// vocabulary. They sit BESIDE the four fields above rather
-			// than replacing them, so a control plane reading
-			// "enforcing" keeps working while it migrates. The
-			// response names the old set in deprecated_fields.
+			// Keep the old fields alongside these for planes that still read "enforcing".
 			Observing  bool     `json:"observing"`
 			Guardrails string   `json:"guardrails"`
 			OPAURL     string   `json:"opa_url,omitempty"`
@@ -2417,9 +2409,7 @@ func serveAdmin(
 			AIRules     []string `json:"ai_rules,omitempty"`
 			CaptureBody bool     `json:"capture_body,omitempty"`
 		}
-		// The generation the data path runs. A reload publishes new lanes
-		// and its generation as one store, so this render never mixes the
-		// two (ADR-0014).
+		// Load once so the generation and lanes belong to the same snapshot.
 		st := view.Load()
 		out := make([]laneView, 0, len(st.lanes))
 		for _, ln := range st.lanes {

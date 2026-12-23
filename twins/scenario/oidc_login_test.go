@@ -12,10 +12,8 @@ import (
 	"time"
 )
 
-// bugStickyAdmin: a refresh does not remove admin when the IdP removes the
-// user from group admin. The scenario asserts today's behavior and fails
-// when the fix lands.
-const bugStickyAdmin = "ENG-742"
+// Fail when refresh revokes admin so the assertion can switch to the fixed behavior.
+const bugStickyAdmin = "admin access persists after IdP group removal"
 
 // TestOIDCLogin logs in through the OIDC twin with seeded users and groups,
 // and no IdP account. The subtests are the scenarios; they share one stack

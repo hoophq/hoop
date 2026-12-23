@@ -2,7 +2,6 @@ package broker
 
 import (
 	"context"
-	"net"
 	"runtime"
 	"sync"
 	"testing"
@@ -63,7 +62,6 @@ func (c *benchClientConn) Send(data []byte) error {
 }
 func (c *benchClientConn) Read() (int, []byte, error) { return 0, nil, nil }
 func (c *benchClientConn) Close() error               { return nil }
-func (c *benchClientConn) WrapToConnection() net.Conn { return nil }
 
 // newBenchSession wires a Session the same way CreateRDPSession does, without
 // requiring a live agent websocket.

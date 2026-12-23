@@ -4,8 +4,7 @@ INSERT INTO customers VALUES
   (2, 'Grace Hopper', 'grace@example.org', 'team'),
   (3, 'Alan Turing',  'alan@example.net',  'free');
 
--- dbhub's login. The sidecar refuses writes first; this login refuses what
--- the sidecar's classifier misses (ENG-803).
+-- Limit dbhub’s login to block writes the sidecar classifier misses.
 CREATE ROLE agent LOGIN PASSWORD 'agent-demo-password';
 GRANT SELECT ON customers TO agent;
 -- PUBLIC may create temporary tables and large objects by default, and a

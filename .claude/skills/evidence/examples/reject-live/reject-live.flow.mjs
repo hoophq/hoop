@@ -1,6 +1,5 @@
-// ENG-611: an approver rejects a held statement with a reason; the developer's
-// psql, held on the sidecar, prints what it receives. The panel at the bottom
-// mirrors the real psql output file, live. record-side.sh sets both variables.
+// Reject a held statement and show the reason in psql. The panel mirrors
+// the live psql output file. record-side.sh sets both variables.
 const sid = process.env.REVIEW_SESSION
 const out = process.env.PSQL_OUT_URL
 

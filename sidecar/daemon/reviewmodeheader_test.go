@@ -65,11 +65,11 @@ func TestAHoldingGRPCLaneCarriesTheReviewModeOntoRequestMessages(t *testing.T) {
 	if got := stmts.request(req).HTTP.Headers; got["x-tenant"] != "acme" || got[analyzer.HeaderReviewMode] != "return" {
 		t.Errorf("request statement headers are %v", got)
 	}
-	msg := stmts.message(inspect.FromClient, `{"amount":"100"}`, false, 1)
+	msg := stmts.message(inspect.FromClient, `{"amount":"100"}`, false, 1, "")
 	if got := msg.HTTP.Headers; len(got) != 1 || got[analyzer.HeaderReviewMode] != "return" {
 		t.Errorf("request message headers are %v, want only the review mode", got)
 	}
-	if got := stmts.message(inspect.FromServer, `{}`, false, 1).HTTP.Headers; got != nil {
+	if got := stmts.message(inspect.FromServer, `{}`, false, 1, "").HTTP.Headers; got != nil {
 		t.Errorf("a response message carries headers %v", got)
 	}
 }

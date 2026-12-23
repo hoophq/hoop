@@ -20,7 +20,7 @@ import (
 // lane, capture or not.
 //
 // Every http lane captures analyzer.ClientModeHeaders, so a client can opt
-// into return per request (ADR-0021). The codec records only headers the
+// into return per request. The codec records only headers the
 // client sent, so other requests keep their audit shape.
 //
 // A lane that holds captures request bodies even with capture_body off: a

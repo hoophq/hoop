@@ -15,8 +15,6 @@ import (
 	pb "github.com/hoophq/hoop/common/proto"
 )
 
-// TestHttpProxyHostPortFlag covers DEP-258: experimental.httpproxy_host_port, as
-// the gateway sends it, decides if the upstream Host keeps a non-default port.
 func TestHttpProxyHostPortFlag(t *testing.T) {
 	hosts := make(chan string, 1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

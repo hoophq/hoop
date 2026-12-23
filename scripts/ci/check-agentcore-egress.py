@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when an AgentCore template opens a way out of the agent subnets
-that skips the sidecar (ENG-882 and ENG-885, from the ENG-880 spike).
+"""Reject AgentCore templates that let traffic bypass the sidecar.
 
 The agent network is what the template's harness or Runtime agent names in
 its NetworkModeConfig, and what its AgentSubnetIds and AgentSecurityGroupId

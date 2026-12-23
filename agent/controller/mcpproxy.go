@@ -1,15 +1,7 @@
 package controller
 
-// Agent side of the protocol-aware MCP path (ADR-0004).
-//
-// Structurally this mirrors httpproxy.go — same per-(session, connection)
-// packetQueue, same connStore lifecycle, same chunked response writer — but
-// instead of handing the bytes to libhoop's byte relay it builds an mcpproxy
-// gateway and lets libhoop's adapter feed it parsed HTTP requests.
-//
-// The queue is not optional here. A held tool call blocks for as long as a
-// human takes to approve it; processing inline would park the agent's recv
-// loop and deadlock the very cancellation meant to abort it.
+// Queue requests per connection. Waiting for approval in the receive loop
+// would block the cancellation packet that ends the wait.
 
 import (
 	"context"

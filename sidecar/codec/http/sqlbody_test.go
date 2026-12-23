@@ -89,6 +89,22 @@ func TestSQLBodyStatementFollowsItsRequest(t *testing.T) {
 	}
 }
 
+// SQL read from a request body carries the request's W3C trace context, so
+// its span joins the same caller trace, while HTTP stays nil.
+func TestSQLBodyStatementCarriesItsRequestTrace(t *testing.T) {
+	const parent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+	body := `{"statement":"SELECT 1","warehouse_id":"w","disposition":"INLINE"}`
+	raw := fmt.Sprintf("POST /api/2.0/sql/statements HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\n"+
+		"traceparent: %s\r\ntracestate: congo=t61rcWkgMzE\r\nContent-Length: %d\r\n\r\n%s", parent, len(body), body)
+	stmts := mustDecode(t, codechttp.New(codechttp.Options{SQL: databricksSQL()}), raw)
+	if len(stmts) != 2 || stmts[1].HTTP != nil {
+		t.Fatalf("got %+v, want the request and its SQL without HTTP detail", stmts)
+	}
+	if sql := stmts[1]; sql.TraceParent != parent || sql.TraceState != "congo=t61rcWkgMzE" {
+		t.Errorf("SQL statement trace context %q %q, want the request's", sql.TraceParent, sql.TraceState)
+	}
+}
+
 // The workspace SQL MCP server carries SQL in a tools/call to execute_sql.
 // Every other JSON-RPC message on the same route runs no SQL.
 func TestSQLBodyMCPToolCall(t *testing.T) {

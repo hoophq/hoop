@@ -21,7 +21,9 @@ import (
 // table name is a slice of the query. own must copy it out, leave the
 // caller's event alone, and count it. A field added to audit.Event or
 // HTTPDetail without a line in ownStrings fails here instead of pinning
-// memory the budget never sees.
+// memory the budget never sees. A json:"-" field is telemetry only, never
+// part of the record: own must clear it instead, and still leave the
+// caller's alone.
 func TestOwnDetachesEveryString(t *testing.T) {
 	const big = 4096
 	source := strings.Repeat("x", 1<<20)
@@ -44,6 +46,19 @@ func TestOwnDetachesEveryString(t *testing.T) {
 			case reflect.String, reflect.Slice, reflect.Map:
 				orig := buildEvent(p, fillValue(t, f.Type, payload, label))
 				owned, content := own(orig)
+				if f.Tag.Get("json") == "-" {
+					for _, s := range stringsAt(owned, p) {
+						if s != "" {
+							t.Errorf("own kept the telemetry-only %s", label)
+						}
+					}
+					for _, s := range stringsAt(orig, p) {
+						if !inSource(s) {
+							t.Errorf("own rewrote the caller's %s", label)
+						}
+					}
+					continue
+				}
 				if content < big {
 					t.Errorf("own counts %d content bytes for a %d-byte %s", content, big, label)
 				}
@@ -154,9 +169,6 @@ func poolStatement(session session.ID, i int) audit.Event {
 	}
 }
 
-// ENG-623: sixteen sessions that never close, as a connection pool keeps,
-// must not grow the store past its byte budget. Before the budget, the store
-// kept every event of a live session, and this load held ~200 MiB.
 func TestLongLivedSessionsStayWithinTheByteBudget(t *testing.T) {
 	const budget = 8 << 20
 	before := heapInUse()

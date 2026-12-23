@@ -1,5 +1,4 @@
-# hoop-inspect standing alone: no Envoy, no OPA, one gRPC lane that owns
-# the client's TLS (ADR-0013's standalone mode).
+# Standalone gRPC: the sidecar terminates TLS without Envoy or OPA.
 #
 #   grpcurl ──TLS──> hoop-inspect:18443 ──h2c──> ledger:9000
 #

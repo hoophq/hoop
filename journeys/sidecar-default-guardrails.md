@@ -21,7 +21,7 @@ refused from the first statement. We optimize for zero inputs.
 
 One catalog holds the defaults: `sidecar/guardrails/templates.json`. The TUI,
 the control plane and the web read it. The reason ships in each template's
-`why`. Source: DES-267.
+`why`.
 
 | Protocol | Default | Why |
 |---|---|---|

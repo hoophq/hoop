@@ -15,8 +15,7 @@ import { computeProgress } from './steps'
 import { StepItem } from './StepItem'
 import classes from './ConfigStatus.module.css'
 
-// EVL-98: admin setup checklist.
-// DEP-136: this gate is hook-free on purpose — a hidden checklist must mount no
+// This gate is hook-free on purpose: a hidden checklist must mount no
 // effects. It used to register its listeners before the early-return.
 export function ConfigStatus() {
   const isAdmin = useUserStore((s) => s.isAdmin)

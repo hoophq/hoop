@@ -179,9 +179,6 @@ func attemptLines(t *testing.T, log *bytes.Buffer) []map[string]any {
 	return out
 }
 
-// ENG-1153: a plane that answers 500 twice and then 200 boots the sidecar.
-// Before, the first 500 stopped the process, and a fleet restarted during an
-// outage waited out the platform's restart backoff.
 func TestBootRetriesAFailingPlaneUntilItAnswers(t *testing.T) {
 	log := fastBootRetry(t, time.Minute)
 	srv, calls := scriptedPlane(t, http.StatusInternalServerError, http.StatusInternalServerError)
@@ -713,12 +710,7 @@ func mustLoad(t *testing.T, body string) *Config {
 	return cfg
 }
 
-// ENG-1153 (Qodo): the import PUT is retried, and a write can land while its
-// answer is lost (a 5xx after the commit, a timeout, a cut body). The retry
-// then gets 409, as it does when someone else wrote in between. The served
-// document cannot tell the two apart, so a 409 after a retry is uncertain:
-// neither imported nor the file reported as ignored. A 409 on the first
-// attempt stays someone else's write.
+// A retry can see 409 after a lost success response or a competing write.
 func TestARetriedImportThatEndsIn409IsUncertain(t *testing.T) {
 	landThen := func(answer func(w http.ResponseWriter)) planeRoute {
 		return func(p *fakePlane, n int, w http.ResponseWriter, r *http.Request) {
@@ -781,9 +773,6 @@ func TestARetriedImportThatEndsIn409IsUncertain(t *testing.T) {
 	}
 }
 
-// ENG-1153 (Qodo): WithBootLog takes the boot retry's lines, so an entry
-// point that converts the daemon's log format converts these too. Without
-// it they go to stderr (here the policy's buffer).
 func TestWithBootLogTakesTheRetryLines(t *testing.T) {
 	policyOut := fastBootRetry(t, time.Minute)
 	srv, _ := scriptedPlane(t, http.StatusInternalServerError)

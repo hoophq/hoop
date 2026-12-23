@@ -6,17 +6,8 @@ import (
 	"github.com/hoophq/hoop/sidecar/policy"
 )
 
-// This file is ENG-1239: a resource pattern no request on the lane can reach
-// as the author meant it. A config file, -validate and the control plane's
-// save and bind refuse one. A document the control plane SERVED does not:
-// the plane checks on write, so it can serve a document stored before that
-// check, and one shared lane would then stop the whole fleet at boot. A
-// served document runs every pattern as the release before the check did,
-// and the lane warns about each one (servedPatternNotes). Nothing is
-// dropped: the check also refuses a pattern that matches a request whose
-// path holds that literal text, such as /api/v1*/users, and a rule the old
-// release enforced must keep enforcing. A rule_library rule is never
-// dropped either (buildLaneAIRules).
+// Reject unreachable patterns on new writes, but warn on stored rules.
+// Dropping a stored rule could expose a path containing a literal star.
 
 // laneRuleReach is what a rule's resources are compared with on lc. A grpc or
 // spanner lane keeps the method path as the client sent it: never

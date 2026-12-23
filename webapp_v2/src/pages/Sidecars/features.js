@@ -62,7 +62,7 @@ function notifyDetail(notify) {
 }
 
 // Who approves a hold: the block's approval rule, the AI agent, or the members
-// of some groups, which an AI agent selects with AI routing (ENG-663). `sep`
+// of some groups, which an AI agent selects with AI routing. `sep`
 // follows "Human": ": " in a level, " " inside a hand-off list.
 function approverDetail(read, sep) {
   if (!read) return 'approval rule'
@@ -89,9 +89,9 @@ function approverDetail(read, sep) {
   return `Human${sep}${who}${count}${notify ? ` by ${notify}` : ''}${esc}`
 }
 
-// A held level names its approver in `approvers.<level>` (ENG-680). A hold
+// A held level names its approver in `approvers.<level>`. A hold
 // with no entry is decided through the block's approval rule. A hand-off
-// lists in `handoffs.<level>` the actions its agent may select (ENG-661).
+// lists in `handoffs.<level>` the actions its agent may select.
 function riskAction(spec, level) {
   const action = spec[level] ?? ''
   const read = readLevelApprover(spec, level)
@@ -104,7 +104,7 @@ function riskAction(spec, level) {
   return `hold (${approverDetail(read, ': ')})`
 }
 
-// The AI rule features `ai_rules.<level>` sets (ENG-662), named as their keys.
+// The AI rule features `ai_rules.<level>` sets, named as their keys.
 // A block or defer level ignores them, so they are not shown there.
 function aiRuleKeys(spec, level) {
   if (!appliesAIRules(spec[level])) return []

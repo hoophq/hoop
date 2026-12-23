@@ -1,9 +1,7 @@
 BEGIN;
 SET search_path TO private;
 
--- Latches for the sidebar setup checklist (DEP-136). The checks behind it are
--- not monotonic (an agent going offline unticks "Deploy Hoop Agent"), so
--- progress is recorded as milestones. Neither latch is ever cleared.
+-- Keep setup milestones once reached. A live check can regress when an agent goes offline.
 
 -- {"<step_key>": "<RFC3339 first completion>"} — presence is what counts.
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS onboarding_steps JSONB NOT NULL DEFAULT '{}';

@@ -13,9 +13,7 @@ import (
 
 // HTTPSQLConfig makes an http lane read the SQL a JSON API carries in its
 // request body, so operation and table rules judge the SQL instead of the
-// request line. Databricks is the case it was written for (ENG-817): the
-// Statement Execution API carries its SQL in `statement`, and the workspace
-// SQL MCP server in the arguments of a tools/call.
+// request line. Databricks sends SQL in `statement` or in MCP tools/call arguments.
 //
 // It is flat on purpose. The control plane renders the listener form from
 // daemon/schema.json, which has a string map and a string list but no list

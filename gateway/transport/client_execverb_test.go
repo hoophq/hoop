@@ -18,13 +18,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// TestListenClientMessagesExecVerb is the regression test for ENG-766.
-//
-// The gateway picks the access rule from the verb the client sends. A client
-// that declares exec and then sends proxy packets got an interactive session
-// past a jit-only rule. No agent is online here, so a packet that passes every
-// gate ends at SendToAgent with ErrAgentOffline: that error proves the packet
-// was forwarded, and PermissionDenied proves it was stopped before.
+// An exec request must not bypass JIT access by sending proxy packets.
+// With no agent, ErrAgentOffline proves forwarding; PermissionDenied proves rejection.
 func TestListenClientMessagesExecVerb(t *testing.T) {
 	previous := plugintypes.RegisteredPlugins
 	plugintypes.RegisteredPlugins = nil

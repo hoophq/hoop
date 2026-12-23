@@ -1,4 +1,4 @@
-// AI routing of a human level's approval (ENG-663): `approvers.<level>.routing`
+// AI routing of a human level's approval: `approvers.<level>.routing`
 // of an analyzer spec, the alternative to `groups`. A level with groups can
 // name its own `approvers.<level>.notify`, in the shape of `routing.notify`;
 // the form holds both in `routing.notify`, so a change of mode keeps it. The
@@ -34,7 +34,7 @@ export const isKnownDelivery = (delivery) => DELIVERY_VALUES.has(delivery)
 export const deliveryUsesChannels = (delivery) => delivery === 'channel' || delivery === 'both'
 
 // The `notify` keys the plane reads. Each one notifies only when its
-// integration is set up; Teams is recorded until the integration ships (ENG-705).
+// integration is set up; Teams is recorded until the integration ships.
 export const NOTIFY_INTEGRATIONS = [
   { key: 'slack', label: 'Slack', description: 'Send requests in Slack.' },
   { key: 'teams', label: 'Teams', description: 'Send requests in Microsoft Teams.' },

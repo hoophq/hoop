@@ -1,5 +1,3 @@
-// tokenrenewal.go — daemon-side half of DEP-24 silent token renewal.
-//
 // The gateway rotates access tokens through the X-New-Access-Token
 // response header (see tunnel/client/token.go). This file owns the
 // daemon's side of that contract:

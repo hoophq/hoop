@@ -2,7 +2,6 @@ import { ListCheck, ListTodo, Settings2 } from 'lucide-react'
 import FeatureEmptyState from '@/layout/FeatureEmptyState'
 import { docsUrl } from '@/utils/docsUrl'
 
-// DES-272: the points of the former promotion, shown in the empty state.
 const VALUE_POINTS = [
   {
     icon: ListTodo,

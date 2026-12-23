@@ -38,7 +38,7 @@ export function groupsWithPermissions(connections) {
   return byGroup
 }
 
-// Redundant with the gateway since EVL-217: /users/groups now unions the
+// /users/groups unions the
 // identity side with the plugin config itself. Kept as a cheap guard, because
 // this page is the only way to detach a plugin-only group and losing it from
 // the list would strand its permissions.

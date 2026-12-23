@@ -5,7 +5,7 @@ const custom = [{ key: 'c1', name: 'RG_BR', regex: '^\\d{7,10}' }]
 const rule = (over) => ({ name: '', match: 'entities', entities: [], columns: [], strategy: 'redact', ...over })
 
 describe('rulesToSave', () => {
-  // ENG-1241: a rule made with custom entity types only opens with one blank row.
+  // A rule made with custom entity types only opens with one blank row.
   it('saves custom entity types with a blank rule row', () => {
     expect(rulesToSave([rule()], custom)).toEqual({ rules: [] })
   })

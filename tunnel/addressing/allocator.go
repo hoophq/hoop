@@ -1,36 +1,9 @@
-// Package addressing implements the deterministic name -> IP mapping used by
-// `hsh tunnel`. See ADR-0001 (hoophq/adr) for the design.
+// Package addressing maps tunnel names to stable IPv6 ULA and IPv4 CGNAT
+// addresses derived from a session seed. macOS may suppress AAAA lookups
+// without globally routable IPv6, so each name needs both addresses.
 //
-// An Allocator owns a single /48 ULA IPv6 prefix AND a per-session IPv4
-// CGNAT (100.64.0.0/10) range, both derived from a session-stable seed.
-// Every connection name hashes (SHA-256) into a stable address inside each
-// family. Mappings are:
-//
-//   - Deterministic per session: same name + same seed -> same v6 & v4 IP.
-//   - Idempotent: AddName on a name that already exists is a no-op.
-//   - Stable for the session lifetime: once added, a mapping cannot be
-//     reassigned. RemoveName is intentionally absent — see the ADR.
-//   - Indexed both ways: name <-> v6 IP and name <-> v4 IP in O(1).
-//
-// # Why dual-stack
-//
-// The original design (ADR-0001) was IPv6-ULA only. That breaks on macOS:
-// getaddrinfo() honours AI_ADDRCONFIG and refuses to query/return AAAA
-// records when the host has no globally-routable IPv6 address — which is
-// the common case (no v6 from Wi-Fi/Ethernet, only our tunnel). The
-// documented workarounds (SystemConfiguration network service, broad v6
-// routes) do not flip macOS 26's resolver out of "Request A records" mode.
-// Apps therefore never see the AAAA and resolution fails, even though
-// `dig`/`ping6` (which bypass AI_ADDRCONFIG) work.
-//
-// IPv4 has no such gating: macOS always queries A and always uses the
-// answer. So every connection also gets a deterministic IPv4 address in
-// the CGNAT range, the resolver answers A with it, and the netstack
-// accepts v4 flows identically to v6. This sidesteps AI_ADDRCONFIG on
-// every platform without per-OS branching.
-//
-// Concurrency: safe for concurrent use. Adds are serialized; lookups take
-// only a read lock.
+// Concurrent lookups are safe. Adding a name twice is a no-op; mappings
+// cannot be reassigned during a session.
 package addressing
 
 import (

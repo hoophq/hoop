@@ -21,9 +21,9 @@ c_step() { printf '\n\033[1;36m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
 die()    { printf '\033[31mfail\033[0m %s\n' "$*" >&2; exit 1; }
 
 ALL_FILES=docker-compose.yml:docker-compose.test.yml
-# OpenAI's list for ChatGPT connectors. The Agents API docs name no list for
-# MCP calls; the calls of four sessions (ENG-860, ENG-866) were all in this
-# one. chatgpt-agents.json is sandbox egress, where any customer's code runs.
+# The Agents API does not list MCP source ranges. Four observed sessions used
+# the ChatGPT connectors list. Do not trust chatgpt-agents.json: it includes
+# sandbox egress for arbitrary customer code.
 RANGE_LIST=https://openai.com/chatgpt-connectors.json
 
 # valid_prefix <prefix>: an IPv4 prefix Caddy can load, no wider than /8.

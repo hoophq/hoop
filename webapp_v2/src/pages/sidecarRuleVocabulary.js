@@ -282,7 +282,7 @@ const HOLD_ACTIONS = new Set([REVIEW_ACTION, 'require_approval'])
 export const isHoldAction = (action) => HOLD_ACTIONS.has(action)
 
 // The action that lets an AI agent select a level's action from the level's
-// `handoffs.<level>.allowed_actions` (ENG-661).
+// `handoffs.<level>.allowed_actions`.
 export const HANDOFF_ACTION = 'ai-handoff'
 export const isHandoffAction = (action) => action === HANDOFF_ACTION
 
@@ -329,7 +329,7 @@ export function writeLevelHandoff(handoff) {
   return prompt !== '' ? { allowed_actions: [...handoff.allowed], prompt } : { allowed_actions: [...handoff.allowed] }
 }
 
-// Who decides a held statement of one risk level (ENG-680): the
+// Who decides a held statement of one risk level: the
 // `approvers.<level>.type` of an analyzer spec.
 export const APPROVER_AI = 'ai_agent'
 export const APPROVER_HUMAN = 'human'
@@ -340,7 +340,7 @@ export const APPROVERS = [
 
 // readLevelApprover reads `approvers.<level>` of a stored analyzer spec. It is
 // null when the level has no entry: the spec's approval_rule decides that hold.
-// `routing` is the human level's AI routing (ENG-663) as stored, else null.
+// `routing` is the human level's AI routing as stored, else null.
 // `notify` is how a human level with groups tells its approvers, else null.
 export function readLevelApprover(spec, level) {
   const entry = spec?.approvers?.[level]
@@ -377,7 +377,7 @@ export function readLevelApprover(spec, level) {
   return null
 }
 
-// The AI rule options of a risk level (ENG-662), in `ai_rules.<level>` of an
+// The AI rule options of a risk level, in `ai_rules.<level>` of an
 // analyzer spec: the guardrail and data masking rules the AI may apply to a
 // statement, and whether it may create a one-time rule. `key` is the field of
 // `ai_rules.<level>`; `license` the license feature the plane checks at the save.

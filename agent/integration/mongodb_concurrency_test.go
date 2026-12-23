@@ -12,28 +12,8 @@ import (
 	"github.com/hoophq/hoop/agent/integration/testutil"
 )
 
-// TestMongoDB_MultipleSessions opens several independent MongoDB sessions on
-// the same agent and exercises each one's work in turn. Each session has its
-// own bridged client (with its own pool of connections, each a distinct
-// connID) and its own upstream MongoDB backend connections.
-//
-// The invariant: independent sessions coexisting on the same agent must not
-// corrupt each other's state. With the blockingReader race fixed (ENG-396)
-// this runs clean under -race; before the fix, concurrent Read/Write on each
-// proxy's bytes.Buffer would trip the detector.
-//
-// Why the work is driven sequentially, not concurrently: the agent's recv
-// loop dispatches packets synchronously (only SSH has async dispatch).
-// Driving all sessions' drivers at once would
-// have each session's SCRAM handshake and multi-connection pool contend for
-// the single recv loop, so under load one session can starve past the driver
-// timeout — the same limitation TestPG_ParallelSessions_OneHangs and the
-// MySQL equivalent document with t.Skip. The state-isolation invariant this
-// test cares about does not require concurrent throughput: every session is
-// opened and bridged up front (so all proxies coexist in the connStore at
-// once), then each session's queries run in turn. The proxies are all live
-// simultaneously, which is what -race needs to observe cross-session state
-// corruption.
+// Keep all sessions open to test isolation, but drive them in turn.
+// Concurrent handshakes can starve the synchronous receive loop.
 func TestMongoDB_MultipleSessions(t *testing.T) {
 	mc := testutil.StartMongoDB(t)
 	agent, tr := startAgent(t)

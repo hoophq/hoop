@@ -9,13 +9,8 @@ ARG AWS_CLI_VERSION=2.28.6
 ARG GCLOUD_VERSION=578.0.0-0
 ARG GCLOUD_GKE_AUTHN_PLUGIN_VERSION=578.0.0-0
 ARG NODE_VERSION=22.18.0
-# DEP-91: tool versions are ARG-driven so the two trains can diverge. The
-# defaults here are the LEGACY (hoophq/hoopdev) pins, kept stable for backward
-# compatibility, except where upstream dropped a version (gcloud, psql). The
-# CLEAN train — published as the `-clean` tag suffix, and
-# the base the hoop-ng/hoopdev-ng repos build on — overrides them to the latest
-# releases via build-args in the clean matrix leg of
-# .github/workflows/agent-tools-build.yml.
+# Keep legacy pins stable while upstream provides them. The -clean job in
+# .github/workflows/agent-tools-build.yml overrides these build arguments.
 ARG KUBECTL_VERSION=v1.29.15
 ARG SQLCMD_VERSION=v1.8.2
 ARG MONGOSH_VERSION=2.5.6
@@ -48,12 +43,9 @@ RUN mkdir -p /app && \
     gettext-base \
     lsb-release \
     libaio1t64 \
-    # DEP-91: alien, elfutils, libelf-dev and python3-dev are not in the base
-    # package set; they pull linux-libc-dev (kernel headers, ~891 CVEs) and
-    # libc6-dev, and nothing in this image needs them at runtime (every CLI is
-    # prebuilt; Oracle ships a zip, not an rpm). The legacy train reinstates
-    # them below - see INCLUDE_BUILD_HEADERS. python3-pip moved below to skip
-    # its python3-dev recommend.
+    # Prebuilt tools need no kernel or libc headers. Keep alien, elfutils,
+    # libelf-dev and python3-dev behind INCLUDE_BUILD_HEADERS. Install pip
+    # separately to skip its python3-dev recommendation.
     bc \
     bzip2 \
     # xz-utils: required to extract the Node.js .tar.xz below. Previously pulled
@@ -70,14 +62,8 @@ RUN mkdir -p /app && \
     apt install -y --no-install-recommends groff python3-pip && \
     ln -s /usr/bin/python3 /usr/bin/python
 
-# DEP-91 / downstream compatibility. The build headers are the single largest
-# CVE contributor in this image, but hoophq/agent-tools is the base of
-# hoophq/hoopdev, and downstream images built FROM hoophq/hoopdev pip-install
-# native extensions (pyodbc, pymssql, ...) that compile from source whenever no
-# wheel matches their interpreter/architecture. Dropping the headers from the
-# default train would break those builds on their next base bump, so they stay
-# on LEGACY and are dropped only from the opt-in CLEAN train, which has no
-# installed base to protect.
+# Legacy consumers build pyodbc and pymssql from source when no wheel
+# matches their platform. Only clean images can omit the build headers.
 #
 # Retiring them from the legacy train is a separate, announced change: every
 # consumer must first install its own build deps or pin wheel-only installs.
@@ -194,9 +180,7 @@ RUN apt update -y && apt install -y \
     mongodb-mongosh=${MONGOSH_VERSION} \
     mongodb-org-tools=${MONGODB_TOOLS_VERSION} \
     default-mysql-client=1.1.0build1 \
-    # DEP-91: the ODBC runtime (libodbc2 + isql) is all this image uses. The
-    # -dev headers pull linux-libc-dev, so they ship only where a downstream
-    # build may need them - reinstated with the other build headers above.
+    # The runtime needs only libodbc2 and isql. ODBC headers pull linux-libc-dev.
     unixodbc=2.3.12-1ubuntu0.24.04.1 \
     postgresql-client-16=16.16-0ubuntu0.24.04.1 \
     google-cloud-cli=$GCLOUD_VERSION \

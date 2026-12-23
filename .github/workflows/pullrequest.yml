@@ -16,9 +16,8 @@ env:
   GODEBUG: http2client=0
 
 jobs:
-  # One runner killed the whole suite when the big PGlite packages ran
-  # together (ENG-760). scripts/ci/unit-shards.sh spreads them; the number
-  # of legs here is SHARDS.
+  # Keep SHARDS equal to the matrix size. scripts/ci/unit-shards.sh spreads
+  # memory-heavy PGlite tests across runners.
   test:
     name: Unit Test (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
@@ -456,12 +455,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # Standalone-mode lifecycle suite (DEP-38): gateway on the embedded
-      # PGlite database + the dedicated standalone agent provisioned through
-      # the same code path `hoop start standalone` runs, connected via a
-      # real agent controller. Runs entirely in-process: no Docker, no
-      # protocol proxying, no Rust toolchain. The build still links the
-      # private github.com/hoophq/libhoop module, so it needs credentials.
+      # Exercise standalone provisioning and agent connection in process on PGlite.
+      # Needs private libhoop credentials, but no Docker or Rust.
       - name: Setup Go with private modules
         uses: ./.github/actions/setup-go-private
         with:
@@ -501,9 +496,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # Builds both Dockerfile.controlplane flavours and boots each with
-      # --read-only against a throwaway PostgreSQL (ENG-602). Fails when the
-      # boot needs a writable path that the image does not provide.
+      # Boot both control plane images with --read-only to catch unexpected writes.
       - name: Setup Go with private modules
         uses: ./.github/actions/setup-go-private
         with:
@@ -527,16 +520,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # The only job that puts a real database behind a real sidecar: it boots
-      # mysql:8 and runs the shipped hoop-inspect binary as a subprocess in
-      # front of it. The unit suites exercise the codec in isolation and that
-      # is not enough — two DEP-170 bugs, masking silently applying nothing and
-      # an intermittent client hang during caching_sha2_password auth, passed
-      # every unit test and only reproduced against a real server. That is what
-      # this job costs its minutes for. The sidecar links the private
-      # github.com/hoophq/libhoop module, so the build needs credentials for
-      # it. No Rust or Java toolchain: this job does not run generate-wasm and
-      # does not touch the MSSQL JDBC fixtures.
+      # Run hoop-inspect against mysql:8. Codec tests alone miss masking failures
+      # and intermittent caching_sha2_password hangs. Needs private libhoop credentials.
       - name: Setup Go with private modules
         uses: ./.github/actions/setup-go-private
         with:
@@ -563,10 +548,8 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # The previous release must decode the document this plane serves
-      # (EVL-338): a 1.197 sidecar crash-looped on a key a 1.198 plane sent.
-      # The test builds that release's decoder from its tag, so it needs the
-      # tags and their history.
+      # Fetch tags and history to build the previous sidecar decoder. An unknown
+      # key from the control plane can put an older sidecar in a crash loop.
       - name: Checkout
         uses: actions/checkout@v7
         with:
@@ -582,10 +565,8 @@ jobs:
       - name: Sidecar Config Compat
         run: make test-sidecar-compat
 
-  # A libhoop pin must name a commit on libhoop main (ENG-821). A commit on a
-  # PR branch dies with the branch: ENG-768 pinned one, libhoop squash-merged and
-  # deleted the branch, and every Go build failed with "unknown revision".
-  # The use-libhoop-pr switch above does not bump the pin, so it still passes.
+  # Pin only commits on libhoop main. Squash merges can make PR commits
+  # unfetchable. The use-libhoop-pr switch does not change the pin.
   libhoop-pin:
     name: libhoop Pin On Main
     runs-on: ubuntu-latest
@@ -610,9 +591,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
         run: scripts/ci/check-libhoop-pins.sh
 
-  # setup-go-private names each failed Go test in a job annotation (ENG-879),
-  # which outlives the one-day job log. A matcher that stops matching fails
-  # nothing, so its fixtures run here.
+  # Annotations outlive the one-day job log. Test the matcher against fixtures
+  # because a broken matcher silently drops failed-test annotations.
   go-test-matcher:
     name: Go Test Matcher
     runs-on: ubuntu-latest
@@ -636,7 +616,7 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-      # Matches the release build; DEP-306 moves both off Node 20.
+      # Keep the Node version in sync with the release build.
       - name: Setup Node
         uses: actions/setup-node@v7
         with:

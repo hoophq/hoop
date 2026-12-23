@@ -4,7 +4,7 @@
 
 (def ^:const max-line-chars
   "Row virtualization bounds height, not width. One unwrapped line of ~3.8M
-  chars still hits Chrome's 2^25 px layout clamp (EVL-121), so a row is cut
+  chars still hits Chrome's 2^25 px layout clamp, so a row is cut
   here and marked."
   (* 10 1024))
 

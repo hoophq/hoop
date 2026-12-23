@@ -46,7 +46,7 @@ const RENDERER_RULES = [
     render: (props) => <McpRenderer {...props} />,
   },
   {
-    // MCP Gateway — the protocol-aware MCP type (ADR-0004), distinct from
+    // MCP Gateway: the protocol-aware MCP type, distinct from
     // the legacy `mcp` byte relay above. It must be matched before the
     // httpproxy catch-all: falling through renders a Remote URL and a
     // headers list, which hides the transport, tool policy, limits and

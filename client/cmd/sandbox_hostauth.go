@@ -215,6 +215,8 @@ type sandboxFrontDoor struct {
 	// logCredentialCall gets every credential call, and why one is refused.
 	logCredentialCall func(user, method, provider string, refused error)
 	attachments       *sandboxAttachments
+	// limits of a sandbox made now.
+	limits func() (sandboxLimits, error)
 
 	mu      sync.Mutex
 	devs    map[string]sandboxHostDeveloper
@@ -310,6 +312,12 @@ func (f *sandboxFrontDoor) handler(upstream *url.URL, transport http.RoundTrippe
 			}
 			subject = sandboxCredentialSubject(user)
 		}
+		if r.URL.Path == sandboxCreateSandboxPath {
+			if err := f.limitSandboxCreate(w, r); err != nil {
+				writeSandboxGRPCDenied(w, "hoop sandbox host: "+err.Error())
+				return
+			}
+		}
 		if r.URL.Path == sandboxForwardTCPPath {
 			body, done := f.attachments.track(sandboxDeveloperWorkspace(user), r.Body)
 			defer done()
@@ -384,7 +392,7 @@ func runSandboxFrontDoor(ctx context.Context, paths localSandboxPaths, listenAdd
 	if err != nil {
 		return err
 	}
-	f := &sandboxFrontDoor{key: key, devPath: sandboxHostDevelopersPath(paths), providers: providers, logCredentialCall: logSandboxCredentialCall, attachments: newSandboxAttachments(), tokens: map[string]sandboxCachedToken{}}
+	f := &sandboxFrontDoor{key: key, devPath: sandboxHostDevelopersPath(paths), providers: providers, logCredentialCall: logSandboxCredentialCall, attachments: newSandboxAttachments(), limits: loadSandboxLimits, tokens: map[string]sandboxCachedToken{}}
 	upstream := &url.URL{Scheme: "https", Host: fmt.Sprintf("127.0.0.1:%d", sandboxHostGatewayPort)}
 	transport := &http.Transport{
 		TLSClientConfig:   &tls.Config{RootCAs: pool, Certificates: []tls.Certificate{adminPair}, ServerName: "127.0.0.1", MinVersion: tls.VersionTLS12},

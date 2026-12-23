@@ -5,7 +5,7 @@
 hoop.dev ships two products from this Go workspace (`go.work`). Lead every answer, doc and design with the first.
 
 1. **The sidecar** (`hoop start sidecar`, code in `sidecar/`). The way to run hoop. One binary next to each database or API, one config file. It decodes the wire protocol and applies Guardrails, Data Masking, the Session Analyzer and Reviews in process. Masking uses the in-process alcatraz engine: no Presidio, no gateway, no agent. An optional **control plane** (`hoop start control-plane`, the gateway binary) manages a fleet.
-2. **The gateway** (`hoop start gateway` + `agent/`). The fallback for what the sidecar does not cover: human access with per-user RBAC and access requests, session recording and replay, runbooks, the web terminal, RDP, AWS SSM, generic TCP, custom command connections, and holding the upstream credential (the sidecar forwards the client's own; exceptions are in the README Limits; support is coming). Gateway masking runs on the agent through `DLP_PROVIDER` (`alcatraz`, `mspresidio` or `gcp`); Presidio is one option, never a requirement.
+2. **The gateway** (`hoop start gateway` + `agent/`). The fallback for what the sidecar does not cover: human access with per-user RBAC and access requests, session recording and replay, runbooks, the web terminal, RDP, AWS SSM, generic TCP, custom command connections, and credentials for resources without sidecar credential pools. Gateway masking runs on the agent through `DLP_PROVIDER` (`alcatraz`, `mspresidio` or `gcp`); Presidio is one option, never a requirement.
 
 Asked how hoop masks data, describe the sidecar's in-process path first; the agent-side DLP providers are the gateway fallback. The user-facing version of this split is the "Use the gateway when" section of `README.md`. Keep the two in step.
 
@@ -25,7 +25,7 @@ The control plane carries no user traffic; the sidecar dials it, so sidecar host
 
 ## Modules
 
-- `sidecar/`: wire bytes to statements, statements to verdicts. Its own module plus nested modules (all in `go.work`) that keep heavy dependencies out of the root. **Read `sidecar/CLAUDE.md` before changing anything under it**; `sidecar/README.md` is the full reference (read the section you need). It was `hoopinspect/`; the binary, its config directory and `HOOP_INSPECT_CONFIG` keep that spelling so running deployments do not break.
+- `sidecar/`: wire bytes to statements, statements to verdicts. **Read `sidecar/CLAUDE.md` before changing anything under it**. Keep `sidecar/README.md` focused on setup and tests. Update operator guidance in `hoophq/documentation` and codec internals in `hoophq/libhoop`.
 - `client/`: the `hoop` CLI (Cobra; `client/hoop.go` → `client/cmd/root.go`). Hosts `hoop start sidecar|control-plane|gateway|agent`. For output a person reads (help, errors, tables, prompts, TUI), use the `hoop-ui` skill first.
 - `gateway/`: the control plane and the gateway, one server. **Read `gateway/CLAUDE.md`** before changing it: plugins, config, migrations, API, live events and analytics rules live there.
 - `agent/`: the gateway's agent. `PreConnect` loop, then a long-lived `Connect` stream with backoff. Packets dispatch by type in `agent/controller/agent.go` → `processPacket()`, one file per protocol in `agent/controller/`.
@@ -47,7 +47,7 @@ The control plane carries no user traffic; the sidecar dials it, so sidecar host
 
 Sidecars and agents run on customer infrastructure and lag what we deploy. A change they cannot process breaks customers we cannot upgrade.
 
-**Sidecar ↔ control plane** (control plane deploys first, then sidecars; ADR-0022):
+**Sidecar ↔ control plane** (upgrade the control plane first):
 - A sidecar refuses a whole document that holds one key it does not decode. Never serve a key an older build cannot read.
 - Every config field omits its zero value. A field an older build must not receive carries `cap:"<name>"`; `sidecar/CLAUDE.md` has the details.
 - Rename by adding the new field and folding the old one in `normalize`. Remove a field only when no stored document and no sidecar uses it.
@@ -113,17 +113,21 @@ Details: `DEV.md`, "Feature Flags".
 
 One channel for "the page should change now": `GET /api/events/stream` (SSE). Do not add a stream, websocket or poll loop. Gateway side in `gateway/CLAUDE.md`; webapp side is `useLiveEvent` (`webapp_v2/CLAUDE.md`). Content streams (session output, logs) keep their own routes.
 
-### Architecture decisions
+### Comments and documentation
 
-Before a change that spans modules, is expensive to reverse, changes a wire contract, or picks between real alternatives, check whether it needs an ADR in `hoophq/adr` (policy in its `README.md`). A new protocol handler that follows the existing pattern, a routine schema change or a bug fix does not.
+- Prefer clear names and small functions. Enforce constraints with types, checks or tests. Keep directives, API contracts and short comments about non-obvious constraints. Skip code narration and history.
+- Update the relevant guide when usage, configuration, limits or a supported workflow changes. Do not add a README or changelog entry for an internal refactor.
+- Keep plans in Linear. Record consequential choices and rejected alternatives in the PR. Look up past decisions in commits and PR discussions.
 
-### PR labels
+### PR labels and changelog
 
 Exactly one per PR: `major` (breaking, e.g. wire format), `minor` (new feature or endpoint), `patch` (bug fix), `skip-release` (docs, CI, refactor, tests).
 
+Use `.github/PULL_REQUEST_TEMPLATE.md` for every PR, including drafts. Keep its headings. Put the public changelog entry under `User-facing impact`, or write `None` for internal or flag-gated changes.
+
 ### Writing style
 
-Commit messages, PR descriptions, code comments and ticket comments: fewest words, ASD-STE100 Simplified Technical English, two lines at most. Reference a ticket by ID (`DEP-147`), never by URL: the repo is public, and a Linear URL leaks the workspace.
+Use concise Simplified Technical English. Keep ticket IDs in branch names, commits and PR metadata, not in source, tests or guides. Never publish Linear URLs.
 
 ### Versioning
 

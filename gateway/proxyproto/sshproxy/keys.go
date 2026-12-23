@@ -2,11 +2,16 @@ package sshproxy
 
 import (
 	"crypto/ed25519"
+	"crypto/rsa"
 	"encoding/pem"
 	"fmt"
 
 	"golang.org/x/crypto/ssh"
 )
+
+// minRSAHostKeyBits is the smallest RSA host key the proxy accepts. Go refuses
+// to sign with RSA keys under 1024 bits, and FIPS 186-5 requires 2048.
+const minRSAHostKeyBits = 2048
 
 func EncodePrivateKeyToOpenSSH(privateKey ed25519.PrivateKey) ([]byte, error) {
 	block, err := ssh.MarshalPrivateKey(privateKey, "")
@@ -17,14 +22,13 @@ func EncodePrivateKeyToOpenSSH(privateKey ed25519.PrivateKey) ([]byte, error) {
 	return pem.EncodeToMemory(block), nil
 }
 
-func decodeOpenSSHPrivateKey(pemBytes []byte) (ed25519.PrivateKey, error) {
+func decodeOpenSSHPrivateKey(pemBytes []byte) (any, error) {
 	privateKey, err := ssh.ParseRawPrivateKey(pemBytes)
 	if err != nil {
 		return nil, err
 	}
-	ed25519Key, ok := privateKey.(*ed25519.PrivateKey)
-	if !ok {
-		return nil, fmt.Errorf("key is not Ed25519, found=%T", privateKey)
+	if key, ok := privateKey.(*rsa.PrivateKey); ok && key.N.BitLen() < minRSAHostKeyBits {
+		return nil, fmt.Errorf("RSA key has %d bits, the minimum is %d", key.N.BitLen(), minRSAHostKeyBits)
 	}
-	return *ed25519Key, nil
+	return privateKey, nil
 }

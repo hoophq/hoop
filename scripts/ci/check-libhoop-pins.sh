@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# Fail when a go.mod or go.work pins github.com/hoophq/libhoop to a commit
-# that is not on libhoop main (ENG-821).
-#
-# A pseudo-version names a commit, not a ref. A commit that only lives on a
-# libhoop PR branch becomes unfetchable when that branch is squash-merged and
-# deleted: every module in go.work then fails with "unknown revision", and so
-# does every build of each release that carries the pin. ENG-768 did this on
-# 2026-10-21. A commit on main stays fetchable.
+# Pin libhoop commits on main. A squash merge can make PR-only commits
+# unfetchable, breaking every release that uses the pseudo-version.
 #
 # A tagged version is accepted when the tag exists. A replace is accepted only
 # when it points at github.com/hoophq/libhoop itself with a version: a local

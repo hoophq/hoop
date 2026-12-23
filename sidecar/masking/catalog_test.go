@@ -94,9 +94,7 @@ func TestTemplatesRunOnEveryLane(t *testing.T) {
 	}
 }
 
-// TestDefaults pins the approved default (journeys/sidecar-default-data-masking.md,
-// DES-268): every decoding protocol gets one. SSH gets none: its masking
-// refuses uploads and large transfers, so an admin opts in with a rule.
+// SSH masking can refuse uploads and large transfers, so it requires explicit opt-in.
 func TestDefaults(t *testing.T) {
 	want := map[string]string{
 		"postgres":   "hoop-default",

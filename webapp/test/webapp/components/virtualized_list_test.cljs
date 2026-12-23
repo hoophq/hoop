@@ -1,6 +1,6 @@
 (ns webapp.components.virtualized-list-test
   "Above Chrome's layout clamp the scroll range maps onto the row range, so
-  the last row stays reachable (SUP-278)."
+  the last row stays reachable."
   (:require
    [cljs.test :refer-macros [deftest is]]
    [webapp.components.virtualized-list :as vlist]))

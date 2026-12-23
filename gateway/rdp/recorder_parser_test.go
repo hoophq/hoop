@@ -10,7 +10,7 @@ import (
 // TestRecorderDegradedNilParserPaths covers the recorder's degraded mode: when
 // per-session parser creation fails, the recorder must keep working with a nil
 // parser — RecordOutput and Close must be safe no-ops for bitmap parsing, never
-// a panic (DEP-47 hardening).
+// a panic.
 func TestRecorderDegradedNilParserPaths(t *testing.T) {
 	r := &RDPSessionRecorder{
 		sessionID: "test-nil-parser",
@@ -108,10 +108,6 @@ func TestRecorderPipelineExtractsBitmapsFromWire(t *testing.T) {
 	}
 }
 
-// TestRecorderOwnsIsolatedParserInstances ensures every recorder gets its own
-// parser instance (never a shared one) and that concurrent recorders parse
-// their own streams correctly under -race — the DEP-47 crash was recorders
-// sharing one WASM instance across sessions.
 func TestRecorderOwnsIsolatedParserInstances(t *testing.T) {
 	const recorders = 4
 	made := make([]*RDPSessionRecorder, recorders)

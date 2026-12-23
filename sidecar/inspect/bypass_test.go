@@ -346,11 +346,6 @@ select t.* from table_privileges t`
 	}
 }
 
-// A rule that fences reads of salaries refuses every select of it, whatever
-// its columns are called and wherever it stands in a FROM list. A column or
-// alias spelling update, into or another relation introducer took the FROM
-// after it for the relation, and an aliased item ended the FROM list, so the
-// select passed while `SELECT s.amount FROM salaries s` was refused (ENG-859).
 func TestReadFenceRefusesSelectsOfKeywordColumns(t *testing.T) {
 	fence, err := policy.NewRules([]policy.Rule{{
 		Name: "salaries-is-hidden", Type: policy.MatchTable, Tables: []string{"salaries"},
@@ -404,15 +399,7 @@ func TestReadFenceRefusesSelectsOfKeywordColumns(t *testing.T) {
 	}
 }
 
-// A read-only lane is one operation rule naming every write, the rule the
-// GCP Marketplace read-only preset and the agents-cli template ship. These
-// statements got past it and changed the database (ENG-803): the EXPLAIN
-// forms ran their DELETE and were audited as an allowed select, and
-// SELECT ... INTO created its table the same way, in parentheses as an
-// allowed unknown. ANALYSE ran, while the rule refuses ANALYZE as other.
-//
-// The plans stay allowed. EXPLAIN without ANALYZE, or with ANALYZE false,
-// runs nothing, and a quoted FORMAT value is not the ANALYZE option.
+// EXPLAIN ANALYZE runs the statement. EXPLAIN alone or with ANALYZE false does not.
 func TestReadOnlyRuleRefusesWritesBehindExplainAndSelectInto(t *testing.T) {
 	readOnly := rulesFor(t, "read-only",
 		inspect.OpInsert, inspect.OpUpdate, inspect.OpDelete, inspect.OpCreate,

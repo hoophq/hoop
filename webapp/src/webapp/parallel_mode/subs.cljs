@@ -57,7 +57,7 @@
 
 ;; The role the host page has open, which the modal pre-selects. Read straight
 ;; from app-db and not looked up in the fetched page, so the badge is right even
-;; when the role sorts past the first 50 rows. EVL-244.
+;; when the role sorts past the first 50 rows.
 (rf/reg-sub
  :parallel-mode/host-connection
  (fn [db _]

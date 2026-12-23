@@ -310,20 +310,44 @@ func sandboxPushRuleMatches(got, want types.NetworkPolicyRule) bool {
 	eps := func(r types.NetworkPolicyRule) []string {
 		var out []string
 		for _, ep := range r.Endpoints {
-			if len(ep.AllowedIPs) != 0 || len(ep.DenyRules) != 0 {
+			if !onlySandboxEndpointFields(ep) {
 				return []string{"unexpected"}
 			}
+			endpoint := fmt.Sprintf("%s:%d%s/%s %d", ep.Host, ep.Port, ep.Path, ep.Protocol, ep.GraphqlMaxBodyBytes)
+			out = append(out, endpoint)
 			for _, rule := range ep.Rules {
-				if rule.Allow == nil {
+				a := rule.Allow
+				if a == nil || a.Command != "" || len(a.Query) != 0 || len(a.Params) != 0 {
 					return []string{"unexpected"}
 				}
-				out = append(out, fmt.Sprintf("%s:%d/%s %s %s", ep.Host, ep.Port, ep.Protocol, rule.Allow.Method, rule.Allow.Path))
+				fields := slices.Clone(a.Fields)
+				slices.Sort(fields)
+				out = append(out, fmt.Sprintf("%s %q %q %q %q %q", endpoint, a.Method, a.Path, a.OperationType, a.OperationName, fields))
+			}
+			for _, d := range ep.DenyRules {
+				if d.Command != "" || d.OperationType != "" || d.OperationName != "" || len(d.Fields) != 0 || len(d.Query) != 0 || len(d.Params) != 0 {
+					return []string{"unexpected"}
+				}
+				out = append(out, fmt.Sprintf("%s deny %q %q", endpoint, d.Method, d.Path))
 			}
 		}
 		slices.Sort(out)
 		return out
 	}
 	return slices.Equal(bins(got), bins(want)) && slices.Equal(eps(got), eps(want))
+}
+
+// onlySandboxEndpointFields says whether ep enforces its rules and sets no
+// field that sandboxPushRuleMatches does not compare.
+func onlySandboxEndpointFields(ep types.PolicyNetworkEndpoint) bool {
+	if ep.Enforcement != types.NetworkEnforcementModeEnforce || (len(ep.Ports) != 0 && !slices.Equal(ep.Ports, []uint32{ep.Port})) ||
+		len(ep.AllowedIPs) != 0 || len(ep.GraphqlPersistedQueries) != 0 {
+		return false
+	}
+	ep.Host, ep.Port, ep.Path, ep.Protocol, ep.GraphqlMaxBodyBytes, ep.Rules, ep.DenyRules = "", 0, "", "", 0, nil, nil
+	ep.Enforcement, ep.Ports, ep.AllowedIPs, ep.GraphqlPersistedQueries = 0, nil, nil, nil
+	ep.ProviderCredentialed = false // OpenShell sets it in the effective policy.
+	return reflect.ValueOf(ep).IsZero()
 }
 
 func isExpectedSidecarListenerRule(rule types.NetworkPolicyRule, route sandboxListenerRoute) bool {
