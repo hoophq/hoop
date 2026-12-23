@@ -8,7 +8,7 @@ import Button from '@/components/Button'
 import List from '@/components/List'
 import { useDataMaskingStore } from '@/pages/Features/DataMasking/store'
 import { useGuardrailsStore } from '@/pages/Guardrails/store'
-import { missingLinks, rulesLookup } from '../ruleLookup'
+import { boundRulesKey, missingLinks, rulesLookup } from '../ruleLookup'
 
 const KIND_LABELS = {
   guardrail: 'Guardrail',
@@ -19,8 +19,9 @@ const KIND_LABELS = {
 // The guardrail and masking rules by name, for their ids and their catalog
 // flag: a binding carries only the rule's name. The analyzer page is
 // addressed by name, so it needs no lookup. The rule stores own the lists,
-// their loading and their errors.
-function useRulesByName() {
+// their loading and their errors. The lists are read again when the bound
+// rules change: a save can bind a rule it created.
+function useRulesByName(bound) {
   const guardrails = useGuardrailsStore((s) => s.list)
   const guardrailsStatus = useGuardrailsStore((s) => s.listStatus)
   const fetchGuardrails = useGuardrailsStore((s) => s.fetchList)
@@ -28,13 +29,20 @@ function useRulesByName() {
   const masksStatus = useDataMaskingStore((s) => s.listStatus)
   const fetchMasks = useDataMaskingStore((s) => s.fetchList)
 
+  const boundKey = boundRulesKey(bound)
+
   useEffect(() => {
     fetchGuardrails()
     fetchMasks()
-  }, [fetchGuardrails, fetchMasks])
+  }, [boundKey, fetchGuardrails, fetchMasks])
 
-  const rules = useMemo(() => rulesLookup(guardrails, masks), [guardrails, masks])
-  const failed = { guardrail: guardrailsStatus === 'error', datamasking: masksStatus === 'error' }
+  const guardrailsFailed = guardrailsStatus === 'error'
+  const masksFailed = masksStatus === 'error'
+  const failed = useMemo(
+    () => ({ guardrail: guardrailsFailed, datamasking: masksFailed }),
+    [guardrailsFailed, masksFailed],
+  )
+  const rules = useMemo(() => rulesLookup(guardrails, masks, failed), [guardrails, masks, failed])
   const retry = useCallback(() => {
     if (guardrailsStatus === 'error') fetchGuardrails()
     if (masksStatus === 'error') fetchMasks()
@@ -56,8 +64,8 @@ function rulePath(kind, name, rules) {
  * the page that edits it.
  */
 export default function YamlBoundRules({ sidecar }) {
-  const { rules, failed, retry } = useRulesByName()
   const bound = sidecar.bound_rules ?? []
+  const { rules, failed, retry } = useRulesByName(bound)
   const listeners = (sidecar.configuration?.listeners ?? []).map((l) => l.name).filter(Boolean)
   const missing = missingLinks(failed, bound)
 

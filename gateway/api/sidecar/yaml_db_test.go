@@ -399,6 +399,7 @@ func TestLimitYAMLBody(t *testing.T) {
 		for _, body := range []string{
 			`{"yaml":"license: SIGNED","x":1e400}`,
 			`{"yaml":"license: SIGNED","revision":1e400}`,
+			`{"yaml":"license: SIGNED","note":"a\u0000b"}`,
 		} {
 			assert.Equal(t, http.StatusBadRequest, post([]byte(body), chunked), "a body the audit cannot decode: "+body)
 			assert.Nil(t, read)
@@ -426,6 +427,11 @@ func TestAYAMLTextWithASecondDocumentIsRefused(t *testing.T) {
 	assert.Contains(t, checkProblems(t, sc.ID, yamlLane+"---\nlisteners: [\n")[0], fmt.Sprintf("line %d:", lines+2),
 		"a later document's error names its line in the whole text, so the editor marks that line")
 	assert.Empty(t, checkProblems(t, sc.ID, yamlLane+"---\n"), "an empty document at the end")
+
+	nul := strings.Replace(yamlLane, "name: appdb", `name: "app\0db"`, 1)
+	assert.Equal(t, []string{errNULCharacter.Error()}, checkProblems(t, sc.ID, nul), "PostgreSQL stores no NUL in JSON")
+	w := callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: nul, Revision: "r"})
+	assert.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 	assert.Empty(t, checkProblems(t, sc.ID, "---\n"+yamlLane), "a \"---\" that starts the only document")
 }
 

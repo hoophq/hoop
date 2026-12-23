@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { problemsOf, routeMissing, saveRefusal, textAfterSave } from '@/pages/Sidecars/useYamlEditor'
-import { missingLinks, rulesLookup } from '@/pages/Sidecars/ruleLookup'
+import { boundRulesKey, missingLinks, rulesLookup } from '@/pages/Sidecars/ruleLookup'
 import { downloadNote } from '@/pages/Sidecars/yamlDownload'
 
 // The service module reads the session at import; these functions never call it.
@@ -103,6 +103,36 @@ describe('rulesLookup', () => {
     const rules = rulesLookup(undefined, [])
     expect(rules.guardrail.size).toBe(0)
     expect(rules.datamasking.size).toBe(0)
+  })
+
+  it('links nothing from a list whose last read failed, as the alert says', () => {
+    const rules = rulesLookup([{ name: 'g', id: '1' }], [{ name: 'm', id: '2' }], { guardrail: true })
+    expect(rules.guardrail.size).toBe(0)
+    expect(rules.datamasking.get('m').id).toBe('2')
+  })
+})
+
+describe('boundRulesKey', () => {
+  it('changes when a save binds a new rule, so the lists are read again', () => {
+    const before = boundRulesKey([])
+    const after = boundRulesKey([
+      { kind: 'datamasking', rule_name: 'hoop-default' },
+      { kind: 'guardrail', rule_name: 'sql-block-destructive-ddl' },
+    ])
+    expect(after).not.toBe(before)
+  })
+
+  it('ignores order and analyzer rules, which need no lookup', () => {
+    const a = boundRulesKey([
+      { kind: 'guardrail', rule_name: 'g' },
+      { kind: 'datamasking', rule_name: 'm' },
+    ])
+    const b = boundRulesKey([
+      { kind: 'analyzer', rule_name: 'a' },
+      { kind: 'datamasking', rule_name: 'm' },
+      { kind: 'guardrail', rule_name: 'g' },
+    ])
+    expect(a).toBe(b)
   })
 })
 

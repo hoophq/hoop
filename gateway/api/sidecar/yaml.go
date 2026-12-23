@@ -138,6 +138,12 @@ func LimitYAMLBody(c *gin.Context) {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"message": "the request body does not decode: " + err.Error()})
 			return
 		}
+		// PostgreSQL stores no NUL in JSON, so the audit row of such a body
+		// is lost.
+		if holdsNUL(audited) {
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"message": "the request body holds a NUL character, which Hoop cannot store"})
+			return
+		}
 	}
 	if len(probe.YAML) > maxYAMLText {
 		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"message": yamlTooLarge})
@@ -179,6 +185,10 @@ func bindYAML(c *gin.Context, req any, text func() string) bool {
 var errMoreThanOneDocument = errors.New(`the text holds more than one YAML document (a "---" line starts each one); ` +
 	`Hoop keeps one configuration, so keep only the first document`)
 
+// errNULCharacter refuses a NUL character in the configuration: PostgreSQL
+// does not store one in JSON, so the check and the save would answer 500.
+var errNULCharacter = errors.New(`the text holds a NUL character (a "\0" escape or a zero byte); Hoop cannot store it, so remove it`)
+
 // decodeYAML converts the editor's text into the document a PUT decodes.
 func decodeYAML(text string) (daemon.Config, error) {
 	raw, err := sidecaryaml.ToJSON([]byte(text))
@@ -188,7 +198,36 @@ func decodeYAML(text string) (daemon.Config, error) {
 	if err := oneDocument(text); err != nil {
 		return daemon.Config{}, err
 	}
+	var decoded any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return daemon.Config{}, err
+	}
+	if holdsNUL(decoded) {
+		return daemon.Config{}, errNULCharacter
+	}
 	return decodeDocument(raw)
+}
+
+// holdsNUL reports whether a decoded JSON value holds a NUL in a key or a
+// string.
+func holdsNUL(v any) bool {
+	switch v := v.(type) {
+	case string:
+		return strings.IndexByte(v, 0) >= 0
+	case map[string]any:
+		for k, item := range v {
+			if strings.IndexByte(k, 0) >= 0 || holdsNUL(item) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if holdsNUL(item) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // oneDocument refuses a text that holds a document after the first one, or
