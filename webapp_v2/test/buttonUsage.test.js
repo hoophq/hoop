@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { BUTTON_SIZES, BUTTON_SPACING, BUTTON_VARIANTS } from '@/components/Button/variants'
 import { theme } from '@/theme'
 
-// The button set is seven variants (plus `field`), two sizes and two shapes
+// The button set is eight variants (plus `field`), two sizes and two shapes
 // (components/Button). The wrapper throws on anything else at render time;
 // this test finds it before that, in every <Button> the app and the
 // design-system pages write.

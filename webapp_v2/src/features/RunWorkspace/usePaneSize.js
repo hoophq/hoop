@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 // The CLJS runner stores its pane sizes as "first,second" in px (allotment).
 function readSize(key, index, fallback) {
+  if (!key) return fallback
   try {
     const value = Number.parseInt((localStorage.getItem(key) || '').split(',')[index], 10)
     return Number.isFinite(value) && value > 0 ? value : fallback
@@ -19,8 +20,9 @@ export function clampPane(size, { min, max, room }) {
   return Math.min(Math.max(size, Math.min(min, hi)), hi)
 }
 
-// A pane resized by dragging a handle. axis 'x' grows to the right, 'y' grows
-// upward (the output pane sits at the bottom).
+// A pane resized by dragging a handle; with no storageKey the size lasts for
+// this page only. axis 'x' grows to the right, 'y' grows upward (the output
+// pane sits at the bottom).
 export function usePaneSize({ storageKey, index, fallback, min, max, axis }) {
   const [size, setSize] = useState(() => Math.min(Math.max(readSize(storageKey, index, fallback), min), max))
   const drag = useRef(null)
@@ -46,6 +48,7 @@ export function usePaneSize({ storageKey, index, fallback, min, max, axis }) {
 
   const save = useCallback(
     (value, total) => {
+      if (!storageKey) return
       const other = Math.max(total - value, 0)
       try {
         localStorage.setItem(storageKey, index === 0 ? `${value},${other}` : `${other},${value}`)

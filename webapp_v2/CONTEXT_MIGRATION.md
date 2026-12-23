@@ -54,6 +54,7 @@ Keep these deep links and compatibility rules when migrating callers:
 - `/sessions`, `/sessions/:id`, `/sessions/filtered` and `/workflows/:correlationId` fall back to CLJS when `experimental.sessions_react` is off.
 - `/resources/new?type=<catalog id>` uses `REACT_SETUP_SUBTYPES` in `pages/Resources/Setup/catalog.js`. Keep the MCP OAuth return (`?mcp_oauth=`) stable. Add-role falls back to metadata or no credentials.
 - `/runbooks` uses the CLJS runner by default. Enable `experimental.new_runbooks_runner` for the React runner and Parallel Mode, which open React session details.
+- `/client` uses the CLJS Web Terminal by default. Enable `experimental.new_web_terminal` for the React one; it shares `features/RunWorkspace` with the runner.
 - `/features/runbooks/setup?tab=configurations` comes from the CLJS runner. Never prefill a saved Git secret or role credential.
 - Access Control edits use `?group=<name>`; Access Request and analyzer edits put the rule name in the path. Analyzer `?tab=configure` opens provider settings; `?template=<name>&connections=<names-csv>` takes names, not Guardrails IDs.
 - `/integrations/authentication` is a React page for self-hosted admins. It covers local, OIDC and SAML sign-in, roles and the service API key. Keep the CLJS panel and bidi entry for rollback.
@@ -76,7 +77,7 @@ Keep these deep links and compatibility rules when migrating callers:
 ```
 /sessions, /sessions/filtered, /sessions/:id, /workflows/:correlation-id (only with experimental.sessions_react off)
 /provisioning
-/client (SQL editor)
+/client (Web Terminal, with experimental.new_web_terminal off)
 /runbooks (runner, with experimental.new_runbooks_runner off)
 ```
 

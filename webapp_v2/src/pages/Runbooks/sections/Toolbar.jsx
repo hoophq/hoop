@@ -7,7 +7,7 @@ import TextInput from '@/components/TextInput'
 import Tooltip from '@/components/Tooltip'
 import { ParallelModeButton, SOURCES } from '@/features/ParallelMode'
 import { RUNBOOK_FORM_ID } from './RunbookForm'
-import classes from '../Runbooks.module.css'
+import classes from '@/features/RunWorkspace/RunWorkspace.module.css'
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
 const RUN_SHORTCUT = isMac ? 'cmd + Enter' : 'ctrl + Enter'

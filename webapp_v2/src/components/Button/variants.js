@@ -8,6 +8,7 @@ export const BUTTON_VARIANTS = {
   'outline-gray': { variant: 'outline-gray' },
   danger: { variant: 'filled', color: 'red' },
   'danger-light': { variant: 'light', color: 'red' },
+  'warning-light': { variant: 'light', color: 'amber' },
   field: { variant: 'field' },
 }
 

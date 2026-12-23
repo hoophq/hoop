@@ -26,6 +26,7 @@ const VARIANT_USES = {
   },
   danger: { label: 'Danger', use: 'A destructive action that cannot be undone.', text: 'Delete' },
   'danger-light': { label: 'Danger light', use: 'A softer destructive action: remove, revoke.', text: 'Remove' },
+  'warning-light': { label: 'Warning light', use: 'The action in a warning that clears it: connect, authorize.', text: 'Connect' },
 };
 
 // `field` is the filter trigger beside a field, not a look of its own.

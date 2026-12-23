@@ -13,7 +13,7 @@ To see every component and token as it renders, run `npm run design`
 
 ## Button
 
-Seven variants, two sizes, two shapes (`src/components/Button`). A call site
+Eight variants, two sizes, two shapes (`src/components/Button`). A call site
 names a variant, never a Mantine variant, a `color` or a `radius`: the wrapper
 throws on anything else, and `test/buttonUsage.test.js` finds it first.
 
@@ -26,6 +26,7 @@ throws on anything else, and `test/buttonUsage.test.js` finds it first.
 | `outline-gray` | A neutral action beside indigo ones: white, with a gray edge and label. |
 | `danger` | A destructive action that cannot be undone. |
 | `danger-light` | A softer destructive action: remove, revoke. |
+| `warning-light` | The action in a warning that clears it: connect, authorize ("Connect Google account"). |
 | `field` | Not a look: the filter trigger beside a field (`ValueFilter`, `FilterPopover`). |
 
 - **Square is the main button.** Pass no shape prop.
@@ -1320,6 +1321,11 @@ Non-obvious notes only:
   `start({ ...batch, send })`, where `send(role, { batchId, signal })` posts one
   request and resolves to the gateway reply. `isParallelActive(state)` is true
   from two roles. Resets on logout.
+- `features/RunWorkspace` — the parts the Runbooks runner and the Web Terminal
+  share: `OutputPanel`, `MetadataPanel`, `RolePicker` (`isValid` picks the
+  roles), `RequiredMetadataModal`, the analyzer and requirements overlays,
+  `usePaneSize` (no `storageKey` keeps the size for the page only) and
+  `useDarkMode`. Each page keeps its own store and passes the state in.
 - `useActivationStore` (`features/ActivationJourney`) — the activation banner
   above a run's output, ported from the CLJS terminal banner. A host page
   renders `<TerminalBanner connection subtype executed>` and calls `advance()`

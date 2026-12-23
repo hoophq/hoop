@@ -36,6 +36,7 @@
 
 .copy {
   position: absolute;
+  color: var(--hoop-terminal-text);
   top: var(--mantine-spacing-xsAlt);
   right: var(--mantine-spacing-md);
   z-index: 1;

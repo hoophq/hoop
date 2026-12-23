@@ -176,6 +176,14 @@ export function canRunRunbooks(connection) {
   return connection.access_mode_runbooks === 'enabled'
 }
 
+// The roles the Web Terminal picker lists. Mirrors the CLJS connection dialog.
+export function canRunInTerminal(connection) {
+  if (!connection) return false
+  const { subtype } = connection
+  if (NON_RUNBOOK_SUBTYPES.has(subtype) || HTTP_PROXY_SUBTYPES.has(subtype)) return false
+  return connection.access_mode_exec === 'enabled'
+}
+
 // Whether a role offers any way in. Mirrors can-connect? in
 // webapp/src/webapp/resources/helpers.cljs.
 export function canConnect(connection) {

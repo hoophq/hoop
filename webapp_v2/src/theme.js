@@ -1,5 +1,5 @@
 import { createTheme, defaultCssVariablesResolver, Menu, Popover, rem } from '@mantine/core';
-import { SpotlightTheme } from '@/components/Spotlight/theme';
+import { SpotlightTheme, SpotlightRootTheme, SpotlightSearchTheme, SpotlightActionsListTheme } from '@/components/Spotlight/theme';
 import { AppShellTheme } from '@/components/AppShell/theme';
 import { BadgeTheme } from '@/components/Badge/theme';
 import { PillTheme } from '@/components/Pill/theme';
@@ -514,6 +514,11 @@ export const DARK_TOKENS = {
     value: 'var(--mantine-color-indigo-2)',
     note: 'Indigo text of a tinted button in a dark scope.',
   },
+  '--mantine-color-amber-light-color': {
+    group: 'text',
+    value: 'var(--mantine-color-amber-4)',
+    note: 'Amber text and icons in a dark scope (7:1 on the raised surface); Mantine draws amber-0, near white.',
+  },
   '--hoop-on-tint-red': {
     group: 'text',
     value: 'var(--mantine-color-red-2)',
@@ -846,6 +851,9 @@ export const theme = createTheme({
 
   components: {
     Spotlight: SpotlightTheme,
+    SpotlightRoot: SpotlightRootTheme,
+    SpotlightSearch: SpotlightSearchTheme,
+    SpotlightActionsList: SpotlightActionsListTheme,
     // A menu floats over the page, like a combobox dropdown
     // (components/Input/theme.js): it keeps the same shadow.
     Menu: Menu.extend({ defaultProps: { shadow: 'float' } }),

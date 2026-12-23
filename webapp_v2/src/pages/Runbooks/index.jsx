@@ -11,33 +11,32 @@ import {
   isParallelActive,
   useParallelModeStore,
 } from '@/features/ParallelMode'
+import {
+  AnalyzerBlocked,
+  AnalyzerThinking,
+  CalloutStack,
+  MetadataPanel,
+  OTHER_MIN,
+  OutputPanel,
+  RequiredMetadataModal,
+  RequirementsCallout,
+  RolePicker,
+  usePaneSize,
+} from '@/features/RunWorkspace'
+import { roleKind } from '@/features/RunWorkspace/helpers'
+import classes from '@/features/RunWorkspace/RunWorkspace.module.css'
+import { useDarkMode } from '@/features/RunWorkspace/useDarkMode'
 import FullBleed from '@/layout/FullBleed'
 import { useSessionDetailsStore } from '@/stores/useSessionDetailsStore'
-import { findRunbook, roleKind } from './helpers'
+import { canRunRunbooks } from '@/utils/connectionPolicy'
+import { findRunbook } from './helpers'
 import { useRunbooksRunnerStore } from './store'
-import { OTHER_MIN, usePaneSize } from './usePaneSize'
 import { useRunFlow } from './useRunFlow'
 import Library from './sections/Library'
-import MetadataPanel from './sections/MetadataPanel'
-import OutputPanel from './sections/OutputPanel'
-import { AnalyzerBlocked, AnalyzerThinking, RequirementsCallout } from './sections/Overlays'
-import RequiredMetadataModal from './sections/RequiredMetadataModal'
-import RolePicker from './sections/RolePicker'
 import RunbookForm, { NoRunbook, RUNBOOK_FORM_ID } from './sections/RunbookForm'
 import Toolbar from './sections/Toolbar'
-import classes from './Runbooks.module.css'
 
-// Shared with the CLJS runner and Web Terminal.
-const DARK_KEY = 'dark-mode'
 const COLLAPSED_WIDTH = 64
-
-const readDark = () => {
-  try {
-    return localStorage.getItem(DARK_KEY) === 'true'
-  } catch {
-    return false
-  }
-}
 
 // A name the library does not hold opens with no params, as in CLJS.
 function useRunbookFromUrl() {
@@ -60,6 +59,24 @@ function useRunbookFromUrl() {
   }, [name, repository, list, openRunbook])
 }
 
+function RunbooksMetadata() {
+  const rows = useRunbooksRunnerStore((s) => s.metadataRows)
+  const draft = useRunbooksRunnerStore((s) => s.metadataDraft)
+  const keep = useRunbooksRunnerStore((s) => s.keepMetadata)
+  const store = useRunbooksRunnerStore.getState()
+  return (
+    <MetadataPanel
+      rows={rows}
+      draft={draft}
+      keep={keep}
+      onRowChange={store.setMetadataRow}
+      onDraftChange={store.setMetadataDraft}
+      onAdd={store.addMetadata}
+      onToggleKeep={store.toggleKeepMetadata}
+    />
+  )
+}
+
 function Runner() {
   const [, setSearchParams] = useSearchParams()
   const role = useRunbooksRunnerStore((s) => s.role)
@@ -76,7 +93,7 @@ function Runner() {
   const [picking, setPicking] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [metadataOpen, setMetadataOpen] = useState(false)
-  const [dark, setDark] = useState(readDark)
+  const [dark, toggleDark] = useDarkMode()
   const library = usePaneSize({ storageKey: 'runbook-x-panel-sizes', index: 0, fallback: 270, min: 270, max: 1000, axis: 'x' })
   const output = usePaneSize({ storageKey: 'runbook-y-panel-sizes', index: 1, fallback: 210, min: 96, max: 900, axis: 'y' })
 
@@ -111,23 +128,12 @@ function Runner() {
     const id = exec.data?.session_id
     if (id) useSessionDetailsStore.getState().open(id, { prefill: { verb: 'exec' } })
   }
-  const toggleDark = () => {
-    setDark((d) => {
-      try {
-        localStorage.setItem(DARK_KEY, String(!d))
-      } catch {
-        // storage off: the theme lasts for this page only
-      }
-      return !d
-    })
-  }
-
   const blocked = exec.data?.ai_analysis?.action === 'block_execution' ? exec.data.ai_analysis : null
-  const showCallout = Boolean(role && !calloutDismissed && role.mandatory_metadata_fields?.length)
+  const showCallout = Boolean(role && !parallel && !calloutDismissed && role.mandatory_metadata_fields?.length)
 
   return (
     <FullBleed>
-      <DarkScope dark={dark} h="100%" className={classes.runner}>
+      <DarkScope dark={dark} h="100%" className={classes.workspace}>
         <Toolbar
           role={role}
           onPickRole={() => setPicking(true)}
@@ -153,7 +159,11 @@ function Runner() {
               ) : (
                 <NoRunbook />
               )}
-              {showCallout && <RequirementsCallout onDismiss={useRunbooksRunnerStore.getState().dismissCallout} />}
+              {showCallout && (
+                <CalloutStack>
+                  <RequirementsCallout onDismiss={useRunbooksRunnerStore.getState().dismissCallout} />
+                </CalloutStack>
+              )}
               {roleHasRule && exec.status === 'loading' && <AnalyzerThinking />}
               {blocked && (
                 <AnalyzerBlocked key={exec.data.session_id} title={blocked.title} explanation={blocked.explanation} />
@@ -161,18 +171,18 @@ function Runner() {
             </Box>
             <Box className={classes.handleY} aria-label="Resize output" {...output.handleProps} />
             <Box h={output.size} className={classes.pane}>
-              <OutputPanel role={role} subtype={roleKind(role)} parallel={parallel} dark={dark} onDetails={openDetails} />
+              <OutputPanel exec={exec} role={role} subtype={roleKind(role)} parallel={parallel} dark={dark} onDetails={openDetails} />
             </Box>
           </Stack>
           {metadataOpen && (
             <Box w={300} className={classes.pane}>
-              <MetadataPanel />
+              <RunbooksMetadata />
             </Box>
           )}
         </Group>
       </DarkScope>
 
-      <RolePicker opened={picking} onClose={() => setPicking(false)} selectedName={role?.name} onSelect={pickRole} />
+      <RolePicker opened={picking} onClose={() => setPicking(false)} selectedName={role?.name} onSelect={pickRole} isValid={canRunRunbooks} />
       <RequiredMetadataModal {...flow.metadata} />
       <JiraPromptGate {...flow.jira} />
       <SelectionModal />

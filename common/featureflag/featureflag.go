@@ -225,6 +225,13 @@ var catalog = map[string]Flag{
 		Stability:   StabilityExperimental,
 		Components:  []Component{ComponentGateway},
 	},
+	"experimental.new_web_terminal": {
+		Name:        "experimental.new_web_terminal",
+		Description: "Show the Web Terminal in the new web app. It runs scripts on a resource role or on many at once with Parallel Mode, browses the database schema and opens the session details in the new web app. When off, the previous Web Terminal shows.",
+		Default:     false,
+		Stability:   StabilityExperimental,
+		Components:  []Component{ComponentGateway},
+	},
 	FlagCLIContexts: {
 		Name:        FlagCLIContexts,
 		Description: "Let the hoop CLI switch between saved installations with `hoop context use`. Each context keeps its own URL and login, and switching syncs the CLI version with that gateway. When off, `hoop context use` refuses a context logged in to this organization.",
