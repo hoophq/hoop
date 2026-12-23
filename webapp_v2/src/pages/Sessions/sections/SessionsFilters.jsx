@@ -1,6 +1,7 @@
-import { useState } from 'react'
-import { Group } from '@mantine/core'
-import { Blocks, Calendar, CheckCheck, CircleDot, Rotate3d, Search, Ticket, User } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { Group, Popover, Stack } from '@mantine/core'
+import { Blocks, Calendar, CheckCheck, CircleDot, Hash, Rotate3d, Search, Ticket, User, Workflow } from 'lucide-react'
 import AsyncValueFilter from '@/components/AsyncValueFilter'
 import Button from '@/components/Button'
 import DateRangeFilter from '@/components/DateRangeFilter'
@@ -8,7 +9,88 @@ import TextInput from '@/components/TextInput'
 import ValueFilter from '@/components/ValueFilter'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
 import { showSnackbar } from '@/utils/snackbar'
-import { dayToIso, inputTooLong, isLiveFilter, isoToDay } from '../helpers'
+import { dayToIso, inputTooLong, isLiveFilter, isoToDay, workflowPath } from '../helpers'
+
+const ID_SEARCH_DELAY_MS = 500
+
+function IdSearchField({ onSearch }) {
+  const [draft, setDraft] = useState('')
+  const timer = useRef(null)
+  const stop = () => {
+    clearTimeout(timer.current)
+    timer.current = null
+  }
+  useEffect(() => stop, [])
+
+  return (
+    <TextInput
+      placeholder="Session IDs, comma separated"
+      aria-label="Search Sessions by ID"
+      leftSection={<Hash size={16} />}
+      w={280}
+      value={draft}
+      onChange={(e) => {
+        const value = e.currentTarget.value
+        setDraft(value)
+        stop()
+        if (!value.trim()) onSearch('')
+        else timer.current = setTimeout(() => onSearch(value), ID_SEARCH_DELAY_MS)
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter') return
+        stop()
+        onSearch(draft)
+      }}
+    />
+  )
+}
+
+function WorkflowFilter() {
+  const navigate = useNavigate()
+  const [opened, setOpened] = useState(false)
+  const [draft, setDraft] = useState('')
+  const id = draft.trim()
+  const open = () => {
+    if (!id) return
+    setOpened(false)
+    navigate(workflowPath(id))
+  }
+
+  return (
+    <Popover opened={opened} onChange={setOpened} position="bottom-start" width={384} withinPortal>
+      <Popover.Target>
+        <Button
+          variant="field"
+          leftSection={<Workflow size={16} />}
+          onClick={() => {
+            setDraft('')
+            setOpened((value) => !value)
+          }}
+        >
+          Workflow
+        </Button>
+      </Popover.Target>
+      <Popover.Dropdown p="sm">
+        <Stack gap="sm">
+          <TextInput
+            label="Correlation ID"
+            placeholder="agent-run-42"
+            leftSection={<Workflow size={16} />}
+            value={draft}
+            data-autofocus
+            onChange={(e) => setDraft(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') open()
+            }}
+          />
+          <Button disabled={!id} onClick={open}>
+            Open Workflow
+          </Button>
+        </Stack>
+      </Popover.Dropdown>
+    </Popover>
+  )
+}
 
 const TYPES = { Custom: 'custom', Database: 'database', Application: 'application' }
 const APPROVALS = { Pending: 'PENDING', Approved: 'APPROVED', Rejected: 'REJECTED' }
@@ -35,14 +117,16 @@ function SubmitField({ value, onSubmit, ...props }) {
 }
 
 // `filters` is the URL query; `setFilters(patch)` writes it (an empty value removes a key).
+// `onSearchIds(text)` runs the ID search, which is not in the URL.
 // `clear` is the Clear filters button: it wraps with the filters, never off the page.
-export default function SessionsFilters({ filters, setFilters, users, clear }) {
+export default function SessionsFilters({ filters, setFilters, users, onSearchIds, idSearchKey, clear }) {
   const roles = usePaginatedConnections({ pageSize: 50 })
   const live = isLiveFilter(filters)
   const userEmail = users.find((u) => u.id === filters.user)?.email ?? (filters.user ? filters.user : null)
 
   return (
     <Group gap="sm" wrap="wrap">
+      <IdSearchField key={idSearchKey} onSearch={onSearchIds} />
       <SubmitField
         key={`input:${filters.input ?? ''}`}
         placeholder="Search query text, e.g. delete%orders"
@@ -125,6 +209,7 @@ export default function SessionsFilters({ filters, setFilters, users, clear }) {
         value={filters.jira_issue_key}
         onSubmit={(key) => setFilters({ jira_issue_key: key })}
       />
+      <WorkflowFilter />
       {clear}
     </Group>
   )
