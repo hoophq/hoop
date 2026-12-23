@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -369,6 +372,9 @@ func CreateSessionAnalyzerRule(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "another rule with the same connection names already exists"})
 		return
 	}
+	if refuseAttributes(c, orgID, req.Name, req.Attributes, nil) {
+		return
+	}
 
 	rule := &models.AISessionAnalyzerRules{
 		OrgID:           orgID,
@@ -399,6 +405,9 @@ func CreateSessionAnalyzerRule(c *gin.Context) {
 	var holdErr error
 	err = models.DB.Transaction(func(tx *gorm.DB) error {
 		if err := models.CreateAISessionAnalyzerRuleTx(tx, rule); err != nil {
+			return err
+		}
+		if err := saveRuleAttributes(tx, rule, req.Attributes); err != nil {
 			return err
 		}
 		// The rule that says who may release a statement this one holds. In
@@ -515,6 +524,9 @@ func UpdateSessionAnalyzerRule(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "another rule with the same connection names already exists"})
 		return
 	}
+	if refuseAttributes(c, orgID, c.Param("name"), req.Attributes, existing) {
+		return
+	}
 
 	rule := &models.AISessionAnalyzerRules{
 		OrgID:           orgID,
@@ -547,6 +559,9 @@ func UpdateSessionAnalyzerRule(c *gin.Context) {
 	var holdErr error
 	err = models.DB.Transaction(func(tx *gorm.DB) error {
 		if err := models.UpdateAISessionAnalyzerRuleTx(tx, rule); err != nil {
+			return err
+		}
+		if err := saveRuleAttributes(tx, rule, req.Attributes); err != nil {
 			return err
 		}
 		// Present while the rule holds, gone once it stops: switching the hold
@@ -699,6 +714,7 @@ func toSessionAnalyzerRuleResponse(r *models.AISessionAnalyzerRules) openapi.AIS
 		Name:            r.Name,
 		Description:     r.Description,
 		ConnectionNames: r.ConnectionNames,
+		Attributes:      ruleAttributeNames(r),
 		ManagedBy:       r.ManagedBy,
 		CustomPrompt:    r.CustomPrompt,
 		Agentic:         r.Agentic,
@@ -714,6 +730,62 @@ func toSessionAnalyzerRuleResponse(r *models.AISessionAnalyzerRules) openapi.AIS
 		CreatedAt: r.CreatedAt,
 		UpdatedAt: r.UpdatedAt,
 	}
+}
+
+func ruleAttributeNames(r *models.AISessionAnalyzerRules) []string {
+	names := make([]string, 0, len(r.RuleAttributes))
+	for _, ra := range r.RuleAttributes {
+		names = append(names, ra.AttributeName)
+	}
+	return names
+}
+
+// maxAttributeName is the size of the attributes.name column.
+const maxAttributeName = 255
+
+// refuseAttributes answers 400 for an attribute the rule may not take. One that
+// the stored rule already has passes, so a rule that shares an attribute from
+// before this check can still be edited.
+func refuseAttributes(c *gin.Context, orgID uuid.UUID, ruleName string, attributes *[]string, stored *models.AISessionAnalyzerRules) bool {
+	if attributes == nil {
+		return false
+	}
+	var kept []string
+	if stored != nil {
+		kept = ruleAttributeNames(stored)
+	}
+	var added []string
+	for _, name := range *attributes {
+		if strings.TrimSpace(name) == "" || utf8.RuneCountInString(name) > maxAttributeName {
+			c.JSON(http.StatusBadRequest, gin.H{"message": fmt.Sprintf("attributes: a name must have 1 to %d characters", maxAttributeName)})
+			return true
+		}
+		if !slices.Contains(kept, name) {
+			added = append(added, name)
+		}
+	}
+	link, err := models.GetAIAnalyzerRuleByAttributes(models.DB, orgID, added, ruleName)
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		return false
+	case err != nil:
+		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed fetching AI analyzer rules by attributes")
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"message": fmt.Sprintf("the rule %q already uses the attribute %q", link.AnalyzerRuleName, link.AttributeName)})
+	}
+	return true
+}
+
+// saveRuleAttributes stores the attributes of the request, when it names them,
+// and reads the stored ones back into the rule for the response.
+func saveRuleAttributes(tx *gorm.DB, rule *models.AISessionAnalyzerRules, attributes *[]string) error {
+	if attributes != nil {
+		if err := models.UpsertAISessionAnalyzerRuleAttributes(tx, rule.OrgID, rule.Name, *attributes); err != nil {
+			return err
+		}
+	}
+	return tx.Where("org_id = ? AND analyzer_rule_name = ?", rule.OrgID, rule.Name).
+		Order("attribute_name").Find(&rule.RuleAttributes).Error
 }
 
 // GetSessionAnalyzerSystemPrompt

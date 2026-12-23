@@ -463,6 +463,17 @@
             "example": 600,
             "type": "integer"
           },
+          "attributes": {
+            "description": "Attributes this rule applies to",
+            "example": [
+              "production",
+              "pii"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "connection_names": {
             "description": "Connection names this rule applies to",
             "example": [
@@ -562,6 +573,17 @@
             "description": "Seconds an approval lasts from the approval, 60 to 604800. The same rules as pending_ttl_sec",
             "example": 600,
             "type": "integer"
+          },
+          "attributes": {
+            "description": "Attributes this rule applies to: it analyzes every connection that carries one of them.\nA rule that lists a connection in connection_names wins over a rule that matches it by attribute.\nAn attribute that does not exist is created. One that another analyzer rule has is refused.\n\nAbsent keeps the attributes already set, and [] removes all of them.",
+            "example": [
+              "production",
+              "pii"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "connection_names": {
             "description": "Connection names this rule applies to",

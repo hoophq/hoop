@@ -5,6 +5,9 @@ import Alert from '@/components/Alert'
 import { EDIT_PATH as ACCESS_REQUEST_EDIT_PATH } from '../../../AccessRequest/constants'
 import { accessRequestOverlap } from '../../helpers'
 
+// One attribute can reach hundreds of roles.
+const MAX_ROLES = 10
+
 // How the rule reaches the role, so the admin knows what to remove from it.
 function matchReason({ byName, attributes }) {
   const reasons = []
@@ -57,7 +60,7 @@ export default function AccessRequestOverlap({
         the role, or the shared attribute, from the Approval rule.
       </Text>
       <List size="sm" spacing={4}>
-        {overlap.map(({ connectionName, rules }) => (
+        {overlap.slice(0, MAX_ROLES).map(({ connectionName, rules }) => (
           <List.Item key={connectionName}>
             <Text span size="sm" fw={600}>
               {connectionName}
@@ -80,6 +83,9 @@ export default function AccessRequestOverlap({
             ))}
           </List.Item>
         ))}
+        {overlap.length > MAX_ROLES && (
+          <List.Item>{`${overlap.length - MAX_ROLES} more`}</List.Item>
+        )}
       </List>
     </Alert>
   )

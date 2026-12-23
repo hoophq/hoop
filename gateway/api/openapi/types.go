@@ -4490,6 +4490,12 @@ type AISessionAnalyzerRuleRequest struct {
 	Description *string `json:"description" example:"Blocks high-risk SQL commands"`
 	// Connection names this rule applies to
 	ConnectionNames []string `json:"connection_names" binding:"required" example:"pgdemo,mysql-prod"`
+	// Attributes this rule applies to: it analyzes every connection that carries one of them.
+	// A rule that lists a connection in connection_names wins over a rule that matches it by attribute.
+	// An attribute that does not exist is created. One that another analyzer rule has is refused.
+	//
+	// Absent keeps the attributes already set, and [] removes all of them.
+	Attributes *[]string `json:"attributes,omitempty" example:"production,pii"`
 	// Risk evaluation actions per level
 	RiskEvaluation AISessionAnalyzerRiskEvaluation `json:"risk_evaluation" binding:"required"`
 	// Optional extra instructions appended to the default system prompt
@@ -4549,6 +4555,8 @@ type AISessionAnalyzerRule struct {
 	Description *string `json:"description" example:"Blocks high-risk SQL commands"`
 	// Connection names this rule applies to
 	ConnectionNames []string `json:"connection_names" example:"pgdemo,mysql-prod"`
+	// Attributes this rule applies to
+	Attributes []string `json:"attributes" example:"production,pii"`
 	// Risk evaluation actions per level
 	RiskEvaluation AISessionAnalyzerRiskEvaluation `json:"risk_evaluation"`
 	// Optional extra instructions appended to the default system prompt

@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Box, Group, Stack } from '@mantine/core'
-import { Network, Rotate3d } from 'lucide-react'
+import { ListVideo, Network, Rotate3d } from 'lucide-react'
 import AsyncValueFilter from '@/components/AsyncValueFilter'
 import SidecarListenerFilter from '@/components/SidecarListenerFilter'
 import ValueFilter from '@/components/ValueFilter'
@@ -39,12 +39,15 @@ export default function RulesTab({
   const navigate = useNavigate()
 
   const list = useAiSessionAnalyzerStore((s) => s.list)
+  const attributes = useAiSessionAnalyzerStore((s) => s.attributes)
+  const fetchAttributes = useAiSessionAnalyzerStore((s) => s.fetchAttributes)
   const sidecars = useSidecarStore((s) => s.sidecars)
 
   const traffic = useRuleTrafficFilter(RULE_KIND_ANALYZER)
   const { mixed, showAgentFilters, showSidecarFilter, matches } = traffic
 
   const [selectedRole, setSelectedRole] = useState(null)
+  const [selectedAttribute, setSelectedAttribute] = useState(null)
   const [selectedTarget, setSelectedTarget] = useState(null)
   const roleFilter = usePaginatedConnections({ pageSize: 50 })
   const getIconUrl = useConnectionIconGetter()
@@ -63,6 +66,11 @@ export default function RulesTab({
 
   const target = showSidecarFilter ? selectedTarget : null
   const role = showAgentFilters ? selectedRole : null
+  const attribute = showAgentFilters ? selectedAttribute : null
+
+  useEffect(() => {
+    if (showAgentFilters) fetchAttributes()
+  }, [showAgentFilters, fetchAttributes])
 
   const filteredRules = useMemo(() => {
     let rules = list.filter(matches)
@@ -73,17 +81,20 @@ export default function RulesTab({
     if (role) {
       rules = rules.filter((rule) => (rule.connection_names ?? []).includes(role.value))
     }
+    if (attribute) {
+      rules = rules.filter((rule) => (rule.attributes ?? []).includes(attribute))
+    }
     return rules
-  }, [list, matches, sidecars, target, role])
+  }, [list, matches, sidecars, target, role, attribute])
 
   // Config-file rules run on sidecar listeners only: an Agent traffic or a
-  // resource role selection hides them, a sidecar/listener one narrows them.
+  // resource role or attribute selection hides them, a sidecar/listener one narrows them.
   const visibleFileRules = useMemo(() => {
-    if (role || traffic.selected === TRAFFIC_AGENT) return []
+    if (role || attribute || traffic.selected === TRAFFIC_AGENT) return []
     return fileRulesFor(file.rules, target)
-  }, [file.rules, role, target, traffic.selected])
+  }, [file.rules, role, attribute, target, traffic.selected])
 
-  const activeFilterCount = (role ? 1 : 0) + (target ? 1 : 0) + (traffic.active ? 1 : 0)
+  const activeFilterCount = (role ? 1 : 0) + (attribute ? 1 : 0) + (target ? 1 : 0) + (traffic.active ? 1 : 0)
 
   const goCreate = () =>
     navigate(newRulePath('/features/ai-session-analyzer/rules/new', newTraffics[0]))
@@ -184,6 +195,16 @@ export default function RulesTab({
             searchValue={roleFilter.searchValue}
             onSearchChange={roleFilter.setSearch}
             onOpen={roleFilter.ensureLoaded}
+          />
+        )}
+        {showAgentFilters && (
+          <ValueFilter
+            icon={ListVideo}
+            label="Attribute"
+            values={attributes.map((a) => a.name)}
+            selected={selectedAttribute}
+            onSelect={setSelectedAttribute}
+            onClear={() => setSelectedAttribute(null)}
           />
         )}
       </Group>
