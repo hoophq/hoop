@@ -57,6 +57,7 @@ Keep these deep links and compatibility rules when migrating callers:
 - `/features/runbooks/setup?tab=configurations` comes from the CLJS runner. Never prefill a saved Git secret or role credential.
 - Access Control edits use `?group=<name>`; Access Request and analyzer edits put the rule name in the path. Analyzer `?tab=configure` opens provider settings; `?template=<name>&connections=<names-csv>` takes names, not Guardrails IDs.
 - `/integrations/authentication` is a React page for self-hosted admins. It covers local, OIDC and SAML sign-in, roles and the service API key. Keep the CLJS panel and bidi entry for rollback.
+- `/provisioning` is a React page for admins with the `provisioning-hub` license feature. The plan job lives in the page's store, so it survives a page change but not a reload. Keep the CLJS panel and bidi entry for rollback.
 - Keep legacy plugin redirects, Slack linking callbacks and public `/logout` and `/idplogin` routes.
 
 ---
@@ -74,7 +75,6 @@ Keep these deep links and compatibility rules when migrating callers:
 
 ```
 /sessions, /sessions/filtered, /sessions/:id, /workflows/:correlation-id (only with experimental.sessions_react off)
-/provisioning
 /features/machine-identities/*   (decision gate vs React /ai-agents-identities)
 /client (SQL editor)
 /runbooks (runner, with experimental.new_runbooks_runner off)
