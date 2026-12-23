@@ -261,6 +261,11 @@ type reloader struct {
 	// neither after the boot, but a restart does, so a read of the file
 	// that finds either one changed is restart-bound (adoptLoaded).
 	fileURL, fileLicense string
+	// adoptedRun is the document adoptLoaded last applied in disk mode: the
+	// file with the plane's license and the boot's control_plane_url. A read
+	// that changes only a key the process does not read matches it and runs
+	// nothing.
+	adoptedRun []byte
 	// runningFile is the config file document this process runs in disk
 	// mode, as localReport strips it: the boot's, or the one adoptFile last
 	// took on. The heartbeat reports it, never a newer read of the disk, so
@@ -376,29 +381,46 @@ func newReloader(cfg *Config, lanes []lane, servers map[string]ruleSwapper,
 		r.licSource = fileLicenseSource
 	}
 	if r.readsFile() && r.load != nil {
-		// Seed the compare from the file itself, through the same read the
-		// watcher runs, so the first tick that finds the file untouched is
-		// reloadUnchanged rather than a generation that swapped nothing. A
-		// seed that fails leaves the zero values: the first tick then
-		// applies a document identical to the running one, which keeps
-		// every lane and costs one log line. In disk mode the boot ran this
-		// file, so it is what adoptFile would have read.
-		if local, lerr := r.load(r.configPath); lerr == nil {
-			if raw, merr := json.Marshal(local); merr == nil {
-				if r.planeOwned {
-					r.adoptedFile = raw
-				} else {
-					r.lastHandled = raw
-				}
-			}
-		}
+		// Stat before the read: an edit that lands after the stat moves it,
+		// and the first tick reads that edit.
 		if st, serr := os.Stat(r.configPath); serr == nil {
 			r.fileSize, r.fileMod = st.Size(), st.ModTime()
+		}
+		local, lerr := r.load(r.configPath)
+		if r.planeOwned {
+			r.seedDiskMode(local, lerr, cfg.cp)
+		} else if lerr == nil {
+			// The first tick that finds the file untouched is then
+			// reloadUnchanged rather than a generation that swapped
+			// nothing. A seed that fails leaves the zero values: the first
+			// tick applies a document identical to the running one.
+			if raw, merr := json.Marshal(local); merr == nil {
+				r.lastHandled = raw
+			}
 		}
 	}
 	r.seedLicenseFile()
 	r.served = cfg.served
 	return r, nil
+}
+
+// seedDiskMode sets the file watch's compare to the document the disk-mode
+// boot ran. A read that differs from it, or fails, is an edit made during the
+// boot: the first tick reads the file again and applies it.
+func (r *reloader) seedDiskMode(local *Config, lerr error, cp *controlPlane) {
+	r.adoptedFile = cp.fileDoc
+	r.filePending = true
+	if lerr != nil {
+		return
+	}
+	raw, err := json.Marshal(local)
+	if err != nil || !bytes.Equal(raw, cp.fileDoc) {
+		return
+	}
+	if run, rerr := r.runDoc(local, cp.license); rerr == nil {
+		r.adoptedRun = run
+		r.filePending = false
+	}
 }
 
 // servedNow reports whether the running document is one the control plane
@@ -703,6 +725,8 @@ func (r *reloader) pollFile(log *slog.Logger) {
 				"path", r.configPath, "error", err)
 			r.fileBroken = true
 		}
+		// A file put back with its old size and mtime is read again.
+		r.fileSize, r.fileMod = -1, time.Time{}
 		return
 	}
 	if !r.filePending && st.Size() == r.fileSize && st.ModTime().Equal(r.fileMod) {
@@ -877,17 +901,7 @@ func (r *reloader) adoptLoaded(log *slog.Logger, local *Config, planeLicense str
 	if seen, merr := json.Marshal(local); merr == nil {
 		r.adoptedFile = seen
 	}
-	// The plane's URL and license are fixed for the life of the process, so
-	// a hot reload never reads the file's keys for them. A restart does:
-	// the hoop CLI connects to the plane the key names and runs standalone
-	// once the file holds a license. Applied in place, an edit to either
-	// would log nothing and change what the next start runs.
-	if key := r.restartKeyChanged(local); key != "" {
-		msg := fmt.Sprintf(`the config file changed %q, which this process reads only `+
-			`when it starts; restart to apply it`, key)
-		log.Warn(msg, "path", r.configPath)
-		return r.keep(reloadRestart, msg)
-	}
+	key := r.restartKeyChanged(local)
 	if local.LoadFromDisk != nil {
 		const msg = `the control plane says the configuration loads from disk, ` +
 			`but the file writes "load_from_disk", which only the control plane says; ` +
@@ -901,29 +915,54 @@ func (r *reloader) adoptLoaded(log *slog.Logger, local *Config, planeLicense str
 		log.Warn(msg, "path", r.configPath)
 		return r.keep(reloadRestart, msg)
 	}
-	// The plane's license rides beside the tiny document; stamped into the
-	// file's license slot, applyOwned's rotation verifies and publishes it
-	// exactly like a plane-owned rotation, and a downgrade the file's
-	// rules no longer fit stops the relay the same way. The file's own key
-	// is not a source under a managing plane.
-	local.License = planeLicense
-	raw, err := json.Marshal(local)
+	raw, err := r.runDoc(local, planeLicense)
 	if err != nil {
 		log.Warn("config compare failed; keeping the running rules", "error", err)
 		return reloadRetry
 	}
-	flipped := !r.diskMode
-	out := r.applyOwned(log, raw, false)
+	var out reloadOutcome
+	if key != "" && r.diskMode && bytes.Equal(raw, r.adoptedRun) {
+		// Only a key this process does not read changed.
+		out = reloadUnchanged
+	} else {
+		flipped := !r.diskMode
+		out = r.applyOwned(log, raw, false)
+		if out == reloadApplied {
+			r.adoptedRun = raw
+		}
+		if out == reloadApplied && flipped {
+			r.diskMode = true
+			log.Info(LogFileOwnsConfig, "path", r.configPath)
+		}
+	}
 	if out == reloadApplied || out == reloadUnchanged {
+		local.License = planeLicense
 		if report, rerr := localReport(local); rerr == nil {
 			r.runningFile = report
 		}
 	}
-	if out == reloadApplied && flipped {
-		r.diskMode = true
-		log.Info(LogFileOwnsConfig, "path", r.configPath)
+	// The plane's URL and license are fixed for the life of the process. A
+	// restart reads the file's keys for them: the hoop CLI connects to the
+	// plane the key names and runs standalone once the file holds a license.
+	// The rest of the file and the plane's answer still apply above.
+	if key != "" && (out == reloadApplied || out == reloadUnchanged) {
+		msg := fmt.Sprintf(`the config file changed %q, which this process reads only `+
+			`when it starts; restart to apply it`, key)
+		log.Warn(msg, "path", r.configPath)
+		return r.keep(reloadRestart, msg)
 	}
 	return out
+}
+
+// runDoc is the document a disk-mode process runs from the file: the plane's
+// license in the license slot, so applyOwned verifies and publishes it like a
+// plane-owned rotation, and the control_plane_url the boot read, because a
+// running process never reads that key.
+func (r *reloader) runDoc(local *Config, planeLicense string) ([]byte, error) {
+	doc := *local
+	doc.License = planeLicense
+	doc.ControlPlaneURL = r.fileURL
+	return json.Marshal(doc)
 }
 
 // restartKeyChanged names the first key of the file, control_plane_url or

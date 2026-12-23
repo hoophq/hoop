@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,10 +31,21 @@ const diskAnswerFree = `{"load_from_disk":true}`
 // standalone boot seeds them. It returns the file's path so a case edits it.
 func testDiskReloader(t *testing.T, raw, answer string) (*reloader, string, *bytes.Buffer) {
 	t.Helper()
+	return buildDiskReloader(t, raw, answer, nil)
+}
+
+// buildDiskReloader is testDiskReloader; afterBoot, when set, runs between the
+// boot's read of the file and the reloader's start.
+func buildDiskReloader(t *testing.T, raw, answer string, afterBoot func(path string)) (*reloader, string, *bytes.Buffer) {
+	t.Helper()
 	path := writeConfig(t, raw)
 	cfg, err := LoadConfig(path)
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
+	}
+	bootDoc, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
 	}
 	planeLicense, ok := delegatesToFile([]byte(answer))
 	if !ok {
@@ -54,7 +66,7 @@ func testDiskReloader(t *testing.T, raw, answer string) (*reloader, string, *byt
 	// read them (resolveConfigSource).
 	cfg.cp = &controlPlane{url: "http://plane", cred: tokenCredential("hsc_x"), lastRaw: []byte(answer),
 		diskMode: true, fileReport: report, license: planeLicense, licenseManaged: true,
-		fileURL: cfg.ControlPlaneURL, fileLicense: cfg.License}
+		fileURL: cfg.ControlPlaneURL, fileLicense: cfg.License, fileDoc: bootDoc}
 	cfg.configPath = path
 	cfg.load = LoadConfig
 
@@ -72,6 +84,9 @@ func testDiskReloader(t *testing.T, raw, answer string) (*reloader, string, *byt
 	}
 	view := &atomic.Pointer[laneState]{}
 	view.Store(&laneState{lanes: lanes})
+	if afterBoot != nil {
+		afterBoot(path)
+	}
 	rl, err := newReloader(cfg, lanes, servers, nil, nil, view,
 		newLicenseState(cfg.lic, cfg.dependsOnLicense()))
 	if err != nil {
@@ -511,46 +526,106 @@ func TestADiskModeEditToAKeyOnlyAStartReadsIsRestartBound(t *testing.T) {
 	}
 }
 
-// A pending edit to the file's license or control_plane_url key is
-// restart-bound like a topology edit: nothing from the file applies until the
-// edit is put back or the process restarts, and that includes a license the
-// plane rotates meanwhile. Put back, the next read applies the plane's
-// license.
-func TestAPendingKeyEditHoldsThePlanesChangesLikeAnyRestartEdit(t *testing.T) {
+// A pending edit to the file's license key holds nothing back. The plane's
+// license rotation and a rule edit still apply; the outcome stays restart,
+// because the next start reads the key.
+func TestAPendingKeyEditLetsThePlaneLicenseAndRulesApply(t *testing.T) {
 	doc := licensetest.Document(t, licensetest.Enterprise())
 	rotated, err := json.Marshal(map[string]any{"load_from_disk": true, "license": doc})
 	if err != nil {
 		t.Fatal(err)
 	}
-	cases := []struct{ name, edit string }{
-		{"license key", withLicense(t, reloadBase, "not a license")},
-		{"topology", editJSON(t, reloadBase, `"upstream": "h:5432"`, `"upstream": "other:5432"`)},
+	rl, path, buf := testDiskReloader(t, reloadBase, diskAnswerFree)
+	log := logTo(buf)
+	withKey := withLicense(t, reloadBase, "not a license")
+
+	editFile(t, path, withKey)
+	pollWith(rl, buf)
+	if rl.gen != 0 || rl.lastOutcome != reloadRestart {
+		t.Fatalf("key edit: generation %d, outcome %v; want 0 and restart; log:\n%s", rl.gen, rl.lastOutcome, buf)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			rl, path, buf := testDiskReloader(t, reloadBase, diskAnswerFree)
-			log := logTo(buf)
 
-			editFile(t, path, tc.edit)
-			pollWith(rl, buf)
-			if out, _ := rl.heartbeatAnswer(log, rotated, true); out != reloadRestart {
-				t.Fatalf("rotation with the edit pending = %v, want restart; log:\n%s", out, buf)
-			}
-			if st := rl.lic.get().State(); st == license.StateValid {
-				t.Fatalf("the rotation applied with a restart-bound edit pending")
-			}
+	out, reason := rl.heartbeatAnswer(log, rotated, true)
+	if out != reloadRestart || !strings.Contains(reason, `"license"`) {
+		t.Errorf("rotation with the key edit pending = %v (%q), want restart for the key", out, reason)
+	}
+	if cur := rl.lic.get(); cur.State() != license.StateValid || cur.Source != PlaneLicenseSource {
+		t.Fatalf("license = %q from %q, want the rotated one from the control plane; log:\n%s",
+			cur.State(), cur.Source, buf)
+	}
 
-			editFile(t, path, reloadBase)
-			pollWith(rl, buf)
-			cur := rl.lic.get()
-			if cur.State() != license.StateValid || cur.Source != PlaneLicenseSource {
-				t.Errorf("after the put-back license = %q from %q, want valid from the control plane; log:\n%s",
-					cur.State(), cur.Source, buf)
-			}
-			if out, _ := rl.heartbeatAnswer(log, rotated, true); out != reloadApplied {
-				t.Errorf("check-in after the put-back = %v, want applied", out)
-			}
-		})
+	gen := rl.gen
+	editFile(t, path, editJSON(t, withKey, `"words": ["drop table"]`, `"words": ["truncate"]`))
+	pollWith(rl, buf)
+	if rl.gen != gen+1 || rl.lastOutcome != reloadRestart {
+		t.Errorf("rule edit with the key edit pending: generation %d, outcome %v; want %d and restart",
+			rl.gen, rl.lastOutcome, gen+1)
+	}
+	if cur := rl.lic.get(); cur.State() != license.StateValid {
+		t.Errorf("the rule edit dropped the plane's license: %q", cur.State())
+	}
+}
+
+// A key edit that waits for a restart does not stop a later handover: after
+// the plane takes the config and hands it back, the file runs again.
+func TestAPendingKeyEditDoesNotStopAHandover(t *testing.T) {
+	rl, path, buf := testDiskReloader(t, reloadBase, diskAnswerFree)
+	editFile(t, path, withLicense(t, reloadBase, "not a license"))
+	pollWith(rl, buf)
+
+	takeover := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
+	if got := handleWith(rl, buf, takeover); got != reloadApplied || rl.diskMode {
+		t.Fatalf("takeover = %v, disk mode %v; want applied and plane-owned; log:\n%s", got, rl.diskMode, buf)
+	}
+	gen := rl.gen
+	if got := handleWith(rl, buf, diskAnswerFree); got != reloadRestart {
+		t.Errorf("handover with the key edit pending = %v, want restart for the key", got)
+	}
+	if !rl.diskMode || rl.gen != gen+1 {
+		t.Errorf("the file did not take over again: disk mode %v, generation %d, want %d; log:\n%s",
+			rl.diskMode, rl.gen, gen+1, buf)
+	}
+}
+
+// An edit made while the process boots, after the boot read the file and
+// before the watch starts, is read on the first tick.
+func TestAnEditDuringTheBootIsReadOnTheFirstTick(t *testing.T) {
+	edited := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
+	rl, _, buf := buildDiskReloader(t, reloadBase, diskAnswerFree, func(path string) {
+		editFile(t, path, edited)
+	})
+	pollWith(rl, buf)
+	if rl.gen != 1 {
+		t.Fatalf("generation = %d, want 1: the edit made during the boot was not read; log:\n%s", rl.gen, buf)
+	}
+}
+
+// A file removed and put back with an edit, but with its old size and mtime,
+// is read again.
+func TestARestoredFileIsReadAgain(t *testing.T) {
+	rl, path, buf := testDiskReloader(t, reloadBase, diskAnswerFree)
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	pollWith(rl, buf)
+
+	edited := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["drop tabl!"]`)
+	if int64(len(edited)) != st.Size() {
+		t.Fatalf("test bug: the edit changes the size (%d, want %d)", len(edited), st.Size())
+	}
+	if err := os.WriteFile(path, []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	pollWith(rl, buf)
+	if rl.gen != 1 {
+		t.Fatalf("generation = %d, want 1: the restored file was not read; log:\n%s", rl.gen, buf)
 	}
 }
 
@@ -578,6 +653,9 @@ func TestTheBootKeepsTheFileKeysARestartReads(t *testing.T) {
 		}
 		if cfg.cp.fileURL != "https://file-plane.example" || cfg.cp.fileLicense != "FILE" {
 			t.Errorf("%s: kept keys = %q, %q; want the file's", answer, cfg.cp.fileURL, cfg.cp.fileLicense)
+		}
+		if cfg.cp.diskMode && !bytes.Contains(cfg.cp.fileDoc, []byte("https://file-plane.example")) {
+			t.Errorf("%s: the boot's file document is not the file as read: %s", answer, cfg.cp.fileDoc)
 		}
 	}
 }

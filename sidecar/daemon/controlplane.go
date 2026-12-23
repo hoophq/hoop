@@ -323,6 +323,10 @@ type controlPlane struct {
 	// how the process starts (the hoop CLI picks its plane and its plan
 	// from them), so the reloader holds an edit to either one restart-bound.
 	fileURL, fileLicense string
+	// fileDoc is the config file document a disk-mode boot ran, before the
+	// boot replaced its control_plane_url. The file watch compares its
+	// first read with it, so an edit made during the boot is read.
+	fileDoc []byte
 	// lastRaw is the startup handshake's document. The reloader seeds its
 	// handled-tracking from it; the heartbeat itself keeps no compare
 	// state.
@@ -585,9 +589,13 @@ func resolveConfigSource(ctx context.Context, local *Config, tokenFlag, planeFla
 		// The file's `license` key stays on the document -- local IS the
 		// running config here -- but under a managing plane it is not a
 		// source (resolveLicenseFor), and SetupWith names it as ignored.
+		fileDoc, err := json.Marshal(local)
+		if err != nil {
+			return nil, fmt.Errorf("encode the config file document: %w", err)
+		}
 		local.ControlPlaneURL = planeURL
 		local.cp = &controlPlane{url: planeURL, urlSource: urlSource, cred: cred,
-			fileURL: fileURL, fileLicense: fileLicense,
+			fileURL: fileURL, fileLicense: fileLicense, fileDoc: fileDoc,
 			lastRaw: raw, diskMode: true, fileReport: report, license: planeDoc.License, licenseManaged: managed,
 			revision: answer.revision, sessionEvents: answer.sessionEvents}
 		health.planeAnswered(time.Now())
