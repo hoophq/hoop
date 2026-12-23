@@ -13,7 +13,7 @@ To see every component and token as it renders, run `npm run design`
 
 ## Button
 
-Seven variants, two sizes, two shapes (`src/components/Button`). A call site
+Eight variants, two sizes, two shapes (`src/components/Button`). A call site
 names a variant, never a Mantine variant, a `color` or a `radius`: the wrapper
 throws on anything else, and `test/buttonUsage.test.js` finds it first.
 
@@ -26,6 +26,7 @@ throws on anything else, and `test/buttonUsage.test.js` finds it first.
 | `outline-gray` | A neutral action beside indigo ones: white, with a gray edge and label. |
 | `danger` | A destructive action that cannot be undone. |
 | `danger-light` | A softer destructive action: remove, revoke. |
+| `warning-light` | The action in a warning that clears it: connect, authorize ("Connect Google account"). |
 | `field` | Not a look: the filter trigger beside a field (`ValueFilter`, `FilterPopover`). |
 
 - **Square is the main button.** Pass no shape prop.

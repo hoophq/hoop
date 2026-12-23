@@ -81,7 +81,7 @@ license card (`LicenseCta`), an `outline-gray` pill. It is not a precedent: a
 button in any other card or in the sidebar is square. Do not draw a pill by
 hand on another component.
 A Button takes a variant (`primary`, `secondary`, `subtle`, `outline`,
-`outline-gray`, `danger`, `danger-light`) and never a `color` or a `radius`
+`outline-gray`, `danger`, `danger-light`, `warning-light`) and never a `color` or a `radius`
 (`webapp_v2/COMPONENTS.md`, "Button").
 
 A button next to a field is square. In a filter bar, a search or any row
