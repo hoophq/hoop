@@ -405,7 +405,29 @@ func TestLimitYAMLBody(t *testing.T) {
 			assert.Nil(t, read)
 		}
 		assert.Equal(t, http.StatusOK, post(nil, chunked), "an empty body is the handler's to refuse")
+
+		// The audit replaces a text that does not parse, and the handler
+		// answers it as a problem.
+		nulText := []byte(`{"yaml":"listeners:\n  - name: app\u0000db\n"}`)
+		assert.Equal(t, http.StatusOK, post(nulText, chunked), "a NUL in the text is the handler's to answer")
+		assert.Equal(t, nulText, read)
 	}
+}
+
+func TestHoldsNUL(t *testing.T) {
+	for name, body := range map[string]string{
+		"a string":            `{"a":"x\u0000"}`,
+		"a key":               `{"a\u0000":1}`,
+		"an array item":       `{"a":[1,"\u0000"]}`,
+		"a nested object key": `{"a":[{"b":{"c\u0000":true}}]}`,
+	} {
+		var v any
+		require.NoError(t, json.Unmarshal([]byte(body), &v))
+		assert.True(t, holdsNUL(v), name)
+	}
+	var v any
+	require.NoError(t, json.Unmarshal([]byte(`{"a":["\\0",{"b":"0"}],"c":null,"d":1}`), &v))
+	assert.False(t, holdsNUL(v), "no NUL")
 }
 
 // A second YAML document would be dropped by the save: the check and the
@@ -431,6 +453,13 @@ func TestAYAMLTextWithASecondDocumentIsRefused(t *testing.T) {
 	nul := strings.Replace(yamlLane, "name: appdb", `name: "app\0db"`, 1)
 	assert.Equal(t, []string{errNULCharacter.Error()}, checkProblems(t, sc.ID, nul), "PostgreSQL stores no NUL in JSON")
 	w := callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: nul, Revision: "r"})
+	assert.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+
+	nulByte := strings.Replace(yamlLane, "name: appdb", "name: app\x00db", 1)
+	problems := checkProblems(t, sc.ID, nulByte)
+	require.Len(t, problems, 1, "a NUL byte in the text does not parse")
+	assert.Contains(t, problems[0], "control characters")
+	w = callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: nulByte, Revision: "r"})
 	assert.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 	assert.Empty(t, checkProblems(t, sc.ID, "---\n"+yamlLane), "a \"---\" that starts the only document")
 }
@@ -692,4 +721,36 @@ func TestARuleTheBoundRulesPutOverThePlanIsRefused(t *testing.T) {
 	w, _ = callAdmin(t, Put, http.MethodPut, sc.ID, `{"listeners":[{"name":"appdb","protocol":"postgres",
 		"listen":"127.0.0.1:15432","upstream":"db:5432","mask":{"rules":[{"name":"mine","entities":["US_SSN"],"strategy":"redact"}]}}]}`)
 	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
+// The text does not hold required_rules, so a save keeps the stored list,
+// and a listener the text removes takes its required rules with it, as the
+// forms' PUT does.
+func TestAYAMLSaveKeepsTheRequiredRules(t *testing.T) {
+	startSwitchDB(t)
+	sc := newSidecar(t, "yaml-required")
+	w, _ := putSidecarBody(t, sc.ID, `{"configuration":{"listeners":[
+		{"name":"appdb","protocol":"postgres","listen":"127.0.0.1:15432","upstream":"db:5432"}]},
+		"required_rules":[{"kind":"datamasking","rule_name":"own","listener_name":"appdb"}]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	required := func() []openapi.SidecarRuleBinding {
+		_, resp := callAdmin(t, Get, http.MethodGet, sc.ID, `{}`)
+		return resp.RequiredRules
+	}
+	require.Len(t, required(), 1)
+	loaded := getYAML(t, sc.ID)
+	assert.NotContains(t, loaded.YAML, "required")
+
+	changed := strings.Replace(loaded.YAML, "db:5432", "db:5433", 1)
+	require.NotEqual(t, loaded.YAML, changed)
+	w = callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: changed, Revision: loaded.Revision})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, []openapi.SidecarRuleBinding{{Kind: "datamasking", RuleName: "own", ListenerName: "appdb"}}, required())
+
+	renamed := strings.Replace(changed, "name: appdb", "name: other", 1)
+	assert.Empty(t, checkProblems(t, sc.ID, renamed))
+	assert.Len(t, required(), 1, "the check stores nothing")
+	w = callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: renamed, Revision: getYAML(t, sc.ID).Revision})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Empty(t, required(), "the renamed listener takes its required rules with it")
 }

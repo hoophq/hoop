@@ -224,6 +224,10 @@ listeners:
 	assert.NotContains(t, aliasKey["yaml"], "SIGNED", "a key written as an alias reads as its anchor")
 
 	assert.Equal(t, yamlUnparsed, Redact(map[string]any{"yaml": "license: SIGNED\n  bad: [\n"})["yaml"])
+	assert.Equal(t, yamlUnparsed, Redact(map[string]any{"yaml": "license: SIGN\x00ED\n"})["yaml"],
+		"a NUL byte does not parse, so no NUL reaches the audit row")
+	escaped := Redact(map[string]any{"yaml": "name: \"a\\0b\"\n"})["yaml"].(string)
+	assert.NotContains(t, escaped, "\x00", "a NUL escape stays an escape")
 
 	upper := Redact(map[string]any{"yaml": "LICENSE: SIGNED\n"})
 	assert.NotContains(t, upper["yaml"], "SIGNED", "the decoder reads a key in any case")

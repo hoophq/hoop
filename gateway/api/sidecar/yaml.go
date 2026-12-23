@@ -139,9 +139,12 @@ func LimitYAMLBody(c *gin.Context) {
 			return
 		}
 		// PostgreSQL stores no NUL in JSON, so the audit row of such a body
-		// is lost.
+		// is lost. The text is the exception: the audit stores it through
+		// its redactor, which replaces a text that does not parse, and the
+		// handler answers a NUL in it as a problem.
+		delete(audited, "yaml")
 		if holdsNUL(audited) {
-			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"message": "the request body holds a NUL character, which Hoop cannot store"})
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"message": "the request body holds a NUL character outside the YAML text"})
 			return
 		}
 	}
@@ -185,9 +188,10 @@ func bindYAML(c *gin.Context, req any, text func() string) bool {
 var errMoreThanOneDocument = errors.New(`the text holds more than one YAML document (a "---" line starts each one); ` +
 	`Hoop keeps one configuration, so keep only the first document`)
 
-// errNULCharacter refuses a NUL character in the configuration: PostgreSQL
-// does not store one in JSON, so the check and the save would answer 500.
-var errNULCharacter = errors.New(`the text holds a NUL character (a "\0" escape or a zero byte); Hoop cannot store it, so remove it`)
+// errNULCharacter refuses a NUL character an escape puts in the
+// configuration: PostgreSQL does not store one in JSON, so the check and the
+// save would answer 500. A NUL byte in the text itself does not parse.
+var errNULCharacter = errors.New(`the text holds a NUL character (an escape such as "\0" or "\u0000"); Hoop cannot store it, so remove it`)
 
 // decodeYAML converts the editor's text into the document a PUT decodes.
 func decodeYAML(text string) (daemon.Config, error) {
