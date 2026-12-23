@@ -25,7 +25,8 @@ type Config struct {
 	// Metrics tunes the metrics signal. Nil is on with the defaults.
 	Metrics *MetricsConfig `json:"metrics,omitempty"`
 
-	// Traces turns on spans. Nil, or a zero sample_ratio, is off.
+	// Traces turns on spans. Nil is off, and so is a zero sample_ratio
+	// unless caller_context is on.
 	Traces *TracesConfig `json:"traces,omitempty"`
 
 	// Events turns on audit events as log records. Nil is off.
@@ -68,7 +69,17 @@ type MetricsConfig struct {
 type TracesConfig struct {
 	// SampleRatio is the share of exchanges traced, 0 to 1. Decided once
 	// per exchange, so every statement of a sampled connection is in.
+	// 0 traces nothing, unless CallerContext is on.
 	SampleRatio float64 `json:"sample_ratio,omitempty"`
+
+	// CallerContext parents spans on the W3C traceparent (and tracestate)
+	// the caller sends: a gRPC call's hoop.rpc span, and each HTTP
+	// request's hoop.statement span, which then links to its connection's
+	// hoop.session span. The caller's sampled flag then decides, not
+	// SampleRatio. With SampleRatio 0, only calls the caller sampled are
+	// traced. Off by default: it changes what is sampled for a caller that
+	// sends sampled=1. Tagged because the block shipped before it.
+	CallerContext bool `json:"caller_context,omitempty" cap:"telemetry_caller_context"`
 }
 
 // EventsConfig tunes audit events as log records.
@@ -155,9 +166,15 @@ func (c *Config) MetricsEnabled() bool {
 	return c != nil && (c.Metrics == nil || c.Metrics.Enabled == nil || *c.Metrics.Enabled)
 }
 
-// TracesEnabled is true when a positive sample ratio is set.
+// CallerContextEnabled is true when spans join the caller's trace.
+func (c *Config) CallerContextEnabled() bool {
+	return c != nil && c.Traces != nil && c.Traces.CallerContext
+}
+
+// TracesEnabled is true when a positive sample ratio is set, or when
+// spans join the caller's trace.
 func (c *Config) TracesEnabled() bool {
-	return c != nil && c.Traces != nil && c.Traces.SampleRatio > 0
+	return c != nil && c.Traces != nil && (c.Traces.SampleRatio > 0 || c.Traces.CallerContext)
 }
 
 // EventsEnabled is true when the events block is on.
