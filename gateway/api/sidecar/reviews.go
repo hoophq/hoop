@@ -1111,15 +1111,9 @@ func authorizedRiskLevel(db *gorm.DB, sidecar *models.Sidecar, listenerName stri
 // level's action to defer.
 func authorizedOPADecideLevel(db *gorm.DB, sidecar *models.Sidecar, listenerName string,
 	level analyzer.RiskLevel) (*daemon.LevelApprover, string, string, error) {
-	var cfg daemon.Config
-	if db == nil {
-		cfg = daemon.Config(sidecar.Configuration)
-	} else {
-		composed, err := services.ComposeSidecarConfiguration(db, sidecar)
-		if err != nil {
-			return nil, "", "", fmt.Errorf("failed composing the sidecar configuration: %w", err)
-		}
-		cfg = composed
+	cfg, err := composedConfig(db, sidecar)
+	if err != nil {
+		return nil, "", "", err
 	}
 	var matched *daemon.ListenerConfig
 	matches := 0
@@ -1195,17 +1189,30 @@ func approverFromOPA(opa *openapi.SidecarOPAApproval, fallback *daemon.LevelAppr
 }
 
 // composedListeners are the listeners of the document served to this
-// sidecar: composed with its bound rules. Without a database (the
-// authorization table tests), the stored ones.
+// sidecar: composed with its bound rules, less the listeners still held for a
+// required rule. Without a database (the authorization table tests), the
+// stored ones.
 func composedListeners(db *gorm.DB, sidecar *models.Sidecar) ([]daemon.ListenerConfig, error) {
+	composed, err := composedConfig(db, sidecar)
+	return composed.Listeners, err
+}
+
+// composedConfig is the document the handshake serves this sidecar. A held
+// listener is not in it, so no review is filed under one: the sidecar does
+// not run it. Every listener held is a document with none.
+func composedConfig(db *gorm.DB, sidecar *models.Sidecar) (daemon.Config, error) {
 	if db == nil {
-		return sidecar.Configuration.Listeners, nil
+		return daemon.Config(sidecar.Configuration), nil
 	}
-	composed, err := services.ComposeSidecarConfiguration(db, sidecar)
+	composed, err := services.ComposeServedSidecarConfiguration(db, sidecar)
+	var held services.ErrSidecarListenersHeld
+	if errors.As(err, &held) {
+		return daemon.Config{}, nil
+	}
 	if err != nil {
-		return nil, fmt.Errorf("failed composing the sidecar configuration: %w", err)
+		return daemon.Config{}, fmt.Errorf("failed composing the sidecar configuration: %w", err)
 	}
-	return composed.Listeners, nil
+	return composed, nil
 }
 
 // listenerHoldsForHuman returns the listener's analyzer block when it holds

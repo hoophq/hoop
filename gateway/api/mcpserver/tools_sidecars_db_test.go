@@ -334,6 +334,15 @@ func TestSidecarsEffectiveConfig(t *testing.T) {
 	out, _ = effectiveCall(t, ctx, sidecarsEffectiveConfigInput{Sidecar: empty.Name})
 	require.Equal(t, noListenersText, out.Refusal)
 
+	// Every listener waits for a required rule: the handshake answers 503,
+	// and the tool explains it rather than failing.
+	seedSidecar(t, "held", `last_seen_at = now(), required_rules = ?::jsonb`,
+		`[{"kind": "guardrail", "rule_name": "no-drop", "listener_name": "appdb"}]`)
+	out, _ = effectiveCall(t, ctx, sidecarsEffectiveConfigInput{Sidecar: "held"})
+	require.False(t, out.Served)
+	require.Equal(t, `every listener waits for its required rules: listener "appdb" waits for guardrail "no-drop"`, out.Refusal)
+	require.Nil(t, out.Configuration)
+
 	seedSidecar(t, "file", `configuration = '{"load_from_disk": true}', last_seen_at = now(), reported_configuration = ?::jsonb`,
 		`{"license": "file-license", "telemetry": {"otlp": {"endpoint": "c:4317", "headers": {"x-key": "file-secret"}}},
 		"listeners": [{"name": "local", "protocol": "postgres", "listen": ":5432", "upstream": "db:5432"}]}`)
