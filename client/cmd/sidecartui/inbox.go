@@ -22,14 +22,14 @@ type inbox struct {
 	// dropped counts the lines that found no room.
 	dropped atomic.Int64
 
-	mu      sync.Mutex
+	mu sync.Mutex
+	// reloads needs no wake of its own: the same line follows in lines, or
+	// lines is full.
 	reloads []reloadMsg
-	// reloaded wakes run when reloads grows.
-	reloaded chan struct{}
 }
 
 func newInbox() *inbox {
-	return &inbox{lines: make(chan tea.Msg, 8192), reloaded: make(chan struct{}, 1)}
+	return &inbox{lines: make(chan tea.Msg, 8192)}
 }
 
 // push never blocks: the daemon does not wait for the screen.
@@ -49,15 +49,11 @@ func (b *inbox) push(msg tea.Msg) {
 // stands. With none of them, the oldest line goes.
 func (b *inbox) pushReload(msg reloadMsg) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.reloads = append(b.reloads, msg)
 	if len(b.reloads) > maxReloads {
 		i := slices.IndexFunc(b.reloads, func(m reloadMsg) bool { return aboutListener(LogRecord(m)) })
 		b.reloads = slices.Delete(b.reloads, max(i, 0), max(i, 0)+1)
-	}
-	b.mu.Unlock()
-	select {
-	case b.reloaded <- struct{}{}:
-	default:
 	}
 }
 
@@ -88,7 +84,6 @@ func (b *inbox) run(send func(tea.Msg), done <-chan struct{}) {
 		select {
 		case <-done:
 			return
-		case <-b.reloaded:
 		case msg := <-b.lines:
 			send(msg)
 		}

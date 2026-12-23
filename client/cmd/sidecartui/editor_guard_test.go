@@ -319,6 +319,30 @@ func TestEscStopsTheSecondSaveToo(t *testing.T) {
 	}
 }
 
+// esc also stops a save that turned to <file>.new.
+func TestEscStopsADraftBesideTheFile(t *testing.T) {
+	m, _, path := openOn(t, editorConfig)
+	m = typeKeys(t, m, "end", "1")
+	failing, fail := make(chan struct{}), make(chan struct{})
+	m.edit.write = func(string, []byte, func() error) error {
+		close(failing)
+		<-fail
+		return fs.ErrPermission
+	}
+	pass, answer := startSave(t, &m)
+	pass()
+	<-failing
+	m = typeKeys(t, m, "esc")
+	close(fail)
+	answer()
+	if _, err := os.Stat(path + ".new"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a draft was written after esc: %v", err)
+	}
+	if got := flat(screen(m)); !strings.Contains(got, "Not saved, nothing written: you stopped it.") {
+		t.Errorf("the screen says: %s", got)
+	}
+}
+
 // The conflict view takes the keys: it does not open under a person who is
 // typing. The next ctrl+s shows it.
 func TestAConflictDoesNotOpenUnderTyping(t *testing.T) {

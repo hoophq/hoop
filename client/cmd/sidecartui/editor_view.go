@@ -57,7 +57,9 @@ func (m model) editView() string {
 
 // editPaneHeight is the pane's rows, border included: the screen less the
 // header, the hints and the status lines.
-func (m model) editPaneHeight(status int) int { return max(m.height-2-status, 4) }
+func (m model) editPaneHeight(status int) int {
+	return max(m.height-lipgloss.Height(m.editHeader())-1-status, 4)
+}
 
 // editRows is how many lines of text the pane shows.
 func (m model) editRows() int {
@@ -73,18 +75,20 @@ func (m model) editHeader() string {
 	pos := fmt.Sprintf("Ln %d, Col %d", e.buf.row+1, e.buf.col+1)
 	right := stFaint.Render(pos + " · the sidecar keeps serving while you edit")
 	short := stFaint.Render(pos)
+	under := ""
 	if n := m.st.PendingReviews(); n > 0 && !m.planeApprovals() {
 		// A held statement waits on this terminal while the file is
 		// open: the one thing the editor must not hide.
 		short = shimmer(fmt.Sprintf("⧗ %d awaiting approval · esc, then 3", n), m.now())
 		right = short + "  " + stFaint.Render(pos)
+		under = "\n" + short
 	}
 	if lipgloss.Width(left)+lipgloss.Width(right)+2 > m.width {
 		right = short
 	}
 	if lipgloss.Width(left)+lipgloss.Width(right)+2 > m.width {
 		// The path is the person's: it wraps under, never cut.
-		return lipgloss.NewStyle().Width(m.width).Render(left)
+		return lipgloss.NewStyle().Width(m.width).Render(left) + under
 	}
 	return left + strings.Repeat(" ", max(m.width-lipgloss.Width(left)-lipgloss.Width(right), 1)) + right
 }
@@ -274,11 +278,11 @@ func (m model) conflictView(w, h int) string {
 				lines = append(lines, stFaint.Render(fmt.Sprintf("  … %d more lines", len(ls)-room)))
 				break
 			}
-			from := 0
+			o := ""
 			if i < len(other) {
-				from = changeColumn(clean(l), clean(other[i]), cols)
+				o = other[i]
 			}
-			lines = append(lines, stFaint.Render(fmt.Sprintf("%4d ", start+i))+stText.Render(cutLine(clean(l), from, cols)))
+			lines = append(lines, stFaint.Render(fmt.Sprintf("%4d ", start+i))+stText.Render(changedPart(l, o, cols)))
 		}
 		lines = append(lines, "")
 	}
@@ -287,30 +291,34 @@ func (m model) conflictView(w, h int) string {
 	return strings.Join(lines, "\n")
 }
 
-// changeColumn is the column to show two versions of a line from, so that the
-// first difference is among the cols shown: 0 when it is without a cut.
-func changeColumn(a, b string, cols int) int {
+// changedPart is a line in cols columns, from a little before where it first
+// differs from other when one of the two is wider. Each frame draws it and a
+// line can hold 1 MiB, so only the bytes near the change are looked at.
+func changedPart(l, other string, cols int) string {
+	near := 4 * cols
+	fits := func(s string) bool { return len(s) <= near && ansi.StringWidth(clean(s)) <= cols }
+	if fits(l) && fits(other) {
+		return clean(l)
+	}
 	same := 0
-	for same < len(a) && same < len(b) && a[same] == b[same] {
+	for same < len(l) && same < len(other) && l[same] == other[same] {
 		same++
 	}
-	for same > 0 && same < len(a) && !utf8.RuneStart(a[same]) {
+	for same > 0 && same < len(l) && !utf8.RuneStart(l[same]) {
 		same--
 	}
-	at := ansi.StringWidth(a[:same])
-	if at < cols*2/3 {
-		return 0
+	from, to := max(same-near, 0), min(same+near, len(l))
+	for from < same && !utf8.RuneStart(l[from]) {
+		from++
 	}
-	return at - cols/3
-}
-
-// cutLine is the cols columns of a line from column from, with "…" where it
-// goes on.
-func cutLine(l string, from, cols int) string {
-	if from > 0 {
-		l = ansi.TruncateLeft(l, from, "…")
+	for to > same && to < len(l) && !utf8.RuneStart(l[to]) {
+		to--
 	}
-	return ansi.Truncate(l, cols, "…")
+	lead := clean(l[from:same])
+	if skip := ansi.StringWidth(lead) - cols/3; skip > 0 {
+		lead = ansi.TruncateLeft(lead, skip, "…")
+	}
+	return ansi.Truncate(lead+clean(l[same:to]), cols, "…")
 }
 
 // dropView asks before esc drops unsaved edits. No is focused first, so an

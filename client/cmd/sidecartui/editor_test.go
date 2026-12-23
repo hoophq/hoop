@@ -419,9 +419,11 @@ func TestAnotherDraftBesideTheFileIsKept(t *testing.T) {
 	for name, tc := range map[string]struct {
 		beside string
 		kept   bool
+		says   string
 	}{
-		"another draft":     {beside: "log_level: error\n", kept: true},
-		"one since applied": {beside: editorConfig},
+		"another draft":        {beside: "log_level: error\n", kept: true},
+		"one since applied":    {beside: editorConfig},
+		"too large to compare": {beside: strings.Repeat("#", maxEditBytes+1), kept: true, says: "it is larger than 1 MiB"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, _, path := openOn(t, editorConfig)
@@ -431,10 +433,10 @@ func TestAnotherDraftBesideTheFileIsKept(t *testing.T) {
 				m = typeKeys(t, m, "down", "end", " ", "#", "ctrl+s")
 				want, says := m.edit.buf.String(), "Saved your text to "+path+".new"
 				if tc.kept {
-					want, says = tc.beside, path+".new: it holds another draft, which a save would drop; move it away and save again. Your text stays here."
+					want, says = tc.beside, path+".new: "+tc.says
 				}
 				if got, _ := os.ReadFile(path + ".new"); string(got) != want {
-					t.Errorf(".new holds %q, want %q", got, want)
+					t.Errorf(".new holds %.90q, want %.90q", got, want)
 				}
 				if got := flat(screen(m)); !strings.Contains(got, says) {
 					t.Errorf("the screen does not say %q:\n%s", says, got)
@@ -498,6 +500,30 @@ func TestAChangeDuringTheWriteIsNotWrittenOver(t *testing.T) {
 	}
 }
 
+// A path that wraps takes a row from the text, never from the lines under it,
+// and does not hide a statement that waits for an approval.
+func TestALongPathKeepsTheStatusOnTheScreen(t *testing.T) {
+	for _, n := range []int{1, 30, 60, 90, 200} {
+		path := filepath.Join(t.TempDir(), strings.Repeat("p", n)+".yaml")
+		writeFile(t, path, editorConfig)
+		m, _ := editModel(t, path)
+		m = send(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+		m = typeKeys(t, m, "e")
+		m.reviewer = NewReviewer()
+		m.st.ApplyLocalReview(LocalReview{ID: "r1", Listener: "api", Status: statusPending, Filed: m.now()})
+		m = send(t, breakLogLevel(t, m), ek("ctrl+s"))
+		out := screen(m)
+		if h := strings.Count(out, "\n") + 1; h != 24 {
+			t.Errorf("a name of %d: %d rows on a screen of 24", n, h)
+		}
+		for _, want := range []string{"✕ Ln", "Not saved, nothing written.", "awaiting approval"} {
+			if !strings.Contains(flat(out), want) {
+				t.Errorf("a name of %d: the screen does not show %q:\n%s", n, want, out)
+			}
+		}
+	}
+}
+
 // The conflict view shows where a long line differs, and what a save did shows
 // under a problem of many lines.
 func TestTheScreenShowsTheEndOfALongLine(t *testing.T) {
@@ -516,6 +542,23 @@ func TestTheScreenShowsTheEndOfALongLine(t *testing.T) {
 			t.Errorf("a line of %d columns on a screen of %d: %q", got, m.width, l)
 		}
 	}
+
+	for _, tc := range [][3]string{
+		{"a: 漢1", "a: 漢2", "a: 漢1"},
+		{"a: 漢漢漢漢漢1", "a: 漢漢漢漢漢2", "…漢漢1"},
+		{"a: 1234567890", "", "a: 12345…"},
+		{"a: 1", "a: 1234567890", "…: 1"},
+	} {
+		if got := changedPart(tc[0], tc[1], 9); got != tc[2] {
+			t.Errorf("%q next to %q shows %q, want %q", tc[0], tc[1], got, tc[2])
+		}
+	}
+	within(t, time.Second, "100 frames of a changed line of 1 MiB", func() {
+		l := strings.Repeat("a", maxEditBytes)
+		for range 100 {
+			changedPart(l+"1", l+"2", 80)
+		}
+	})
 
 	m, _, _ = openOn(t, editorConfig)
 	m.edit.check = func(context.Context, Draft) Verdict { return Verdict{Problem: strings.Repeat("a long problem ", 80)} }
