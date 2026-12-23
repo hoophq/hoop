@@ -133,8 +133,11 @@ export function jobBadge(view) {
 }
 
 export function jobSummary(view) {
-  if (view.planning) return `Planned ${view.settled} of ${plural(view.total, 'role')}`
-  if (view.applying) return `Finished ${view.settled} of ${plural(view.total, 'role')}`
+  if (view.busy) {
+    const done = `${view.settled - view.cancelled} of ${plural(view.total, 'role')}`
+    const cancelled = view.cancelled ? ` · ${view.cancelled} cancelled` : ''
+    return `${view.planning ? 'Planned' : 'Finished'} ${done}${cancelled}`
+  }
   const parts = [
     [view.ready, 'ready to apply'],
     [view.applied, 'applied'],

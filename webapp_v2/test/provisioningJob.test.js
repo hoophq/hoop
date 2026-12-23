@@ -91,6 +91,7 @@ describe('plan', () => {
     const run = store().startPlan(roles(51))
     store().cancelPlanning()
     expect(jobView(store().job).planning).toBe(true)
+    expect(jobSummary(jobView(store().job))).toBe('Planned 0 of 51 roles · 1 cancelled')
     first.resolve(await answer('out-of-sync', 'plan')(Array(50).fill()))
     await run
     expect(resourcesService.planBatch).toHaveBeenCalledTimes(1)
