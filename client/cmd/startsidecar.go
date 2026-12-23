@@ -174,13 +174,16 @@ needs a restart.
 --edit serves a page that edits the config file this run reads, on
 ` + daemon.EditListenDefault + ` or the address --edit-listen names. The log
 prints its link once. The link carries a token that changes at each start,
-and a request without it reads and writes nothing. Save checks the text
-and what only this host can check (each TLS file is readable, each upstream
-answers), writes the file in one rename and reloads it as SIGHUP does. If
-the file cannot be written, the page shows the diff and offers the new
-file as a download. --edit needs a sidecar that runs its file on its
-own: a run that connects to a control plane (logged in, or by a token)
-refuses it before it logs in, since the plane owns that config.`,
+and a request without it reads and writes nothing. Save checks the text,
+what only this host can check (each TLS file is readable, each upstream
+answers) and what the next start on this host would refuse (a port that
+does not exist, a TLS file with no usable certificate, an audit folder
+that is not there). Then it writes the file in one rename and reloads it
+as SIGHUP does. If the file cannot be written, the page shows the diff and
+offers the new file as a download. --edit needs a sidecar that runs its
+file without a control plane: a run that connects to one (logged in, or by
+a token) refuses it before it logs in. The free plan logs in, so it
+refuses --edit.`,
 	Example: `  hoop start sidecar
   hoop start sidecar --login
   hoop start sidecar --no-login
@@ -828,12 +831,11 @@ type sidecarLoginRun struct {
 	freeStandalone bool
 }
 
-// errEditLogsIn refuses --edit on a run that logs in: --edit edits a file
-// the sidecar reloads on its own, and a logged-in sidecar takes its config
-// from the plane.
-var errEditLogsIn = errors.New("--edit needs a sidecar that runs its config file on its own, and this run " +
-	"logs in to a control plane, which takes the config. Run it with a license (--license or " +
-	license.EnvVar + "), or edit the configuration in the web app")
+// errEditLogsIn refuses --edit on a run that logs in: under a plane, the
+// plane decides whether the file runs and which license applies.
+var errEditLogsIn = errors.New("--edit needs a sidecar that runs its config file without a control plane, " +
+	"and this run logs in to one. Run it with a license (--license or " + license.EnvVar + "). " +
+	"Under a plane, edit the configuration in the web app, or edit the file by hand when the plane runs it (load_from_disk)")
 
 // errFreePlanLogsIn refuses --no-login on the free plan, which always runs
 // identified.

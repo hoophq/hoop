@@ -76,8 +76,9 @@ var editPage []byte
 
 // WithConfigEditor turns on the config edit page on listen, a host:port.
 // SetupWith refuses it for a process with no config file, and for one that
-// connects to a control plane: the page edits a file the process reloads on
-// its own, as SIGHUP does, and under a plane SIGHUP does not reload the file.
+// connects to a control plane: there the plane decides whether the file runs
+// and which license applies, and the page checks a text only under this
+// process's own license.
 //
 // parse checks a text as the loader checks the file: the config edit page
 // needs no temporary file, so a read-only root file system with a read-only
@@ -101,9 +102,10 @@ func checkEditable(path string, local *Config, planeFlag string) error {
 		return err
 	}
 	if planeURL != "" {
-		return fmt.Errorf("the config edit page needs a sidecar that runs its config file on its own, and "+
-			"this one connects to the control plane at %s (%s); run it without a control plane, "+
-			"or edit its configuration in the web app", planeURL, source)
+		return fmt.Errorf("the config edit page needs a sidecar that runs its config file without a control plane, and "+
+			"this one connects to the control plane at %s (%s). Run it without a control plane. Under a plane, "+
+			"edit the configuration in the web app, or edit the file by hand when the plane runs it (load_from_disk)",
+			planeURL, source)
 	}
 	return nil
 }
@@ -180,6 +182,11 @@ func (s *editServer) serve(ctx context.Context, addr string) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("config edit page listener: %w", err)
+	}
+	// A process that began to stop (a listener failed to bind) prints no
+	// link: it would die at once.
+	if ctx.Err() != nil {
+		return ln.Close()
 	}
 	srv := &http.Server{
 		Handler:           s.handler(),

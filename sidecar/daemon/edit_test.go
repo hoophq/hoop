@@ -584,7 +584,7 @@ func TestConfigEditorRefusesAPlaneBeforeTheHandshake(t *testing.T) {
 	path := writeConfig(t, reloadBase)
 	_, _, err := SetupWith(path, LoadConfig, nil, WithControlPlaneToken("hsc_x"), WithoutBootRetry(),
 		WithConfigEditor(EditListenDefault, jsonText))
-	if err == nil || !strings.Contains(err.Error(), "the config edit page needs a sidecar that runs its config file on its own") {
+	if err == nil || !strings.Contains(err.Error(), "the config edit page needs a sidecar that runs its config file without a control plane") {
 		t.Fatalf("err = %v, want the refusal", err)
 	}
 	if n := hits.Load(); n != 0 {
@@ -890,8 +890,71 @@ func TestConfigEditorNeedsAParser(t *testing.T) {
 	}
 }
 
+// Saves from one etag have one winner. The compare and the write run under
+// one lock, so the first save writes and every other one gets 412 with the
+// diff, never a write over a file it did not see.
+func TestEditSavesFromOneETagHaveOneWinner(t *testing.T) {
+	ed, path, token, _ := testEditServer(t, reloadBase)
+	var writes atomic.Int32
+	ed.write = func(p string, data []byte) error {
+		writes.Add(1)
+		// Long enough for the other saves to reach the compare, were it
+		// not behind the lock.
+		time.Sleep(50 * time.Millisecond)
+		return writeFileAtomic(p, data)
+	}
+	etag := etagOf([]byte(reloadBase))
+	const n = 8
+	bodies := make([]string, n)
+	for i := range bodies {
+		bodies[i] = saveBody(t, editJSON(t, reloadBase, `"drop table"`, fmt.Sprintf(`"word%d"`, i)), etag)
+	}
+	codes := make([]int, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range bodies {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			codes[i] = call(t, ed.handler(), "PUT", "/api/file", bodies[i], bearer(token)).Code
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	won, stale := 0, 0
+	for _, c := range codes {
+		switch c {
+		case http.StatusOK:
+			won++
+		case http.StatusPreconditionFailed:
+			stale++
+		}
+	}
+	if won != 1 || stale != n-1 || writes.Load() != 1 {
+		t.Fatalf("codes = %v, writes = %d; want one 200, %d × 412 and one write", codes, writes.Load(), n-1)
+	}
+	if got := readFile(t, path); got == reloadBase {
+		t.Error("the file still holds the old text")
+	}
+}
+
+// A process that began to stop prints no link: it would die at once.
+func TestEditServeAfterStopPrintsNoLink(t *testing.T) {
+	ed, _, _, buf := testEditServer(t, reloadBase)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := ed.serve(ctx, "127.0.0.1:0"); err != nil {
+		t.Fatalf("serve = %v, want nil", err)
+	}
+	if strings.Contains(buf.String(), "config edit page listening") {
+		t.Errorf("the log prints a link after the stop:\n%s", buf)
+	}
+}
+
 // laterSaves is how many saves the ledger tests make after the one they
-// follow: past the 16 outcomes an earlier ledger kept.
+// follow: enough that a ledger which kept only the last few would drop it.
 const laterSaves = 33
 
 func saveWithID(t *testing.T, text, etag, id string) string {
