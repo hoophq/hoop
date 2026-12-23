@@ -26,7 +26,7 @@
     "ag-grid-community": "^33.3.2",
     "ag-grid-react": "^33.3.2",
     "asciinema-player": "^3.17.0",
-    "axios": "^1.13.5",
+    "axios": "^1.21.0",
     "dayjs": "^1.11.20",
     "embla-carousel-react": "^8.6.0",
     "fancy-ansi": "^0.1.3",
