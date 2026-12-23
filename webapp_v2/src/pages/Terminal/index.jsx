@@ -231,7 +231,7 @@ function Workspace() {
   const blocked = analysis?.action === 'block_execution' ? analysis : null
   const oauthMissing = oauthStatus?.provider === 'gcp_oauth' && !oauthStatus.connected
   const oauthBlocked = runBlockedByOAuth(exec)
-  const showRequirements = Boolean(role) && !calloutDismissed && needsRequirementsCallout(role, jiraEnabled)
+  const showRequirements = Boolean(role) && !parallel && !calloutDismissed && needsRequirementsCallout(role, jiraEnabled)
   const showFederation = Boolean(role) && (oauthMissing || oauthBlocked)
 
   return (

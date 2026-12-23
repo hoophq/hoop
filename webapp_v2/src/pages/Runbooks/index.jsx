@@ -129,7 +129,7 @@ function Runner() {
     if (id) useSessionDetailsStore.getState().open(id, { prefill: { verb: 'exec' } })
   }
   const blocked = exec.data?.ai_analysis?.action === 'block_execution' ? exec.data.ai_analysis : null
-  const showCallout = Boolean(role && !calloutDismissed && role.mandatory_metadata_fields?.length)
+  const showCallout = Boolean(role && !parallel && !calloutDismissed && role.mandatory_metadata_fields?.length)
 
   return (
     <FullBleed>

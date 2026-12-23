@@ -54,7 +54,13 @@ export function AnalyzerBlocked({ title, explanation }) {
 // The notes that float over the editor, top right, one under the other.
 export function CalloutStack({ children }) {
   return (
-    <Stack className={classes.floatTop} gap="sm" w={340} maw="calc(100% - 2 * var(--mantine-spacing-sm))">
+    <Stack
+      className={`${classes.floatTop} ${classes.calloutStack}`}
+      gap="sm"
+      w={340}
+      maw="calc(100% - 2 * var(--mantine-spacing-sm))"
+      mah="calc(100% - 2 * var(--mantine-spacing-sm))"
+    >
       {children}
     </Stack>
   )

@@ -113,6 +113,12 @@
   top: var(--mantine-spacing-sm);
 }
 
+.calloutStack {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: var(--mantine-spacing-smAlt);
+}
+
 /* Centers a 16px icon on the first line of `sm` text. */
 .calloutIcon {
   flex-shrink: 0;
