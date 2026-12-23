@@ -1,7 +1,7 @@
 import { Button as MantineButton } from '@mantine/core'
 import { BUTTON_SIZES, BUTTON_VARIANTS } from './variants'
 
-// The app's button set: seven variants, two sizes, two shapes. A call site
+// The app's button set: eight variants, two sizes, two shapes. A call site
 // names a variant, never a Mantine variant or a color.
 //
 //   primary       the main action (the default: pass no variant)
@@ -11,6 +11,7 @@ import { BUTTON_SIZES, BUTTON_VARIANTS } from './variants'
 //   outline-gray  the same in neutral: white, a gray edge ("Export")
 //   danger        a destructive action ("Delete")
 //   danger-light  a softer destructive action ("Remove")
+//   warning-light an action that clears a warning ("Connect Google account")
 //   field         a filter trigger beside a field (ValueFilter, FilterPopover)
 //
 // Square is the main shape. `pill` is for an action that must catch the eye:

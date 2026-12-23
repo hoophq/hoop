@@ -38,7 +38,7 @@ export function FederationCallout({ roleName, blocked }) {
       }
     >
       <Group mt="xsAlt">
-        <Button variant="secondary" size="sm" loading={connecting} onClick={connect}>
+        <Button variant="warning-light" size="sm" loading={connecting} onClick={connect}>
           Connect Google account
         </Button>
       </Group>

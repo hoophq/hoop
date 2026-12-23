@@ -37,7 +37,9 @@ export function AnalyzerBlocked({ title, explanation }) {
         <Stack gap="xs" flex={1}>
           <Group gap="xs" justify="space-between">
             <Text fw={700}>{title}</Text>
-            <Badge variant="danger">Action Blocked</Badge>
+            <Badge variant="light" color="red" tag>
+              Action Blocked
+            </Badge>
           </Group>
           <Text size="sm">{explanation}</Text>
         </Stack>
@@ -71,7 +73,7 @@ export function FloatingCallout({ icon: Icon, title, text, action, children }) {
   return (
     <Paper p="md" shadow="sm" withBorder bg="var(--hoop-surface-raised)" data-callout role="note">
       <Group gap="sm" wrap="nowrap" align="flex-start">
-        <Icon size={16} color="var(--mantine-primary-color-filled)" aria-hidden className={classes.calloutIcon} />
+        <Icon size={16} color="var(--mantine-color-amber-light-color)" aria-hidden className={classes.calloutIcon} />
         <Stack gap={4} flex={1}>
           <Text size="sm" fw={600}>
             {title}
