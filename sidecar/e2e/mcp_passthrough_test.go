@@ -78,7 +78,7 @@ func TestMCPPassthroughCredentialReachesOnlyTheUpstream(t *testing.T) {
 		_, _ = io.WriteString(w, `{"result":{"allow":true}}`)
 	}))
 	modelURL := serveRecorded(t, &model, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		// A real verdict: the analyzer fails closed by default (ENG-1265), so
+		// A real verdict: the analyzer fails closed by default, so
 		// a reply with no risk tool would deny the call this test needs.
 		writeJSON(w, http.StatusOK, map[string]any{"choices": []any{map[string]any{
 			"message": map[string]any{"tool_calls": []any{map[string]any{

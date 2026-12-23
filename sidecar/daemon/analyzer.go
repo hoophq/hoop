@@ -214,7 +214,7 @@ type AnalyzerConfig struct {
 	//
 	// Unset means false: a provider outage or a lapsed bill must
 	// not let unclassified statements through, as with every other
-	// evaluator here (ENG-1265). It was true before, so it stays a POINTER:
+	// evaluator here. Older sidecars read unset as true, so it stays a POINTER:
 	// an explicit false and an explicit true both survive a -migrate render.
 	// Set it true where the database must stay up through a provider outage.
 	FailOpen *bool `json:"fail_open,omitempty"`

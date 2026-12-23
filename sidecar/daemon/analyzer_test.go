@@ -232,7 +232,7 @@ func TestUnlinkedProviderNamesWhatIsLinked(t *testing.T) {
 	}
 }
 
-// fail_open defaults to FALSE, as every other evaluator does (ENG-1265): an
+// fail_open defaults to FALSE, as every other evaluator does: an
 // unclassified statement is denied unless an operator chose otherwise.
 func TestFailOpenDefaultsFalse(t *testing.T) {
 	if (&AnalyzerConfig{}).failOpen() {

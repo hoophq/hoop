@@ -29,6 +29,7 @@ The [demo](../deploy/docker-compose/envoy-stack) uses port 5433 on the host for 
 
 - [Listener settings, validation and reload](https://hoop.dev/docs/setup/configuration/hoop-sidecar/config-file)
 - [Guardrails and OPA](https://hoop.dev/docs/setup/configuration/hoop-sidecar/policy-rules), [data masking](https://hoop.dev/docs/features/data-masking) and [risk analysis and approvals](https://hoop.dev/docs/setup/configuration/hoop-sidecar/risk-analysis)
+- The risk analyzer fails closed: when its provider fails, the sidecar denies the statement. Set `analyzer.fail_open: true` to allow it. Older sidecars allow when the key is absent.
 - [Fleet management](https://hoop.dev/docs/control-plane/connect-sidecar) and [approval status for agents](https://hoop.dev/docs/setup/configuration/hoop-sidecar/agent-approvals)
 
 ## Protocols

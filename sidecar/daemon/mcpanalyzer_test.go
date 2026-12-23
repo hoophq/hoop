@@ -312,7 +312,7 @@ func TestMCPLaneHoldNeedsAPlane(t *testing.T) {
 
 // A provider failure behaves as on a postgres lane: fail_open allows the
 // call and records ai_status error; fail_open false, or no fail_open at all
-// (the default is closed, ENG-1265), refuses it.
+// (the default is closed), refuses it.
 func TestMCPLaneAnalyzerProviderFailure(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
@@ -354,7 +354,7 @@ func TestMCPLaneAnalyzerProviderFailure(t *testing.T) {
 }
 
 // A listener block's fail_open overrides the top-level one in both
-// directions, and with neither set a provider failure denies (ENG-1265).
+// directions, and with neither set a provider failure denies.
 func TestLaneFailOpenOverridesTopLevel(t *testing.T) {
 	for _, c := range []struct {
 		top, lane string

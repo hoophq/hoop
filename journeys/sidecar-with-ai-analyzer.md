@@ -37,6 +37,8 @@ section, so step 3 cannot bind yet on them.
 | Sidecar analyzer, no provider set | Hoop model without an Enterprise license; refuses to start with one | Security: Enterprise customers control where statement text goes and do not send it to Hoop by default. A lapsed Enterprise license must not start sending text to Hoop. |
 | Gateway provider, none saved | Hoop-hosted model | "Do not ask the user to select what can be selected by default." Session analysis and approval routing work with no setup. |
 | Agents (HTTP, Kubernetes, MCP) | Not analyzed with the Hoop model | Released agents cannot sign requests to it. A provider an agent cannot use would fail open, so the gateway sends none and logs why. |
+| Provider failure (error, timeout), `fail_open` unset | Deny | Security: an outage or a lapsed provider bill must not let unrated statements reach the database. Guardrails and OPA fail closed too. |
+| Provider failure, CLI wizard on the Hoop model | Allow: the wizard writes `fail_open: true` | The analyzer nobody chose must not stop traffic when Hoop's model is out of reach. A lane that holds for approval still denies. |
 
 ### What a new sidecar rule does
 
@@ -71,6 +73,8 @@ section, so step 3 cannot bind yet on them.
 - Statement and session text goes to Hoop by default. The opt out is to select
   another provider. We chose a working first verdict over asking first.
 - Agent HTTP, Kubernetes and MCP connections cannot use the default model.
+- A provider outage stops analyzed statements on a config that omits
+  `fail_open`. The admin writes `fail_open: true` to keep traffic flowing.
 
 ## Gaps and open questions
 
@@ -85,6 +89,11 @@ section, so step 3 cannot bind yet on them.
   writes one.
 - **Compliance packs.** Pack analyzer rules (for example HIPAA Ready) use the
   Hoop model when no provider is saved. The pack picker does not say so.
+- **Wizard default on failure.** An unset `fail_open` denies, but the CLI wizard
+  writes `fail_open: true` for the Hoop model. Product decides which one the
+  first-run path gets.
+- **Older sidecars.** They read an unset `fail_open` as allow. Write
+  `fail_open: false` to deny on every version.
 
 ## Where it lives in code
 

@@ -231,8 +231,8 @@ func TestRenderMigratedKeepsMeaningfulEmptiness(t *testing.T) {
 	} else if len(gc.Rules) != 0 {
 		t.Errorf("the lane's empty rules override was pruned away:\n%s", doc)
 	}
-	// Absent and false resolve alike in this build, but a sidecar from before
-	// ENG-1265 reads an absent key as fail-open. Only the key keeps it closed.
+	// Absent and false resolve alike in this build, but an older sidecar
+	// reads an absent key as fail-open. Only the key keeps it closed.
 	if f := reloaded.Analyzer.FailOpen; f == nil || *f {
 		t.Errorf("the explicit fail_open: false was pruned away:\n%s", doc)
 	}
