@@ -767,6 +767,64 @@ func TestEditCheckWritesNoFile(t *testing.T) {
 	}
 }
 
+// A text that names a control plane is a problem: this sidecar runs its
+// file on its own, and with the key the next start connects to the plane or
+// stops for want of a credential. The page marks the key's line, and a save
+// writes nothing.
+func TestEditCheckRefusesAControlPlane(t *testing.T) {
+	ed, path, token, _ := testEditServer(t, reloadBase)
+	for _, url := range []string{"http://127.0.0.1:8009", "127.0.0.1:8009"} {
+		text := editJSON(t, reloadBase, `"log_level": "info"`,
+			`"log_level": "info",
+  "control_plane_url": "`+url+`"`)
+		got := ed.check(context.Background(), []byte(text))
+		if got.Problem == nil || !strings.Contains(got.Problem.Message, "control_plane_url") {
+			t.Fatalf("check with control_plane_url %q: problem = %+v, want one that names the key", url, got.Problem)
+		}
+		if got.Problem.Line != 11 {
+			t.Errorf("check with control_plane_url %q: line = %d, want 11, the line of the key", url, got.Problem.Line)
+		}
+		if !got.RanHost {
+			t.Errorf("check with control_plane_url %q: the host checks did not run", url)
+		}
+		rec := call(t, ed.handler(), "PUT", "/api/file", saveBody(t, text, etagOf([]byte(reloadBase))), bearer(token))
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("save with control_plane_url %q: status = %d, want 422; body %s", url, rec.Code, rec.Body.String())
+		}
+		if got := readFile(t, path); got != reloadBase {
+			t.Fatalf("save with control_plane_url %q wrote the file:\n%s", url, got)
+		}
+	}
+}
+
+// "load_from_disk" is the plane's answer, never a file key: the page marks
+// its line.
+func TestEditCheckMarksLoadFromDisk(t *testing.T) {
+	ed, _, _, _ := testEditServer(t, reloadBase)
+	text := editJSON(t, reloadBase, `"log_level": "info"`, `"log_level": "info",
+  "load_from_disk": true`)
+	got := ed.check(context.Background(), []byte(text))
+	if got.Problem == nil || !strings.Contains(got.Problem.Message, "load_from_disk") || got.Problem.Line != 11 {
+		t.Fatalf("problem = %+v, want load_from_disk on line 11", got.Problem)
+	}
+}
+
+func TestKeyLine(t *testing.T) {
+	for _, c := range []struct {
+		text string
+		want int
+	}{
+		{"log_level: info\ncontrol_plane_url: http://p\n", 2},
+		{"{\n  \"log_level\": \"info\",\n  \"control_plane_url\": \"http://p\"\n}", 3},
+		{"log_level: info\n# control_plane_url: http://p\n", 0},
+		{"listeners: []\n", 0},
+	} {
+		if got := keyLine([]byte(c.text), "control_plane_url"); got != c.want {
+			t.Errorf("keyLine(%q) = %d, want %d", c.text, got, c.want)
+		}
+	}
+}
+
 // A start with the page and no parser is refused: the page could check
 // nothing.
 func TestConfigEditorNeedsAParser(t *testing.T) {

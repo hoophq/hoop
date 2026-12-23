@@ -454,7 +454,12 @@ func (s *editServer) check(ctx context.Context, text []byte) editCheck {
 	out := editCheck{TLS: []editTLSFile{}, Upstreams: []editUpstream{}}
 	doc, lanes, err := s.validate(text)
 	if err != nil {
-		out.Problem = &editProblem{Message: err.Error(), Line: problemLine(err.Error(), text)}
+		line := problemLine(err.Error(), text)
+		var ke editKeyError
+		if errors.As(err, &ke) {
+			line = keyLine(text, ke.key)
+		}
+		out.Problem = &editProblem{Message: err.Error(), Line: line}
 	}
 	if doc == nil {
 		return out
@@ -506,8 +511,21 @@ func (s *editServer) validate(text []byte) (*Config, []LaneInfo, error) {
 		return nil, nil, err
 	}
 	if doc.LoadFromDisk != nil {
-		return nil, nil, errors.New(`"load_from_disk" is not a config file key; ` +
-			`it is set on the control plane's sidecar configuration`)
+		return nil, nil, editKeyError{key: "load_from_disk", msg: `"load_from_disk" is not a config file key; ` +
+			`it is set on the control plane's sidecar configuration`}
+	}
+	// The start refused any control plane (checkEditable), so a plane the
+	// text names is new: the next start would connect to it, or stop for
+	// want of a credential.
+	if doc.ControlPlaneURL != "" {
+		planeURL, _, err := checkControlPlaneURL(doc.ControlPlaneURL, `the "control_plane_url" config key`)
+		if err != nil {
+			return doc, nil, editKeyError{key: "control_plane_url", msg: err.Error()}
+		}
+		return doc, nil, editKeyError{key: "control_plane_url", msg: fmt.Sprintf(
+			`"control_plane_url" makes the next start connect to the control plane at %s, which owns the configuration; `+
+				`this sidecar runs its config file on its own. Remove the key, or edit the configuration in the web app`,
+			planeURL)}
 	}
 	doc.cp = s.cfg.cp
 	doc.localReviewer, doc.localReviewerFirst = s.cfg.localReviewer, s.cfg.localReviewerFirst
@@ -725,15 +743,28 @@ func problemLine(msg string, text []byte) int {
 		}
 	}
 	if m := editFieldRe.FindStringSubmatch(msg); m != nil {
-		for i, line := range lines {
-			t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
-			if strings.HasPrefix(t, m[1]+":") || strings.HasPrefix(t, `"`+m[1]+`"`) {
-				return i + 1
-			}
+		return keyLine(text, m[1])
+	}
+	return 0
+}
+
+// keyLine is the first line that sets key, in YAML or JSON. Zero when none
+// does.
+func keyLine(text []byte, key string) int {
+	for i, line := range strings.Split(string(text), "\n") {
+		t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
+		if strings.HasPrefix(t, key+":") || strings.HasPrefix(t, `"`+key+`"`) {
+			return i + 1
 		}
 	}
 	return 0
 }
+
+// editKeyError is a problem with one top-level key of the text, so the page
+// marks the line that sets it.
+type editKeyError struct{ key, msg string }
+
+func (e editKeyError) Error() string { return e.msg }
 
 // lineContaining is the first line holding s, zero when none does.
 func lineContaining(text []byte, s string) int {
