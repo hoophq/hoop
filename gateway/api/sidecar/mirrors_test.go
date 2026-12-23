@@ -164,9 +164,9 @@ func seedConnection(t *testing.T, name string) {
 	require.NoError(t, models.DB.Exec(`INSERT INTO private.connections (org_id, name, type, subtype, resource_name) VALUES (?, ?, 'custom', 'loki', ?)`, switchOrgID, name, name).Error)
 }
 
-// The startup reconcile puts back the mirrors that fell behind, as after a
-// redeploy, and one sidecar it cannot mirror must not fail the others.
-func TestTheStartupReconcilePutsBackMirrorsThatFellBehind(t *testing.T) {
+// The reconcile puts back the mirrors that fell behind, as after an upgrade,
+// and one sidecar it cannot mirror must not fail the others.
+func TestTheReconcilePutsBackMirrorsThatFellBehind(t *testing.T) {
 	startSwitchDB(t)
 	w, early := postSidecar(t, "early", `{"listeners": [
 		{"name": "appdb", "protocol": "postgres", "listen": ":5432", "upstream": "db:5432"},
@@ -193,7 +193,7 @@ func TestTheStartupReconcilePutsBackMirrorsThatFellBehind(t *testing.T) {
 	seedConnection(t, "stuck-appdb")
 	seedConnection(t, models.SidecarMirrorFallbackName("stuck-appdb", stuck.ID, "appdb"))
 
-	services.ReconcileAllSidecarListenerConnections(models.DB)
+	require.NoError(t, services.ReconcileAllSidecarListenerConnections(models.DB))
 	assert.Len(t, mirrorNames(t, early.ID), 2)
 	assert.Empty(t, mirrorNames(t, stuck.ID))
 }
@@ -209,9 +209,9 @@ func mirrorRowVersions(t *testing.T, sidecarID string) []string {
 	return versions
 }
 
-// A startup with nothing behind must not write: it runs on every start of
-// every replica, for every sidecar.
-func TestTheStartupReconcileWritesNothingWhenMirrorsAreInSync(t *testing.T) {
+// A run with nothing behind must not write: a requested run reads every
+// sidecar of every org, and most are in sync.
+func TestTheReconcileWritesNothingWhenMirrorsAreInSync(t *testing.T) {
 	startSwitchDB(t)
 	w, sc := postSidecar(t, "calm", `{"listeners": [
 		{"name": "appdb", "protocol": "postgres", "listen": ":5432", "upstream": "db:5432"},
@@ -220,13 +220,13 @@ func TestTheStartupReconcileWritesNothingWhenMirrorsAreInSync(t *testing.T) {
 	before := mirrorRowVersions(t, sc.ID)
 	require.Len(t, before, 2)
 
-	services.ReconcileAllSidecarListenerConnections(models.DB)
+	require.NoError(t, services.ReconcileAllSidecarListenerConnections(models.DB))
 	assert.Equal(t, before, mirrorRowVersions(t, sc.ID))
 }
 
 // Every column the write path projects is compared: a drift in any one of them
 // is put back, not taken as in sync.
-func TestTheStartupReconcilePutsBackADriftedColumn(t *testing.T) {
+func TestTheReconcilePutsBackADriftedColumn(t *testing.T) {
 	for _, tc := range []struct{ name, drift string }{
 		{"an access mode", `UPDATE private.connections SET access_mode_connect = 'enabled' WHERE org_id = ? AND name = ?`},
 		{"the connection subtype", `UPDATE private.connections SET subtype = 'mysql' WHERE org_id = ? AND name = ?`},
@@ -241,7 +241,7 @@ func TestTheStartupReconcilePutsBackADriftedColumn(t *testing.T) {
 			require.NoError(t, res.Error)
 			require.EqualValues(t, 1, res.RowsAffected, "the drift reached the mirror")
 
-			services.ReconcileAllSidecarListenerConnections(models.DB)
+			require.NoError(t, services.ReconcileAllSidecarListenerConnections(models.DB))
 			var got struct {
 				Connect, Subtype, ResourceSubtype string
 			}

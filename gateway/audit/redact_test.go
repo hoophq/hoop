@@ -200,3 +200,69 @@ func TestRedactNonStringValues(t *testing.T) {
 	assert.Equal(t, []string{"a", "b"}, result["tags"])
 	assert.Equal(t, "[REDACTED]", result["secret"])
 }
+
+// The sidecar YAML editor sends its configuration as one text.
+func TestRedactYAMLText(t *testing.T) {
+	text := `license: '{"payload":"SIGNED"}'
+listeners:
+  - name: pg
+    protocol: postgres
+`
+	out := Redact(map[string]any{"yaml": text, "revision": "r1"})
+	assert.Equal(t, "r1", out["revision"])
+	assert.NotContains(t, out["yaml"], "SIGNED")
+	assert.Contains(t, out["yaml"], "license: '[REDACTED]'")
+	assert.Contains(t, out["yaml"], "name: pg", "the rest of the text is kept")
+
+	nested := Redact(map[string]any{"yaml": "listeners:\n  - name: pg\n    http:\n      token: abc\n"})
+	assert.NotContains(t, nested["yaml"], "abc", "any depth, as for JSON keys")
+
+	anchored := Redact(map[string]any{"yaml": "x-lic: &lic SIGNED\nlicense: *lic\n"})
+	assert.NotContains(t, anchored["yaml"], "SIGNED", "the anchor an alias names is redacted too")
+
+	aliasKey := Redact(map[string]any{"yaml": "x-k: &k license\n*k : SIGNED\n"})
+	assert.NotContains(t, aliasKey["yaml"], "SIGNED", "a key written as an alias reads as its anchor")
+
+	assert.Equal(t, yamlUnparsed, Redact(map[string]any{"yaml": "license: SIGNED\n  bad: [\n"})["yaml"])
+	assert.Equal(t, yamlUnparsed, Redact(map[string]any{"yaml": "license: SIGN\x00ED\n"})["yaml"],
+		"a NUL byte does not parse, so no NUL reaches the audit row")
+	escaped := Redact(map[string]any{"yaml": "name: \"a\\0b\"\n"})["yaml"].(string)
+	assert.NotContains(t, escaped, "\x00", "a NUL escape stays an escape")
+
+	upper := Redact(map[string]any{"yaml": "LICENSE: SIGNED\n"})
+	assert.NotContains(t, upper["yaml"], "SIGNED", "the decoder reads a key in any case")
+
+	upperField := Redact(map[string]any{"YAML": "license: SIGNED\n"})
+	assert.NotContains(t, upperField["YAML"], "SIGNED", "the body binds the yaml field in any case")
+
+	plain := "# a comment\nlisteners:\n  - name: pg\n"
+	assert.Equal(t, "listeners:\n  - name: pg\n", Redact(map[string]any{"yaml": plain})["yaml"],
+		"a text with nothing to redact is kept, without its comments")
+}
+
+// A comment or a document after the first can hold a value no key names in
+// the first document; the audit keeps neither.
+func TestRedactYAMLTextCommentsAndDocuments(t *testing.T) {
+	for name, text := range map[string]string{
+		"a comment line":                "# license: SIGNED\nlisteners: []\n",
+		"a comment alone":               "# license: SIGNED\n",
+		"a comment after a value":       "listeners: [] # license: SIGNED\n",
+		"a comment under a key":         "listeners:\n  # password: SIGNED\n  - name: pg\n",
+		"a second document":             "listeners: []\n---\nlicense: SIGNED\n",
+		"a second document, no key":     "listeners: []\n---\nSIGNED\n",
+		"a benign first document":       "name: pg\n---\npassword: SIGNED\n",
+		"a comment in a later document": "listeners: []\n---\n# SIGNED\nname: pg\n",
+	} {
+		out := Redact(map[string]any{"yaml": text})["yaml"]
+		assert.NotContains(t, out, "# ", name)
+		if name == "a second document, no key" {
+			assert.Contains(t, out, "SIGNED", "a value no key names is kept, as in the first document")
+			continue
+		}
+		assert.NotContains(t, out, "SIGNED", name)
+	}
+	assert.Equal(t, yamlUnparsed, Redact(map[string]any{"yaml": "listeners: []\n---\nlicense: SIGNED\n  bad: [\n"})["yaml"],
+		"a later document that does not parse")
+	assert.Equal(t, "", Redact(map[string]any{"yaml": ""})["yaml"], "an empty text")
+	assert.Equal(t, "", Redact(map[string]any{"yaml": "# license: SIGNED\n"})["yaml"], "a text with comments only")
+}

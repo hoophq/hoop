@@ -427,6 +427,34 @@ func UpsertGuardrailRuleAttributes(db *gorm.DB, orgID uuid.UUID, ruleName string
 	})
 }
 
+// UpsertAISessionAnalyzerRuleAttributes replaces all attribute associations for the given AI session analyzer rule.
+// If an attribute name does not exist in the attributes table, it is created automatically.
+func UpsertAISessionAnalyzerRuleAttributes(db *gorm.DB, orgID uuid.UUID, ruleName string, attributeNames []string) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("org_id = ? AND analyzer_rule_name = ?", orgID, ruleName).
+			Delete(&AISessionAnalyzerRuleAttribute{}).Error; err != nil {
+			return err
+		}
+		if len(attributeNames) == 0 {
+			return nil
+		}
+
+		attributes := make([]Attribute, len(attributeNames))
+		for i, name := range attributeNames {
+			attributes[i] = Attribute{OrgID: orgID, Name: name}
+		}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&attributes).Error; err != nil {
+			return err
+		}
+
+		assocs := make([]AISessionAnalyzerRuleAttribute, len(attributeNames))
+		for i, name := range attributeNames {
+			assocs[i] = AISessionAnalyzerRuleAttribute{OrgID: orgID, AttributeName: name, AnalyzerRuleName: ruleName}
+		}
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&assocs).Error
+	})
+}
+
 // GetMachineIdentityAttributes returns the attribute names associated with a machine identity.
 func GetMachineIdentityAttributes(db *gorm.DB, orgID uuid.UUID, machineIdentityName string) ([]string, error) {
 	var attributeNames []string

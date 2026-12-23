@@ -1298,8 +1298,11 @@ func RunContext(parentCtx context.Context, cfg *Config, det Plugin) error {
 			"source", cfg.cp.urlSource,
 			"poll", heartbeatEvery.String())
 		if cfg.cp.diskMode {
-			log.Info("the control plane delegates the configuration to the local file",
-				"listeners", len(cfg.Listeners))
+			log.Info("the control plane delegates the configuration to the local file; a rule edit applies without a restart",
+				"listeners", len(cfg.Listeners),
+				"path", cfg.configPath,
+				"poll", fileWatchEvery.String(),
+				"hint", "send SIGHUP to re-read it now")
 		}
 		if cfg.cp.imported {
 			log.Info("configuration imported into the control plane",

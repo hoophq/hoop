@@ -1,8 +1,15 @@
+import { useEffect } from 'react'
 import GatewayProtectedRoute from '@/components/GatewayProtectedRoute'
 import { useSessionsReactEnabled } from '@/modes/sessions'
+import { clojureDispatch } from '@/utils/clojureDispatch'
 
 function Pick({ react, cljs }) {
-  return useSessionsReactEnabled() ? react : cljs
+  const enabled = useSessionsReactEnabled()
+  // The CLJS pages park on the CLJS copy of the flag, stale after an admin turns it off.
+  useEffect(() => {
+    if (!enabled && typeof window.hoopDispatch === 'function') clojureDispatch('gateway->get-info')
+  }, [enabled])
+  return enabled ? react : cljs
 }
 
 /**

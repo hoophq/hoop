@@ -104,6 +104,7 @@ export function formToPayload({
   name,
   description,
   connectionNames,
+  attributes,
   customPrompt,
   agentic,
   risk,
@@ -115,12 +116,23 @@ export function formToPayload({
     // the gateway stores an absent value instead of an empty string.
     description: description || null,
     connection_names: connectionNames,
+    attributes,
     risk_evaluation: Object.fromEntries(
       RISK_LEVELS.map((level) => [level.field, buildTier(risk[level.key])]),
     ),
     custom_prompt: prompt || null,
     agentic,
   }
+}
+
+// The roles a rule reaches: the ones it lists, then the ones that carry one of
+// its attributes.
+export function rolesInScope(connectionNames, attributeNames, attributes) {
+  const selected = new Set(attributeNames)
+  const byAttribute = (attributes ?? [])
+    .filter((attribute) => selected.has(attribute.name))
+    .flatMap((attribute) => attribute.connection_names ?? [])
+  return [...new Set([...(connectionNames ?? []), ...byAttribute])]
 }
 
 // Access request types the gateway checks on a command, before the analyzer

@@ -8,8 +8,10 @@ refused from the first statement. We optimize for zero inputs.
 
 ## The path
 
-1. Add a listener (web, API or `hoop start sidecar`), or move a sidecar's
-   config file to Hoop: every listener of the file is new to the plane.
+1. Add a listener (web forms, the sidecar's "Edit as YAML" page, API or
+   `hoop start sidecar`), or move a sidecar's config file to Hoop: every
+   listener of the file is new to the plane. The YAML page lists the bound
+   rules beside the text after the save; they are not in the text.
 2. The control plane binds the protocol's default guardrail to it. The TUI
    writes the same rules into the config file.
 3. Optional: Guardrails > Create, or the listener's Guardrails > Add. Pick a
@@ -38,6 +40,7 @@ the control plane and the web read it. The reason ships in each template's
 | Which listeners | A listener new to this write only, or one whose protocol changed | Removing the default must stick without a column that remembers it. A new protocol needs its own default. |
 | Free plan | The first listener only | The free plan runs one guardrail rule per sidecar. A second default would make the write fail. |
 | Free plan rule count | An unedited default does not count | The plane added it, not the admin, as with the managed rulepacks. An edit to either half makes it count, and must fit the limit. |
+| Free plan sidecar slot | The default keeps it | The sidecar counts every rule it runs, the bound default too. The YAML editor refuses a text that adds a guardrail rule beside it, on the line of the listener the default is bound to; binding a rule from its page is refused too. |
 | Org rule of the default's name | Bound as it is saved; none if it has no sidecar rule, the sidecar refuses it on the lane, or Hoop manages it | The admin's edit wins. An empty rule would look like protection and enforce nothing; a refused one would stop the sidecar's next load. |
 | Lane with guardrails (its own, bound, inherited top-level), or `rules: []` | No default | The admin already decided. |
 | Sidecar on its config file | No default | The file owns its rules. |
@@ -57,6 +60,7 @@ the control plane and the web read it. The reason ships in each template's
 | Removing a listener with a default is not refused; a rename gets it again. | `gateway/api/sidecar/defaults_db_test.go` |
 | A protocol change swaps the default; an emptied rule is not bound. | `gateway/api/sidecar/defaults_db_test.go` |
 | An unedited default does not count toward the free plan. | `gateway/services/sidecardefaults_test.go` |
+| The YAML editor refuses a rule the bound default puts over the free plan, and stores nothing. | `gateway/api/sidecar/yaml_db_test.go` |
 | An unchanged listener keeps a hand binding; a refused or managed rule is not bound. | `gateway/api/sidecar/defaults_db_test.go` |
 | Each protocol a template lists denies a real statement. | `sidecar/guardrails/catalog_test.go` |
 | The TUI writes the catalog default. | `client/cmd/sidecartui` tests |
@@ -72,6 +76,13 @@ the control plane and the web read it. The reason ships in each template's
 
 ## Gaps and open questions
 
+- The forms' PUT stores a guardrail rule that the bound default puts over the
+  free plan. The check-in then refuses the document, and a restarted sidecar
+  opens no listener. The YAML editor and the rule's page refuse it.
+- `guardrails: {rules: []}` on a listener with a bound rule does not turn the
+  bound rule off: composition adds bound guardrails to the listener's own.
+  The YAML editor stores it as written. The mask opt-out, which composition
+  replaces, is refused there.
 - The CLI has no gallery yet. It can read the same catalog.
 - Terraform (terraform-provider-hoop): `bound_rules` does not mark a binding
   the plane made, so the provider still refuses to remove a listener that has

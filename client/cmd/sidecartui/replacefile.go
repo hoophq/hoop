@@ -14,6 +14,13 @@ import (
 // is refused: the folder may be a cloned repository, and its link could
 // point at a file the person never meant to replace.
 func replaceFile(path string, data []byte, mode fs.FileMode) error {
+	return replaceFileWith(path, data, mode, nil, nil)
+}
+
+// replaceFileWith is replaceFile with prep run on the temporary file before
+// its data is written, and ready right before the rename; an error from either
+// leaves path as it was.
+func replaceFileWith(path string, data []byte, mode fs.FileMode, prep func(*os.File) error, ready func() error) error {
 	fi, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -34,6 +41,12 @@ func replaceFile(path string, data []byte, mode fs.FileMode) error {
 		tmp.Close()
 		return err
 	}
+	if prep != nil {
+		if err := prep(tmp); err != nil {
+			tmp.Close()
+			return err
+		}
+	}
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
@@ -44,6 +57,11 @@ func replaceFile(path string, data []byte, mode fs.FileMode) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	if ready != nil {
+		if err := ready(); err != nil {
+			return err
+		}
 	}
 	return os.Rename(name, path)
 }

@@ -1,0 +1,77 @@
+/* The editor is a field: square, the field border, the focus ring the
+   inputs take (components/Input/Input.module.css). */
+.root {
+  display: flex;
+  border: 1px solid var(--hoop-border-subtle);
+  border-radius: var(--hoop-field-radius);
+  background-color: var(--hoop-card-bg);
+  overflow: hidden;
+}
+
+.root:focus-within {
+  border-color: var(--mantine-primary-color-filled);
+}
+
+.root[data-readonly] {
+  background-color: var(--hoop-surface-subtle);
+}
+
+.root :global(.cm-editor) {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--mantine-font-size-sm);
+}
+
+.root :global(.cm-editor.cm-focused) {
+  outline: none;
+}
+
+.root :global(.cm-scroller) {
+  font-family: var(--mantine-font-family-monospace);
+  line-height: var(--mantine-line-height-md);
+}
+
+.root :global(.cm-gutters) {
+  background-color: var(--hoop-surface-subtle);
+  border-right: 1px solid var(--hoop-border-subtle);
+  color: var(--mantine-color-dimmed);
+}
+
+.root :global(.cm-activeLine) {
+  background-color: var(--hoop-surface-subtle);
+}
+
+.root :global(.cm-activeLineGutter) {
+  background-color: var(--hoop-surface-muted);
+}
+
+.root :global(.cm-selectionBackground),
+.root :global(.cm-focused .cm-selectionBackground) {
+  background-color: var(--mantine-primary-color-light);
+}
+
+.root :global(.cm-cursor) {
+  border-left-color: var(--mantine-color-text);
+}
+
+/* A line a problem names: a red wavy line under its text and a mark in the
+   gutter. The words of the problem are beside the editor, so the mark is
+   never the only sign. */
+.root :global(.cm-lintRange-error) {
+  background-image: none;
+  text-decoration: underline wavy var(--mantine-color-red-filled);
+  text-underline-offset: 3px;
+}
+
+.root :global(.cm-lint-marker-error) {
+  content: none;
+}
+
+.root :global(.cm-gutter-lint) {
+  width: var(--mantine-spacing-mdAlt);
+}
+
+.root :global(.cm-tooltip-lint) {
+  font-family: var(--mantine-font-family);
+  font-size: var(--mantine-font-size-xs);
+}

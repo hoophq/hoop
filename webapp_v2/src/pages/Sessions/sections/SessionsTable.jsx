@@ -1,5 +1,6 @@
+import { useNavigate } from 'react-router-dom'
 import { Anchor, Group, Stack, Text } from '@mantine/core'
-import { Check, Clock2, EyeOff, ShieldX } from 'lucide-react'
+import { Check, Clock2, EyeOff, ShieldX, Workflow } from 'lucide-react'
 import Avatar from '@/components/Avatar'
 import Badge from '@/components/Badge'
 import RuleTrafficBadge from '@/components/RuleTrafficBadge'
@@ -17,6 +18,8 @@ import {
   sessionSource,
   sessionUserName,
   sessionVerdict,
+  shortCorrelationId,
+  workflowPath,
 } from '../helpers'
 import classes from './SessionsTable.module.css'
 
@@ -34,6 +37,30 @@ function VerdictBadge({ session }) {
     <Tooltip label={v.hint}>
       <Badge tag chip variant="light" color={v.color} icon={<v.Icon size={12} aria-hidden="true" />}>
         {v.label}
+      </Badge>
+    </Tooltip>
+  )
+}
+
+function WorkflowChip({ correlationId }) {
+  const navigate = useNavigate()
+  return (
+    <Tooltip label={`View workflow ${correlationId}`}>
+      <Badge
+        tag
+        chip
+        variant="light"
+        color="indigo"
+        component="button"
+        type="button"
+        className={classes.workflowChip}
+        icon={<Workflow size={12} aria-hidden="true" />}
+        onClick={(event) => {
+          event.stopPropagation()
+          navigate(workflowPath(correlationId))
+        }}
+      >
+        {shortCorrelationId(correlationId)}
       </Badge>
     </Tooltip>
   )
@@ -115,6 +142,7 @@ export default function SessionsTable({ sessions, onOpen }) {
                     Live
                   </Badge>
                 )}
+                {s.correlation_id?.trim() && <WorkflowChip correlationId={s.correlation_id.trim()} />}
               </Group>
             </SimpleTable.Td>
             <SimpleTable.Td miw={160}>

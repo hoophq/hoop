@@ -235,7 +235,7 @@ func ListSidecarMirrorStates(db *gorm.DB, orgID string) ([]SidecarMirrorState, e
 
 // InSync reports whether updateSidecarConnection, given m, leaves every column
 // it writes as stored. Keep both in step: a column this does not compare is
-// drift the startup reconcile does not repair.
+// drift the reconcile does not repair.
 func (s SidecarMirrorState) InSync(m Connection) bool {
 	if s.ResourceName != s.Name || s.Type != m.Type || s.SubType != m.SubType ||
 		s.ManagedBy != m.ManagedBy || s.AgentID.Valid ||

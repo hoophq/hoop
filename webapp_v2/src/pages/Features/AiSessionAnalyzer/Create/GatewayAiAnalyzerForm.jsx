@@ -9,6 +9,7 @@ import ConnectionNamesMultiSelect from '@/components/ConnectionNamesMultiSelect'
 import EnterpriseBanner from '@/components/EnterpriseBanner'
 import FreeLicenseCallout from '@/components/FreeLicenseCallout'
 import Modal from '@/components/Modal'
+import MultiSelect from '@/components/MultiSelect'
 import PageLoader from '@/components/PageLoader'
 import Switch from '@/components/Switch'
 import Textarea from '@/components/Textarea'
@@ -22,6 +23,7 @@ import {
   formToPayload,
   hasIncompleteTier,
   riskFromRule,
+  rolesInScope,
 } from '../helpers'
 import { findAiAnalyzerTemplate } from '../templates'
 import SectionRow from '../components/SectionRow'
@@ -60,6 +62,7 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
     name: rule?.name ?? '',
     description: rule?.description ?? '',
     connectionNames: rule?.connection_names ?? [],
+    attributes: rule?.attributes ?? [],
     customPrompt: rule?.custom_prompt ?? '',
     agentic: rule?.agentic ?? false,
   }))
@@ -228,8 +231,27 @@ function RuleFormFields({ rule, ruleName, isEdit }) {
                 </Text>
               </Alert>
             )}
+          </Stack>
+        </SectionRow>
+
+        <SectionRow
+          title="Attribute configuration"
+          description="Select which Attributes to apply this configuration."
+        >
+          <Stack gap="sm">
+            <MultiSelect
+              label="Attributes"
+              placeholder="Select attributes..."
+              description="The rule applies to every Resource Role with one of these attributes. A rule that lists the role itself takes precedence."
+              data={attributes.map((a) => a.name)}
+              value={form.attributes}
+              onChange={(values) => setField({ attributes: values })}
+              error={attributesStatus === 'error' ? 'Failed to load the attributes.' : undefined}
+              searchable
+              clearable
+            />
             <AccessRequestOverlap
-              connectionNames={form.connectionNames}
+              connectionNames={rolesInScope(form.connectionNames, form.attributes, attributes)}
               accessRequestRules={accessRequestRules}
               attributes={attributes}
               ready={accessRequestRulesStatus === 'success' && attributesStatus === 'success'}

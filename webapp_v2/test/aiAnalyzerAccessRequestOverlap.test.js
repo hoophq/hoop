@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { accessRequestOverlap } from '@/pages/Features/AiSessionAnalyzer/helpers'
+import { accessRequestOverlap, formToPayload, riskFromRule, rolesInScope } from '@/pages/Features/AiSessionAnalyzer/helpers'
 
 const rule = (name, access_type, connection_names = [], attributes = []) => ({
   name,
@@ -63,5 +63,34 @@ describe('accessRequestOverlap', () => {
     expect(accessRequestOverlap([], [rule('a', 'command', ['x'])], [])).toEqual([])
     expect(accessRequestOverlap(['x'], [], [])).toEqual([])
     expect(accessRequestOverlap(['x'], undefined, undefined)).toEqual([])
+  })
+})
+
+describe('rolesInScope', () => {
+  const attributes = [
+    { name: 'prod', connection_names: ['pg-prod', 'my-prod'] },
+    { name: 'dev', connection_names: ['pg-dev'] },
+    { name: 'empty' },
+  ]
+
+  it('adds the roles of the selected attributes, once', () => {
+    expect(rolesInScope(['pg-prod'], ['prod', 'empty'], attributes)).toEqual(['pg-prod', 'my-prod'])
+  })
+
+  it('accepts a rule with neither field', () => {
+    expect(rolesInScope(null, undefined, attributes)).toEqual([])
+  })
+
+  it('returns the listed roles without attributes', () => {
+    expect(rolesInScope(['pg-prod'], [], attributes)).toEqual(['pg-prod'])
+  })
+})
+
+describe('formToPayload', () => {
+  const form = { name: 'r', description: '', connectionNames: [], customPrompt: '', agentic: false, risk: riskFromRule(null) }
+
+  it('always sends the attributes, so clearing them removes them', () => {
+    expect(formToPayload({ ...form, attributes: ['prod'] }).attributes).toEqual(['prod'])
+    expect(formToPayload({ ...form, attributes: [] }).attributes).toEqual([])
   })
 })

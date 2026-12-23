@@ -170,6 +170,22 @@ import CodeSnippet from '@/components/CodeSnippet'
 <CodeSnippet code={mcpConfigJson} variant="gray" />
 ```
 
+### `CodeEditor`
+An editable code field: line numbers, YAML colors, undo, and a red underline
+on each line a problem names, with the problem on hover. CodeMirror 6 inside;
+the page passes text in and gets text out. `value` resets the text when the
+page sets a text the editor did not send (after a save or a reload); a late
+echo of the editor's own text does not undo newer keys. `problems` is
+`[{ line, message }]`, line from 1; a line past the end is dropped. List the
+problems in words beside it too: an underline is not the only signal. Used by
+the sidecar YAML editor.
+```jsx
+import CodeEditor from '@/components/CodeEditor'
+
+<CodeEditor label="Configuration" value={text} onChange={setText}
+  problems={[{ line: 4, message: 'appdb: upstream is required' }]} minHeight={480} />
+```
+
 ### Tables: which one
 
 **Every list or table of items is a `Table` or a `List`.** No page builds its
@@ -1355,6 +1371,9 @@ Non-obvious notes only:
   first handshake (`importLocalConfig`), which is the connect journey the wizard
   prints. Once the plane holds listeners that seed is refused with a 409, so the
   first listener written from the UI takes the document over for good.
+  `list()` is `GET /sidecars?view=summary`: a list item holds a summary of each
+  document (listener names and protocols, rule names, the analyzer section), never
+  the stored document. Read it with `get` before a write.
   `update(nameOrId, configuration)` is `PUT /sidecars/:nameOrID`, which **replaces the
   whole document** — there is no per-listener endpoint and no ETag, so authoring is a
   read-modify-write and two admins editing at once means the second write wins

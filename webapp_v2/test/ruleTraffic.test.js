@@ -7,6 +7,7 @@ import {
   TRAFFIC_BOTH,
   TRAFFIC_SIDECAR,
   hasMaskingAgentHalf,
+  ruleForm,
   ruleTraffic,
 } from '@/utils/ruleTraffic'
 
@@ -41,6 +42,15 @@ describe('ruleTraffic', () => {
     expect(
       ruleTraffic(RULE_KIND_ANALYZER, sidecarAnalyzer({ connection_names: ['pg'], sidecar_targets: targets })),
     ).toBe(TRAFFIC_BOTH)
+    expect(ruleTraffic(RULE_KIND_ANALYZER, sidecarAnalyzer({ attributes: ['prod'] }))).toBe(TRAFFIC_AGENT)
+    expect(ruleTraffic(RULE_KIND_ANALYZER, sidecarAnalyzer({ attributes: ['prod'], sidecar_targets: targets }))).toBe(
+      TRAFFIC_BOTH,
+    )
+  })
+
+  it('attributes do not lock a sidecar analyzer rule out of its form', () => {
+    expect(ruleForm(RULE_KIND_ANALYZER, sidecarAnalyzer({ attributes: ['prod'] }))).toBe(TRAFFIC_SIDECAR)
+    expect(ruleForm(RULE_KIND_ANALYZER, sidecarAnalyzer({ connection_names: ['pg'] }))).toBe(TRAFFIC_BOTH)
   })
 
   it('an unbound guardrail stays agent traffic: its one form writes both halves', () => {

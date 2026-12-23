@@ -2,6 +2,7 @@ package sidecartui
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -59,6 +59,16 @@ type Options struct {
 	PlaneOwnsConfig bool
 	// OpenURL opens a URL in the person's browser; nil hides that key.
 	OpenURL func(string) error
+	// ConfigPath is the config file the sidecar runs from, set only when
+	// it has no control plane: the file is then the one owner of the
+	// configuration, and e opens it in the editor. "" hides the key.
+	ConfigPath string
+	// CheckConfig checks a config text the way the boot loads the file,
+	// TLS files included, and returns when ctx ends. The text is a draft
+	// and this process serves traffic, so the CLI runs CheckDraft in a
+	// process of its own. Required with ConfigPath: the editor writes
+	// nothing it has not checked.
+	CheckConfig func(ctx context.Context, d Draft) Verdict
 }
 
 // Run starts the daemon through run and presents its output in format f.
@@ -242,6 +252,9 @@ func saveFile(dir, kind string, started time.Time) (*os.File, error) {
 }
 
 func runTUI(opts Options, run func() error) error {
+	if opts.ConfigPath != "" && opts.CheckConfig == nil {
+		return errors.New("sidecartui: Options.ConfigPath needs Options.CheckConfig")
+	}
 	out, in := os.Stdout, os.Stdin
 	started := time.Now()
 
@@ -323,6 +336,9 @@ func runTUI(opts Options, run func() error) error {
 	m.controlPlane, m.openURL = opts.ControlPlane, opts.OpenURL
 	m.localApprovals = opts.LocalApprovals
 	m.st.System.PlaneOwnsConfig = opts.PlaneOwnsConfig
+	if opts.ConfigPath != "" {
+		m.configPath, m.check = opts.ConfigPath, opts.CheckConfig
+	}
 	if opts.Demo != nil {
 		// The demo opens on its guide: a person who just booted it has
 		// not sent anything yet, and the empty Wire tells them nothing.
@@ -353,25 +369,9 @@ func runTUI(opts Options, run func() error) error {
 	// it. Without this, a terminal frozen with Ctrl-S would fill the pipes
 	// and stall every connection behind a log write.
 	done := make(chan struct{})
-	inbox := make(chan tea.Msg, 8192)
-	var dropped atomic.Int64
-	push := func(msg tea.Msg) {
-		select {
-		case inbox <- msg:
-		default:
-			dropped.Add(1)
-		}
-	}
-	go func() {
-		for {
-			select {
-			case <-done:
-				return
-			case msg := <-inbox:
-				p.Send(msg)
-			}
-		}
-	}()
+	lines := newInbox()
+	push := lines.push
+	go lines.run(p.Send, done)
 	go func() {
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
@@ -381,7 +381,7 @@ func runTUI(opts Options, run func() error) error {
 			case <-done:
 				return
 			case <-t.C:
-				if n := dropped.Load(); n != shown {
+				if n := lines.dropped.Load(); n != shown {
 					shown = n
 					p.Send(droppedMsg(n))
 				}
