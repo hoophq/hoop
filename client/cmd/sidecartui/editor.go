@@ -440,7 +440,7 @@ func (e *editor) saved(r editSavedMsg) tea.Cmd {
 		e.judged(r.gen, r.text, r.verdict)
 	}
 	e.saveNote(r)
-	if next != nil && next.gen != r.gen && r.kind != saveStopped {
+	if next != nil && (next.gen != r.gen || r.kind == saveStopped) {
 		// A save that failed says nothing about the text of the next.
 		next.prior = cmp.Or(r.written, r.prior)
 		if cmd := e.startSave(*next); cmd != nil {
@@ -517,16 +517,21 @@ func (e *editor) reload() tea.Cmd {
 	return cmd
 }
 
-// seeLog shows the sidecar's answer to a save: the reload it ran on the
-// file, or why it did not apply it. Lines about anything else are left to
-// the Logs section.
-func (e *editor) seeLog(r LogRecord) {
-	if !e.await {
-		return
+// aboutReload is whether a log line is about a reload of the config file: that
+// it was applied, or why it was not.
+func aboutReload(r LogRecord) bool {
+	for _, s := range []string{"config file", "restart to apply it", "keeping the running rules"} {
+		if strings.Contains(r.Msg, s) {
+			return true
+		}
 	}
-	about := strings.Contains(r.Msg, "config file") || strings.Contains(r.Msg, "restart to apply it") ||
-		r.Msg == "listener started" || r.Msg == "listener stopped"
-	if !about {
+	return r.Msg == "listener started" || r.Msg == "listener stopped"
+}
+
+// seeLog shows the sidecar's answer to a save. Lines about anything else are
+// left to the Logs section.
+func (e *editor) seeLog(r LogRecord) {
+	if !e.await || !aboutReload(r) {
 		return
 	}
 	msg := r.Msg
@@ -574,6 +579,9 @@ func (e *editor) key(k tea.KeyPressMsg, h int) (cmd tea.Cmd, done bool) {
 		return nil, false
 	}
 	if e.saving && k.String() == "esc" {
+		// The save that waits behind it goes too; one pressed after esc
+		// is a new one.
+		e.next = nil
 		e.cancel()
 		return nil, false
 	}

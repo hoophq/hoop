@@ -278,16 +278,43 @@ func TestASecondSaveIsOfItsOwnText(t *testing.T) {
 	}
 }
 
-// esc stops the save that waits and the one behind it.
+// esc stops the save that waits and the one behind it, also when the first is
+// past its check and writes. A ctrl+s after esc is a new save.
 func TestEscStopsTheSecondSaveToo(t *testing.T) {
-	m, _, path := openOn(t, editorConfig)
-	m = typeKeys(t, m, "end", "1")
-	pass, answer := startSave(t, &m)
-	m = typeKeys(t, m, "2", "ctrl+s", "esc")
-	pass()
-	answer()
-	if b, _ := os.ReadFile(path); string(b) != editorConfig || m.edit.saving {
-		t.Errorf("saving %v, the file holds %.60q", m.edit.saving, b)
+	for _, tc := range []struct {
+		name  string
+		write bool
+		after []string
+		want  string
+	}{
+		{name: "in the check", want: "API\n"},
+		{name: "in the write", write: true, want: "API1\n"},
+		{name: "ctrl+s after esc", after: []string{"ctrl+s"}, want: "API12\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _, path := openOn(t, editorConfig)
+			m = typeKeys(t, m, "end", "1")
+			write, writing, thaw := m.edit.write, make(chan struct{}, 2), make(chan struct{})
+			m.edit.write = func(p string, b []byte) error {
+				writing <- struct{}{}
+				<-thaw
+				return write(p, b)
+			}
+			pass, answer := startSave(t, &m)
+			if tc.write {
+				pass()
+				<-writing
+			}
+			m = typeKeys(t, m, append([]string{"2", "ctrl+s", "esc"}, tc.after...)...)
+			if !tc.write {
+				pass()
+			}
+			close(thaw)
+			answer()
+			if b, _ := os.ReadFile(path); !strings.Contains(string(b), tc.want) || m.edit.saving {
+				t.Errorf("saving %v, the file holds %.60q, want %q", m.edit.saving, b, tc.want)
+			}
+		})
 	}
 }
 

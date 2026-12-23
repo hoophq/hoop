@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -370,25 +369,9 @@ func runTUI(opts Options, run func() error) error {
 	// it. Without this, a terminal frozen with Ctrl-S would fill the pipes
 	// and stall every connection behind a log write.
 	done := make(chan struct{})
-	inbox := make(chan tea.Msg, 8192)
-	var dropped atomic.Int64
-	push := func(msg tea.Msg) {
-		select {
-		case inbox <- msg:
-		default:
-			dropped.Add(1)
-		}
-	}
-	go func() {
-		for {
-			select {
-			case <-done:
-				return
-			case msg := <-inbox:
-				p.Send(msg)
-			}
-		}
-	}()
+	lines := newInbox()
+	push := lines.push
+	go lines.run(p.Send, done)
 	go func() {
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
@@ -398,7 +381,7 @@ func runTUI(opts Options, run func() error) error {
 			case <-done:
 				return
 			case <-t.C:
-				if n := dropped.Load(); n != shown {
+				if n := lines.dropped.Load(); n != shown {
 					shown = n
 					p.Send(droppedMsg(n))
 				}
