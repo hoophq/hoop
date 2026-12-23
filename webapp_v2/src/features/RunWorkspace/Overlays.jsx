@@ -51,23 +51,49 @@ export function AnalyzerBlocked({ title, explanation }) {
   )
 }
 
+// The notes that float over the editor, top right, one under the other.
+export function CalloutStack({ children }) {
+  return (
+    <Stack className={classes.floatTop} gap="sm" w={340} maw="calc(100% - 2 * var(--mantine-spacing-sm))">
+      {children}
+    </Stack>
+  )
+}
+
+// The raised surface, not the card fill: it turns dark in a dark scope.
+export function FloatingCallout({ icon: Icon, title, text, action, children }) {
+  return (
+    <Paper p="md" shadow="sm" withBorder bg="var(--hoop-surface-raised)" data-callout role="note">
+      <Group gap="sm" wrap="nowrap" align="flex-start">
+        <Icon size={16} color="var(--mantine-primary-color-filled)" aria-hidden className={classes.calloutIcon} />
+        <Stack gap={4} flex={1}>
+          <Text size="sm" fw={600}>
+            {title}
+          </Text>
+          <Text size="xs" c="dimmed">
+            {text}
+          </Text>
+          {children}
+        </Stack>
+        {action}
+      </Group>
+    </Paper>
+  )
+}
+
 export function RequirementsCallout({ onDismiss }) {
   return (
-    <Paper className={classes.floatTop} p="md" shadow="float" variant="warning" data-callout role="note" maw={280}>
-      <Group gap="xs" wrap="nowrap" align="flex-start">
-        <Info size={16} aria-hidden />
-        <Stack gap={2} flex={1}>
-          <Text size="sm" fw={700}>
-            This resource role requires additional information
-          </Text>
-          <Text size="xs">Additional information will be requested before completing your execution.</Text>
-        </Stack>
+    <FloatingCallout
+      icon={Info}
+      title="More information required"
+      text="This resource role asks for details before it runs your script. A form opens when you click Run."
+      action={
         <Tooltip label="Dismiss">
           <ActionIcon variant="subtle" color="gray" size="sm" aria-label="Dismiss" onClick={onDismiss}>
             <X size={14} />
           </ActionIcon>
         </Tooltip>
-      </Group>
-    </Paper>
+      }
+    />
   )
 }

@@ -1,10 +1,10 @@
 import { useState } from 'react'
-import { Group, Paper, Stack, Text } from '@mantine/core'
+import { Group } from '@mantine/core'
 import { Info, KeyRound } from 'lucide-react'
 import Button from '@/components/Button'
 import Code from '@/components/Code'
 import Tooltip from '@/components/Tooltip'
-import workspace from '@/features/RunWorkspace/RunWorkspace.module.css'
+import { FloatingCallout } from '@/features/RunWorkspace/Overlays'
 import { messageOf } from '@/features/RunWorkspace/helpers'
 import { federationService } from '@/services/federation'
 import { showSnackbar } from '@/utils/snackbar'
@@ -28,26 +28,21 @@ export function FederationCallout({ roleName, blocked }) {
     }
   }
   return (
-    <Paper className={workspace.floatTop} p="md" shadow="float" variant="warning" data-callout role="note" maw={320}>
-      <Group gap="xs" wrap="nowrap" align="flex-start">
-        <KeyRound size={16} aria-hidden />
-        <Stack gap="xs" flex={1}>
-          <Text size="sm" fw={700}>
-            {blocked ? BLOCKED_TITLE : 'Connect your Google account'}
-          </Text>
-          <Text size="xs">
-            {blocked
-              ? BLOCKED_TEXT
-              : 'This resource runs queries as you. Connect your Google account once to authorize access, then run again.'}
-          </Text>
-          <Group>
-            <Button variant="secondary" size="sm" loading={connecting} onClick={connect}>
-              Connect Google account
-            </Button>
-          </Group>
-        </Stack>
+    <FloatingCallout
+      icon={KeyRound}
+      title={blocked ? BLOCKED_TITLE : 'Connect your Google account'}
+      text={
+        blocked
+          ? BLOCKED_TEXT
+          : 'This resource runs queries as you. Connect your Google account once to authorize access, then run again.'
+      }
+    >
+      <Group mt="xsAlt">
+        <Button variant="secondary" size="sm" loading={connecting} onClick={connect}>
+          Connect Google account
+        </Button>
       </Group>
-    </Paper>
+    </FloatingCallout>
   )
 }
 

@@ -14,6 +14,7 @@ import {
 import {
   AnalyzerBlocked,
   AnalyzerThinking,
+  CalloutStack,
   MetadataPanel,
   OTHER_MIN,
   OutputPanel,
@@ -158,7 +159,11 @@ function Runner() {
               ) : (
                 <NoRunbook />
               )}
-              {showCallout && <RequirementsCallout onDismiss={useRunbooksRunnerStore.getState().dismissCallout} />}
+              {showCallout && (
+                <CalloutStack>
+                  <RequirementsCallout onDismiss={useRunbooksRunnerStore.getState().dismissCallout} />
+                </CalloutStack>
+              )}
               {roleHasRule && exec.status === 'loading' && <AnalyzerThinking />}
               {blocked && (
                 <AnalyzerBlocked key={exec.data.session_id} title={blocked.title} explanation={blocked.explanation} />

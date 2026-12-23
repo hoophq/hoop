@@ -14,6 +14,7 @@ import {
 import {
   AnalyzerBlocked,
   AnalyzerThinking,
+  CalloutStack,
   MetadataPanel,
   OTHER_MIN,
   OutputPanel,
@@ -230,6 +231,8 @@ function Workspace() {
   const blocked = analysis?.action === 'block_execution' ? analysis : null
   const oauthMissing = oauthStatus?.provider === 'gcp_oauth' && !oauthStatus.connected
   const oauthBlocked = runBlockedByOAuth(exec)
+  const showRequirements = Boolean(role) && !calloutDismissed && needsRequirementsCallout(role, jiraEnabled)
+  const showFederation = Boolean(role) && (oauthMissing || oauthBlocked)
 
   return (
     <FullBleed>
@@ -270,11 +273,11 @@ function Workspace() {
                 clipboardDisabled={clipboardDisabled}
                 onRun={run}
               />
-              {role && !calloutDismissed && needsRequirementsCallout(role, jiraEnabled) && (
-                <RequirementsCallout onDismiss={useTerminalStore.getState().dismissCallout} />
-              )}
-              {role && (oauthMissing || oauthBlocked) && (
-                <FederationCallout key={role.name} roleName={role.name} blocked={oauthBlocked} />
+              {(showRequirements || showFederation) && (
+                <CalloutStack>
+                  {showRequirements && <RequirementsCallout onDismiss={useTerminalStore.getState().dismissCallout} />}
+                  {showFederation && <FederationCallout key={role.name} roleName={role.name} blocked={oauthBlocked} />}
+                </CalloutStack>
               )}
               {roleHasRule && exec.status === 'loading' && <AnalyzerThinking />}
               {roleHasRule && blocked && (

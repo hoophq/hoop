@@ -113,6 +113,12 @@
   top: var(--mantine-spacing-sm);
 }
 
+/* Centers a 16px icon on the first line of `sm` text. */
+.calloutIcon {
+  flex-shrink: 0;
+  margin-top: calc(var(--mantine-spacing-xsAlt) / 2);
+}
+
 .floatBottom {
   bottom: var(--mantine-spacing-sm);
 }
