@@ -38,14 +38,10 @@ import (
 // hands the bytes to LoadConfigBytes. One schema, two syntaxes, and the
 // dependency stays out of anything that does not ask for it.
 //
-// # Two spellings, one meaning
+// # Legacy configuration
 //
-// ADR-0011 split the old `policy` section into `guardrails` (Hoop's own rule
-// set) and `opa` (the client for someone else's Rego), renamed two fields and
-// dropped three. The old keys are still declared here and still work, because
-// LoadConfigBytes decodes with DisallowUnknownFields: a key that is not a Go
-// struct field fails the whole file, so removing one would break every
-// deployed config on upgrade rather than warning about it.
+// Keep old fields declared: DisallowUnknownFields rejects the entire file
+// if a deployed configuration names a key the decoder no longer recognizes.
 //
 // normalize folds the deprecated spellings onto the canonical ones before
 // anything else reads the struct. Every field marked DEPRECATED below is
@@ -84,7 +80,7 @@ type Config struct {
 	// Admin serves health and stats. Disabled when Listen is empty.
 	Admin AdminConfig `json:"admin,omitzero"`
 
-	// MCP serves review status to agents over MCP (ADR-0021). Absent means
+	// MCP serves review status to agents over MCP. Absent means
 	// off. The server lives in the nested sidecar/mcp module; checkMCP
 	// refuses the block in a build that did not link it.
 	MCP *MCPConfig `json:"mcp,omitempty" cap:"mcp" since:"1.199.0"`
@@ -130,7 +126,7 @@ type Config struct {
 	Analyzer *AnalyzerConfig `json:"analyzer,omitempty"`
 
 	// RuleLibrary holds the existing Guardrails and Data Masking rules an
-	// analyzer risk level may let the AI apply (ENG-662). They never run
+	// analyzer risk level may let the AI apply. They never run
 	// unless the AI applies one to a statement: the rules a listener
 	// attaches keep running as before. A config file writes them here; the
 	// control plane serves here the rules the levels select.
@@ -206,8 +202,7 @@ type Config struct {
 	// Absent (the zero value) is today's contract: the plane owns the document.
 	LoadFromDisk *bool `json:"load_from_disk,omitempty"`
 
-	// Policy is the DEPRECATED pre-ADR-0011 spelling of Guardrails and OPA
-	// combined. normalize empties it.
+	// Policy is the legacy combined Guardrails and OPA block.
 	Policy *PolicyConfig `json:"policy,omitempty"`
 
 	// Deprecations names every deprecated field this config used, phrased
@@ -765,7 +760,7 @@ type ListenerConfig struct {
 	//
 	// Both ica blocks carry cap:"ica", one capability: a build that decodes
 	// the key decodes both, and the plane refuses either block to a build
-	// that predates it (EVL-338). The protocol entry alone cannot gate this
+	// that predates it. The protocol entry alone cannot gate this
 	// key, because an older build refuses the whole document on it.
 	ICA *ICAConfig `json:"ica,omitempty" label:"Citrix ICA" help:"The tenant this listener serves, how it finds the VDA, and the session geometry." protocols:"ica" cap:"ica" ui:"required"`
 
@@ -783,8 +778,7 @@ type ListenerConfig struct {
 	// input.context.connection on its own.
 	Connection string `json:"connection,omitempty" ui:"-"`
 
-	// Policy is the DEPRECATED pre-ADR-0011 spelling of Guardrails and OPA
-	// combined. normalize empties it.
+	// Policy is the legacy combined Guardrails and OPA block.
 	Policy *PolicyConfig `json:"policy,omitempty" ui:"-"`
 }
 
@@ -1013,11 +1007,7 @@ func isEmptyJSONList(raw json.RawMessage) bool {
 	return string(bytes.TrimSpace(raw)) == "[]"
 }
 
-// PolicyConfig is the DEPRECATED pre-ADR-0011 enforcement section.
-//
-// It stays declared, and only declared: normalize maps Rules onto
-// guardrails.rules, OPA onto the top-level or per-lane opa block, and Enforce
-// onto guardrails.mode, then empties the struct. Nothing downstream reads it.
+// PolicyConfig is the legacy enforcement block. normalize splits it into Guardrails and OPA.
 type PolicyConfig struct {
 	Rules   []policy.Rule `json:"rules,omitempty"`
 	OPA     *OPAConfig    `json:"opa,omitempty"`
@@ -1703,17 +1693,9 @@ func (c *Config) validate(onHost bool) error {
 		if l.Protocol == "" {
 			problems = append(problems, name+": no protocol")
 		} else if isGRPCTransport(l) {
-			// grpc has no codec, on purpose (ADR-0013): libhoop terminates
-			// HTTP/2 and the daemon injects statement, policy, audit, and
-			// masking callbacks. The codec registry cannot answer for it, so
-			// validation accepts the canonical protocol value here. spanner
-			// is the same transport with SQL extraction on top, so the same
-			// carve-out covers it.
+			// libhoop terminates HTTP/2 for both gRPC and Spanner outside the codec registry.
 		} else if isSSH(l) {
-			// ssh has no codec either, and could not have one (ADR-0015):
-			// the connection is encrypted end to end, so there are no relay
-			// bytes for a registry decoder to be handed. The lane terminates
-			// the handshake and enters at statements the endpoint reports.
+			// The SSH endpoint reports statements after decryption.
 		} else if isMCPGateway(l) {
 			// mcp has no codec: the lane embeds mcpproxy; see mcpgateway.go.
 		} else if isICA(l) {
@@ -1770,7 +1752,7 @@ func (c *Config) validate(onHost bool) error {
 		// rather than ignored. There is no fixed upstream to dial, and SSH
 		// negotiates its own transport inside the connection, so a
 		// certificate configured here would be bound to nothing and the
-		// lane would still come up green (ADR-0015).
+		// lane would still come up green.
 		if isSSH(l) {
 			if l.Upstream != "" {
 				problems = append(problems, fmt.Sprintf(
@@ -2152,9 +2134,7 @@ func (c *Config) validateLane(lc ListenerConfig, name string, onHost bool) []str
 	// never builds a lane: a pii rule beside an http_resource rule whose
 	// pattern matches nothing must not hide that pattern from the plane.
 	//
-	// A served document is checked as the lane compiles it: as the release
-	// before ENG-1239 did, with every resource pattern kept (CompileRules).
-	// buildLanes warns about the ones a config file would refuse.
+	// Keep all patterns in served documents. buildLanes warns about unreachable ones.
 	switch {
 	case len(localRules) == 0:
 	case c.served:
@@ -2181,7 +2161,7 @@ func (c *Config) validateLane(lc ListenerConfig, name string, onHost bool) []str
 		if isGRPCTransport(lc) {
 			// A grpc-transport lane masks by decoding fields through the
 			// descriptor set and re-encoding, so the set is the capability.
-			// Without it the rules would load and never fire (ADR-0013).
+			// Without it the rules would load and never fire.
 			if !lc.GRPC.hasSchema() {
 				problems = append(problems, fmt.Sprintf(
 					"%s: masking on a %s lane needs grpc.descriptors, grpc.discover or grpc.raw; without a "+
@@ -2496,7 +2476,7 @@ type Plugin interface {
 //
 // A review a risk level asks for is not a position in this list. The Chain
 // runs it after every evaluator here allowed, decide included, so a denial
-// files nothing and spends no approval (ADR-0030).
+// files nothing and spends no approval.
 //
 // A lane with NO OPA cannot consume a finding at all, so deferring rules deny
 // instead of reporting. `defer` means "hand this to a decision-maker"; with no
@@ -2515,9 +2495,7 @@ func buildPolicy(lane string, gc GuardrailsConfig, la *LaneAnalyzerConfig,
 	return buildLanePolicy(lane, gc, la, opa, det, ac, false)
 }
 
-// buildLanePolicy is buildPolicy for a document that may be served: a served
-// one compiles its rules as the release before ENG-1239 did, a resource
-// pattern no request can reach included (policy.CompileRules).
+// Served rules retain even unreachable resource patterns for compatibility.
 func buildLanePolicy(lane string, gc GuardrailsConfig, la *LaneAnalyzerConfig,
 	opa *OPAConfig, det Plugin, ac *analyzerDeps, served bool) (policy.Evaluator, error) {
 	// DEPRECATED ai_analysis rules are lifted out before Rules sees them:

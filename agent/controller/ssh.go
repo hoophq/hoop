@@ -43,7 +43,7 @@ const (
 // depends on that order: an exec request dispatched before its OpenChannel
 // finished establishing the upstream channel is dropped by libhoop's proxy
 // ("unable to obtain channel") and the client hangs waiting for an
-// exit-status that will never come (DEP-57).
+// exit-status that will never come.
 func (a *Agent) processSSHWriteQueued(pkt *pb.Packet) {
 	sid := string(pkt.Spec[pb.SpecGatewaySessionID])
 	clientConnectionID := string(pkt.Spec[pb.SpecClientConnectionID])

@@ -99,7 +99,7 @@ export function useSessionStream(session, { enabled, catchUp }) {
       while (!signal.aborted) {
         setValue('connecting')
         try {
-          // Read on each (re)connect: the gateway renews the token while a tail runs (EVL-389).
+          // Read on each (re)connect: the gateway renews the token while a tail runs.
           const token = useAuthStore.getState().getToken()
           await readSessionStream(`${api.defaults.baseURL}/sessions/${encodeURIComponent(sessionId)}/stream`, {
             token,

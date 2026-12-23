@@ -22,36 +22,9 @@ import (
 	"github.com/hoophq/hoop/sidecar/license"
 )
 
-// This file is the ADR-0014 hot reload: when the running config drifts in
-// rule content only, the running lanes swap evaluators and maskers
-// atomically instead of asking for a restart. Connections (and, on a grpc
-// lane, RPCs) already open keep the Gate they captured at accept time; those
-// accepted after the swap run the new rules. On an endpoint lane (grpc,
-// spanner, ssh) turning masking on or off is still restart-bound: it sets a
-// libhoop option when the server is built.
-//
-// Two sources feed it, and a process has exactly one: the control plane's
-// heartbeat when a plane owns the config, the config file otherwise. A
-// standalone process polls the file's size and mtime and re-reads it on a
-// change or on SIGHUP; both paths end in the same applyOwned the heartbeat
-// uses, so a file edit gets the same swap, the same refusal and the same
-// "restart to apply it" a plane edit gets.
-//
-// The boundary is the non-rule document: listener topology, audit, admin,
-// log_level and the analyzer section are bound at startup (sockets, sinks,
-// loggers, provider credentials), so any drift there keeps the restart log.
-// A grpc lane's descriptor sets sit on that side too: the schema is bound
-// into the endpoint when it is built, so a changed `descriptors` list is
-// restart-bound drift, and a new version of a remote object behind an
-// unchanged URL is never refetched by a reload — a restart reads it, the
-// same way a restart reads a replaced file.
-//
-// Two goroutines drive it: the heartbeat under a plane, and watchFile (the
-// config file, the license file and SIGHUP). mu serializes them, held for one
-// whole event, so the
-// reload logic itself reads like one goroutine. What other goroutines read
-// is published apart from it: laneState through an atomic pointer the admin
-// endpoints load, the license through licenseState.
+// Existing connections and RPCs keep the Gate they captured at accept time.
+// Endpoint masking options and gRPC descriptors bind at startup, not on reload.
+// The heartbeat and file watcher serialize updates under mu.
 
 // fileWatchEvery is how often a standalone process stats its config file.
 // Ten seconds keeps a Kubernetes ConfigMap edit (which the kubelet itself
@@ -103,10 +76,7 @@ func (o reloadOutcome) String() string {
 	return "unknown"
 }
 
-// laneState is one config generation as the admin endpoints see it: the
-// lanes serving traffic and the generation they came from. Published
-// atomically so /config renders what the data path runs, never the startup
-// snapshot of a process that reloaded since (ADR-0014's admin consequence).
+// laneState publishes the running lanes and their generation atomically.
 type laneState struct {
 	lanes []lane
 	gen   int
@@ -224,7 +194,7 @@ type reloader struct {
 	// lastOutcome and lastReason are what lastHandled concluded. A document
 	// this process refused, or cannot take on without a restart, is reported
 	// that way on every heartbeat until another document applies: the plane
-	// must never read a refusal as convergence (ADR-0022).
+	// must never read a refusal as convergence.
 	lastOutcome reloadOutcome
 	lastReason  string
 	// startFailed names the listener the last document could not start,
@@ -1345,8 +1315,7 @@ type topology struct {
 // restart-bound instead. Six things keep it on the restart path:
 //
 //   - a running listener whose address, upstream, protocol, TLS or any
-//     other non-rule field moved: ADR-0014 rejected rebinding under live
-//     traffic (option 2), and this amendment leaves that in place;
+//     other non-rule field changed: never rebind under live traffic;
 //   - two added listeners under one name: the registry keys a lane by its
 //     name, so it could stop only one of them;
 //   - an added ica listener: its engine loads the runtime for minutes

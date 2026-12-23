@@ -1,8 +1,5 @@
-// Package router is the HTTPS_PROXY that a scenario points the code under
-// test at (ADR-0032, reach option B). It answers CONNECT by the requested
-// hostname: it tunnels a mapped host to its twin, and refuses and records
-// any other host. TLS stays end to end between the client and the twin,
-// which shows a test-CA certificate for the requested hostname.
+// Package router tunnels HTTPS CONNECT requests to mapped twins and
+// records and refuses all other hosts. TLS terminates at the twin.
 package router
 
 import (

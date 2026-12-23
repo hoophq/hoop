@@ -24,9 +24,7 @@ import (
 // in ten seconds has already cost more than its verdict is worth.
 const DefaultTimeout = 10 * time.Second
 
-// DefaultReviewTimeout is the least time one approval filing gets. The
-// control plane can run AI routing (up to 20 s) before it answers a filing
-// that opens a new review (ENG-663).
+// DefaultReviewTimeout allows up to 20 seconds for routing before the plane replies.
 const DefaultReviewTimeout = 30 * time.Second
 
 // DefaultMaxInputBytes bounds what is sent per statement.
@@ -382,7 +380,7 @@ type Config struct {
 	// ToolCaller; an entry for a level with another action is refused.
 	Handoffs map[RiskLevel]Handoff
 
-	// Rules are the AI rule options per risk level (ENG-662): the
+	// Rules are the AI rule options per risk level: the
 	// guardrails and data masking rules the AI may apply to a statement it
 	// rated, or create for it. Valid on allow, warn, require_review and
 	// ai-handoff levels; New refuses an entry on any other action. Such

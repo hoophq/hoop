@@ -297,12 +297,17 @@ func splitAnalyzer(scName string, cfg *daemon.Config, name ruleNamer, out []Impo
 		out = append(out, ImportedRule{Kind: SidecarRuleAnalyzer, Name: ruleName, Spec: spec,
 			Targets: []ImportedTarget{{Listener: l.Name}}})
 
-		base.Trigger = nil
-		base.HighRisk, base.MediumRisk, base.LowRisk = "", "", ""
-		base.Approvers, base.Handoffs, base.AIRules = nil, nil, nil
-		base.Prompt, base.Message, base.ApprovalRule, base.ReviewMode = "", "", "", ""
-		base.MatchIgnore = nil
+		base = base.Overrides()
 		l.Analyzer = &base
+		// The sidecar refuses a block that names no action, and the fold adds
+		// the rule to a lane with no block as well.
+		left, err := json.Marshal(base)
+		if err != nil {
+			return nil, fmt.Errorf("listener %q: analyzer: %w", l.Name, err)
+		}
+		if string(left) == "{}" {
+			l.Analyzer = nil
+		}
 	}
 	return out, nil
 }

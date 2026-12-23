@@ -82,6 +82,11 @@ export function laneAnalyzer(listener, config) {
   return { block, deprecated, on: Boolean(block) || deprecated.length > 0 }
 }
 
+// A block with no action only holds overrides for a bound rule; alone the gateway does not serve it.
+export function analyzerBlockActs(block) {
+  return ['high', 'medium', 'low'].some((level) => block?.[level])
+}
+
 export function guardrailMode(listener, config) {
   return listener?.guardrails?.mode || config?.guardrails?.mode || MODE_ENFORCE
 }

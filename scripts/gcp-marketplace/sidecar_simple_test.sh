@@ -89,7 +89,7 @@ same none-explicit "$none"
 # 2. read-only: the same config plus one rule.
 apply read-only 'guardrail_preset = "read-only"' || { cat "$work/read-only/apply.log"; exit 1; }
 same read-only "$read_only"
-# On a wire lane, a rule naming unknown refuses every result set (ENG-545).
+# On a wire lane, a rule naming unknown refuses every result set.
 if jq -e '.guardrails.rules[].operations | index("unknown")' "$work/read-only.json" >/dev/null; then
   bad "read-only names unknown"
 fi

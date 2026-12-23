@@ -7,15 +7,9 @@
 #   3. bootstrap /descriptors: gRPC server reflection first, buf fallback
 #   4. start hoop-inspect
 #
-# Step 3 is the reason this script exists. The spanner lane pins a
-# FileDescriptorSet (runtime lanes never touch reflection, ADR-0013), and the
-# sidecar refuses to start without it, so the descriptors must exist BEFORE
-# `compose up hoop-inspect`. The script tries reflection (-grpc-discover)
-# first, over the same address the lane will dial; the Cloud Spanner emulator
-# currently serves NO reflection, so the usual path is the fallback: buf
-# builds the set from the public googleapis tree, filtered to the Spanner and
-# BigQuery Storage APIs. Needs the grpc2 branch: `protocol: spanner` and
-# discovery on spanner lanes land there.
+# Build the pinned descriptor set before starting hoop-inspect. Spanner lanes
+# do not use reflection at runtime. Try -grpc-discover first, then use buf
+# with googleapis for Spanner and BigQuery Storage if the emulator lacks reflection.
 #
 # No TLS anywhere: both emulators speak h2c and authenticate nobody.
 # Compare envoy-stack/run.sh, where certs are half the script.

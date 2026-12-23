@@ -100,6 +100,18 @@ type Sidecar struct {
 	// one: a build older than the report, or one the plane owns.
 	ReportedConfiguration   *string    `gorm:"column:reported_configuration"`
 	ReportedConfigurationAt *time.Time `gorm:"column:reported_configuration_at"`
+
+	// RequiredRules holds a listener out of the served document until each
+	// rule named for it is bound to it, unless ServedListeners names it
+	// (ENG-1249). Every query that loads a sidecar to serve it must select
+	// it: a row read without it serves every listener.
+	RequiredRules SidecarRequiredRules `gorm:"column:required_rules"`
+
+	// ServedListeners are the listener names of the last document the
+	// handshake served (RecordSidecarServedListeners). A required rule holds
+	// only a listener not named here, so a served listener stays served while
+	// its rule is replaced. Read only: no Create or Save writes it.
+	ServedListeners pq.StringArray `gorm:"column:served_listeners;type:text[];->"`
 }
 
 const sidecarColumns = `
@@ -107,7 +119,8 @@ const sidecarColumns = `
 	md5(s.configuration::text) AS configuration_hash,
 	s.last_seen_at, s.reported_version, s.served_revision, s.applied_revision, s.last_outcome,
 	s.last_error, s.served_revision_at, s.capabilities, s.identity_issuer, s.identity_subject,
-	s.reported_configuration::text AS reported_configuration, s.reported_configuration_at`
+	s.reported_configuration::text AS reported_configuration, s.reported_configuration_at,
+	s.required_rules, s.served_listeners`
 
 // ErrSidecarNameDeleted reports a name an admin deleted after a service
 // account identity reached it. The identity must not create it again.
@@ -401,7 +414,7 @@ func GetSidecarByKeyHash(db *gorm.DB, keyHash string) (*Sidecar, error) {
 	var item Sidecar
 	err := db.Raw(`
 	SELECT s.id, s.org_id, s.name, s.created_by, s.created_at, s.configuration,
-		md5(s.configuration::text) AS configuration_hash
+		md5(s.configuration::text) AS configuration_hash, s.required_rules, s.served_listeners
 	FROM private.sidecars s
 	WHERE s.key_hash = ?`, keyHash).
 		Scan(&item).
@@ -686,32 +699,15 @@ func SidecarNameIsDeleted(db *gorm.DB, orgID, name string) (bool, error) {
 	return deleted, err
 }
 
-// RecordSidecarHandshake stores one handshake: what the sidecar said about
-// itself, and the revision of the document being answered with.
+// RecordSidecarHandshake stores the report and served revision atomically.
+// Polls must not overwrite reports. An empty capabilities array distinguishes
+// older builds from sidecars that never checked in.
 //
-// One statement for both halves because they describe one exchange. Writing
-// them apart would let a crash between the two leave a row claiming the
-// sidecar applied a revision that was never served.
+// Keep refusal and restart details across empty reports (failed boot) and
+// "unchanged" reports (older builds). A successful serve always clears the
+// control plane’s own not-served verdict, which the sidecar never saw.
 //
-// Called from the handshake only. The configuration poll deliberately records
-// nothing, so a sidecar that polls between handshakes cannot overwrite what it
-// last reported about itself.
-//
-// capabilities is stored as an array even when empty, so a build too old to
-// report reads apart from a sidecar that never handshaked.
-//
-// A refused or restart outcome the sidecar reported is HELD, with its
-// revision and reason, through a handshake that reports nothing and through
-// one that reports "unchanged". A boot on a refused document exits before it
-// can report anything, and a build from before ADR-0022 decays its refusal
-// into "unchanged" after one tick; either would otherwise read as converged.
-// Any other outcome replaces what is held.
-//
-// A SidecarOutcomeNotServed is the plane's own verdict, so this handshake,
-// which the plane did serve, ends it whatever the sidecar reports: the
-// sidecar never received the document it names and holds nothing about it.
-//
-// firstCheckIn reports a sidecar that had never handshaken before.
+// firstCheckIn reports whether this was the first handshake.
 func RecordSidecarHandshake(db *gorm.DB, sidecarID, version, appliedRevision, lastOutcome, lastError, servedRevision string, capabilities []string) (firstCheckIn bool, err error) {
 	if capabilities == nil {
 		capabilities = []string{}
@@ -738,6 +734,30 @@ func RecordSidecarHandshake(db *gorm.DB, sidecarID, version, appliedRevision, la
 		"version": version, "applied": appliedRevision, "outcome": lastOutcome, "error": lastError,
 		"served": servedRevision, "capabilities": pq.StringArray(capabilities), "id": sidecarID,
 		"not_served": SidecarOutcomeNotServed,
+	}).Scan(&firstCheckIn).Error
+	return firstCheckIn, err
+}
+
+// RecordSidecarHeldHandshake records a handshake the plane answered without a
+// document because every listener waits for a required rule. The sidecar
+// runs: a running one keeps its document, a starting one retries. So it is
+// recently seen, while the served revision and the outcome it reported about
+// that revision stay, since nothing was served.
+//
+// firstCheckIn reports a sidecar that had never handshaken before.
+func RecordSidecarHeldHandshake(db *gorm.DB, sidecarID, version string, capabilities []string) (firstCheckIn bool, err error) {
+	if capabilities == nil {
+		capabilities = []string{}
+	}
+	err = db.Raw(`
+	WITH before AS (SELECT last_seen_at FROM private.sidecars WHERE id = @id)
+	UPDATE private.sidecars SET
+		last_seen_at = NOW(),
+		reported_version = NULLIF(@version, ''),
+		capabilities = @capabilities
+	WHERE id = @id
+	RETURNING (SELECT b.last_seen_at IS NULL FROM before b)`, map[string]any{
+		"version": version, "capabilities": pq.StringArray(capabilities), "id": sidecarID,
 	}).Scan(&firstCheckIn).Error
 	return firstCheckIn, err
 }

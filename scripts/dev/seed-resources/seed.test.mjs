@@ -28,7 +28,7 @@ test('the SQL does not read the clock', (t) => {
 const FAMILIES = ['Metadata-driven database', 'Dev env', 'SSH', 'TCP', 'Linux VM', 'HTTP proxy', 'Claude Code', 'MCP',
   'MCP Gateway', 'BigQuery with federation']
 
-test('the seed holds what ENG-909 lists', () => {
+test('the seed covers every resource family with unique resource and role names', () => {
   const families = RESOURCES.filter((r) => r.family)
   assert.deepEqual(families.map((r) => r.family), FAMILIES)
   for (const r of families) {

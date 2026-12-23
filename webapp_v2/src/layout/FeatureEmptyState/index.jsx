@@ -3,7 +3,7 @@ import { Group, Stack, Text, Title } from '@mantine/core'
 import Button from '@/components/Button'
 import DocsBtnCallOut from '@/components/DocsBtnCallOut'
 
-// The empty state of a feature that has no data yet (DES-259). It replaces the
+// The empty state of a feature that has no data yet. It replaces the
 // full-page FeaturePromotion: the page header stays above it, and the
 // promotion's three points become a plain list with no card.
 //
@@ -29,14 +29,14 @@ export default function FeatureEmptyState({
   const docs = docsUrl && docsLabel
 
   return (
-    // Spacing of design ref B (DES-259): 16 between blocks, 20 between points.
+    // Spacing of design ref B: 16 between blocks, 20 between points.
     <Stack gap="mdAlt" pt="lgAlt">
       <Title order={2}>{title}</Title>
       {description && <Text c="dimmed">{description}</Text>}
 
       {points.length > 0 && (
         // Indigo icons, as in the design ref: a design call that breaks the
-        // hoop-ui "indigo is the action" rule (DES-259).
+        // hoop-ui "indigo is the action" rule.
         // A ul/li, so a screen reader announces a list of N points. The li are
         // flex, so they draw no bullet.
         <Stack component="ul" gap="lg" py="smAlt" px={0} my={0}>

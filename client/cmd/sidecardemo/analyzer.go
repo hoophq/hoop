@@ -2,7 +2,7 @@ package sidecardemo
 
 import "time"
 
-// The demo's AI step: the model Hoop hosts (DEP-161) rates each read, and the
+// The demo's AI step: the model Hoop hosts rates each read, and the
 // one the guidance below calls high risk is held until the person at the
 // terminal approves it. A small model at temperature 0 still needs the risk
 // named for it: with the built-in guidance alone it rates a full export of

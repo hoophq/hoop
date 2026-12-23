@@ -72,12 +72,7 @@ const (
 	// it produces nothing for KindStatement to carry — and yet an
 	// unrecorded shell is a session nobody can account for. The same is
 	// true of a forward, whose bytes this relay cannot read at all.
-	//
-	// It carries NO content, and there is no setting that would make it:
-	// the attrs are flat metadata, and ADR-0015 keeps session content out
-	// of v1 entirely. A record that says "alice opened a shell, 80x24, for
-	// four minutes, 1.2 kB in" is a different thing from a transcript, and
-	// it is the thing this kind is for.
+	// Only metadata is recorded, never session content.
 	KindActivity Kind = "activity"
 )
 

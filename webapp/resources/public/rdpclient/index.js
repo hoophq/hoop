@@ -56,8 +56,6 @@ async function initializeApp(rdpCredential, requestedDesktopWidth = 0, requested
     //
     // This clamp is best-effort: it bounds the size *requested* by this
     // client, but the server may still negotiate a different desktop size.
-    // Authoritative enforcement at the gateway/agent boundary is tracked in
-    // DEP-70.
     const MAX_DESKTOP_DIM = 4096;
     const hasRequestedDesktopSize =
         Number.isInteger(requestedDesktopWidth) &&

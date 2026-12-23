@@ -48,7 +48,7 @@ import (
 	// The gs:// descriptor fetcher, same rule as the providers above.
 	_ "github.com/hoophq/hoop/sidecar/descriptors/gcs"
 	"github.com/hoophq/hoop/sidecar/license"
-	// The MCP server an "mcp" block turns on (ADR-0021), same rule again.
+	// Register the server for the optional mcp block.
 	_ "github.com/hoophq/hoop/sidecar/mcp"
 	// The mcp lane engine a "protocol: mcp" lane needs, same rule.
 	_ "github.com/hoophq/hoop/sidecar/mcpgateway"
@@ -67,21 +67,19 @@ import (
 const deprecatedSidecarAlias = "inspect"
 
 var (
-	sidecarConfigFlag     string
-	sidecarLicenseFlag    string
-	sidecarTokenFlag      string
-	sidecarValidateFlag   bool
-	sidecarStrictFlag     bool
-	sidecarMigrateFlag    bool
-	sidecarMigrateOutFlag string
-	sidecarLogFormatFlag  string
-	sidecarCodecTestFlag  string
-	sidecarLoginFlag      bool
-	sidecarNoLoginFlag    bool
-	sidecarEditFlag       bool
-	sidecarEditListenFlag string
-	// sidecarFreeStandaloneFlag is hidden and internal (ENG-906): a headless
-	// install (Marketplace, a template) has nobody to approve a login code.
+	sidecarConfigFlag         string
+	sidecarLicenseFlag        string
+	sidecarTokenFlag          string
+	sidecarValidateFlag       bool
+	sidecarStrictFlag         bool
+	sidecarMigrateFlag        bool
+	sidecarMigrateOutFlag     string
+	sidecarLogFormatFlag      string
+	sidecarCodecTestFlag      string
+	sidecarLoginFlag          bool
+	sidecarNoLoginFlag        bool
+	sidecarEditFlag           bool
+	sidecarEditListenFlag     string
 	sidecarFreeStandaloneFlag bool
 )
 
@@ -143,9 +141,9 @@ dashboard.
 This command was named "inspect". That name still works as a deprecated
 alias.
 
-The config schema changed in ADR-0011: "policy" split into "guardrails" and
-"opa", and three fields were dropped. Both spellings load, and the old one
-prints a warning naming its replacement. Use --strict to fail on one.
+"guardrails" and "opa" replace "policy". Three fields were removed.
+Older configs still load with warnings. Use --strict to treat these warnings
+as errors.
 
 Without a license the process caps guardrail and data masking rules at one
 each and says so at startup. A license lifts the caps for the features it
@@ -835,11 +833,8 @@ var errFreePlanLogsIn = errors.New("the free plan runs logged in, so it knows wh
 	"drop --no-login and approve the code it shows, or run with a license " +
 	"(--license, " + license.EnvVar + " or the config file's \"license\" key)")
 
-// wantsSidecarLogin: the free plan always runs identified. Every run that
-// serves logs in, a config file or not, unless it already has a credential
-// (a token or a platform identity) or a license, which is not the free plan.
-// --validate, --migrate and --codec-test never serve and never log in.
-// --free-standalone skips the login on the free plan (ENG-906).
+// Only serving runs on the free plan need login. Existing credentials
+// and headless --free-standalone installs bypass it.
 func wantsSidecarLogin(r sidecarLoginRun) (bool, error) {
 	switch {
 	case r.login && r.noLogin:
@@ -1238,8 +1233,7 @@ func init() {
 			DefaultSidecarControlPlaneURL+") with a code approved in the web app, even when a login is saved")
 	startSidecarCmd.Flags().BoolVar(&sidecarNoLoginFlag, "no-login", false,
 		"Run standalone, without logging in. Needs a license: the free plan always runs logged in")
-	// Hidden on purpose: an internal stopgap (ENG-906) for headless free
-	// installs, which cannot approve a login code. Keep it out of the docs.
+	// Keep this internal flag hidden. Headless installs cannot approve a login code.
 	startSidecarCmd.Flags().BoolVar(&sidecarFreeStandaloneFlag, "free-standalone", false,
 		"Run the free plan standalone, without logging in. Also "+sidecarFreeStandaloneEnv)
 	_ = startSidecarCmd.Flags().MarkHidden("free-standalone")

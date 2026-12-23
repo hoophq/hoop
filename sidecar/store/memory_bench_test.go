@@ -27,8 +27,6 @@ func benchEvent(id session.ID) audit.Event {
 
 func newBenchStore() *store.MemoryStore { return store.NewMemoryStore(store.MemoryOptions{MaxSessions: 1000}) }
 
-// BenchmarkWriteLongLivedSessions is the ENG-623 load: a pool of 16 sessions
-// that never close, writing statements forever.
 func BenchmarkWriteLongLivedSessions(b *testing.B) {
 	s := newBenchStore()
 	ids := make([]session.ID, 16)

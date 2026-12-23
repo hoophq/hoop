@@ -34,8 +34,7 @@ const (
 	mssqlSAPassword = "hoopTest!2024"
 )
 
-// StartMSSQL returns a handle to the shared SQL Server with a private database
-// for this test. One container per test cost ~224s of the suite's 571s (ENG-511).
+// StartMSSQL gives each test a private database on the shared SQL Server.
 func StartMSSQL(t T) *MSSQLContainer {
 	t.Helper()
 	base, err := bootMSSQL()

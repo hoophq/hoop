@@ -118,7 +118,7 @@ func (c *MongoContainer) waitForReady(t T) {
 	// 120s matches the container-start context above. mongod's first boot
 	// (storage engine init + root user creation from MONGO_INITDB) can
 	// exceed a minute on a loaded CI runner even after the wait strategy's
-	// log line and listening port have been observed (DEP-57).
+	// log line and listening port have been observed.
 	const readyDeadline = 120 * time.Second
 	deadline := time.Now().Add(readyDeadline)
 	var lastErr error

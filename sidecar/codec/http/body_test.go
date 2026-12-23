@@ -36,8 +36,6 @@ func TestCaptureRequestBodyKeepsOnlyTheRequestSide(t *testing.T) {
 	}
 }
 
-// A holding lane leaves server WebSocket messages compressed, so a corrupt
-// one passes instead of failing the server stream (EVL-375).
 func TestCaptureRequestBodyDoesNotInflateServerMessages(t *testing.T) {
 	c := codechttp.New(codechttp.Options{CaptureRequestBody: true})
 	decodeRequest(t, c, "GET /ws HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"+

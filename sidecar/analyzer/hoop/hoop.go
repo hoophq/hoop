@@ -1,5 +1,4 @@
-// Package hoop is the analyzer provider for the model Hoop hosts for the
-// free tier (DEP-161).
+// Package hoop provides the hosted analyzer for the free tier.
 //
 // The hosted model speaks the OpenAI Chat Completions dialect, so this
 // provider is the openai provider with two differences: it needs no API key,

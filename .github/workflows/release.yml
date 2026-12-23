@@ -24,9 +24,7 @@ env:
   DOCKER_BUILD_CHECKS_ANNOTATIONS: "false"
 
 jobs:
-  # make test, split like Unit Test in pullrequest.yml (ENG-760): the unit
-  # suite in shards, and the sidecar targets once, in shard 1. Every job that
-  # needs test waits for all of its legs.
+  # Match pullrequest.yml: shard unit tests, run sidecar targets only in shard 1.
   test:
     name: Test (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
@@ -69,7 +67,8 @@ jobs:
   # pushes an image or a file needs test and every tarball, so a failed
   # build publishes nothing (test outlasts the builds, so this costs no time).
   build-rust-darwin:
-    runs-on: macos-latest
+    # Intel: arm64 Mac runners are scarce (2026-12), and jobs were cancelled in the queue.
+    runs-on: macos-26-intel
     name: Build Darwin Rust Binaries
     environment: production
 
@@ -1176,12 +1175,8 @@ jobs:
           tags: |
             hoophq/hoopcontrolplane:${{ env.GIT_TAG }}-distroless
 
-  # --- Clean image line (DEP-66): hoophq/hoop-ng + hoophq/hoopdev-ng ----------
-  # Bright-line, clean-only repos (no dirty history) that the hoop-ng helm chart
-  # points at. Every job here is continue-on-error and NOT a dependency of
-  # publish-release: a hiccup, or a clean base that isn't published yet, must
-  # never fail the release workflow. The authoritative AGPL/SSPL gating lives in
-  # agent-tools-build.yml.
+  # The hoop-ng chart uses clean-only repositories. Do not block publish-release
+  # if a clean build fails. agent-tools-build.yml enforces the AGPL/SSPL policy.
   docker-publish-hoop-ng:
     runs-on: ubuntu-latest
     name: Publish clean gateway (hoop-ng)
@@ -1508,19 +1503,9 @@ jobs:
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
 
-  # Create a Linear release once the version has actually shipped. This job runs
-  # only after `publish-release` succeeds, so a Linear release is never created
-  # for a version that failed to publish.
-  #
-  # The official Linear action (command defaults to `sync`) scans the commits
-  # that landed since the previous release for Linear issue identifiers (e.g.
-  # ENG-123) in the squash-merge subjects/bodies, creates a release named after
-  # the semver tag in the configured pipeline, attaches those issues, and marks
-  # it complete. fetch-depth: 0 is required so the action can walk history back
-  # to the previous release commit to determine the scan range.
-  #
-  # Requires the `LINEAR_ACCESS_KEY` repository secret (a Linear pipeline access
-  # key generated from Linear's release settings).
+  # Run after publication so Linear records only shipped releases. The sync action
+  # needs LINEAR_ACCESS_KEY and fetch-depth: 0 to find issue IDs in squash commits
+  # since the previous release and attach them to the new semver tag.
   publish-linear-release:
     runs-on: ubuntu-latest
     name: Publish Linear Release

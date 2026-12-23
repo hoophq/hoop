@@ -42,7 +42,7 @@ func TestAnExistingProviderIsKeptOverHoopsModel(t *testing.T) {
 		}
 	}
 	// An API key only in the environment, with no key file, keeps the
-	// default: Hoop's model (DES-244).
+	// default: Hoop's model.
 	if d, _ := newDraft("postgres", machine{keyDir: t.TempDir(), provider: "openai"}); !d.an.hosted() || !d.an.on {
 		t.Errorf("OPENAI_API_KEY with no key file: provider %q on %v, want Hoop's model on", d.an.provider, d.an.on)
 	}

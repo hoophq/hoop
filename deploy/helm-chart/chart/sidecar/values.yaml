@@ -56,11 +56,9 @@ image:
 # HOOP_SIDECAR_CONFIG and no arguments, so a policy change is a `helm upgrade`
 # and not a rebuild: the checksum annotation on the Deployment rolls the pods.
 #
-# Everything the relay does is decided here — protocol, guardrails, masking,
-# audit, PII entities, AI analysis. The chart does not interpret the document
-# beyond reading admin.listen for the probe port; see the schema in
-# sidecar/README.md and the worked examples under
-# deploy/docker-compose/*/sidecar/config.yaml.
+# The chart reads admin.listen for the probe port. For listener settings,
+# see https://hoop.dev/docs/setup/configuration/hoop-sidecar/config-file
+# and deploy/docker-compose/*/sidecar/config.yaml.
 #
 # A config naming no listeners does not start. Supply this, or point
 # existingConfigMap at your own, or connect to a control plane below.
@@ -262,8 +260,8 @@ kerberos:
 
 # -- Usage analytics. A release build reports anonymous usage to Segment —
 # counts and config shape, never statement text, identities, rule names or
-# addresses; see "Usage analytics" in sidecar/README.md. Every identity is
-# hashed before it is sent.
+# addresses. See https://hoop.dev/docs/setup/configuration/hoop-sidecar/telemetry#usage-analytics
+# for the identifiers sent.
 #
 # A pod's hostname is its name, which changes on every rollout, so without
 # the two ids below each deploy would report as a new sidecar on a new host

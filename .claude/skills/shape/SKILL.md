@@ -28,9 +28,6 @@ Do this before cutting anything. Use subagents in parallel for breadth. Answer:
 - Migration needed? Read `gateway/migrations/` for the next free number.
 - New env var? The helm chart and `.env.sample` change in the same PR.
 - New or superseded analytics event?
-- Does it need an ADR in `hoophq/adr`? Only for a structural change that spans
-  modules, is expensive to reverse, changes the wire contract, or picks between
-  real alternatives.
 
 ## 3. Cut vertically
 
@@ -82,7 +79,7 @@ Why, and for whom. 1-3 lines.
 ## Scope / Out of scope
 
 ## Context
-Files, past PRs, ADRs, customer threads.
+Relevant files, past PRs and customer reports.
 
 ## Constraints
 - Feature flag: yes/no, default true/false

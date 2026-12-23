@@ -37,9 +37,10 @@ import (
 // fakeSandboxGateway records the identity of each call it gets.
 type fakeSandboxGateway struct {
 	openshellv1.UnimplementedOpenShellServer
-	mu    sync.Mutex
-	calls []string
-	creds []map[string]string
+	mu      sync.Mutex
+	calls   []string
+	creds   []map[string]string
+	created *openshellv1.CreateSandboxRequest
 }
 
 func (g *fakeSandboxGateway) record(ctx context.Context, method string) {
@@ -84,6 +85,14 @@ func (g *fakeSandboxGateway) GetSandbox(ctx context.Context, _ *openshellv1.GetS
 	return nil, status.Error(codes.NotFound, "sandbox not found: 100% gone")
 }
 
+func (g *fakeSandboxGateway) CreateSandbox(ctx context.Context, r *openshellv1.CreateSandboxRequest) (*openshellv1.SandboxResponse, error) {
+	g.record(ctx, "CreateSandbox")
+	g.mu.Lock()
+	g.created = r
+	g.mu.Unlock()
+	return &openshellv1.SandboxResponse{}, nil
+}
+
 func (g *fakeSandboxGateway) DeleteProvider(ctx context.Context, _ *openshellv1.DeleteProviderRequest) (*openshellv1.DeleteProviderResponse, error) {
 	g.record(ctx, "DeleteProvider")
 	return nil, status.Error(codes.PermissionDenied, "workspace role 'admin' required")
@@ -103,6 +112,8 @@ func (g *fakeSandboxGateway) ForwardTcp(s openshellv1.OpenShell_ForwardTcpServer
 
 type frontDoorFixture struct {
 	attachments *sandboxAttachments
+	limits      sandboxLimits
+	limitsErr   error
 	gateway     *fakeSandboxGateway
 	logs        []string
 	devPath     string
@@ -175,7 +186,7 @@ func newFrontDoorFixture(t *testing.T) *frontDoorFixture {
 	}
 	f := &sandboxFrontDoor{key: key, devPath: fx.devPath, providers: providers, logCredentialCall: func(user, method, provider string, refused error) {
 		fx.logs = append(fx.logs, fmt.Sprint(user, " ", method, " ", provider, " ", refused))
-	}, attachments: fx.attachments, tokens: map[string]sandboxCachedToken{}}
+	}, attachments: fx.attachments, limits: func() (sandboxLimits, error) { return fx.limits, fx.limitsErr }, tokens: map[string]sandboxCachedToken{}}
 	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}, ForceAttemptHTTP2: true}
 	t.Cleanup(transport.CloseIdleConnections)
 	front := httptest.NewUnstartedServer(f.handler(&url.URL{Scheme: "https", Host: l.Addr().String()}, transport))

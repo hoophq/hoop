@@ -3,11 +3,15 @@ import { AnalyticsBrowser } from '@segment/analytics-next'
 
 const SEGMENT_WRITE_KEY = __SEGMENT_WRITE_KEY__
 
+// Segment's Intercom destination boots the messenger without user_hash, and
+// Intercom's Messenger Security rejects it. initIntercom owns the messenger.
+const LOAD_OPTIONS = { integrations: { Intercom: false } }
+
 let analytics = null
 
 function load() {
   if (analytics) return analytics
-  analytics = AnalyticsBrowser.load({ writeKey: SEGMENT_WRITE_KEY })
+  analytics = AnalyticsBrowser.load({ writeKey: SEGMENT_WRITE_KEY }, LOAD_OPTIONS)
   return analytics
 }
 
@@ -35,7 +39,7 @@ function buildTraits(user, mode, hashedId) {
 
 // Identifies the current user in Segment so the browser's anonymous_id is
 // linked to the same user_id the gateway uses (SHA-256 of the OIDC subject).
-// Without this, every browser session is counted as a separate MTU. See ENG-407.
+// Without this, every browser session is counted as a separate MTU.
 export async function identify(user, mode) {
   if (!user?.id || mode === 'disabled') return
   const instance = load()

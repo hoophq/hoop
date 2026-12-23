@@ -104,7 +104,7 @@ h "Summary"
 cat <<'EOF'
   grpc.discover replaces grpc.descriptors when the upstream serves
   reflection: point the lane at the service and it decodes, masks and
-  audits. Without reflection it refuses (or, with fail_open, forwards
-  with method-level audit only); use descriptors for those services.
+  audits. Without reflection it refuses (or, with fail_open, forwards and
+  judges requests by field number only); use descriptors for those services.
   Pin the digest in production.
 EOF

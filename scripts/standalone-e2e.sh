@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 #
-# End-to-end test for the single-binary standalone mode (DEP-38).
-#
-# Runs the REAL shipped artifact — `hoop start standalone` as a subprocess —
-# against a throwaway $HOME, twice:
+# Run `hoop start standalone` twice with the same temporary HOME:
 #
 #   phase 1 (first boot):  embedded PGlite initdb + migrations + org
 #                          bootstrap, first-user registration, and the

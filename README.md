@@ -38,9 +38,7 @@ Masking rewrites the response in memory. The request itself is never touched.
      hoop.dev · guardrail: no-destructive-sql
 ```
 
-A real pgwire error carrying the message you wrote in the config. The agent reads why it was refused instead of guessing at a dropped connection.
-
-The agent never knows the sidecar exists. No SDK, no prompt changes, no agent-side config.
+The agent receives a PostgreSQL error with the configured message. No SDK or prompt changes are needed.
 
 ## Install
 
@@ -53,7 +51,7 @@ On Linux: `curl -s -L https://releases.hoop.dev/release/install-cli.sh | sh`. Th
 
 ## Configure
 
-One file. This one redacts emails and refuses destructive SQL.
+Save this as `config.yaml`. It redacts emails and refuses destructive SQL.
 
 ```yaml
 log_level: info
@@ -90,9 +88,9 @@ hoop start sidecar --config config.yaml --edit    # start, and edit the file in 
 
 The free plan runs logged in. On the first run the sidecar prints a link and a code; an admin approves the code in the web app at `https://use.hoop.dev` (or at `HOOP_CONTROL_PLANE_URL`), and the login is saved in `~/.hoop/sidecar/credentials.json`. A run with a license, a token or `--no-login` (which needs a license) does not log in. `hoop start sidecar --help` has the full rules.
 
-`--edit` serves a page on `127.0.0.1:9094` (`--edit-listen` moves it) that edits the config file, checks it on this host, and reloads it on save. The log prints its link, with a token that changes at each start. It needs a run that does not log in, which means a license: a logged-in sidecar takes its config from the control plane. See the sidecar README, "Editing the config file in a page".
+`--edit` serves a page on `127.0.0.1:9094` that edits the config file, checks it on this host and reloads it on save. It needs a run that does not log in. See [Config edit page](sidecar/README.md#config-edit-page).
 
-Point your agent at `127.0.0.1:15432` instead of the database. Your agents change one thing: the port in their connection string. The sidecar runs next to your database, not in place of it.
+Point your agent at `127.0.0.1:15432` instead of the database.
 
 ## Architecture
 
@@ -106,7 +104,7 @@ agent / app ──► sidecar listener ──► your database or API
 - **Control plane.** Optional. Configures a fleet of sidecars, holds the license, and serves the web app and the Reviews queue. It carries no user traffic. The sidecar opens the connection, so a sidecar host needs no inbound rule.
 - **No gateway, no agent, no Presidio.** The sidecar needs none of them.
 
-The full reference is [`sidecar/README.md`](sidecar/README.md).
+See the [sidecar guide](sidecar/README.md) and [configuration reference](https://hoop.dev/docs/setup/configuration/hoop-sidecar/config-file).
 
 ## Deploy on Kubernetes
 
@@ -135,37 +133,32 @@ Without a license, one sidecar process runs one guardrail rule and one masking r
 
 `postgres`, `mysql`, `mssql`, `oracle`, `mongodb`, `clickhouse`, `http` (including Kubernetes API traffic), `grpc`, `spanner`, `ssh`, `mcp` and `ica` (Citrix). A WASM plug-in adds a protocol of your own. What each one reads and masks: [Protocols](sidecar/README.md#protocols).
 
-Wire protocols outlive models, frameworks, and MCP. The sidecar works behind whatever interface your agent uses.
-
 ## Limits
 
-Read the full list in [`sidecar/README.md`](sidecar/README.md#limits) before you write a policy. The ones that change a design:
+Check the [sidecar limits](sidecar/README.md#limits) before writing a policy.
 
 - PII detection is pattern-based: neither sound nor complete. Masking does not replace withholding access to a table.
 - Each statement is judged alone. There is no transaction context.
 - A client that negotiates TLS end to end past the sidecar leaves nothing to inspect. Terminate it on the listener (`downstream_tls`) or in a proxy in front.
 - An `ssh` listener records no keystrokes or output for `shell` and `pty`, so there is no replay.
 - An `mcp` listener reaches remote MCP servers only; a stdio server needs an HTTP wrapper.
-- The sidecar injects no upstream login, password or token: it forwards the client's own login or `Authorization` header, so the application keeps the key and code that skips the sidecar still reaches the upstream. Exceptions: the `ssh` relay holds stored keys, and `upstream_tls` can hold an mTLS client certificate. Credential support is coming.
+- By default, the sidecar forwards the client's login or `Authorization` header. A [credential pool](https://hoop.dev/docs/setup/configuration/hoop-sidecar/credential-injection) lets it log in upstream instead. Restrict access to pooled listeners and block direct access to the upstream.
 
 ## Use the gateway when the sidecar does not cover it
 
-hoop.dev began as a gateway for human access to infrastructure. It still ships and is still supported. Use the gateway and its agents, not the sidecar, when you need:
+Use the gateway and its agents when you need:
 
 - **Human access with identity:** per-user RBAC, access requests and IdP login for each connection.
-- **Session recording and replay**, runbooks, or the web terminal.
+- **Session recording and replay**, including interactive SSH, runbooks, or the web terminal.
 - **Resources the sidecar does not reach:** RDP, AWS SSM, generic TCP, custom command-line connections, or a stdio MCP server.
-- **Interactive SSH with replay**, which the sidecar `ssh` listener does not record.
-- **The upstream credential kept from the application:** the gateway holds it, so the application never has the key. The `client-stdio` MCP transport is the exception: it sends the connection's environment to the client machine.
+- **Gateway-managed credentials** for resources without sidecar credential pools. The `client-stdio` MCP transport sends the connection's environment to the client machine.
 - **PII detection on RDP screens** (feature flags `experimental.rdp_pii_detection` and `experimental.rdp_pii_guard`), which needs Microsoft Presidio and an OCR engine.
 
 On the gateway, data masking runs on the agent through `DLP_PROVIDER`: `alcatraz` (in process, no extra service), `mspresidio` (Microsoft Presidio) or `gcp` (Google Cloud DLP, used when `DLP_PROVIDER` is unset). Presidio is never required for the sidecar. [Gateway documentation](https://hoop.dev/docs/gateway/overview).
 
 ## The Control Plane
 
-One sidecar runs from one config file. A fleet needs one place to see them all.
-
-The control plane is the admin surface for that. Register sidecars and watch the fleet at `/sidecars`, set Guardrails, Data Masking and Session Analyzer rules on their listeners, and approve or reject held operations in Reviews. Slack can deliver reviews. Admins sign in here. A hosted one runs at `https://use.hoop.dev`.
+Register sidecars at `/sidecars`, configure listener policies and decide pending Reviews. Slack can deliver reviews. Use the [hosted control plane](https://use.hoop.dev) or run your own.
 
 The control plane is the gateway binary: `hoop start control-plane` starts the same process as `hoop start gateway`, with the session storage defaulting to a temporary directory. To run it locally:
 
@@ -175,22 +168,6 @@ make run-dev-control-plane                                      # control plane 
 cd webapp_v2 && API_URL=http://localhost:8019 npm run dev       # UI on :5173
 ```
 
-## Why This Exists
-
-Nobody runs agents in production because they want agents in production. They do it because agents need context and data to be useful.
-
-That risk moves at machine speed. An agent that drops a table is not smart. It is fast. A static rule cannot judge intent, and a human cannot review at machine speed.
-
-So the control has to be an agent too. One that moves as fast as yours, with a single job: read every statement live and stop the dangerous one before it lands.
-
-**Not a PAM.** PAM decides who connects. Once a user is connected, PAM is done. hoop.dev controls what every statement does and what comes back.
-
-**Not an MCP gateway.** MCP gateways broker one interface. The sidecar sits on the wire underneath, so it covers the protocols an MCP server never speaks.
-
-**Not an agent sandbox.** Sandboxes isolate the agent. The sidecar governs the connection between the agent and the resource it needs.
-
-**Not a platform you migrate to.** Keep your identity stack, keep your sandbox, keep what you run. The sidecar rides next to it.
-
 ## What Is in This Repository
 
 | Directory | What it is |
@@ -198,7 +175,7 @@ So the control has to be an agent too. One that moves as fast as yours, with a s
 | `sidecar/` | The inspection core. Wire bytes to statements, statements to verdicts. |
 | `client/` | The `hoop` CLI, including `hoop start sidecar`. |
 | `gateway/` | The control plane and the gateway: one server, REST API on :8009, gRPC on :8010. |
-| `webapp_v2/`, `webapp/` | The web app the control plane and the gateway serve. `webapp/` is the legacy ClojureScript app that `webapp_v2/` replaces page by page. |
+| `webapp_v2/`, `webapp/` | React and ClojureScript web apps for the control plane and gateway. |
 | `agent/` | The gateway's agent, which runs on your infrastructure and dials the gateway. |
 | `agentrs/` | Rust binary for the gateway's RDP proxy and TLS termination. |
 | `tunnel/` | Client-side tunnel daemon for gateway connections. |
@@ -207,9 +184,7 @@ So the control has to be an agent too. One that moves as fast as yours, with a s
 
 ## Contributing
 
-Policy rule types, masking strategies, protocol coverage, documentation. Start with [the docs](https://hoop.dev/docs).
-
-The wire protocol codecs live in a private module, `github.com/hoophq/libhoop`, so building the CLI, the gateway, the agent or the sidecar needs `GOPRIVATE=github.com/hoophq/libhoop` and credentials for it. The `hoop` CLI and the `hoop-inspect` binary (`sidecar/cmd`) also link the Citrix ICA engine, so they need `github.com/hoophq/libhoop-ica` in `GOPRIVATE` too. Development setup is in [`DEV.md`](DEV.md).
+Start with [the docs](https://hoop.dev/docs) and [development setup](DEV.md#sidecar). Builds require access to the private `libhoop` module. The CLI and `hoop-inspect` also require `libhoop-ica`.
 
 Questions and ideas go in [Discussions](https://github.com/hoophq/hoop/discussions).
 

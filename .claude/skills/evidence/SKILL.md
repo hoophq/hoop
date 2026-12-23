@@ -18,7 +18,7 @@ EVIDENCE.md
 ```
 
 When the change has a flow, the comparison is a video of it instead: a UI
-flow (model: ENG-596), or a terminal flow with each step explained on screen.
+flow, or a terminal flow with each step explained on screen.
 `<flow>.gif` for the PR and `<flow>.mp4` for Linear, 1 or 2 flows. A PNG stays
 for a single state: one API response, one log line.
 

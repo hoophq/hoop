@@ -9,8 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ENG-1285: tag_selector narrows sessions to the connections whose current
-// tags match, with the rules of the connection tag_selector.
+// Session filters use current connection tags, not a snapshot at session start.
 func TestListSessionsTagSelectorAndConnectionPattern(t *testing.T) {
 	startTestDB(t)
 

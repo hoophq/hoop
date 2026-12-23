@@ -4,12 +4,8 @@
 #   2. sidecar bastion client ──> bastion-sidecar ────────> endhost (sidecar)
 #   3. sshd bastion    client ──> bastion-sshd (real) ────> endhost (sidecar)
 #
-# The end-hop is the same container in all three. That is the point of the
-# stack rather than a convenience: ADR-0015 puts the whole decision — the
-# certificate, the capabilities, the guardrails, the masking, the audit
-# trail — at the end, so what is in front of it changes nothing about what is
-# enforced. Topology 3 is the strongest form of that claim, because the
-# bastion there is stock OpenSSH that has never heard of hoop.
+# The same end host checks certificates and capabilities, applies guardrails
+# and masking, and records the audit trail even behind stock OpenSSH.
 #
 # Bring up:  ./run.sh
 # Prove it:  ./demo.sh

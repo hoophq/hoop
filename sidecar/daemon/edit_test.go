@@ -89,7 +89,7 @@ func readFile(t *testing.T, path string) string {
 	return string(b)
 }
 
-// YED-52: without a valid token, every route answers 401 and the file is
+// Without a valid token, every route answers 401 and the file is
 // neither read nor written.
 func TestEditPageRefusesARequestWithoutTheToken(t *testing.T) {
 	ed, path, token, _ := testEditServer(t, reloadBase)
@@ -168,7 +168,7 @@ func TestEditPageLinkSetsAStrictCookie(t *testing.T) {
 	}
 }
 
-// YED-53: 32 random bytes, new at each start.
+// The token is 32 random bytes, new at each start.
 func TestEditTokenIsThirtyTwoRandomBytes(t *testing.T) {
 	a, err := newEditToken()
 	if err != nil {
@@ -191,7 +191,7 @@ func TestEditTokenIsThirtyTwoRandomBytes(t *testing.T) {
 	}
 }
 
-// YED-54: a text with no problem is written in one rename and the sidecar
+// A text with no problem is written in one rename and the sidecar
 // applies it as SIGHUP does: here a rule edit, so the lanes swap.
 func TestEditPageSaveWritesTheFileAndReloads(t *testing.T) {
 	ed, path, token, buf := testEditServer(t, reloadBase)
@@ -304,7 +304,7 @@ func TestEditPageRefusesAStaleSave(t *testing.T) {
 	}
 }
 
-// YED-56: a file the process cannot write is left as it was, and the answer
+// A file the process cannot write is left as it was, and the answer
 // carries the diff the page shows beside the download.
 func TestEditPageShowsTheDiffWhenTheFileCannotBeWritten(t *testing.T) {
 	ed, path, token, _ := testEditServer(t, reloadBase)
@@ -379,7 +379,7 @@ func TestWriteFileAtomicFollowsASymlink(t *testing.T) {
 	}
 }
 
-// YED-55: each TLS file is read and each upstream dialed on this host. An
+// Each TLS file is read and each upstream dialed on this host. An
 // unreadable TLS file is a problem, so the page keeps Save off; an
 // unreachable upstream is reported and does not block.
 func TestEditCheckRunsTheHostChecks(t *testing.T) {
@@ -443,7 +443,7 @@ func TestEditCheckOfATextThatDoesNotLoad(t *testing.T) {
 	}
 }
 
-// YED-50: the link the log prints carries the token and names an address a
+// The link the log prints carries the token and names an address a
 // browser on this host opens.
 func TestEditServeLogsTheLinkAndServesIt(t *testing.T) {
 	ed, _, _, _ := testEditServer(t, reloadBase)
@@ -534,7 +534,7 @@ func TestEditLinkAndLoopback(t *testing.T) {
 	}
 }
 
-// YED-51 and the refusals: the page is off unless the option is set, and
+// The page is off unless the option is set, and
 // the option is refused where the page would edit a file that does not run.
 func TestConfigEditorOption(t *testing.T) {
 	path := writeConfig(t, reloadBase)
@@ -661,7 +661,7 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-// YED-55 covers each TLS file the config names, the credential sources'
+// The host check covers each TLS file the config names, the credential sources'
 // files too.
 func TestEditTLSFilesListsCredentialFiles(t *testing.T) {
 	doc := &Config{
@@ -1198,7 +1198,7 @@ func TestEditSavesRemembersTheWholeBound(t *testing.T) {
 		e.finish(run, http.StatusOK, editSave{Written: true})
 	}
 	if editSavesKept != 4096 {
-		t.Errorf("editSavesKept = %d; sidecar/README.md promises 4096", editSavesKept)
+		t.Errorf("editSavesKept = %d; want 4096, the bound the CLI docs state", editSavesKept)
 	}
 	if run, seen := e.abandon("first"); !seen || !run.answer.Written {
 		t.Fatal("the first save was forgotten inside the bound")

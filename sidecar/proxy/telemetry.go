@@ -16,7 +16,7 @@ func (s *Server) beginSession(ctx context.Context, sess *session.Session) (conte
 	if s.cfg.Telemetry == nil {
 		return ctx, nil
 	}
-	ctx, end := s.cfg.Telemetry.BeginExchange(ctx, telemetry.ExchangeSession,
+	ctx, end := s.cfg.Telemetry.BeginExchange(ctx, telemetry.ExchangeSession, telemetry.TraceContext{},
 		telemetry.Attr{Key: "hoop.session_id", Value: string(sess.ID)},
 		telemetry.Attr{Key: "hoop.principal", Value: sess.Identity.Principal()},
 	)

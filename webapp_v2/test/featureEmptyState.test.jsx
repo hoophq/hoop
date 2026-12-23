@@ -14,7 +14,7 @@ import GuardrailsEmptyState from '@/pages/Guardrails/sections/GuardrailsEmptySta
 import JiraEmptyState from '@/pages/JiraTemplates/sections/JiraEmptyState'
 import { theme } from '@/theme'
 
-// DES-272: a feature with no data opens on FeatureEmptyState, not a
+// A feature with no data opens on FeatureEmptyState, not a
 // full-page FeaturePromotion. The empty state shows three points, its action
 // and the docs button, both square and 40px (COMPONENTS.md, "Button").
 

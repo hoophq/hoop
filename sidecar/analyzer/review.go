@@ -63,8 +63,6 @@ const (
 
 	// ReviewReturn denies at once with the review id. The client resends the
 	// identical bytes after approval, and the backend releases them once.
-	// For agents, whose tool calls end long before a human answers
-	// (ADR-0021).
 	ReviewReturn ReviewMode = "return"
 )
 
@@ -327,9 +325,7 @@ func (e *Evaluator) holdBudget(ctx context.Context) (time.Duration, bool) {
 	return e.reviewWait, false
 }
 
-// requestHold hands the hold to the Chain that owns ec, which runs it after
-// every evaluator placed after this one allowed (ADR-0030). Holding here
-// would file and spend the approval before a decide-phase OPA could deny.
+// Defer the hold so a later OPA denial cannot spend an approval.
 //
 // With no Chain to hand it to, it holds at once: nothing runs after a bare
 // evaluator, so here is already last.

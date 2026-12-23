@@ -15,7 +15,7 @@ import SectionRow from './components/SectionRow'
 // and served by the gateway in production, so nothing needs copying here.
 const PROVIDERS = [
   {
-    // The model Hoop hosts (DEP-161). The gateway signs each request, so it
+    // The model Hoop hosts. The gateway signs each request, so it
     // takes no model, URL or key.
     id: 'hoop',
     label: 'Hoop',

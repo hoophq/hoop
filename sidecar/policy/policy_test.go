@@ -737,10 +737,6 @@ func TestOperationRuleMatchesEffectsOfUnknownStatements(t *testing.T) {
 	}
 }
 
-// `unknown` names a client statement the classifier could not read. A
-// response carries no verb, so a Postgres result and an HTTP response both
-// arrive as unknown; a rule naming unknown must not refuse them (ENG-893,
-// ENG-545), and must still refuse the client statement.
 func TestUnknownRuleDoesNotMatchResponses(t *testing.T) {
 	rules, err := policy.NewRules([]policy.Rule{{Name: "fail-closed", Type: policy.MatchOperation,
 		Operations: []inspect.Operation{inspect.OpDrop, inspect.OpUnknown}}})

@@ -386,8 +386,6 @@ func TestTheReviewIsBoundedByTheTimeout(t *testing.T) {
 	}
 }
 
-// A filing waits for the plane's AI routing (ENG-663), so it gets at least
-// DefaultReviewTimeout. A claim keeps the analyzer timeout.
 func TestAFilingGetsTheLongerReviewBudget(t *testing.T) {
 	rev := &recordingReviewer{res: analyzer.ReviewResult{ID: "9f97", Status: "PENDING"},
 		claims: []analyzer.ReviewResult{{ID: "9f97", Status: "REJECTED"}}}

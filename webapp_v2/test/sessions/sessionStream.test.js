@@ -57,7 +57,7 @@ describe('readSessionStream', () => {
     expect(onOpen).not.toHaveBeenCalled()
   })
 
-  it('hands over the headers, on an error too, so a renewed token is kept (EVL-389)', async () => {
+  it('hands over the headers, on an error too, so a renewed token is kept', async () => {
     const headers = new Headers({ 'X-New-Access-Token': 'token-2' })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ...answer([], 401), headers }))
     const onResponse = vi.fn()

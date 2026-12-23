@@ -82,10 +82,8 @@ type httpProxySession struct {
 	closed         atomic.Bool // fast-fail flag to avoid mutex contention on session close
 	connCounter    atomic.Int64
 
-	// Packet types for this session's protocol. The wire framing is identical
-	// for httpproxy and the protocol-aware MCP type (ADR-0004) — raw HTTP
-	// bytes both ways — so the only difference is which packet type the agent
-	// dispatches on. Set once at session creation; zero values mean httpproxy.
+	// HTTP and MCP share framing. The packet type selects the agent adapter;
+	// zero values select the HTTP relay.
 	agentWritePacketType  pb.PacketType
 	clientWritePacketType pb.PacketType
 }
@@ -356,8 +354,6 @@ func getValidConnectionCredentials(secretKeyHash string) (*models.ConnectionCred
 		[]string{
 			pb.ConnectionTypeHttpProxy.String(), pb.ConnectionTypeKubernetes.String(),
 			pb.ConnectionTypeCommandLine.String(),
-			// Protocol-aware MCP shares this listener and its proxy-token
-			// auth; only the packet type downstream differs (ADR-0004).
 			pb.ConnectionTypeMcpProxy.String(),
 		},
 		secretKeyHash)
@@ -546,9 +542,6 @@ func (s *HttpProxyServer) createSession(secretKeyHash, correlationID string) (*h
 	case pb.ConnectionTypeHttpProxy, pb.ConnectionTypeKubernetes:
 		// Opaque byte relay: the agent forwards the request upstream as-is.
 	case pb.ConnectionTypeMcpProxy:
-		// Protocol-aware MCP (ADR-0004). Identical framing — raw HTTP bytes
-		// both ways — but a distinct packet type routes the payload to the
-		// agent's MCP adapter instead of the byte relay.
 		session.agentWritePacketType = pbagent.MCPProxyConnectionWrite
 		session.clientWritePacketType = pbclient.MCPProxyConnectionWrite
 	default:

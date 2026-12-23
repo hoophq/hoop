@@ -34,12 +34,9 @@ gcloud container clusters get-credentials CLUSTER --location LOCATION
 
 ## Installation
 
-Once hoop is on Google Cloud Marketplace, its form runs this module and
-supplies the chart and the image. The listing is not public yet.
-
-From the command line, use hoop's public release artifacts: the chart from
-`releases.hoop.dev` and the image from Docker Hub. Write a root module that
-calls this one at a release tag, in an empty directory:
+The Marketplace listing is not public. To install directly, use the chart
+from `releases.hoop.dev` and the image from Docker Hub. In an empty
+directory, write a root module that calls this one at a release tag:
 
 ```hcl
 # main.tf. RELEASE is a hoop release, for example 1.281.0. Terraform takes
@@ -113,8 +110,8 @@ The rule is as exact as the sidecar's classifier, which today:
   denied. A client that opens a nested transaction (a savepoint) on a read
   path loses its connection.
 
-The config schema is in `sidecar/README.md`; worked configs are under
-`deploy/docker-compose/*/sidecar/config.yaml`. In `document` mode the lane
+See the [sidecar configuration reference](https://hoop.dev/docs/setup/configuration/hoop-sidecar/config-file);
+worked configs are under `deploy/docker-compose/*/sidecar/config.yaml`. In `document` mode the lane
 Service publishes the port of every TCP listener, so ports are written once.
 `grpc`, `spanner` and `ssh` lanes need settings beyond `simple`; use
 `document`.

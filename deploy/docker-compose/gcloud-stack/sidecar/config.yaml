@@ -41,11 +41,8 @@ listeners:
     listen: 0.0.0.0:29010
     upstream: spanner:9010
     grpc:
-      # Fetched by run.sh over gRPC server reflection (-grpc-discover) and
-      # pinned here. Runtime lanes never touch reflection (ADR-0013): the
-      # policed service must not be able to rename fields out from under
-      # the policy, so a missing or malformed set fails before the
-      # listener binds rather than degrading silently.
+      # Pin descriptors before startup so the service cannot rename fields to evade
+      # policy. No runtime reflection: a missing or malformed set prevents startup.
       # Outside the emulator the pinned set can live in a bucket instead
       # of a volume: gs://BUCKET/spanner.pb?generation=N, fetched at
       # startup with Application Default Credentials

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { listenerFeatures } from '@/pages/Sidecars/config'
 import { featureList } from '@/pages/Sidecars/features'
 
 // A document Hoop owns, stored as sent: the rules sit on the listeners.
@@ -79,6 +80,27 @@ describe('the sidecar-level feature card', () => {
   it('lists a distributed rule next to the inline one', () => {
     const bound = [{ kind: 'guardrail', rule_name: 'no-drop', listener_name: 'appdb' }]
     expect(card('guardrails', bound).rules.map((r) => r.name)).toEqual(['no-drop', 'no-admin-api'])
+  })
+
+  it('counts an imported analyzer once, without its lane overrides', () => {
+    const lanes = config.listeners.map((l) => (l.name === 'appdb' ? { ...l, analyzer: { max_calls: 50 } } : l))
+    const bound = [{ kind: 'analyzer', rule_name: 'edge-appdb-analyzer', listener_name: 'appdb' }]
+    const analyzer = featureList(null, { ...config, listeners: lanes }, bound).find((f) => f.key === 'ai-analyzer')
+    expect(analyzer.summary).toBe('1 rule')
+    expect(analyzer.rules.map((r) => r.name)).toEqual(['edge-appdb-analyzer'])
+  })
+})
+
+describe('the policy chips of a listener', () => {
+  const lane = { name: 'appdb', protocol: 'postgres', analyzer: { max_calls: 50 } }
+
+  it('shows no analyzer for lane overrides with no rule bound', () => {
+    expect(listenerFeatures(lane, {}, [])).not.toContain('ai-analyzer')
+  })
+
+  it('shows the analyzer once a rule is bound', () => {
+    const bound = [{ kind: 'analyzer', rule_name: 'edge-appdb-analyzer', listener_name: 'appdb' }]
+    expect(listenerFeatures(lane, {}, bound)).toContain('ai-analyzer')
   })
 })
 

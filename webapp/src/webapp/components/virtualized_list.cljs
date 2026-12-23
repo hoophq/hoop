@@ -3,7 +3,7 @@
    [reagent.core :as r]))
 
 (def ^:const max-scroll-height
-  "Chrome clamps layout at 2^25 px (EVL-121). Above this the scroll box is
+  "Chrome clamps layout at 2^25 px. Above this the scroll box is
   scaled and the scroll range maps onto the row range."
   (* 16 1024 1024))
 

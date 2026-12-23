@@ -16,8 +16,7 @@ import (
 	codecssh "github.com/hoophq/libhoop/v2/codec/ssh"
 )
 
-// SSHConfig is the `ssh` block on a listener: everything ADR-0015 adds to the
-// config file, and nothing else.
+// SSHConfig configures an SSH listener.
 //
 // The keys divide into three jobs. Two say who may connect at all (HostKey,
 // TrustedCA). Two say what a connection may then do (CapabilitiesAllowed,
@@ -70,9 +69,7 @@ type SSHConfig struct {
 	// audit read. Absent takes the key id as the subject.
 	Identity *SSHIdentityConfig `json:"identity,omitempty" label:"Identity mapping" help:"Which field of the user's certificate fills each identity slot that policy and the audit trail read. Empty uses the key id as the subject."`
 
-	// Relay turns this listener into a TERMINATING BASTION, and its
-	// presence is the whole mode switch (ADR-0027). Absent, the listener is
-	// exactly ADR-0015's.
+	// Relay makes this listener a terminating bastion instead of a local endpoint.
 	//
 	// It changes what CapabilitiesAllowed above means. On a plain listener
 	// that list is what a session ON THIS HOST admits; with a relay block
@@ -158,8 +155,7 @@ func (s *SSHConfig) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// sshDeliveredCapabilities is what an omitted list admits: the five
-// capabilities v1 has a handler for, in the order the ADR writes them.
+// sshDeliveredCapabilities lists the defaults when no capabilities are specified.
 //
 // libhoop refuses anything it does not deliver at NewServer, so this list
 // cannot admit something that would then not work. It is here as well
@@ -234,12 +230,8 @@ type sshDestination struct {
 	port uint16
 }
 
-// Allows reports whether one resolved address may be dialled.
-//
-// It takes an AddrPort rather than a host name on purpose: the endpoint
-// resolves once and hands over what it WILL dial, so the address checked here
-// and the address connected to are the same bytes. Checking a name and
-// dialling it again is the window ADR-0015 closes.
+// Allows checks the resolved address the endpoint will dial. Resolving twice
+// would let DNS change the destination after approval.
 func (d sshDestination) Allows(target netip.AddrPort) bool {
 	if d.port != 0 && d.port != target.Port() {
 		return false

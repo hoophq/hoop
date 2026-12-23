@@ -195,9 +195,8 @@ Resources:
       ToPort: 8080
       DestinationSecurityGroupId: !Ref SidecarSecurityGroup
       Description: sidecar http lane
-  # Private DNS for an endpoint covers the whole VPC, so the sidecar task
-  # writes its logs through the logs endpoint too. A group that admits only
-  # the agents stops a new task (ENG-880).
+  # Private DNS covers the VPC. The sidecar task also needs access to
+  # the logs endpoint or it cannot start.
   EndpointSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -215,12 +214,8 @@ Resources:
         - {IpProtocol: tcp, FromPort: 8080, ToPort: 8080, SourceSecurityGroupId: !Ref AgentSecurityGroup}
       Tags: [{Key: Name, Value: !Sub '${AWS::StackName}-sidecar'}]
 
-  # A harness pulls its managed image from private ECR at each session start,
-  # and its model calls leave from the VPC. Without one of these a session
-  # hangs for minutes with no error (ENG-880).
-  # The default endpoint policy admits any account's keys: an agent that
-  # holds an outside account's keys could write its logs or push to its ECR.
-  # Each policy admits this account's principals only.
+  # Sessions hang without private ECR and model access. Limit endpoint policies
+  # to this account so outside credentials cannot send logs or push images elsewhere.
   EndpointEcrDkr:
     Type: AWS::EC2::VPCEndpoint
     Properties:
@@ -261,9 +256,8 @@ Resources:
       SubnetIds: [!Ref AgentSubnetA, !Ref AgentSubnetB]
       SecurityGroupIds: [!Ref EndpointSecurityGroup]
       PolicyDocument: {Version: '2012-10-17', Statement: [{Effect: Allow, Principal: '*', Action: '*', Resource: '*', Condition: {StringEquals: {'aws:PrincipalAccount': !Ref AWS::AccountId}}}]}
-  # The default policy lets the agent write to any bucket, an outside one
-  # included. ECR keeps image layers in this AWS bucket; nothing else is
-  # needed (ENG-880).
+  # Allow only the ECR layer bucket. The default policy also permits writes
+  # to buckets outside this account.
   EndpointS3:
     Type: AWS::EC2::VPCEndpoint
     Properties:
@@ -425,9 +419,8 @@ Resources:
                   listeners:
                     - name: customer-api
                       protocol: http
-                      # Plain HTTP inside the VPC: the harness loop runs outside the
-                      # agent's container and trusts no private CA (ENG-880). The
-                      # security groups admit only the agents.
+                      # The harness runs outside the agent container and trusts no private CA.
+                      # Restrict plain HTTP to the agents with security groups.
                       listen: 'http://0.0.0.0:8080'
                       upstream: '${Upstream}'
                       caller_token:
@@ -487,9 +480,8 @@ Resources:
     Type: AWS::ECR::Repository
     Properties:
       EmptyOnDelete: true
-  # The harness or your Runtime agent assumes this role. Every VPC endpoint
-  # is an AWS API the agent's shell can call with it, so it holds no more
-  # than a session needs (ENG-880).
+  # Limit this session role to required APIs. The agent shell can call them
+  # through the VPC endpoints.
   AgentRole:
     Type: AWS::IAM::Role
     Properties:
@@ -536,7 +528,7 @@ Resources:
   Harness:
     Type: AWS::BedrockAgentCore::Harness
     Condition: IsHarness
-    # A session with a missing endpoint hangs instead of failing (ENG-880).
+    # Missing endpoints cause sessions to hang instead of failing.
     DependsOn: [EndpointEcrDkr, EndpointEcrApi, EndpointBedrockRuntime, EndpointLogs, EndpointS3, DnsFirewallAssociation, SidecarService]
     Properties:
       HarnessName: !Ref HarnessName
@@ -576,8 +568,7 @@ Resources:
             NetworkModeConfig:
               SecurityGroups: [!Ref AgentSecurityGroup]
               Subnets: [!Ref AgentSubnetA, !Ref AgentSubnetB]
-      # The harness keeps these in its definition: GetHarness returns them,
-      # and a value the agent prints lands in CloudWatch (ENG-880).
+      # Keep secrets out: GetHarness returns these values and the agent can log them to CloudWatch.
       EnvironmentVariables: !If
         - HasApiToken
         - SIDECAR_URL: http://sidecar.hoop.internal:8080

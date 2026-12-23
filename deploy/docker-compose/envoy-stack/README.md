@@ -178,10 +178,6 @@ The startup log carries the same fact as an explicit field:
 `docker compose logs hoop-inspect | grep listening` prints `"network":"tcp"`
 or `"network":"unix"` per lane.
 
-For the code path behind these commands, a per-command runbook and a
-troubleshooting table, read
-[ADR-0005](https://github.com/hoophq/adr/blob/main/0005-sidecar-flow.md).
-
 `run.sh` builds `sidecar/bin/hoop-inspect` from `../../../sidecar` and the
 `hoop-inspect:local` image on first run, and reuses the image afterwards.
 After a library change:
@@ -396,9 +392,7 @@ docker compose logs otel-collector | grep -E 'Traces|Logs|Metrics'
 ```
 
 Point `telemetry/otelcol.yaml`'s traces and logs pipelines at a Tempo or
-Loki exporter to keep them. The series, attributes and latency stages are
-documented in the "OpenTelemetry" section of
-[`sidecar/README.md`](../../../sidecar/README.md).
+Loki exporter to keep them. See the [telemetry reference](https://hoop.dev/docs/setup/configuration/hoop-sidecar/telemetry) for series, attributes and latency stages.
 
 ### Alerts
 
@@ -567,11 +561,8 @@ curl -s localhost:19002/api/stats | python3 -m json.tool   # by_risk
 curl -s localhost:19002/config    | python3 -m json.tool   # each lane's resolved analyzer
 ```
 
-This evaluator **fails open** by default. It depends on a third-party API, and
-refusing every statement during a vendor outage is a larger incident than the
-one it guards against. OPA and the local rules still fail closed. Full
-reference in [`sidecar/README.md`](../../../sidecar/README.md) and
-[ADR-0005](https://github.com/hoophq/adr/blob/main/0005-sidecar-flow.md#risk-analysis-the-ai-session-analyzer).
+This evaluator **fails open** by default on provider outages. OPA and local
+rules still fail closed. See [risk analysis](https://hoop.dev/docs/setup/configuration/hoop-sidecar/risk-analysis).
 
 ## Identity
 

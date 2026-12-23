@@ -63,6 +63,10 @@ type sandboxHostConfig struct {
 	// IdleStop is the time after which an idle sandbox stops, or "off".
 	// Empty is sandboxIdleDefault.
 	IdleStop string `json:"idle_stop,omitempty"`
+	// SandboxCPUs and SandboxMemory limit each new sandbox, or "off". Empty is
+	// a default for the size of the host.
+	SandboxCPUs   string `json:"sandbox_cpus,omitempty"`
+	SandboxMemory string `json:"sandbox_memory,omitempty"`
 }
 
 // sandboxIAPTarget names the VM that `gcloud compute start-iap-tunnel` opens.
@@ -88,6 +92,8 @@ var sandboxHostFlags = struct {
 	IAPZone       string
 	IAPProject    string
 	IdleStop      string
+	SandboxCPUs   string
+	SandboxMemory string
 	Yes           bool
 }{}
 
@@ -134,7 +140,12 @@ masking of model traffic. It must define the profile ` + sandboxDLPProfile + `. 
 
 A sandbox stops after 8 hours in which nobody was attached and its agent made
 no model request and ran no command. It keeps its files and conversation, and
-the next ` + "`hoop sandbox run`" + ` starts it. --idle-stop changes the time.`,
+the next ` + "`hoop sandbox run`" + ` starts it. --idle-stop changes the time.
+
+Each new sandbox gets a CPU and a memory limit, so that one build cannot take
+the whole host: half of the CPUs and a quarter of the memory, but at least 4 GiB
+or, on a small host, half of the memory. --sandbox-cpus and --sandbox-memory
+change it. A sandbox that exists keeps the limit it was made with.`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE:         runSandboxHostInit,
@@ -145,6 +156,8 @@ the next ` + "`hoop sandbox run`" + ` starts it. --idle-stop changes the time.`,
 	initCmd.Flags().StringVar(&sandboxHostFlags.IAPZone, "iap-zone", "", "Zone of the IAP VM")
 	initCmd.Flags().StringVar(&sandboxHostFlags.IAPProject, "iap-project", "", "Google Cloud project of the IAP VM")
 	initCmd.Flags().StringVar(&sandboxHostFlags.IdleStop, "idle-stop", "", "Stop idle sandboxes after this `time`, for example 8h (the default), or off")
+	initCmd.Flags().StringVar(&sandboxHostFlags.SandboxCPUs, "sandbox-cpus", "", sandboxCPUsFlagUsage)
+	initCmd.Flags().StringVar(&sandboxHostFlags.SandboxMemory, "sandbox-memory", "", sandboxMemoryFlagUsage)
 	initCmd.Flags().StringVar(&sandboxHostFlags.SidecarConfig, "sidecar-config", "", "Hoop Sidecar config with the resources sandboxes may use")
 	initCmd.Flags().StringVar(&sandboxHostFlags.Profiles, "profiles", "", "Middleware profiles file that replaces the built-in masking of model traffic")
 
@@ -290,6 +303,12 @@ func applySandboxHostInitFlags(cmd *cobra.Command, saved sandboxHostConfig) (san
 	if _, err := parseSandboxIdleStop(cfg.IdleStop); err != nil {
 		return cfg, err
 	}
+	if cmd.Flags().Changed("sandbox-cpus") {
+		cfg.SandboxCPUs = strings.TrimSpace(sandboxHostFlags.SandboxCPUs)
+	}
+	if cmd.Flags().Changed("sandbox-memory") {
+		cfg.SandboxMemory = strings.TrimSpace(sandboxHostFlags.SandboxMemory)
+	}
 	if cfg.Image == "" {
 		return cfg, errors.New("pass --image with the sandbox image developers get, for example hoophq/sandbox-claude:local")
 	}
@@ -334,6 +353,17 @@ func runSandboxHostInit(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	cfg, err := applySandboxHostInitFlags(cmd, saved)
+	if err != nil {
+		return err
+	}
+	hostSize, err := sandboxHostSize()
+	if err != nil {
+		return err
+	}
+	if err := checkSandboxLimitFlags(cfg, hostSize, cmd.Flags().Changed("sandbox-cpus"), cmd.Flags().Changed("sandbox-memory")); err != nil {
+		return err
+	}
+	limits, err := resolveSandboxLimits(cfg, hostSize)
 	if err != nil {
 		return err
 	}
@@ -414,6 +444,7 @@ func runSandboxHostInit(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintf(out, "Resource %s published to sandboxes.\n", sandboxResourceName(listenerDisplayName(l, i)))
 	}
 	fmt.Fprintf(out, "Model traffic masking: %s.\n", sandboxProfilesLabel(cfg.Profiles))
+	fmt.Fprintf(out, "Each new sandbox gets: %s.\n", limits)
 	reach := fmt.Sprintf("Open TCP port %d to developers.", sandboxLocalGatewayPort)
 	if cfg.IAP != nil {
 		reach = fmt.Sprintf("Developers reach it through IAP: VM %s, zone %s, project %s.\nAllow TCP %d from 35.235.240.0/20, and give each developer\nroles/iap.tunnelResourceAccessor.", cfg.IAP.Instance, cfg.IAP.Zone, cfg.IAP.Project, sandboxLocalGatewayPort)
@@ -559,6 +590,7 @@ func runSandboxHostStatus(cmd *cobra.Command, _ []string) error {
 	}
 	units := writeSandboxUnitStatus(ctx, sandboxHostUnitNames(cfg.SidecarConfig != ""))
 	gwHealthy := localGatewayHealthy(ctx, sandboxHostGatewayName)
+	limits, limitsErr := sandboxHostLimits(cfg)
 	if format == "json" {
 		svc := map[string]any{}
 		for _, u := range units {
@@ -566,11 +598,17 @@ func runSandboxHostStatus(cmd *cobra.Command, _ []string) error {
 		}
 		enc := json.NewEncoder(cmd.OutOrStdout())
 		enc.SetEscapeHTML(false)
-		return enc.Encode(map[string]any{
+		status := map[string]any{
 			"endpoint": sandboxHostEndpoint(cfg), "image": cfg.Image, "iap": cfg.IAP,
 			"profiles": sandboxProfilesLabel(cfg.Profiles), "sidecar_config": cfg.SidecarConfig,
 			"gateway_healthy": gwHealthy, "services": svc, "developers": devs, "idle_stop": sandboxIdleLabel(cfg.IdleStop), "audit_log": paths.AuditLog,
-		})
+		}
+		if limitsErr != nil {
+			status["sandbox_limits_error"] = limitsErr.Error()
+		} else {
+			status["sandbox_limits"] = limits // 0 is off
+		}
+		return enc.Encode(status)
 	}
 	w := cmd.OutOrStdout()
 	fmt.Fprintln(w, styles.RenderTable([]string{"SERVICE", "STATE", "AT BOOT"}, units))
@@ -587,7 +625,11 @@ func runSandboxHostStatus(cmd *cobra.Command, _ []string) error {
 	if gwHealthy {
 		gw = "answering"
 	}
-	fmt.Fprintf(w, "Gateway: %s. Image: %s. Model traffic masking: %s.\nIdle sandboxes stop: %s.\nAudit log: %s\n", gw, cfg.Image, sandboxProfilesLabel(cfg.Profiles), sandboxIdleLabel(cfg.IdleStop), paths.AuditLog)
+	limitsText := limits.String()
+	if limitsErr != nil {
+		limitsText = "cannot read (" + limitsErr.Error() + ")"
+	}
+	fmt.Fprintf(w, "Gateway: %s. Image: %s. Model traffic masking: %s.\nIdle sandboxes stop: %s.\nEach new sandbox gets: %s.\nAudit log: %s\n", gw, cfg.Image, sandboxProfilesLabel(cfg.Profiles), sandboxIdleLabel(cfg.IdleStop), limitsText, paths.AuditLog)
 	return nil
 }
 
