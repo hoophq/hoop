@@ -3,7 +3,7 @@ import { Box, Center, Text } from '@mantine/core'
 import { AgGridReact } from 'ag-grid-react'
 import { AllCommunityModule, ModuleRegistry, iconOverrides, themeAlpine } from 'ag-grid-community'
 import { useUserStore } from '@/stores/useUserStore'
-import { capAutoSizedColumns, columnDefs, rowData } from './output'
+import { autoSizeColumns, columnDefs, rowData } from './output'
 
 // ag-grid is the heaviest dependency of the app: ExecOutput loads this module
 // lazily, and nothing else imports ag-grid.
@@ -57,11 +57,10 @@ export default function ResultsTable({ heads, body, fill = false }) {
   // (Figma "Output | Table").
   const boxRef = useRef(null)
   const onFirstDataRendered = useCallback(({ api }) => {
-    api.autoSizeAllColumns()
-    capAutoSizedColumns(api)
+    autoSizeColumns(api, rows)
     const used = api.getAllDisplayedColumns().reduce((sum, column) => sum + column.getActualWidth(), 0)
     if (used < (boxRef.current?.clientWidth ?? 0)) api.sizeColumnsToFit()
-  }, [])
+  }, [rows])
 
   if (!heads.length || !body.length) {
     return (

@@ -113,9 +113,21 @@ export function columnDefs(headers) {
 // clamp and draws blank, so autosizing stops here; a drag can still widen it.
 export const MAX_AUTO_COLUMN_WIDTH = 600
 
-export function capAutoSizedColumns(api, max = MAX_AUTO_COLUMN_WIDTH) {
-  const wide = api.getAllDisplayedColumns().filter((column) => column.getActualWidth() > max)
-  if (wide.length) api.setColumnWidths(wide.map((column) => ({ key: column, newWidth: max })))
+// A value this long is wider than the cap in any font. Its column gets the cap
+// without the measurement, which lays out the whole value.
+const LONG_VALUE_LENGTH = 1000
+// More rows than the grid renders at first; autosizing measures rendered rows only.
+const MEASURED_ROWS = 100
+
+export function autoSizeColumns(api, rows, max = MAX_AUTO_COLUMN_WIDTH) {
+  const sample = rows.slice(0, MEASURED_ROWS)
+  const columns = api.getAllDisplayedColumns()
+  const isLong = (column) => sample.some((row) => row[column.getColId()]?.length > LONG_VALUE_LENGTH)
+  const long = columns.filter(isLong)
+  const rest = columns.filter((column) => !long.includes(column))
+  if (rest.length) api.autoSizeColumns(rest)
+  const capped = [...long, ...rest.filter((column) => column.getActualWidth() > max)]
+  if (capped.length) api.setColumnWidths(capped.map((column) => ({ key: column, newWidth: max })))
 }
 
 // Normalizes each row to the header count, keyed like columnDefs. A value

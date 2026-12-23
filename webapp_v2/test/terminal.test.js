@@ -546,13 +546,23 @@ describe('schema tree load', () => {
 })
 
 describe('results table columns', () => {
-  it('stops autosizing at the cap, so a huge cell does not pass the layout clamp', async () => {
-    const { capAutoSizedColumns, MAX_AUTO_COLUMN_WIDTH } = await import('@/features/SessionDetails/viewers/exec/output')
-    const column = (width) => ({ getActualWidth: () => width })
-    const huge = column(33554428)
-    const api = { getAllDisplayedColumns: () => [column(80), huge], setColumnWidths: vi.fn() }
-    capAutoSizedColumns(api)
-    expect(api.setColumnWidths).toHaveBeenCalledWith([{ key: huge, newWidth: MAX_AUTO_COLUMN_WIDTH }])
+  it('caps wide columns and does not measure a column with a huge value', async () => {
+    const { autoSizeColumns, MAX_AUTO_COLUMN_WIDTH } = await import('@/features/SessionDetails/viewers/exec/output')
+    const column = (id, width) => ({ getColId: () => id, getActualWidth: () => width })
+    const id = column('c0', 80)
+    const wide = column('c1', 1400)
+    const huge = column('c2', 200)
+    const api = {
+      getAllDisplayedColumns: () => [id, wide, huge],
+      autoSizeColumns: vi.fn(),
+      setColumnWidths: vi.fn(),
+    }
+    autoSizeColumns(api, [{ c0: '1', c1: 'x'.repeat(200), c2: 'x'.repeat(10 * 1024 * 1024) }])
+    expect(api.autoSizeColumns).toHaveBeenCalledWith([id, wide])
+    expect(api.setColumnWidths).toHaveBeenCalledWith([
+      { key: huge, newWidth: MAX_AUTO_COLUMN_WIDTH },
+      { key: wide, newWidth: MAX_AUTO_COLUMN_WIDTH },
+    ])
   })
 })
 
