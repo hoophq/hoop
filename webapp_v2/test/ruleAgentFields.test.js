@@ -10,7 +10,7 @@ import {
 import { ENTITY_TYPES } from '@/pages/sidecarRuleVocabulary'
 import { guardrailDirections, showsAgentFields } from '@/utils/ruleSupport'
 
-// DES-260: an org without agents sees no agent field in the rule forms.
+// An org without agents sees no agent field in the rule forms.
 describe('showsAgentFields', () => {
   it('shows agent fields in an org with agents', () => {
     expect(showsAgentFields(true, false)).toBe(true)

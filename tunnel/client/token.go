@@ -1,12 +1,5 @@
-// token.go — shared token plumbing for the REST helpers.
-//
-// The gateway's HTTP auth middleware rotates access tokens via the
-// X-New-Access-Token response header (reactively after expiry, and —
-// behind the experimental.tunnel_token_renewal flag — proactively within
-// a pre-expiry window). Every REST helper in this package harvests that
-// header so the daemon can persist the fresh token and keep long-lived
-// tunnel sessions alive without the user ever reopening a browser
-// (DEP-24).
+// REST helpers must capture X-New-Access-Token so the daemon can persist
+// rotations both before and after expiry.
 package client
 
 import (

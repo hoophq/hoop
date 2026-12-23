@@ -41,7 +41,7 @@ export const APPROVER_RULE = 'approval_rule'
 
 // Who approves one level's hold. A new hold uses the AI agent. A hand-off
 // level keeps here the approver of its "Hold for approval" choice. `routing`
-// is a human level's "How approval is done" (ENG-663): a new hold lets the
+// is a human level's "How approval is done": a new hold lets the
 // AI decide. Its `notify` is also the one of a By groups level
 // (`approvers.<level>.notify`). `groupsChosen` marks `groups` as a By groups
 // selection, stored or made, so an empty one means the administrators and is
@@ -97,20 +97,20 @@ export const approverConfigured = (approval) =>
   approval.approver === APPROVER_AI ||
   (approval.approver === APPROVER_HUMAN && isRoutingMode(approval.routing.mode))
 
-// A hand-off level's prompt and allowed actions (ENG-661). A new one allows all.
+// A hand-off level's prompt and allowed actions. A new one allows all.
 const emptyHandoff = () => ({ prompt: '', allowed: HANDOFF_CHOICES.map((c) => c.value) })
 const emptyHandoffs = () => Object.fromEntries(LEVEL_KEYS.map((level) => [level, emptyHandoff()]))
 
 // A hand-off is configured once the agent has an action to pick.
 export const handoffConfigured = (handoff) => handoff.allowed.length > 0
 
-// One level's AI rule options (ENG-662), per feature: off by default. `rules`
+// One level's AI rule options, per feature: off by default. `rules`
 // null allows every library rule; `create` lets the AI create one-time rules.
 const emptyAIFeature = () => ({ on: false, rules: null, create: false })
 const emptyAIRules = () => Object.fromEntries(AI_RULE_FEATURES.map(({ key }) => [key, emptyAIFeature()]))
 const emptyAIRuleLevels = () => Object.fromEntries(LEVEL_KEYS.map((level) => [level, emptyAIRules()]))
 
-// ai_rules.<level> of a stored spec (ENG-662), as the form's per-feature options.
+// ai_rules.<level> of a stored spec, as the form's per-feature options.
 function readAIRules(spec, level) {
   const read = readLevelAIRules(spec, level)
   return Object.fromEntries(
@@ -141,7 +141,7 @@ function aiRulesToSpec(ai) {
 }
 
 // A new rule sets no level: an unset level allows, and a save needs one set.
-// `trigger` and `max_calls` have no field since ENG-1157; a stored value is
+// `trigger` and `max_calls` have no field; a stored value is
 // kept as it is, so a save does not erase it.
 const EMPTY = {
   trigger: null,
@@ -212,7 +212,7 @@ export function specToForm(spec, ruleName, reviewers) {
   return form
 }
 
-// The recommended setup of a new rule (DES-269). Low risk runs. Medium risk
+// The recommended setup of a new rule. Low risk runs. Medium risk
 // goes to an AI agent that allows, warns, blocks or holds; a second AI agent
 // decides a hold. High risk waits for a person: the AI selects the approvers
 // from every group and notifies them in Slack, in a channel and by direct
@@ -261,7 +261,7 @@ export const humanLevelsWithoutMode = (f) =>
       canHold(f, level) && f.approval[level].approver === APPROVER_HUMAN && !isRoutingMode(f.approval[level].routing.mode),
   )
 
-// approvers.<level> (ENG-680). A level an imported approval rule decides has
+// approvers.<level>. A level an imported approval rule decides has
 // no entry: it files under that rule. An AI-routed human level writes its
 // routing and no groups: the sidecar refuses both. A By groups level writes
 // its own notify, never beside routing, and none when no integration is on.

@@ -101,10 +101,10 @@ status (the gateway sets it each time the agent connects). Tags and attributes
 are the seed's only: the gateway writes its own at boot, with random ids. Seed
 two new databases, dump both, and `diff` them: it is empty.
 
-`make test-seed-resources` checks that the SQL does not read the clock, that
-the catalog holds what ENG-909 lists, and that this README maps every SEED row
-of the matrix to names the catalog has; CI runs it in the "Webapp v2 Lint and
-Build" job, which has no stack. With `SEED_DB_URI` and `API_URL` set, it also
+`make test-seed-resources` checks the catalog, verifies that the SQL does not
+read the clock and maps every SEED row here to a catalog name. CI runs it in
+the "Webapp v2 Lint and Build" job without a stack. With `SEED_DB_URI` and
+`API_URL` set, it also
 seeds that stack twice and compares the dumps, and again after the RL20, RC06,
 RC05 and RA03 flows; checks that a run keeps a seeded attribute on a role the
 seed does not own; and that another organization's rows stay out of the dump.

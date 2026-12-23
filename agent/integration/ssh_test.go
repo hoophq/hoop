@@ -10,14 +10,6 @@ import (
 	"github.com/hoophq/hoop/agent/integration/testutil"
 )
 
-// These tests cover the agent's async SSH dispatch: SSHConnectionWrite and
-// SessionClose packets run on per-packet goroutines (guarded by the
-// per-session RW lock, per-connection write mutex, and singleflight group),
-// so a slow upstream on one session cannot stall packet processing for
-// other sessions on the same agent. Async dispatch is unconditional — the
-// ENG-395 work introduced it behind the experimental.agent_async_ssh flag
-// and ENG-470 promoted it to a permanent, always-on behavior.
-
 // stallChunkSize is the per-Data packet size used by the parallel-stall
 // test. Smaller chunks send more packets through libhoop's writerQueueCh,
 // which makes the buffer fill the dominant blocking point rather than the
@@ -106,22 +98,7 @@ func TestSSH_ConcurrentFirstPackets_SameConnID(t *testing.T) {
 	_ = demux
 }
 
-// TestSSH_SessionCloseRace verifies the per-session RW lock introduced in
-// ENG-395. Opens an SSH session, fires a burst of writes, then injects
-// SessionClose while writes may still be in flight on their per-packet
-// goroutines.
-//
-// The invariant: SessionClose's Lock() must drain all in-flight RLock
-// holders (the per-packet goroutines) before tearing down the
-// connStore entries. A torn-down proxy mid-Write would manifest as a
-// libhoop error sent back to the client; we don't assert that exactly,
-// but we assert clean teardown: no goroutine leak and an observable
-// SessionClose response.
-//
-// With -race enabled (when libhoop's pre-existing races are resolved in
-// ENG-396), this test would also catch any concurrent access to torn-
-// down state. We don't depend on -race here so this test is informative
-// even on the default integration runner.
+// SessionClose must wait for in-flight writes before removing the proxy.
 func TestSSH_SessionCloseRace(t *testing.T) {
 	ssh := testutil.StartSSH(t)
 	agent, tr := startAgent(t)
@@ -240,13 +217,8 @@ func TestSSH_ParallelSessions_OneStalled(t *testing.T) {
 	shutdownAgent(t, agent, tr)
 }
 
-// teardownStalledSessions sends SessionClose for both sessions and
-// waits briefly so libhoop's SSH proxies can wind down cleanly. This
-// avoids two pre-existing libhoop races (close-of-closed-channel and
-// send-on-closed-channel in Proxy.Write) that fire when many writes
-// are blocked in writerQueueCh at the moment of agent shutdown.
-//
-// The libhoop fix tracked in ENG-396 will make this helper redundant.
+// Drain stalled sessions before shutdown. Otherwise blocked Proxy.Write
+// calls can race with libhoop closing writerQueueCh.
 func teardownStalledSessions(t *testing.T, tr *testutil.MockTransport, sids ...string) {
 	t.Helper()
 	for _, sid := range sids {

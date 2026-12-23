@@ -11,13 +11,8 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// ContainerHost returns the host address for reaching a container's
-// published ports, normalizing "localhost" to "127.0.0.1". Docker's port
-// proxy on CI runners is not always bound on IPv6, and "localhost" can
-// resolve to "::1" first — clients then see "connection refused" until
-// their readiness deadline expires even though the container is healthy
-// on the IPv4 loopback (observed with the MongoDB driver on GitHub
-// Actions, DEP-57). Pinning the IPv4 literal removes the ambiguity.
+// ContainerHost maps localhost to 127.0.0.1 because Docker on CI may
+// publish only on IPv4 while clients try ::1 first.
 func ContainerHost(ctx context.Context, container testcontainers.Container) (string, error) {
 	host, err := container.Host(ctx)
 	if err != nil {

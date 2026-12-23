@@ -257,8 +257,7 @@ The sidecar's:
 
 - **No caller check.** kubectl cannot send `X-Hoop-Token`, so the lane
   admits any caller that the security groups let in: the agents. The API
-  server's token check is the gate, and rows name `anonymous`. ENG-811
-  tracks a bearer check at the sidecar.
+  server's token check is the gate, and rows name `anonymous`.
 - **The session id is a label.** It comes from the first message, and the
   agent writes it, so it can write any value. It correlates rows; it does
   not prove identity. A kubeconfig without the extra still works, and its

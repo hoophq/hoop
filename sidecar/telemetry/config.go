@@ -13,7 +13,7 @@ import (
 //
 // Every field omits its zero value and the block carries cap:"telemetry"
 // on daemon.Config, because the control plane serves this document and a
-// build from before the key refuses the whole file over it (ADR-0022).
+// build from before the key refuses the whole file over it.
 type Config struct {
 	// OTLP names the collector and how to reach it. Required.
 	OTLP OTLPConfig `json:"otlp,omitzero"`

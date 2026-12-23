@@ -42,18 +42,15 @@ only obscures which tier refused a statement. The lanes speak h2c on both
 sides because the emulators are h2c and authenticate nobody. Real Spanner
 would need `upstream_tls` and something in front for the client's leg.
 
-## The descriptor bootstrap (needs the grpc2 branch)
+## The descriptor bootstrap
 
-Runtime lanes read **pinned** descriptor sets and never touch reflection
-(ADR-0013): the policed service must not rename fields out from under the
-policy. So `run.sh` fetches the set once, offline, with
-`-grpc-discover spanner -grpc-discover-out /descriptors/spanner.pb` against
-the emulator's own reflection service, using `config-discover.yaml` (the
-same lanes minus the `grpc:` blocks, so the not-yet-fetched file cannot
-block the run that fetches it). `protocol: spanner` and discovery on spanner
-lanes land on the `grpc2` branch; the image must be built from it.
-bqstorage discovery is allowed to fail (the lane is method-only and runs
-without a protoset); `demo.sh` then skips its beats with a notice.
+Runtime lanes use pinned descriptor sets so an upstream schema change cannot
+rename fields under a policy. Before the sidecar starts, `run.sh` uses
+`config-discover.yaml` and `-grpc-discover spanner -grpc-discover-out
+/descriptors/spanner.pb` to try reflection. The emulator does not support it,
+so `buf` builds a set for Spanner and BigQuery Storage from `googleapis`.
+The method-only bqstorage lane runs without descriptors if discovery fails;
+`demo.sh` skips those steps with a notice.
 
 The `/descriptors` volume is the emulator's stand-in for a bucket. Against
 real Spanner, publish the artifact `-grpc-discover-out` wrote and pin it

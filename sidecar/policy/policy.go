@@ -218,11 +218,7 @@ type EvalContext struct {
 	// state between statements; the hop is the caller's.
 	SkipResponses map[string]bool
 
-	// ResponseMasks are masks an evaluator applies to the response of the
-	// current statement only: the AI analyzer's per-statement data masking
-	// (ENG-662). Like SkipResponses, the hop to the response is the
-	// caller's. The gate reads them after an allow; it never adds them to
-	// the lane's masker, which every statement shares.
+	// ResponseMasks apply only to this statement. Never add them to the shared lane masker.
 	ResponseMasks []ResponseMask
 
 	// Context carries per-connection facts an evaluator may need: the
@@ -262,7 +258,7 @@ type EvalContext struct {
 	Conn *ConnState
 
 	// review is the hold a producer asked for, run by the outermost Chain
-	// after every evaluator allowed (ADR-0030). depth is how many Chains
+	// after every evaluator allowed. depth is how many Chains
 	// are evaluating on this context; only the outermost runs the review,
 	// so a nested chain cannot run it before a decision placed after it.
 	// requests counts every ask: more than one denies, see RequestReview.
@@ -579,10 +575,7 @@ type AITrigger struct {
 	// http_resource rule uses.
 	Resources []string `json:"resources,omitempty"`
 
-	// Any matches a statement that meets EVERY field one item names. The
-	// flat lists above OR each value, so "patch, under /api only" could
-	// not be written with them (ADR-0030). Items OR with each other and
-	// with the flat lists.
+	// Any requires all fields within one item. Items and flat lists are alternatives.
 	Any []AITriggerItem `json:"any,omitempty" cap:"analyzer_trigger_items"`
 
 	// Exclude drops a statement that meets every field one item names,
@@ -630,11 +623,7 @@ type Rule struct {
 	// other rule type: a rule that names operations is evaluated only
 	// against statements carrying one of them.
 	//
-	// The scope is what makes one rule set usable on a lane whose
-	// statements carry different KINDS of text. An SSH lane is the case:
-	// exec_line's text is a command, env_set's is a variable name, and
-	// every sftp_*'s is a path, so a pattern written for one of them has to
-	// say which (ADR-0015).
+	// On SSH, operation distinguishes commands from variable names and file paths.
 	Operations []inspect.Operation `json:"operations,omitempty"`
 
 	// Tables for MatchTable, compared lowercased. A bare name matches any
@@ -1217,13 +1206,6 @@ func (r Rule) inScope(stmt inspect.Statement) bool {
 func (r Rule) matches(stmt inspect.Statement) (bool, error) {
 	// Operations NARROWS every rule type except the one it defines.
 	//
-	// On a SQL lane this is rarely written: a pattern rule there reads one
-	// kind of text. An SSH lane is the case that needs it, because one rule
-	// set sees three kinds — a command line for exec_line, a variable name
-	// for env_set, a path for every sftp_* — so a pattern written for one
-	// of them would otherwise be evaluated against all three. ADR-0015's
-	// worked rules are all scoped this way.
-	//
 	// It can only NARROW. A rule that does not set the field behaves
 	// exactly as before, and a rule that does can match fewer statements
 	// than it did, never more — which is why this is safe to apply to every
@@ -1317,14 +1299,8 @@ func performs(stmt inspect.Statement, op inspect.Operation) bool {
 	return stmt.Operation == op || stmt.Operation == inspect.OpUnknown && slices.Contains(stmt.Effects, op)
 }
 
-// operationMatches reports whether an operation rule naming op matches stmt.
-//
-// `unknown` names a client statement the classifier could not read. A
-// response is never one: it carries no verb, so the codecs report it as
-// unknown (a Postgres result, every HTTP response on the relay), and an
-// operation rule naming unknown would refuse every response on the lane
-// (ENG-893, ENG-545). Only the operation rule: the operations scope of the
-// other rule types still reaches responses through unknown, as it did.
+// Responses have no verb. Matching them as unknown would block every response
+// on a lane that rejects unclassified client statements.
 func operationMatches(stmt inspect.Statement, op inspect.Operation) bool {
 	if op == inspect.OpUnknown && stmt.Direction == inspect.FromServer {
 		return false
@@ -1481,7 +1457,7 @@ func (c Chain) Evaluate(stmt inspect.Statement) Verdict {
 //
 // The outermost chain runs a requested review after its last evaluator
 // allowed, so a decision placed after the producer that asked for it denies
-// before anything is filed or spent (ADR-0030).
+// before anything is filed or spent.
 func (c Chain) EvaluateWith(stmt inspect.Statement, ec *EvalContext) Verdict {
 	ec.depth++
 	defer func() { ec.depth-- }()

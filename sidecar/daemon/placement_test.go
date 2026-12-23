@@ -35,10 +35,6 @@ func placementRefusals(sink *sshTestSink, request string) int {
 	return n
 }
 
-// ENG-871 on a caller_token lane: OpenAI's vault fills the caller token
-// into the URL or the body when the agent writes the placeholder there. The
-// request is refused before the upstream sees it, and the trail never
-// holds the token.
 func TestACallerTokenOutsideItsHeaderIsRefusedAndNeverAudited(t *testing.T) {
 	up := newRecordingUpstream(t)
 	addr, sink, _, _ := tokenLane(t, strings.TrimPrefix(up.URL, "http://"), goodToken+"\n")
@@ -69,11 +65,7 @@ func TestACallerTokenOutsideItsHeaderIsRefusedAndNeverAudited(t *testing.T) {
 	}
 }
 
-// ENG-871 on the Kubernetes template's lane, which admits by no caller
-// token: the agent's bearer is the token the vault fills. Once the upstream
-// accepted it, a request on another connection that leaves Authorization
-// off and writes the token into the path is refused, and never reaches an
-// upstream that would echo it (`pods "<token>" not found`).
+// An upstream may echo a token placed in the path, even without Authorization.
 func TestAnHTTPLaneKeepsAnAcceptedBearerOutOfAPath(t *testing.T) {
 	const bearer = "kube-sa-token-0123456789abcdef"
 	var received atomic.Int32

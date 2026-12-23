@@ -26,8 +26,7 @@ and zero false positives.
 
 One catalog holds the defaults and the templates:
 `sidecar/masking/templates.json`. The TUI, the control plane and the web read
-it. The reason ships in each template's `why`. Source: DES-268, approved by
-Isabel.
+it. Each template explains the choice in `why`.
 
 The default is one rule with seven types. One rule because the free plan runs
 one mask rule per sidecar, and a rule can name many types.

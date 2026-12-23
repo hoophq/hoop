@@ -745,7 +745,7 @@ func ListAllGroups(c *gin.Context) {
 		return
 	}
 	// user_groups only knows a group while a membership row exists; the plugin
-	// config is the other half (EVL-217).
+	// config is the other half.
 	pluginGroups, err := models.ListAccessControlGroupNames(models.DB, ctx.OrgID)
 	if err != nil {
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed listing groups")

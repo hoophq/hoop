@@ -208,7 +208,7 @@ aws logs filter-log-events --log-group-name "$G" --start-time $(( ($(date +%s) -
 An admitted caller's row names `agentcore` and the session id it sent. The
 DELETE rows name rule `read-only`. A request without the token is the
 `anonymous` row with rule `identity`: a refused caller's row carries no
-session id (ENG-907).
+session id.
 
 ## 5. Run the Runtime agent
 
@@ -288,9 +288,8 @@ the twins' rules; CI keeps them equal.
 The license comes from where the sidecar logs in. With a token
 (`HoopSidecarToken`, which `SIDECAR_TOKEN_FILE` fills) it is your
 use.hoop.dev organization's, on each heartbeat, and `HoopLicense` is
-ignored. A use.hoop.dev organization can hold an Enterprise
-license, which lifts both caps: the one this stack was tested with does
-(ENG-923). The sidecar logs its limits when it starts (`G` is from step 4):
+ignored. An Enterprise license lifts both caps. The sidecar logs its limits
+when it starts (`G` is from step 4):
 
 ```bash
 aws logs filter-log-events --log-group-name "$G" --filter-pattern '"rule limits"' \
@@ -322,8 +321,7 @@ AgentCore's, and this stack's:
 - **The agent holds the tokens.** The harness and the Runtime agent keep
   the caller token and the API token in environment variables.
   `GetHarness` and `GetAgentRuntime` return them, and a value the harness
-  prints lands in CloudWatch: it logs each tool result. ENG-886 moves the
-  API token into the sidecar.
+  prints lands in CloudWatch: it logs each tool result.
 - **Each VPC endpoint is an AWS API the agent's shell can call** with the
   execution role: Bedrock models, ECR pulls and an ECR authorization token,
   CloudWatch Logs writes under `/aws/bedrock-agentcore/runtimes/`. The role

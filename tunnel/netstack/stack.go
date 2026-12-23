@@ -1,17 +1,6 @@
-// Package netstack wires gVisor's userspace TCP/IP stack to a TUN device and
-// exposes a per-stream accept callback that the rest of the tunnel hooks
-// into.
-//
-// The stack:
-//
-//   - Speaks IPv6 only (matches the ADR's ULA-v6 decision).
-//   - Owns a single TUN device on Linux (`/dev/net/tun`).
-//   - Routes every IP inside the configured /48 to itself.
-//   - Hands every accepted TCP connection to a Handler, which is
-//     responsible for resolving the remote address back to a connection
-//     name and bridging the TCP endpoint with a tunnel Stream.
-//
-// The TUN setup lives in stack_linux.go; this file is OS-agnostic.
+// Package netstack connects a TUN device to the gVisor TCP/IP stack.
+// The handler maps accepted TCP connections to names and bridges them
+// to tunnel streams.
 package netstack
 
 import (

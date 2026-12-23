@@ -17,15 +17,6 @@ import (
 	codecgrpc "github.com/hoophq/libhoop/v2/codec/grpc"
 )
 
-// This file turns a lane into a running server and keeps the one list of
-// those servers. Run used to hold the list as parallel slices built once;
-// a reload that adds or removes a listener (ADR-0014, amended) grows and
-// shrinks it while /stats, /readyz, the usage ticker and the shutdown loop
-// read it, so the list is a registry under a mutex, and the build and bind
-// steps are methods the startup path and the reload path share. A lane a
-// reload starts is the lane startup would have built from the same
-// document.
-
 // bindWait bounds how long startBound waits for an endpoint lane a reload
 // added to publish its bound address. The engines a reload may add (grpc,
 // ssh, mcp) bind at once; the wait only catches one that hangs before

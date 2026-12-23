@@ -227,8 +227,6 @@ func TestParameterPlaceholdersAreNotDollarQuotes(t *testing.T) {
 
 // Both engines nest block comments, unlike the standard. Stopping at the
 // first close reads the tail of an outer comment as live SQL.
-// PostgreSQL ends a -- comment at a lone CR as well as at LF; the DELETE
-// after `-- x<CR>` runs. A CR LF line end reads as before (ENG-855).
 func TestDashCommentEndsAtCarriageReturn(t *testing.T) {
 	for _, tc := range []struct {
 		sql  string
@@ -626,10 +624,6 @@ func TestOnIntroducesOnlyUnderDDL(t *testing.T) {
 	}
 }
 
-// A column or alias that spells a relation introducer introduces nothing.
-// Read as one, `s.update` or `amount AS update` took the FROM after it for the
-// relation and lost the table, so a rule fencing reads of salaries let the
-// select through (ENG-859). An alias is enough to name a column update.
 func TestKeywordColumnIntroducesNoRelation(t *testing.T) {
 	type tc struct {
 		sql   string
@@ -677,11 +671,6 @@ func TestKeywordColumnIntroducesNoRelation(t *testing.T) {
 	}
 }
 
-// A FROM list continues past an item with an alias, a subquery, a CTE name or
-// a function call. The scanner followed a list only across bare names, so
-// `SELECT * FROM a x, salaries` read a, and a rule fencing reads of salaries
-// let it through (ENG-859). The same list after DELETE's USING, UPDATE's FROM
-// and MySQL's multi-table UPDATE names relations too.
 func TestFromListContinuesPastAnyItem(t *testing.T) {
 	all := []lexer.Dialect{lexer.Postgres, lexer.MSSQL, lexer.MySQL, lexer.ClickHouse,
 		lexer.GoogleSQL, lexer.Oracle, lexer.Spark}

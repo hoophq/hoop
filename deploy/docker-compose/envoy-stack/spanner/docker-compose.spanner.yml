@@ -17,7 +17,7 @@
 #                        with buf from the public googleapis tree; the
 #                        emulator serves no gRPC reflection, and a lane
 #                        cannot capture payloads (here, extract the SQL)
-#                        without a set (ADR-0013)
+#                        without a set
 #   envoy :8445          TLS + ALPN h2 + the same OPA fat gate, forwarding
 #                        to the sidecar's spanner lane over h2c
 #   host  :29010         the sidecar's spanner lane published directly:

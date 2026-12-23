@@ -1,7 +1,7 @@
 //go:build integration
 
 // Package standalone is the integration suite for the single-binary
-// standalone mode (DEP-38): the gateway running on the embedded PGlite
+// standalone mode: the gateway running on the embedded PGlite
 // database with the dedicated `standalone` agent connected in-process.
 //
 // The suite boots the same layers `hoop start standalone` boots — embedded

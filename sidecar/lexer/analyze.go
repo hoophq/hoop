@@ -608,13 +608,8 @@ func (a *analyzer) walk() {
 			column := a.namesAColumn(i)
 			if !column || a.mayBeAClause(i) {
 				j := a.claimRelations(i)
-				// PostgreSQL's SELECT ... INTO t creates t, and access
-				// already reports t as written. The effect must say so
-				// too: an operation rule sees the effects, and a select
-				// passed a read-only lane while the table was created.
-				// T-SQL's SELECT INTO creates a table as well, and
-				// MySQL's writes a file or a variable; ENG-905 covers
-				// the dialects outside PostgreSQL.
+				// PostgreSQL SELECT INTO creates a table. Operation rules need the
+				// write effect as well as the relation access.
 				if a.d == Postgres && t.Text == "into" && a.top().verb == Select && j != i {
 					a.effects = append(a.effects, Create)
 				}
@@ -1227,7 +1222,7 @@ func (a *analyzer) claimRelations(i int) int {
 // relationsAfter follows a list only across bare names. An alias, a subquery,
 // a CTE name or a function call ended it, and every relation after one was
 // lost: `SELECT * FROM a x, salaries` read a, and a rule fencing reads of
-// salaries let it through (ENG-859). Three introducers begin such a list:
+// salaries let it through. Three introducers begin such a list:
 // FROM, DELETE's USING, and UPDATE as a statement head (MySQL's `UPDATE a x,
 // b SET`). A list is per region, so a subquery's list closes with it.
 //
@@ -1756,7 +1751,7 @@ func (a *analyzer) forUpdate(i int) bool {
 // alias instead. Read as an introducer, it took the FROM or JOIN after it for
 // the relation, and the table behind that was lost: `SELECT s.update FROM
 // salaries s` and `SELECT amount AS update FROM salaries` passed a rule fencing
-// reads of salaries (ENG-859).
+// reads of salaries.
 //
 // After a dot the word always names a column: `s.update`, `t.from`.
 // Elsewhere it does only when FROM or JOIN follows, because an alias or a

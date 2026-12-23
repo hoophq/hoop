@@ -1,12 +1,5 @@
-# Builds and publishes hoophq/agent-tools from Dockerfile.tools whenever the
-# recipe changes, gated by the forbidden-license scan (DEP-58) and the
-# hand-installed binary provenance gate (DEP-66).
-#
-# Why this exists: Dockerfile.tools was fixed to stop pulling AGPL packages
-# (ghostscript chain via groff Recommends), but the published image was never
-# rebuilt — the recipe and the registry drifted for weeks while every
-# hoophq/hoopdev preview build kept inheriting AGPL packages from the stale
-# base. This workflow makes that drift impossible:
+# Rebuild hoophq/agent-tools when Dockerfile.tools changes so downstream
+# images inherit license and provenance fixes.
 #
 #   - pull_request touching the recipe/gates: build (amd64 + arm64, both trains)
 #     + license/provenance gates, no push — a recipe reintroducing AGPL/SSPL, or
@@ -16,7 +9,7 @@
 #     tags + multi-arch manifests, then open a PR bumping the base references in
 #     Dockerfile.dev and scripts/dev/Dockerfile.
 #
-# Two image trains (DEP-66):
+# Two image trains:
 #   - legacy (default tag): INCLUDE_LEGACY_MONGO=true — ships the SSPL MongoDB
 #     5.0 shell, kept for a customer that depends on it.
 #   - clean (-clean tag suffix): INCLUDE_LEGACY_MONGO=false — no AGPL/SSPL.
@@ -71,12 +64,8 @@ jobs:
           else
             echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
-          # DEP-91: clean-train build parameters live here, in one place.
-          # Legacy keeps the Dockerfile.tools ARG defaults (backward compat);
-          # the clean train (published as the `-clean` tag suffix, and the base
-          # the hoop-ng/hoopdev-ng consumer repos build on) takes these latest
-          # releases and drops the kernel/build headers, which no clean-train
-          # consumer depends on yet.
+          # Override pins and omit build headers only for -clean images. Legacy
+          # builds retain Dockerfile.tools defaults for downstream compatibility.
           {
             echo "clean_build_args<<CLEAN_ARGS_EOF"
             echo "INCLUDE_LEGACY_MONGO=false"
@@ -149,10 +138,8 @@ jobs:
           if [ "${{ matrix.train }}" = "legacy" ]; then
             docker run --rm --entrypoint sh "$img" -c 'test -x /usr/local/bin/mongo' \
               || { echo "::error::legacy train is missing the legacy mongo shell"; exit 1; }
-            # DEP-91: downstream images (hoophq/hoopdev -> customer agent images)
-            # pip-install pyodbc/pymssql, which compile from source when no wheel
-            # matches their interpreter/arch. Dropping these headers from the
-            # default train is a breaking change for them, so assert they stay.
+            # Legacy consumers need headers to build pyodbc and pymssql when
+            # no wheel matches their Python version or architecture.
             docker run --rm --entrypoint sh "$img" -c 'test -e /usr/include/python3.12/Python.h' \
               || { echo "::error::legacy train is missing the Python headers downstream builds need"; exit 1; }
             docker run --rm --entrypoint sh "$img" -c 'test -e /usr/include/sql.h' \
@@ -267,10 +254,8 @@ jobs:
           if [ "${{ matrix.train }}" = "legacy" ]; then
             docker run --rm --entrypoint sh "$img" -c 'test -x /usr/local/bin/mongo' \
               || { echo "::error::legacy train is missing the legacy mongo shell"; exit 1; }
-            # DEP-91: downstream images (hoophq/hoopdev -> customer agent images)
-            # pip-install pyodbc/pymssql, which compile from source when no wheel
-            # matches their interpreter/arch. Dropping these headers from the
-            # default train is a breaking change for them, so assert they stay.
+            # Legacy consumers need headers to build pyodbc and pymssql when
+            # no wheel matches their Python version or architecture.
             docker run --rm --entrypoint sh "$img" -c 'test -e /usr/include/python3.12/Python.h' \
               || { echo "::error::legacy train is missing the Python headers downstream builds need"; exit 1; }
             docker run --rm --entrypoint sh "$img" -c 'test -e /usr/include/sql.h' \

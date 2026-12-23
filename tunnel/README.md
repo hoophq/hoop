@@ -5,14 +5,10 @@ connection by its name (e.g. `psql -h pg-prod.hoop`) as if those services
 lived on the local network. All the "magic" is local: there is **no new
 gateway protocol or endpoint**.
 
-The daemon is shipped together with the unprivileged `hsh` CLI from the
-[hoophq/hsh](https://github.com/hoophq/hsh) repo. Day-to-day, users
-install both via the platform-specific tarball from the hsh GitHub
-Releases page (see RD-227); a Homebrew formula will follow once the
-macOS LaunchDaemon backend lands (RD-220, depends on RD-217 macOS
-support). Users never invoke `hsh-tunneld` directly except for
-`hsh-tunneld install` at install time and any troubleshooting steps
-that need root.
+Install the daemon and the unprivileged `hsh` CLI from the platform archive
+on the [hsh releases page](https://github.com/hoophq/hsh/releases). Use
+`hsh` for daily work. See the [install scripts](dist/scripts/README.md)
+for the service layout.
 
 For each TCP flow accepted inside the userspace netstack, the tunnel
 opens a fresh gRPC bidirectional stream to the existing hoop gateway —
@@ -38,14 +34,13 @@ Architecture in one picture:
                                                                 hoop agent → upstream
 ```
 
-**Linux** (stock `/dev/net/tun`) and **macOS** (stock `utun`) are both
-supported. Windows (Wintun) TUN setup is still tracked under Phase 2.
+The tunnel supports **Linux** (`/dev/net/tun`) and **macOS** (`utun`), not Windows.
 
 ## Layout
 
 | Path                  | What lives there                                              |
 |-----------------------|---------------------------------------------------------------|
-| `addressing/`         | Deterministic name → dual-stack (ULA IPv6 + CGNAT IPv4) allocator (ADR-0001). |
+| `addressing/`         | Deterministic name → dual-stack (ULA IPv6 + CGNAT IPv4) allocator. |
 | `resolver/`           | DNS resolver bound inside the netstack.                       |
 | `netstack/`           | gVisor stack + TUN device wiring (Linux `/dev/net/tun`, macOS `utun`). |
 | `resolved/`           | Host DNS routing for `*.<tld>` (Linux systemd-resolved, macOS `/etc/resolver`). |
@@ -71,8 +66,6 @@ The same gateway you already run locally (the OSS dev gateway via
 ### 1. Build
 
 ```bash
-make build-hsh-tunneld           # builds for the host platform into dist/
-# or, for ad-hoc development:
 go build -o /tmp/hsh-tunneld ./tunnel/cmd/hsh-tunneld
 ```
 
@@ -82,13 +75,10 @@ Set the same env vars the `hoop` CLI honors:
 
 ```bash
 export HOOP_APIURL=http://127.0.0.1:8009
-export HOOP_TOKEN=<your bearer token>
+export HOOP_TOKEN='<your bearer token>'
 # HOOP_GRPCURL is optional; if unset the daemon discovers it from
 # GET /api/serverinfo, same as `hoop login`.
 ```
-
-`hoop login` writes these to `~/.hoop/config.toml`; you can `eval` them
-out of there or source them yourself.
 
 ### 3. Start the daemon
 
@@ -207,9 +197,7 @@ databases over their protocol proxies extends the same model to them.
 
 The consequence: **treat a machine running the tunnel as belonging to a
 single principal.** On a shared host, every local account inherits the
-logged-in user's access to every tunnelled resource. Per-user isolation
-(a per-user daemon, network namespace, or UID-based policy on the TUN)
-is not implemented — tracked in DEP-144.
+logged-in user's access to every tunnelled resource. There is no per-user isolation.
 
 Gateway-side controls are unaffected: every flow is a normal gateway
 session, so audit, review, guardrails, and DLP apply as they do for
@@ -234,9 +222,9 @@ host has no globally-routable IPv6 address (the common case — only the
 tunnel provides v6). A v6-only answer is therefore invisible to real apps
 on macOS (`psql -h foo.hoop` fails) even though `dig`/`ping6` work. IPv4
 has no such gating, so handing out an A record makes resolution work
-everywhere with no per-OS divergence. See ADR-0001 for the full rationale.
+on both platforms.
 
-## Flags
+## Addressing flags
 
 | Flag        | Default          | Meaning                                                |
 |-------------|------------------|--------------------------------------------------------|
@@ -244,11 +232,10 @@ everywhere with no per-OS divergence. See ADR-0001 for the full rationale.
 | `-dev`      | _kernel-picked_  | Requested TUN device name (`tunN` on Linux, `utunN` on macOS). |
 | `-session`  | `spike-session`  | Session seed (drives the `/48` and the deterministic IPs). |
 
-## Limitations (v1)
+## Limitations
 
-- **No reconnect.** Each TCP flow's gRPC stream is independent; a flow
-  whose stream dies must be re-initiated by the application. The daemon
-  process itself does not need reconnect logic (see RD-209).
+- **No reconnect.** Each TCP flow has its own gRPC stream. If the stream
+  dies, the application must open a new connection.
 - **No UDP.** TCP only.
 - **`ping` works over IPv6 but not IPv4.** The netstack runs in gVisor's
   promiscuous/spoofing mode (it owns every connection IP on demand rather
@@ -258,17 +245,12 @@ everywhere with no per-OS divergence. See ADR-0001 for the full rationale.
   `ping6 foo.hoop` succeeds but `ping foo.hoop` (which resolves to the v4
   address) times out. This is cosmetic: the tunnel is **TCP-only**, so
   test connectivity with `nc -z foo.hoop <port>` or the actual client
-  (`psql`/`mysql`/…), not `ping`. Implementing a custom ICMPv4 echo
-  responder was judged not worth the complexity for a non-data-path poke.
-- **Linux + macOS.** Windows (Wintun) TUN setup is not implemented yet.
+  (`psql`/`mysql`/…), not `ping`.
 - **Permissions.** The daemon runs as root: it opens `/dev/net/tun`
   (Linux, `CAP_NET_ADMIN`) or a `utun` device (macOS, PF_SYSTEM control
   socket) and mutates the host route table + DNS config. When installed
   via `hsh install` this is handled by the system service (systemd unit /
   LaunchDaemon).
-- **Host DNS routing is automatic** on Linux (systemd-resolved) and macOS
-  (`/etc/resolver`). Hosts without systemd-resolved fall back to the
-  manual hint printed in the bring-up banner.
 - **JIT review per flow.** Connections requiring access review will fail
   fast on the tunnel: there is no user-facing UI per TCP connection.
   Run `hoop connect <name>` once to request access out-of-band.
@@ -280,13 +262,6 @@ go test ./tunnel/...           # unit tests for addressing/resolver
 go test ./tunnel/... -race     # all pass with the race detector
 ```
 
-The TUN device, gVisor netstack, and the gRPC pipe itself are not
-exercised by unit tests — they need a running gateway + agent. The
-manual run above is the integration test for now.
-
-## See also
-
-- [ADR-0001](https://github.com/hoophq/adr/blob/main/0001-tunnel-addressing.md) — locked-in design decisions.
-- [hoophq/hsh](https://github.com/hoophq/hsh) — the unprivileged user-facing CLI / tray that drives this daemon.
-- RD-214 — daemon rename and release-train integration.
-- RD-215 / RD-216 — local IPC control plane and OAuth flow (in flight).
+Use the standalone steps above to test the TUN device, gVisor netstack and
+gRPC pipe with a running gateway and agent. For release binaries, run
+`make build-hsh-tunneld` from the repo root (`dist/release-binaries/`).

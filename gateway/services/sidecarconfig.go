@@ -15,34 +15,44 @@ import (
 	"gorm.io/gorm"
 )
 
-// ComposeSidecarConfiguration returns the document to serve: the sidecar's
-// stored configuration with every bound rule placed on the listener it names.
-//
-// Nothing is persisted. The stored document stays what an admin authored, and
-// the served one is derived on every handshake, so editing a rule bound to
-// three hundred sidecars is one row update with no fan-out and no half-written
-// fleet.
-//
-// Composition PLACES a stored block; it does not convert one. A rule for a
-// sidecar is authored and stored in the sidecar's own vocabulary
-// (sidecar_spec, migration 000121), so there is no translation step to get
-// wrong and no rule that saves cleanly and arrives meaning something else.
-//
-// It only ever touches a listener's guardrails, mask and analyzer blocks, and
-// the top-level rule_library the analyzer levels select from (ENG-662).
-// Those are exactly the sections sidecar/daemon/reload.go strips into its
-// per-lane rule document, so a rule edit hot-swaps into a running sidecar
-// instead of asking it to restart (ADR-0014).
+// ComposeSidecarConfiguration adds bound rules at handshake without changing
+// the stored config. Copy sidecar blocks without translation and change only
+// hot-reloadable sections: guardrails, mask, analyzer and rule_library.
 func ComposeSidecarConfiguration(db *gorm.DB, sc *models.Sidecar) (daemon.Config, error) {
 	return composeSidecarConfiguration(db, sc, "", "", false)
 }
 
-// ComposeSidecarConfigurationFrom is ComposeSidecarConfiguration over bound
-// rules the caller already read, for the handshake: it reads them once, to
-// decide whether the document it served last time still stands, and folds
-// them only when it does not.
+// ComposeSidecarConfigurationFrom is the document the handshake serves, over
+// bound rules the caller already read: it reads them once, to decide whether
+// the document it served last time still stands, and folds them only when it
+// does not. Unlike ComposeSidecarConfiguration it leaves out every listener
+// not served yet that waits for a required rule (withoutHeldListeners).
 func ComposeSidecarConfigurationFrom(sc *models.Sidecar, bound models.SidecarBoundRules) (daemon.Config, error) {
-	return foldSidecarRules(daemon.Config(sc.Configuration), bound.Guardrails, bound.Masking, bound.Analyzers)
+	cfg, err := foldSidecarRules(daemon.Config(sc.Configuration), bound.Guardrails, bound.Masking, bound.Analyzers)
+	if err != nil {
+		return cfg, err
+	}
+	return withoutHeldListeners(cfg, sc.RequiredRules, sc.ServedListeners, bound)
+}
+
+// ComposeServedSidecarConfiguration is the document the handshake serves
+// this sidecar, read from the database: ComposeSidecarConfiguration less the
+// listeners withoutHeldListeners holds. ErrSidecarListenersHeld when that is
+// every listener.
+func ComposeServedSidecarConfiguration(db *gorm.DB, sc *models.Sidecar) (daemon.Config, error) {
+	orgID, err := uuid.Parse(sc.OrgID)
+	if err != nil {
+		return daemon.Config{}, fmt.Errorf("failed parsing the sidecar organization id: %w", err)
+	}
+	bound, err := models.ListBoundRulesForSidecar(db, orgID, sc.ID)
+	if err != nil {
+		return daemon.Config{}, fmt.Errorf("%w: failed loading the rules bound to this sidecar: %v", ErrSidecarRulesUnavailable, err)
+	}
+	cfg, err := ComposeSidecarConfigurationFrom(sc, bound)
+	if err != nil {
+		return cfg, err
+	}
+	return composeRuleLibrary(db, orgID, cfg)
 }
 
 // withoutDisplacedDefaults drops an UNCHANGED catalog default mask rule from

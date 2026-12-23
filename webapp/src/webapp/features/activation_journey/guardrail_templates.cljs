@@ -2,7 +2,7 @@
 
 ;; Curated guardrail templates, indexed by connection subtype.
 ;; Source of truth: default-guardrails.json (Linear, Feature Specs |
-;; Product Activation Journey / EVL-69).
+;; Product Activation Journey).
 ;; Each entry already conforms to the POST /guardrails payload shape
 ;; (name, description, subtype, attributes, connection_ids, input.rules, output.rules).
 ;; The :title and :card-description fields are UI-only labels for cards and banners.

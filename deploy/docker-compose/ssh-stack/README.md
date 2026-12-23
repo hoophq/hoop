@@ -1,7 +1,6 @@
 # SSH stack: three topologies, one end-hop
 
-A local, complete demonstration of ADR-0015. Three ways a client can reach the
-same host, and the same enforcement in all three.
+Three routes to the same host, with the same policy on the target.
 
 ```mermaid
 flowchart LR
@@ -29,19 +28,12 @@ One more decides with something that is not a local rule at all:
 |---|---|---|---|
 | [7](#7-opa--the-lane-matches-rego-decides) | `opa-policy` | `172.31.77.12:2222` | **who decides.** The word list matches locally and DEFERS; Rego reads the finding beside the certificate subject and rules on it |
 
-**The end-hop is the same container in all three.** That is the claim this
-stack exists to make concrete: ADR-0015 puts the whole decision — the
-certificate, the capabilities, the guardrails, the masking, the audit trail —
-at the end, so what sits in front changes nothing about what is enforced.
-Topology 3 is the strongest form of it, because the bastion there is stock
-OpenSSH that has never heard of hoop.
+The target checks the certificate and capabilities, applies guardrails and
+masking, and records the audit trail. Even a stock OpenSSH bastion works.
 
-> **A fourth topology lives next door.** Everything here rests on a precondition
-> ADR-0015 states plainly: a hoop sidecar runs on every host you want to
-> inspect. Where that does not hold — appliances, managed images, hosts under
-> change-freeze — ADR-0027 moves the endpoint INTO the bastion and leaves the
-> target running nothing. See [`../ssh-bastion-stack/`](../ssh-bastion-stack/).
-> It inverts this stack's security story rather than extending it, and says so.
+> If the target cannot run a sidecar, use the
+> [terminating bastion](../ssh-bastion-stack/). The bastion then sees
+> plaintext and holds credentials for the hosts behind it.
 
 ```bash
 ./run.sh      # mint a CA and one certificate, build, bring up
@@ -133,10 +125,8 @@ Each section below opens with the path its commands take:
 - a **crossed arrow** is a refusal
 - a **red box** is where an SSH handshake terminates
 
-The red boxes are the ones to watch. Everything ADR-0015 enforces happens
-where a handshake terminates, and a box without one is carrying bytes it
-cannot read — which is the whole argument: topologies 1, 2 and 3 all put the
-last red box in the same place.
+The last handshake ends on the target in all three topologies. An
+intermediate hop that only forwards bytes cannot inspect the session.
 
 ---
 
@@ -540,10 +530,8 @@ shell request failed on channel 0
 PTY allocation request failed on channel 0
 ```
 
-This is the shape for a deployment that wants **every action to be a statement
-a rule can read**. A shell is the one capability with no boundary a guardrail
-can act on — ADR-0015 admits it and writes no rules for it — so a listener
-that refuses it has no unpoliced surface left.
+Use `exec-only` to give guardrails a command to inspect. An interactive
+shell sends keystrokes, not commands with boundaries a rule can enforce.
 
 ### Forwarding is refused too, and by a different control
 
@@ -923,13 +911,12 @@ its message would fall through and the flagged command would run.
 ### What is not probed here
 
 - **Revocation.** The serial is recorded, but no KRL is loaded by these
-  listeners, so `-z` is an audit fact here and not yet a control.
+  listeners, so `-z` is an audit fact, not a control.
 - **`verify-required`, `no-touch-required`.** Hardware-backed keys; these
   are critical options and would be refused by the same rule as
   `force-command`.
-- **Groups reaching policy.** `identity.groups` fills the Rego context, and
-  no lane in this stack runs a policy, so the mapping is asserted through
-  `subject` only.
+- **Groups reaching policy.** `identity.groups` fills the Rego context, but
+  these certificate checks assert only `subject`.
 
 ---
 
@@ -1393,9 +1380,6 @@ The marker appears on your terminal and **nowhere in the trail**. v1 records
 no session content: no keystrokes, no output, no file bytes, and no setting
 that would add them. A shell's entire record is its open, the geometry its
 pty contributed, its duration and its byte counts.
-
-If that grep ever returns non-zero, something has grown a capture path and the
-change belongs back at ADR-0015 before it belongs in code.
 
 ---
 

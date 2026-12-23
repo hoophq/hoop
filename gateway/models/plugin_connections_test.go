@@ -35,7 +35,7 @@ func TestListAccessControlGroupNames(t *testing.T) {
 		[]string{"CG-Hoop-BANKING-PF", "sre"})
 	// enabled = false must still be listed. GetConnectionByNameOrID and
 	// GetResourceByName join plugin_connections without reading this column, so
-	// the group keeps granting access; hiding it here would recreate EVL-217.
+	// the group keeps granting access and must remain visible.
 	seedPluginConnection(t, "access_control", "ac-conn-disabled", false,
 		[]string{"CG-Hoop-DISABLED"})
 	// Another plugin's config is not a group list.

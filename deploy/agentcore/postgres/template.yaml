@@ -196,9 +196,8 @@ Resources:
       ToPort: 15432
       DestinationSecurityGroupId: !Ref SidecarSecurityGroup
       Description: sidecar postgres lane
-  # Private DNS for an endpoint covers the whole VPC, so the sidecar and the
-  # database write their logs and pull images through the endpoints too. A
-  # group that admits only the agents stops a new task (ENG-880).
+  # Private DNS covers the VPC. Both database and sidecar tasks need
+  # endpoint access for image pulls and logs.
   EndpointSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -224,12 +223,8 @@ Resources:
         - {IpProtocol: tcp, FromPort: 5432, ToPort: 5432, SourceSecurityGroupId: !Ref SidecarSecurityGroup}
       Tags: [{Key: Name, Value: !Sub '${AWS::StackName}-database'}]
 
-  # A harness pulls its image from private ECR at each session start, and
-  # its model calls leave from the VPC. Without one of these a session hangs
-  # for minutes with no error (ENG-880).
-  # The default endpoint policy admits any account's keys: an agent that
-  # holds an outside account's keys could write its logs or push to its ECR.
-  # Each policy admits this account's principals only.
+  # Sessions hang without private ECR and model access. Limit endpoint policies
+  # to this account so outside credentials cannot send logs or push images elsewhere.
   EndpointEcrDkr:
     Type: AWS::EC2::VPCEndpoint
     Properties:
@@ -270,9 +265,8 @@ Resources:
       SubnetIds: [!Ref AgentSubnetA, !Ref AgentSubnetB]
       SecurityGroupIds: [!Ref EndpointSecurityGroup]
       PolicyDocument: {Version: '2012-10-17', Statement: [{Effect: Allow, Principal: '*', Action: '*', Resource: '*', Condition: {StringEquals: {'aws:PrincipalAccount': !Ref AWS::AccountId}}}]}
-  # The default policy lets the agent write to any bucket, an outside one
-  # included. ECR keeps image layers in this AWS bucket; nothing else is
-  # needed (ENG-880).
+  # Allow only the ECR layer bucket. The default policy also permits writes
+  # to buckets outside this account.
   EndpointS3:
     Type: AWS::EC2::VPCEndpoint
     Properties:
@@ -376,9 +370,8 @@ Resources:
       DnsConfig: {DnsRecords: [{Type: A, TTL: 10}]}
       HealthCheckCustomConfig: {FailureThreshold: 1}
 
-  # A harness pulls its image inside the VPC, which reaches no ECR Public.
-  # This rule serves the official postgres image from this account's ECR
-  # (ENG-880). ECR, not the VPC, fetches it from ECR Public.
+  # The VPC cannot reach ECR Public. Cache the postgres image in private ECR
+  # so ECR fetches it on behalf of the harness.
   ImageCache:
     Type: AWS::ECR::PullThroughCacheRule
     Properties:
@@ -557,17 +550,15 @@ Resources:
                   (2, 'Grace Hopper', 'grace@example.org', 'team'),
                   (3, 'Alan Turing',  'alan@example.net',  'free');
 
-                -- The agent's login. The sidecar refuses writes first; this
-                -- login refuses what the sidecar's classifier misses (ENG-803).
+                -- Database permissions also block writes the sidecar misses.
                 CREATE ROLE agent LOGIN PASSWORD :'agent_password';
                 GRANT SELECT ON customers TO agent;
                 -- PUBLIC may create temporary tables and large objects by
                 -- default, and a SELECT can do both.
                 REVOKE TEMPORARY ON DATABASE appdb FROM PUBLIC;
                 REVOKE EXECUTE ON FUNCTION lo_creat(integer), lo_create(oid), lo_from_bytea(oid, bytea) FROM PUBLIC;
-                -- Read-only by default, for writing functions nobody listed
-                -- here. These settings are defaults: a client can change them
-                -- (ENG-926). The grants are the control.
+                -- Read-only defaults cover unlisted functions, but clients can
+                -- change them. Enforce access with grants.
                 ALTER ROLE agent SET default_transaction_read_only = on;
                 ALTER ROLE agent SET statement_timeout = '30s';
                 ALTER ROLE agent SET idle_in_transaction_session_timeout = '30s';
@@ -605,9 +596,8 @@ Resources:
     Type: AWS::ECR::Repository
     Properties:
       EmptyOnDelete: true
-  # The harness or your Runtime agent assumes this role. Every VPC endpoint
-  # is an AWS API the agent's shell can call with it, so it holds no more
-  # than a session needs (ENG-880).
+  # Limit this session role to required APIs. The agent shell can call them
+  # through the VPC endpoints.
   AgentRole:
     Type: AWS::IAM::Role
     Properties:
@@ -660,7 +650,7 @@ Resources:
   Harness:
     Type: AWS::BedrockAgentCore::Harness
     Condition: IsHarness
-    # A session with a missing endpoint hangs instead of failing (ENG-880).
+    # Missing endpoints cause sessions to hang instead of failing.
     # The database's first start puts the image in the cache.
     DependsOn: [EndpointEcrDkr, EndpointEcrApi, EndpointBedrockRuntime, EndpointLogs, EndpointS3, DnsFirewallAssociation, SidecarService, DatabaseService]
     Properties:
@@ -685,8 +675,7 @@ Resources:
             "FATAL: this connection is read-only" is the sidecar's policy, and it closes
             the connection. Report it; do not retry it in another form. Masked values
             such as [REDACTED:EMAIL_ADDRESS] are intended.
-      # The harness runs psql from the official postgres image; it overrides
-      # the image's entry point, so no server starts (ENG-880).
+      # The harness overrides the entry point to run psql without starting a server.
       EnvironmentArtifact:
         ContainerConfiguration:
           ContainerUri: !Sub '${PostgresRepository.RepositoryUri}:${PostgresImageTag}'
@@ -697,8 +686,7 @@ Resources:
             NetworkModeConfig:
               SecurityGroups: [!Ref AgentSecurityGroup]
               Subnets: [!Ref AgentSubnetA, !Ref AgentSubnetB]
-      # The harness keeps these in its definition: GetHarness returns them,
-      # and a value the agent prints lands in CloudWatch (ENG-880).
+      # Keep secrets out: GetHarness returns these values and the agent can log them to CloudWatch.
       EnvironmentVariables:
         PGHOST: sidecar.hoop.internal
         PGPORT: '15432'

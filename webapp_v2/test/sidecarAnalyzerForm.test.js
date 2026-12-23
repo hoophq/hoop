@@ -31,7 +31,7 @@ const { firstOpenCard } = await import('@/pages/Features/AiSessionAnalyzer/compo
 
 const GROUPS = ['engineering', 'payments-manager', 'security-analysts']
 
-describe('a rule with no trigger field (ENG-1157)', () => {
+describe('a rule with no trigger field', () => {
   it('keeps a stored trigger and max_calls through a save', () => {
     const spec = {
       high: 'block',

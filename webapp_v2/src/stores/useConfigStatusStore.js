@@ -3,7 +3,6 @@ import { onboardingService } from '@/services/onboarding'
 import { useAuthStore } from '@/stores/useAuthStore'
 import { useUserStore } from '@/stores/useUserStore'
 
-// EVL-98 / DEP-136: backs the sidebar Config Status checklist.
 //
 // The gateway owns it: GET /orgs/onboarding answers every item in one query.
 // This used to derive the checklist from eight endpoints on every route change,

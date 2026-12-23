@@ -1363,10 +1363,7 @@ func TestDenyWriterDispatch(t *testing.T) {
 			t.Errorf("%s produced no deny frame", proto)
 		}
 	}
-	// gRPC is handled EXPLICITLY and still gets no frame: its denial is a
-	// trailers-only response written by the lane that terminates HTTP/2
-	// (ADR-0013), and injecting bytes into a multiplexed connection
-	// mid-stream would corrupt it.
+	// gRPC denies one stream using trailers. Injecting bytes here would corrupt the connection.
 	if w.Deny(inspect.GRPC, inspect.FromClient, "x") != nil {
 		t.Error("grpc produced a relay deny frame")
 	}

@@ -18,7 +18,7 @@ import (
 )
 
 // starProfiles is one profile whose only rule names /api/v1*/users, which the
-// resource-pattern check (ENG-1239) refuses. A request whose path holds that
+// resource-pattern check refuses. A request whose path holds that
 // literal star still matches it.
 func starProfiles() FileConfig {
 	return FileConfig{DefaultProfile: "p", Profiles: map[string]ProfileConfig{"p": {Rules: []map[string]any{{

@@ -530,7 +530,7 @@ type LaneAnalyzerConfig struct {
 	Handoffs *LevelHandoffs `json:"handoffs,omitempty" cap:"analyzer_ai_handoff"`
 
 	// AIRules lets the AI apply rule_library rules, and create new ones,
-	// to a statement each level rates (ENG-662). An entry on a level whose
+	// to a statement each level rates. An entry on a level whose
 	// action applies no AI rule is refused. See LevelAIRules.
 	AIRules *LevelAIRules `json:"ai_rules,omitempty" cap:"analyzer_ai_rules"`
 
@@ -566,7 +566,7 @@ type LaneAnalyzerConfig struct {
 	// pending: "hold" (the default) waits on the connection, "return"
 	// denies at once with the review id so an agent can resend the
 	// identical statement after approval. It applies to every client on
-	// the lane, humans included (ADR-0021).
+	// the lane, humans included.
 	//
 	// omitempty is load-bearing: a build that predates the field decodes
 	// the served document strictly, so a hold lane must never carry the
@@ -1659,7 +1659,7 @@ func ValidateLaneAnalyzerBlock(la *LaneAnalyzerConfig, lane string) []string {
 
 // ValidateHoldOnLane is the half of a hold only the lane answers.
 //
-// An ssh lane that admits a shell: a shell sends no statements (ADR-0015), so
+// An ssh lane that admits a shell: a shell sends no statements, so
 // a user types in it what exec would have held. Refused rather than noted:
 // the operator asked for a human gate and the shell walks around it.
 //

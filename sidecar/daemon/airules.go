@@ -16,11 +16,6 @@ import (
 	"github.com/hoophq/hoop/sidecar/policy"
 )
 
-// This file is ENG-662: per risk level, the AI may apply existing Guardrails
-// and Data Masking rules to a statement, and may create new ones. The level
-// options live in analyzer.ai_rules; the existing rules live in the
-// top-level rule_library.
-
 // CapabilityAIRules means this build reads analyzer.ai_rules and the
 // top-level rule_library, and applies the rules the AI selects. The cap tags
 // on those fields put it in the header, so CheckServable refuses a document
@@ -257,8 +252,7 @@ func (la *LaneAnalyzerConfig) usesAIMask() bool {
 //   - mongodb: replies pair with requests by id, and an unacknowledged
 //     write or an exhaust cursor has no one-to-one answer.
 //   - ssh: a session's output is not tied to one command.
-//   - mcp: the engine masks every result with the lane's mask rules
-//     (ENG-965) and does not say which tool call a result answers.
+//   - mcp: the engine does not associate results with individual tool calls.
 //   - ica and plug-in protocols: no statement response the sidecar can
 //     tie, or framing this build does not know.
 func aiMaskScope(lc ListenerConfig) gate.MaskScope {
@@ -434,11 +428,7 @@ type laneAIRules struct {
 // evaluate. Mask options with no detector refuse the lane, as a mask block
 // does.
 //
-// The resource-pattern check (ENG-1239) is the exception for a library
-// rule: it is not new authoring, so it compiles with every pattern, as the
-// release before that check did, on every lane. A pattern the lane's check
-// refuses in a rule written today gets a note. A rule the AI creates is new
-// and gets the check.
+// Warn on unreachable patterns in stored rules. Reject them in new AI rules.
 func buildLaneAIRules(lib *RuleLibrary, la *LaneAnalyzerConfig, lc ListenerConfig, det Plugin,
 	log *slog.Logger) (*laneAIRules, []string, error) {
 	levels := la.aiRuleLevels()

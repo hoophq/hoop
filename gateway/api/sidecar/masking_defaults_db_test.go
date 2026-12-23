@@ -17,8 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// DES-268: a new listener gets its protocol's default mask rule from the
-// catalog (sidecar/masking/templates.json), once, and removing it sticks.
+// Apply the catalog mask only once. Do not restore it after removal.
 
 const (
 	maskDefault = "hoop-default"

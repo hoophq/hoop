@@ -1,7 +1,6 @@
 //go:build scenario
 
-// Package scenario runs flows against the real hoop binary and the twins
-// (ADR-0032). `make test-twins-scenario` runs it.
+// Package scenario runs the Hoop binary against twins with make test-twins-scenario.
 //
 //	TWINS_REACH=native|proxy  native: every process runs on this host, Linux
 //	                          only (darwin ignores SSL_CERT_FILE). proxy: the
@@ -131,9 +130,8 @@ func newStack(t *testing.T, opts stackOpts) *stack {
 	// Registered after the stack, so it runs before the teardown.
 	t.Cleanup(func() { s.finish(t) })
 
-	// /api/healthz answers before the standalone agent registers
-	// (ADR-0032, decision 5). Only a signed-in user can list agents, so the
-	// first user logs in before the wait.
+	// Health checks can pass before agent registration. Sign in first
+	// because listing agents requires authentication.
 	must(t, "POST", oidcAdmin+"/_twin/seed", "", map[string]any{"users": []any{firstUserSeed}}, nil)
 	s.admin = s.login(t, firstUserEmail)
 	eventually(t, "the standalone agent to report CONNECTED", 60*time.Second, func() bool {

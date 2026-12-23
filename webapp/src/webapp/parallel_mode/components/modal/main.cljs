@@ -31,7 +31,7 @@
           :height "auto"
           :class-name "h-[480px]"
           ;; The gateway does the matching. cmdk's own filter is a fuzzy
-          ;; subsequence scorer and only sees the page already fetched. EVL-243.
+          ;; subsequence scorer and only sees the page already fetched.
           :should-filter? false
           :loading? loading?
 

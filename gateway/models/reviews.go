@@ -129,10 +129,8 @@ type Review struct {
 	// ai-handoff level selected.
 	ViaHandoff bool `gorm:"column:via_handoff"`
 
-	// Routing is the AI routing decision (ENG-663); nil with static routing.
-	// Read only for struct writes: createReviewTx writes it with the row and
-	// UpdateReviewRouting after the notify step, so a decision that updates
-	// the review never overwrites what the notify step recorded.
+	// Routing is nil for static groups. Only creation and notification write
+	// it so later review updates cannot overwrite the notification result.
 	Routing *ReviewRouting `gorm:"column:routing;->"`
 }
 

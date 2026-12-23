@@ -13,10 +13,6 @@ import (
 	"github.com/hoophq/hoop/sidecar/session"
 )
 
-// A request that carries its own bearer in its URL is refused before any
-// of it is forwarded, under its own rule and metrics source, and the trail
-// holds the request line with the token replaced and no query: the ENG-871
-// row held `POST /echo?t=<token>` in clear.
 func TestAPlacementRefusalIsItsOwnRuleAndHoldsNoToken(t *testing.T) {
 	const token = "vault-filled-token-0123456789abcdef"
 	sink := &recordingSink{}

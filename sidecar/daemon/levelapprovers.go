@@ -37,7 +37,7 @@ type LevelApprover struct {
 	Prompt string `json:"prompt,omitempty"`
 
 	// Routing lets an AI agent on the control plane select the groups and
-	// the people and channels to notify for a human level (ENG-663). It is
+	// the people and channels to notify for a human level. It is
 	// the alternative to Groups, never beside it. The control plane reads
 	// it; the sidecar files the level and never the routing.
 	Routing *ApprovalRouting `json:"routing,omitempty" cap:"analyzer_approval_routing"`

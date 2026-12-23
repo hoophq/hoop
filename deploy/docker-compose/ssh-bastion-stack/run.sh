@@ -189,15 +189,8 @@ c_ok "wrote known_hosts for 3 hosts; legacy-01 starts empty (accept_new)"
 
 h "Build"
 
-# A stamp over the two source trees, so a stale image cannot pass for a
-# current one. The bastion is built from local source because ADR-0027 is not
-# in a release yet.
-# -L follows symlinks, and that is not optional: ../../../libhoop is usually a
-# SYMLINK to a checkout beside the repo, and plain `find` reports the link
-# itself rather than descending into it. Without -L the stamp covers sidecar
-# alone, so a libhoop-only change leaves the image looking current and the
-# stack quietly runs the old binary — the exact failure this stamp exists to
-# prevent.
+# Stamp both source trees to detect stale images. Use find -L because
+# ../../../libhoop is often a symlink to a separate checkout.
 stamp=$(
     { find -L ../../../sidecar ../../../libhoop -name '*.go' -type f -print0 2>/dev/null \
         | sort -z | xargs -0 shasum 2>/dev/null; } | shasum | cut -c1-16

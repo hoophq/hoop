@@ -1,26 +1,16 @@
 # Hoop Helm Chart
 
-- Website: https://hoop.dev
-- Documentation: https://hoop.dev/docs
-
-[Helm](https://helm.sh) must be installed to use this chart.
-Please refer to Helm's [documentation](https://helm.sh/docs/) to get started.
-
-Start with the sidecar chart. Add the control plane chart to manage a fleet. Install the gateway and agent charts only for what the sidecar does not cover: human access with per-user RBAC, session recording, runbooks, RDP or AWS SSM. See "Use the gateway when the sidecar does not cover it" in the [repository README](../../README.md).
+Install [Helm](https://helm.sh/docs/), then start with the sidecar. Add a
+control plane to manage a fleet. For human access, recording, runbooks, RDP
+or AWS SSM, see [Gateway and agent](#gateway-and-agent-fallback) and the
+[product comparison](../../README.md).
 
 ## Installing the sidecar
 
-`hoopsidecar-chart` deploys the inspection relay: it decodes the wire protocol
-between a client and a database or API, evaluates each statement against
-policy, records an audit trail, and masks sensitive values on the way back. It
-is independent of the gateway and agent charts: install it on its own, as many
-times as you have upstreams to front.
-
-Everything the relay does is decided by the config document under `config:`.
-There is no startable default, so the chart refuses to render a Deployment that
-could not start: a config naming no listeners, an admin server on a port other
-than 19000, a control plane with no token. See
-[chart/sidecar/README.md](./chart/sidecar/README.md) for the full reference.
+Install `hoopsidecar-chart` once per upstream, without a gateway or agent.
+This standalone example needs a listener and an admin server on port 19000.
+For an existing ConfigMap or a managed sidecar, see the
+[sidecar chart reference](chart/sidecar/README.md).
 
 ```sh
 cat - > ./sidecar-values.yaml <<EOF
@@ -51,20 +41,16 @@ helm upgrade --install hoopsidecar \
   -f sidecar-values.yaml
 ```
 
-Validate a config change before it reaches a pod. This takes the config
-document itself: everything nested under `config:` above, with that key
-stripped: not the values file:
+Before deploying, save the contents of `config:` without the wrapper key as
+`sidecar-config.yaml` and validate that file, not the chart values:
 
 ```sh
 hoop start sidecar --config sidecar-config.yaml --validate
 ```
 
 Only the admin port is declared on the pod. Publish lane ports with
-`laneServices`, one Kubernetes Service per entry, or put a proxy such as Envoy
-in front. See [chart/sidecar/README.md](./chart/sidecar/README.md).
-
-Every resource is named after its release, so installing the chart once per
-upstream in the same namespace is safe.
+[`laneServices`](chart/sidecar/README.md#ports) or put a proxy such as Envoy
+in front. Use a distinct release name for each install in the same namespace.
 
 ## Installing the control plane
 
@@ -126,12 +112,9 @@ Register a sidecar in the UI, copy the token it shows once, and install
 
 ### Installing the gateway
 
-Installing latest version of hoop. For different version check out the [releases page](https://github.com/hoophq/hoop/releases)
-
-> Please refer to [gateway configuration reference](https://hoop.dev/docs/configuring/gateway)
-> and [Kubernetes configuration](https://hoop.dev/docs/self-hosting/kubernetes) for more information.
-
-The example below are the minimal requirements to deploy the gateway:
+For a different version, see [releases](https://github.com/hoophq/hoop/releases).
+See the [gateway chart](chart/gateway/README.md), [gateway configuration](https://hoop.dev/docs/configuring/gateway)
+and [Kubernetes guide](https://hoop.dev/docs/self-hosting/kubernetes) for overrides.
 
 ```sh
 cat - > ./values.yaml <<EOF
@@ -172,14 +155,11 @@ config:
   IDP_ISSUER: 'https://idp-issuer-url'
 ```
 
-The gateway and the default agent load every key of the Secret after the
-chart's own `hoop-config` Secret, so a key in the Secret wins. With
-`existingSecret` set, the chart no longer requires `POSTGRES_DB_URI`, `API_URL`
-or `IDP_CLIENT_SECRET` in `config`, and it does not check that they are in the
-Secret. Run `kubectl rollout restart deployment/hoopgateway` after you change
-the Secret. With `idpFederatedToken.enabled`, leave `IDP_CLIENT_SECRET`, and
-an `IDP_URI` that holds a secret, out of the Secret. `postgres.enabled` deploys a test database with a fixed password in
-the manifest: use an external database instead.
+Secret values override `config`. The chart cannot check that required keys
+are present. Run `kubectl rollout restart deployment/hoopgateway` after a
+change. With `idpFederatedToken.enabled`, omit `IDP_CLIENT_SECRET` and any
+`IDP_URI` containing a secret. Use an external database: `postgres.enabled`
+uses a fixed test password. See [Secret precedence](chart/gateway/README.md#credentials-from-an-existing-secret).
 
 #### Entra ID without a client secret
 
@@ -272,20 +252,11 @@ helm upgrade --install hoopagent \
 
 ## Development
 
-To add new configuration(s)
-
-1. Go to `./chart/gateway|agent/templates/secrets-config.yaml`
-2. Add any relevant environment variables
-3. Edit `./chart/gateway|agent/values.yaml` and add defaults or any necessary comment
-
-Test it by running
+For a new environment variable, update `values.yaml` and the Secret template:
+[gateway](chart/gateway/templates/secret-configs.yaml) or
+[agent](chart/agent/templates/secret-config.yaml). Check the result:
 
 ```sh
 helm template ./chart/<component>/ -f yourvalues.yaml
-```
-
-Use helm lint to see if everything is ok
-
-```sh
 helm lint ./chart/<component>/ -f yourvalues.yaml
 ```

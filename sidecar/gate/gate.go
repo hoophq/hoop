@@ -1574,10 +1574,7 @@ func (g *Gate) judge(ctx context.Context, stmt inspect.Statement, requests int) 
 	return j
 }
 
-// NewStatementGate builds a Gate for a caller that constructs statements
-// itself instead of handing over raw bytes: the gRPC lane, which terminates
-// HTTP/2 in-process and holds parsed requests (ADR-0013), and later an
-// ext_proc front end entering at the same point.
+// NewStatementGate accepts parsed statements instead of raw bytes.
 //
 // No codecs are built and the registry is never consulted, so this works for
 // a protocol with no codec — which is the point. Request and Response return

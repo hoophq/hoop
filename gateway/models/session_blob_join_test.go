@@ -39,7 +39,6 @@ func seedBlobJoinSession(t *testing.T) {
 	}))
 }
 
-// The join the queries had before ENG-1139.
 func idOnlyJoin(t *testing.T, query string) string {
 	t.Helper()
 	legacy := strings.Replace(query, "b.org_id = s.org_id AND ", "", 1)

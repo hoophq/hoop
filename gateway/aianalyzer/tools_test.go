@@ -243,7 +243,6 @@ func TestConnectionContextExcludesSecrets(t *testing.T) {
 }
 
 func TestBuildMetadataScriptHyphenatedNames(t *testing.T) {
-	// ENG-991: a hyphenated mongodb database is valid; schema selects it.
 	script, errMsg := buildMetadataScript("mongodb", runMetadataQueryArgs{Operation: "table_indexes", Table: "order_payload", Schema: "order-archive"})
 	if errMsg != "" {
 		t.Fatalf("hyphenated schema rejected: %s", errMsg)

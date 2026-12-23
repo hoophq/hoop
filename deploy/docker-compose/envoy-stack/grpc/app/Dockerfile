@@ -4,11 +4,8 @@
 #                           so the build needs no network)
 #   /srv/ledger.pb          the FileDescriptorSet compiled from ledger.proto
 #
-# The second one is for the SIDECAR, not for this server: a gRPC lane needs
-# a descriptor set before it can decode, capture or mask payloads
-# (ADR-0013). Compiling it here keeps ledger.proto the single source of
-# truth; the grpc-descriptors init service in ../docker-compose.grpc.yml
-# copies it out to the volume hoop-inspect mounts.
+# The sidecar needs the descriptor set to decode, capture or mask payloads.
+# Build it from the same ledger.proto. grpc-descriptors copies it to the shared volume.
 #
 # Build via compose: docker compose -f docker-compose.yml \
 #   -f grpc/docker-compose.grpc.yml build ledger

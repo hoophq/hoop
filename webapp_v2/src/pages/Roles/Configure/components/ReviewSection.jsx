@@ -40,7 +40,7 @@ export default function ReviewSection({ kind = 'command' }) {
     if (enabled) {
       // Surfacing the toggle without any approval groups would be invalid, so
       // seed one, and seed a group the operator is actually in. /users/groups
-      // is sorted and now lists access_control-only groups (EVL-217), so
+      // is sorted and now lists access_control-only groups, so
       // position 0 can be a group with no members that nobody could approve
       // with. This route is admin-only, so the current user's groups always
       // include the admin group. 'admin' is a preference, not an assumption:

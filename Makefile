@@ -194,13 +194,8 @@ test-sidecar-plugins:
 		$$bin -codec-test $$w/examples/$$e/$$e.wasm $$w/examples/$$e/fixtures.json; \
 	done
 
-# End-to-end sidecar suite (DEP-170): boots a real mysql:8 container through
-# testcontainers-go and drives the shipped hoop-inspect binary (sidecar/cmd)
-# as a subprocess in front of it, so masking and the auth handshake are proven
-# over the wire instead of against a decoder in isolation. `sidecar/e2e` is a
-# nested module, and `./sidecar/e2e/...` from here matches nothing for the
-# reason above, so the target enters the directory. No -race: the work is in
-# the container and the binary under test is a separate process anyway.
+# sidecar/e2e is outside go.work. Test masking and authentication over the
+# wire with mysql:8 and a separate hoop-inspect process, not a codec alone.
 #
 # GOWORK=off is required, not tidiness: this module is absent from go.work on
 # purpose — a testcontainers/docker dependency tree has no business in the
@@ -216,9 +211,7 @@ test-sidecar-plugins:
 test-sidecar-e2e:
 	cd sidecar/e2e && env GOWORK=off CGO_ENABLED=0 go test -tags integration -v -timeout 10m -count=1 ./...
 
-# ADR-0032: the twins module sits outside go.work. test-twins runs the kit
-# and twin tests and the contract suites; test-twins-scenario boots the real
-# hoop binary against the twins (twins/README.md has the variables).
+# The twins module is outside go.work. See twins/README.md for scenario variables.
 test-twins:
 	cd twins && env GOWORK=off CGO_ENABLED=0 go test -count=1 -v ./...
 
@@ -237,10 +230,8 @@ twins-up:
 twins-down:
 	cd twins/scenario && env GOWORK=off CGO_ENABLED=0 go test -tags scenario,twinsup -run '^TestDown$$' -count=1 -v -timeout 2m ./...
 
-# EVL-338: the previous release must decode the document this plane serves.
-# The test builds a decoder in a worktree of the newest release tag HEAD does
-# not contain, so it needs the tags (fetch-depth: 0). The grep makes a renamed
-# test fail here instead of matching nothing. Own CI job: sidecar-compat.
+# Fetch full history (fetch-depth: 0) to build the decoder from the newest
+# release tag outside HEAD. The grep catches a renamed test that would silently skip.
 test-sidecar-compat:
 	@set -e; \
 	prev=$$(git tag -l --no-contains HEAD --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$$' | head -1); \
@@ -310,39 +301,23 @@ test-gateway:
 test-gateway-pglite:
 	env CGO_ENABLED=0 GATEWAY_TEST_DB=pglite go test -tags integration -v -timeout 8m -count=1 ./gateway/integration/
 
-# Standalone-mode lifecycle suite (DEP-38): boots the gateway on the embedded
-# PGlite database with the full transport stack, provisions the dedicated
-# `standalone` agent through the same services code path `hoop start
-# standalone` runs, and asserts a real agent controller connects with the
-# provisioned DSN. Nothing here proxies a protocol and the committed
-# rdp_parser.wasm is embedded, so neither a WASM rebuild nor the Rust
-# toolchain is required. No Docker either. The build still links the private
-# github.com/hoophq/libhoop module and fails outright without credentials
-# for the proxy fetch.
+# Exercise standalone provisioning and the agent DSN with an in-process gateway
+# and PGlite. Needs private libhoop credentials. The committed WASM suffices.
 test-standalone:
 	env CGO_ENABLED=0 go test -tags integration -v -timeout 8m -count=1 ./gateway/integration/standalone/
 
-# True single-binary end-to-end (DEP-38): builds the hoop CLI and runs
-# `hoop start standalone` as a subprocess twice against the same throwaway
-# $HOME — first boot (initdb + migrations + agent provisioning) and resume
-# boot (cluster resume + persisted credentials). The only test layer that
-# exercises the shipped artifact itself: go:embed assets, CLI wiring, and
-# the gateway+agent single-process composition.
+# Run the CLI twice with the same temporary HOME to check first boot,
+# embedded assets and credential reuse on restart.
 test-standalone-e2e:
 	./scripts/standalone-e2e.sh
 
-# Daily parity acceptance (ENG-529): builds the hoop CLI, boots it with
-# `start gateway` (plus an agent) and with `start control-plane`, then checks
-# MUST_NOT_BREAK.md over HTTP. Needs
-# Docker (Postgres) and a free port 8010. Narrow a local run with
-# PARITY_RUNS=control-plane-alias and PARITY_CHECKS=SC-,RV-01; PARITY_LOG_DIR keeps
-# the process logs and report.md. Own CI workflow: parity-daily.yml.
+# Check both startup modes against MUST_NOT_BREAK.md. Needs Docker and port 8010.
+# Filter with PARITY_RUNS=control-plane-alias and PARITY_CHECKS=SC-,RV-01.
+# Set PARITY_LOG_DIR to keep process logs and report.md.
 test-parity:
 	cd gateway && env CGO_ENABLED=0 go test -tags integration,parity -v -timeout 30m -count=1 ./integration/parity/
 
-# Boots both flavours of the control plane image with a read-only root
-# filesystem (ENG-602). Fails when the boot needs a writable path that the
-# image does not provide. Needs Docker.
+# Boot both control plane images with a read-only root filesystem. Needs Docker.
 test-controlplane-readonly:
 	./scripts/controlplane-readonly-e2e.sh
 
@@ -509,8 +484,7 @@ build-helm-chart:
 	# The control plane. Standalone like the sidecar: it ships its own image,
 	# hoophq/hoopcontrolplane, whose entrypoint runs `hoop start control-plane`.
 	helm package ./deploy/helm-chart/chart/controlplane/ --app-version ${VERSION} --destination ${DIST_FOLDER}/ --version ${VERSION}
-	# Clean image line (DEP-66): wrapper charts that bundle the base chart via a
-	# file:// dependency (-u) and default images to the clean-only hoophq/*-ng repos.
+	# The *-ng wrappers bundle their file:// dependencies with -u and use clean image defaults.
 	helm package -u ./deploy/helm-chart/chart/hoop-ng/ --app-version ${VERSION} --destination ${DIST_FOLDER}/ --version ${VERSION}
 	helm package -u ./deploy/helm-chart/chart/hoopagent-ng/ --app-version ${VERSION} --destination ${DIST_FOLDER}/ --version ${VERSION}
 	helm registry login ghcr.io --username ${GITHUB_USERNAME} --password ${GITHUB_CONTAINER_REGISTRY_TOKEN}
