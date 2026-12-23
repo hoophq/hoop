@@ -74,32 +74,32 @@ func WithDiskAnswer(a DiskAnswer) Option {
 
 // underDiskAnswer is resolveConfigSource's load_from_disk branch with the
 // answer given rather than fetched. The keys a running process does not read
-// again are held to what the boot read, as the reload holds them
-// (restartKeyChanged), because the next start reads them: another
-// control_plane_url can only be checked by connecting to that plane, and a
-// new license must at least verify.
+// again are held as the reload holds them (restartKeyChanged), because the
+// next start reads them: a control_plane_url other than the boot's or the
+// running plane's can only be checked by connecting to that plane, and a new
+// license must at least verify.
 func underDiskAnswer(local *Config, a DiskAnswer) (*Config, error) {
-	if local == nil {
-		return nil, errors.New("the control plane says this sidecar loads its configuration " +
-			"from disk, but no config file was given")
+	if local != nil && local.LoadFromDisk != nil {
+		return nil, errFileWritesLoadFromDisk
 	}
-	if local.LoadFromDisk != nil {
-		return nil, errors.New(`"load_from_disk" is not a config file key; ` +
-			`it is set on the control plane's sidecar configuration, and the file cannot answer for the plane`)
+	if err := fileServesDisk(local, a.PlaneURL); err != nil {
+		return nil, err
 	}
-	if local.ControlPlaneURL != a.FileURL {
-		return nil, fmt.Errorf(`"control_plane_url" changed: this file is checked under the control plane `+
-			`this sidecar runs with, %s, and the check connects to no other plane. Keep the key as it was; `+
-			`to move the sidecar, change the key in the file outside this check and restart the sidecar`, a.PlaneURL)
+	switch u := local.ControlPlaneURL; {
+	case u == a.FileURL || u == a.PlaneURL:
+	case u == "":
+		return nil, fmt.Errorf(`"control_plane_url" was removed, and a restart reads it: this sidecar runs `+
+			`under %s, and the check connects to no control plane, so it cannot check a start without one. `+
+			`Keep the key; to run the sidecar without it, remove it outside this check and restart the sidecar`, a.PlaneURL)
+	default:
+		return nil, fmt.Errorf(`"control_plane_url" names %s, and a restart reads it: this sidecar runs `+
+			`under %s, and the check connects to no other control plane, so it cannot check that one. `+
+			`Keep the key as it was; to move the sidecar, change it outside this check and restart the sidecar`, u, a.PlaneURL)
 	}
 	if local.License != a.FileLicense {
 		if s := license.Load(license.Ref{Value: local.License, Source: fileLicenseSource}); s.State() == license.StateInvalid {
 			return nil, s.Err
 		}
-	}
-	if len(local.Listeners) == 0 && local.OpenShell == nil {
-		return nil, fmt.Errorf("the control plane at %s says this sidecar loads its "+
-			"configuration from disk, but the config file declares no listeners", a.PlaneURL)
 	}
 	local.ControlPlaneURL = a.PlaneURL
 	local.cp = &controlPlane{url: a.PlaneURL, urlSource: "the running sidecar's control plane",
@@ -107,6 +107,25 @@ func underDiskAnswer(local *Config, a DiskAnswer) (*Config, error) {
 		diskMode: true, license: a.License, licenseManaged: a.LicenseManaged}
 	local.cp.disk.Store(&a)
 	return local, nil
+}
+
+// errFileWritesLoadFromDisk refuses a config file that writes the plane's
+// load_from_disk flag.
+var errFileWritesLoadFromDisk = errors.New(`"load_from_disk" is not a config file key; ` +
+	`it is set on the control plane's sidecar configuration, and the file cannot answer for the plane`)
+
+// fileServesDisk refuses a config file a plane's load_from_disk answer cannot
+// run: none was given, or it declares no listener.
+func fileServesDisk(local *Config, planeURL string) error {
+	if local == nil {
+		return fmt.Errorf("the control plane at %s says this sidecar loads its "+
+			"configuration from disk, but no config file was given", planeURL)
+	}
+	if len(local.Listeners) == 0 && local.OpenShell == nil {
+		return fmt.Errorf("the control plane at %s says this sidecar loads its "+
+			"configuration from disk, but the config file declares no listeners", planeURL)
+	}
+	return nil
 }
 
 // noRequestCredential is the credential of a check under WithDiskAnswer. Every

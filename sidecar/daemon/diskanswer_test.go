@@ -148,14 +148,22 @@ func TestWithDiskAnswerSendsNoRequest(t *testing.T) {
 		t.Errorf("the check sent %d requests to the plane", len(*calls))
 	}
 
-	// The free plan's answer: no license, so the cap holds.
-	cfg, _, err = SetupWith(writeConfig(t, twoGuardrails), nil, nil,
-		WithDiskAnswer(DiskAnswer{PlaneURL: srv.URL, LicenseManaged: true}))
-	if err != nil {
-		t.Fatalf("SetupWith: %v", err)
-	}
-	if _, err := Validate(cfg, nil); err == nil {
-		t.Error("the free plan's answer took two guardrail rules")
+	// The free plan's answer: no license, so the cap holds, also with a
+	// license in the file. The file's key verifies, since a restart may run
+	// on it, but under a managing plane it is not a source.
+	licensed := strings.Replace(twoGuardrails, `{"listeners"`, `{"license":`+jsonString(t, doc)+`,"listeners"`, 1)
+	for name, file := range map[string]string{"no license": twoGuardrails, "a license in the file": licensed} {
+		cfg, _, err = SetupWith(writeConfig(t, file), nil, nil,
+			WithDiskAnswer(DiskAnswer{PlaneURL: srv.URL, LicenseManaged: true}))
+		if err != nil {
+			t.Fatalf("%s: SetupWith: %v", name, err)
+		}
+		if _, err := Validate(cfg, nil); err == nil {
+			t.Errorf("%s: the free plan's answer took two guardrail rules", name)
+		}
+		if got := cfg.Licensing(); got.State() != license.StateMissing {
+			t.Errorf("%s: license state = %q, want missing under a managing plane with none", name, got.State())
+		}
 	}
 	if len(*calls) != 0 {
 		t.Errorf("the check sent %d requests to the plane", len(*calls))
@@ -175,17 +183,23 @@ func TestWithDiskAnswerHoldsTheKeysAStartReads(t *testing.T) {
 	}
 
 	if err := setup(`,"license":"BOOT","control_plane_url":"https://other.example"`); err == nil ||
-		!strings.Contains(err.Error(), `"control_plane_url" changed`) {
+		!strings.Contains(err.Error(), `"control_plane_url" names https://other.example`) {
 		t.Errorf("another plane: %v", err)
+	}
+	// The plane it runs under: a restart connects to the same one.
+	if err := setup(`,"license":"BOOT","control_plane_url":"https://plane.example"`); err != nil {
+		t.Errorf("the running plane: %v", err)
+	}
+	withURL := answer
+	withURL.FileURL = "https://boot.example"
+	if _, _, err := SetupWith(writeConfig(t, minimalConfig+`,"license":"BOOT"}`), nil, nil, WithDiskAnswer(withURL)); err == nil ||
+		!strings.Contains(err.Error(), `"control_plane_url" was removed`) {
+		t.Errorf("the key removed: %v", err)
 	}
 	if err := setup(`,"license":"{\"payload\":\"x\"}"`); err == nil {
 		t.Error("a license that does not verify passed")
 	}
-	licensed, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := setup(`,"license":` + string(licensed)); err != nil {
+	if err := setup(`,"license":` + jsonString(t, doc)); err != nil {
 		t.Errorf("a license that verifies: %v", err)
 	}
 	if err := setup(`,"license":"BOOT"`); err != nil {
@@ -201,4 +215,14 @@ func TestWithDiskAnswerHoldsTheKeysAStartReads(t *testing.T) {
 		!strings.Contains(err.Error(), "declares no listeners") {
 		t.Errorf("a file with no listener: %v", err)
 	}
+}
+
+// jsonString is v as a JSON string.
+func jsonString(t *testing.T, v string) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

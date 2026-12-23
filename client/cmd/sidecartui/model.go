@@ -473,6 +473,7 @@ func (m model) openEditor() (tea.Model, tea.Cmd) {
 		m.editErr = m.configPath + ": " + errReason(err)
 		return m, nil
 	}
+	e.serves = m.fileServes
 	m.edit, m.editErr = e, ""
 	return m, e.startCheck()
 }

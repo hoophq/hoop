@@ -421,7 +421,7 @@ func TestALoggedInCheckRunsUnderThePlanesAnswer(t *testing.T) {
 
 	// The keys a restart reads stay as the boot read them.
 	v = check(t.Context(), yamlDraft("control_plane_url: https://other.example\n"+editCheckConfig))
-	if v.OK || !strings.Contains(v.Problem, `"control_plane_url" changed`) || v.Line != 1 {
+	if v.OK || !strings.Contains(v.Problem, `"control_plane_url" names https://other.example`) || v.Line != 1 {
 		t.Errorf("another plane: %+v", v)
 	}
 	v = check(t.Context(), yamlDraft("license: '{\"payload\": \"x\"}'\n"+editCheckConfig))
