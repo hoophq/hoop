@@ -116,7 +116,7 @@ func (m model) editHeader() string {
 		// The path is the person's: it wraps under, and only one that would
 		// take a quarter of the screen loses its start.
 		wrapped := lipgloss.NewStyle().Width(m.width)
-		rows := max(m.height/4, 2)
+		rows := max(m.height/4-strings.Count(under, "\n"), 2)
 		for n := rows * m.width; n > 0 && lipgloss.Height(wrapped.Render(left)) > rows; n -= 10 {
 			left = mark(pathEnd(e.path, n))
 		}
@@ -307,7 +307,7 @@ func (m model) conflictView(w, h int) string {
 	c := e.conflict
 	text := lipgloss.NewStyle().Width(max(w, 10))
 	if c.gone {
-		return text.Inherit(stText).Render(e.path + " was removed after you opened it, so nothing was written. " +
+		return text.Inherit(stText).Render(pathEnd(e.path, w) + " was removed after you opened it, so nothing was written. " +
 			"Your text stays in the editor.")
 	}
 	start, was, now := diffRegion(string(e.base), string(c.disk))

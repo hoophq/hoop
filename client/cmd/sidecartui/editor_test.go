@@ -565,8 +565,9 @@ func TestASmallScreenShowsWhatMatters(t *testing.T) {
 // Every page of the editor is as high as the terminal, for a path of any length,
 // and shows what it asks or tells.
 func TestEveryPageFitsTheTerminal(t *testing.T) {
-	for _, dirs := range []int{0, 1, 4, 20} {
-		dir := filepath.Join(t.TempDir(), strings.Repeat("a long-named folder of the payments-platform team/", 2*dirs))
+	for _, name := range []string{"", strings.Repeat("a long-named folder of the payments-platform team/", 2),
+		strings.Repeat("a long-named folder of the payments-platform team/", 40), strings.Repeat(strings.Repeat("d", 200)+"/", 8)} {
+		dir := filepath.Join(t.TempDir(), name)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -581,6 +582,12 @@ func TestEveryPageFitsTheTerminal(t *testing.T) {
 				writeFile(t, path, strings.Replace(editorConfig, "protocol: http", "protocol: postgres", 1))
 				return send(t, m, ek("ctrl+s"))
 			}, []string{"WHEN YOU OPENED IT", "protocol: http", "ON DISK NOW", "protocol: postgres", "! Not saved, nothing written"}},
+			"removed": {func(m model) model {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				return send(t, m, ek("ctrl+s"))
+			}, []string{"was removed after you opened it", "Your text stays in the editor.", "! Not saved, nothing written"}},
 			"leave": {func(m model) model {
 				m.edit.note, m.edit.noteDanger = strings.Repeat("a long note ", 60), true
 				return send(t, m, ek("esc"))
@@ -599,13 +606,18 @@ func TestEveryPageFitsTheTerminal(t *testing.T) {
 				m = typeKeys(t, m, "backspace", "backspace", "home", "up")
 			}
 			m = tc.open(m)
-			for _, size := range [][2]int{{60, 14}, {80, 16}, {80, 24}, {120, 30}, {200, 50}} {
+			for i, size := range [][2]int{{60, 14}, {80, 16}, {80, 24}, {120, 30}, {200, 50}, {60, 14}, {80, 24}} {
+				if i == 5 { // the last two hold a review, which the header shows
+					m.reviewer = NewReviewer()
+					m.st.ApplyLocalReview(LocalReview{ID: "r1", Listener: "api", Status: statusPending, Filed: m.now()})
+					tc.want = append(tc.want, "awaiting approval")
+				}
 				m = send(t, m, tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 				out := screen(m)
 				if h := strings.Count(out, "\n") + 1; h != size[1] {
 					t.Errorf("%s at %v, path of %d: %d rows", name, size, len(path), h)
 				}
-				cells := strings.Join(strings.Fields(out), "") // a wrap can split any word
+				cells := strings.Join(strings.Fields(strings.ReplaceAll(out, "│", "")), "") // a wrap can split any word
 				for _, want := range append(tc.want, "/sidecar.yaml") {
 					if !strings.Contains(cells, strings.Join(strings.Fields(want), "")) {
 						t.Errorf("%s at %v, path of %d: no %q:\n%s", name, size, len(path), want, out)
