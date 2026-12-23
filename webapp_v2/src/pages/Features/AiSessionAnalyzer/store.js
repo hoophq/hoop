@@ -9,7 +9,7 @@ import { useAuthStore } from '@/stores/useAuthStore'
 
 const EMPTY_LIBRARY = { guardrails: [], mask: [] }
 
-// The integrations an AI-routed approval notifies through (ENG-663).
+// The integrations an AI-routed approval notifies through.
 const EMPTY_INTEGRATION = { integrated: false, channels: [] }
 const EMPTY_INTEGRATIONS = { slack: EMPTY_INTEGRATION, teams: EMPTY_INTEGRATION }
 

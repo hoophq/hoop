@@ -29,10 +29,9 @@ The agent's MCP tool sets `connection_origin: service`:
 
 - The vault sends dbhub's token from OpenAI's servers, not from the sandbox.
 - With `required: true`, a turn fails when dbhub cannot be reached. A plugin
-  MCP server, the `environment` origin, has no `required` and fails silently
-  (ENG-864).
+  MCP server, the `environment` origin, has no `required` and fails silently.
 - `environment` origin can read a vault variable through a plugin
-  `.mcp.json` (ENG-864). OpenAI does not document that.
+  `.mcp.json`. OpenAI does not document that.
 
 ## Files
 
@@ -161,7 +160,7 @@ tunnel is for tests: it has no uptime guarantee and a new name on each run.
 OpenAI's:
 
 - **The list is a measurement.** OpenAI names no list for Agents API MCP
-  calls. Four sessions (ENG-860, ENG-866) called from `9.129.0.0/16`,
+  calls. Four sessions called from `9.129.0.0/16`,
   `20.228.106.176/28`, `57.154.174.112/28` and `20.125.112.224/28`, all in
   `chatgpt-connectors.json`; only the first is in `chatgpt-agents.json`. If
   OpenAI moves the calls, they get 403 and the turn fails.
@@ -178,17 +177,15 @@ The template's:
 
 - **A refusal closes the connection.** The sidecar sends `FATAL 42501` and
   closes it. dbhub's pool opens a new one, and the next statement works.
-  ENG-800 tracks a refusal that keeps the connection open.
 - **A refused write can restart dbhub.** dbhub 1.5.0 exits on the closed
   connection when the write is in a multi-statement call, or when another
-  call runs at the same time (bytebase/dbhub#479, fixed in dbhub but not yet
-  released). Docker restarts it. The calls in flight get no answer, and other
-  calls fail until dbhub is healthy.
+  call runs at the same time (bytebase/dbhub#479). Docker restarts it. Calls
+  in flight get no answer, and other calls fail until dbhub is healthy.
 - **The mask matches text that looks like an email.** A statement that
   reshapes the value, such as `replace(email, '@', ' at ')`, gets it out
   unmasked. Keep a column that must not leave out of the login's grants.
 - **The read-only rule depends on the SQL classifier.** Some statements
-  that write pass as reads (ENG-803), and so do `LOCK TABLE`, `SELECT ...
+  that write pass as reads, and so do `LOCK TABLE`, `SELECT ...
   FOR UPDATE` and a function with side effects. The login's grants are
   what stop them, so keep them as narrow as `seed.sql`.
 - **The login's settings are defaults.** The rule refuses `SET`, but
@@ -196,7 +193,7 @@ The template's:
   timeout for the session. The grants still hold.
 - **Error messages are not masked.** A cast error can quote a value, such
   as `invalid input syntax for type integer: "ada@example.com"`, to the
-  agent and into the audit trail (ENG-805).
+  agent and into the audit trail.
 - **No OpenAI session in the audit.** dbhub uses one login and one pool, so
   each row names `agent`, not a session or a person.
 - **Free tier.** One guardrail rule and one mask rule per process. A license

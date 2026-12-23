@@ -15,7 +15,6 @@ import { NEW_RULE_PATH, editRulePath, rulesForConnection } from './helpers'
 import { useRunbooksSetupStore } from './store'
 import classes from './RulesTab.module.css'
 
-// DES-259: the points of the former promotion, shown in the empty state.
 const VALUE_POINTS = [
   {
     icon: ListCheck,

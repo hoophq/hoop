@@ -1,16 +1,7 @@
 # The terminating bastion: inspecting hosts that run nothing
 
-Every other SSH topology hoop ships puts the inspecting endpoint on the
-**target**. That is ADR-0015, and it rests on a precondition it states
-plainly: a hoop sidecar runs on every host you want to inspect.
-
-It does not hold everywhere. Appliances take configuration but not binaries.
-Managed instances run an image you do not control. Hosts sit under
-change-freeze. And "inspect these twelve hosts by Friday" cannot mean twelve
-installs. For those the choice today is no inspection at all.
-
-This stack is the fourth topology — ADR-0027 — where the **bastion is the
-endpoint and the target runs nothing**:
+Use this stack when a target cannot run a sidecar. The **bastion terminates
+both SSH hops** and connects to the target’s stock `sshd`:
 
 ```
   client ──hop 1──> bastion ──hop 2 inside hop 1's channel──> bastion
@@ -22,15 +13,9 @@ endpoint and the target runs nothing**:
                                     stock sshd
 ```
 
-The client still makes exactly two hops, the same two as every ADR-0015 mode.
-What differs is where hop 2 lands: on the target's sidecar there, on the
-bastion here. That is why the bastion never sees hop 2's plaintext in
-ADR-0015 and sees all of it in this one.
-
-**The cost is real and this document does not bury it.** The bastion holds
-the plaintext of every session for every host behind it, and a credential
-that reaches most of them. A blind bastion holds neither. Blast radius
-changes shape: ADR-0015's modes degrade per host, this one takes the fleet.
+**A compromised bastion can expose the fleet.** Unlike a
+[forwarding bastion](../ssh-stack/), this host sees session plaintext and
+holds credentials for the targets behind it.
 
 ## Contents
 
@@ -55,11 +40,8 @@ changes shape: ADR-0015's modes degrade per host, this one takes the fleet.
 ./demo.sh         # every claim below, as an assertion
 ```
 
-`./run.sh` needs a `libhoop` checkout, which is a **private** module — so this
-stack is runnable by hoop engineers alone until ADR-0027 ships in a release.
-There is no published-image mode, deliberately: a released image carries no
-relay code, and a stack whose whole subject was missing would fail in a way
-that looks like a configuration mistake.
+`./run.sh` builds locally and needs a checkout of the private `libhoop`
+module. This stack has no published-image mode.
 
 ### Where each command runs
 
@@ -172,15 +154,9 @@ target's would be. Without `HostKeyAlias` every connection is a host-key
 mismatch.
 
 Two lines of client config point every target's host-key lookup at one alias,
-so one `known_hosts` entry covers a fleet. The cost is named in the ADR and
-does not go away: a user who bypasses the bastion gets a first-contact prompt
-rather than a mismatch warning, so network policy has to carry what host-key
-checking no longer does.
-
-A host CA would be better — one `@cert-authority` line client-side, the
-bastion minting a host certificate per target, and per-target host identity
-stays meaningful. It is deferred, not rejected, and moving later is a
-client-config change.
+so one `known_hosts` entry covers a fleet. A user who bypasses the bastion
+gets a first-contact prompt instead of a mismatch warning. Use network policy
+to prevent direct access.
 
 ### There is no shell on the bastion
 
@@ -239,14 +215,9 @@ would shift every byte after it and corrupt a full-screen program.
 
 ### No guardrails on an interactive shell
 
-ADR-0015 decided this and terminating in the middle changes nothing about it.
-Nothing makes a keystroke stream into statements: `bash` holds the terminal in
-raw mode at its own prompt because it does its own line editing, so keystrokes
-reassemble into text the user never typed. A control that fires
-inconsistently, beside controls that hold, will be read as equivalent to them.
-
-A shell is admitted by capability, masked on the way out, and recorded as
-events.
+An interactive shell edits raw keystrokes, so a guardrail cannot identify
+commands reliably. The sidecar checks the shell capability, masks output
+and records session events.
 
 ## 3. A ceiling per target
 
@@ -281,9 +252,8 @@ rather than inherited, because a terminated session cannot carry it.
 
 ## 4. Three credential sources
 
-The problem this topology has and ADR-0015's does not: a bastion that
-terminates hop 1 holds the user's **certificate** but not the private key that
-signs for it. Certificate pass-through is arithmetic, not an oversight.
+The bastion has the user's **certificate**, not the private key needed to
+sign with it. It needs a credential for the upstream connection.
 
 ### A shared key — the floor every target has
 
@@ -670,13 +640,7 @@ docker compose exec bastion grep blind-01 /tmp/audit.jsonl
 
 A destination and a byte count. No statements, no session, nothing to mask —
 the bastion relayed bytes it could not read, and `blind-01` verified the
-client's **own** certificate at the far end. That is exactly ADR-0015's
-behaviour, and it is still available; what this record changes is that it is
-now **a visible choice rather than the only one**.
-
-This is also the honest summary of the trade. The inspected hosts cost you a
-bastion that decrypts them. The uninspected one costs you nothing and tells
-you nothing.
+client's **own** certificate at the far end.
 
 ## 9. The trail has two hops
 
@@ -726,9 +690,8 @@ Every path is read and checked before anything binds. Try breaking
 | `accept_new` on an unwritable path | *has to be REPLACEABLE and not merely writable* |
 | a typo anywhere in the block | the key, named |
 
-**The whole `relay` block is listener topology**, so changing it is a restart
-under ADR-0014's rule-only hot-reload boundary — a credential, a target's
-ceiling or a host-key setting all move the baseline.
+**Changes to the `relay` block require a restart.** Rule reloads do not
+change credentials, target limits or host-key settings.
 
 `identities` is the exception, and knowingly so: its keys are read per
 session, so a file drop grants access the moment it lands and a deletion
@@ -739,16 +702,9 @@ wherever your enrolment actually lives.
 
 ## What this costs
 
-**Easier.** A host that cannot take a sidecar can be inspected, and the
-install cost of adoption drops to zero per target. One ingress address holds
-the policy for a fleet. A blocked command never reaches the target.
-
-**Harder, and this is the trade.** The bastion holds the plaintext of every
-session for every host behind it, and a credential that reaches most of them.
-This **inverts** ADR-0015's security story for the listeners that use it
-rather than extending it, and makes that host the highest-value target in the
-deployment. Two key exchanges per connection at one process, and masking
-latency now includes a network round trip.
+One bastion can stop commands before they reach any target, without a
+per-host install. It also handles both key exchanges for every connection.
+Masking latency includes a network round trip.
 
 **The provisioning bill is real.** One identity key per subject on every host
 they may reach, removed when they leave: for N people and M hosts, a table
@@ -789,6 +745,3 @@ deployment instructions. This stack does not set it, so that the
 | [`docker-compose.yml`](docker-compose.yml) | six hosts, and why each one differs |
 | [`run.sh`](run.sh) | key material, build, start, `-validate` |
 | [`demo.sh`](demo.sh) | every claim above, as an assertion |
-
-Related: [`../ssh-stack/`](../ssh-stack/) is ADR-0015's three topologies,
-where the endpoint is on the target and the bastion is deliberately blind.

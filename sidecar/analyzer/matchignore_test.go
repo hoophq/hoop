@@ -10,8 +10,7 @@ import (
 
 const restartedAt = "kubectl.kubernetes.io/restartedAt"
 
-// restartIgnore is the item DEP-303 asks for: the annotation kubectl rollout
-// restart stamps with the current second.
+// kubectl rollout restart stamps this annotation with the current second.
 func restartIgnore(c *analyzer.Config) {
 	c.Trigger = analyzer.Trigger{Operations: []inspect.Operation{inspect.OpPatch}}
 	c.MatchIgnore = []analyzer.MatchIgnore{{

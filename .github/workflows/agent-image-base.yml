@@ -1,8 +1,5 @@
-# The agent images (hoophq/hoopdev, hoophq/hoopdev-ng) are built from the
-# agent-tools base pinned in Dockerfile.dev plus rootfs/. release.yml skips
-# hoopdev-ng with a warning when the pin has no "-clean" variant, so a bad pin
-# or a wrapper that needs the legacy shell must fail here, before merge
-# (ENG-1212).
+# release.yml only warns if the agent-tools pin has no -clean image.
+# Fail before merge if either base or its MongoDB wrapper is broken.
 name: agent-image-base
 
 on:

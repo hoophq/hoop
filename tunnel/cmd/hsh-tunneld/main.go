@@ -229,7 +229,7 @@ func run(logger *log.Logger, opts runOptions) error {
 	// Build the lifecycle owner. The Manager handles every operation
 	// that touches the netstack / gateway / route table; main.go only
 	// triggers it via the daemonService.
-	// Shared token state (DEP-24): the manager reads the current token
+	// Shared token state: the manager reads the current token
 	// per flow and reports gateway-driven rotations; the service (built
 	// below) persists rotations and swaps the token on login/logout.
 	tokens := newTokenState()
@@ -297,7 +297,7 @@ func run(logger *log.Logger, opts runOptions) error {
 	// and "tunnel comes up later via login" without extra wiring.
 	svc.StartAutoRefresh(ctx, opts.refreshInterval, logger.Printf)
 
-	// Start the silent token-renewal scheduler (DEP-24). Like the
+	// Start the silent token-renewal scheduler. Like the
 	// auto-refresh loop it runs for the whole daemon lifetime and
 	// no-ops while logged out, so it covers login-before-startup and
 	// login-after-startup identically.

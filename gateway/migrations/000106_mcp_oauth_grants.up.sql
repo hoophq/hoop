@@ -18,10 +18,8 @@ SET search_path TO private;
 -- is the only one that can renew it, and re-running RFC 8414 discovery on the
 -- session-open path would add a network hop that can only disagree.
 --
--- user_id is '' for a connection-wide grant, which is what the current UI
--- produces: one admin authorizes and every user of the connection shares the
--- credential. The column exists so per-user grants (ADR-0004) become a second
--- row rather than a migration.
+-- An empty user_id shares one admin grant across the connection. Per-user
+-- grants can use separate rows without a schema change.
 --
 -- Secrets at rest (client secret, tokens) are AES-256-GCM ciphertext from the
 -- same credential vault as connection_credentials.

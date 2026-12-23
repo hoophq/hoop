@@ -6,8 +6,8 @@ output "values_yaml" {
     condition     = var.config_source != "simple" || can(regex("^(\\[[0-9A-Fa-f:.]+\\]|[^\\s:\\[\\]]+):[0-9]+$", var.upstream))
     error_message = "upstream must be host:port, for example appdb.default.svc.cluster.local:5432."
   }
-  # On the other protocols the same rule denies reads (USE, sp_executesql,
-  # getMore) and lets writes pass (REPLACE INTO, OPTIMIZE): ENG-905.
+  # Other protocols would block reads (USE, sp_executesql, getMore) and
+  # allow writes (REPLACE INTO, OPTIMIZE).
   precondition {
     condition     = var.config_source != "simple" || var.guardrail_preset == "none" || var.protocol == "postgres"
     error_message = "guardrail_preset = read-only is for postgres only. For ${var.protocol}, write the rule in a config document (config_source = document)."

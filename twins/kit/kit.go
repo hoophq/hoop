@@ -1,13 +1,5 @@
-// Package kit is what every twin shares (ADR-0032): the admin API, failure
-// injection in front of the twin's surface, a request log, and the TLS and
-// admin listeners.
-//
-// A twin implements Twin. The kit owns /_twin/seed, /_twin/state,
-// /_twin/reset, /_twin/faults, /_twin/healthz and /_twin/ui, so every twin
-// answers them the same way.
-//
-// Twins import nothing from github.com/hoophq/hoop (ADR-0032), so they log
-// with log/slog, not common/log.
+// Package kit provides twin admin endpoints, fault injection, request logs
+// and listeners. Twins must not import Hoop packages, so use log/slog.
 package kit
 
 import (

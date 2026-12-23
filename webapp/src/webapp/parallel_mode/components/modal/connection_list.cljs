@@ -16,7 +16,7 @@
   [connection selected? host-label]
   ;; No :keywords. The gateway does the matching now, and cmdk's scorer used to
   ;; read them: the literal "connection" on every row made any subsequence of
-  ;; that word match the whole list. EVL-243.
+  ;; that word match the whole list.
   [:> CommandItem
    {:value (:name connection)
     :onSelect #(rf/dispatch [:parallel-mode/toggle-connection connection])

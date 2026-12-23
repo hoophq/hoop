@@ -5,7 +5,7 @@
   AI Session Analyzer. Cards, banners, and the See Features modal all
   derive their copy and deep-link targets from this catalog.
 
-  Sources of truth (Feature Specs | Product Activation Journey, EVL-69):
+  Sources of truth (Feature Specs | Product Activation Journey):
   - Guardrails:          default-guardrails.json          -> guardrail-templates ns
   - Live Data Masking:   live-data-masking-templates.json -> webapp_v2 .../DataMasking/templates.js
                          (this ns keeps a lightweight metadata mirror; the full

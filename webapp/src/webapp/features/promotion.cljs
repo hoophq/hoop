@@ -2,7 +2,7 @@
   (:require
    [re-frame.core :as rf]))
 
-;; DES-259: no page shows a feature promotion any more; each feature opens on
+;; No page shows a feature promotion any more; each feature opens on
 ;; its own empty state. request-demo still serves the activation journey.
 
 (defn request-demo

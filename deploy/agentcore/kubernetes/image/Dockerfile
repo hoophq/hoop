@@ -1,6 +1,6 @@
 # The harness's environment: kubectl and hoop-kubeconfig, linux/arm64.
 # setup.sh builds it with KUBECTL_VERSION at the cluster's minor release.
-# The harness replaces ENTRYPOINT and CMD (ENG-880).
+# The harness replaces ENTRYPOINT and CMD.
 FROM public.ecr.aws/docker/library/debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad AS kubectl
 ARG KUBECTL_VERSION
 RUN apt-get update \

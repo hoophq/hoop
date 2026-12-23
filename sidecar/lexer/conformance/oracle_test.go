@@ -442,7 +442,7 @@ func TestOracleDialectCorpus(t *testing.T) {
 // parser rejects backticks and reads '"' as an identifier, and Spark's ANTLR
 // grammar is not Databricks SQL, which refuses `$$` and does not substitute
 // `${}`. Each row is the verdict an operator's rule depends on. The bypass
-// rows (A to E′, from the ENG-817 research) and the maintenance commands
+// rows (A to E′) and the maintenance commands
 // were run on a Databricks SQL warehouse (2026.42): A, B, C and E dropped a
 // table there behind a statement every other dialect reads as harmless.
 // E′ is Delta Lake's flat-comment reading, which the warehouse does not share
@@ -601,9 +601,7 @@ func corpus() []stmtCase {
 		`COPY (DELETE FROM customers RETURNING *) TO STDOUT`,
 		`EXPLAIN ANALYZE DELETE FROM customers`,
 		`EXPLAIN DELETE FROM customers`,
-		// ANALYSE is ANALYZE, and a quoted option name is compared
-		// verbatim, so each of these runs its DELETE. The scanner read them
-		// as plans, and a read-only lane let the delete through (ENG-803).
+		// ANALYSE is ANALYZE. Quoted option names are case-sensitive.
 		`EXPLAIN ANALYSE DELETE FROM customers`,
 		`EXPLAIN (ANALYSE) DELETE FROM customers`,
 		`EXPLAIN ("analyze") DELETE FROM customers`,
@@ -622,10 +620,7 @@ func corpus() []stmtCase {
 		// the privilege it tested, so the refusal hit every table.
 		`SELECT 1 AS delete`,
 		`SELECT 1 AS update, 2 AS insert, 3 AS drop`,
-		// A lone CR ends a -- comment in PostgreSQL, so the DELETE after
-		// it runs. The scanner read the comment to the next LF and filed
-		// the DELETE as commentary (ENG-855). A CR LF line end reads the
-		// same either way.
+		// A lone CR ends a PostgreSQL line comment, so the DELETE runs.
 		"-- note\rDELETE FROM customers",
 		"SELECT 1; -- note\rDELETE FROM customers",
 		"SELECT 1 -- note\r\n",
@@ -633,9 +628,7 @@ func corpus() []stmtCase {
 		`SELECT has_table_privilege(current_user, t.tablename, 'delete') AS delete,
 		        has_table_privilege(current_user, t.tablename, 'update') AS update
 		   FROM pg_catalog.pg_tables t`,
-		// A column or alias that spells a relation introducer took the
-		// FROM after it for a relation (ENG-859). Under SELECT it read a
-		// table called from; under INTO it wrote one.
+		// Column names and aliases can look like relation keywords.
 		`SELECT x.into FROM (SELECT * FROM salaries) x`,
 		`SELECT s.update, s.truncate FROM salaries s`,
 		`SELECT amount AS update, 1 AS from FROM salaries`,
@@ -644,7 +637,7 @@ func corpus() []stmtCase {
 		`INSERT INTO audit SELECT amount AS into FROM salaries`,
 		// The FROM list now continues past an aliased item, so its commas
 		// are read up to the next clause. A comma there must not name a
-		// written relation (ENG-859).
+		// written relation.
 		`INSERT INTO audit SELECT * FROM salaries s, secrets t, (SELECT 1) u`,
 		`UPDATE t SET a = 1, b = 2 FROM s x, u WHERE t.id = x.id RETURNING t.a, t.b`,
 		`DELETE FROM t x USING s y, u WHERE x.id = y.id RETURNING x.a, x.b`,

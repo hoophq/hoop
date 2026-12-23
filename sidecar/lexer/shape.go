@@ -4,7 +4,7 @@ import "strings"
 
 // Shape renders sql with no value in it: each string, number, bind and
 // quoted name is ?, each comment is gone, and keywords and bare names are
-// lowercased. The control plane's approval routing agent reads it (ENG-663).
+// lowercased. The control plane's approval routing agent reads it.
 //
 // A quoted name is removed too: MySQL reads "..." as a string or as a name
 // by a session setting the scanner cannot see.

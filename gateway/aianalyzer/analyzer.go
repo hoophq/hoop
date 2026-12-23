@@ -40,7 +40,7 @@ const hostedTimeout = 60 * time.Second
 var hostedClient = &http.Client{Transport: &hostedllm.Transport{}, Timeout: hostedTimeout}
 
 // ProviderConfig maps a stored provider to the engine's config. The Hoop
-// provider is the hosted model (DEP-161): the OpenAI dialect, no API key, and
+// provider is the hosted model: the OpenAI dialect, no API key, and
 // every request signed by libhoop's hostedllm transport, as a sidecar does.
 func ProviderConfig(p *models.AIProvider) laia.ProviderConfig {
 	if p.Provider != models.AIProviderHoop {

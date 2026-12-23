@@ -159,7 +159,7 @@ function FeatureRow({ feature, value, options, status, locked, onChange, onToggl
   )
 }
 
-// The "AI policy settings" card of one risk level (ENG-662): which guardrail
+// The "AI policy settings" card of one risk level: which guardrail
 // and data masking rules the AI may apply to a statement of this level, saved
 // as `ai_rules.<level>`. `helper` says when the rules apply. `card` carries
 // the SettingsCard's open state from the level's CardStack.

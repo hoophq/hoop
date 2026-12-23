@@ -1,6 +1,4 @@
-// ENG-596: the Access Control page with 2,000 roles in group "dba".
-// Same start and end state on both sides; the middle differs only where the UI
-// does (main scrolls a long list, the branch pages it).
+// Access Control with 2,000 roles in group "dba": scroll on main, page on the branch.
 //
 //   node .claude/skills/evidence/rec.mjs http://127.0.0.1:8109 token-main .claude/skills/evidence/examples/access-control.flow.mjs main out
 //   node .claude/skills/evidence/rec.mjs http://127.0.0.1:8159 token-branch .claude/skills/evidence/examples/access-control.flow.mjs branch out

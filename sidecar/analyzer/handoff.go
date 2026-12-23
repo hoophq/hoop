@@ -256,7 +256,7 @@ func handoffKey(h *handoffLevel, rl *ruleLevel, content string) string {
 // applies the most restrictive allowed action and no AI rule, and that is
 // never cached or pinned.
 //
-// On a level with AI rule options the rule tools join the turn (ENG-662):
+// On a level with AI rule options the rule tools join the turn:
 // the agent calls one action tool and the rule tools zero or more times. A
 // malformed rule call applies no rule and keeps the action. A pin keeps the
 // rule outcome its filing applied, so a pinned resend applies the same.

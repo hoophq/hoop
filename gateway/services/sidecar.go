@@ -70,31 +70,9 @@ func ParseSidecarConfiguration(raw json.RawMessage) (daemon.Config, error) {
 	return cfg, nil
 }
 
-// ValidateListenerNames refuses a document whose listeners cannot be addressed
-// by name.
-//
-// The daemon does not require this. It keys listener uniqueness on the bind
-// address (`network|listen`, sidecar/daemon/config.go), lets a name be absent
-// and falls back to the positional label `listener[i]`
-// (sidecar/daemon/daemon.go displayName). Two lanes may therefore legitimately
-// share a name in a config file, and one may have no name at all.
-//
-// A control-plane document cannot afford either. The name is the only handle
-// anything outside the document has on a lane: an approval rule is authorized
-// through it (gateway/api/sidecar/reviews.go listenerNamesApprovalRule, which
-// refuses when a name matches more than once), and the reload path keys its
-// per-lane rule documents, its previous lanes and its running servers by it
-// (sidecar/daemon/reload.go). A duplicate name silently re-points whatever
-// named it, and a missing name cannot be named at all.
-//
-// This is enforced here and NOT in daemon.Validate on purpose. Tightening the
-// daemon would refuse a standalone config that boots today, which is the
-// upgrade break ADR-0011 rejected as its option 1. The control-plane document
-// has no such installed base: every listener in every config under deploy/
-// already carries a distinct name.
-//
-// The refusal names the listener by position, because a document with no names
-// has nothing else to call it by.
+// ValidateListenerNames requires unique names for approval and reload lookups.
+// Keep this check in the control plane. Standalone configs identify listeners
+// by bind address and may omit or reuse names.
 func ValidateListenerNames(listeners []daemon.ListenerConfig) error {
 	seen := make(map[string]int, len(listeners))
 	for i, l := range listeners {

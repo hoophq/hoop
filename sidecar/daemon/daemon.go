@@ -102,6 +102,8 @@ type setupOptions struct {
 	ctx             context.Context
 	bootLog         io.Writer
 	health          *HealthListener
+	logWriter       io.Writer
+	onReady         func()
 }
 
 // WithoutBootRetry makes a failed first handshake return at once, whatever
@@ -126,6 +128,20 @@ func WithContext(ctx context.Context) Option {
 // JSON line. Nil keeps stderr.
 func WithBootLog(w io.Writer) Option {
 	return func(o *setupOptions) { o.bootLog = w }
+}
+
+// WithLogWriter directs operational JSON log lines from SetupWith and RunContext
+// to w instead of stderr, and makes that logger slog's default. Use this when
+// embedding the sidecar alongside an interactive terminal session. Nil keeps
+// stderr.
+func WithLogWriter(w io.Writer) Option {
+	return func(o *setupOptions) { o.logWriter = w }
+}
+
+// WithOnReady registers a callback invoked once every startup lane (including
+// openshell when configured) reports ready.
+func WithOnReady(fn func()) Option {
+	return func(o *setupOptions) { o.onReady = fn }
 }
 
 // WithLicense supplies a license from the command line, which outranks
@@ -233,6 +249,8 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 	cfg.deprecatedAlias = o.deprecatedAlias
 	cfg.localReviewer = o.localReviewer
 	cfg.localReviewerFirst = o.localFirst
+	cfg.logWriter = o.logWriter
+	cfg.onReady = o.onReady
 	cfg.configPath = path
 	setConfigFormat(cfg, path)
 	cfg.lic = resolveLicenseFor(cfg.cp, o.licenseFlag, cfg.License)
@@ -252,7 +270,7 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 	}
 	// The detector may load a model and say so; the process logger is
 	// installed first so that line has the same shape as every other.
-	newLogger(cfg.LogLevel)
+	newLoggerFor(cfg.logWriter, cfg.LogLevel)
 	det, err := build(cfg.PII)
 	if err != nil {
 		_ = cfg.closeCodecPlugins()
@@ -552,8 +570,7 @@ func ReportDeprecations(w io.Writer, notes []string) {
 		fmt.Fprintln(w, "warn: deprecated config:", n)
 	}
 	if len(notes) > 0 {
-		fmt.Fprintln(w, "warn: these fields keep working for now and are removed in a "+
-			"future release. See ADR-0011 in hoophq/adr.")
+		fmt.Fprintln(w, "warn: replace deprecated fields before upgrading.")
 	}
 }
 
@@ -972,6 +989,16 @@ func noticeLicenseExpiry(lic license.Status, lastNotified int, log *slog.Logger)
 // in Go carries the zero Status, so an embedder who never calls UseLicense
 // gets the caps rather than a bypass.
 func Run(cfg *Config, det Plugin) error {
+	ctx, stop := signal.NotifyContext(context.Background(),
+		os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return RunContext(ctx, cfg, det)
+}
+
+// RunContext is Run with a caller-owned lifecycle context instead of an
+// internal signal handler. Cancelling ctx shuts down every listener and flushes
+// audit and telemetry before returning.
+func RunContext(parentCtx context.Context, cfg *Config, det Plugin) error {
 	// The entry point's early health listener serves through Run, and stops
 	// with it, whatever stops Run.
 	defer func() { _ = cfg.healthListener.Close() }()
@@ -1009,7 +1036,7 @@ func Run(cfg *Config, det Plugin) error {
 		return errors.New(`config has an "mcp" block but this process has no control plane ` +
 			"connection; start it through Setup so the plane is reached first")
 	}
-	log := newLogger(cfg.LogLevel)
+	log := newLoggerFor(cfg.logWriter, cfg.LogLevel)
 	reportLicense(log, cfg.lic)
 	limit := capsFor(cfg.lic)
 	log.Info("rule limits",
@@ -1109,10 +1136,10 @@ func Run(cfg *Config, det Plugin) error {
 	tel := newTelemetry(cfg, log)
 	defer tel.close()
 
-	ctx, stop := signal.NotifyContext(context.Background(),
-		os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	ctx, cancel := context.WithCancel(ctx)
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
 	// Started whatever this config needs today: both facts the watchdog
@@ -1124,8 +1151,7 @@ func Run(cfg *Config, det Plugin) error {
 
 	// A relay lane pumps bytes through a Gate and runs proxy.Server; an
 	// endpoint lane terminates the protocol itself and runs the server
-	// libhoop built: the grpc transport (ADR-0013) or the ssh endpoint
-	// (ADR-0015). Both shapes register in one laneSet, which /stats,
+	// libhoop built for gRPC or SSH. Both register in one laneSet, which /stats,
 	// /readyz, the usage ticker and the shutdown loop read, and which a
 	// reload that adds or removes a listener grows and shrinks. The
 	// runtime is the one build path startup and reload share. This loop
@@ -1207,7 +1233,7 @@ func Run(cfg *Config, det Plugin) error {
 
 	// The reloader swaps rule-only drift into the servers built above,
 	// starts and stops the lanes a document adds and removes, and keeps
-	// the restart log for everything else (ADR-0014). One source feeds it
+	// the restart log for everything else. One source feeds it
 	// per process: the plane's heartbeat, or the config file's watcher.
 	// Both share the run context, so shutdown stops them with everything
 	// else.
@@ -1410,6 +1436,9 @@ func Run(cfg *Config, det Plugin) error {
 			}
 		}()
 	}
+	if cfg.onReady != nil {
+		go notifyWhenReady(ctx, health, cfg.onReady)
+	}
 	var (
 		stoppedByLicense bool
 		listenerErr      error
@@ -1491,7 +1520,7 @@ type lane struct {
 	masker gate.Masker
 
 	// maskScope ties a mask the lane's analyzer applies to one statement
-	// to its response (ENG-662); none on a lane whose analyzer masks no
+	// to its response; none on a lane whose analyzer masks no
 	// response. See laneMaskScope.
 	maskScope gate.MaskScope
 
@@ -1627,9 +1656,7 @@ func buildLanes(cfg *Config, det Plugin, ac *analyzerDeps) ([]lane, error) {
 	for i, lc := range cfg.Listeners {
 		name := lc.displayName(i)
 		gc, opa, mc := cfg.resolve(lc)
-		// A served document runs every resource pattern as before ENG-1239,
-		// and the lane warns about each one a config file would refuse.
-		// Validation refused them all in a config file. See patternreach.go.
+		// Warn instead of rejecting patterns in previously served rules.
 		laneNotes := servedPatternNotes(lc, gc.Rules)
 		patternNotes := laneNotes
 
@@ -2028,7 +2055,7 @@ func buildServer(
 // grpc — and spanner, which shares its transport — takes neither of
 // gate.MaskSupported's paths: the lane rewrites decoded fields and
 // re-encodes the message itself, which is possible exactly when it holds a
-// descriptor set (ADR-0013). grpcDescriptors is that fact; every other
+// descriptor set. grpcDescriptors is that fact; every other
 // protocol ignores it.
 //
 // pluginFactory is set for a plug-in lane and nil otherwise. The registry
@@ -2068,10 +2095,36 @@ func buildMasker(mc MaskConfig, det Plugin, proto inspect.Protocol, hasGRPCSchem
 	return det.BuildMasker(mc.Rules)
 }
 
-func newLogger(level string) *slog.Logger {
-	l := jsonLogger(os.Stderr, level)
+// newLoggerFor also sets slog's default: credential lanes, SDS, proxies and
+// codecs log through slog.Default() and must not write over an embedder's
+// terminal.
+func newLoggerFor(w io.Writer, level string) *slog.Logger {
+	if w == nil {
+		w = os.Stderr
+	}
+	l := jsonLogger(w, level)
 	slog.SetDefault(l)
 	return l
+}
+
+func notifyWhenReady(ctx context.Context, health *healthStatus, fn func()) {
+	if health.report().Status == "ready" {
+		fn()
+		return
+	}
+	t := time.NewTicker(20 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if health.report().Status == "ready" {
+				fn()
+				return
+			}
+		}
+	}
 }
 
 // jsonLogger is the process log shape on w, without making it the default:
@@ -2339,11 +2392,7 @@ func serveAdmin(
 			Masking   bool     `json:"masking"`
 			MaskNote  string   `json:"mask_note,omitempty"`
 
-			// Observing, Guardrails and OPAURL are the ADR-0011
-			// vocabulary. They sit BESIDE the four fields above rather
-			// than replacing them, so a control plane reading
-			// "enforcing" keeps working while it migrates. The
-			// response names the old set in deprecated_fields.
+			// Keep the old fields alongside these for planes that still read "enforcing".
 			Observing  bool     `json:"observing"`
 			Guardrails string   `json:"guardrails"`
 			OPAURL     string   `json:"opa_url,omitempty"`
@@ -2360,9 +2409,7 @@ func serveAdmin(
 			AIRules     []string `json:"ai_rules,omitempty"`
 			CaptureBody bool     `json:"capture_body,omitempty"`
 		}
-		// The generation the data path runs. A reload publishes new lanes
-		// and its generation as one store, so this render never mixes the
-		// two (ADR-0014).
+		// Load once so the generation and lanes belong to the same snapshot.
 		st := view.Load()
 		out := make([]laneView, 0, len(st.lanes))
 		for _, ln := range st.lanes {

@@ -1,7 +1,7 @@
 # `agents-cli create <name> -a hoophq/hoop/deploy/gcp-agent-runtime/postgres`
 # scaffolds an ADK agent whose SQL tool reaches Postgres only through a hoop
 # sidecar in the customer VPC (PSC-I on Agent Runtime). deploy/sidecar/
-# installs that sidecar from the GCP Marketplace module (ENG-743).
+# installs that sidecar from the GCP Marketplace module.
 #
 # agents-cli copies this directory into the new project after its own base
 # template, and leaves this .template/ directory out.

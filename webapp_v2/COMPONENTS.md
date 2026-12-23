@@ -137,7 +137,7 @@ page header, callout or filter bar rather than as the whole screen.
 Optional `docsUrl` + `docsLabel` append a documentation line.
 
 ### `FeatureEmptyState` (`src/layout/FeatureEmptyState/`)
-Empty state of a feature with no data yet (DES-259). It replaces the full-page
+Empty state of a feature with no data yet. It replaces the full-page
 `FeaturePromotion`: the page header stays above it, and the three points of
 the feature show as a plain list. Left aligned, no illustration.
 ```jsx
@@ -1067,7 +1067,7 @@ Rendered by the Guardrails, Data Masking and AI Session Analyzer rule lists.
 ---
 
 ### `FeaturePromotion`
-Split-screen promotion panel (marketing copy + feature highlights left, illustration right) for a gated feature (`mode="upgrade-plan"`, the Upgrade Plan page). An empty feature uses `FeatureEmptyState` instead (DES-259). Wrap it in `FullBleed` to fill the screen.
+Split-screen promotion panel (marketing copy + feature highlights left, illustration right) for a gated feature (`mode="upgrade-plan"`, the Upgrade Plan page). An empty feature uses `FeatureEmptyState` instead. Wrap it in `FullBleed` to fill the screen.
 ```jsx
 import FeaturePromotion from '@/components/FeaturePromotion'
 import { FolderLock } from 'lucide-react'
@@ -1418,8 +1418,8 @@ Non-obvious notes only:
   is unbounded; fetch it once and filter client-side.
 - `userGroups.js` — `list()` returns a bare string array, sorted, unioning the
   identity side (users, service accounts, API keys, AI agents) with the
-  `access_control` plugin config. Empty organizations get `[]`; gateways older
-  than EVL-217 answer `null`, so callers still coalesce.
+  `access_control` plugin config. Empty organizations get `[]`; older gateways
+  can return `null`, so callers still coalesce.
 - `users.js` — `list()` returns every user as a plain array, for pickers that
   filter client-side. `listPaginated({ page, pageSize, email, status })` sends
   `page`/`page_size`, which switches `GET /users` to the `{ pages, data }`

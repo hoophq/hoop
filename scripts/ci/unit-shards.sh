@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# Split the Go unit suite (go list github.com/hoophq/hoop/...) into shards
-# that run on parallel CI runners.
-#
-# A test binary that boots the embedded PGlite database peaks at ~1 GB. The
-# runner was killed when gateway/models and gateway/api/sidecar ran together
-# (ENG-760). So the packages whose tests import pglitetest are dealt first, one
-# shard each in turn, then the ones that import pglite, then all others. The
-# rule reads the import graph: a new package gets a shard on the day it lands.
+# Each PGlite test binary can use 1 GB. Spread packages across CI runners
+# by import group: pglitetest first, then pglite, then the rest.
 #
 # Usage:
 #   unit-shards.sh list <shard> <shards>  print the packages of shard 1..shards

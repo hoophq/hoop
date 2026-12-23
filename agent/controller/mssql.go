@@ -79,9 +79,7 @@ func (a *Agent) processMSSQLProtocol(pkt *pb.Packet) {
 // needs to select the guardrail engine: with provider "mspresidio" and both
 // Presidio URLs set, libhoop evaluates input rules through Presidio (full PCRE,
 // e.g. lookahead); otherwise it uses the built-in local engine (substring
-// deny-words + Go RE2), which cannot compile PCRE-only patterns. Before this,
-// MSSQL forwarded none of these and was permanently stuck on the local engine,
-// unlike every other database proxy (DEP-89 / DEP-90 / #1615).
+// deny-words + Go RE2), which cannot compile PCRE-only patterns.
 //
 // The masking/GCP keys (dlp_gcp_credentials, dlp_info_types, data-masking
 // entity data, masking character) are left out here. addMSSQLMaskingOpts adds
@@ -116,9 +114,8 @@ func addMSSQLOpts(opts map[string]string, connParams *pb.AgentConnectionParams, 
 // MSSQL proxy.
 const mssqlNativeMaskingFlag = "experimental.mssql_native_masking"
 
-// mssqlMaskedTypedPlaceholderFlag, with mssqlNativeMaskingFlag, masks
-// number, date, time and GUID cells too: a masked one gets a fixed value of
-// its type, as on Postgres (ENG-1233).
+// mssqlMaskedTypedPlaceholderFlag requires native masking and preserves
+// the types of masked numbers, dates, times and GUIDs.
 const mssqlMaskedTypedPlaceholderFlag = "experimental.mssql_masked_typed_placeholder"
 
 // addMSSQLMaskingOpts adds the data masking options that

@@ -366,12 +366,7 @@ func TestTheHealthPortIsReleasedOnEveryExit(t *testing.T) {
 	})
 }
 
-// ENG-1116 after ENG-1127: a reload starts and stops listeners in place, and
-// /readyz follows the running set, never the lanes Run started with. Here
-// one document removes "second" and adds "third": while it applies, every
-// probe names only lanes that run; after it, the removed lane is gone and
-// the added one is open. (A relay lane binds before it joins the set; an
-// endpoint lane joins first and reads starting until its bind.)
+// Relay lanes bind before joining the set. Endpoint lanes join first.
 func TestReadyzFollowsAReloadThatAddsAndRemovesListeners(t *testing.T) {
 	base := withUpstream(t, reloadBase)
 	listener := func(name string) string {
@@ -601,9 +596,7 @@ func (e *stoppingEndpoint) Addr() net.Addr                       { return &net.T
 func (e *stoppingEndpoint) Stats() (active, total, denied int64) { return 0, 0, 0 }
 func (e *stoppingEndpoint) Notes() []string                      { return nil }
 
-// ENG-1116 (Qodo): an engine that keeps its address after its Serve failed
-// (libhoop's gRPC and SSH) reads closed from the moment Serve returned, not
-// open until the shutdown it triggers closes the registry.
+// gRPC and SSH engines retain their address after Serve fails.
 func TestAnEndpointWhoseServeReturnedIsNotOpen(t *testing.T) {
 	ep := &stoppingEndpoint{release: make(chan struct{}), err: errors.New("accept: too many open files")}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -641,10 +634,6 @@ func (failingListener) Accept() (net.Conn, error) { return nil, errors.New("acce
 func (failingListener) Close() error              { return nil }
 func (failingListener) Addr() net.Addr            { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9} }
 
-// ENG-1116 (Qodo): the early health listener's server can stop on its own.
-// It says so in the log, and Run stops the process on it, as it does for a
-// health listener it binds itself: a platform that probes a dead port
-// restarts the pod in a loop otherwise, with no cause in the log.
 func TestAnEarlyHealthListenerThatFailsStopsRun(t *testing.T) {
 	t.Setenv(analytics.EnvVar, "off")
 	t.Setenv(ControlPlaneURLEnv, "")

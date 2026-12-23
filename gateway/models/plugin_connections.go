@@ -64,7 +64,7 @@ func UpsertPluginConnection(orgID, pluginName, connID string, config pq.StringAr
 // This is the permission half of a group. A group the IDP stops emitting loses
 // its private.user_groups rows on the next login of its members but keeps this
 // association, so it has to stay listable: otherwise its permissions are
-// unreachable in the UI while they keep applying at connection time (EVL-217).
+// unreachable in the UI while they keep applying at connection time.
 // The predicate mirrors the one that enforces access at connection time
 // (GetConnectionByNameOrID, GetResourceByName): join on plugin_id, scope the org
 // through private.plugins. Do not narrow it. Enforcement ignores pc.enabled, so

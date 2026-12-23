@@ -138,6 +138,9 @@ func (r *Resolver) openExchange(prof *compiledProfile, meta middleware.RequestMe
 		Subject:    subject,
 		Attributes: attrs,
 	})
+	// The session rows say which call they belong to: a model request or
+	// another call to the same host.
+	sess.Metadata = map[string]string{"http.method": meta.Method, "http.path": meta.Path}
 	if meta.Host != "" {
 		sess.Connection = meta.Host
 		if meta.Port > 0 {

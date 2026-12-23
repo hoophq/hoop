@@ -13,7 +13,7 @@ import (
 // The control plane serves its own Go struct, and a build that predates a key
 // refuses the whole document over it (DisallowUnknownFields). So no field may
 // reach the wire with its zero value: omitempty for scalars, pointers, slices
-// and maps, omitzero for structs, which omitempty never drops (ADR-0022).
+// and maps, omitzero for structs, which omitempty never drops.
 func TestEveryConfigFieldOmitsItsZeroValue(t *testing.T) {
 	var problems []string
 	walkConfigType(reflect.TypeFor[Config](), "", func(path string, f jsonField) {

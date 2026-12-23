@@ -50,7 +50,7 @@
 //	  ]}
 //	}
 //
-// # The pre-ADR-0011 spelling
+// # Deprecated configuration keys
 //
 // "policy" used to carry both Hoop's own rules and the OPA client. It split
 // into "guardrails" and "opa", "mask.enabled" and "listeners[].connection"
@@ -109,7 +109,6 @@ import (
 	_ "github.com/hoophq/hoop/sidecar/identity/krb5"
 	_ "github.com/hoophq/hoop/sidecar/identity/sds"
 	_ "github.com/hoophq/hoop/sidecar/identity/spiffe"
-	// The MCP server an "mcp" block turns on (ADR-0021), same rule again.
 	_ "github.com/hoophq/hoop/sidecar/mcp"
 	// The mcp lane engine: mcpproxy stays in its own module.
 	_ "github.com/hoophq/hoop/sidecar/mcpgateway"

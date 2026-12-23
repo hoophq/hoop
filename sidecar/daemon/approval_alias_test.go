@@ -196,7 +196,7 @@ func TestAHoldingGRPCLaneCarriesTheApprovalModeOntoRequestMessages(t *testing.T)
 	req.Header.Set("X-Hoop-Review-Mode", "return")
 	stmts := newLaneStatements(req, "ledger.v1.Ledger", "Transfer", allow, inspect.GRPC, nil)
 
-	msg := stmts.message(inspect.FromClient, `{"amount":"100"}`, false, 1)
+	msg := stmts.message(inspect.FromClient, `{"amount":"100"}`, false, 1, "")
 	if got := msg.HTTP.Headers; len(got) != 2 || got[analyzer.HeaderApprovalMode] != "return" ||
 		got[analyzer.HeaderReviewMode] != "return" {
 		t.Errorf("request message headers are %v, want both mode headers", got)

@@ -1,5 +1,5 @@
 (ns webapp.components.results-matrix-test
-  "The grid only skips a re-render when its props are identical (EVL-121)."
+  "The grid only skips a re-render when its props are identical."
   (:require
    [cljs.test :refer-macros [deftest testing is]]
    [webapp.components.results-matrix :as results-matrix]))

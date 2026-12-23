@@ -6,10 +6,10 @@ module github.com/hoophq/hoop/sidecar/openshell
 go 1.26.12
 
 require (
-	github.com/hoophq/hoop-openshell v0.1.1
+	github.com/hoophq/hoop-openshell v0.3.0
 	github.com/hoophq/hoop/sidecar v0.0.0
 	github.com/hoophq/hoop/sidecar/pii/alcatraz v0.0.0
-	github.com/hoophq/libhoop v0.0.0-20261218133859-403123ddd137
+	github.com/hoophq/libhoop v0.0.0-20261222214603-c0bb49983699
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.11
 	gopkg.in/yaml.v3 v3.0.1

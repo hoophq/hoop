@@ -16,8 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// DES-267: a new listener gets its protocol's default guardrail from the
-// catalog, once, and removing it sticks.
+// Apply the catalog guardrail only once. Do not restore it after removal.
 
 const pgDefault = "sql-block-destructive-ddl"
 

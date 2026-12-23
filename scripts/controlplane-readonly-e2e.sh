@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 #
-# Boots both flavours of Dockerfile.controlplane with a read-only root
-# filesystem and default values, against a throwaway PostgreSQL (ENG-602).
-#
-# It fails when the boot needs a writable path that the image does not
-# provide. The session directory is the one expected miss: the boot must log
-# the PLUGIN_AUDIT_PATH warning and still answer /api/healthz.
+# Boot both control plane images read-only with default values and a temporary
+# Postgres instance. Only the session directory may be unwritable: expect a
+# PLUGIN_AUDIT_PATH warning and a successful /api/healthz response.
 #
 # Usage: scripts/controlplane-readonly-e2e.sh   (from the repo root)
 set -euo pipefail

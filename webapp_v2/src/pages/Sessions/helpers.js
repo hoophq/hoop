@@ -1,6 +1,6 @@
 import { TRAFFIC_AGENT, TRAFFIC_SIDECAR } from '@/utils/ruleTraffic'
 
-// DES-261 (F8). What Hoop did with a session, read from the list row.
+// What Hoop did with a session, read from the list row.
 export const VERDICT_ALLOWED = 'allowed'
 export const VERDICT_MASKED = 'masked'
 export const VERDICT_HELD = 'held'

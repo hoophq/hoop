@@ -52,9 +52,7 @@ func decodeOne(t *testing.T, factory func() inspect.Codec, dir inspect.Direction
 	return stmts[0]
 }
 
-// EVL-339: with capture_body off, a review filed only the request line, and
-// its approval released the next request to that target with any body. The
-// response body still needs capture_body: a hold reads requests only.
+// Approval must bind the request body even when response capture is off.
 func TestAHoldingHTTPLaneFilesTheBodyWithoutCaptureBody(t *testing.T) {
 	cp, calls := reviewPlane(t, http.StatusCreated,
 		`{"forward":false,"review":{"id":"9f97","status":"REJECTED"}}`)

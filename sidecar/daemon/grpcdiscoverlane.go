@@ -30,7 +30,8 @@ const (
 // libhoop binds a schema into its server when it builds one, and its Close
 // drops every connection. So until discovery succeeds a stand-in server with
 // no schema holds the address: it refuses every RPC, or with fail_open
-// forwards them with method-level inspection. When a schema loads, the
+// forwards them, judging request messages under "@raw" when the lane
+// captures. When a schema loads, the
 // stand-in closes and the schema-backed server binds the address it held.
 // In-flight RPCs on the stand-in end with the swap; clients retry.
 type discoveringGRPCServer struct {
@@ -207,7 +208,7 @@ func (d *discoveringGRPCServer) recordFailure(err error) {
 	}
 	action := "refusing every RPC"
 	if d.cfg.FailOpen {
-		action = "forwarding RPCs with method-level inspection only (fail_open)"
+		action = "forwarding RPCs without a schema (fail_open)"
 	}
 	d.log.Warn("grpc schema discovery failed; "+action+" and retrying",
 		"upstream", d.upstream, "error", msg)
@@ -314,7 +315,8 @@ func (d *discoveringGRPCServer) Notes() []string {
 			"reports; set grpc.discover.sha256 to refuse a changed one")
 	}
 	if d.cfg.FailOpen {
-		notes = append(notes, "while discovery fails: forwards RPCs with method-level inspection only")
+		notes = append(notes, "while discovery fails: forwards RPCs; with capture_payload, judges each "+
+			"request message by field number under @raw and renders no response")
 	} else {
 		notes = append(notes, "while discovery fails: refuses every RPC with UNAVAILABLE")
 	}

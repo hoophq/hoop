@@ -31,9 +31,8 @@ audit:
 # Metrics, traces and audit events over OTLP to the collector in this stack;
 # grafana at :3000 renders the metrics. Every signal is on so the collector's
 # log shows spans and audit records too; a production config starts with
-# metrics alone (traces and events are off by default). See the
-# "OpenTelemetry" section of sidecar/README.md for the series and the
-# latency stages.
+# metrics alone (traces and events are off by default). See
+# https://hoop.dev/docs/setup/configuration/hoop-sidecar/telemetry for latency stages.
 telemetry:
   otlp:
     endpoint: otel-collector:4317

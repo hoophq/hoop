@@ -24,9 +24,7 @@ const (
 	previousReleaseEnv     = "SIDECAR_PREVIOUS_RELEASE"
 )
 
-// The previous release must load what this plane serves (EVL-338): a 1.197
-// sidecar crash-looped on a google_identity key it did not declare. Two
-// documents go through ServedForm and into that release's decoder:
+// The previous release must decode both documents after ServedForm:
 //
 //   - the skeleton allocates every block and leaves every value zero, so a
 //     field that serves its zero value fails;

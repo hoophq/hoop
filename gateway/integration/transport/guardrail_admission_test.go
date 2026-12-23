@@ -14,25 +14,8 @@ import (
 	pbclient "github.com/hoophq/hoop/common/proto/client"
 )
 
-// NOTE: This file no longer contains native-MSSQL guardrail admission tests.
-// Under the DEP-74 delegate model the gateway performs NO guardrail admission,
-// feature-flag gating, or agent-capability gating for MSSQL: it ships the
-// connection's configured rules and libhoop is the sole authority, failing
-// closed at proxy construction when it cannot enforce them. The remaining test
-// below covers the one gateway-side admission invariant that still exists: a
-// guarded connection opens without a DLP provider configured.
-
-// TestGuardedConnectionOpensWithoutProvider verifies the gateway admits a
-// session on a guarded connection even when no Presidio provider is configured.
-// Guardrails are enforced by the agent's built-in pattern-matching engine (see
-// gateway/guardrails), not by a DLP provider, so the earlier DEP-48 Presidio
-// gate was removed — it broke deployments that rely on that engine.
-//
-// It binds an explicit guardrail rule to a supported (postgres) connection.
-// The admission decision is gateway-side; SessionOpenOK is sent by the agent
-// before any protocol proxy runs, so this needs no enterprise libhoop and runs
-// on the OSS stub. A FailedPrecondition here (the old behavior) would mean the
-// Presidio gate came back.
+// Guardrails do not require a DLP provider. SessionOpenOK precedes proxy
+// construction, so this checks gateway admission, not agent enforcement.
 func TestGuardedConnectionOpensWithoutProvider(t *testing.T) {
 	c := transports()[0] // gateway-side admission; wire-agnostic, gRPC suffices
 

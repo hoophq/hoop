@@ -364,9 +364,8 @@ func TestSidecarBareInvocation(t *testing.T) {
 	}
 }
 
-// ENG-1153 (Qodo): the boot retry logs before sidecartui.Run converts the
-// daemon's output. In the text format and before the dashboard those lines
-// are text; in the JSON format they stay the daemon's JSON on stderr.
+// Boot retries log before the dashboard starts. Only JSON mode should
+// send the daemon’s raw JSON to stderr.
 func TestBootLogFollowsTheLogFormat(t *testing.T) {
 	if w := bootLogFor(sidecartui.FormatJSON, io.Discard); w != nil {
 		t.Errorf("JSON format: boot log = %T, want nil (the daemon's own stderr)", w)

@@ -25,7 +25,9 @@
 package audit
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"maps"
 	"time"
 
@@ -70,12 +72,7 @@ const (
 	// it produces nothing for KindStatement to carry — and yet an
 	// unrecorded shell is a session nobody can account for. The same is
 	// true of a forward, whose bytes this relay cannot read at all.
-	//
-	// It carries NO content, and there is no setting that would make it:
-	// the attrs are flat metadata, and ADR-0015 keeps session content out
-	// of v1 entirely. A record that says "alice opened a shell, 80x24, for
-	// four minutes, 1.2 kB in" is a different thing from a transcript, and
-	// it is the thing this kind is for.
+	// Only metadata is recorded, never session content.
 	KindActivity Kind = "activity"
 )
 
@@ -115,7 +112,7 @@ type Event struct {
 	Tables []string `json:"tables,omitempty"`
 
 	// Allowed is the policy outcome. Only meaningful on KindStatement and
-	// KindViolation.
+	// KindViolation, so MarshalJSON writes it on those kinds only.
 	Allowed bool `json:"allowed"`
 
 	// Rule identifies the policy rule that denied, when one did.
@@ -230,6 +227,31 @@ func statementMetadata(s *session.Session, stmt inspect.Statement) map[string]st
 	// statement in front of it is the more specific fact.
 	maps.Copy(md, stmt.Metadata)
 	return md
+}
+
+// MarshalJSON leaves "allowed" out of rows that carry no verdict. Written
+// there, its zero value reads as a denial. omitempty on the field is wrong:
+// it would drop "allowed":false from a denied statement. A reader that
+// finds no key decodes false, as before.
+func (e Event) MarshalJSON() ([]byte, error) {
+	type plain Event
+	var v any = plain(e)
+	if e.Kind != KindStatement && e.Kind != KindViolation {
+		// The outer field is shallower, so it hides plain.Allowed.
+		v = struct {
+			plain
+			Allowed bool `json:"allowed,omitempty"`
+		}{plain: plain(e)}
+	}
+	// Keep the sink's SetEscapeHTML(false): json.Marshal would turn the
+	// "<" in a statement into \u003c before the sink sees the bytes.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 // SessionStartEvent builds the opening record.

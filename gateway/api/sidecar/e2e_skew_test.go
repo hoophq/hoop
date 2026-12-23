@@ -22,8 +22,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Real sidecar binaries against the real handshake handler (ADR-0022).
-//
 // Skipped unless HOOP_SIDECAR_E2E_BINS names the binaries to drive, as
 // label=path pairs: "new=/tmp/hoop-new,1.197.0=/tmp/hoop-1.197.0". A label
 // starting with "new" is a build of this branch; every other label is a

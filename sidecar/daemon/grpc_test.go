@@ -898,9 +898,6 @@ func TestGRPCServerRefusesUndescribedMethodOnStrictLane(t *testing.T) {
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
-	// A strict lane cannot vouch for a payload it cannot decode, so an
-	// RPC the descriptor set does not define is refused, fail closed,
-	// with FAILED_PRECONDITION naming the path (ADR-0013).
 	if got := resp.Header.Get("Grpc-Status"); got != "9" {
 		t.Fatalf("grpc-status = %q, want 9", got)
 	}
@@ -914,11 +911,11 @@ func TestGRPCServerRefusesUndescribedMethodOnStrictLane(t *testing.T) {
 	}
 }
 
-// Without strict, an undescribed method degrades to method-level
-// inspection: the RPC is forwarded, the payload travels uninspected, and
-// the lifecycle statements still run. Masking flips that back to a
-// refusal — see the test below — because a redactor must not forward what
-// it cannot decode.
+// Without strict, an undescribed method is forwarded: its request messages
+// are judged under "@raw" (TestACapturingGRPCLaneJudgesAnUndescribedMethodUnderRaw),
+// its responses travel unrendered, and the lifecycle statements still run.
+// Masking flips that back to a refusal — see the test below — because a
+// redactor must not forward what it cannot decode.
 func TestGRPCServerForwardsUndescribedMethodByDefault(t *testing.T) {
 	descriptorPath := writeGRPCTestDescriptors(t)
 	upstreamCalled := make(chan struct{}, 1)
@@ -1009,7 +1006,7 @@ func TestGRPCServerMaskingLaneRefusesUndescribedMethodEvenLenient(t *testing.T) 
 }
 
 // An undecodable message on a described method: strict ends the RPC,
-// default forwards the frame uninspected.
+// default judges it under "@raw" and forwards the original frame.
 func TestGRPCServerUndecodableRequestMessage(t *testing.T) {
 	descriptorPath := writeGRPCTestDescriptors(t)
 	// 0xFF is a truncated varint tag: invalid protobuf for any schema.
@@ -1061,7 +1058,7 @@ func TestGRPCServerUndecodableRequestMessage(t *testing.T) {
 		}
 	})
 
-	t.Run("default forwards uninspected", func(t *testing.T) {
+	t.Run("default forwards the original frame", func(t *testing.T) {
 		resp, upstreamBodies := run(t, false)
 		status := resp.Header.Get("Grpc-Status")
 		if status == "" {

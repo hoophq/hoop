@@ -1,6 +1,5 @@
-# ADR-0032: the twins on every same-repo PR. The twin and contract tests
-# run first, then the scenarios, which boot the real `hoop start standalone`
-# against the twins as native processes (reach option B, Linux only).
+# After the twin and contract tests, run `hoop start standalone` against
+# native twin processes (Linux only, reach option B).
 name: Twins
 
 on: pull_request

@@ -111,10 +111,6 @@ func emailRows(n int) []byte {
 	return b.Bytes()
 }
 
-// A one-document JSON response larger than the mask limit (16 MiB), on a
-// lane with a masker, is refused and the relay keeps serving. It used to
-// answer 403 and then crash the whole process: discarding the held body
-// called a nil masker (ENG-817).
 func TestOversizedJSONResponseIsRefusedAndTheRelayKeepsServing(t *testing.T) {
 	up := newRouteUpstream(t, map[string][]byte{
 		"/big":   jsonResponse(emailRows(17<<20), ""),

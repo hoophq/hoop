@@ -35,16 +35,9 @@ Host *.prod legacy-01
     # the TARGET is the User below — or a per-target `login` override.
     ProxyJump jump@172.31.78.10:2222
 
-    # HostKeyAlias points every target's host-key lookup at ONE name, so the
-    # bastion's own key answers for all of them and one known_hosts entry
-    # covers the fleet.
-    #
-    # It is necessary rather than convenient: the bastion terminates hop 2,
-    # so it presents ITS key where the target's would be, and without this
-    # every connection is a host-key mismatch. The cost is real and named in
-    # the ADR — a user who bypasses the bastion gets a first-contact prompt
-    # rather than a mismatch warning, so network policy has to carry what
-    # host-key checking no longer does.
+    # The bastion presents its own key for every target. Use one known_hosts
+    # entry for the fleet. Block direct connections by network policy: bypassing
+    # the bastion gives a first-contact prompt instead of a key mismatch.
     HostKeyAlias hoop-bastion
     User devuser
 

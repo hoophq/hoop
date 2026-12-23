@@ -1,5 +1,5 @@
 (ns webapp.events.editor-plugin-test
-  "The order of a web editor run on a connection with forms (ENG-689).
+  "The order of a web editor run on a connection with forms.
 
   With experimental.analyze_before_run_forms on, the analyzer judges the
   script before the Jira or metadata form opens: a blocked script never opens

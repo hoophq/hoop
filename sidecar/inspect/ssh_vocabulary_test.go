@@ -30,7 +30,7 @@ func TestSSHOperationSpellings(t *testing.T) {
 		inspect.OpSFTPSymlink: "sftp_symlink",
 	}
 	if len(want) != 12 {
-		t.Fatalf("the table lists %d operations, want the twelve ADR-0015 names", len(want))
+		t.Fatalf("the table lists %d SSH operations, want 12", len(want))
 	}
 	for got, spelling := range want {
 		if string(got) != spelling {

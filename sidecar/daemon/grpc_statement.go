@@ -9,9 +9,10 @@ import (
 
 	"github.com/hoophq/hoop/sidecar/analyzer"
 	"github.com/hoophq/hoop/sidecar/inspect"
+	codecgrpc "github.com/hoophq/libhoop/v2/codec/grpc"
 )
 
-// Statements a grpc lane emits, per ADR-0013:
+// A gRPC lane emits:
 //
 //   - one FromClient statement when the request headers arrive, always;
 //   - one FromServer statement when the trailers arrive, always;
@@ -172,14 +173,19 @@ func (s *laneStatements) trailer(hdr http.Header, code int, message string) insp
 }
 
 // message is a per-message statement, emitted only under payload capture.
-// rendered is the protojson form of the decoded message, already truncated
-// to the lane's budget; index is 1-based within the direction.
-func (s *laneStatements) message(dir inspect.Direction, rendered string, truncated bool, index int) inspect.Statement {
+// rendered is the message as the lane rendered it, already truncated to the
+// lane's budget; index is 1-based within the direction. rendering is how
+// libhoop rendered it (codecgrpc.RenderingFrom), written as grpc.rendering;
+// "" when the lane rendered nothing, as for a message refused unread.
+func (s *laneStatements) message(dir inspect.Direction, rendered string, truncated bool, index int, rendering codecgrpc.Rendering) inspect.Statement {
 	stmt := s.base(dir, nil)
 	stmt.Text = s.path + "\n" + rendered
 	stmt.HTTP.Body = rendered
 	stmt.HTTP.BodyTruncated = truncated
 	stmt.Metadata[inspect.MetadataGRPCMessageIndex] = strconv.Itoa(index)
+	if rendering != "" {
+		stmt.Metadata[inspect.MetadataGRPCRendering] = string(rendering)
+	}
 	if dir == inspect.FromClient && len(s.reviewMode) > 0 {
 		stmt.HTTP.Headers = maps.Clone(s.reviewMode)
 	}

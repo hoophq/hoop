@@ -39,7 +39,7 @@ describe('decodeOutput', () => {
   })
 })
 
-describe('stripMssqlContext (SUP-280)', () => {
+describe('stripMssqlContext', () => {
   it('drops the database context line in any server language', () => {
     expect(stripMssqlContext("Changed database context to 'shop'.\nid\tname\n")).toBe('id\tname\n')
     expect(stripMssqlContext("Contexto do banco de dados alterado para 'x'.\r\nid\n")).toBe('id\n')
