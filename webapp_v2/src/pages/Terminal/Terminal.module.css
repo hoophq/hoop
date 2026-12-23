@@ -54,6 +54,22 @@
   border-top: 1px solid var(--hoop-border-subtle);
 }
 
+.footerAction {
+  color: var(--mantine-color-dimmed);
+  padding: var(--mantine-spacing-xsAlt) var(--mantine-spacing-smAlt);
+}
+
+.footerAction:hover {
+  color: var(--mantine-color-text);
+  background-color: var(--mantine-color-default-hover);
+}
+
+.languageInput {
+  color: var(--mantine-primary-color-light-color);
+  font-weight: 500;
+  cursor: pointer;
+}
+
 .skipLink {
   position: fixed;
   top: -9999px;

@@ -1,6 +1,5 @@
-import { Group, Loader, Text, VisuallyHidden } from '@mantine/core'
-import { Check, Clock, Keyboard, TriangleAlert } from 'lucide-react'
-import Button from '@/components/Button'
+import { Group, Loader, Text, UnstyledButton, VisuallyHidden } from '@mantine/core'
+import { Check, ChevronDown, Clock, Keyboard, TriangleAlert } from 'lucide-react'
 import Select from '@/components/Select'
 import Tooltip from '@/components/Tooltip'
 import { timeElapsed } from '@/features/RunWorkspace/helpers'
@@ -73,13 +72,23 @@ export default function Footer({ saveStatus, exec, language, onLanguageChange, o
             </Group>
           ) : null}
         </Group>
-        <Group gap="md" wrap="nowrap" pr="md">
-          <Button variant="subtle" size="sm" leftSection={<Keyboard size={16} aria-hidden />} onClick={onOpenShortcuts} aria-label="Keyboard shortcuts">
-            Shortcuts
-          </Button>
+        <Group gap="sm" wrap="nowrap" pr="sm">
+          <UnstyledButton className={classes.footerAction} onClick={onOpenShortcuts} aria-label="Keyboard shortcuts">
+            <Group gap="xsAlt" wrap="nowrap">
+              <Keyboard size={16} aria-hidden />
+              <Text size="xs" c="inherit">
+                Shortcuts
+              </Text>
+            </Group>
+          </UnstyledButton>
           <Select
+            variant="unstyled"
             size="xs"
-            w={130}
+            w={90}
+            rightSection={<ChevronDown size={14} aria-hidden />}
+            rightSectionWidth={20}
+            rightSectionPointerEvents="none"
+            classNames={{ input: classes.languageInput, section: classes.languageInput }}
             aria-label="Script language"
             data={LANGUAGE_OPTIONS}
             value={language}

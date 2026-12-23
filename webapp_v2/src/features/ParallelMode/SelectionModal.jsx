@@ -16,7 +16,7 @@ import {
 import { useInfiniteScroll } from '@/hooks/useInfiniteScroll'
 import { usePaginatedConnections } from '@/hooks/usePaginatedConnections'
 import { useConnectionIconGetter } from '@/utils/connectionIcons'
-import { MIN_ROLES, SOURCE_BADGE, plural, validForParallel } from './helpers'
+import { MIN_ROLES, SOURCE_BADGE, filterItems, plural, validForParallel } from './helpers'
 import { useParallelModeStore } from './store'
 import classes from './ParallelMode.module.css'
 
@@ -95,7 +95,8 @@ export default function SelectionModal() {
   )
   const rows = valid.filter((r) => !selectedNames.has(r.name))
   const sentinel = useInfiniteScroll(roles.loadMore, roles.hasMore && !roles.loading)
-  const twoSections = selected.length > 0
+  const shownSelected = filterItems(selected, roles.searchValue)
+  const twoSections = shownSelected.length > 0
   const allOpen = !twoSections || expanded.all
   const badgeFor = (role) => (role.name === modal.hostName ? SOURCE_BADGE[modal.source] : null)
   const count = selected.length
@@ -124,29 +125,35 @@ export default function SelectionModal() {
         aria-label="Search resource roles"
         rightSection={
           <Badge
+            chip
             tag
             fullLabel
             variant="light"
             color="green"
-            leftSection={<FastForward size={12} aria-hidden />}
+            leftSection={<FastForward size={14} aria-hidden />}
+            rightSection={
+              <Badge color="green" variant="filled" aria-hidden>
+                {count}
+              </Badge>
+            }
             role="status"
             aria-label={`${plural(count, 'resource role')} selected for parallel execution`}
           >
-            {`Parallel Mode ${count}`}
+            Parallel Mode
           </Badge>
         }
-        rightSectionWidth={150}
+        rightSectionWidth={180}
       />
       <SpotlightActionsList aria-label="Resource roles">
         {twoSections && (
           <SectionToggle
-            label={`Selected (${count})`}
+            label={`Selected (${shownSelected.length})`}
             expanded={expanded.selected}
             onToggle={() => setExpanded((e) => ({ ...e, selected: !e.selected }))}
           />
         )}
         {twoSections && expanded.selected && (
-          <RoleRows roles={selected} checked badgeFor={badgeFor} onToggle={toggle} iconFor={iconFor} />
+          <RoleRows roles={shownSelected} checked badgeFor={badgeFor} onToggle={toggle} iconFor={iconFor} />
         )}
         {twoSections && (
           <SectionToggle
