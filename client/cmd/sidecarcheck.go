@@ -62,6 +62,17 @@ type sidecarCheckRequest struct {
 	// with require_review would not start. The dashboard always has one;
 	// the config edit page has one only beside the dashboard.
 	NoReviewer bool `json:",omitempty"`
+	// Page: the config edit page asks, and the answer carries what the page
+	// needs from the draft (daemon.DescribeEditDraft). A draft the page
+	// refuses is not checked.
+	Page bool `json:",omitempty"`
+}
+
+// sidecarCheckAnswer is the check's answer. Draft is set for a Page request
+// whose text parses.
+type sidecarCheckAnswer struct {
+	sidecartui.Verdict
+	Draft *daemon.EditDraft `json:",omitempty"`
 }
 
 var sidecarCheckCmd = &cobra.Command{
@@ -98,27 +109,29 @@ func sidecarEditTarget(plane, configPath string) (string, func(context.Context, 
 // no verdict is a problem with the reason, so nothing unchecked is saved.
 func checkSidecarDraft(path string) func(context.Context, sidecartui.Draft) sidecartui.Verdict {
 	return func(ctx context.Context, d sidecartui.Draft) sidecartui.Verdict {
-		v, err := runSidecarCheck(ctx, sidecarCheckRequest{Draft: d, Path: path})
+		a, err := runSidecarCheck(ctx, sidecarCheckRequest{Draft: d, Path: path})
 		if err != nil {
 			return sidecartui.Verdict{Problem: err.Error()}
 		}
-		return v
+		return a.Verdict
 	}
 }
 
 // checkSidecarPage is the config edit page's check (daemon.EditChecker): the
 // dashboard editor's, in the same process of its own, so both editors give
-// a text the same verdict on the same line.
+// a text the same verdict on the same line. That process also reads the
+// draft for the page, so the sidecar never parses it.
 func checkSidecarPage(ctx context.Context, path string, text []byte, reviewer bool) daemon.EditVerdict {
-	v, err := runSidecarCheck(ctx, sidecarCheckRequest{
+	a, err := runSidecarCheck(ctx, sidecarCheckRequest{
 		Draft:      sidecartui.Draft{Text: text, YAML: configyaml.IsYAML(path)},
 		Path:       path,
 		NoReviewer: !reviewer,
+		Page:       true,
 	})
 	if err != nil {
 		return daemon.EditVerdict{Problem: err.Error()}
 	}
-	return daemon.EditVerdict{OK: v.OK, Summary: v.Summary, Problem: v.Problem, Line: v.Line}
+	return daemon.EditVerdict{OK: a.OK, Summary: a.Summary, Problem: a.Problem, Line: a.Line, Draft: a.Draft}
 }
 
 // sidecarCheckProcess is this binary as `hoop start sidecar-check`. It is a
@@ -154,7 +167,7 @@ var sidecarCheckTurn = make(chan struct{}, 1)
 
 // runSidecarCheck runs req in `hoop start sidecar-check`, once no other
 // check runs. It sets the license and the memory budget.
-func runSidecarCheck(ctx context.Context, req sidecarCheckRequest) (v sidecartui.Verdict, err error) {
+func runSidecarCheck(ctx context.Context, req sidecarCheckRequest) (v sidecarCheckAnswer, err error) {
 	select {
 	case sidecarCheckTurn <- struct{}{}:
 		defer func() { <-sidecarCheckTurn }()
@@ -199,7 +212,7 @@ func runSidecarCheck(ctx context.Context, req sidecarCheckRequest) (v sidecartui
 		return v, fmt.Errorf("the check did not take the text: %w", sendErr)
 	}
 	if err := json.Unmarshal(stdout.buf.Bytes(), &v); err != nil {
-		return sidecartui.Verdict{}, fmt.Errorf("the check gave no answer: %w", err)
+		return sidecarCheckAnswer{}, fmt.Errorf("the check gave no answer: %w", err)
 	}
 	return v, nil
 }
@@ -257,21 +270,31 @@ func serveSidecarCheck(in io.Reader, out io.Writer) error {
 		os.Exit(1) // the sidecar is gone
 	}()
 	var once sync.Once
-	answer := func(v sidecartui.Verdict) (err error) {
+	answer := func(v sidecarCheckAnswer) (err error) {
 		once.Do(func() { err = json.NewEncoder(out).Encode(v) })
 		return err
 	}
 	go watchSidecarCheckMemory(req.Memory, func() {
-		_ = answer(sidecartui.Verdict{Problem: fmt.Sprintf(
-			"the check was stopped: this text takes more than %d MiB of memory to load", req.Memory>>20)})
+		_ = answer(sidecarCheckAnswer{Verdict: sidecartui.Verdict{Problem: fmt.Sprintf(
+			"the check was stopped: this text takes more than %d MiB of memory to load", req.Memory>>20)}})
 		os.Exit(0)
 	})
 	sidecarLicenseFlag = req.License
-	return answer(sidecartui.CheckDraft(req.Draft, func(text []byte) (string, error) {
+	var draft *daemon.EditDraft
+	if req.Page {
+		draft = daemon.DescribeEditDraft(req.Path, req.Draft.Text, configyaml.LoadBytes)
+		if draft != nil && draft.Refusal != nil {
+			// Not checked: a control_plane_url would hand the draft to
+			// that plane.
+			return answer(sidecarCheckAnswer{Verdict: sidecartui.Verdict{
+				Problem: draft.Refusal.Message, Line: draft.Refusal.Line, Parsed: true}, Draft: draft})
+		}
+	}
+	return answer(sidecarCheckAnswer{Verdict: sidecartui.CheckDraft(req.Draft, func(text []byte) (string, error) {
 		// The sidecar that shows the editor boots this file next, on this
 		// machine. The set-up page can save a file for another one.
 		return validateSidecarText(req.Path, text, !req.NoReviewer, daemon.CheckHost)
-	}))
+	}), Draft: draft})
 }
 
 // watchSidecarCheckMemory calls over once this process holds more than limit.

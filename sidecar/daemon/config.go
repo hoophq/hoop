@@ -299,8 +299,6 @@ type Config struct {
 	// empty when it is off. Not a config key: it comes from a flag, so no
 	// control plane can turn it on and no older sidecar ever reads it.
 	editListen string
-	// editParse checks a text for the edit page (WithConfigEditor).
-	editParse BytesLoader
 	// editCheck is the edit page's EditChecker (WithConfigEditor).
 	editCheck EditChecker
 }

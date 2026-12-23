@@ -34,7 +34,6 @@ func testEditServer(t *testing.T, raw string) (*editServer, string, string, *byt
 	t.Helper()
 	rl, path, buf := testFileReloader(t, raw)
 	ed := newEditServer(rl.running, rl, slog.New(slog.NewTextHandler(buf, nil)))
-	ed.parse = jsonText
 	ed.checker = testChecker
 	token, err := newEditToken()
 	if err != nil {
@@ -52,7 +51,26 @@ func testEditServer(t *testing.T, raw string) (*editServer, string, string, *byt
 // testChecker is the boot's check of a JSON text in this process. The CLI
 // runs it in a process of its own (EditChecker); these tests are about the
 // page around it.
-func testChecker(_ context.Context, _ string, text []byte, _ bool) EditVerdict {
+func testChecker(_ context.Context, path string, text []byte, _ bool) EditVerdict {
+	d := DescribeEditDraft(path, text, jsonText)
+	if d != nil && d.Refusal != nil {
+		return EditVerdict{Problem: d.Refusal.Message, Line: d.Refusal.Line, Draft: d}
+	}
+	v := bootCheck(text)
+	v.Draft = d
+	return v
+}
+
+// answers is a checker that gives v, with the draft read as the CLI's
+// checker reads it.
+func answers(v EditVerdict) EditChecker {
+	return func(_ context.Context, path string, text []byte, _ bool) EditVerdict {
+		v.Draft = DescribeEditDraft(path, text, jsonText)
+		return v
+	}
+}
+
+func bootCheck(text []byte) EditVerdict {
 	cfg, err := LoadConfigBytes(text)
 	if err == nil {
 		cfg.lic = ResolveLicense("", cfg.License)
@@ -496,9 +514,7 @@ func TestEditCheckRunsTheHostChecks(t *testing.T) {
 
 	// A file the rows cannot read is a problem when the checker saw none:
 	// it reads only what a boot reads.
-	ed.checker = func(context.Context, string, []byte, bool) EditVerdict {
-		return EditVerdict{OK: true, Summary: "2 listeners"}
-	}
+	ed.checker = answers(EditVerdict{OK: true, Summary: "2 listeners"})
 	unreadable := strings.Replace(twoLanes, ca, missing, 1)
 	got = ed.check(context.Background(), []byte(unreadable))
 	if got.Summary != "" {
@@ -671,7 +687,7 @@ func TestConfigEditorOption(t *testing.T) {
 	if cfg.editListen != "" {
 		t.Errorf("editListen = %q without the option, want off", cfg.editListen)
 	}
-	cfg, _, err = SetupWith(path, LoadConfig, nil, WithConfigEditor(EditListenDefault, jsonText, testChecker))
+	cfg, _, err = SetupWith(path, LoadConfig, nil, WithConfigEditor(EditListenDefault, testChecker))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -712,7 +728,7 @@ func TestConfigEditorRefusesAPlaneBeforeTheHandshake(t *testing.T) {
 	t.Setenv(ControlPlaneURLEnv, srv.URL)
 	path := writeConfig(t, reloadBase)
 	_, _, err := SetupWith(path, LoadConfig, nil, WithControlPlaneToken("hsc_x"), WithoutBootRetry(),
-		WithConfigEditor(EditListenDefault, jsonText, testChecker))
+		WithConfigEditor(EditListenDefault, testChecker))
 	if err == nil || !strings.Contains(err.Error(), "the config edit page needs a sidecar that runs its config file without a control plane") {
 		t.Fatalf("err = %v, want the refusal", err)
 	}
@@ -971,7 +987,7 @@ func TestEditCheckTakesWhatTheBootTakes(t *testing.T) {
 		t.Errorf("an x509 credential file that is not there: CheckHost = %v, want nil", err)
 	}
 	ed, _, _, _ := testEditServer(t, reloadBase)
-	ed.checker = func(context.Context, string, []byte, bool) EditVerdict { return EditVerdict{OK: true} }
+	ed.checker = answers(EditVerdict{OK: true})
 	got := ed.check(context.Background(), []byte(text))
 	if got.Problem != nil {
 		t.Errorf("an x509 credential file that is not there: problem = %+v, want none", got.Problem)
@@ -987,13 +1003,35 @@ func TestEditCheckTakesWhatTheBootTakes(t *testing.T) {
 	}
 }
 
+// The page's own refusal wins over the checker's verdict, and this process
+// reads nothing from the draft but what the checker gives it.
+func TestEditCheckTakesTheDraftFromTheChecker(t *testing.T) {
+	ed, _, _, _ := testEditServer(t, reloadBase)
+	ed.checker = func(context.Context, string, []byte, bool) EditVerdict {
+		return EditVerdict{OK: true, Summary: "1 listener", Draft: &EditDraft{
+			Refusal: &editProblem{Message: "control_plane_url: refused here", Line: 3},
+			TLS:     []editTLSFile{{Field: "trust.ca_file", Path: "/no/such/ca.pem"}},
+		}}
+	}
+	got := ed.check(context.Background(), []byte("not a config at all"))
+	if got.Problem == nil || got.Problem.Message != "control_plane_url: refused here" || got.Problem.Line != 3 {
+		t.Errorf("problem = %+v, want the refusal", got.Problem)
+	}
+	if !got.RanHost || len(got.TLS) != 1 || got.TLS[0].OK || got.Summary != "" {
+		t.Errorf("check = %+v, want the checker's row read here and no summary", got)
+	}
+	// No draft: the text did not parse, so no host rows.
+	ed.checker = func(context.Context, string, []byte, bool) EditVerdict { return EditVerdict{Problem: "bad"} }
+	if got := ed.check(context.Background(), []byte(reloadBase)); got.RanHost || len(got.TLS) != 0 {
+		t.Errorf("check = %+v, want no host rows", got)
+	}
+}
+
 // The checker's refusal is the page's: Save is refused, nothing is
 // written, and the line the checker names is marked.
 func TestEditCheckRefusesWhatTheCheckerRefuses(t *testing.T) {
 	ed, path, token, _ := testEditServer(t, reloadBase)
-	ed.checker = func(context.Context, string, []byte, bool) EditVerdict {
-		return EditVerdict{Problem: `appdb: listen "127.0.0.1:99999": invalid port`, Line: 4}
-	}
+	ed.checker = answers(EditVerdict{Problem: `appdb: listen "127.0.0.1:99999": invalid port`, Line: 4})
 	text := editJSON(t, reloadBase, `"listen": "127.0.0.1:0"`, `"listen": "127.0.0.1:99999"`)
 	got := ed.check(context.Background(), []byte(text))
 	if got.Problem == nil || got.Problem.Message != `appdb: listen "127.0.0.1:99999": invalid port` || got.Problem.Line != 4 {
@@ -1086,16 +1124,14 @@ func TestKeyLine(t *testing.T) {
 
 // A start with the page and no parser is refused: the page could check
 // nothing.
-func TestConfigEditorNeedsAParser(t *testing.T) {
+func TestConfigEditorNeedsACheck(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.json")
 	if err := os.WriteFile(path, []byte(reloadBase), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, opt := range []Option{WithConfigEditor(EditListenDefault, nil, testChecker), WithConfigEditor(EditListenDefault, jsonText, nil)} {
-		_, _, err := SetupWith(path, LoadConfig, nil, opt)
-		if err == nil || !strings.Contains(err.Error(), "no config parser or no check") {
-			t.Fatalf("err = %v, want the refusal", err)
-		}
+	_, _, err := SetupWith(path, LoadConfig, nil, WithConfigEditor(EditListenDefault, nil))
+	if err == nil || !strings.Contains(err.Error(), "no check") {
+		t.Fatalf("err = %v, want the refusal", err)
 	}
 }
 

@@ -44,7 +44,7 @@ func TestAPipeAsATLSFileIsRefusedAtOnce(t *testing.T) {
 	text := editJSON(t, reloadBase, `"upstream": "h:5432",`, `"upstream": "h:5432", "upstream_tls": {"ca_file": "`+fifo+`"},`)
 	ed, path, token, _ := testEditServer(t, reloadBase)
 	// The rows, whatever the checker says: it runs in a process of its own.
-	ed.checker = func(context.Context, string, []byte, bool) EditVerdict { return EditVerdict{OK: true} }
+	ed.checker = answers(EditVerdict{OK: true})
 	before := readFile(t, path)
 
 	done := make(chan editCheck, 1)

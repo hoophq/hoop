@@ -78,14 +78,10 @@ var editPage []byte
 // and which license applies, and the page checks a text as this process
 // would start without one.
 //
-// parse checks a text as the loader checks the file: the config edit page
-// needs no temporary file, so a read-only root file system with a read-only
-// config folder still gets the check, the diff and the download.
-//
 // check is the boot's check of a text, run where it cannot harm the process
-// that serves traffic (EditChecker).
-func WithConfigEditor(listen string, parse BytesLoader, check EditChecker) Option {
-	return func(o *setupOptions) { o.editListen, o.editParse, o.editCheck = listen, parse, check }
+// that serves traffic (EditChecker). This process never parses a draft.
+func WithConfigEditor(listen string, check EditChecker) Option {
+	return func(o *setupOptions) { o.editListen, o.editCheck = listen, check }
 }
 
 // EditChecker checks text, the next content of the config file at path, as
@@ -95,6 +91,10 @@ func WithConfigEditor(listen string, parse BytesLoader, check EditChecker) Optio
 // builds what a boot builds, which can take any memory, never return or
 // replace process-wide state, so it must run in a process that serves no
 // traffic.
+//
+// The checker also reads the draft for the page (DescribeEditDraft). A draft
+// the page refuses is not checked: a control_plane_url would hand the draft
+// to that plane. The checker answers the refusal as its problem.
 type EditChecker func(ctx context.Context, path string, text []byte, reviewer bool) EditVerdict
 
 // EditVerdict is an EditChecker's answer. Its zero value is not a pass.
@@ -106,6 +106,37 @@ type EditVerdict struct {
 	// line, 0 for none.
 	Problem string
 	Line    int
+	// Draft is DescribeEditDraft's answer, nil for a text that does not
+	// parse.
+	Draft *EditDraft
+}
+
+// EditDraft is what the config edit page needs from a draft that parses:
+// the key it refuses, and the files and upstreams of its host rows.
+type EditDraft struct {
+	Refusal   *editProblem   `json:"refusal,omitempty"`
+	TLS       []editTLSFile  `json:"tls"`
+	Upstreams []editUpstream `json:"upstreams"`
+}
+
+// DescribeEditDraft parses text, the next content of the config file at
+// path, with parse, and returns what the page needs from it, nil for a text
+// that does not parse. The parse is a boot's, which can take any memory (a
+// pasted log of repeated keys): call it where that cannot harm traffic.
+// parse needs no temporary file, so a read-only root file system still
+// gets the check, the diff and the download.
+func DescribeEditDraft(path string, text []byte, parse BytesLoader) *EditDraft {
+	// Paths in the file resolve against the process's working directory,
+	// not the file's folder, so the text checks as the file would.
+	doc, err := parse(path, text)
+	if err != nil {
+		return nil
+	}
+	d := &EditDraft{TLS: editTLSFiles(doc), Upstreams: editUpstreams(doc)}
+	if ke := pageRefusal(doc); ke != nil {
+		d.Refusal = &editProblem{Message: ke.msg, Line: topKeyLine(text, ke.key)}
+	}
+	return d
 }
 
 // checkEditable is that refusal. It runs before the handshake, so a start it
@@ -158,8 +189,6 @@ type editServer struct {
 	// cookie is the cookie's name: editCookie and the port.
 	cookie string
 
-	// parse checks a text: WithConfigEditor's BytesLoader.
-	parse BytesLoader
 	// checker is WithConfigEditor's EditChecker.
 	checker EditChecker
 
@@ -181,7 +210,6 @@ func newEditServer(cfg *Config, rl *reloader, log *slog.Logger) *editServer {
 		hostTimeout: editHostTimeout,
 		write:       writeFileAtomic,
 		cookie:      editCookie,
-		parse:       cfg.editParse,
 		checker:     cfg.editCheck,
 	}
 }
@@ -499,45 +527,34 @@ func (s *editServer) checkRoute(w http.ResponseWriter, r *http.Request) {
 // The check is the boot's, in a process that serves no traffic (the
 // EditChecker): it builds what a boot builds from the text, which can take
 // any memory or time (a certificate that is a named pipe, a pasted log) and
-// replace state the live listeners read (a codec plug-in's analyzer). This
-// process only parses the text, for the refusals of this page and the rows
-// of the host checks.
+// replace state the live listeners read (a codec plug-in's analyzer). That
+// process also parses the text for the refusals of this page and the rows
+// of the host checks, so this one never parses a draft.
 //
 // An unreadable TLS file is a problem, so Save stays off. An unreachable
 // upstream is only reported: a backend down for a minute must not block a
 // rule edit.
 func (s *editServer) check(ctx context.Context, text []byte) editCheck {
 	out := editCheck{TLS: []editTLSFile{}, Upstreams: []editUpstream{}}
-	// Paths in the file resolve against the process's working directory,
-	// not the file's folder, so the text checks as the file would.
-	doc, err := s.parse(s.path, text)
-	if err != nil {
-		doc = nil
-	}
-	if doc != nil {
-		if ke := pageRefusal(doc); ke != nil {
-			out.Problem = &editProblem{Message: ke.msg, Line: topKeyLine(text, ke.key)}
+	v := s.checker(ctx, s.path, text, s.cfg.localReviewer != nil)
+	d := v.Draft
+	switch {
+	case d != nil && d.Refusal != nil:
+		out.Problem = &editProblem{Message: d.Refusal.Message, Line: d.Refusal.Line}
+	case v.OK:
+		out.Summary = v.Summary
+	default:
+		msg := v.Problem
+		if msg == "" {
+			msg = "the check gave no answer"
 		}
+		out.Problem = &editProblem{Message: msg, Line: v.Line}
 	}
-	// A refused text is not checked: a control_plane_url would make the
-	// check hand the draft to that plane.
-	if out.Problem == nil {
-		v := s.checker(ctx, s.path, text, s.cfg.localReviewer != nil)
-		if v.OK {
-			out.Summary = v.Summary
-		} else {
-			msg := v.Problem
-			if msg == "" {
-				msg = "the check gave no answer"
-			}
-			out.Problem = &editProblem{Message: msg, Line: v.Line}
-		}
-	}
-	if doc == nil {
+	if d == nil {
 		return out
 	}
 	out.RanHost = true
-	out.TLS, out.Upstreams = s.hostChecks(ctx, doc)
+	out.TLS, out.Upstreams = s.hostChecks(ctx, d)
 	if out.Problem == nil {
 		for _, f := range out.TLS {
 			if f.OK || f.Later {
@@ -582,14 +599,14 @@ func pageRefusal(doc *Config) *editKeyError {
 	return nil
 }
 
-// hostChecks reads every TLS file and dials every upstream doc names, the
+// hostChecks reads every TLS file and dials every upstream d names, the
 // dials in parallel and each bounded by hostTimeout.
-func (s *editServer) hostChecks(ctx context.Context, doc *Config) ([]editTLSFile, []editUpstream) {
-	files := editTLSFiles(doc)
+func (s *editServer) hostChecks(ctx context.Context, d *EditDraft) ([]editTLSFile, []editUpstream) {
+	files := append([]editTLSFile{}, d.TLS...)
 	for i := range files {
 		files[i].OK, files[i].Error = fileReadable(files[i].Path)
 	}
-	ups := editUpstreams(doc)
+	ups := append([]editUpstream{}, d.Upstreams...)
 	dctx, cancel := context.WithTimeout(ctx, s.hostTimeout)
 	defer cancel()
 	var wg sync.WaitGroup

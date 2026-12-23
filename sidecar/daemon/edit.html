@@ -520,12 +520,14 @@ async function runCheck() {
     if (seq !== checking) return;
     throw e;
   }
+  // An older check's answer says nothing of the text, nor of a newer
+  // check that failed.
+  if (seq !== checking) return;
   if (!res.ours) throw new Error('no answer');
   if (lost === 'check' || lost === 'load') {
     lost = null;
     $('result').hidden = true;
   }
-  if (seq !== checking) return;
   // A check that did not answer 200 is not a verdict on the text: it is a
   // problem, and Save stays off.
   check = res.status === 200 ? res.body : {

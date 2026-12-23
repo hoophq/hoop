@@ -84,9 +84,9 @@ func TestKeepOwnerRefusesAnOwnerItCannotGive(t *testing.T) {
 }
 
 // A file the sidecar owns keeps its owner, and the process's group when the
-// old group has no right others lack: docker run -u 1000 runs in group 0,
-// and cannot give the file group 1000 back. A group with more rights than
-// others is not handed to another group.
+// old group has the same rights as others: docker run -u 1000 runs in group
+// 0, and cannot give the file group 1000 back. A group with other rights
+// than others (more, or fewer as in 0604) is not handed to another group.
 func TestKeepOwnerLetsAGroupGoWhenItGrantsNothingMore(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can give any group")
@@ -104,7 +104,7 @@ func TestKeepOwnerLetsAGroupGoWhenItGrantsNothingMore(t *testing.T) {
 	for _, c := range []struct {
 		mode os.FileMode
 		ok   bool
-	}{{0o644, true}, {0o600, true}, {0o664, false}, {0o640, false}, {0o604, true}} {
+	}{{0o644, true}, {0o600, true}, {0o666, true}, {0o664, false}, {0o640, false}, {0o604, false}, {0o602, false}} {
 		old := fakeInfo{FileInfo: st, sys: &syscall.Stat_t{Uid: mine.Uid, Gid: 4242424}, mode: c.mode}
 		err := keepOwner(tmp, old)
 		if c.ok && err != nil {

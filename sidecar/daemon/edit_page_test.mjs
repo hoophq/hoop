@@ -306,6 +306,18 @@ test('an edit stops the check in flight, and its end is no error', async () => {
   assert.equal(p.ids.save.disabled, false, 'the newer check counts');
 });
 
+test('an older check that answers late does not hide a newer check that failed', async () => {
+  const p = await page({});
+  let n = 0;
+  p.routes['POST /api/check'] = () => (++n === 1 ? { status: 200, body: VALID, delay: 120 } : 'network');
+  await p.edit();
+  await p.edit();
+  assert.equal(p.title(), 'The sidecar does not answer.');
+  await sleep(150);
+  assert.equal(p.title(), 'The sidecar does not answer.', 'the late answer cleared the failure');
+  assert.equal(p.ids.save.disabled, true);
+});
+
 test('a token the sidecar refuses ends the page', async () => {
   const p = await page({ 'PUT /api/file': { status: 401, body: { error: 'missing or wrong token' } } });
   await p.edit();
