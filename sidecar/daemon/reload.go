@@ -271,6 +271,11 @@ type reloader struct {
 	// took on. The heartbeat reports it, never a newer read of the disk, so
 	// the plane never shows, or adopts, a file this process did not apply.
 	runningFile json.RawMessage
+	// reportNow asks the heartbeat for a check-in now, after runningFile
+	// moved. When an admin moves the configuration to the control plane,
+	// the plane copies the last report: a report that waits for the next
+	// heartbeat leaves out a rule that already runs.
+	reportNow chan struct{}
 	// configPath and load re-read the config file: a standalone process
 	// on every change, a plane-owned one when the plane hands ownership to
 	// the file mid-run. An empty path means no file was given.
@@ -329,6 +334,7 @@ func newReloader(cfg *Config, lanes []lane, servers map[string]ruleSwapper,
 		prevLanes[ln.name] = ln
 	}
 	r := &reloader{
+		reportNow:         make(chan struct{}, 1),
 		baseline:          baseline,
 		listeners:         listeners,
 		piiRaw:            cfg.PII,
@@ -938,6 +944,9 @@ func (r *reloader) adoptLoaded(log *slog.Logger, local *Config, planeLicense str
 	if out == reloadApplied || out == reloadUnchanged {
 		local.License = planeLicense
 		if report, rerr := localReport(local); rerr == nil {
+			if !bytes.Equal(report, r.runningFile) {
+				r.askReport()
+			}
 			r.runningFile = report
 		}
 	}
@@ -952,6 +961,15 @@ func (r *reloader) adoptLoaded(log *slog.Logger, local *Config, planeLicense str
 		return r.keep(reloadRestart, msg)
 	}
 	return out
+}
+
+// askReport asks the heartbeat for a check-in now. It never blocks: one
+// pending ask covers every edit made before the check-in reads runningFile.
+func (r *reloader) askReport() {
+	select {
+	case r.reportNow <- struct{}{}:
+	default:
+	}
 }
 
 // runDoc is the document a disk-mode process runs from the file: the plane's

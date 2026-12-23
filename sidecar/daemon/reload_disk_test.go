@@ -227,6 +227,65 @@ func TestADiskModeTopologyEditIsReportedOnTheNextHeartbeat(t *testing.T) {
 	}
 }
 
+// A file edit that runs is reported at once, not on the next heartbeat. When
+// an admin moves the configuration to the control plane, the plane copies the
+// last report, so a late report drops a rule this process already runs.
+func TestAFileEditThatRunsIsReportedAtOnce(t *testing.T) {
+	rl, path, buf := testDiskReloader(t, reloadBase, diskAnswerFree)
+	var mu sync.Mutex
+	var reports []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req handshakeRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		reports = append(reports, string(req.LocalConfiguration))
+		mu.Unlock()
+		_, _ = w.Write([]byte(diskAnswerFree))
+	}))
+	defer srv.Close()
+	// The interval is far beyond the test: every check-in it sees was asked.
+	cp := &controlPlane{url: srv.URL, cred: tokenCredential("hsc_x"), every: time.Hour}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); cp.heartbeat(ctx, slog.New(slog.DiscardHandler), rl) }()
+	defer func() { cancel(); <-done }()
+	count := func() (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(reports) == 0 {
+			return 0, ""
+		}
+		return len(reports), reports[len(reports)-1]
+	}
+
+	// The watcher holds mu around a tick, as here.
+	tick := func() {
+		rl.mu.Lock()
+		defer rl.mu.Unlock()
+		pollWith(rl, buf)
+	}
+	editFile(t, path, editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`))
+	tick()
+	if gen := rl.view.Load().gen; gen != 1 {
+		t.Fatalf("generation = %d, want 1", gen)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for n, _ := count(); n == 0 && time.Now().Before(deadline); n, _ = count() {
+		time.Sleep(5 * time.Millisecond)
+	}
+	n, last := count()
+	if n != 1 || !strings.Contains(last, "truncate") {
+		t.Fatalf("check-ins after the edit = %d, last report %s; want one with the new rule", n, last)
+	}
+
+	// A tick that finds the file untouched asks for nothing.
+	tick()
+	time.Sleep(50 * time.Millisecond)
+	if n, _ := count(); n != 1 {
+		t.Errorf("check-ins = %d after an untouched tick, want 1", n)
+	}
+}
+
 // SIGHUP re-reads the file at once, even when its bytes did not move.
 func TestSIGHUPRereadsTheFileInDiskMode(t *testing.T) {
 	rl, _, buf := testDiskReloader(t, reloadBase, diskAnswerFree)

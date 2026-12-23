@@ -1076,7 +1076,8 @@ func runningFileReport(rl *reloader) json.RawMessage {
 }
 
 // heartbeat re-runs the handshake until ctx ends. It keeps the gateway's
-// last-seen fresh and notices a config edited in the UI.
+// last-seen fresh and notices a config edited in the UI. It also runs at once
+// when the reloader asks, after the file document this process runs moved.
 //
 // Failures degrade and never stop the process: the lanes keep serving the
 // last good config, because killing a data-path proxy over a lost phone line
@@ -1097,6 +1098,7 @@ func (cp *controlPlane) heartbeat(ctx context.Context, log *slog.Logger, rl *rel
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-rl.reportNow:
 		}
 		t.Reset(jittered(every))
 		// What this sidecar did with the LAST document rides on this
