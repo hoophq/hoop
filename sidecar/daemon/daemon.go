@@ -1974,6 +1974,8 @@ func buildServer(
 			reason = "pgwire negotiates TLS in-band, so nothing in front can"
 		case p == inspect.ClickHouse:
 			reason = "serves ClickHouse TLS on connect"
+		case p == inspect.Redis:
+			reason = "serves RESP over TLS on connect, as the server's own tls-port does"
 		case p == inspect.HTTP:
 			reason = "serves h2 and http/1.1 via ALPN"
 		case p == inspect.MySQL && ln.auth != nil:

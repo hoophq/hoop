@@ -103,6 +103,7 @@ func TestDefaults(t *testing.T) {
 		"oracle":     "hoop-default",
 		"clickhouse": "hoop-default",
 		"mongodb":    "hoop-default",
+		"redis":      "hoop-default",
 		"http":       "hoop-default",
 	}
 	entities := []string{"EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD", "IBAN_CODE", "AWS_ACCESS_KEY", "JWT", "PRIVATE_KEY"}

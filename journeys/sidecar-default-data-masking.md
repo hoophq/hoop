@@ -41,7 +41,7 @@ one mask rule per sidecar, and a rule can name many types.
 
 | Protocol | Default | Why |
 |---|---|---|
-| Postgres, MySQL, SQL Server, Oracle, ClickHouse, MongoDB, HTTP | `hoop-default`, strategy `redact` | The agent sees `[REDACTED:CREDIT_CARD]`, so it knows what was there and can explain it. It also fails towards showing less. |
+| Postgres, MySQL, SQL Server, Oracle, ClickHouse, MongoDB, Redis and Valkey, HTTP | `hoop-default`, strategy `redact` | The agent sees `[REDACTED:CREDIT_CARD]`, so it knows what was there and can explain it. It also fails towards showing less. |
 | SSH | None, and no template. An admin writes an SSH mask rule (strategy `mask`) | SSH masking refuses an upload that holds a match and transfers over 64 MiB, closes the stream on a match with non-ASCII text, and can miss a value split across terminal reads. An admin opts in knowing that. |
 | gRPC, Spanner | None | They mask only through `grpc.descriptors`, which no default can supply. |
 | MCP, ICA | None | They do not mask. |

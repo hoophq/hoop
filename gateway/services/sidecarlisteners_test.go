@@ -7,7 +7,9 @@ import (
 
 	apivalidation "github.com/hoophq/hoop/gateway/api/validation"
 	"github.com/hoophq/hoop/gateway/models"
+	_ "github.com/hoophq/hoop/sidecar/codec/all"
 	"github.com/hoophq/hoop/sidecar/daemon"
+	"github.com/hoophq/hoop/sidecar/inspect"
 )
 
 func sidecarWith(name string, listeners ...daemon.ListenerConfig) *models.Sidecar {
@@ -107,7 +109,7 @@ func TestProjectListenersRendersTheMirror(t *testing.T) {
 }
 
 func TestProjectListenersRefusesAProtocolWithNoConnectionType(t *testing.T) {
-	for _, protocol := range []string{"redis", ""} {
+	for _, protocol := range []string{"cassandra", ""} {
 		got, err := ProjectListeners("org-1", sidecarWith("pay", daemon.ListenerConfig{Name: "appdb", Protocol: protocol}))
 		if err == nil || !strings.Contains(err.Error(), `no connection type for protocol "`+protocol+`"`) {
 			t.Errorf("protocol %q: want the no-connection-type error, got %v", protocol, err)
@@ -121,10 +123,20 @@ func TestProjectListenersRefusesAProtocolWithNoConnectionType(t *testing.T) {
 	// whole or not at all.
 	_, err := ProjectListeners("org-1", sidecarWith("pay",
 		daemon.ListenerConfig{Name: "ok", Protocol: "postgres"},
-		daemon.ListenerConfig{Name: "bad", Protocol: "redis"},
+		daemon.ListenerConfig{Name: "bad", Protocol: "cassandra"},
 	))
 	if err == nil {
 		t.Error("want the projection to fail on the second listener")
+	}
+}
+
+// Every protocol a sidecar can be served projects to a connection: a lane
+// the plane accepts and cannot mirror fails the whole sidecar's projection.
+func TestEveryServableProtocolHasAConnectionType(t *testing.T) {
+	for _, protocol := range daemon.ServableProtocols() {
+		if _, ok := listenerConnectionKind[inspect.Protocol(protocol)]; !ok {
+			t.Errorf("protocol %q has no entry in listenerConnectionKind", protocol)
+		}
 	}
 }
 

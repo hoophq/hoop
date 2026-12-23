@@ -27,6 +27,7 @@ the control plane and the web read it. The reason ships in each template's
 |---|---|---|
 | Postgres, MySQL, SQL Server, Oracle, ClickHouse | Block DROP and TRUNCATE | One statement erases a table and its data, with no undo. Apps rarely need either at run time. |
 | MongoDB | Block drops | A drop erases a collection or database with its indexes, with no undo. |
+| Redis, Valkey | Block FLUSHALL, FLUSHDB, DEBUG and SHUTDOWN | A flush erases every key in one command, with no undo. The other two stop the server. |
 | HTTP | Block DELETE | Removes data in one call. Most agents and apps only read and create. |
 | SSH | Block file removal | Removing a file over SFTP is permanent. Copying files rarely needs it. |
 | MCP | Block delete tools | An agent that calls one by mistake removes data no one asked it to remove. |

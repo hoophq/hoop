@@ -30,6 +30,7 @@ var probes = []struct {
 	{"mongodb", 27017},
 	{"oracle", 1521},
 	{"clickhouse", 8123},
+	{"redis", 6379},
 }
 
 // urlSchemes maps a DATABASE_URL scheme to the protocol and the port it
@@ -45,6 +46,11 @@ var urlSchemes = map[string]struct {
 	"mssql":      {"mssql", "1433"},
 	"mongodb":    {"mongodb", "27017"},
 	"clickhouse": {"clickhouse", "8123"},
+	// Valkey answers on the same port and its clients take both schemes.
+	"redis":   {"redis", "6379"},
+	"rediss":  {"redis", "6379"},
+	"valkey":  {"redis", "6379"},
+	"valkeys": {"redis", "6379"},
 }
 
 // found is one backend seen on this machine, and how it was seen, so the

@@ -814,15 +814,34 @@
       "title": "Block FLUSH / SHUTDOWN",
       "summary": "Blocks flush, debug, and shutdown commands",
       "description": "Redis: block flush, debug, and shutdown commands",
+      "why": "FLUSHALL and FLUSHDB erase every key in one command, with no undo. SHUTDOWN and DEBUG stop the server.",
       "protocols": [
         "redis"
       ],
       "purpose": "data_loss",
+      "default": true,
       "compliance": [
         "soc2",
         "hipaa",
         "pci_dss"
       ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-flush",
+            "type": "metadata",
+            "metadata": {
+              "redis.command": [
+                "FLUSHALL",
+                "FLUSHDB",
+                "DEBUG",
+                "SHUTDOWN"
+              ]
+            },
+            "message": "flushing or stopping the server is not allowed through the sidecar"
+          }
+        ]
+      },
       "agent": {
         "input": {
           "rules": [
@@ -856,6 +875,28 @@
         "soc2",
         "hipaa"
       ],
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-config-changes",
+            "type": "metadata",
+            "metadata": {
+              "redis.command": [
+                "CONFIG",
+                "ACL"
+              ],
+              "redis.subcommand": [
+                "SET",
+                "RESETSTAT",
+                "REWRITE",
+                "SETUSER",
+                "DELUSER"
+              ]
+            },
+            "message": "changing the server's configuration or users is not allowed through the sidecar"
+          }
+        ]
+      },
       "agent": {
         "input": {
           "rules": [
@@ -880,6 +921,16 @@
         "redis"
       ],
       "purpose": "downtime",
+      "sidecar": {
+        "rules": [
+          {
+            "name": "no-keys-star",
+            "type": "pattern_match",
+            "pattern_regex": "(?i)^\\s*KEYS\\s+\\*\\s*$",
+            "message": "KEYS * blocks the server while it walks every key; use SCAN"
+          }
+        ]
+      },
       "agent": {
         "input": {
           "rules": [

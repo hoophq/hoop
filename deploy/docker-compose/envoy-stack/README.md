@@ -107,6 +107,15 @@ both reach it; the demo checks masking, a native `ORA-01031` denial, and a
 new session after it, and exits non-zero if any check fails. Plaintext TNS on
 both legs: the codec does not inspect TCPS or native encryption.
 
+[`redis/`](redis/README.md) adds `redis:7.4` and `valkey/valkey:8`, each
+behind a `protocol: redis` listener, on Envoy `:6379` (host `:6390`) and
+`:6380` (host `:6391`), again with no rules of their own: one codec reads
+both servers. Envoy uses `tcp_proxy`, not `redis_proxy`, so each client keeps
+its own upstream connection. The client leg is plaintext; the relay verifies
+TLS to `redis` and reaches `valkey` in plaintext. The demo checks masking in
+RESP2 and RESP3, a `-NOPERM` denial, a transaction and a refused `MONITOR`,
+and exits non-zero if any check fails.
+
 [`clickhouse/`](clickhouse/README.md) puts one `clickhouse-server` behind
 four lanes, one per protocol it exposes: native on Envoy `:9000`
 (`protocol: clickhouse`), its MySQL emulation on `:9004` (`protocol:

@@ -19,6 +19,7 @@ const DEFAULT_PORTS = {
   oracle: 1521,
   mongodb: 27017,
   clickhouse: 9000,
+  redis: 6379,
   http: 8080,
   grpc: 50051,
 }

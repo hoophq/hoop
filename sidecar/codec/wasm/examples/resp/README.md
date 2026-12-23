@@ -5,6 +5,14 @@ each client command into one statement the lane's rules evaluate, each
 server reply into one audit record, renders a RESP error when a rule
 denies, masks bulk string values in replies, and lifts the AUTH password.
 
+The sidecar also has a built-in `protocol: redis` lane, which reads RESP3,
+pub/sub and Lua scripts and names reply values after their key or field.
+Use that lane in production. This plug-in is the Rust SDK example: it shows
+every capability a codec plug-in can declare, on a protocol small enough to
+read. Its statements differ from the built-in lane's: the metadata keys
+are `x-resp.*`, and `LPUSH`, `SADD` and the like are `update` here and
+`insert` there.
+
 | manifest | value |
 |---|---|
 | protocol | `x-resp` |

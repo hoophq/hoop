@@ -566,7 +566,7 @@ func TestDownstreamTLSIsRefusedWhereNothingTerminatesIt(t *testing.T) {
 	serverTLS, _ := relayCert(t)
 	base := proxy.Config{Listen: "127.0.0.1:0", Upstream: "127.0.0.1:1", DownstreamTLS: serverTLS}
 
-	for _, p := range []inspect.Protocol{inspect.HTTP, inspect.Postgres, inspect.ClickHouse} {
+	for _, p := range []inspect.Protocol{inspect.HTTP, inspect.Postgres, inspect.ClickHouse, inspect.Redis} {
 		cfg := base
 		cfg.Protocol = p
 		if _, err := proxy.NewServer(cfg); err != nil {

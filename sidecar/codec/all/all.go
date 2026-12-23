@@ -22,4 +22,5 @@ import (
 	_ "github.com/hoophq/hoop/sidecar/codec/mysql"
 	_ "github.com/hoophq/hoop/sidecar/codec/oracle"
 	_ "github.com/hoophq/hoop/sidecar/codec/postgres"
+	_ "github.com/hoophq/hoop/sidecar/codec/redis"
 )

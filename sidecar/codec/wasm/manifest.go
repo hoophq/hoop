@@ -82,7 +82,7 @@ var protocolNamePattern = regexp.MustCompile(`^x-[a-z0-9_-]+$`)
 // a custom binary linked in beyond these.
 var builtinProtocols = []inspect.Protocol{
 	inspect.Postgres, inspect.MSSQL, inspect.MySQL, inspect.ClickHouse,
-	inspect.MongoDB, inspect.Oracle, inspect.HTTP, inspect.GRPC,
+	inspect.MongoDB, inspect.Oracle, inspect.Redis, inspect.HTTP, inspect.GRPC,
 	inspect.Spanner, inspect.SSH,
 }
 

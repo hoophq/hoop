@@ -690,18 +690,18 @@ func TestPostEventsRefusesAnUnknownProtocolAndAppliesTheRest(t *testing.T) {
 	startEventsDB(t, eventsProtocolOrgID)
 	enableSessionEvents(t, eventsProtocolOrgID)
 	sc := seedEventsSidecar(t, eventsProtocolOrgID, "edge-proto")
-	redis := func(e *audit.Event) { e.Protocol = inspect.Protocol("redis") }
+	unknown := func(e *audit.Event) { e.Protocol = inspect.Protocol("cassandra") }
 
 	rec := postEvents(sc, eventsBody(t,
-		sessionEvent(1, "s-redis", 0, audit.KindSessionStart, redis),
+		sessionEvent(1, "s-unknown", 0, audit.KindSessionStart, unknown),
 		sessionEvent(1, "s-good", 0, audit.KindSessionStart, nil),
-		sessionEvent(2, "s-redis", 1, audit.KindStatement, redis),
+		sessionEvent(2, "s-unknown", 1, audit.KindStatement, unknown),
 		sessionEvent(2, "s-good", 1, audit.KindStatement, func(e *audit.Event) { e.Statement = "SELECT 1" }),
 	))
 	require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "redis")
+	assert.Contains(t, rec.Body.String(), "cassandra")
 
-	assert.Zero(t, countSessions(t, eventsProtocolOrgID, services.SidecarSessionID(sc.ID, "s-redis")))
+	assert.Zero(t, countSessions(t, eventsProtocolOrgID, services.SidecarSessionID(sc.ID, "s-unknown")))
 	goodID := services.SidecarSessionID(sc.ID, "s-good")
 	row := getSidecarSessionRow(t, eventsProtocolOrgID, goodID)
 	assert.Equal(t, "open", row.Status)

@@ -134,6 +134,7 @@ var protocolLabels = map[string]string{
 	"mysql":      "MySQL",
 	"oracle":     "Oracle",
 	"postgres":   "PostgreSQL",
+	"redis":      "Redis / Valkey",
 	"spanner":    "Cloud Spanner",
 	"ssh":        "SSH",
 }

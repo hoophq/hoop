@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
+	"strconv"
 	"testing"
 
 	_ "github.com/hoophq/hoop/sidecar/codec/all"
@@ -118,6 +119,7 @@ func TestOneDefaultPerProtocol(t *testing.T) {
 		"oracle":     "sql-block-destructive-ddl",
 		"clickhouse": "sql-block-destructive-ddl",
 		"mongodb":    "mongo-block-drop",
+		"redis":      "redis-block-flush",
 		"http":       "http-block-destructive-verbs",
 		"ssh":        "ssh-block-file-removal",
 		"mcp":        "mcp-block-delete-tools",
@@ -374,5 +376,89 @@ func TestEveryProtocolDeniesASample(t *testing.T) {
 				t.Errorf("template %q denies on %s but does not list it", tpl.ID, p)
 			}
 		}
+	}
+}
+
+// redisStatements decodes one client command with the real codec, so a
+// template is judged against the statements a lane would hand it: the
+// metadata keys, the text, and the extra statements a script contributes.
+func redisStatements(t *testing.T, args ...string) []inspect.Statement {
+	t.Helper()
+	insp, err := inspect.New(inspect.Redis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := []byte("*" + strconv.Itoa(len(args)) + "\r\n")
+	for _, arg := range args {
+		wire = append(wire, "$"+strconv.Itoa(len(arg))+"\r\n"+arg+"\r\n"...)
+	}
+	stmts, err := insp.Inspect(inspect.FromClient, wire)
+	if err != nil {
+		t.Fatalf("%v: %v", args, err)
+	}
+	return stmts
+}
+
+// TestRedisTemplatesDenyRealCommands holds the three redis templates to the
+// commands they name, spelled the ways a client spells them, and to the
+// commands beside those that must still run.
+func TestRedisTemplatesDenyRealCommands(t *testing.T) {
+	cases := map[string][]struct {
+		args []string
+		deny bool
+	}{
+		"redis-block-flush": {
+			{[]string{"FLUSHALL"}, true},
+			{[]string{"flushdb", "ASYNC"}, true},
+			{[]string{"DEBUG", "SLEEP", "0"}, true},
+			{[]string{"SHUTDOWN", "NOSAVE"}, true},
+			// The same command from inside a script is the same command.
+			{[]string{"EVAL", "return redis.call('FLUSHALL')", "0"}, true},
+			{[]string{"GET", "flushall"}, false},
+			{[]string{"DEL", "k"}, false},
+		},
+		"redis-block-config": {
+			{[]string{"CONFIG", "SET", "maxmemory", "1gb"}, true},
+			{[]string{"config", "rewrite"}, true},
+			{[]string{"ACL", "SETUSER", "bob", "on"}, true},
+			{[]string{"ACL", "DELUSER", "bob"}, true},
+			{[]string{"CONFIG", "GET", "maxmemory"}, false},
+			{[]string{"ACL", "WHOAMI"}, false},
+			{[]string{"SET", "config", "x"}, false},
+		},
+		"redis-block-keys-scan-all": {
+			{[]string{"KEYS", "*"}, true},
+			{[]string{"keys", "*"}, true},
+			{[]string{"KEYS", "user:*"}, false},
+			{[]string{"SCAN", "0"}, false},
+		},
+	}
+	seen := 0
+	for _, tpl := range load(t).Templates {
+		want, ok := cases[tpl.ID]
+		if !ok {
+			continue
+		}
+		seen++
+		if tpl.Sidecar == nil {
+			t.Errorf("template %q has no sidecar half; a redis lane would be bound an empty rule", tpl.ID)
+			continue
+		}
+		rules, err := policy.NewRules(tpl.Sidecar.Rules)
+		if err != nil {
+			t.Fatalf("%s: %v", tpl.ID, err)
+		}
+		for _, tc := range want {
+			denied := false
+			for _, stmt := range redisStatements(t, tc.args...) {
+				denied = denied || rules.Evaluate(stmt).Denied
+			}
+			if denied != tc.deny {
+				t.Errorf("%s on %q: denied = %v, want %v", tpl.ID, tc.args, denied, tc.deny)
+			}
+		}
+	}
+	if seen != len(cases) {
+		t.Errorf("found %d of the %d redis templates", seen, len(cases))
 	}
 }

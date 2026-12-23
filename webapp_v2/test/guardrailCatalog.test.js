@@ -101,7 +101,7 @@ describe('guardrail catalog', () => {
   })
 
   it('binds a template to Resource Roles with its agent half', () => {
-    const t = findTemplate('redis-block-flush')
+    const t = findTemplate('ddb-block-table-delete')
     const body = templatePayload(t, { connectionIds: ['c1'] })
     expect(body.connection_ids).toEqual(['c1'])
     expect(body.input).toEqual(t.agent.input)

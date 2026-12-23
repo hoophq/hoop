@@ -141,7 +141,7 @@ func TestEveryDenyFrameCarriesTheDetail(t *testing.T) {
 func TestAnEmptyDetailKeepsEveryFrame(t *testing.T) {
 	w := proxy.ProtocolDenyWriter{}
 	for _, proto := range []inspect.Protocol{
-		inspect.Postgres, inspect.MySQL, inspect.MSSQL, inspect.HTTP, inspect.ClickHouse,
+		inspect.Postgres, inspect.MySQL, inspect.MSSQL, inspect.HTTP, inspect.ClickHouse, inspect.Redis,
 	} {
 		if !bytes.Equal(w.DenyStatement(denyStatement(proto), "x", "", nil), w.Deny(proto, inspect.FromClient, "x")) {
 			t.Errorf("%s: the frame changed", proto)

@@ -137,6 +137,7 @@ var listenerConnectionKind = map[inspect.Protocol]struct{ typ, subtype string }{
 	inspect.SSH:        {"application", string(proto.ConnectionTypeSSH)},
 	inspect.HTTP:       {"httpproxy", string(proto.ConnectionTypeHttpProxy)},
 	inspect.ClickHouse: {"custom", string(inspect.ClickHouse)},
+	inspect.Redis:      {"custom", string(inspect.Redis)},
 	inspect.GRPC:       {"custom", string(inspect.GRPC)},
 	inspect.Spanner:    {"custom", string(inspect.Spanner)},
 	inspect.ICA:        {"custom", string(inspect.ICA)},

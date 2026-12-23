@@ -83,7 +83,8 @@ var keyEnv = map[string]string{"anthropic": "ANTHROPIC_API_KEY", "openai": "OPEN
 var defaultUpstream = map[string]string{
 	"postgres": "127.0.0.1:5432", "mysql": "127.0.0.1:3306", "mssql": "127.0.0.1:1433",
 	"oracle": "127.0.0.1:1521", "mongodb": "127.0.0.1:27017", "clickhouse": "127.0.0.1:8123",
-	"http": "127.0.0.1:8080", "grpc": "127.0.0.1:50051", "spanner": "spanner.googleapis.com:443",
+	"redis": "127.0.0.1:6379",
+	"http":  "127.0.0.1:8080", "grpc": "127.0.0.1:50051", "spanner": "spanner.googleapis.com:443",
 	"mcp": "http://127.0.0.1:8000/mcp",
 }
 

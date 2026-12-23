@@ -1,0 +1,168 @@
+# Overlay: a Redis lane and a Valkey lane beside the postgres and HTTP ones.
+#
+#   docker compose -f docker-compose.yml -f redis/docker-compose.redis.yml up -d --wait
+#
+# Run it from the envoy-stack directory, after ./run.sh has minted the certs
+# and built the sidecar image at least once. ./redis/demo-redis.sh walks it.
+#
+#   redisclient ──plaintext──> envoy :6379 ──tcp──> hoop-inspect :16379 ──TLS──> redis
+#    redis-cli                 tcp_proxy            redis codec                  redis:7.4
+#
+#   redisclient ──plaintext──> envoy :6380 ──tcp──> hoop-inspect :16380 ──tcp──> valkey
+#    redis-cli                 tcp_proxy            redis codec                  valkey:8
+#
+# What it adds:
+#
+#   redis         redis:7.4, TLS only, standalone
+#   valkey        valkey/valkey:8, plaintext, standalone
+#   redisseed     one-shot: writes the same fixture to both servers, directly
+#   redisclient   the official redis-cli
+#   envoy :6379   tcp_proxy to the sidecar's "cache" lane; :6390 on the host
+#   envoy :6380   tcp_proxy to the sidecar's "kv" lane;    :6391 on the host
+#
+# What does not change: the appdb and httpbin lanes, the policy budget (both
+# lanes inherit the process's one guardrail and one mask rule), the audit
+# trail, OPA, and both existing Envoy listeners.
+#
+# TLS follows the same inspection boundary as the postgres lane: plaintext on
+# the client-facing demo leg, verified TLS from hoop-inspect to redis. Redis
+# TLS is TLS on connect, so the relay changes nothing in-band. The valkey leg
+# is plaintext, to show a lane without upstream_tls beside one with it.
+
+services:
+  rediscerts:
+    image: alpine:3.20
+    networks: [inspect]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        apk add --no-cache openssl >/dev/null
+        if [ ! -f /certs/ca.crt ]; then
+          openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
+            -keyout /certs/ca.key -out /certs/ca.crt \
+            -subj "/CN=hoop-redis-demo-ca" >/dev/null 2>&1
+          openssl req -new -newkey rsa:2048 -nodes \
+            -keyout /certs/server.key -out /certs/server.csr \
+            -subj "/CN=redis" >/dev/null 2>&1
+          printf 'subjectAltName=DNS:redis\nextendedKeyUsage=serverAuth\n' >/certs/server.ext
+          openssl x509 -req -days 365 -in /certs/server.csr \
+            -CA /certs/ca.crt -CAkey /certs/ca.key -CAcreateserial \
+            -extfile /certs/server.ext -out /certs/server.crt >/dev/null 2>&1
+        fi
+        # The redis image starts as root and drops to the redis uid (999)
+        # before it reads the key.
+        chown 999:999 /certs/server.key
+        chmod 600 /certs/server.key
+        chmod 644 /certs/ca.crt /certs/server.crt
+    volumes:
+      - redis-certs:/certs
+
+  # redis:7.4, deliberately. 7.2 is the last BSD-licensed line and the one
+  # Valkey forked from; 7.4 is the first line under RSALv2/SSPL. With
+  # valkey:8 beside it, the one codec is shown on both sides of the fork.
+  #
+  # TLS only: --port 0 closes the plaintext port, so a relay that did not
+  # negotiate TLS could not reach this server at all. --tls-auth-clients no,
+  # because the relay verifies the server and sends no client certificate.
+  redis:
+    image: redis:7.4
+    attach: false
+    networks: [inspect]
+    command:
+      - redis-server
+      - --port
+      - "0"
+      - --tls-port
+      - "6379"
+      - --tls-cert-file
+      - /etc/redis/certs/server.crt
+      - --tls-key-file
+      - /etc/redis/certs/server.key
+      - --tls-ca-cert-file
+      - /etc/redis/certs/ca.crt
+      - --tls-auth-clients
+      - "no"
+      - --requirepass
+      - apppass
+    volumes:
+      - redis-certs:/etc/redis/certs:ro
+    depends_on:
+      rediscerts: { condition: service_completed_successfully }
+    healthcheck:
+      # -h redis, not 127.0.0.1: the certificate names DNS:redis only. grep,
+      # because redis-cli exits 0 when the server answers with an error.
+      test: ["CMD-SHELL", "redis-cli -h redis --tls --cacert /etc/redis/certs/ca.crt --no-auth-warning -a apppass ping | grep -q PONG"]
+      interval: "3s"
+      timeout: "10s"
+      retries: 30
+      start_period: "5s"
+
+  valkey:
+    image: valkey/valkey:8
+    attach: false
+    networks: [inspect]
+    command:
+      - valkey-server
+      - --requirepass
+      - apppass
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli --no-auth-warning -a apppass ping | grep -q PONG"]
+      interval: "3s"
+      timeout: "10s"
+      retries: 30
+      start_period: "5s"
+
+  # Neither image has an init directory, so a one-shot service loads the
+  # fixture. It writes to both servers DIRECTLY, not through the relay: the
+  # fixture holds the email addresses the lanes mask, and a write through a
+  # lane would put them in the audit trail.
+  redisseed:
+    image: redis:7.4
+    networks: [inspect]
+    entrypoint: ["bash", "/seed.sh"]
+    volumes:
+      - ./redis/seed.sh:/seed.sh:ro
+      - redis-certs:/certs:ro
+    depends_on:
+      redis: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+
+  # The official CLI, for both lanes: redis-cli speaks RESP2 by default and
+  # RESP3 with -3, and Valkey answers it unchanged. The CA is mounted only so
+  # the demo can read redis directly and compare with what the lane returned.
+  redisclient:
+    image: redis:7.4
+    networks: [inspect]
+    entrypoint: ["sleep", "infinity"]
+    volumes:
+      - redis-certs:/certs:ro
+    depends_on:
+      redisseed: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD-SHELL", "command -v redis-cli"]
+      interval: "3s"
+      timeout: "10s"
+      retries: 20
+      start_period: "5s"
+
+  hoop-inspect:
+    volumes:
+      - ./redis/config-redis.yaml:/etc/hoop-inspect/config.yaml:ro
+      - ./upstream/certs/server.crt:/etc/hoop-inspect/certs/appdb.crt:ro
+      - redis-certs:/etc/hoop-inspect/redis-certs:ro
+    depends_on:
+      redis: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+
+  envoy:
+    volumes:
+      - ./redis/envoy-redis.yaml:/etc/envoy/envoy.yaml:ro
+      - ./envoy/certs:/etc/envoy/certs:ro
+    ports:
+      # 6390 and 6391 on the host, because a developer laptop usually already
+      # has something on 6379 and 6380.
+      - "6390:6379"   # TCP lane -> hoop-inspect (redis codec) -> redis
+      - "6391:6380"   # TCP lane -> hoop-inspect (redis codec) -> valkey
+
+volumes:
+  redis-certs:
