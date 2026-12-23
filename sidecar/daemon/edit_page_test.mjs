@@ -316,6 +316,22 @@ test('a token the sidecar refuses ends the page', async () => {
   assert.equal(p.ids.text.readOnly, true);
 });
 
+test('a file with mixed line ends keeps the end of each line not edited', async () => {
+  const mixed = { ...FILE, text: 'a: 1\r\nb: 2\nc: 3\r\nd: 4\r\ne: 5\n' };
+  const p = await page({ 'GET /api/file': { status: 200, body: mixed }, 'PUT /api/file': saved() });
+  assert.equal(p.ids.dirty.textContent, 'Saved');
+  p.ids.text.value = p.ids.text.value.replace('c: 3', 'c: 33');
+  await p.edit('f: 6\n');
+  await p.save();
+  assert.equal(p.puts()[0].body.text, 'a: 1\r\nb: 2\nc: 33\r\nd: 4\r\ne: 5\nf: 6\r\n');
+  // The same edit with no change to the last line keeps the file's ends.
+  const q = await page({ 'GET /api/file': { status: 200, body: mixed }, 'PUT /api/file': saved() });
+  q.ids.text.value = q.ids.text.value.replace('c: 3', 'c: 33');
+  await q.edit('');
+  await q.save();
+  assert.equal(q.puts()[0].body.text, 'a: 1\r\nb: 2\nc: 33\r\nd: 4\r\ne: 5\n');
+});
+
 test('a CRLF file keeps its line ends in a save', async () => {
   const crlf = { ...FILE, text: 'a: 1\r\nb: 2\r\n' };
   const p = await page({ 'GET /api/file': { status: 200, body: crlf }, 'PUT /api/file': saved() });

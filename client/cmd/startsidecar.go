@@ -172,12 +172,12 @@ next check-in, which applies what a live process can change and logs what
 needs a restart.
 
 --edit serves a page that edits the config file this run reads, on
-` + daemon.EditListenDefault + ` or the address --edit-listen names. The log
-prints its link once, whatever the log level. The link carries a token
-that changes at each start, and a request without it reads and writes
-nothing. Save checks the text, each TLS file it names (it must be readable
-on this host), and what the next start on this host would refuse (a port
-that does not exist, a TLS file with no usable certificate, an audit folder
+` + daemon.EditListenDefault + ` or the address --edit-listen names. The log prints its link
+once, whatever the log level. The link carries a token that changes at
+each start, and a request without it reads and writes nothing. Save checks
+the text as the dashboard editor does, in a process of its own, with what
+the next start on this host would refuse (a port that does not exist, a
+TLS file it cannot read or with no usable certificate, an audit folder
 that is not there or takes no file). The page also shows whether each
 upstream answers; one that does not answer does not stop a save. Then Save
 writes the file in one rename and reloads it as SIGHUP does. If the file

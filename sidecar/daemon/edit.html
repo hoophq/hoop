@@ -363,14 +363,49 @@ function cursor() {
 
 function dirty() { return file && text.value !== file.lf; }
 
-// A textarea holds LF line ends only. A file written with CRLF gets them
-// back on the way out, so a save changes only what was edited.
+// A textarea holds LF line ends only. On the way out, each line the person
+// did not edit gets its own end back, and an edited line the end most lines
+// of the file have, so a save changes only what was edited. ends[i] is
+// whether line i ends with CRLF.
 function opened(doc) {
-  doc.crlf = doc.text.includes('\r\n');
+  doc.ends = doc.text.split('\n').slice(0, -1).map((l) => l.endsWith('\r'));
+  doc.crlf = doc.ends.filter(Boolean).length * 2 > doc.ends.length;
   doc.lf = doc.text.replace(/\r\n/g, '\n');
   return doc;
 }
-function outgoing() { return file && file.crlf ? text.value.replace(/\n/g, '\r\n') : text.value; }
+function outgoing() {
+  if (!file || !file.ends.some(Boolean)) return text.value;
+  const old = file.lf.split('\n'), now = text.value.split('\n');
+  // The lines before the first edit and after the last are the file's own.
+  let head = 0, tail = 0;
+  while (head < old.length - 1 && head < now.length - 1 && old[head] === now[head]) head++;
+  while (tail < old.length - head - 1 && tail < now.length - head - 1 &&
+    old[old.length - 2 - tail] === now[now.length - 2 - tail]) tail++;
+  // Between them, a line that is still there, in order, is the file's own.
+  const left = new Map(); // line text: its old line numbers, and the first unused
+  for (let j = head; j < old.length - 1 - tail; j++) {
+    if (!left.has(old[j])) left.set(old[j], { at: [], k: 0 });
+    left.get(old[j]).at.push(j);
+  }
+  let next = head;
+  return now.map((l, i) => {
+    if (i === now.length - 1) return l;
+    let crlf = file.crlf;
+    if (i < head) {
+      crlf = file.ends[i];
+    } else if (i >= now.length - 1 - tail) {
+      crlf = file.ends[i - now.length + old.length];
+    } else {
+      const seen = left.get(l);
+      while (seen && seen.k < seen.at.length && seen.at[seen.k] < next) seen.k++;
+      if (seen && seen.k < seen.at.length) {
+        next = seen.at[seen.k++] + 1;
+        crlf = file.ends[next - 1];
+      }
+    }
+    return l + (crlf ? '\r\n' : '\n');
+  }).join('');
+}
 
 function renderCheck() {
   const box = $('config-check');
@@ -390,9 +425,11 @@ function renderCheck() {
   }
   const items = (check.tls || []).map((t) => {
     const where = t.listener ? t.listener + ' · ' + t.field : t.field;
+    // A start goes on without a later file, so it does not stop a save.
     return {
-      badge: t.ok ? ['ok', 'Readable'] : ['bad', 'Not readable'],
-      name: t.path, why: t.ok ? where : where + ': ' + t.error,
+      badge: t.ok ? ['ok', 'Readable'] : [t.later ? 'warn' : 'bad', 'Not readable'],
+      name: t.path,
+      why: t.ok ? where : where + ': ' + t.error + (t.later ? '. A start goes on without it; what needs it fails' : ''),
     };
   }).concat((check.upstreams || []).map((u) => ({
     badge: u.ok ? ['ok', 'Reachable'] : ['warn', 'Unreachable'],

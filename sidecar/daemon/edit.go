@@ -454,6 +454,10 @@ type editTLSFile struct {
 	Path     string `json:"path"`
 	OK       bool   `json:"ok"`
 	Error    string `json:"error,omitempty"`
+	// Later: a start goes on without the file. The sidecar reads it when a
+	// connection or a credential needs it, so an unreadable one is shown
+	// and does not stop a save.
+	Later bool `json:"later,omitempty"`
 }
 
 // editUpstream is one lane's upstream, dialed from this host.
@@ -536,7 +540,7 @@ func (s *editServer) check(ctx context.Context, text []byte) editCheck {
 	out.TLS, out.Upstreams = s.hostChecks(ctx, doc)
 	if out.Problem == nil {
 		for _, f := range out.TLS {
-			if f.OK {
+			if f.OK || f.Later {
 				continue
 			}
 			where := f.Field
@@ -619,47 +623,55 @@ func (s *editServer) reach(ctx context.Context, u *editUpstream) {
 	u.MS = max(time.Since(start).Milliseconds(), 1)
 }
 
-// editTLSFiles lists the TLS files doc names, in the order of the file.
+// editTLSFiles lists the TLS files the sidecar reads with doc, in the order
+// of the file. A start fails on a file it reads; a file it reads only when a
+// connection or a credential needs it, or one a start goes on without, is
+// Later. A field the sidecar never reads with doc as written is left out:
+// downstream_tls.ca_file, and the JWKS CA of an openshell block that fetches
+// no keys.
 func editTLSFiles(doc *Config) []editTLSFile {
 	out := []editTLSFile{}
-	add := func(listener, field, path string) {
+	add := func(listener, field, path string, later bool) {
 		if strings.TrimSpace(path) != "" {
-			out = append(out, editTLSFile{Listener: listener, Field: field, Path: path})
+			out = append(out, editTLSFile{Listener: listener, Field: field, Path: path, Later: later})
 		}
 	}
 	if doc.Trust != nil {
-		add("", "trust.ca_file", doc.Trust.CAFile)
+		add("", "trust.ca_file", doc.Trust.CAFile, false)
 	}
 	if doc.Credentials != nil && doc.Credentials.Vault != nil {
-		add("", "credentials.vault.ca_file", doc.Credentials.Vault.CAFile)
+		// A start reads it and, unreadable, keeps the host's trust store.
+		add("", "credentials.vault.ca_file", doc.Credentials.Vault.CAFile, true)
 	}
 	if doc.Telemetry != nil {
-		add("", "telemetry.otlp.ca_file", doc.Telemetry.OTLP.CAFile)
+		add("", "telemetry.otlp.ca_file", doc.Telemetry.OTLP.CAFile, false)
 	}
 	if o := doc.OpenShell; o != nil {
-		add("", "openshell.tls_cert", o.TLSCert)
-		add("", "openshell.tls_key", o.TLSKey)
-		add("", "openshell.jwks_ca_cert", o.JWKSCA)
+		if o.TLSCert != "" && o.TLSKey != "" {
+			add("", "openshell.tls_cert", o.TLSCert, false)
+			add("", "openshell.tls_key", o.TLSKey, false)
+		}
+		if openShellFetchesKeys(o) {
+			add("", "openshell.jwks_ca_cert", o.JWKSCA, false)
+		}
 	}
 	for i, lc := range doc.Listeners {
 		name := lc.displayName(i)
-		for _, t := range []struct {
-			key string
-			tls *TLSConfig
-		}{{"upstream_tls", lc.UpstreamTLS}, {"downstream_tls", lc.DownstreamTLS}} {
-			if t.tls == nil {
-				continue
-			}
-			add(name, t.key+".ca_file", t.tls.CAFile)
-			add(name, t.key+".cert_file", t.tls.CertFile)
-			add(name, t.key+".key_file", t.tls.KeyFile)
+		if t := lc.UpstreamTLS; t != nil {
+			add(name, "upstream_tls.ca_file", t.CAFile, false)
+			add(name, "upstream_tls.cert_file", t.CertFile, false)
+			add(name, "upstream_tls.key_file", t.KeyFile, false)
 		}
-		add(name, "mysql_auth_key_file", lc.MySQLAuthKeyFile)
+		if t := lc.DownstreamTLS; t != nil {
+			add(name, "downstream_tls.cert_file", t.CertFile, false)
+			add(name, "downstream_tls.key_file", t.KeyFile, false)
+		}
+		add(name, "mysql_auth_key_file", lc.MySQLAuthKeyFile, false)
 		if lc.Credentials != nil {
 			for _, e := range lc.Credentials.Pool {
 				if e.Source == SourceX509 {
-					add(name, "credentials "+e.Name+".cert_file", e.CertFile)
-					add(name, "credentials "+e.Name+".key_file", e.KeyFile)
+					add(name, "credentials "+e.Name+".cert_file", e.CertFile, true)
+					add(name, "credentials "+e.Name+".key_file", e.KeyFile, true)
 				}
 			}
 		}

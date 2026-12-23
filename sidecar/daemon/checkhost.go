@@ -13,9 +13,12 @@ import (
 // cannot open. Validate leaves these out, because -validate also runs where the
 // files of the sidecar are not. CheckHost binds and creates nothing.
 func CheckHost(cfg *Config) error {
-	// A pipe or a device as a TLS or key file: the reads below would wait
-	// for a writer.
+	// A pipe or a device as a TLS or key file a start reads: the reads
+	// below would wait for a writer.
 	for _, f := range editTLSFiles(cfg) {
+		if f.Later {
+			continue
+		}
 		if err := regularFile(f.Path); err != nil {
 			where := f.Field
 			if f.Listener != "" {
@@ -73,13 +76,18 @@ func checkOpenShellHost(o *OpenShellConfig) error {
 			return fmt.Errorf("openshell.tls_cert: %w", err)
 		}
 	}
-	// The middleware opens this CA only when it fetches the gateway's keys.
-	if !o.AllowInsecure && (o.DiscoveryURL != "" || o.JWKSURL != "") {
+	if openShellFetchesKeys(o) {
 		if _, err := (&TLSConfig{CAFile: o.JWKSCA}).BuildTLS(nil); err != nil {
 			return fmt.Errorf("openshell.jwks_ca_cert: %w", err)
 		}
 	}
 	return nil
+}
+
+// openShellFetchesKeys is whether the openshell middleware fetches the
+// gateway's keys, the only time it opens jwks_ca_cert.
+func openShellFetchesKeys(o *OpenShellConfig) bool {
+	return !o.AllowInsecure && (o.DiscoveryURL != "" || o.JWKSURL != "")
 }
 
 // checkBindable refuses an address that names no port of a TCP listener. It

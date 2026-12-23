@@ -770,33 +770,45 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-// The host check covers each TLS file the config names, the credential sources'
-// files too.
+// The host check covers each TLS file the sidecar reads with the config,
+// the credential sources' files too. A file a start goes on without is
+// later; a field nothing reads is left out.
 func TestEditTLSFilesListsCredentialFiles(t *testing.T) {
 	doc := &Config{
 		Credentials: &CredentialSourcesConfig{Vault: &VaultSourceConfig{CAFile: "/v/ca.pem"}, X509: &X509SourceConfig{}},
-		OpenShell:   &OpenShellConfig{TLSCert: "/os/cert.pem", TLSKey: "/os/key.pem", JWKSCA: "/os/ca.pem"},
-		Telemetry:   &telem.Config{OTLP: telem.OTLPConfig{Endpoint: "c:4317", CAFile: "/t/ca.pem"}},
+		OpenShell: &OpenShellConfig{TLSCert: "/os/cert.pem", TLSKey: "/os/key.pem", JWKSCA: "/os/ca.pem",
+			JWKSURL: "https://gw/jwks"},
+		Telemetry: &telem.Config{OTLP: telem.OTLPConfig{Endpoint: "c:4317", CAFile: "/t/ca.pem"}},
 		Listeners: []ListenerConfig{{Name: "api", Credentials: &CredentialsConfig{Pool: []CredentialEntry{
 			{Name: "svc", Source: SourceX509, CertFile: "/c.pem", KeyFile: "/k.pem"},
 			{Name: "ro", Source: SourceSecretFiles, PasswordFile: "p"},
-		}}}},
+		}}, DownstreamTLS: &TLSConfig{CertFile: "/d.crt", KeyFile: "/d.key", CAFile: "/d-ca.pem"}}},
 	}
-	var got []string
-	for _, f := range editTLSFiles(doc) {
-		got = append(got, f.Listener+"|"+f.Field+"|"+f.Path)
+	list := func() string {
+		var got []string
+		for _, f := range editTLSFiles(doc) {
+			got = append(got, fmt.Sprintf("%s|%s|%s|%v", f.Listener, f.Field, f.Path, f.Later))
+		}
+		return strings.Join(got, "\n")
 	}
 	want := []string{
-		"|credentials.vault.ca_file|/v/ca.pem",
-		"|telemetry.otlp.ca_file|/t/ca.pem",
-		"|openshell.tls_cert|/os/cert.pem",
-		"|openshell.tls_key|/os/key.pem",
-		"|openshell.jwks_ca_cert|/os/ca.pem",
-		"api|credentials svc.cert_file|/c.pem",
-		"api|credentials svc.key_file|/k.pem",
+		"|credentials.vault.ca_file|/v/ca.pem|true",
+		"|telemetry.otlp.ca_file|/t/ca.pem|false",
+		"|openshell.tls_cert|/os/cert.pem|false",
+		"|openshell.tls_key|/os/key.pem|false",
+		"|openshell.jwks_ca_cert|/os/ca.pem|false",
+		"api|downstream_tls.cert_file|/d.crt|false",
+		"api|downstream_tls.key_file|/d.key|false",
+		"api|credentials svc.cert_file|/c.pem|true",
+		"api|credentials svc.key_file|/k.pem|true",
 	}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Errorf("files:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	if got := list(); got != strings.Join(want, "\n") {
+		t.Errorf("files:\n%s\nwant:\n%s", got, strings.Join(want, "\n"))
+	}
+	// An openshell block that fetches no keys never opens its JWKS CA.
+	doc.OpenShell.AllowInsecure = true
+	if got := list(); strings.Contains(got, "jwks_ca_cert") {
+		t.Errorf("files with allow_insecure:\n%s", got)
 	}
 }
 
@@ -909,6 +921,69 @@ func TestEditCheckRefusesAControlPlane(t *testing.T) {
 		if got := readFile(t, path); got != reloadBase {
 			t.Fatalf("save with control_plane_url %q wrote the file:\n%s", url, got)
 		}
+	}
+}
+
+// A text the boot takes is a text the page and CheckHost take: a field the
+// sidecar never reads (downstream_tls.ca_file) does not stop a save, and a
+// file a start goes on without (an x509 credential) is shown and does not
+// stop it either.
+func TestEditCheckTakesWhatTheBootTakes(t *testing.T) {
+	cert, key := writeKeyPair(t)
+	missing := filepath.Join(t.TempDir(), "absent.pem")
+	for _, ca := range []string{missing, t.TempDir()} {
+		text := editJSON(t, reloadBase, `"upstream": "h:5432",`, `"upstream": "h:5432",
+    "downstream_tls": {"cert_file": "`+cert+`", "key_file": "`+key+`", "ca_file": "`+ca+`"},`)
+		cfg, err := LoadConfigBytes([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Validate(cfg, nil); err != nil {
+			t.Fatalf("Validate refuses the text: %v", err)
+		}
+		if err := CheckHost(cfg); err != nil {
+			t.Errorf("ca_file %s: CheckHost = %v, want nil", ca, err)
+		}
+		ed, _, _, _ := testEditServer(t, reloadBase)
+		got := ed.check(context.Background(), []byte(text))
+		if got.Problem != nil {
+			t.Errorf("ca_file %s: problem = %+v, want none", ca, got.Problem)
+		}
+		for _, f := range got.TLS {
+			if f.Field == "downstream_tls.ca_file" {
+				t.Errorf("ca_file %s: the page lists it", ca)
+			}
+		}
+	}
+
+	// The credential-swap runtime is not in this package, so the checker
+	// stands in for the boot's check here.
+	text := editJSON(t, reloadBase, `"upstream": "h:5432",`, `"upstream": "h:5432",
+    "credentials": {"pool": [{"name": "svc", "source": "x509", "cert_file": "`+missing+`", "key_file": "`+missing+`"}],
+      "select": {"rules": [{"credential": "svc"}]}},`)
+	text = editJSON(t, text, `"audit": {"file": "-"},`, `"audit": {"file": "-"},
+  "credentials": {"x509": {}},`)
+	cfg, err := LoadConfigBytes([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckHost(cfg); err != nil {
+		t.Errorf("an x509 credential file that is not there: CheckHost = %v, want nil", err)
+	}
+	ed, _, _, _ := testEditServer(t, reloadBase)
+	ed.checker = func(context.Context, string, []byte, bool) EditVerdict { return EditVerdict{OK: true} }
+	got := ed.check(context.Background(), []byte(text))
+	if got.Problem != nil {
+		t.Errorf("an x509 credential file that is not there: problem = %+v, want none", got.Problem)
+	}
+	var later int
+	for _, f := range got.TLS {
+		if f.Later && !f.OK {
+			later++
+		}
+	}
+	if later != 2 {
+		t.Errorf("tls = %+v, want the two credential files shown as unreadable", got.TLS)
 	}
 }
 
