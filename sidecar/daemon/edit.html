@@ -174,9 +174,10 @@ const SAVE_WAIT = 30000;
 // wait ms passed first. ours is false when the answer is not the sidecar's:
 // it has no X-Hoop-Sidecar-Edit header (a proxy's 502 or 504, with or
 // without JSON) or no JSON body. Such an answer is no verdict on the request.
-async function api(method, path, body, wait) {
+async function api(method, path, body, wait, stop) {
   const ctl = new AbortController();
   const t = wait ? setTimeout(() => ctl.abort(), wait) : 0;
+  if (stop) stop.addEventListener('abort', () => ctl.abort());
   const lostWhy = () => new Error(ctl.signal.aborted ? 'timeout' : 'no answer');
   try {
     let res;
@@ -419,10 +420,27 @@ function update() {
   renderCheck();
 }
 
+// stopCheck ends the check in flight: its text is not the page's any more,
+// and on the sidecar it is a process of its own that takes memory.
+let checkStop = null;
+function stopCheck() {
+  checking++;
+  if (checkStop) checkStop.abort();
+  checkStop = null;
+}
+
 async function runCheck() {
-  const seq = ++checking;
+  stopCheck();
+  const seq = checking;
+  const stop = checkStop = new AbortController();
   const body = text.value;
-  const res = await api('POST', '/api/check', { text: outgoing() });
+  let res;
+  try {
+    res = await api('POST', '/api/check', { text: outgoing() }, 0, stop.signal);
+  } catch (e) {
+    if (seq !== checking) return;
+    throw e;
+  }
   if (!res.ours) throw new Error('no answer');
   if (lost === 'check' || lost === 'load') {
     lost = null;
@@ -441,6 +459,7 @@ async function runCheck() {
 
 function schedule() {
   check = null;
+  stopCheck();
   update();
   clearTimeout(timer);
   timer = setTimeout(() => runCheck().catch(failedOn('check')), 700);

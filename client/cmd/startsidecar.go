@@ -816,7 +816,7 @@ func sidecarEditOption(cmd *cobra.Command) (daemon.Option, error) {
 		return nil, fmt.Errorf("--edit-listen %q is not a host:port, such as %s", sidecarEditListenFlag,
 			daemon.EditListenDefault)
 	}
-	return daemon.WithConfigEditor(sidecarEditListenFlag, configyaml.LoadBytes, alcatraz.LoadsNERModel), nil
+	return daemon.WithConfigEditor(sidecarEditListenFlag, configyaml.LoadBytes, checkSidecarPage), nil
 }
 
 // sidecarLoginRun is what decides whether a run logs in.
@@ -1130,13 +1130,14 @@ func validateSidecarConfig(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read config: %w", err)
 	}
-	return validateSidecarText(path, text, nil)
+	return validateSidecarText(path, text, true, nil)
 }
 
 // validateSidecarText is validateSidecarConfig for text, which may not be in
-// path yet. path's extension picks the parser. more, when set, checks the
-// config that Validate passed.
-func validateSidecarText(path string, text []byte, more func(*daemon.Config) error) (string, error) {
+// path yet. path's extension picks the parser. reviewer attaches a terminal
+// reviewer; without one, require_review fails as it fails a start with no
+// dashboard. more, when set, checks the config that Validate passed.
+func validateSidecarText(path string, text []byte, reviewer bool, more func(*daemon.Config) error) (string, error) {
 	load := func(string) (*daemon.Config, error) {
 		if configyaml.IsYAML(path) {
 			return configyaml.LoadYAMLBytes(text)
@@ -1151,11 +1152,15 @@ func validateSidecarText(path string, text []byte, more func(*daemon.Config) err
 			return "", err
 		}
 	}
-	cfg, det, err := daemon.SetupWith(path, load, buildSidecarPlugin,
+	opts := []daemon.Option{
 		daemon.WithLicense(sidecarLicenseFlag),
 		daemon.WithEntrypoint(analytics.EntrypointCLI),
-		daemon.WithLocalReviewer(sidecartui.NewReviewer().For),
-		daemon.WithoutBootRetry())
+		daemon.WithoutBootRetry(),
+	}
+	if reviewer {
+		opts = append(opts, daemon.WithLocalReviewer(sidecartui.NewReviewer().For))
+	}
+	cfg, det, err := daemon.SetupWith(path, load, buildSidecarPlugin, opts...)
 	if err != nil {
 		return "", err
 	}

@@ -26,8 +26,6 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
-
-	"github.com/hoophq/hoop/sidecar/license"
 )
 
 // This file is the config edit page (`hoop start sidecar --edit`): a page
@@ -77,19 +75,37 @@ var editPage []byte
 // WithConfigEditor turns on the config edit page on listen, a host:port.
 // SetupWith refuses it for a process with no config file, and for one that
 // connects to a control plane: there the plane decides whether the file runs
-// and which license applies, and the page checks a text only under this
-// process's own license.
+// and which license applies, and the page checks a text as this process
+// would start without one.
 //
 // parse checks a text as the loader checks the file: the config edit page
 // needs no temporary file, so a read-only root file system with a read-only
 // config folder still gets the check, the diff and the download.
 //
-// newModel says whether building the detector from a pii section would load
-// a NER model this process has not loaded; the page refuses such a text
-// rather than load one per check. Nil compares the ner blocks as written,
-// which refuses another spelling of the running block too.
-func WithConfigEditor(listen string, parse BytesLoader, newModel func(rawPII json.RawMessage) bool) Option {
-	return func(o *setupOptions) { o.editListen, o.editParse, o.editNewModel = listen, parse, newModel }
+// check is the boot's check of a text, run where it cannot harm the process
+// that serves traffic (EditChecker).
+func WithConfigEditor(listen string, parse BytesLoader, check EditChecker) Option {
+	return func(o *setupOptions) { o.editListen, o.editParse, o.editCheck = listen, parse, check }
+}
+
+// EditChecker checks text, the next content of the config file at path, as
+// the next start of this sidecar on this host would: the license it would
+// run under, the files the text names, the ports it would bind. reviewer is
+// whether the process has a local reviewer, which require_review needs. It
+// builds what a boot builds, which can take any memory, never return or
+// replace process-wide state, so it must run in a process that serves no
+// traffic.
+type EditChecker func(ctx context.Context, path string, text []byte, reviewer bool) EditVerdict
+
+// EditVerdict is an EditChecker's answer. Its zero value is not a pass.
+type EditVerdict struct {
+	// OK: a boot would take the text. Summary is the --validate line.
+	OK      bool
+	Summary string
+	// Problem is the first problem of a text that is not OK, and Line its
+	// line, 0 for none.
+	Problem string
+	Line    int
 }
 
 // checkEditable is that refusal. It runs before the handshake, so a start it
@@ -144,8 +160,8 @@ type editServer struct {
 
 	// parse checks a text: WithConfigEditor's BytesLoader.
 	parse BytesLoader
-	// newModel is WithConfigEditor's NER model probe; nil compares blocks.
-	newModel func(rawPII json.RawMessage) bool
+	// checker is WithConfigEditor's EditChecker.
+	checker EditChecker
 
 	// saveMu serializes saves: two tabs that save at once must not both
 	// pass the compare against the file on disk.
@@ -166,7 +182,7 @@ func newEditServer(cfg *Config, rl *reloader, log *slog.Logger) *editServer {
 		write:       writeFileAtomic,
 		cookie:      editCookie,
 		parse:       cfg.editParse,
-		newModel:    cfg.editNewModel,
+		checker:     cfg.editCheck,
 	}
 }
 
@@ -476,27 +492,42 @@ func (s *editServer) checkRoute(w http.ResponseWriter, r *http.Request) {
 
 // check runs the check and the host checks on text.
 //
-// An unreadable TLS file is a problem, so Save stays off: -validate does not
-// open the upstream_tls files of a tcp lane (buildServer does, at boot), so
-// the restart a TLS edit needs would fail on it. An unreachable upstream is
-// only reported: a backend down for a minute must not block a rule edit.
+// The check is the boot's, in a process that serves no traffic (the
+// EditChecker): it builds what a boot builds from the text, which can take
+// any memory or time (a certificate that is a named pipe, a pasted log) and
+// replace state the live listeners read (a codec plug-in's analyzer). This
+// process only parses the text, for the refusals of this page and the rows
+// of the host checks.
+//
+// An unreadable TLS file is a problem, so Save stays off. An unreachable
+// upstream is only reported: a backend down for a minute must not block a
+// rule edit.
 func (s *editServer) check(ctx context.Context, text []byte) editCheck {
 	out := editCheck{TLS: []editTLSFile{}, Upstreams: []editUpstream{}}
-	doc, lanes, err := s.validate(ctx, text)
+	// Paths in the file resolve against the process's working directory,
+	// not the file's folder, so the text checks as the file would.
+	doc, err := s.parse(s.path, text)
 	if err != nil {
-		line := problemLine(err.Error(), text)
-		var ke editKeyError
-		if errors.As(err, &ke) {
-			line = topKeyLine(text, ke.key)
-			if ke.nested {
-				line = onlyKeyLine(text, ke.key)
+		doc = nil
+	}
+	if doc != nil {
+		if ke := pageRefusal(doc); ke != nil {
+			out.Problem = &editProblem{Message: ke.msg, Line: topKeyLine(text, ke.key)}
+		}
+	}
+	// A refused text is not checked: a control_plane_url would make the
+	// check hand the draft to that plane.
+	if out.Problem == nil {
+		v := s.checker(ctx, s.path, text, s.cfg.localReviewer != nil)
+		if v.OK {
+			out.Summary = v.Summary
+		} else {
+			msg := v.Problem
+			if msg == "" {
+				msg = "the check gave no answer"
 			}
+			out.Problem = &editProblem{Message: msg, Line: v.Line}
 		}
-		var fe editFileError
-		if errors.As(err, &fe) {
-			line = lineContaining(text, fe.path)
-		}
-		out.Problem = &editProblem{Message: err.Error(), Line: line}
 	}
 	if doc == nil {
 		return out
@@ -519,45 +550,16 @@ func (s *editServer) check(ctx context.Context, text []byte) editCheck {
 			break
 		}
 	}
-	// What the boot on this host refuses after Validate: a port no listener
-	// can bind, an audit folder that is not there, a TLS file that holds no
-	// usable certificate. A save of such a text would run until the next
-	// restart, and that restart would fail.
-	if out.Problem == nil {
-		if herr := CheckHost(doc); herr != nil {
-			out.Problem = &editProblem{Message: herr.Error(), Line: hostProblemLine(herr.Error(), text)}
-		}
-	}
-	if out.Problem == nil {
-		noun := "listeners"
-		if len(lanes) == 1 {
-			noun = "listener"
-		}
-		out.Summary = fmt.Sprintf("%d %s · %s", len(lanes), noun, LimitsSummary(doc.lic))
+	if out.Problem != nil {
+		out.Summary = ""
 	}
 	return out
 }
 
-// validate checks text as --validate checks a file, for this process: under
-// the license in force, with its control plane connection, its local
-// reviewer and its running detector, and with no handshake. A check must not
-// reach the plane: a handshake from a draft could import it, and a logged-in
-// free sidecar always has a plane.
-//
-// It returns the document whenever the text loads, with or without an
-// error from the checks after the load, so the host checks still run.
-func (s *editServer) validate(ctx context.Context, text []byte) (*Config, []LaneInfo, error) {
-	if s.parse == nil {
-		return nil, nil, errors.New("this build gave the config edit page no config parser, so it cannot check a text")
-	}
-	// Paths in the file resolve against the process's working directory,
-	// not the file's folder, so the text checks as the file would.
-	doc, err := s.parse(s.path, text)
-	if err != nil {
-		return nil, nil, err
-	}
+// pageRefusal is a key this page refuses in a text that loads, nil for none.
+func pageRefusal(doc *Config) *editKeyError {
 	if doc.LoadFromDisk != nil {
-		return nil, nil, editKeyError{key: "load_from_disk", msg: `"load_from_disk" is not a config file key; ` +
+		return &editKeyError{key: "load_from_disk", msg: `"load_from_disk" is not a config file key; ` +
 			`it is set on the control plane's sidecar configuration`}
 	}
 	// The start refused any control plane (checkEditable), so a plane the
@@ -566,120 +568,14 @@ func (s *editServer) validate(ctx context.Context, text []byte) (*Config, []Lane
 	if doc.ControlPlaneURL != "" {
 		planeURL, _, err := checkControlPlaneURL(doc.ControlPlaneURL, `the "control_plane_url" config key`)
 		if err != nil {
-			return doc, nil, editKeyError{key: "control_plane_url", msg: err.Error()}
+			return &editKeyError{key: "control_plane_url", msg: err.Error()}
 		}
-		return doc, nil, editKeyError{key: "control_plane_url", msg: fmt.Sprintf(
+		return &editKeyError{key: "control_plane_url", msg: fmt.Sprintf(
 			`"control_plane_url" makes the next start connect to the control plane at %s, which owns the configuration; `+
 				`this sidecar runs its config file on its own. Remove the key, or edit the configuration in the web app`,
 			planeURL)}
 	}
-	// Before Validate, which opens the TLS files of some lanes: a pipe
-	// there would hold the check, and a save with it, for good.
-	for _, f := range editTLSFiles(doc) {
-		if err := regularFile(f.Path); err != nil {
-			where := f.Field
-			if f.Listener != "" {
-				where = f.Listener + ": " + f.Field
-			}
-			return doc, nil, editFileError{path: f.Path, msg: fmt.Sprintf("%s %s is %s", where, f.Path, err)}
-		}
-	}
-	doc.cp = s.cfg.cp
-	doc.localReviewer, doc.localReviewerFirst = s.cfg.localReviewer, s.cfg.localReviewerFirst
-	doc.configPath = s.path
-	doc.load, doc.build = s.cfg.load, s.cfg.build
-
-	basis := s.rl.editBasis(doc.License)
-	doc.lic = basis.lic
-	// The running modules, when the list did not move: loading the same
-	// code again per keystroke would fetch a module URL each time. A list
-	// that moved is loaded for this check only, and installs no analyzer
-	// builder: the running lanes keep theirs.
-	if samePlugins(doc.Plugins, s.cfg.Plugins) {
-		doc.codecPlugins, doc.codecPluginInfo = s.cfg.codecPlugins, s.cfg.codecPluginInfo
-	} else if len(doc.Plugins) > 0 {
-		if err := doc.loadCodecPluginsToCheck(ctx); err != nil {
-			return doc, nil, err
-		}
-		defer doc.closeCodecPlugins()
-	}
-	// The running detector, when the pii section did not move: building it
-	// can load a model.
-	det := basis.det
-	if !bytes.Equal(bytes.TrimSpace(basis.piiRaw), bytes.TrimSpace(doc.PII)) {
-		// A ner block the running detector did not load would load a model
-		// here, per check, and the detector keeps each model it loads until
-		// the process stops.
-		if s.loadsNewModel(basis.piiRaw, doc.PII) {
-			return doc, nil, editKeyError{key: "ner", nested: true, msg: `"pii.ner" changed. ` +
-				`This page checks a text with the NER model the sidecar runs, and loads no other: ` +
-				`a model the sidecar loads stays in memory until it stops. Change pii.ner in the file by hand`}
-		}
-		if s.cfg.build == nil {
-			det = nil
-		} else if det, err = s.cfg.build(doc.PII); err != nil {
-			return doc, nil, err
-		}
-	}
-	lanes, err := Validate(doc, det)
-	return doc, lanes, err
-}
-
-// loadsNewModel reports whether building the detector from draft would load
-// a NER model: the probe's answer, else whether its ner block differs from
-// the running one as written.
-func (s *editServer) loadsNewModel(running, draft json.RawMessage) bool {
-	if s.newModel != nil {
-		return s.newModel(draft)
-	}
-	n := nerBlock(draft)
-	return n != nil && !bytes.Equal(n, nerBlock(running))
-}
-
-// nerBlock is the ner block of a pii section, with its keys in one order;
-// nil when the section sets none. It reads that key and nothing else of the
-// shape, which stays the detector plugin's.
-func nerBlock(pii json.RawMessage) []byte {
-	var s struct {
-		NER map[string]any `json:"ner"`
-	}
-	if len(pii) == 0 || json.Unmarshal(pii, &s) != nil || s.NER == nil {
-		return nil
-	}
-	b, err := json.Marshal(s.NER)
-	if err != nil {
-		return nil
-	}
-	return b
-}
-
-func samePlugins(a, b []CodecPluginConfig) bool {
-	ja, errA := json.Marshal(a)
-	jb, errB := json.Marshal(b)
-	return errA == nil && errB == nil && bytes.Equal(ja, jb)
-}
-
-// editBasis is what a check borrows from the running process.
-type editBasis struct {
-	lic    license.Status
-	det    Plugin
-	piiRaw []byte
-}
-
-// editBasis reads the license and detector in force. The license is the one
-// a save of a document naming ref would run under, by the rule apply uses:
-// the one in force, unless the file's own key changed and nothing outranks
-// it. An unreadable reference keeps the one in force, as apply does.
-func (r *reloader) editBasis(ref string) editBasis {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	b := editBasis{lic: r.lic.get(), det: r.det, piiRaw: r.piiRaw}
-	if ref != r.licRaw && !r.licManaged && r.ownerLicenseApplies() {
-		if next := license.Load(license.Ref{Value: ref, Source: r.licSource}); next.State() != license.StateInvalid {
-			b.lic = next
-		}
-	}
-	return b
+	return nil
 }
 
 // hostChecks reads every TLS file and dials every upstream doc names, the
@@ -825,12 +721,6 @@ func regularFile(path string) error {
 	return errors.New(kind + ", not a regular file")
 }
 
-// editFileError is a problem with a file the text names, so the page marks
-// the line that names it.
-type editFileError struct{ path, msg string }
-
-func (e editFileError) Error() string { return e.msg }
-
 // errCause is the reason of a file error without the path, which the page
 // shows beside it already: "permission denied", "read-only file system".
 func errCause(err error) string {
@@ -865,34 +755,6 @@ func dialCause(err error) string {
 	return err.Error()
 }
 
-var (
-	// editLineRe is the line a YAML parse error names: "yaml: line 4: ...".
-	editLineRe = regexp.MustCompile(`\bline (\d+)\b`)
-	// editFieldRe is the key a strict decode refuses.
-	editFieldRe = regexp.MustCompile(`unknown field "([^"]+)"`)
-	// editQuotedRe and editOSPathRe are the values a CheckHost error names:
-	// a %q value, and the path of an os error ("open /x: ...").
-	editQuotedRe = regexp.MustCompile(`"([^"]+)"`)
-	editOSPathRe = regexp.MustCompile(`\b(?:open|stat|lstat) (\S+):`)
-)
-
-// problemLine is where the page marks a problem: the line a parse error
-// names, or the line of a key the decode refused. Zero when the message
-// names neither, so the page marks nothing rather than a guess.
-func problemLine(msg string, text []byte) int {
-	lines := strings.Split(string(text), "\n")
-	if m := editLineRe.FindStringSubmatch(msg); m != nil {
-		if n, err := strconv.Atoi(m[1]); err == nil && n >= 1 && n <= len(lines) {
-			return n
-		}
-	}
-	if m := editFieldRe.FindStringSubmatch(msg); m != nil {
-		// The decode names the key, not the block that holds it.
-		return onlyKeyLine(text, m[1])
-	}
-	return 0
-}
-
 // setsKey reports whether a line, its indent and any "- " cut, sets key in
 // YAML or JSON.
 func setsKey(t, key string) bool {
@@ -923,55 +785,9 @@ func topKeyLine(text []byte, key string) int {
 	return at
 }
 
-// onlyKeyLine is the line that sets key, when exactly one line does. Zero
-// when none or more than one does: the page marks no line rather than a
-// guess.
-func onlyKeyLine(text []byte, key string) int {
-	at := 0
-	for i, line := range strings.Split(string(text), "\n") {
-		t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
-		if !setsKey(t, key) {
-			continue
-		}
-		if at != 0 {
-			return 0
-		}
-		at = i + 1
-	}
-	return at
-}
-
-// editKeyError is a problem with one key of the text, so the page marks the
-// line that sets it: a top-level key, or a key of a block (nested) that
-// only one line sets.
-type editKeyError struct {
-	key, msg string
-	nested   bool
-}
-
-func (e editKeyError) Error() string { return e.msg }
-
-// hostProblemLine is the line of the value a CheckHost error names: the last
-// quoted value in the message that the text holds, else a path an os error
-// names. Zero when the text holds none of them.
-func hostProblemLine(msg string, text []byte) int {
-	var values []string
-	for _, m := range editQuotedRe.FindAllStringSubmatch(msg, -1) {
-		values = append(values, m[1])
-	}
-	for _, m := range editOSPathRe.FindAllStringSubmatch(msg, -1) {
-		values = append(values, m[1])
-	}
-	for i := len(values) - 1; i >= 0; i-- {
-		if values[i] == "" {
-			continue
-		}
-		if n := lineContaining(text, values[i]); n != 0 {
-			return n
-		}
-	}
-	return 0
-}
+// editKeyError is a problem with one top-level key of the text, so the page
+// marks the line that sets it.
+type editKeyError struct{ key, msg string }
 
 // lineContaining is the first line holding s, zero when none does.
 func lineContaining(text []byte, s string) int {

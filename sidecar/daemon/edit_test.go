@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ func testEditServer(t *testing.T, raw string) (*editServer, string, string, *byt
 	rl, path, buf := testFileReloader(t, raw)
 	ed := newEditServer(rl.running, rl, slog.New(slog.NewTextHandler(buf, nil)))
 	ed.parse = jsonText
+	ed.checker = testChecker
 	token, err := newEditToken()
 	if err != nil {
 		t.Fatal(err)
@@ -45,6 +47,27 @@ func testEditServer(t *testing.T, raw string) (*editServer, string, string, *byt
 		return c, nil
 	}
 	return ed, path, token, buf
+}
+
+// testChecker is the boot's check of a JSON text in this process. The CLI
+// runs it in a process of its own (EditChecker); these tests are about the
+// page around it.
+func testChecker(_ context.Context, _ string, text []byte, _ bool) EditVerdict {
+	cfg, err := LoadConfigBytes(text)
+	if err == nil {
+		cfg.lic = ResolveLicense("", cfg.License)
+		var lanes []LaneInfo
+		if lanes, err = Validate(cfg, nil); err == nil {
+			if err = CheckHost(cfg); err == nil {
+				noun := "listeners"
+				if len(lanes) == 1 {
+					noun = "listener"
+				}
+				return EditVerdict{OK: true, Summary: fmt.Sprintf("%d %s · %s", len(lanes), noun, LimitsSummary(cfg.lic))}
+			}
+		}
+	}
+	return EditVerdict{Problem: err.Error()}
 }
 
 // jsonText is the BytesLoader of a JSON config file.
@@ -200,6 +223,10 @@ func TestEditPageSaveWritesTheFileAndReloads(t *testing.T) {
 	if err := os.Chmod(path, 0o640); err != nil {
 		t.Fatal(err)
 	}
+	oldStat, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	edited := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
 
 	rec := call(t, ed.handler(), "PUT", "/api/file", saveBody(t, edited, etagOf([]byte(reloadBase))), bearer(token))
@@ -226,6 +253,10 @@ func TestEditPageSaveWritesTheFileAndReloads(t *testing.T) {
 	if st.Mode().Perm() != 0o640 {
 		t.Errorf("mode = %v, want the old file's 0640", st.Mode().Perm())
 	}
+	// One rename: the path names a new file, not the old one rewritten.
+	if os.SameFile(st, oldStat) {
+		t.Error("the save wrote into the old file; want a new file renamed over it")
+	}
 	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {
 		t.Fatal(err)
@@ -240,6 +271,50 @@ func TestEditPageSaveWritesTheFileAndReloads(t *testing.T) {
 	pollWith(ed.rl, buf)
 	if ed.rl.gen != 1 || strings.Contains(buf.String()[before:], "applied") {
 		t.Errorf("the next tick applied the saved file again:\n%s", buf.String()[before:])
+	}
+}
+
+// The ticket's numbers: the page listens on 127.0.0.1:9094 unless told
+// otherwise, each upstream has 2 s to answer, and a save is the one-rename
+// write.
+func TestEditPageDefaults(t *testing.T) {
+	if EditListenDefault != "127.0.0.1:9094" {
+		t.Errorf("EditListenDefault = %q", EditListenDefault)
+	}
+	ed, _, _, _ := testEditServer(t, reloadBase)
+	fresh := newEditServer(ed.cfg, ed.rl, ed.log)
+	if fresh.hostTimeout != 2*time.Second {
+		t.Errorf("host timeout = %v, want 2s", fresh.hostTimeout)
+	}
+	if reflect.ValueOf(fresh.write).Pointer() != reflect.ValueOf(writeFileAtomic).Pointer() {
+		t.Error("a save does not write with writeFileAtomic")
+	}
+}
+
+// The check runs outside the reloader's lock, on a save too: a check that
+// hangs (a license or a plug-in module that is a named pipe) leaves the
+// file watcher, the heartbeat and SIGHUP alone.
+func TestEditCheckHoldsNoReloaderLock(t *testing.T) {
+	ed, _, token, _ := testEditServer(t, reloadBase)
+	held := 0
+	ed.checker = func(ctx context.Context, path string, text []byte, reviewer bool) EditVerdict {
+		if !ed.rl.mu.TryLock() {
+			held++
+		} else {
+			ed.rl.mu.Unlock()
+		}
+		return testChecker(ctx, path, text, reviewer)
+	}
+	edited := editJSON(t, reloadBase, `"words": ["drop table"]`, `"words": ["truncate"]`)
+	if rec := call(t, ed.handler(), "POST", "/api/check", saveBody(t, edited, ""), bearer(token)); rec.Code != http.StatusOK {
+		t.Fatalf("check status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	rec := call(t, ed.handler(), "PUT", "/api/file", saveBody(t, edited, etagOf([]byte(reloadBase))), bearer(token))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	if held != 0 {
+		t.Errorf("%d checks ran under the reloader's lock", held)
 	}
 }
 
@@ -274,9 +349,6 @@ func TestEditPageRefusesATextWithAProblem(t *testing.T) {
 	}
 	if out.Written || out.Problem == nil || !strings.Contains(out.Problem.Message, "log_levl") {
 		t.Fatalf("save = %+v, want a problem naming the key", out)
-	}
-	if want := lineContaining([]byte(broken), `"log_levl"`); out.Problem.Line != want {
-		t.Errorf("problem line = %d, want %d", out.Problem.Line, want)
 	}
 	if got := readFile(t, path); got != reloadBase {
 		t.Errorf("a refused save changed the file:\n%s", got)
@@ -422,8 +494,16 @@ func TestEditCheckRunsTheHostChecks(t *testing.T) {
 		t.Errorf("summary = %q", got.Summary)
 	}
 
+	// A file the rows cannot read is a problem when the checker saw none:
+	// it reads only what a boot reads.
+	ed.checker = func(context.Context, string, []byte, bool) EditVerdict {
+		return EditVerdict{OK: true, Summary: "2 listeners"}
+	}
 	unreadable := strings.Replace(twoLanes, ca, missing, 1)
 	got = ed.check(context.Background(), []byte(unreadable))
+	if got.Summary != "" {
+		t.Errorf("summary = %q beside a problem", got.Summary)
+	}
 	if got.Problem == nil || !strings.Contains(got.Problem.Message, "appdb: upstream_tls.ca_file "+missing+" cannot be read on this host") {
 		t.Fatalf("problem = %+v, want the unreadable CA file named", got.Problem)
 	}
@@ -529,30 +609,6 @@ func TestEditServeLogsTheLinkUnderAnyLogLevel(t *testing.T) {
 	}
 }
 
-// A check of a text whose plugins list moved loads its modules for the check
-// only: the running lanes keep the analyzer builder they render with, and
-// the modules are closed when the check returns.
-func TestEditCheckOfNewPluginsKeepsTheRunningBuilder(t *testing.T) {
-	ed, _, _, _ := testEditServer(t, reloadBase)
-	running := analyzer.GenericBuilder{Protocol_: "x-acmewire"}
-	if err := analyzer.SetPluginBuilder("x-acmewire", running); err != nil {
-		t.Fatal(err)
-	}
-	plugin := &fakeCodecPlugin{protocol: "x-acmewire", manifest: acmeManifest, renders: true}
-	useFakeLoader(t, plugin, nil)
-	module, _ := writeModule(t, "wasm")
-	out := ed.check(context.Background(), []byte(pluginLaneConfig(module, "", "")))
-	if out.Problem != nil {
-		t.Fatalf("problem: %+v", out.Problem)
-	}
-	if b, _ := analyzer.BuilderFor("x-acmewire"); b != analyzer.Builder(running) {
-		t.Errorf("the builder is now %#v; a check replaced the running one", b)
-	}
-	if plugin.closed != 1 {
-		t.Errorf("the module was closed %d times, want 1", plugin.closed)
-	}
-}
-
 func TestShownLevel(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct{ min, level, want slog.Level }{
@@ -615,7 +671,7 @@ func TestConfigEditorOption(t *testing.T) {
 	if cfg.editListen != "" {
 		t.Errorf("editListen = %q without the option, want off", cfg.editListen)
 	}
-	cfg, _, err = SetupWith(path, LoadConfig, nil, WithConfigEditor(EditListenDefault, jsonText, nil))
+	cfg, _, err = SetupWith(path, LoadConfig, nil, WithConfigEditor(EditListenDefault, jsonText, testChecker))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -656,29 +712,12 @@ func TestConfigEditorRefusesAPlaneBeforeTheHandshake(t *testing.T) {
 	t.Setenv(ControlPlaneURLEnv, srv.URL)
 	path := writeConfig(t, reloadBase)
 	_, _, err := SetupWith(path, LoadConfig, nil, WithControlPlaneToken("hsc_x"), WithoutBootRetry(),
-		WithConfigEditor(EditListenDefault, jsonText, nil))
+		WithConfigEditor(EditListenDefault, jsonText, testChecker))
 	if err == nil || !strings.Contains(err.Error(), "the config edit page needs a sidecar that runs its config file without a control plane") {
 		t.Fatalf("err = %v, want the refusal", err)
 	}
 	if n := hits.Load(); n != 0 {
 		t.Fatalf("the plane got %d requests, want none", n)
-	}
-}
-
-func TestProblemLine(t *testing.T) {
-	text := []byte("log_level: info\nlisteners:\n  - name: a\n    protocl: postgres\n")
-	for _, c := range []struct {
-		msg  string
-		want int
-	}{
-		{"parse yaml: yaml: line 3: mapping values are not allowed", 3},
-		{`config: json: unknown field "protocl"`, 4},
-		{"line 99: out of range", 0},
-		{"listener a: upstream is required", 0},
-	} {
-		if got := problemLine(c.msg, text); got != c.want {
-			t.Errorf("problemLine(%q) = %d, want %d", c.msg, got, c.want)
-		}
 	}
 }
 
@@ -873,58 +912,68 @@ func TestEditCheckRefusesAControlPlane(t *testing.T) {
 	}
 }
 
-// The check refuses what the boot on this host refuses after Validate, as
-// the terminal editor does: a save of such a text would run until the next
-// restart, and that restart would fail. The page marks the value's line, and
-// a save writes nothing.
-func TestEditCheckRefusesWhatTheBootRefuses(t *testing.T) {
-	junk := filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(junk, []byte("not a certificate\n"), 0o600); err != nil {
-		t.Fatal(err)
+// The checker's refusal is the page's: Save is refused, nothing is
+// written, and the line the checker names is marked.
+func TestEditCheckRefusesWhatTheCheckerRefuses(t *testing.T) {
+	ed, path, token, _ := testEditServer(t, reloadBase)
+	ed.checker = func(context.Context, string, []byte, bool) EditVerdict {
+		return EditVerdict{Problem: `appdb: listen "127.0.0.1:99999": invalid port`, Line: 4}
 	}
-	for _, c := range []struct {
-		name, old, new, want string
-		line                 int
-	}{
-		{"a port that does not exist", `"listen": "127.0.0.1:0"`, `"listen": "127.0.0.1:99999"`, "invalid port", 4},
-		{"a CA file with no certificate", `"upstream": "h:5432",`,
-			`"upstream": "h:5432", "upstream_tls": {"ca_file": "` + junk + `"},`, "no usable certificate", 4},
-		{"an audit folder that is not there", `"audit": {"file": "-"}`,
-			`"audit": {"file": "/no/such/folder/audit.log"}`, "audit file", 9},
-	} {
-		ed, path, token, _ := testEditServer(t, reloadBase)
-		text := editJSON(t, reloadBase, c.old, c.new)
-		got := ed.check(context.Background(), []byte(text))
-		if got.Problem == nil || !strings.Contains(got.Problem.Message, c.want) {
-			t.Errorf("%s: problem = %+v, want one that says %q", c.name, got.Problem, c.want)
-			continue
-		}
-		if got.Problem.Line != c.line {
-			t.Errorf("%s: line = %d, want %d", c.name, got.Problem.Line, c.line)
-		}
-		rec := call(t, ed.handler(), "PUT", "/api/file", saveBody(t, text, etagOf([]byte(reloadBase))), bearer(token))
-		if rec.Code != http.StatusUnprocessableEntity {
-			t.Errorf("%s: save status = %d, want 422; body %s", c.name, rec.Code, rec.Body.String())
-		}
-		if got := readFile(t, path); got != reloadBase {
-			t.Errorf("%s: the save wrote the file", c.name)
-		}
+	text := editJSON(t, reloadBase, `"listen": "127.0.0.1:0"`, `"listen": "127.0.0.1:99999"`)
+	got := ed.check(context.Background(), []byte(text))
+	if got.Problem == nil || got.Problem.Message != `appdb: listen "127.0.0.1:99999": invalid port` || got.Problem.Line != 4 {
+		t.Fatalf("problem = %+v, want the checker's on line 4", got.Problem)
+	}
+	if !got.RanHost || got.Summary != "" {
+		t.Errorf("check = %+v, want the host rows and no summary", got)
+	}
+	rec := call(t, ed.handler(), "PUT", "/api/file", saveBody(t, text, etagOf([]byte(reloadBase))), bearer(token))
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("save status = %d, want 422; body %s", rec.Code, rec.Body.String())
+	}
+	if got := readFile(t, path); got != reloadBase {
+		t.Error("the save wrote the file")
+	}
+	// A checker that gives no verdict passes nothing.
+	ed.checker = func(context.Context, string, []byte, bool) EditVerdict { return EditVerdict{} }
+	if got := ed.check(context.Background(), []byte(reloadBase)); got.Problem == nil || got.Problem.Message != "the check gave no answer" {
+		t.Errorf("problem = %+v, want no answer as a problem", got.Problem)
 	}
 }
 
-func TestHostProblemLine(t *testing.T) {
-	text := []byte("listeners:\n  - name: appdb\n    listen: 127.0.0.1:99999\naudit:\n  file: /no/such/folder/a.log\n")
-	for _, c := range []struct {
-		msg  string
-		want int
-	}{
-		{`appdb: listen "127.0.0.1:99999": address 99999: invalid port`, 3},
-		{`open audit file: stat /no/such/folder: no such file or directory`, 5},
-		{`appdb: ca_file "/elsewhere.pem" contains no usable certificate`, 0},
-	} {
-		if got := hostProblemLine(c.msg, text); got != c.want {
-			t.Errorf("hostProblemLine(%q) = %d, want %d", c.msg, got, c.want)
-		}
+// The page builds nothing from a draft in this process: no detector, no
+// codec plug-in, no file the text names but the TLS rows. The checker gets
+// the text, and whether this process has a local reviewer.
+func TestEditCheckBuildsNothingHere(t *testing.T) {
+	ed, _, _, _ := testEditServer(t, reloadBase)
+	builds := 0
+	ed.cfg.build = func(json.RawMessage) (Plugin, error) { builds++; return stubPlugin{}, nil }
+	plugin := &fakeCodecPlugin{protocol: "x-acmewire", manifest: acmeManifest, renders: true}
+	useFakeLoader(t, plugin, nil)
+	module, _ := writeModule(t, "wasm")
+	var gotPath string
+	var gotText []byte
+	var gotReviewer bool
+	ed.checker = func(_ context.Context, path string, text []byte, reviewer bool) EditVerdict {
+		gotPath, gotText, gotReviewer = path, text, reviewer
+		return EditVerdict{OK: true, Summary: "1 listener"}
+	}
+	text := strings.Replace(pluginLaneConfig(module, "", ""), `"plugins"`, `"pii": {"ner": {"models_dir": "/m"}},
+      "plugins"`, 1)
+	out := ed.check(context.Background(), []byte(text))
+	if out.Problem != nil || out.Summary != "1 listener" {
+		t.Fatalf("check = %+v", out)
+	}
+	if gotPath != ed.path || string(gotText) != text || gotReviewer {
+		t.Errorf("the checker got %s, %q, reviewer %v", gotPath, gotText, gotReviewer)
+	}
+	if builds != 0 || plugin.closed != 0 || plugin.codecsOut != 0 {
+		t.Errorf("built %d detectors and touched the module (closed %d, codecs %d) in this process", builds, plugin.closed, plugin.codecsOut)
+	}
+	ed.cfg.localReviewer = func(string) analyzer.Reviewer { return nil }
+	ed.check(context.Background(), []byte(reloadBase))
+	if !gotReviewer {
+		t.Error("the checker was not told of the local reviewer")
 	}
 }
 
@@ -942,87 +991,21 @@ func TestEditCheckMarksLoadFromDisk(t *testing.T) {
 
 func TestKeyLine(t *testing.T) {
 	for _, c := range []struct {
-		text      string
-		top, only int
+		text string
+		top  int
 	}{
-		{"log_level: info\ncontrol_plane_url: http://p\n", 2, 2},
-		{"{\n  \"log_level\": \"info\",\n  \"control_plane_url\": \"http://p\"\n}", 3, 3},
-		{"log_level: info\n# control_plane_url: http://p\n", 0, 0},
-		{"listeners: []\n", 0, 0},
+		{"log_level: info\ncontrol_plane_url: http://p\n", 2},
+		{"{\n  \"log_level\": \"info\",\n  \"control_plane_url\": \"http://p\"\n}", 3},
+		{"log_level: info\n# control_plane_url: http://p\n", 0},
+		{"listeners: []\n", 0},
 		// A key of the same name in a block is not the top-level one.
-		{"listeners:\n  - name: a\n    control_plane_url: x\ncontrol_plane_url: http://p\n", 4, 0},
-		{"{\n  \"listeners\": [{\n    \"control_plane_url\": \"x\"\n  }],\n  \"control_plane_url\": \"http://p\"\n}", 5, 0},
-		{"listeners:\n  - name: a\n    control_plane_url: x\n", 0, 3},
+		{"listeners:\n  - name: a\n    control_plane_url: x\ncontrol_plane_url: http://p\n", 4},
+		{"{\n  \"listeners\": [{\n    \"control_plane_url\": \"x\"\n  }],\n  \"control_plane_url\": \"http://p\"\n}", 5},
+		{"listeners:\n  - name: a\n    control_plane_url: x\n", 0},
 	} {
 		if got := topKeyLine([]byte(c.text), "control_plane_url"); got != c.top {
 			t.Errorf("topKeyLine(%q) = %d, want %d", c.text, got, c.top)
 		}
-		if got := onlyKeyLine([]byte(c.text), "control_plane_url"); got != c.only {
-			t.Errorf("onlyKeyLine(%q) = %d, want %d", c.text, got, c.only)
-		}
-	}
-}
-
-// An unknown key that two blocks set gets no marker: the decode does not
-// say which block it read.
-func TestProblemLineOfAKeyTwoBlocksSet(t *testing.T) {
-	text := []byte("{\n  \"listeners\": [\n    {\"name\": \"a\",\n     \"retries\": 1},\n    {\"name\": \"b\",\n     \"retries\": 2}\n  ]\n}")
-	if got := problemLine(`config: json: unknown field "retries"`, text); got != 0 {
-		t.Errorf("problemLine = %d, want 0", got)
-	}
-}
-
-// A ner block the running detector did not load is refused, and no model
-// is loaded for it: the detector keeps each model until the process stops.
-// The same block, or none, checks as before.
-func TestEditCheckLoadsNoNewNERModel(t *testing.T) {
-	ed, _, _, _ := testEditServer(t, reloadBase)
-	builds := 0
-	ed.cfg.build = func(json.RawMessage) (Plugin, error) {
-		builds++
-		return stubPlugin{entities: []string{"EMAIL_ADDRESS", "PERSON"}}, nil
-	}
-	withPII := func(pii string) []byte {
-		return []byte(editJSON(t, reloadBase, `"log_level": "info"`, `"log_level": "info",
-  "pii": `+pii))
-	}
-	out := ed.check(context.Background(), withPII(`{
-    "ner": {"models_dir": "/models"}
-  }`))
-	if out.Problem == nil || !strings.Contains(out.Problem.Message, `"pii.ner" changed`) || out.Problem.Line != 12 {
-		t.Fatalf("problem = %+v, want the pii.ner refusal on line 12", out.Problem)
-	}
-	if builds != 0 {
-		t.Fatalf("built %d detectors for a new ner block", builds)
-	}
-	if out := ed.check(context.Background(), withPII(`{"entities": ["EMAIL_ADDRESS"]}`)); out.Problem != nil {
-		t.Fatalf("a pii section with no ner block: %+v", out.Problem)
-	}
-	if builds != 1 {
-		t.Fatalf("built %d detectors, want 1", builds)
-	}
-	// The block the sidecar runs, its keys in another order.
-	ed.rl.mu.Lock()
-	ed.rl.piiRaw = json.RawMessage(`{"ner": {"models_dir": "/models", "backend": "go"}}`)
-	ed.rl.mu.Unlock()
-	if out := ed.check(context.Background(), withPII(`{"entities": ["PERSON"], "ner": {"backend": "go", "models_dir": "/models"}}`)); out.Problem != nil {
-		t.Fatalf("the running ner block: %+v", out.Problem)
-	}
-	if builds != 2 {
-		t.Fatalf("built %d detectors, want 2", builds)
-	}
-	// With the detector's probe, another spelling of a loaded block checks,
-	// and only a block that would load a model is refused.
-	ed.newModel = func(raw json.RawMessage) bool { return strings.Contains(string(raw), "/other") }
-	if out := ed.check(context.Background(), withPII(`{"ner": {"backend": "GO", "models_dir": "/models"}}`)); out.Problem != nil {
-		t.Fatalf("a block the probe says is loaded: %+v", out.Problem)
-	}
-	if out := ed.check(context.Background(), withPII(`{"ner": {"models_dir": "/other"}}`)); out.Problem == nil ||
-		!strings.Contains(out.Problem.Message, `"pii.ner" changed`) {
-		t.Fatalf("a block the probe says loads a model: %+v", out.Problem)
-	}
-	if builds != 3 {
-		t.Fatalf("built %d detectors, want 3", builds)
 	}
 }
 
@@ -1033,9 +1016,11 @@ func TestConfigEditorNeedsAParser(t *testing.T) {
 	if err := os.WriteFile(path, []byte(reloadBase), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := SetupWith(path, LoadConfig, nil, WithConfigEditor(EditListenDefault, nil, nil))
-	if err == nil || !strings.Contains(err.Error(), "no config parser") {
-		t.Fatalf("err = %v, want the refusal", err)
+	for _, opt := range []Option{WithConfigEditor(EditListenDefault, nil, testChecker), WithConfigEditor(EditListenDefault, jsonText, nil)} {
+		_, _, err := SetupWith(path, LoadConfig, nil, opt)
+		if err == nil || !strings.Contains(err.Error(), "no config parser or no check") {
+			t.Fatalf("err = %v, want the refusal", err)
+		}
 	}
 }
 

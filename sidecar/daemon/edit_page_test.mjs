@@ -71,7 +71,7 @@ async function page(routes) {
   const fetch = (path, opts) => {
     const body = opts.body ? JSON.parse(opts.body) : undefined;
     const key = opts.method + ' ' + path;
-    sent.push({ key, body });
+    sent.push({ key, body, signal: opts.signal });
     let a = all[key];
     if (typeof a === 'function') a = a(body);
     if (!a) throw new Error('no fake answer for ' + key);
@@ -289,6 +289,21 @@ test('a check answered by a proxy is no verdict on the text', async () => {
   await sleep(40);
   assert.equal(p.ids.result.hidden, true);
   assert.equal(p.ids.save.disabled, false);
+});
+
+test('an edit stops the check in flight, and its end is no error', async () => {
+  const p = await page({});
+  p.routes['POST /api/check'] = 'hang';
+  const before = p.sent.length;
+  await p.edit();
+  p.routes['POST /api/check'] = { status: 200, body: VALID };
+  await p.edit();
+  const checks = p.sent.slice(before).filter((s) => s.key === 'POST /api/check');
+  assert.equal(checks.length, 2, 'one check for each edit');
+  assert.equal(checks[0].signal.aborted, true, 'the first check is stopped');
+  assert.equal(checks[1].signal.aborted, false);
+  assert.ok(!p.ids.result || p.ids.result.hidden, 'the stopped check is not reported');
+  assert.equal(p.ids.save.disabled, false, 'the newer check counts');
 });
 
 test('a token the sidecar refuses ends the page', async () => {

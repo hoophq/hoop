@@ -1,7 +1,6 @@
 package alcatraz
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -351,34 +350,5 @@ func TestNERRealModel(t *testing.T) {
 	}
 	if got := d.ScanTextFor([]string{entities.Location}, "John Smith moved to Berlin"); !slices.Equal(got, []string{entities.Location}) {
 		t.Errorf("ScanTextFor LOCATION = %v", got)
-	}
-}
-
-// LoadsNERModel answers for the engine a block resolves to: another
-// spelling of the loaded block loads nothing, another block loads a model.
-func TestLoadsNERModel(t *testing.T) {
-	loads := withFakeNLP(t, &fakeNLP{}, nil)
-	if !LoadsNERModel(json.RawMessage(`{"ner": {"backend": "go", "models_dir": "/m"}}`)) {
-		t.Fatal("a block with no engine loaded loads nothing")
-	}
-	if _, err := PluginFromConfig(json.RawMessage(`{"ner": {"backend": "go", "models_dir": "/m"}}`)); err != nil {
-		t.Fatal(err)
-	}
-	for _, raw := range []string{
-		`{"ner": {"backend": "go", "models_dir": "/m"}}`,
-		`{"ner": {"backend": " GO ", "models_dir": "/m", "threads": 3}, "entities": ["PERSON"]}`,
-		`{"entities": ["EMAIL_ADDRESS"]}`,
-		``,
-		`{"ner": {"backend": "nope"}}`,
-	} {
-		if LoadsNERModel(json.RawMessage(raw)) {
-			t.Errorf("%s: would load a model", raw)
-		}
-	}
-	if !LoadsNERModel(json.RawMessage(`{"ner": {"backend": "go", "models_dir": "/other"}}`)) {
-		t.Error("another models_dir loads nothing")
-	}
-	if n := loads.Load(); n != 1 {
-		t.Errorf("LoadsNERModel loaded %d engines; it must load none", n-1)
 	}
 }

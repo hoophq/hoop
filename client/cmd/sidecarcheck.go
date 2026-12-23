@@ -23,6 +23,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/hoophq/hoop/client/cmd/sidecartui"
+	configyaml "github.com/hoophq/hoop/sidecar/config/yaml"
 	"github.com/hoophq/hoop/sidecar/daemon"
 )
 
@@ -57,6 +58,10 @@ type sidecarCheckRequest struct {
 	License string
 	// Memory is the most the check may take, in bytes.
 	Memory int64
+	// NoReviewer: the sidecar that asks has no local reviewer, so a text
+	// with require_review would not start. The dashboard always has one;
+	// the config edit page has one only beside the dashboard.
+	NoReviewer bool `json:",omitempty"`
 }
 
 var sidecarCheckCmd = &cobra.Command{
@@ -93,12 +98,27 @@ func sidecarEditTarget(plane, configPath string) (string, func(context.Context, 
 // no verdict is a problem with the reason, so nothing unchecked is saved.
 func checkSidecarDraft(path string) func(context.Context, sidecartui.Draft) sidecartui.Verdict {
 	return func(ctx context.Context, d sidecartui.Draft) sidecartui.Verdict {
-		v, err := runSidecarCheck(ctx, path, d)
+		v, err := runSidecarCheck(ctx, sidecarCheckRequest{Draft: d, Path: path})
 		if err != nil {
 			return sidecartui.Verdict{Problem: err.Error()}
 		}
 		return v
 	}
+}
+
+// checkSidecarPage is the config edit page's check (daemon.EditChecker): the
+// dashboard editor's, in the same process of its own, so both editors give
+// a text the same verdict on the same line.
+func checkSidecarPage(ctx context.Context, path string, text []byte, reviewer bool) daemon.EditVerdict {
+	v, err := runSidecarCheck(ctx, sidecarCheckRequest{
+		Draft:      sidecartui.Draft{Text: text, YAML: configyaml.IsYAML(path)},
+		Path:       path,
+		NoReviewer: !reviewer,
+	})
+	if err != nil {
+		return daemon.EditVerdict{Problem: err.Error()}
+	}
+	return daemon.EditVerdict{OK: v.OK, Summary: v.Summary, Problem: v.Problem, Line: v.Line}
 }
 
 // sidecarCheckProcess is this binary as `hoop start sidecar-check`. It is a
@@ -127,8 +147,22 @@ func sidecarExecutable() (string, error) {
 	return exec.LookPath(os.Args[0])
 }
 
-func runSidecarCheck(ctx context.Context, path string, d sidecartui.Draft) (v sidecartui.Verdict, err error) {
-	memory, err := sidecarCheckBudget(debug.SetMemoryLimit(-1), processMemory())
+// sidecarCheckTurn holds the one check that runs. Each check may take what
+// memory the sidecar leaves (sidecarCheckBudget), so two at once, from the
+// dashboard and the config edit page or from two tabs, could take twice it.
+var sidecarCheckTurn = make(chan struct{}, 1)
+
+// runSidecarCheck runs req in `hoop start sidecar-check`, once no other
+// check runs. It sets the license and the memory budget.
+func runSidecarCheck(ctx context.Context, req sidecarCheckRequest) (v sidecartui.Verdict, err error) {
+	select {
+	case sidecarCheckTurn <- struct{}{}:
+		defer func() { <-sidecarCheckTurn }()
+	case <-ctx.Done():
+		return v, errors.New("the check was stopped")
+	}
+	req.License = sidecarLicenseFlag
+	req.Memory, err = sidecarCheckBudget(debug.SetMemoryLimit(-1), processMemory())
 	if err != nil {
 		return v, err
 	}
@@ -152,8 +186,7 @@ func runSidecarCheck(ctx context.Context, path string, d sidecartui.Draft) (v si
 	if err := cmd.Start(); err != nil {
 		return v, fmt.Errorf("the check could not start: %w", err)
 	}
-	sendErr := json.NewEncoder(stdin).Encode(sidecarCheckRequest{Draft: d, Path: path,
-		License: sidecarLicenseFlag, Memory: memory})
+	sendErr := json.NewEncoder(stdin).Encode(req)
 	waitErr := cmd.Wait()
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -237,7 +270,7 @@ func serveSidecarCheck(in io.Reader, out io.Writer) error {
 	return answer(sidecartui.CheckDraft(req.Draft, func(text []byte) (string, error) {
 		// The sidecar that shows the editor boots this file next, on this
 		// machine. The set-up page can save a file for another one.
-		return validateSidecarText(req.Path, text, daemon.CheckHost)
+		return validateSidecarText(req.Path, text, !req.NoReviewer, daemon.CheckHost)
 	}))
 }
 

@@ -127,6 +127,74 @@ func TestTheEditorCheckIsTheBootCheck(t *testing.T) {
 	})
 }
 
+// The config edit page's check is the dashboard editor's, in the same
+// process of its own: the same verdicts on the same lines. require_review
+// passes only where the sidecar has a reviewer to file with.
+func TestThePageCheckIsTheEditorCheck(t *testing.T) {
+	useCheckProcess(t)
+	path := filepath.Join(t.TempDir(), "sidecar.yaml")
+	check := func(text string, reviewer bool) daemon.EditVerdict {
+		return checkSidecarPage(t.Context(), path, []byte(text), reviewer)
+	}
+	if v := check(editCheckConfig, false); !v.OK || !strings.HasPrefix(v.Summary, "1 listener · limits: ") {
+		t.Fatalf("verdict = %+v", v)
+	}
+	junk := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(junk, []byte("not a certificate\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	port := regexp.MustCompile(`listen: \S+`).ReplaceAllString(editCheckConfig, "listen: 127.0.0.1:99999")
+	for _, c := range []struct {
+		name, text, want string
+		line             int
+	}{
+		{"a port that does not exist", port, "invalid port", 5},
+		{"a CA file with no certificate", editCheckConfig + "    upstream_tls:\n      ca_file: " + junk + "\n", "no usable certificate", 8},
+		{"an audit folder that is not there", editCheckConfig + "audit:\n  file: /no/such/folder/audit.log\n", "audit file", 0},
+	} {
+		v := check(c.text, false)
+		if v.OK || !strings.Contains(v.Problem, c.want) || (c.line != 0 && v.Line != c.line) {
+			t.Errorf("%s: %+v, want %q on line %d", c.name, v, c.want, c.line)
+		}
+		if tui := checkSidecarDraft(path)(t.Context(), yamlDraft(c.text)); tui.Problem != v.Problem || tui.Line != v.Line {
+			t.Errorf("%s: the dashboard says %q on line %d, the page %q on line %d", c.name, tui.Problem, tui.Line, v.Problem, v.Line)
+		}
+	}
+	if v := checkSidecarPage(t.Context(), "sidecar.json", []byte(`{"listeners": [}`), false); v.OK || v.Line != 1 {
+		t.Errorf("a JSON slip: %+v", v)
+	}
+
+	key := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(key, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	review := editCheckConfig + "    analyzer:\n      trigger: {operations: [delete]}\n      high: require_review\n" +
+		"analyzer:\n  provider: openai\n  model: m\n  endpoint: http://127.0.0.1:1/v1\n  credentials_file: " + key + "\n"
+	if v := check(review, true); !v.OK {
+		t.Errorf("require_review beside a reviewer: %+v", v)
+	}
+	if v := check(review, false); v.OK || !strings.Contains(v.Problem, "require_review") {
+		t.Errorf("require_review with no reviewer: %+v", v)
+	}
+}
+
+// One check runs at a time: each may take the memory the sidecar leaves.
+// A check that waits for its turn ends with its context.
+func TestOneCheckRunsAtATime(t *testing.T) {
+	useCheckProcess(t)
+	sidecarCheckTurn <- struct{}{}
+	ctx, stop := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer stop()
+	v := checkSidecarDraft("sidecar.yaml")(ctx, yamlDraft(editCheckConfig))
+	<-sidecarCheckTurn
+	if v.OK || v.Problem != "the check was stopped" {
+		t.Errorf("a check while another runs: %+v", v)
+	}
+	if v := checkSidecarDraft("sidecar.yaml")(t.Context(), yamlDraft(editCheckConfig)); !v.OK {
+		t.Errorf("the next check: %+v", v)
+	}
+}
+
 // hungryText is a log pasted into the config: each line repeats the key of
 // the others, and yaml.v3 keeps one error for each pair, gigabytes here.
 var hungryText = strings.Repeat("INFO: 2026-12-22 request 1 GET /a/b/c 200 in 12ms\n", 10_000)

@@ -110,7 +110,7 @@ type setupOptions struct {
 	onReady         func()
 	editListen      string
 	editParse       BytesLoader
-	editNewModel    func(rawPII json.RawMessage) bool
+	editCheck       EditChecker
 }
 
 // WithoutBootRetry makes a failed first handshake return at once, whatever
@@ -220,8 +220,8 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 	if o.editListen != "" {
 		// Refused here, before the handshake and before anything binds: a
 		// page that cannot edit what runs stops the start, not a log line.
-		if o.editParse == nil {
-			return nil, nil, errors.New("this build gave the config edit page no config parser, so it cannot check a text")
+		if o.editParse == nil || o.editCheck == nil {
+			return nil, nil, errors.New("this build gave the config edit page no config parser or no check, so it cannot check a text")
 		}
 		if err := checkEditable(path, local, o.planeURL); err != nil {
 			return nil, nil, err
@@ -269,7 +269,7 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 	cfg.logWriter = o.logWriter
 	cfg.onReady = o.onReady
 	cfg.configPath = path
-	cfg.editListen, cfg.editParse, cfg.editNewModel = o.editListen, o.editParse, o.editNewModel
+	cfg.editListen, cfg.editParse, cfg.editCheck = o.editListen, o.editParse, o.editCheck
 	setConfigFormat(cfg, path)
 	cfg.lic = resolveLicenseFor(cfg.cp, o.licenseFlag, cfg.License)
 	if cfg.lic.State() == license.StateInvalid {

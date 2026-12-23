@@ -33,9 +33,9 @@ func TestCheckHostRefusesAnAuditFolderThatTakesNoFile(t *testing.T) {
 	}
 }
 
-// A pipe named as a TLS file is refused at once, by the page and by
-// CheckHost: an open of it waits for a writer, and would hold the check and
-// every save after it.
+// A pipe named as a TLS file is refused at once, by the page's host rows
+// and by CheckHost: an open of it waits for a writer, and would hold the
+// check and every save after it.
 func TestAPipeAsATLSFileIsRefusedAtOnce(t *testing.T) {
 	fifo := filepath.Join(t.TempDir(), "ca.pem")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
@@ -43,6 +43,8 @@ func TestAPipeAsATLSFileIsRefusedAtOnce(t *testing.T) {
 	}
 	text := editJSON(t, reloadBase, `"upstream": "h:5432",`, `"upstream": "h:5432", "upstream_tls": {"ca_file": "`+fifo+`"},`)
 	ed, path, token, _ := testEditServer(t, reloadBase)
+	// The rows, whatever the checker says: it runs in a process of its own.
+	ed.checker = func(context.Context, string, []byte, bool) EditVerdict { return EditVerdict{OK: true} }
 	before := readFile(t, path)
 
 	done := make(chan editCheck, 1)
