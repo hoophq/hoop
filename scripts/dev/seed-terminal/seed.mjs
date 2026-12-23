@@ -39,7 +39,7 @@ const AGENT = {
   external: env.SEED_AGENT,
 }
 const DB_HOST = env.SEED_DB_HOST || '127.0.0.1'
-const DB_BIND = env.SEED_DB_BIND || '127.0.0.1'
+const DB_BIND = dbBind(env.SEED_DB_BIND || '127.0.0.1')
 // An admin that can create the seed admin when the organization has users
 // already. The default is the one scripts/dev/run-sandbox.sh registers.
 const BOOTSTRAP = {
@@ -91,7 +91,19 @@ async function waitFor(what, check, seconds = 30) {
   fail(`${what} did not come up in ${seconds} s`)
 }
 
-const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost'])
+const LOOPBACK = new Set(['127.0.0.1', '::1'])
+
+// Docker's -p takes an IP address, not a name.
+export function dbBind(value) {
+  const ip = value.replace(/^\[(.*)\]$/, '$1')
+  return ip === 'localhost' ? '127.0.0.1' : ip
+}
+
+export const publishArg = (bind, hostPort, containerPort) =>
+  `${bind.includes(':') ? `[${bind}]` : bind}:${hostPort}:${containerPort}`
+
+// A wildcard bind answers on loopback.
+export const probeHost = (bind) => ({ '0.0.0.0': '127.0.0.1', '::': '::1' })[bind] ?? bind
 
 // The PID in the file, only while it is still the stub: the OS reuses a PID once its process exits.
 const stubPid = (file) => {
@@ -164,12 +176,12 @@ async function ensureDatabase(name) {
   const { state } = ownedState(e.container)
   if (state === 'missing') {
     const port = hostPort(name)
-    if (await portOpen(port, DB_BIND === '0.0.0.0' ? '127.0.0.1' : DB_BIND)) fail(`port ${port} is in use by another process; set SEED_${name.toUpperCase()}_PORT`)
+    if (await portOpen(port, probeHost(DB_BIND))) fail(`port ${port} is in use by another process; set SEED_${name.toUpperCase()}_PORT`)
     log(`starting ${e.container} (${e.image}, ${e.memory}) on ${DB_BIND}:${port}`)
     if (!LOOPBACK.has(DB_BIND)) log(`warning: SEED_DB_BIND=${DB_BIND} opens ${e.container} to your network`)
     run('docker', ['run', '-d', '--name', e.container, '--label', 'hoop-seed=terminal', '--network', NETWORK,
       '--memory', e.memory, ...(e.platform ? ['--platform', e.platform] : []),
-      '-p', `${DB_BIND}:${port}:${e.port}`, ...Object.entries(e.env).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
+      '-p', publishArg(DB_BIND, port, e.port), ...Object.entries(e.env).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
       e.image, ...(e.args ?? [])])
   } else if (state === 'stopped') {
     run('docker', ['start', e.container])

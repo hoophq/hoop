@@ -12,7 +12,7 @@ import {
   ANALYZER_RULE, APPROVERS_GROUP, ENGINES, ENGINE_NAMES, FIXTURES_DIR, JIRA_TEMPLATE, PASSWORD, PLAIN_ROLES, REVIEW_RULE,
   analyzerRule, jiraTemplate, parseEngines, reviewRule, roles, roomShortfall, users,
 } from './catalog.mjs'
-import { containerKey } from './seed.mjs'
+import { containerKey, dbBind, probeHost, publishArg } from './seed.mjs'
 
 const SEED = fileURLToPath(new URL('./seed.mjs', import.meta.url))
 const AT = { host: (n) => `${n}.db`, port: (n) => ENGINES[n].port }
@@ -97,6 +97,16 @@ test('the agent container reaches a local gateway on the host', () => {
   assert.equal(containerKey(key, 'host.docker.internal'), 'grpc://seed-terminal-agent:secret@host.docker.internal:8010?mode=standard')
   const remote = 'grpcs://a:s@gw.example.com:443?mode=standard'
   assert.equal(containerKey(remote, 'host.docker.internal'), remote)
+})
+
+test('SEED_DB_BIND gives Docker an address it publishes on', () => {
+  const at = (bind) => [publishArg(dbBind(bind), 5432, 5432), probeHost(dbBind(bind))]
+  assert.deepEqual(at('127.0.0.1'), ['127.0.0.1:5432:5432', '127.0.0.1'])
+  assert.deepEqual(at('localhost'), ['127.0.0.1:5432:5432', '127.0.0.1'])
+  assert.deepEqual(at('::1'), ['[::1]:5432:5432', '::1'])
+  assert.deepEqual(at('[::1]'), ['[::1]:5432:5432', '::1'])
+  assert.deepEqual(at('0.0.0.0'), ['0.0.0.0:5432:5432', '127.0.0.1'])
+  assert.deepEqual(at('::'), ['[::]:5432:5432', '::1'])
 })
 
 test('README names only what the seed has, and every role', () => {
