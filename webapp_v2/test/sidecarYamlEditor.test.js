@@ -93,21 +93,16 @@ describe('downloadNote', () => {
 })
 
 describe('rulesLookup', () => {
-  const ok = (data) => ({ status: 'fulfilled', value: { data } })
-  const failed = { status: 'rejected', reason: new Error('503') }
-
   it('indexes both lists by rule name', () => {
-    const lookup = rulesLookup([ok([{ name: 'g', id: '1' }]), ok([{ name: 'm', id: '2' }])])
-    expect(lookup.failed).toEqual({ guardrail: false, datamasking: false })
-    expect(lookup.rules.guardrail.get('g').id).toBe('1')
-    expect(lookup.rules.datamasking.get('m').id).toBe('2')
+    const rules = rulesLookup([{ name: 'g', id: '1' }], [{ name: 'm', id: '2' }])
+    expect(rules.guardrail.get('g').id).toBe('1')
+    expect(rules.datamasking.get('m').id).toBe('2')
   })
 
-  it('names the list that could not be read, and keeps the other', () => {
-    const lookup = rulesLookup([failed, ok([{ name: 'm', id: '2' }])])
-    expect(lookup.failed).toEqual({ guardrail: true, datamasking: false })
-    expect(lookup.rules.guardrail.size).toBe(0)
-    expect(lookup.rules.datamasking.get('m').id).toBe('2')
+  it('reads a list that did not load as empty', () => {
+    const rules = rulesLookup(undefined, [])
+    expect(rules.guardrail.size).toBe(0)
+    expect(rules.datamasking.size).toBe(0)
   })
 })
 

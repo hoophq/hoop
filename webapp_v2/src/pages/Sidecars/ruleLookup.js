@@ -1,11 +1,7 @@
-// The answers of the guardrail and masking lists, by rule name. `failed`
-// names each list that could not be read: its rules then have no Edit link.
-export function rulesLookup([guardrails, masks]) {
-  const byName = (r) => new Map((r.status === 'fulfilled' ? (r.value.data ?? []) : []).map((rule) => [rule.name, rule]))
-  return {
-    rules: { guardrail: byName(guardrails), datamasking: byName(masks) },
-    failed: { guardrail: guardrails.status !== 'fulfilled', datamasking: masks.status !== 'fulfilled' },
-  }
+// The guardrail and masking lists, by rule name.
+export function rulesLookup(guardrails, masks) {
+  const byName = (list) => new Map((list ?? []).map((rule) => [rule.name, rule]))
+  return { guardrail: byName(guardrails), datamasking: byName(masks) }
 }
 
 // The kinds whose list failed and that have a bound rule to link to, as the

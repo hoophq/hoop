@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { Stack, Text } from '@mantine/core'
 import { TriangleAlert } from 'lucide-react'
@@ -6,8 +6,8 @@ import Alert from '@/components/Alert'
 import Badge from '@/components/Badge'
 import Button from '@/components/Button'
 import List from '@/components/List'
-import { dataMaskingService } from '@/services/dataMasking'
-import { guardrailsService } from '@/services/guardrails'
+import { useDataMaskingStore } from '@/pages/Features/DataMasking/store'
+import { useGuardrailsStore } from '@/pages/Guardrails/store'
 import { missingLinks, rulesLookup } from '../ruleLookup'
 
 const KIND_LABELS = {
@@ -18,24 +18,28 @@ const KIND_LABELS = {
 
 // The guardrail and masking rules by name, for their ids and their catalog
 // flag: a binding carries only the rule's name. The analyzer page is
-// addressed by name, so it needs no lookup.
+// addressed by name, so it needs no lookup. The rule stores own the lists,
+// their loading and their errors.
 function useRulesByName() {
-  const [lookup, setLookup] = useState({
-    rules: { guardrail: new Map(), datamasking: new Map() },
-    failed: { guardrail: false, datamasking: false },
-  })
-  const [attempt, setAttempt] = useState(0)
+  const guardrails = useGuardrailsStore((s) => s.list)
+  const guardrailsStatus = useGuardrailsStore((s) => s.listStatus)
+  const fetchGuardrails = useGuardrailsStore((s) => s.fetchList)
+  const masks = useDataMaskingStore((s) => s.list)
+  const masksStatus = useDataMaskingStore((s) => s.listStatus)
+  const fetchMasks = useDataMaskingStore((s) => s.fetchList)
+
   useEffect(() => {
-    let live = true
-    Promise.allSettled([guardrailsService.list(), dataMaskingService.list()]).then((results) => {
-      if (live) setLookup(rulesLookup(results))
-    })
-    return () => {
-      live = false
-    }
-  }, [attempt])
-  const retry = useCallback(() => setAttempt((n) => n + 1), [])
-  return { ...lookup, retry }
+    fetchGuardrails()
+    fetchMasks()
+  }, [fetchGuardrails, fetchMasks])
+
+  const rules = useMemo(() => rulesLookup(guardrails, masks), [guardrails, masks])
+  const failed = { guardrail: guardrailsStatus === 'error', datamasking: masksStatus === 'error' }
+  const retry = useCallback(() => {
+    if (guardrailsStatus === 'error') fetchGuardrails()
+    if (masksStatus === 'error') fetchMasks()
+  }, [guardrailsStatus, masksStatus, fetchGuardrails, fetchMasks])
+  return { rules, failed, retry }
 }
 
 function rulePath(kind, name, rules) {
