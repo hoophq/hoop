@@ -15,7 +15,9 @@
 # SessionStarted metadata; the agent supplies its own OCR/Presidio endpoints.
 #
 # Prereqs (build the images first):
+#   GH_TOKEN=<token that reads hoophq/libhoop> \
 #   docker build --platform linux/arm64 -f Dockerfile.localbuild \
+#       --build-arg RUST_LIBHOOP=1 --secret id=gh_token,env=GH_TOKEN \
 #       -t hoophq/hoop:local .
 #   docker build --platform linux/arm64 -f Dockerfile.agent-ocr \
 #       --build-arg HOOP_IMAGE=hoophq/hoop:local -t hoophq/hoop-agent-ocr:local .

@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -17,34 +18,98 @@ import (
 )
 
 type Broker struct {
-	agents    sync.Map // map[string]*agentEntry: the live connection per agent name
-	instances sync.Map // map[uuid.UUID]*agentEntry: every open agent connection
-	sessions  sync.Map // map[uuid.UUID]*Session
+	agents      sync.Map // map[string]*agentEntry: the live connection per agent name
+	instances   sync.Map // map[uuid.UUID]*agentEntry: every open agent connection
+	sessions    sync.Map // map[uuid.UUID]*Session
+	auditRoutes sync.Map // map[uuid.UUID]*SessionAuditRoute
 }
-
-// errSessionClosed is returned for a frame sent after the session closed.
-var errSessionClosed = errors.New("session closed")
 
 var BrokerInstance = &Broker{}
 
-// maxQueuedBytes caps how many bytes the agent->client relay queue of a
-// single session may hold. When the client drains slower than the agent
-// produces (WAN browser vs. LAN agent), the producer blocks in ForwardToTCP
-// instead of queueing without bound — backpressure then propagates over the
-// agent websocket's TCP flow control into the protocol's own pacing. Before
-// this cap existed the queue was bounded only in message count (8192 slots),
-// which under RDP-sized frames meant multi-GB of heap and an OOM-killed
-// gateway (July 2026 tryrunops incident).
-//
-// Capacity planning note: this bounds the *queued* bytes. Total in-flight
-// data per session is up to maxQueuedBytes plus up to two messages held
-// outside the queue (one being written to the client, one unread remainder
-// in the conn wrapper) plus whatever the GC has not collected yet — budget
-// roughly 2x this constant per hot session.
+const sessionAuditRouteRetention = 5 * time.Minute
+
+// SessionAuditRoute is the minimal immutable handoff needed to persist a
+// terminal agent report after live relay teardown removed the Session.
+type SessionAuditRoute struct {
+	DatabaseSessionID string
+	OrgID             string
+	AgentInstanceID   uuid.UUID
+
+	mu    sync.Mutex
+	timer *time.Timer
+}
+
+func storeSessionAuditRoute(
+	routeID uuid.UUID,
+	databaseSessionID string,
+	orgID string,
+	agentInstanceID uuid.UUID,
+) {
+	BrokerInstance.auditRoutes.Store(routeID, &SessionAuditRoute{
+		DatabaseSessionID: databaseSessionID,
+		OrgID:             orgID,
+		AgentInstanceID:   agentInstanceID,
+	})
+}
+
+func GetSessionAuditRoute(routeID uuid.UUID) *SessionAuditRoute {
+	value, ok := BrokerInstance.auditRoutes.Load(routeID)
+	if !ok {
+		return nil
+	}
+	route, _ := value.(*SessionAuditRoute)
+	return route
+}
+
+func retainSessionAuditRoute(routeID uuid.UUID) {
+	route := GetSessionAuditRoute(routeID)
+	if route == nil {
+		return
+	}
+	route.mu.Lock()
+	defer route.mu.Unlock()
+	if route.timer != nil {
+		return
+	}
+	route.timer = time.AfterFunc(sessionAuditRouteRetention, func() {
+		BrokerInstance.auditRoutes.CompareAndDelete(routeID, route)
+	})
+}
+
+func deleteSessionAuditRoute(routeID uuid.UUID) {
+	value, ok := BrokerInstance.auditRoutes.LoadAndDelete(routeID)
+	if !ok {
+		return
+	}
+	if route, ok := value.(*SessionAuditRoute); ok {
+		route.mu.Lock()
+		if route.timer != nil {
+			route.timer.Stop()
+		}
+		route.mu.Unlock()
+	}
+}
+
+// maxQueuedBytes caps queued agent->client data for one session. Admission is
+// nonblocking: a slow client terminates only its own session instead of
+// stalling the shared agent WebSocket reader and every other session.
 const maxQueuedBytes = 32 << 20 // 32 MiB
 
+var (
+	ErrSessionClosed         = errors.New("session closed")
+	ErrSessionRelayQueueFull = errors.New("session relay queue full")
+	errReadDeadlineChanged   = errors.New("read deadline changed")
+)
+
 type Session struct {
-	ID                 uuid.UUID
+	ID uuid.UUID
+	// DatabaseSessionID identifies the durable audit/recording row. ID above
+	// is an independent broker wire ID used to route frames through the agent.
+	DatabaseSessionID string
+	// AgentInstanceID binds this SID to the exact WebSocket connection that
+	// accepted it. Only that connection may send frames for it, and only its
+	// teardown closes it: a newer connection with the same agent name does not.
+	AgentInstanceID    uuid.UUID
 	ClientCommunicator ConnectionCommunicator
 	// AgentCommunicator is the agent's websocket. It is shared by every
 	// session on that agent: a session must never close it.
@@ -69,12 +134,9 @@ type Session struct {
 	// session_closed frame goes out after them (guarded by mu for Add).
 	sending sync.WaitGroup
 
-	// agent->client relay queue byte accounting (guarded by mu). spaceFreed
-	// is a capacity-1 wakeup signal: receivers nudge it after crediting
-	// budget back so a producer blocked in ForwardToTCP re-checks.
+	// agent->client relay queue byte accounting, guarded by mu.
 	queuedBytes   int64
 	maxQueueBytes int64
-	spaceFreed    chan struct{}
 }
 
 func (s *Session) AcknowledgeCredentials() {
@@ -91,7 +153,7 @@ func (s *Session) SendToAgent(data []byte) error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return errSessionClosed
+		return ErrSessionClosed
 	}
 	s.sending.Add(1)
 	s.mu.Unlock()
@@ -101,8 +163,8 @@ func (s *Session) SendToAgent(data []byte) error {
 	if err != nil {
 		log.Errorf("Error sending to agent: %v", err)
 		// A failed write ends the connection (agentCommunicator.Send closes
-		// it). Refuse new sessions on it now: its read loop, which removes
-		// it, can be busy for up to clientStallTimeout.
+		// it). Refuse new sessions on it now, before its read loop sees the
+		// failure and removes it.
 		if s.agent != nil {
 			s.agent.closed.Store(true)
 		}
@@ -121,7 +183,7 @@ func (s *Session) Context() context.Context { return s.ctx }
 // ServedBy reports whether the agent connection instanceID serves this
 // session. Only that connection may send frames for it.
 func (s *Session) ServedBy(instanceID uuid.UUID) bool {
-	return s.agent != nil && s.agent.id == instanceID
+	return s.AgentInstanceID != uuid.Nil && s.AgentInstanceID == instanceID
 }
 
 func (s *Session) Close() { s.close(true) }
@@ -152,6 +214,7 @@ func (s *Session) close(notifyAgent bool) {
 	}
 	BrokerInstance.sessions.Delete(s.ID)
 	s.mu.Unlock()
+	retainSessionAuditRoute(s.ID)
 
 	// Do not close the agent communicator: it is the agent's shared
 	// websocket, and closing it ends every session on that agent (ENG-1434).
@@ -188,7 +251,7 @@ func (s *Session) notifyAgentClosed() {
 			MessageTypeSessionClosed, oldAgentIdleClose)
 		return
 	}
-	frame, err := EncodeWebSocketMessage(s.ID, &WebSocketMessage{
+	frame, err := EncodeWebSocketMessageForAgent(s.agent.name, s.agent.id, s.ID, &WebSocketMessage{
 		Type:     MessageTypeSessionClosed,
 		Metadata: map[string]string{},
 		Payload:  []byte{},
@@ -222,131 +285,91 @@ func isDisconnect(err error) bool {
 		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
 }
 
-// clientStallTimeout bounds how long ForwardToTCP waits for a client that
-// does not read. The caller is the agent websocket read loop, which serves
-// every session of that agent.
-var clientStallTimeout = 5 * time.Second
-
-// ForwardToTCP relays data from the agent toward the client. The queue is
-// byte-budgeted: when the client is slower than the agent, this call blocks
-// once maxQueueBytes are in flight, instead of growing the heap. A message
-// larger than the whole budget is still admitted once the queue is empty, so
-// oversized frames cannot deadlock the relay. Data is never silently dropped
-// mid-stream — for a byte-oriented protocol like RDP-in-TLS that would
-// corrupt the stream; the only discard case is session termination. A client
-// that leaves no room for clientStallTimeout gets its session closed, so the
-// agent's other sessions keep their data flowing.
-func (s *Session) ForwardToTCP(data []byte) {
+// ForwardToTCP admits one agent->client relay message without blocking. The
+// existing per-session consumer drains dataChannel. A full byte or slot budget
+// closes this session only: blocking here would head-of-line block the shared
+// agent WebSocket reader, including other sessions and control frames.
+func (s *Session) ForwardToTCP(data []byte) error {
 	if len(data) == 0 {
-		return
+		return nil
 	}
 
-	var stall *time.Timer
-	defer func() {
-		if stall != nil {
-			stall.Stop()
-		}
-	}()
-	stalled := func() <-chan time.Time {
-		if stall == nil {
-			stall = time.NewTimer(clientStallTimeout)
-		}
-		return stall.C
-	}
-
-	// Acquire byte budget.
-	for {
-		s.mu.Lock()
-		if s.closed || s.dataChannel == nil {
-			s.mu.Unlock()
-			return // Session is closed
-		}
-		if s.queuedBytes == 0 || s.queuedBytes+int64(len(data)) <= s.maxQueueBytes {
-			s.queuedBytes += int64(len(data))
-			s.mu.Unlock()
-			break
-		}
+	n := int64(len(data))
+	s.mu.Lock()
+	if s.closed || s.dataChannel == nil {
 		s.mu.Unlock()
-
-		select {
-		case <-s.spaceFreed:
-			// budget may have been credited back; re-check
-		case <-s.ctx.Done():
-			return // Session is being closed
-		case <-stalled():
-			s.clientStalled()
-			return
-		}
+		return ErrSessionClosed
 	}
+	if n > s.maxQueueBytes || s.queuedBytes+n > s.maxQueueBytes {
+		s.mu.Unlock()
+		s.Close()
+		return ErrSessionRelayQueueFull
+	}
+	s.queuedBytes += n
+	channel := s.dataChannel
+	ctx := s.ctx
+	s.mu.Unlock()
 
 	select {
-	case s.dataChannel <- data:
-		return
+	case <-ctx.Done():
+		s.creditQueueBytes(n)
+		return ErrSessionClosed
 	default:
 	}
+
 	select {
-	case s.dataChannel <- data:
-		// Successfully queued
-	case <-s.ctx.Done():
-		// Session closed while waiting for a channel slot; return the
-		// budget so a concurrent producer blocked above can observe it.
-		s.creditQueueBytes(int64(len(data)))
-	case <-stalled():
-		s.creditQueueBytes(int64(len(data)))
-		s.clientStalled()
+	case channel <- data:
+		return nil
+	default:
+		s.creditQueueBytes(n)
+		s.Close()
+		return ErrSessionRelayQueueFull
 	}
 }
 
-// clientStalled closes a session whose client stopped reading.
-func (s *Session) clientStalled() {
-	log.With("sid", s.ID, "agent", s.Connection.AgentName).Warnf(
-		"client did not read its data for %v, closing session", clientStallTimeout)
-	s.Close()
-}
-
-// creditQueueBytes returns budget to the queue and wakes one producer that
-// may be waiting for space.
 func (s *Session) creditQueueBytes(n int64) {
 	s.mu.Lock()
 	s.queuedBytes -= n
 	if s.queuedBytes < 0 {
-		// Accounting invariant broken — clamp so admission control keeps
-		// working, but log loudly: a silent underflow would quietly disable
-		// the byte budget.
 		log.Errorf("session %s relay queue accounting underflow (%d), clamping to 0", s.ID, s.queuedBytes)
 		s.queuedBytes = 0
 	}
 	s.mu.Unlock()
-	select {
-	case s.spaceFreed <- struct{}{}:
-	default:
-	}
 }
 
-// receiveData pops the next relay message, crediting its bytes back to the
-// producer budget. It returns io.EOF once the session is closed and ctx.Err()
-// when the caller-supplied context (read deadline) expires first.
-func (s *Session) receiveData(ctx context.Context) ([]byte, error) {
+// receiveData pops the next relay message. The caller credits bytes only as it
+// consumes them, so data retained by sessionConnWrapper remains inside the
+// strict per-session budget. A deadline update wakes the current call so its
+// caller can rebuild the context from the new absolute deadline.
+func (s *Session) receiveData(
+	ctx context.Context,
+	deadlineChanged <-chan struct{},
+) ([]byte, error) {
 	select {
 	case data := <-s.dataChannel:
-		s.creditQueueBytes(int64(len(data)))
 		return data, nil
 	case <-s.ctx.Done():
 		// Serve anything already queued before reporting EOF: the closing
 		// side may have raced messages into the channel.
 		select {
 		case data := <-s.dataChannel:
-			s.creditQueueBytes(int64(len(data)))
 			return data, nil
 		default:
 			return nil, io.EOF
 		}
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	case <-deadlineChanged:
+		return nil, errReadDeadlineChanged
 	}
 }
 
 func (s *Session) SendRawDataToAgent(data []byte) error {
+	// Reject an oversized frame here rather than letting Header.Encode panic:
+	// this is the one framing path whose payload length comes from a peer read.
+	if uint64(len(data)) > uint64(headerLengthMask) {
+		return fmt.Errorf("frame payload %d exceeds wire limit %d", len(data), headerLengthMask)
+	}
 	header := &Header{
 		SID: s.ID,
 		Len: uint32(len(data)),
@@ -388,12 +411,17 @@ func (s *Session) ForwardToAgent(data []byte) error {
 func (s *Session) ForwardToClient() {
 	defer s.Close()
 	for {
-		data, err := s.receiveData(context.Background())
+		data, err := s.receiveData(context.Background(), nil)
 		if err != nil {
 			return // session closed
 		}
 
-		if err := s.ClientCommunicator.Send(data); err != nil {
+		// Keep the bytes charged while the client write is in flight. This
+		// makes the budget cover channel storage plus the consumer's current
+		// message, not only messages still waiting in the channel.
+		err = s.ClientCommunicator.Send(data)
+		s.creditQueueBytes(int64(len(data)))
+		if err != nil {
 			s.clientGone(err)
 			return
 		}
@@ -403,7 +431,10 @@ func (s *Session) ForwardToClient() {
 // ToConn returns a net.Conn that can be used to read and write as a normal go connection
 // Warn: do not use this when calling ForwardToClient()
 func (s *Session) ToConn() net.Conn {
-	return &sessionConnWrapper{session: s}
+	return &sessionConnWrapper{
+		session:         s,
+		deadlineChanged: make(chan struct{}),
+	}
 }
 
 // AgentCapabilityWait bounds how long a caller will wait for an agent's
@@ -538,37 +569,29 @@ func (e *agentEntry) closeIfIdle(gen uint64) {
 // from deleting the entry of a newer connection that reused the same agent
 // name.
 func CreateAgent(agentID string, ws *websocket.Conn) (uuid.UUID, error) {
-	e := newAgentEntry(agentID, NewAgentCommunicator(ws))
-	BrokerInstance.instances.Store(e.id, e)
-	BrokerInstance.agents.Store(agentID, e)
-	return e.id, nil
+	return registerAgent(agentID, NewAgentCommunicator(ws)).id, nil
 }
 
-// RemoveAgent handles the end of the connection instanceID: it marks the
-// connection closed and closes the sessions it served. It deletes the
-// agent's live entry only if that entry is still this connection: a stale
+// registerAgent makes comm the live connection for agentID. An older
+// connection for the same name stays open until it ends: it still serves
+// the sessions it started (ENG-1434).
+func registerAgent(agentID string, comm ConnectionCommunicator) *agentEntry {
+	e := newAgentEntry(agentID, comm)
+	BrokerInstance.instances.Store(e.id, e)
+	BrokerInstance.agents.Store(agentID, e)
+	return e
+}
+
+// RemoveAgent handles the end of the connection instanceID: it closes the
+// sessions it served and removes its broker state. It deletes the agent's
+// live entry only if that entry is still this connection: a stale
 // connection must not evict a newer one or end its sessions.
 func RemoveAgent(agentID string, instanceID uuid.UUID) {
+	CloseAgentInstanceSessions(instanceID)
 	if e, ok := getAgentEntry(agentID); ok && e.id == instanceID {
 		BrokerInstance.agents.Delete(agentID)
 	}
-	v, ok := BrokerInstance.instances.LoadAndDelete(instanceID)
-	if !ok {
-		return
-	}
-	e := v.(*agentEntry)
-	e.mu.Lock()
-	e.closed.Store(true)
-	if e.idleTimer != nil {
-		e.idleTimer.Stop()
-	}
-	e.mu.Unlock()
-	for id, s := range GetSessions() {
-		if s.agent == e {
-			log.Debugf("Closing session %s due to agent=%s disconnect", id, agentID)
-			s.Close()
-		}
-	}
+	BrokerInstance.instances.Delete(instanceID)
 }
 
 func getAgentEntry(agentID string) (*agentEntry, bool) {
@@ -588,13 +611,52 @@ func (e *agentEntry) hasCapability(key string) bool {
 	return e.capabilities[key] == "true"
 }
 
-// SetAgentCapabilities records capabilities advertised by a specific agent
-// connection and unblocks anyone waiting on the advertisement. It ignores a
-// stale connection whose instance ID no longer matches the live registration.
-// The map is defensively copied so later caller mutation cannot race readers.
-func SetAgentCapabilities(agentID string, instanceID uuid.UUID, capabilities map[string]string) {
-	e, ok := getAgentEntry(agentID)
-	if !ok || e.id != instanceID {
+// getAgentInstance returns the open connection instanceID of agentID. A
+// connection that a newer one replaced is still returned until it ends.
+func getAgentInstance(agentID string, instanceID uuid.UUID) (*agentEntry, bool) {
+	v, ok := BrokerInstance.instances.Load(instanceID)
+	if !ok {
+		return nil, false
+	}
+	e, ok := v.(*agentEntry)
+	if !ok || e.name != agentID {
+		return nil, false
+	}
+	return e, true
+}
+
+// GetAgentInstance returns the communicator of the exact WebSocket connection
+// that is handling a frame, while that connection is open.
+func GetAgentInstance(agentID string, instanceID uuid.UUID) (ConnectionCommunicator, bool) {
+	if e, ok := getAgentInstance(agentID, instanceID); ok {
+		return e.comm, true
+	}
+	return nil, false
+}
+
+// AgentUsesFrameProtocolV2 reports the negotiated framing mode for one exact
+// connection instance without waiting for its capability advertisement.
+func AgentUsesFrameProtocolV2(agentID string, instanceID uuid.UUID) bool {
+	e, ok := getAgentInstance(agentID, instanceID)
+	if !ok {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.capabilities[CapabilityFrameProtocol] == FrameProtocolV2
+}
+
+// SetAgentCapabilities records capabilities on the WebSocket connection that
+// advertised them and unblocks anyone waiting on the advertisement. A
+// replaced connection updates only its own entry, never the live one. The
+// map is defensively copied so later caller mutation cannot race readers.
+func SetAgentCapabilities(
+	agentID string,
+	instanceID uuid.UUID,
+	capabilities map[string]string,
+) {
+	e, ok := getAgentInstance(agentID, instanceID)
+	if !ok {
 		return
 	}
 	cp := make(map[string]string, len(capabilities))
@@ -614,12 +676,8 @@ func SetAgentCapabilities(agentID string, instanceID uuid.UUID, capabilities map
 //
 // The two booleans are distinct on purpose:
 //   - known=false: the agent has not advertised capabilities within the wait
-//     (old agent, or a degenerate connection). Callers that need a security
-//     guarantee should generally treat this as "cannot" and fail closed —
-//     EXCEPT where availability across mixed-version rollouts outweighs it: the
-//     RDP handler deliberately runs unknown-capability sessions unguarded
-//     rather than 403-ing every connection through a not-yet-upgraded agent
-//     (see gateway/rdp/irongw.go). Choose per call site, consciously.
+//     (old agent, or a degenerate connection). Security-sensitive callers must
+//     treat this as "cannot" and fail closed.
 //   - known=true, value=false: the agent explicitly cannot do this.
 //   - known=true, value=true: the agent can.
 func AgentCapability(agentID, key string) (value bool, known bool) {
@@ -662,6 +720,27 @@ func GetSessions() map[uuid.UUID]*Session {
 	return sessions
 }
 
+// CloseAgentInstanceSessions handles the end of the agent connection
+// instanceID: it refuses new sessions on it and closes the sessions it
+// served. Sessions of a newer connection for the same agent name stay open.
+func CloseAgentInstanceSessions(instanceID uuid.UUID) {
+	if v, ok := BrokerInstance.instances.Load(instanceID); ok {
+		e := v.(*agentEntry)
+		e.mu.Lock()
+		e.closed.Store(true)
+		if e.idleTimer != nil {
+			e.idleTimer.Stop()
+		}
+		e.mu.Unlock()
+	}
+	for id, session := range GetSessions() {
+		if session.AgentInstanceID == instanceID {
+			log.Debugf("Closing session %s due to agent=%s disconnect", id, session.Connection.AgentName)
+			session.Close()
+		}
+	}
+}
+
 // RevokeByCredentialID closes all sessions using the given credential ID.
 // This triggers the same cleanup flow as when a credential expires.
 func RevokeByCredentialID(credentialID string) {
@@ -672,63 +751,85 @@ func RevokeByCredentialID(credentialID string) {
 	}
 }
 
-var _ net.Conn = (*sessionConnWrapper)(nil)
-
 // sessionConnWrapper makes Session look like a normal net.Conn. The
 // unconsumed remainder of the last relay message is retained by reference in
-// `pending` and served on subsequent reads — never truncated. (A previous
-// version spilled the remainder into a fixed 16 KiB array, silently dropping
-// whatever exceeded it and corrupting the byte stream for large messages.)
+// `pending` and served on subsequent reads, with its bytes charged against the
+// per-session budget until consumed.
 //
-// Field access is mutex-guarded so deadline updates racing a Read (e.g. from
-// a tls.Conn that assumes net.Conn thread-safety) stay memory-safe. Byte
-// ordering is only meaningful with a single reader goroutine, which is the
-// contract of a byte stream anyway.
+// readMu serializes stream consumption as required to preserve byte order
+// across concurrent net.Conn readers. mu remains separate so SetReadDeadline
+// can wake a blocked Read without waiting for it to return.
 type sessionConnWrapper struct {
-	session  *Session
-	mu       sync.Mutex
-	deadline *time.Time
-	pending  []byte // unread tail of the last message popped from the queue
+	session         *Session
+	readMu          sync.Mutex
+	mu              sync.Mutex
+	readDeadline    time.Time
+	writeDeadline   time.Time
+	deadlineChanged chan struct{}
+	pending         []byte
 }
 
+var _ net.Conn = (*sessionConnWrapper)(nil)
+
 func (s *sessionConnWrapper) Read(b []byte) (n int, err error) {
-	// First, serve any buffered data and snapshot the deadline. The lock is
-	// NOT held while blocking on the queue below.
-	s.mu.Lock()
-	if len(s.pending) > 0 {
-		n := copy(b, s.pending)
-		s.pending = s.pending[n:]
+	if len(b) == 0 {
+		return 0, nil
+	}
+
+	s.readMu.Lock()
+	defer s.readMu.Unlock()
+
+	for {
+		// First, serve any buffered data and snapshot the deadline. The lock is
+		// NOT held while blocking on the queue below.
+		s.mu.Lock()
+		if len(s.pending) > 0 {
+			n := copy(b, s.pending)
+			s.pending = s.pending[n:]
+			s.mu.Unlock()
+			s.session.creditQueueBytes(int64(n))
+			return n, nil
+		}
+		deadline := s.readDeadline
+		deadlineChanged := s.deadlineChanged
 		s.mu.Unlock()
+
+		ctx := context.Background()
+		cancel := func() {}
+		if !deadline.IsZero() {
+			ctx, cancel = context.WithDeadline(ctx, deadline)
+		}
+		data, err := s.session.receiveData(ctx, deadlineChanged)
+		cancel()
+		if errors.Is(err, errReadDeadlineChanged) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+
+		n = copy(b, data)
+		if n < len(data) {
+			s.mu.Lock()
+			s.pending = data[n:]
+			s.mu.Unlock()
+		}
+		s.session.creditQueueBytes(int64(n))
 		return n, nil
 	}
-	deadline := s.deadline
-	s.deadline = nil
-	s.mu.Unlock()
-
-	ctx := context.Background()
-	cancel := func() {}
-	if deadline != nil {
-		ctx, cancel = context.WithDeadline(ctx, *deadline)
-	}
-	defer cancel()
-
-	data, err := s.session.receiveData(ctx)
-	if err != nil {
-		return 0, err
-	}
-
-	n = copy(b, data)
-	if n < len(data) {
-		s.mu.Lock()
-		s.pending = data[n:]
-		s.mu.Unlock()
-	}
-	return n, nil
 }
 
 func (s *sessionConnWrapper) Write(b []byte) (n int, err error) {
-	err = s.session.SendRawDataToAgent(b)
-	return len(b), err
+	s.mu.Lock()
+	deadline := s.writeDeadline
+	s.mu.Unlock()
+	if !deadline.IsZero() && !time.Now().UTC().Before(deadline) {
+		return 0, context.DeadlineExceeded
+	}
+	if err := s.session.SendRawDataToAgent(b); err != nil {
+		return 0, err
+	}
+	return len(b), nil
 }
 
 func (s *sessionConnWrapper) Close() error {
@@ -745,16 +846,24 @@ func (s *sessionConnWrapper) RemoteAddr() net.Addr {
 }
 
 func (s *sessionConnWrapper) SetDeadline(t time.Time) error {
+	if err := s.SetReadDeadline(t); err != nil {
+		return err
+	}
+	return s.SetWriteDeadline(t)
+}
+
+func (s *sessionConnWrapper) SetReadDeadline(t time.Time) error {
 	s.mu.Lock()
-	s.deadline = &t
+	s.readDeadline = t
+	close(s.deadlineChanged)
+	s.deadlineChanged = make(chan struct{})
 	s.mu.Unlock()
 	return nil
 }
 
-func (s *sessionConnWrapper) SetReadDeadline(t time.Time) error {
-	return s.SetDeadline(t)
-}
-
 func (s *sessionConnWrapper) SetWriteDeadline(t time.Time) error {
-	return s.SetDeadline(t)
+	s.mu.Lock()
+	s.writeDeadline = t
+	s.mu.Unlock()
+	return nil
 }

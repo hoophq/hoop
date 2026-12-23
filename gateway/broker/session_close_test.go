@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -44,8 +45,11 @@ func (f *fakeAgentComm) Send(data []byte) error {
 		return errors.New("write: broken pipe")
 	}
 	kind := "data"
-	h, _, _ := DecodeHeader(data)
-	if _, msg, err := DecodeWebSocketMessage(data); err == nil {
+	h, payload, _ := DecodeFrame(data)
+	// Like an agent before frame protocol v2, read any JSON envelope as a
+	// control frame: the gateway sends these without the control flag.
+	var msg WebSocketMessage
+	if json.Unmarshal(payload, &msg) == nil && msg.Type != "" {
 		kind = msg.Type
 	}
 	if kind == MessageTypeSessionStarted && f.block != nil {
@@ -101,7 +105,7 @@ var withSessionClose = map[string]string{CapabilitySupportsSessionClose: "true"}
 
 func startTestSession(agentName, credentialID string) (*Session, error) {
 	return CreateRDPSession(nil, models.Connection{AgentName: agentName}, "127.0.0.1:1",
-		ProtocolRDP, "creds", credentialID, time.Now().Add(time.Minute), time.Minute, RDPGuardConfig{})
+		ProtocolRDP, "creds", credentialID, time.Now().Add(time.Minute), time.Minute, "", RDPGuardConfig{})
 }
 
 func frame(kind string, sid uuid.UUID) string { return kind + ":" + sid.String() }
@@ -165,8 +169,8 @@ func TestClosedSessionRefusesFrames(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	s.Close()
-	if err := s.SendRawDataToAgent([]byte("late")); !errors.Is(err, errSessionClosed) {
-		t.Fatalf("send after close: got %v, want %v", err, errSessionClosed)
+	if err := s.SendRawDataToAgent([]byte("late")); !errors.Is(err, ErrSessionClosed) {
+		t.Fatalf("send after close: got %v, want %v", err, ErrSessionClosed)
 	}
 	want := []string{frame(MessageTypeSessionStarted, s.ID), frame(MessageTypeSessionClosed, s.ID)}
 	if got := f.waitFrames(t, 2); fmt.Sprint(got) != fmt.Sprint(want) {
@@ -338,20 +342,16 @@ func TestFailedAgentWriteRefusesNewSessions(t *testing.T) {
 }
 
 // A client that stops reading must not block the agent read loop: its
-// session is closed after clientStallTimeout, and the other sessions of the
-// agent keep getting their data on the same connection.
+// session is closed once its relay budget is full, and the other sessions of
+// the agent keep getting their data on the same connection.
 func TestStalledClientDoesNotBlockOtherSessions(t *testing.T) {
-	prev := clientStallTimeout
-	clientStallTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { clientStallTimeout = prev })
-
 	name := "agent-" + uuid.NewString()
 	f, _ := registerFakeAgent(t, name, withSessionClose)
 	start := func() (*Session, net.Conn) {
 		gwSide, clientSide := net.Pipe()
 		s, err := CreateRDPSession(NewClientCommunicator(gwSide), models.Connection{AgentName: name},
 			"127.0.0.1:1", ProtocolRDP, "creds", "cred-"+uuid.NewString(),
-			time.Now().Add(time.Minute), time.Minute, RDPGuardConfig{})
+			time.Now().Add(time.Minute), time.Minute, "", RDPGuardConfig{})
 		if err != nil {
 			t.Fatalf("start: %v", err)
 		}

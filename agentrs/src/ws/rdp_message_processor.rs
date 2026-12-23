@@ -1,27 +1,75 @@
 use crate::conf;
 use crate::session::Header;
+use crate::ws::control::{CAPABILITY_FRAME_PROTOCOL, CONTROL_SENTINEL_SID, FRAME_PROTOCOL_V2};
 use crate::ws::message::{PROTOCOL_RDP, WebSocketMessage};
 use crate::ws::message_types::MessageType;
 use crate::ws::proxy::start_rdp_proxy_session;
 use crate::ws::session::SessionInfo;
-use crate::ws::types::{ChannelMap, ProxyMap, SessionMap, WsWriter};
+use crate::ws::types::{ChannelMap, ProxyMap, SessionMap, ViolationAckMap, WsWriter};
 use anyhow::Context;
-use std::sync::Arc;
-use tokio::sync::mpsc::{Receiver, Sender};
-use tokio_tungstenite::WebSocketStream;
+use tokio::sync::mpsc::Sender;
 use tracing::{debug, error, info, instrument, warn};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use futures::{SinkExt, StreamExt};
-use tokio::sync::Mutex;
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::Message;
 
-#[derive(Clone, Debug)]
+const RDP_INPUT_CHUNK_BYTES: usize = 32 * 1024;
+const RDP_INPUT_QUEUE_SLOTS: usize = 32;
+
+const MAX_LEGACY_CONTROL_FRAME_BYTES: usize = 1 << 20;
+
+fn decode_inbound_control(
+    data: &[u8],
+    header: Header,
+    frame_protocol_v2: bool,
+) -> anyhow::Result<Option<(Uuid, WebSocketMessage)>> {
+    if header.control {
+        return WebSocketMessage::decode_with_header(data)
+            .map(Some)
+            .map_err(|error| anyhow::anyhow!("invalid control frame: {error}"));
+    }
+    if frame_protocol_v2 {
+        return Ok(None);
+    }
+
+    // Legacy gateways did not set a frame-kind bit. Preserve that peer mode
+    // only until v2 is acknowledged, and only for valid, bounded envelopes in
+    // the gateway->agent direction. Invalid JSON remains raw RDP data.
+    let payload = &data[header.data_size..];
+    if payload.len() > MAX_LEGACY_CONTROL_FRAME_BYTES
+        || payload
+            .iter()
+            .find(|byte| !byte.is_ascii_whitespace())
+            .copied()
+            != Some(b'{')
+    {
+        return Ok(None);
+    }
+    let Ok(message) = serde_json::from_slice::<WebSocketMessage>(payload) else {
+        return Ok(None);
+    };
+    if !matches!(
+        message.message_type,
+        MessageType::SessionStarted
+            | MessageType::Data
+            | MessageType::GuardrailsViolationAck
+            | MessageType::SessionClosed
+    ) {
+        return Ok(None);
+    }
+    Ok(Some((header.sid, message)))
+}
+
+#[derive(Clone)]
 pub struct MessageProcessor {
     pub ws_sender: WsWriter,
     pub sessions: SessionMap,
     pub active_proxies: ProxyMap,
     pub session_channels: ChannelMap,
+    pub violation_acks: ViolationAckMap,
     pub config_manager: conf::ConfigHandleManager,
 }
 
@@ -33,11 +81,15 @@ impl MessageProcessor {
         >,
     ) -> anyhow::Result<()> {
         info!("> Starting to receive messages from gateway...");
+        let mut frame_protocol_v2 = false;
 
         while let Some(msg) = ws_receiver.next().await {
             match msg? {
                 Message::Binary(data) => {
-                    if let Err(e) = self.handle_binary_message(data.into()).await {
+                    if let Err(e) = self
+                        .handle_binary_message(data.into(), &mut frame_protocol_v2)
+                        .await
+                    {
                         error!("> Error handling binary message: {}", e);
                     }
                 }
@@ -67,16 +119,17 @@ impl MessageProcessor {
         Err(anyhow::anyhow!("WebSocket stream ended unexpectedly"))
     }
 
-    async fn handle_binary_message(&self, data: Vec<u8>) -> anyhow::Result<()> {
-        // Try to decode as WebSocketMessage first (for control messages)
-        if let Ok((sid, message)) = WebSocketMessage::decode_with_header(&data) {
+    async fn handle_binary_message(
+        &self,
+        data: Vec<u8>,
+        frame_protocol_v2: &mut bool,
+    ) -> anyhow::Result<()> {
+        let header = Header::decode(&data).context("invalid gateway frame")?;
+        if let Some((sid, message)) = decode_inbound_control(&data, header, *frame_protocol_v2)? {
             // Handle different message types
             match message.message_type {
                 MessageType::SessionStarted => {
-                    info!(
-                        "> Session {} started, processing connection info...",
-                        sid
-                    );
+                    info!("> Session {} started, processing connection info...", sid);
                     self.handle_session_started(sid, message).await
                 }
                 MessageType::Data => {
@@ -95,17 +148,29 @@ impl MessageProcessor {
                     );
                     Ok(())
                 }
+                MessageType::GuardrailsViolationAck => {
+                    self.handle_guardrails_violation_ack(sid, &message)
+                }
                 MessageType::Capabilities => {
-                    // Agent -> gateway only; never expected inbound.
-                    info!("> Ignoring unexpected inbound capabilities frame");
+                    if sid == CONTROL_SENTINEL_SID
+                        && message
+                            .metadata
+                            .get(CAPABILITY_FRAME_PROTOCOL)
+                            .is_some_and(|value| value == FRAME_PROTOCOL_V2)
+                    {
+                        *frame_protocol_v2 = true;
+                        info!("> Gateway acknowledged frame protocol v2");
+                    } else {
+                        info!("> Ignoring unexpected inbound capabilities frame");
+                    }
                     Ok(())
                 }
                 MessageType::SessionClosed => {
                     if end_session(
                         sid,
+                        &self.active_proxies,
                         &self.sessions,
                         &self.session_channels,
-                        &self.active_proxies,
                         SESSION_CLOSE_GRACE,
                     )
                     .await
@@ -125,24 +190,13 @@ impl MessageProcessor {
                 }
             }
         } else {
-            // Try to decode as raw data with header (for RDP data)
-            if let Some(header) = Header::decode(&data) {
-                if data.len() >= header.data_size {
-                    let rdp_data = &data[header.data_size..];
-                    debug!(
-                        "> Received raw RDP data for session: {} ({} bytes)",
-                        header.sid,
-                        rdp_data.len()
-                    );
-                    self.handle_rdp_data(header.sid, rdp_data).await
-                } else {
-                    info!("> Insufficient data for payload, ignoring");
-                    Ok(())
-                }
-            } else {
-                info!("> Failed to decode message as WebSocketMessage or raw data, ignoring");
-                Ok(())
-            }
+            let rdp_data = &data[header.data_size..];
+            debug!(
+                "> Received raw RDP data for session: {} ({} bytes)",
+                header.sid,
+                rdp_data.len()
+            );
+            self.handle_rdp_data(header.sid, rdp_data).await
         }
     }
 
@@ -150,88 +204,77 @@ impl MessageProcessor {
     async fn handle_session_started(
         &self,
         sid: Uuid,
-        message: WebSocketMessage,
+        mut message: WebSocketMessage,
     ) -> anyhow::Result<()> {
-        // Debug: print the metadata to see what we're receiving
         debug!(
-            "> Received session_started for {} with metadata: {:?}",
-            sid, message.metadata
+            sid = %sid,
+            guard_requested = crate::guard::guard_requested(&message.metadata),
+            "> Received session_started"
         );
 
-        // Check if session already exists to prevent duplicate processing
+        // Resolve the PII guard before removing credentials from metadata.
+        // The guard reads only policy keys; secrets must move immediately into
+        // zeroizing containers instead of lingering in the decoded message.
+        let guard = crate::guard::GuardConfig::resolve(&message.metadata, &sid.to_string())
+            .map_err(|e| {
+                error!("> Refusing session {sid}: {e:#}");
+                e
+            })?;
+        let target_address = message
+            .metadata
+            .remove("target_address")
+            .context("Missing target_address")?;
+        let username = message
+            .metadata
+            .remove("username")
+            .context("Missing username")?;
+        let password = Zeroizing::new(
+            message
+                .metadata
+                .remove("password")
+                .context("Missing password")?,
+        );
+        let proxy_user = Zeroizing::new(
+            message
+                .metadata
+                .remove("proxy_user")
+                .context("Missing proxy_user")?,
+        );
+        let client_address = message
+            .metadata
+            .remove("client_address")
+            .context("Missing client_address")?;
+
+        // Check after wrapping credentials so duplicate start messages also
+        // zeroize their secret values when this function returns. The lock
+        // order matches startup/finalization: proxies, then sessions.
         {
-            let sessions = self.sessions.read().await;
-            if sessions.contains_key(&sid) {
+            let proxies = self.active_proxies.read().await;
+            let mut sessions = self.sessions.write().await;
+            if proxies.contains_key(&sid) || sessions.contains_key(&sid) {
                 debug!("> Session {} already exists, ignoring duplicate", sid);
                 return Ok(());
             }
+            sessions.insert(
+                sid,
+                SessionInfo {
+                    sid,
+                    target_address,
+                    username,
+                    password,
+                    proxy_user,
+                    client_address,
+                    guard,
+                },
+            );
+            debug!("> Stored pending session {}", sid);
         }
 
-        let target_address = message
-            .metadata
-            .get("target_address")
-            .context("Missing target_address")?
-            .clone();
-        let username = message
-            .metadata
-            .get("username")
-            .context("Missing username")?
-            .clone();
-
-        let password = message
-            .metadata
-            .get("password")
-            .context("Missing password")?
-            .clone();
-
-        let proxy_user = message
-            .metadata
-            .get("proxy_user")
-            .context("Missing proxy_user")?
-            .clone();
-
-        let client_address = message
-            .metadata
-            .get("client_address")
-            .context("Missing client_address")?
-            .clone();
-
-        // Resolve the PII guard from gateway policy (metadata) + agent env
-        // (endpoints). Fail CLOSED on a delegation mismatch: if the gateway
-        // delegated guarding (and therefore suppressed its own gate) but the
-        // agent cannot build the guard, refuse the session rather than run it
-        // unguarded — that would be a silent enforcement bypass.
-        let guard = match crate::piigate::config::GuardConfig::resolve(
-            &message.metadata,
-            &sid.to_string(),
-        ) {
-            Ok(guard) => guard,
-            Err(e) => {
-                error!("> Refusing session {sid}: {e:#}");
-                return Err(e);
-            }
-        };
-
-        let session_info = SessionInfo {
-            sid: sid,
-            target_address,
-            username,
-            password,
-            proxy_user,
-            client_address,
-            guard,
-            sender: self.ws_sender.clone(),
-        };
-
-        // Store session info
-        {
-            let mut sessions = self.sessions.write().await;
-            sessions.insert(sid, session_info);
-            debug!("> Stored session {} in sessions map", sid);
+        if let Err(error) = self.send_rdp_started_response(sid).await {
+            self.terminate_session(sid).await;
+            return Err(error);
         }
-
-        // Send response
-        self.send_rdp_started_response(sid).await
+        Ok(())
     }
 
     async fn send_rdp_started_response(&self, sid: Uuid) -> anyhow::Result<()> {
@@ -257,7 +300,38 @@ impl MessageProcessor {
         Ok(())
     }
 
-    #[instrument(level = "debug")]
+    fn handle_guardrails_violation_ack(
+        &self,
+        sid: Uuid,
+        message: &WebSocketMessage,
+    ) -> anyhow::Result<()> {
+        let report_id = message
+            .metadata
+            .get("report_id")
+            .context("guardrails violation acknowledgement missing report_id")?
+            .parse::<Uuid>()
+            .context("invalid guardrails violation acknowledgement report_id")?;
+        let waiter = self
+            .violation_acks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&report_id);
+        if let Some(waiter) = waiter {
+            let _ = waiter.send(());
+            debug!(
+                "> Matched guardrails violation acknowledgement {} for session {}",
+                report_id, sid
+            );
+        } else {
+            debug!(
+                "> Ignoring stale guardrails violation acknowledgement {} for session {}",
+                report_id, sid
+            );
+        }
+        Ok(())
+    }
+
+    #[instrument(level = "debug", skip(self, rdp_data), fields(bytes = rdp_data.len()))]
     async fn handle_rdp_data(&self, sid: Uuid, rdp_data: &[u8]) -> anyhow::Result<()> {
         debug!(
             "> Received RDP data for session: {} ({} bytes)",
@@ -265,105 +339,122 @@ impl MessageProcessor {
             rdp_data.len()
         );
 
-        // Check if we have session info
-        let sessions = self.sessions.read().await;
-        let Some(session_info) = sessions.get(&sid) else {
-            debug!("> Received RDP data for unknown session: {}", sid);
-            return Ok(());
-        };
-
-        let session_info = session_info.clone();
-        drop(sessions);
-
-        // Get or create RDP data channel for this session
-        let (tx, rx) = self.get_or_create_session_channel(sid).await;
-
-        // Start the RDP proxy exactly once per session. The check and the
-        // spawn happen under a single write lock on active_proxies so two
-        // concurrent data messages for the same SID cannot both spawn a proxy
-        // (the websocket receive loop is serial today, but the guard now
-        // depends on a single proxy/gate per session).
-        self.start_rdp_proxy_once(sid, session_info, rx).await;
-
-        // Forward RDP data to the proxy. This loop serves every session and
-        // the control frames, so it waits at most SESSION_STALL_TIMEOUT for
-        // one session that stopped reading; that session is then ended.
-        let sent = tokio::time::timeout(SESSION_STALL_TIMEOUT, tx.send(rdp_data.to_vec())).await;
-        drop(tx);
-        match sent {
-            Ok(sent) => sent.map_err(|_| anyhow::anyhow!("Session channel closed")),
-            Err(_) => {
-                warn!(
-                    "> Session {} did not read its data for {:?}, ending it",
-                    sid, SESSION_STALL_TIMEOUT
-                );
-                end_session(
-                    sid,
-                    &self.sessions,
-                    &self.session_channels,
-                    &self.active_proxies,
-                    SESSION_CLOSE_GRACE,
-                )
-                .await;
-                // Tell the gateway, so it closes the client side too. An
-                // older gateway logs the unknown frame and ignores it. The
-                // send waits for the shared writer, so it runs off this loop.
-                tokio::spawn(notify_session_closed(self.ws_sender.clone(), sid));
-                Ok(())
+        // This loop serves every session and the control frames, so it never
+        // waits for one session: a session that does not read its input in
+        // time is ended, and the others keep flowing.
+        let tx = self.get_or_start_rdp_proxy(sid).await?;
+        for chunk in rdp_data.chunks(RDP_INPUT_CHUNK_BYTES) {
+            match tx.try_send(chunk.to_vec()) {
+                Ok(()) => {}
+                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                    drop(tx);
+                    warn!(
+                        "> Session {} exceeded its {}-byte RDP input budget, ending it",
+                        sid,
+                        RDP_INPUT_CHUNK_BYTES * RDP_INPUT_QUEUE_SLOTS
+                    );
+                    end_session(
+                        sid,
+                        &self.active_proxies,
+                        &self.sessions,
+                        &self.session_channels,
+                        SESSION_CLOSE_GRACE,
+                    )
+                    .await;
+                    // Tell the gateway, so it closes the client side too. An
+                    // older gateway logs the unknown frame and ignores it. The
+                    // send waits for the shared writer, so it runs off this loop.
+                    tokio::spawn(notify_session_closed(self.ws_sender.clone(), sid));
+                    return Ok(());
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                    self.terminate_session(sid).await;
+                    anyhow::bail!("session {sid} RDP input channel closed");
+                }
             }
         }
+        Ok(())
     }
 
-    async fn get_or_create_session_channel(
-        &self,
-        sid: Uuid,
-    ) -> (Sender<Vec<u8>>, Arc<Mutex<Receiver<Vec<u8>>>>) {
-        let mut channels = self.session_channels.write().await;
-
-        if let Some((tx, rx)) = channels.get(&sid) {
-            (tx.clone(), rx.clone())
-        } else {
-            let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1024);
-            let rx_arc = Arc::new(Mutex::new(rx));
-            channels.insert(sid, (tx.clone(), rx_arc.clone()));
-            (tx, rx_arc)
-        }
-    }
-
-    async fn start_rdp_proxy_once(
-        &self,
-        sid: Uuid,
-        session_info: SessionInfo,
-        rdp_data_rx: Arc<Mutex<Receiver<Vec<u8>>>>,
-    ) {
-        // Hold the write lock across the check and the insert so the spawn is
-        // atomic with respect to other data messages for the same SID.
+    /// Returns the one bounded input channel for `sid`, spawning its proxy
+    /// exactly once. Pending session credentials are moved out of the map at
+    /// startup; active sessions retain only their channel and task handle. The
+    /// lock order (proxies -> sessions -> channels) matches teardown.
+    async fn get_or_start_rdp_proxy(&self, sid: Uuid) -> anyhow::Result<Sender<Vec<u8>>> {
         let mut proxies = self.active_proxies.write().await;
         if proxies.contains_key(&sid) {
-            return;
+            let channels = self.session_channels.read().await;
+            return channels
+                .get(&sid)
+                .cloned()
+                .with_context(|| format!("session {sid} proxy has no input channel"));
         }
 
+        let mut sessions = self.sessions.write().await;
+        let session_info = sessions
+            .remove(&sid)
+            .with_context(|| format!("RDP data for unknown or completed session {sid}"))?;
+        let mut channels = self.session_channels.write().await;
+
+        let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(RDP_INPUT_QUEUE_SLOTS);
+        let (start_tx, start_rx) = tokio::sync::oneshot::channel();
         let config = self.config_manager.conf.clone();
         let ws_sender = self.ws_sender.clone();
         let active_proxies = self.active_proxies.clone();
+        let session_channels = self.session_channels.clone();
+        let all_sessions = self.sessions.clone();
+        let violation_acks = self.violation_acks.clone();
 
         let proxy_task = tokio::spawn(async move {
+            // Do not let a fast setup failure run cleanup before the handle and
+            // channel have been inserted atomically below.
+            if start_rx.await.is_err() {
+                return;
+            }
             let result =
-                start_rdp_proxy_session(session_info, ws_sender, rdp_data_rx, config).await;
-
+                start_rdp_proxy_session(session_info, ws_sender, rx, violation_acks, config).await;
             match result {
-                Ok(_) => info!("> RDP proxy session completed for session {}", sid),
+                Ok(()) => info!("> RDP proxy session completed for session {}", sid),
                 Err(e) => error!("> RDP proxy session failed for session {}: {}", sid, e),
             }
 
-            // Cleanup
-            let mut proxies = active_proxies.write().await;
-            proxies.remove(&sid);
-            info!("> Cleaned up RDP proxy task for session {}", sid);
+            let detached =
+                detach_session_state(sid, &active_proxies, &all_sessions, &session_channels).await;
+            drop(detached);
+            info!("> Finalized RDP proxy state for session {}", sid);
         });
 
+        channels.insert(sid, tx.clone());
         proxies.insert(sid, proxy_task);
+        if start_tx.send(()).is_err() {
+            channels.remove(&sid);
+            let handle = proxies.remove(&sid);
+            drop(channels);
+            drop(sessions);
+            drop(proxies);
+            if let Some(handle) = handle {
+                handle.abort();
+                let _ = handle.await;
+            }
+            anyhow::bail!("session {sid} proxy failed before startup");
+        }
         debug!("> Started RDP proxy task for session {}", sid);
+        Ok(tx)
+    }
+
+    async fn terminate_session(&self, sid: Uuid) {
+        if let Some(handle) = detach_session_state(
+            sid,
+            &self.active_proxies,
+            &self.sessions,
+            &self.session_channels,
+        )
+        .await
+        {
+            handle.abort();
+            let _ = handle.await;
+        }
+        info!("> Terminated RDP session {}", sid);
     }
 
     async fn handle_ping(&self, data: Vec<u8>) -> anyhow::Result<()> {
@@ -400,29 +491,24 @@ async fn notify_session_closed(ws_sender: WsWriter, sid: Uuid) {
     }
 }
 
-/// How long a proxy may take to finish its normal close path after the
-/// gateway closed its session, before it is aborted.
+/// How long a proxy may take to finish its normal close path after its
+/// session was ended, before it is aborted.
 const SESSION_CLOSE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// How long the websocket read loop waits for one session's full data
-/// channel. Keep it below the gateway's agent write timeout (15 s).
-const SESSION_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// Ends one session; other sessions keep running. Dropping the session's data
-/// channel gives the proxy EOF on the client side, so the proxy runs its
+/// Ends one session; other sessions keep running. Dropping the session's
+/// input channel gives the proxy EOF on the client side, so the proxy runs its
 /// normal close path (the PII gate closes and logs its summary) and closes
 /// the target connection. A proxy still running after `grace` is aborted.
 /// Returns whether a proxy was running.
 async fn end_session(
     sid: Uuid,
+    active_proxies: &ProxyMap,
     sessions: &SessionMap,
     session_channels: &ChannelMap,
-    active_proxies: &ProxyMap,
     grace: std::time::Duration,
 ) -> bool {
-    sessions.write().await.remove(&sid);
-    session_channels.write().await.remove(&sid);
-    let Some(mut task) = active_proxies.write().await.remove(&sid) else {
+    let Some(mut task) = detach_session_state(sid, active_proxies, sessions, session_channels).await
+    else {
         return false;
     };
     tokio::spawn(async move {
@@ -434,32 +520,138 @@ async fn end_session(
     true
 }
 
+async fn detach_session_state(
+    sid: Uuid,
+    active_proxies: &ProxyMap,
+    sessions: &SessionMap,
+    session_channels: &ChannelMap,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let mut proxies = active_proxies.write().await;
+    let mut sessions = sessions.write().await;
+    let mut channels = session_channels.write().await;
+    let handle = proxies.remove(&sid);
+    sessions.remove(&sid);
+    channels.remove(&sid);
+    handle
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::piigate::config::GuardConfig;
-    use crate::piigate::presidio::AnalysisParams;
-    use crate::piigate::testpdu::tpkt_pdu;
-    use crate::piigate::GatePolicy;
-    use crate::proxy::Proxy;
-    use crate::ws::stream::ChannelWebSocketStream;
     use std::collections::HashMap;
-    use std::time::Duration;
-    use tokio::io::AsyncWriteExt as _;
-    use tokio::sync::{oneshot, RwLock};
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    #[tokio::test]
+    async fn finalization_removes_all_sid_owned_state() {
+        let sid = Uuid::new_v4();
+        let sessions: SessionMap = Arc::new(RwLock::new(HashMap::new()));
+        let proxies: ProxyMap = Arc::new(RwLock::new(HashMap::new()));
+        let channels: ChannelMap = Arc::new(RwLock::new(HashMap::new()));
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+
+        sessions.write().await.insert(
+            sid,
+            SessionInfo {
+                sid,
+                target_address: "127.0.0.1:3389".to_owned(),
+                username: "user".to_owned(),
+                password: Zeroizing::new("password".to_owned()),
+                proxy_user: Zeroizing::new("proxy-secret".to_owned()),
+                client_address: "127.0.0.1:1234".to_owned(),
+                guard: None,
+            },
+        );
+        channels.write().await.insert(sid, tx);
+        proxies
+            .write()
+            .await
+            .insert(sid, tokio::spawn(std::future::pending()));
+
+        let handle = detach_session_state(sid, &proxies, &sessions, &channels)
+            .await
+            .expect("active proxy handle");
+
+        assert!(!sessions.read().await.contains_key(&sid));
+        assert!(!channels.read().await.contains_key(&sid));
+        assert!(!proxies.read().await.contains_key(&sid));
+        handle.abort();
+    }
+
+    fn frame(control: bool, sid: Uuid, message: &WebSocketMessage) -> Vec<u8> {
+        let payload = serde_json::to_vec(message).unwrap();
+        let header = Header {
+            sid,
+            len: payload.len() as u32,
+            data_size: crate::session::HEADER_LEN,
+            control,
+        };
+        let mut framed = header.encode();
+        framed.extend_from_slice(&payload);
+        framed
+    }
 
     #[test]
-    fn decodes_session_closed_from_gateway() {
-        // Byte layout the gateway's broker.EncodeWebSocketMessage produces.
+    fn legacy_envelope_is_accepted_before_negotiation() {
         let sid = Uuid::new_v4();
-        let json = br#"{"type":"session_closed","metadata":{},"payload":""}"#;
-        let mut frame = sid.as_bytes().to_vec();
-        frame.extend_from_slice(&(json.len() as u32).to_be_bytes());
-        frame.extend_from_slice(json);
+        let message = WebSocketMessage::new(MessageType::Data, HashMap::new(), b"rdp".to_vec());
+        let framed = frame(false, sid, &message);
+        let decoded = decode_inbound_control(&framed, Header::decode(&framed).unwrap(), false)
+            .unwrap()
+            .expect("legacy envelope");
+        assert_eq!(decoded.0, sid);
+        assert_eq!(decoded.1.message_type, MessageType::Data);
+        assert_eq!(decoded.1.payload, b"rdp");
+    }
 
-        let (got_sid, msg) = WebSocketMessage::decode_with_header(&frame).unwrap();
-        assert_eq!(got_sid, sid);
-        assert_eq!(msg.message_type, MessageType::SessionClosed);
+    #[test]
+    fn legacy_envelope_is_raw_after_negotiation() {
+        let sid = Uuid::new_v4();
+        let message = WebSocketMessage::new(MessageType::Data, HashMap::new(), b"rdp".to_vec());
+        let framed = frame(false, sid, &message);
+        assert!(
+            decode_inbound_control(&framed, Header::decode(&framed).unwrap(), true)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn target_json_is_not_legacy_control() {
+        let sid = Uuid::new_v4();
+        let payload = br#"{"type":"capabilities","metadata":{},"payload":""}"#;
+        let header = Header {
+            sid,
+            len: payload.len() as u32,
+            data_size: crate::session::HEADER_LEN,
+            control: false,
+        };
+        let mut framed = header.encode();
+        framed.extend_from_slice(payload);
+        assert!(
+            decode_inbound_control(&framed, Header::decode(&framed).unwrap(), false)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// Both gateway kinds end a session: one before frame protocol v2 sends
+    /// session_closed as a legacy envelope, a v2 gateway sets the control
+    /// flag. Read as raw data, the frame would reach the RDP server instead.
+    #[test]
+    fn session_closed_is_control_from_legacy_and_v2_gateways() {
+        let sid = Uuid::new_v4();
+        let message = WebSocketMessage::new(MessageType::SessionClosed, HashMap::new(), Vec::new());
+        for (control, v2) in [(false, false), (true, false), (true, true)] {
+            let framed = frame(control, sid, &message);
+            let decoded = decode_inbound_control(&framed, Header::decode(&framed).unwrap(), v2)
+                .unwrap()
+                .expect("session_closed must decode as a control frame");
+            assert_eq!(
+                (decoded.0, decoded.1.message_type),
+                (sid, MessageType::SessionClosed)
+            );
+        }
     }
 
     fn maps() -> (SessionMap, ChannelMap, ProxyMap) {
@@ -478,9 +670,9 @@ mod tests {
         // aborted: its receiver then reports the abort.
         let mut aborted = HashMap::new();
         for sid in [closed, kept] {
-            let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
-            channels.write().await.insert(sid, (tx, Arc::new(Mutex::new(rx))));
-            let (alive, abort_seen) = oneshot::channel::<()>();
+            let (tx, _rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
+            channels.write().await.insert(sid, tx);
+            let (alive, abort_seen) = tokio::sync::oneshot::channel::<()>();
             let task = tokio::spawn(async move {
                 let _alive = alive;
                 std::future::pending::<()>().await
@@ -489,89 +681,53 @@ mod tests {
             aborted.insert(sid, abort_seen);
         }
 
-        assert!(end_session(closed, &sessions, &channels, &proxies, SESSION_CLOSE_GRACE).await);
-        assert!(!end_session(closed, &sessions, &channels, &proxies, SESSION_CLOSE_GRACE).await);
+        assert!(end_session(closed, &proxies, &sessions, &channels, SESSION_CLOSE_GRACE).await);
+        assert!(!end_session(closed, &proxies, &sessions, &channels, SESSION_CLOSE_GRACE).await);
         assert!(!channels.read().await.contains_key(&closed));
         assert!(channels.read().await.contains_key(&kept));
 
         // Not aborted before the grace period ends. The yield lets the
         // waiter task start its timer at the current instant.
         tokio::task::yield_now().await;
-        tokio::time::advance(SESSION_CLOSE_GRACE - Duration::from_millis(1)).await;
+        tokio::time::advance(SESSION_CLOSE_GRACE - std::time::Duration::from_millis(1)).await;
         let mut closed_rx = aborted.remove(&closed).unwrap();
-        assert!(matches!(closed_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+        assert!(matches!(
+            closed_rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
 
         // Aborted once it ends; the other session's proxy keeps running.
-        tokio::time::advance(Duration::from_millis(2)).await;
+        tokio::time::advance(std::time::Duration::from_millis(2)).await;
         assert!(closed_rx.await.is_err(), "closed session's proxy must be aborted");
         let mut kept_rx = aborted.remove(&kept).unwrap();
-        assert!(matches!(kept_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+        assert!(matches!(
+            kept_rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
         assert!(proxies.read().await.contains_key(&kept));
     }
 
-    /// A guarded session closed by the gateway ends through the normal close
-    /// path, not the abort: the proxy returns, which happens only after
-    /// gate.close() joined the gate's analysis task (that task logs the PII
-    /// guard summary on exit), and the response forwarder ends because that
-    /// task released the client sink.
+    /// Ending a session gives its proxy EOF on the client side, so the proxy
+    /// ends through its normal close path (where the PII gate closes and logs
+    /// its summary), not through the abort.
     #[tokio::test]
-    async fn session_closed_ends_guarded_session_gracefully() {
+    async fn end_session_gives_the_proxy_client_eof() {
         let (sessions, channels, proxies) = maps();
         let sid = Uuid::new_v4();
-        let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
-        let rx = Arc::new(Mutex::new(rx));
-        channels.write().await.insert(sid, (tx, rx.clone()));
-
-        // As start_rdp_proxy_session wires it: the client side is the session
-        // channel, and a forwarder drains the responses toward the gateway.
-        let (response_tx, mut response_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
-        let (first_tx, first_rx) = oneshot::channel::<usize>();
-        let forwarder = tokio::spawn(async move {
-            let mut first = Some(first_tx);
-            while let Some(data) = response_rx.recv().await {
-                if let Some(tx) = first.take() {
-                    let _ = tx.send(data.len());
-                }
-            }
-        });
-        let (target, mut server) = tokio::io::duplex(64 * 1024);
-        let guard = GuardConfig {
-            presidio_url: "http://127.0.0.1:1".to_string(),
-            ocr_url: "http://127.0.0.1:1".to_string(),
-            params: AnalysisParams::default(),
-            policy: GatePolicy::Redact,
-        };
-        let proxy = Proxy::builder()
-            .transport_a(ChannelWebSocketStream::new(rx, response_tx))
-            .transport_b(target)
-            .guard(Some(guard))
-            .session_id(sid.to_string())
-            .build();
-        let (ended_tx, ended_rx) = oneshot::channel::<()>();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
+        channels.write().await.insert(sid, tx);
+        let (ended_tx, ended_rx) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(async move {
-            proxy.forward().await.unwrap();
+            while rx.recv().await.is_some() {}
             let _ = ended_tx.send(());
         });
         proxies.write().await.insert(sid, task);
 
-        // A non-bitmap PDU passes the gate without OCR.
-        let pdu = tpkt_pdu(&[0x01, 0x02]);
-        server.write_all(&pdu).await.unwrap();
-        let limit = Duration::from_secs(5);
-        let forwarded = tokio::time::timeout(limit, first_rx).await.expect("pdu not forwarded");
-        assert_eq!(forwarded.unwrap(), pdu.len());
-
-        assert!(end_session(sid, &sessions, &channels, &proxies, SESSION_CLOSE_GRACE).await);
-        tokio::time::timeout(limit, ended_rx)
+        assert!(end_session(sid, &proxies, &sessions, &channels, SESSION_CLOSE_GRACE).await);
+        tokio::time::timeout(std::time::Duration::from_secs(1), ended_rx)
             .await
-            .expect("proxy did not end")
-            .expect("proxy must end through its normal close path, not an abort");
-        tokio::time::timeout(limit, forwarder)
-            .await
-            .expect("response forwarder must end")
-            .unwrap();
-        // The test's server end is still open: only the session close ended it.
-        drop(server);
+            .expect("the proxy got no EOF from its ended session")
+            .expect("the proxy must end through its normal close path, not an abort");
     }
 
     /// A websocket writer to a peer that collects the binary frames it gets.
@@ -590,45 +746,14 @@ mod tests {
         });
         let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
         let (sink, _stream) = ws.split();
-        (Arc::new(Mutex::new(sink)), frames_rx)
-    }
-
-    async fn ws_writer() -> WsWriter {
-        ws_writer_with_peer().await.0
-    }
-
-    /// When a closed session's proxy task is aborted, its response forwarder
-    /// stops too: it drops the queued responses and releases the writer.
-    #[tokio::test]
-    async fn aborted_session_forwarder_releases_writer_and_queue() {
-        let ws = ws_writer().await;
-        let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(4);
-        let forwarder = super::super::proxy::spawn_response_forwarder(Uuid::new_v4(), ws.clone(), rx);
-
-        let held = ws.lock().await; // the writer is stuck
-        tx.send(vec![1]).await.unwrap();
-        tx.send(vec![2]).await.unwrap();
-        drop(forwarder); // what aborting the proxy task does
-
-        let limit = Duration::from_secs(5);
-        tokio::time::timeout(limit, tx.closed())
-            .await
-            .expect("forwarder must stop and drop its queued responses");
-        drop(held);
-        tokio::time::timeout(limit, async {
-            while Arc::strong_count(&ws) > 1 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("forwarder must release the writer");
+        (Arc::new(tokio::sync::Mutex::new(sink)), frames_rx)
     }
 
     /// A session whose proxy stops reading cannot block the read loop that
-    /// serves every session: after SESSION_STALL_TIMEOUT it is ended, other
-    /// sessions keep getting their data even while the shared writer is
-    /// busy, and the gateway gets session_closed once the writer is free.
-    #[tokio::test(start_paused = true)]
+    /// serves every session: it is ended, other sessions keep getting their
+    /// data even while the shared writer is busy, and the gateway gets
+    /// session_closed once the writer is free.
+    #[tokio::test]
     async fn stalled_session_is_ended_and_others_keep_flowing() {
         let (ws, mut gateway_frames) = ws_writer_with_peer().await;
         let (sessions, channels, proxies) = maps();
@@ -637,6 +762,7 @@ mod tests {
             sessions: sessions.clone(),
             active_proxies: proxies.clone(),
             session_channels: channels.clone(),
+            violation_acks: Arc::new(std::sync::Mutex::new(HashMap::new())),
             config_manager: conf::ConfigHandleManager {
                 conf: Arc::new(conf::Conf {
                     hostname: "gateway.hoop".to_string(),
@@ -648,49 +774,35 @@ mod tests {
         let (stalled, other) = (Uuid::new_v4(), Uuid::new_v4());
         let mut receivers = HashMap::new();
         for sid in [stalled, other] {
-            sessions.write().await.insert(
-                sid,
-                SessionInfo {
-                    sid,
-                    target_address: "127.0.0.1:1".to_string(),
-                    username: String::new(),
-                    password: String::new(),
-                    proxy_user: String::new(),
-                    client_address: "127.0.0.1:2".to_string(),
-                    guard: None,
-                    sender: ws.clone(),
-                },
-            );
             let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
-            let rx = Arc::new(Mutex::new(rx));
-            channels.write().await.insert(sid, (tx, rx.clone()));
+            channels.write().await.insert(sid, tx);
             // A proxy that never reads its channel.
-            proxies.write().await.insert(sid, tokio::spawn(std::future::pending::<()>()));
+            proxies
+                .write()
+                .await
+                .insert(sid, tokio::spawn(std::future::pending::<()>()));
             receivers.insert(sid, rx);
         }
 
         processor.handle_rdp_data(stalled, b"1").await.unwrap(); // fills the channel
         // A response write holds the shared writer meanwhile.
         let held = ws.lock().await;
-        tokio::time::timeout(Duration::from_secs(60), processor.handle_rdp_data(stalled, b"2"))
-            .await
-            .expect("the read loop is blocked by a stalled session")
-            .unwrap();
-        assert!(!sessions.read().await.contains_key(&stalled));
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            processor.handle_rdp_data(stalled, b"2"),
+        )
+        .await
+        .expect("the read loop is blocked by a stalled session")
+        .unwrap();
         assert!(!channels.read().await.contains_key(&stalled));
         assert!(!proxies.read().await.contains_key(&stalled));
 
         processor.handle_rdp_data(other, b"3").await.unwrap();
-        let got = receivers[&other].lock().await.recv().await;
+        let got = receivers.get_mut(&other).unwrap().recv().await;
         assert_eq!(got, Some(b"3".to_vec()));
 
-        // The writer stays busy well past any grace period, then recovers.
-        tokio::time::sleep(SESSION_CLOSE_GRACE * 4).await;
         drop(held);
-        // The frame travels over a real socket: wait in real time, or the
-        // paused clock skips ahead to the timeout while the socket is idle.
-        tokio::time::resume();
-        let frame = tokio::time::timeout(Duration::from_secs(5), gateway_frames.recv())
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), gateway_frames.recv())
             .await
             .expect("the gateway got no session_closed")
             .expect("no frame reached the gateway");

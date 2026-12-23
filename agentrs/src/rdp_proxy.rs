@@ -1,14 +1,14 @@
 use anyhow::{Context as _, Result};
 use ironrdp_pdu::{mcs, nego, x224};
-use serde::Deserialize;
 use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tracing::debug;
 use tracing::info;
 use tracing::instrument;
 use typed_builder::TypedBuilder;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use ironrdp_tokio::FramedWrite as _;
 
@@ -18,9 +18,9 @@ use crate::proxy::Proxy;
 #[derive(TypedBuilder)]
 pub struct RdpProxy<C, S> {
     config: Arc<conf::Conf>,
-    creds: String,
+    creds: Zeroizing<String>,
     username: String,
-    password: String,
+    password: Zeroizing<String>,
     server_target: String,
     client_address: SocketAddr,
     client_stream: C,
@@ -30,20 +30,12 @@ pub struct RdpProxy<C, S> {
     /// Agent-side PII guard for the post-CredSSP forwarding stage. None = no
     /// guard (transparent forwarding).
     #[builder(default)]
-    guard: Option<crate::piigate::config::GuardConfig>,
+    guard: Option<crate::guard::GuardConfig>,
     #[builder(default = String::new())]
     session_id: String,
     /// Reports guard violations to the gateway. None = no reporting.
     #[builder(default)]
     report: Option<crate::proxy::ViolationReporter>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct AppCredentialMapping {
-    #[serde(rename = "proxy_credential")]
-    pub proxy: AppCredential,
-    #[serde(rename = "target_credential")]
-    pub target: AppCredential,
 }
 
 impl<A, B> RdpProxy<A, B>
@@ -114,8 +106,8 @@ where
     debug!("Created TokioFramed for client and server");
     let credential_mapping = AppCredentialMapping {
         proxy: AppCredential::UsernamePassword {
-            username: creds.to_string(),
-            password: creds.to_string(),
+            username: creds.as_str().to_owned(),
+            password: creds,
         },
         target: AppCredential::UsernamePassword { username, password },
     };
@@ -177,6 +169,9 @@ where
         tokio::join!(client_credssp_fut, server_credssp_fut);
     client_credssp_res.context("CredSSP with client")?;
     server_credssp_res.context("CredSSP with server")?;
+    // CredSSP is complete; credentials are no longer needed for the live RDP
+    // stream. Zeroize them now rather than retaining them for the session.
+    drop(credential_mapping);
 
     // -- Intercept the Connect Confirm PDU, to override the server_security_protocol field -- //
 
@@ -184,42 +179,34 @@ where
         &mut client_framed,
         &mut server_framed,
         hs.server_security_protocol,
+        guard.is_some(),
     )
     .await?;
 
     // -- Intercept the client's Client Info PDU to force server-side rendering
     //    performance flags (disable wallpaper, full-window drag, menu
-    //    animations, theming). This cuts the volume of bitmap updates the
-    //    server sends, which both reduces bandwidth and — when the PII guard is
-    //    active — shrinks the amount of screen the guard must OCR. Applied to
-    //    every RDP session through the proxy. Best-effort: if the Client Info
-    //    PDU is not seen (unexpected sequence), forwarding continues unmodified.
-    if let Err(e) = intercept_client_info(&mut client_framed, &mut server_framed).await {
-        // Never fail the session on an optimization: log and fall through to
-        // transparent forwarding with the client's original flags.
+    //    animations, theming). For an unguarded session this remains a
+    //    best-effort optimization. A guarded session requires a clean
+    //    activation boundary: after Client Info, both capability PDUs are
+    //    pinned before any graphics bytes can enter the forwarding stage.
+    if let Some(guard_config) = guard.as_ref() {
+        intercept_guarded_activation(&mut client_framed, &mut server_framed, guard_config).await?;
+    } else if let Err(e) = intercept_client_info(&mut client_framed, &mut server_framed).await {
         info!("RDP perf-flag injection skipped ({e:#}); forwarding client flags unchanged");
     }
 
-    let (mut client_stream, client_leftover) = client_framed.into_inner();
-    let (mut server_stream, server_leftover) = server_framed.into_inner();
+    let (client_stream, client_leftover) = client_framed.into_inner();
+    let (server_stream, server_leftover) = server_framed.into_inner();
 
-    // -- here we will forwarding -- //
-
-    info!("RDP-TLS forwarding (credential injection)");
-
-    client_stream
-        .write_all(&server_leftover)
-        .await
-        .context("write server leftover to client")?;
-
-    server_stream
-        .write_all(&client_leftover)
-        .await
-        .context("write client leftover to server")?;
+    // `read_pdu` is cancel-safe by retaining read-ahead bytes in TokioFramed.
+    // Preserve those bytes as prefixes for Proxy rather than writing them here:
+    // server read-ahead must pass through the PII gate on guarded sessions.
 
     Proxy::builder()
         .transport_a(client_stream)
         .transport_b(server_stream)
+        .initial_a_to_b(client_leftover)
+        .initial_b_to_a(server_leftover)
         .session_id(session_id)
         .guard(guard)
         .report(report)
@@ -344,10 +331,64 @@ where
     handshake_result
 }
 
-#[derive(Clone, Debug, Deserialize)]
-pub enum AppCredential {
-    UsernamePassword { username: String, password: String },
+#[derive(Zeroize, ZeroizeOnDrop)]
+pub struct AppCredentialMapping {
+    pub proxy: AppCredential,
+    pub target: AppCredential,
 }
+
+#[derive(Zeroize)]
+pub enum AppCredential {
+    UsernamePassword {
+        username: String,
+        password: Zeroizing<String>,
+    },
+}
+
+fn sspi_password(password: &str) -> ironrdp_connector::sspi::Secret<String> {
+    // The allocation moves directly into SSPI's ZeroizeOnDrop wrapper. Never
+    // construct an ordinary connector Credentials value: that type drops its
+    // password String without scrubbing it after cloning into SSPI.
+    ironrdp_connector::sspi::Secret::new(password.to_owned())
+}
+
+const _: fn() = || {
+    fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+    assert_zeroize_on_drop::<ironrdp_connector::sspi::Secret<String>>();
+    assert_zeroize_on_drop::<ironrdp_connector::sspi::Secret<Vec<u8>>>();
+};
+
+#[derive(Clone, Copy, Debug)]
+struct CredsspTsRequestHint;
+
+impl ironrdp_pdu::PduHint for CredsspTsRequestHint {
+    fn find_size(&self, bytes: &[u8]) -> ironrdp_core::DecodeResult<Option<(bool, usize)>> {
+        match ironrdp_connector::sspi::credssp::TsRequest::read_length(bytes) {
+            Ok(length) => Ok(Some((true, length))),
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
+            Err(error) => Err(ironrdp_core::other_err!(
+                "CredsspTsRequestHint",
+                source: error
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CredsspEarlyUserAuthResultHint;
+
+impl ironrdp_pdu::PduHint for CredsspEarlyUserAuthResultHint {
+    fn find_size(&self, _bytes: &[u8]) -> ironrdp_core::DecodeResult<Option<(bool, usize)>> {
+        Ok(Some((
+            true,
+            ironrdp_connector::sspi::credssp::EARLY_USER_AUTH_RESULT_PDU_SIZE,
+        )))
+    }
+}
+
+const CREDSSP_TS_REQUEST_HINT: CredsspTsRequestHint = CredsspTsRequestHint;
+const CREDSSP_EARLY_USER_AUTH_RESULT_HINT: CredsspEarlyUserAuthResultHint =
+    CredsspEarlyUserAuthResultHint;
 
 async fn perform_credssp_with_server<S>(
     framed: &mut ironrdp_tokio::Framed<S>,
@@ -359,60 +400,76 @@ async fn perform_credssp_with_server<S>(
 where
     S: ironrdp_tokio::FramedRead + ironrdp_tokio::FramedWrite,
 {
+    use ironrdp_connector::sspi;
     use ironrdp_tokio::FramedWrite as _;
 
-    let credentials = match credentials {
-        AppCredential::UsernamePassword { username, password } => {
-            ironrdp_connector::Credentials::UsernamePassword {
-                username: username.clone(),
-                password: password.to_string().to_owned(),
-            }
-        }
-    };
-
-    let (mut sequence, mut ts_request) = ironrdp_connector::credssp::CredsspSequence::init(
-        credentials,
-        None,
-        security_protocol,
-        ironrdp_connector::ServerName::new(server_name),
+    let AppCredential::UsernamePassword { username, password } = credentials;
+    let username = sspi::Username::new(username, None).context("invalid username")?;
+    let credentials = sspi::AuthIdentity {
+        username,
+        password: sspi_password(password.as_str()),
+    }
+    .into();
+    let service_principal_name = format!("TERMSRV/{server_name}");
+    // The client mode ironrdp-connector 0.12 picks without a Kerberos config.
+    let client_mode = sspi::credssp::ClientMode::Ntlm(sspi::ntlm::NtlmConfig::default());
+    let mut client = sspi::credssp::CredSspClient::new(
         server_public_key,
-        None,
-    )?;
-
+        credentials,
+        sspi::credssp::CredSspMode::WithCredentials,
+        client_mode,
+        service_principal_name,
+    )
+    .context("initialize CredSSP client")?;
+    let mut request = sspi::credssp::TsRequest::default();
     let mut buf = ironrdp_pdu::WriteBuf::new();
 
     loop {
-        let mut generator = sequence.process_ts_request(ts_request);
-        let client_state = generator
+        let mut generator = client.process(request);
+        let state = generator
             .resolve_to_result()
             .context("sspi generator resolve")?;
         drop(generator);
 
-        buf.clear();
-        let written = sequence.handle_process_result(client_state, &mut buf)?;
-
-        if let Some(response_len) = written.size() {
-            let response = &buf[..response_len];
-            framed
-                .write_all(response)
-                .await
-                .map_err(|e| ironrdp_connector::custom_err!("write all", e))?;
-        }
-
-        let Some(next_pdu_hint) = sequence.next_pdu_hint() else {
-            break;
+        let (response, final_message) = match state {
+            sspi::credssp::ClientState::ReplyNeeded(response) => (response, false),
+            sspi::credssp::ClientState::FinalMessage(response) => (response, true),
         };
+        buf.clear();
+        let response_len = usize::from(response.buffer_len().context("measure CredSSP request")?);
+        response
+            .encode_ts_request(buf.unfilled_to(response_len))
+            .context("encode CredSSP request")?;
+        buf.advance(response_len);
+        framed
+            .write_all(&buf[..response_len])
+            .await
+            .context("write CredSSP request")?;
+
+        if final_message {
+            if !security_protocol.contains(nego::SecurityProtocol::HYBRID_EX) {
+                break;
+            }
+            let pdu = framed
+                .read_by_hint(&CREDSSP_EARLY_USER_AUTH_RESULT_HINT)
+                .await
+                .context("read CredSSP early user authorization result")?;
+            match sspi::credssp::EarlyUserAuthResult::from_buffer(&pdu[..])
+                .context("decode CredSSP early user authorization result")?
+            {
+                sspi::credssp::EarlyUserAuthResult::Success => break,
+                sspi::credssp::EarlyUserAuthResult::AccessDenied => {
+                    anyhow::bail!("CredSSP early user authorization denied")
+                }
+            }
+        }
 
         let pdu = framed
-            .read_by_hint(next_pdu_hint)
+            .read_by_hint(&CREDSSP_TS_REQUEST_HINT)
             .await
-            .context("read frame by hint")?;
-
-        if let Some(next_request) = sequence.decode_server_message(&pdu)? {
-            ts_request = next_request;
-        } else {
-            break;
-        }
+            .context("read CredSSP request")?;
+        request =
+            sspi::credssp::TsRequest::from_buffer(&pdu[..]).context("decode CredSSP request")?;
     }
 
     Ok(())
@@ -483,7 +540,7 @@ where
 
         let identity = ironrdp_connector::sspi::AuthIdentity {
             username,
-            password: password.to_string().to_owned().into(),
+            password: sspi_password(password.as_str()),
         };
 
         let mut sequence = ironrdp_acceptor::credssp::CredsspSequence::init(
@@ -527,11 +584,15 @@ where
 }
 
 // ---------- Connect-Confirm patch (post CredSSP) ----------
+/// Forwards the client's MCS Connect Initial with the server's selected
+/// security protocol. On a `guarded` session it also hides dynamic virtual
+/// channels from the server (see [`hide_dynamic_channels`]).
 #[instrument(level = "debug", ret, skip_all)]
 async fn intercept_connect_confirm<C, S>(
     client_framed: &mut ironrdp_tokio::TokioFramed<C>,
     server_framed: &mut ironrdp_tokio::TokioFramed<S>,
     server_security_protocol: nego::SecurityProtocol,
+    guarded: bool,
 ) -> anyhow::Result<()>
 where
     C: AsyncWrite + AsyncRead + Unpin + Send + Sync,
@@ -552,6 +613,9 @@ where
         .gcc_blocks()
         .clone();
     gcc_blocks.core.optional_data.server_selected_protocol = Some(server_security_protocol);
+    if guarded {
+        hide_dynamic_channels(&mut gcc_blocks);
+    }
     received_connect_initial.conference_create_request =
         ironrdp_pdu::gcc::ConferenceCreateRequest::new(gcc_blocks)
             .context("rebuild Conference Create Request")?;
@@ -564,6 +628,40 @@ where
         .context("send connection request to server")?;
 
     Ok(())
+}
+
+/// Name a guarded session gives the client's drdynvc static channel. No
+/// server component opens a channel of this name.
+const HIDDEN_DRDYNVC_NAME: ironrdp_pdu::gcc::ChannelName =
+    ironrdp_pdu::gcc::ChannelName::from_static(b"hoopoff\0");
+
+/// Keeps a guarded session off the dynamic virtual channels, which the PII
+/// gate does not inspect: RDPGFX (MS-RDPEGFX) paints the screen through one.
+///
+/// Clears `RNS_UD_CS_SUPPORT_DYNVC_GFX_PROTOCOL`, so the server does not open
+/// the graphics pipeline, and renames the drdynvc static channel, so the
+/// server opens no dynamic channel at all (MS-RDPEDYC tunnels them all through
+/// drdynvc). The entry is renamed, not removed: the server returns one channel
+/// id per requested channel, and the client maps them to its own list by
+/// position (MS-RDPBCGR 2.2.1.4.4). The client keeps drdynvc and never gets
+/// its capabilities request, so it runs without dynamic channels.
+fn hide_dynamic_channels(gcc_blocks: &mut ironrdp_pdu::gcc::ClientGccBlocks) {
+    use ironrdp_pdu::gcc::ClientEarlyCapabilityFlags;
+
+    if let Some(flags) = gcc_blocks
+        .core
+        .optional_data
+        .early_capability_flags
+        .as_mut()
+    {
+        flags.remove(ClientEarlyCapabilityFlags::SUPPORT_DYN_VC_GFX_PROTOCOL);
+    }
+    for channel in gcc_blocks.network.iter_mut().flat_map(|n| &mut n.channels) {
+        // Match the seven name bytes raw, whatever byte 7 holds.
+        if channel.name.as_bytes()[..7].eq_ignore_ascii_case(b"drdynvc") {
+            channel.name = HIDDEN_DRDYNVC_NAME;
+        }
+    }
 }
 
 fn extract_tls_server_public_key(tls_stream: &impl GetPeerCert) -> anyhow::Result<Vec<u8>> {
@@ -606,12 +704,18 @@ fn forced_performance_flags() -> ironrdp_pdu::rdp::client_info::PerformanceFlags
         | PerformanceFlags::DISABLE_THEMING
 }
 
-/// Relays post-CredSSP PDUs from client to server, pumping server→client
-/// traffic for pacing, until the client's Client Info PDU is seen. That PDU is
-/// patched to OR-in [`forced_performance_flags`] and forwarded; every other PDU
-/// is forwarded byte-for-byte unmodified. Returns as soon as the Client Info
-/// PDU has been forwarded, leaving any buffered-ahead bytes in the framed
-/// readers for the caller's leftover flush.
+/// Client PDUs a relay allows before the Client Info PDU: Erect Domain,
+/// Attach User, and one Channel Join per channel (user, I/O, message and up to
+/// 31 static channels; MS-RDPBCGR 1.3.1.1).
+const MAX_CLIENT_PDUS_BEFORE_INFO: usize = 36;
+
+/// Unguarded sessions only (see [`intercept_guarded_client_info`]). Relays
+/// post-CredSSP PDUs from client to server, pumping server→client traffic for
+/// pacing, until the client's Client Info PDU is seen. That PDU is patched to
+/// OR-in [`forced_performance_flags`] and forwarded; every other PDU is
+/// forwarded byte-for-byte unmodified. Returns as soon as the Client Info PDU
+/// has been forwarded, leaving any buffered-ahead bytes in the framed readers
+/// for the caller to preserve as forwarding prefixes.
 ///
 /// Safety / cancellation: each PDU is fully read and then forwarded before the
 /// next read, so on any error the streams are left on a clean PDU boundary and
@@ -633,12 +737,9 @@ where
     C: AsyncWrite + AsyncRead + Unpin + Send + Sync,
     S: AsyncWrite + AsyncRead + Unpin + Send + Sync,
 {
-    // Bound the search: the Client Info PDU arrives a handful of PDUs after the
-    // MCS connect (erect domain, attach user, channel joins). If we somehow do
-    // not see it within a sane number of client PDUs, give up and let
+    // Bound the search: the Client Info PDU follows the MCS connect sequence.
+    // If we somehow do not see it within that sequence, give up and let
     // transparent forwarding take over rather than buffering indefinitely.
-    const MAX_CLIENT_PDUS_BEFORE_INFO: usize = 32;
-
     let mut seen = 0usize;
     loop {
         tokio::select! {
@@ -668,13 +769,321 @@ where
     }
 }
 
+/// Runs a guarded session from the server's MCS Connect Response until both
+/// capability PDUs are pinned, the point where the PII gate takes over.
+async fn intercept_guarded_activation<C, S, G>(
+    client_framed: &mut ironrdp_tokio::TokioFramed<C>,
+    server_framed: &mut ironrdp_tokio::TokioFramed<S>,
+    guard: &G,
+) -> Result<()>
+where
+    C: AsyncWrite + AsyncRead + Unpin + Send + Sync,
+    S: AsyncWrite + AsyncRead + Unpin + Send + Sync,
+    G: CapabilityPinner,
+{
+    let io_channel = relay_connect_response(client_framed, server_framed)
+        .await
+        .context("relay the guarded MCS Connect Response")?;
+    intercept_guarded_client_info(client_framed, server_framed, io_channel)
+        .await
+        .context("guarded RDP activation requires the Client Info PDU")?;
+    intercept_guarded_capabilities(client_framed, server_framed, guard, io_channel)
+        .await
+        .context("pin guarded RDP capability negotiation")
+}
+
+/// Relays the server's MCS Connect Response, its first PDU after the Connect
+/// Initial, and returns the I/O channel id it assigns. The guarded
+/// pre-Client-Info relay then admits only MCS domain confirms.
+///
+/// libhoop's capability pinning and gate read Share Control PDUs only on
+/// [`IO_CHANNEL_ID`], so a server that picks another I/O channel fails the
+/// session closed.
+async fn relay_connect_response<C, S>(
+    client_framed: &mut ironrdp_tokio::TokioFramed<C>,
+    server_framed: &mut ironrdp_tokio::TokioFramed<S>,
+) -> Result<u16>
+where
+    C: AsyncWrite + AsyncRead + Unpin + Send + Sync,
+    S: AsyncWrite + AsyncRead + Unpin + Send + Sync,
+{
+    let (action, frame) = server_framed
+        .read_pdu()
+        .await
+        .context("read MCS Connect Response from server")?;
+    anyhow::ensure!(
+        action == ironrdp_pdu::Action::X224,
+        "server sent a Fast-Path PDU instead of the MCS Connect Response"
+    );
+    let data: x224::X224<x224::X224Data<'_>> =
+        ironrdp_core::decode(&frame).context("decode X224 Connect Response")?;
+    let response: mcs::ConnectResponse =
+        ironrdp_core::decode(&data.0.data).context("decode MCS Connect Response")?;
+    let io_channel = response.global_channel_id();
+    anyhow::ensure!(
+        io_channel == IO_CHANNEL_ID,
+        "server assigned MCS I/O channel {io_channel}; the PII guard reads only channel {IO_CHANNEL_ID}"
+    );
+    client_framed
+        .write_all(&frame)
+        .await
+        .context("relay MCS Connect Response to client")?;
+    Ok(io_channel)
+}
+
+/// Guarded counterpart of [`intercept_client_info`]. The Client Info PDU is
+/// found by its header ([`is_client_info_frame`]), not by whether
+/// [`patch_client_info_frame`] can re-encode it. It is forwarded patched when
+/// the patch is lossless, else verbatim: the forced flags only save bandwidth,
+/// and the capability pinning and gate that start next enforce masking. Either
+/// way the relay returns at once.
+///
+/// Before Client Info a server sends only Attach User Confirm and Channel Join
+/// Confirms (MS-RDPBCGR 1.3.1.1; licensing, auto-detect and activation follow
+/// Client Info). Any other server PDU, Fast-Path or Share Control included,
+/// fails the session closed.
+async fn intercept_guarded_client_info<C, S>(
+    client_framed: &mut ironrdp_tokio::TokioFramed<C>,
+    server_framed: &mut ironrdp_tokio::TokioFramed<S>,
+    io_channel: u16,
+) -> Result<()>
+where
+    C: AsyncWrite + AsyncRead + Unpin + Send + Sync,
+    S: AsyncWrite + AsyncRead + Unpin + Send + Sync,
+{
+    // Attach User Confirm plus one Channel Join Confirm per channel: at most
+    // 31 static channels, the user, I/O and message channels.
+    const MAX_SERVER_PDUS_BEFORE_INFO: usize = 35;
+
+    let mut client_seen = 0usize;
+    let mut server_seen = 0usize;
+    loop {
+        tokio::select! {
+            biased;
+            server_read = server_framed.read_pdu() => {
+                let (action, frame) =
+                    server_read.context("read server PDU before the Client Info PDU")?;
+                check_server_pdu_before_client_info(action, &frame)?;
+                server_seen += 1;
+                if server_seen > MAX_SERVER_PDUS_BEFORE_INFO {
+                    anyhow::bail!(
+                        "server sent more than {MAX_SERVER_PDUS_BEFORE_INFO} PDUs before the Client Info PDU"
+                    );
+                }
+                client_framed.write_all(&frame).await.context("relay server PDU to client")?;
+            }
+            client_read = client_framed.read_pdu() => {
+                let (_, frame) =
+                    client_read.context("read client PDU before the Client Info PDU")?;
+                if is_client_info_frame(&frame, io_channel) {
+                    match patch_client_info_frame(&frame) {
+                        Some(patched) => {
+                            server_framed.write_all(&patched).await.context("forward patched Client Info PDU")?;
+                            info!("RDP: forced server-side performance flags (wallpaper/drag/anim/theming disabled)");
+                        }
+                        None => {
+                            server_framed.write_all(&frame).await.context("forward Client Info PDU")?;
+                            info!("RDP: Client Info PDU cannot be re-encoded losslessly; forwarded unchanged");
+                        }
+                    }
+                    return Ok(());
+                }
+                server_framed.write_all(&frame).await.context("relay client PDU to server")?;
+                client_seen += 1;
+                if client_seen > MAX_CLIENT_PDUS_BEFORE_INFO {
+                    anyhow::bail!("Client Info PDU not seen within {MAX_CLIENT_PDUS_BEFORE_INFO} PDUs");
+                }
+            }
+        }
+    }
+}
+
+/// `TS_SECURITY_HEADER.flags` bit of a Client Info PDU.
+const SEC_INFO_PKT: u16 = 0x0040;
+
+/// Reports whether `frame` is the Client Info PDU: an MCS Send Data Request on
+/// the I/O channel whose security header has `SEC_INFO_PKT`. Only headers are
+/// read, so a body the patcher cannot re-encode still matches.
+fn is_client_info_frame(frame: &[u8], io_channel: u16) -> bool {
+    let Ok(outer) = ironrdp_core::decode::<x224::X224<mcs::McsMessage<'_>>>(frame) else {
+        return false;
+    };
+    let mcs::McsMessage::SendDataRequest(data) = outer.0 else {
+        return false;
+    };
+    let user_data = data.user_data.as_ref();
+    data.channel_id == io_channel
+        && user_data.len() >= 2
+        && u16::from_le_bytes([user_data[0], user_data[1]]) & SEC_INFO_PKT != 0
+}
+
+fn check_server_pdu_before_client_info(action: ironrdp_pdu::Action, frame: &[u8]) -> Result<()> {
+    anyhow::ensure!(
+        action == ironrdp_pdu::Action::X224,
+        "server sent a Fast-Path PDU before the Client Info PDU"
+    );
+    let outer: x224::X224<mcs::McsMessage<'_>> = ironrdp_core::decode(frame)
+        .context("decode server X224/MCS PDU before the Client Info PDU")?;
+    match outer.0 {
+        mcs::McsMessage::AttachUserConfirm(_)
+        | mcs::McsMessage::ChannelJoinConfirm(_)
+        | mcs::McsMessage::DisconnectProviderUltimatum(_) => Ok(()),
+        mcs::McsMessage::SendDataIndication(data) => anyhow::bail!(
+            "server sent data on MCS channel {} before the Client Info PDU",
+            data.channel_id
+        ),
+        _ => anyhow::bail!("server sent an unexpected MCS PDU before the Client Info PDU"),
+    }
+}
+
+/// The capability rewrite a guarded activation applies. `GuardConfig` is the
+/// implementation; tests drive [`intercept_guarded_capabilities`] with a fake.
+trait CapabilityPinner {
+    fn pin_server(&self, frame: &[u8]) -> Result<Option<Vec<u8>>>;
+    fn pin_client(&self, frame: &[u8]) -> Result<Option<Vec<u8>>>;
+}
+
+impl CapabilityPinner for crate::guard::GuardConfig {
+    fn pin_server(&self, frame: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.pin_server_capability_frame(frame)
+    }
+
+    fn pin_client(&self, frame: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.pin_client_capability_frame(frame)
+    }
+}
+
+/// Relays the guarded activation sequence until both capability-bearing PDUs
+/// have been losslessly rewritten: server Demand Active and client Confirm
+/// Active. Every post-Client-Info frame must remain valid X224/MCS while this
+/// runs; malformed input, unsupported/lossy capability encoding, or an
+/// unexpected Fast-Path update fails the guarded session closed. The gate
+/// does not exist yet, so a server Slow-Path graphics update also fails it
+/// closed (see [`reject_pre_gate_graphics`]). `io_channel` is the I/O channel
+/// the server's Connect Response assigned.
+async fn intercept_guarded_capabilities<C, S, G>(
+    client_framed: &mut ironrdp_tokio::TokioFramed<C>,
+    server_framed: &mut ironrdp_tokio::TokioFramed<S>,
+    guard: &G,
+    io_channel: u16,
+) -> Result<()>
+where
+    C: AsyncWrite + AsyncRead + Unpin + Send + Sync,
+    S: AsyncWrite + AsyncRead + Unpin + Send + Sync,
+    G: CapabilityPinner,
+{
+    const MAX_PDUS_PER_DIRECTION: usize = 128;
+
+    let mut server_pinned = false;
+    let mut client_pinned = false;
+    let mut server_seen = 0usize;
+    let mut client_seen = 0usize;
+
+    loop {
+        tokio::select! {
+            biased;
+            server_read = server_framed.read_pdu() => {
+                let (_, frame) =
+                    server_read.context("read server PDU during capability intercept")?;
+                let patched = guard
+                    .pin_server(&frame)
+                    .context("pin Server Demand Active")?;
+                if patched.is_some() {
+                    server_pinned = true;
+                } else {
+                    reject_pre_gate_graphics(&frame, io_channel)?;
+                }
+                client_framed
+                    .write_all(patched.as_deref().unwrap_or(frame.as_ref()))
+                    .await
+                    .context("relay server activation PDU to client")?;
+                server_seen += 1;
+                if server_seen > MAX_PDUS_PER_DIRECTION {
+                    anyhow::bail!(
+                        "Server Demand Active not seen within {MAX_PDUS_PER_DIRECTION} server PDUs"
+                    );
+                }
+            }
+            client_read = client_framed.read_pdu() => {
+                let (_, frame) =
+                    client_read.context("read client PDU during capability intercept")?;
+                let patched = guard
+                    .pin_client(&frame)
+                    .context("pin Client Confirm Active")?;
+                if patched.is_some() {
+                    // A Confirm Active answers the Demand Active. One sent
+                    // first would leave the real one, after it, unpinned.
+                    anyhow::ensure!(
+                        server_pinned,
+                        "client sent a Confirm Active before the server's Demand Active"
+                    );
+                    client_pinned = true;
+                }
+                server_framed
+                    .write_all(patched.as_deref().unwrap_or(frame.as_ref()))
+                    .await
+                    .context("relay client activation PDU to server")?;
+                client_seen += 1;
+                if client_seen > MAX_PDUS_PER_DIRECTION {
+                    anyhow::bail!(
+                        "Client Confirm Active not seen within {MAX_PDUS_PER_DIRECTION} client PDUs"
+                    );
+                }
+            }
+        }
+
+        if server_pinned && client_pinned {
+            info!("RDP: guarded capability negotiation pinned to Fast-Path bitmaps");
+            return Ok(());
+        }
+    }
+}
+
+/// MCS I/O channel of the Share Control stream that libhoop's capability
+/// pinning and gate read. [`relay_connect_response`] refuses a server that
+/// assigns another one.
+const IO_CHANNEL_ID: u16 = 1003;
+/// `TS_SHARECONTROLHEADER.pduType` low nibble of a Share Data PDU.
+const PDUTYPE_DATAPDU: u16 = 0x7;
+/// Offset of `TS_SHAREDATAHEADER.pduType2` in the Share Control payload:
+/// totalLength, pduType, pduSource (2 each), shareId (4), pad1, streamId (1
+/// each), uncompressedLength (2).
+const PDUTYPE2_OFFSET: usize = 14;
+const PDUTYPE2_UPDATE: u8 = 0x02;
+
+/// Fails a guarded activation closed on a server Slow-Path graphics update.
+///
+/// The gate rejects these once it runs, but it starts only after both
+/// capability PDUs are pinned. Until then this relay is the only check, and
+/// libhoop's pinning returns `None` for every valid non-Demand-Active frame.
+/// The match reads the raw header fields a client acts on, not a full decode,
+/// so a nonstandard version or a compressed body still matches.
+fn reject_pre_gate_graphics(frame: &[u8], io_channel: u16) -> Result<()> {
+    let outer: x224::X224<mcs::McsMessage<'_>> =
+        ironrdp_core::decode(frame).context("decode server X224/MCS activation frame")?;
+    let mcs::McsMessage::SendDataIndication(data) = outer.0 else {
+        return Ok(());
+    };
+    if data.channel_id != io_channel {
+        return Ok(());
+    }
+    let share = data.user_data.as_ref();
+    if share.len() > PDUTYPE2_OFFSET
+        && u16::from_le_bytes([share[2], share[3]]) & 0x0f == PDUTYPE_DATAPDU
+        && share[PDUTYPE2_OFFSET] == PDUTYPE2_UPDATE
+    {
+        anyhow::bail!("server sent a Slow-Path graphics update before the PII guard was active");
+    }
+    Ok(())
+}
+
 /// If `frame` is an `X224(SendDataRequest)` whose user data is a Client Info
 /// PDU, returns the re-encoded frame with [`forced_performance_flags`] OR-ed
 /// in. Returns `None` for any frame that is not a Client Info PDU (which is
 /// then forwarded verbatim), so a decode mismatch can never corrupt the stream.
 fn patch_client_info_frame(frame: &[u8]) -> Option<Vec<u8>> {
-    use ironrdp_pdu::rdp::client_info::{ExtendedClientOptionalInfo, PerformanceFlags};
     use ironrdp_pdu::rdp::ClientInfoPdu;
+    use ironrdp_pdu::rdp::client_info::{ExtendedClientOptionalInfo, PerformanceFlags};
     use std::borrow::Cow;
 
     // X224 → MCS SendDataRequest (client→server data carrier).
@@ -712,7 +1121,9 @@ fn patch_client_info_frame(frame: &[u8]) -> Option<Vec<u8>> {
     let opt = &info.client_info.extra_info.optional_data;
     let timezone = opt.timezone()?.clone();
     let session_id = opt.session_id()?;
-    let current = opt.performance_flags().unwrap_or_else(PerformanceFlags::empty);
+    let current = opt
+        .performance_flags()
+        .unwrap_or_else(PerformanceFlags::empty);
     let updated = current | forced_performance_flags();
 
     let builder = ExtendedClientOptionalInfo::builder()
@@ -777,14 +1188,75 @@ impl<S> GetPeerCert for tokio_rustls::server::TlsStream<S> {
 }
 
 #[cfg(test)]
+mod credssp_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn zeroizing_credssp_client_authenticates() {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let mut client_framed = ironrdp_tokio::TokioFramed::new(client_io);
+        let mut server_framed = ironrdp_tokio::TokioFramed::new(server_io);
+        let public_key = vec![0x42; 64];
+        let credentials = AppCredential::UsernamePassword {
+            username: "hooptest".to_owned(),
+            password: Zeroizing::new("secret".to_owned()),
+        };
+
+        let client = perform_credssp_with_server(
+            &mut client_framed,
+            "rdp-target".to_owned(),
+            public_key.clone(),
+            nego::SecurityProtocol::HYBRID,
+            &credentials,
+        );
+        let server = async {
+            let identity = ironrdp_connector::sspi::AuthIdentity {
+                username: ironrdp_connector::sspi::Username::parse("hooptest")
+                    .context("parse test username")?,
+                password: sspi_password("secret"),
+            };
+            let mut sequence = ironrdp_acceptor::credssp::CredsspSequence::init(
+                &identity,
+                ironrdp_connector::ServerName::new("rdp-target".to_owned()),
+                public_key,
+                None,
+            )?;
+            let mut buf = ironrdp_pdu::WriteBuf::new();
+
+            loop {
+                let Some(hint) = sequence.next_pdu_hint()? else {
+                    break;
+                };
+                let pdu = server_framed.read_by_hint(hint).await?;
+                let Some(request) = sequence.decode_client_message(&pdu)? else {
+                    break;
+                };
+                // NTLM only, so the generator never asks for the network.
+                let state = sequence.process_ts_request(request).resolve_to_result();
+                buf.clear();
+                let (written, _) = sequence.handle_process_result(state, &mut buf)?;
+                if let Some(response_len) = written.size() {
+                    server_framed.write_all(&buf[..response_len]).await?;
+                }
+            }
+            anyhow::Ok(())
+        };
+
+        let (client_result, server_result) = tokio::join!(client, server);
+        client_result.expect("zeroizing CredSSP client failed");
+        server_result.expect("CredSSP server failed");
+    }
+}
+
+#[cfg(test)]
 mod perf_flags_tests {
     use super::*;
+    use ironrdp_pdu::rdp::ClientInfoPdu;
     use ironrdp_pdu::rdp::client_info::{
         ClientInfo, ClientInfoFlags, CompressionType, Credentials, ExtendedClientInfo,
         ExtendedClientOptionalInfo, OptionalSystemTime, PerformanceFlags, TimezoneInfo,
     };
     use ironrdp_pdu::rdp::headers::{BasicSecurityHeader, BasicSecurityHeaderFlags};
-    use ironrdp_pdu::rdp::ClientInfoPdu;
     use std::borrow::Cow;
 
     fn timezone() -> TimezoneInfo {
@@ -801,7 +1273,19 @@ mod perf_flags_tests {
 
     /// Builds a wire frame (`X224(SendDataRequest{ ClientInfoPdu })`) carrying a
     /// Client Info PDU with the given starting performance flags.
-    fn client_info_frame(start: PerformanceFlags) -> Vec<u8> {
+    pub(super) fn client_info_frame(start: PerformanceFlags) -> Vec<u8> {
+        client_info_frame_with_trailer(start, &[])
+    }
+
+    /// A Client Info PDU that ends in the RDP 10+ reserved1/reserved2 fields
+    /// (two u16), as native clients send it. ironrdp's decoder reads and
+    /// discards them and its encoder does not emit them, so the patcher
+    /// cannot re-encode this frame without loss.
+    pub(super) fn lossy_client_info_frame() -> Vec<u8> {
+        client_info_frame_with_trailer(PerformanceFlags::empty(), &[0x00, 0x00, 0x00, 0x00])
+    }
+
+    fn client_info_frame_with_trailer(start: PerformanceFlags, trailer: &[u8]) -> Vec<u8> {
         let optional_data = ExtendedClientOptionalInfo::builder()
             .timezone(timezone())
             .session_id(0)
@@ -831,7 +1315,8 @@ mod perf_flags_tests {
                 },
             },
         };
-        let info_bytes = ironrdp_core::encode_vec(&info).unwrap();
+        let mut info_bytes = ironrdp_core::encode_vec(&info).unwrap();
+        info_bytes.extend_from_slice(trailer);
         let sdr = mcs::SendDataRequest {
             initiator_id: 1007,
             channel_id: 1003,
@@ -905,53 +1390,593 @@ mod perf_flags_tests {
 
     #[test]
     fn declines_when_reencode_would_be_lossy() {
-        use ironrdp_pdu::rdp::ClientInfoPdu;
-        // Build a canonical Client Info PDU, then append the RDP-10+ reserved
-        // trailing bytes (reserved1/reserved2) that ironrdp's decoder CONSUMES
-        // but its encoder does NOT re-emit. The fidelity guard must detect that
-        // re-encoding cannot reproduce these bytes and decline to patch (so the
-        // caller forwards the frame verbatim) rather than silently drop them.
-        let optional_data = ExtendedClientOptionalInfo::builder()
-            .timezone(timezone())
-            .session_id(0)
-            .performance_flags(PerformanceFlags::empty())
-            .build();
-        let info = ClientInfoPdu {
-            security_header: BasicSecurityHeader {
-                flags: BasicSecurityHeaderFlags::INFO_PKT,
-            },
-            client_info: ClientInfo {
-                credentials: Credentials {
-                    username: "user".into(),
-                    password: "pass".into(),
-                    domain: None,
-                },
-                password_cookie: None,
-                code_page: 0,
-                flags: ClientInfoFlags::UNICODE | ClientInfoFlags::MOUSE,
-                compression_type: CompressionType::K8,
-                alternate_shell: String::new(),
-                work_dir: String::new(),
-                extra_info: ExtendedClientInfo {
-                    address_family: ironrdp_pdu::rdp::client_info::AddressFamily::INET,
-                    address: String::new(),
-                    dir: String::new(),
-                    optional_data,
-                },
-            },
-        };
-        let mut info_bytes = ironrdp_core::encode_vec(&info).unwrap();
-        // Append reserved1 + reserved2 (two u16) that decode reads and discards.
-        info_bytes.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
-        let sdr = mcs::SendDataRequest {
-            initiator_id: 1007,
-            channel_id: 1003,
-            user_data: Cow::Owned(info_bytes),
-        };
-        let frame = ironrdp_core::encode_vec(&x224::X224(sdr)).unwrap();
+        // The fidelity guard must detect that re-encoding cannot reproduce the
+        // trailing bytes and decline to patch rather than silently drop them.
         assert!(
-            patch_client_info_frame(&frame).is_none(),
+            patch_client_info_frame(&lossy_client_info_frame()).is_none(),
             "a frame whose trailing bytes can't be reproduced must NOT be patched"
         );
+    }
+}
+
+#[cfg(test)]
+mod capability_intercept_tests {
+    use super::*;
+    use std::borrow::Cow;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
+
+    /// Pins exactly the two frames it is given, as libhoop pins the real
+    /// Demand Active and Confirm Active, and returns `None` for the rest.
+    struct FakePinner {
+        demand_active: Vec<u8>,
+        confirm_active: Vec<u8>,
+    }
+
+    impl CapabilityPinner for FakePinner {
+        fn pin_server(&self, frame: &[u8]) -> Result<Option<Vec<u8>>> {
+            Ok((frame == self.demand_active).then(|| frame.to_vec()))
+        }
+
+        fn pin_client(&self, frame: &[u8]) -> Result<Option<Vec<u8>>> {
+            Ok((frame == self.confirm_active).then(|| frame.to_vec()))
+        }
+    }
+
+    fn server_frame(channel_id: u16, user_data: Vec<u8>) -> Vec<u8> {
+        let pdu = mcs::McsMessage::SendDataIndication(mcs::SendDataIndication {
+            initiator_id: 1002,
+            channel_id,
+            user_data: Cow::Owned(user_data),
+        });
+        ironrdp_core::encode_vec(&x224::X224(pdu)).unwrap()
+    }
+
+    fn client_frame(user_data: Vec<u8>) -> Vec<u8> {
+        let pdu = mcs::McsMessage::SendDataRequest(mcs::SendDataRequest {
+            initiator_id: 1007,
+            channel_id: IO_CHANNEL_ID,
+            user_data: Cow::Owned(user_data),
+        });
+        ironrdp_core::encode_vec(&x224::X224(pdu)).unwrap()
+    }
+
+    /// A Share Control header of `pdu_type` (protocol version 1) and a body.
+    fn share_control(pdu_type: u16, body: &[u8]) -> Vec<u8> {
+        let mut pdu = Vec::new();
+        pdu.extend_from_slice(&u16::try_from(6 + body.len()).unwrap().to_le_bytes());
+        pdu.extend_from_slice(&(0x10 | pdu_type).to_le_bytes());
+        pdu.extend_from_slice(&1002u16.to_le_bytes());
+        pdu.extend_from_slice(body);
+        pdu
+    }
+
+    /// A Share Data PDU of `pdu_type2`; `compressed_type` 0x20 is
+    /// PACKET_COMPRESSED.
+    fn share_data(pdu_type2: u8, compressed_type: u8) -> Vec<u8> {
+        let payload = [0x01, 0x00, 0x01, 0x00, 0xaa, 0xbb, 0xcc, 0xdd];
+        let mut body = Vec::new();
+        body.extend_from_slice(&0x0001_03eau32.to_le_bytes()); // shareId
+        body.extend_from_slice(&[0, 1]); // pad1, streamId
+        body.extend_from_slice(&u16::try_from(4 + payload.len()).unwrap().to_le_bytes());
+        body.extend_from_slice(&[pdu_type2, compressed_type]);
+        body.extend_from_slice(&0u16.to_le_bytes()); // compressedLength
+        body.extend_from_slice(&payload);
+        share_control(PDUTYPE_DATAPDU, &body)
+    }
+
+    struct Wire {
+        client_peer: DuplexStream,
+        server_peer: DuplexStream,
+        client: ironrdp_tokio::TokioFramed<DuplexStream>,
+        server: ironrdp_tokio::TokioFramed<DuplexStream>,
+    }
+
+    fn wire() -> Wire {
+        let (client_peer, client) = tokio::io::duplex(64 * 1024);
+        let (server_peer, server) = tokio::io::duplex(64 * 1024);
+        Wire {
+            client_peer,
+            server_peer,
+            client: ironrdp_tokio::TokioFramed::new(client),
+            server: ironrdp_tokio::TokioFramed::new(server),
+        }
+    }
+
+    fn pinner() -> FakePinner {
+        FakePinner {
+            demand_active: server_frame(IO_CHANNEL_ID, share_control(0x1, &[0x11; 12])),
+            confirm_active: client_frame(share_control(0x3, &[0x33; 12])),
+        }
+    }
+
+    /// Returns every byte relayed to a peer once the agent side is closed.
+    async fn relayed(mut peer: DuplexStream) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        peer.read_to_end(&mut bytes).await.unwrap();
+        bytes
+    }
+
+    #[tokio::test]
+    async fn slow_path_update_before_the_gate_fails_closed() {
+        // Plain, then compressed: pduType2 stays readable in both.
+        for compressed_type in [0x00, 0x20] {
+            let pinner = pinner();
+            let mut w = wire();
+            let update = server_frame(IO_CHANNEL_ID, share_data(PDUTYPE2_UPDATE, compressed_type));
+            w.server_peer
+                .write_all(&pinner.demand_active)
+                .await
+                .unwrap();
+            w.server_peer.write_all(&update).await.unwrap();
+            // The server then closes, so a relay that lets the update through
+            // ends on EOF instead of waiting for the client.
+            drop(w.server_peer);
+
+            let err = intercept_guarded_capabilities(
+                &mut w.client,
+                &mut w.server,
+                &pinner,
+                IO_CHANNEL_ID,
+            )
+            .await
+            .expect_err("a Slow-Path update before the gate must end the session");
+            assert!(
+                format!("{err:#}").contains("Slow-Path graphics update"),
+                "{err:#}"
+            );
+
+            drop(w.client);
+            assert_eq!(
+                relayed(w.client_peer).await,
+                pinner.demand_active,
+                "no update bytes may reach the client"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn activation_relays_non_graphics_pdus_until_both_sides_are_pinned() {
+        let pinner = pinner();
+        let mut w = wire();
+        // A licensing PDU (SEC_LICENSE_PKT security header), a Monitor Layout
+        // Share Data PDU, and an update on a virtual channel, which the gate
+        // does not treat as Share Data either.
+        let licensing = server_frame(IO_CHANNEL_ID, vec![0x80, 0x00, 0x00, 0x00, 0xff, 0x03]);
+        let monitor_layout = server_frame(IO_CHANNEL_ID, share_data(0x37, 0x00));
+        let channel_data = server_frame(1004, share_data(PDUTYPE2_UPDATE, 0x00));
+        let server_sent = [
+            licensing.as_slice(),
+            monitor_layout.as_slice(),
+            channel_data.as_slice(),
+            pinner.demand_active.as_slice(),
+        ]
+        .concat();
+        w.server_peer.write_all(&server_sent).await.unwrap();
+        w.client_peer
+            .write_all(&pinner.confirm_active)
+            .await
+            .unwrap();
+
+        intercept_guarded_capabilities(&mut w.client, &mut w.server, &pinner, IO_CHANNEL_ID)
+            .await
+            .expect("activation without graphics must complete");
+
+        drop(w.client);
+        drop(w.server);
+        assert_eq!(relayed(w.client_peer).await, server_sent);
+        assert_eq!(relayed(w.server_peer).await, pinner.confirm_active);
+    }
+
+    fn mcs_frame(pdu: mcs::McsMessage<'_>) -> Vec<u8> {
+        ironrdp_core::encode_vec(&x224::X224(pdu)).unwrap()
+    }
+
+    /// An MCS Connect Response whose GCC Server Network Data names `io_channel`.
+    fn connect_response(io_channel: u16) -> Vec<u8> {
+        use ironrdp_pdu::gcc;
+        let blocks = gcc::ServerGccBlocks {
+            core: gcc::ServerCoreData {
+                version: gcc::RdpVersion::V5_PLUS,
+                optional_data: gcc::ServerCoreOptionalData::default(),
+            },
+            network: gcc::ServerNetworkData {
+                channel_ids: vec![1004],
+                io_channel,
+            },
+            security: gcc::ServerSecurityData::no_security(),
+            message_channel: None,
+            multi_transport_channel: None,
+        };
+        let response = mcs::ConnectResponse {
+            conference_create_response: gcc::ConferenceCreateResponse::new(1002, blocks).unwrap(),
+            called_connect_id: 0,
+            domain_parameters: mcs::DomainParameters::target(),
+        };
+        let data = x224::X224Data {
+            data: Cow::Owned(ironrdp_core::encode_vec(&response).unwrap()),
+        };
+        ironrdp_core::encode_vec(&x224::X224(data)).unwrap()
+    }
+
+    fn attach_user_confirm() -> Vec<u8> {
+        mcs_frame(mcs::McsMessage::AttachUserConfirm(mcs::AttachUserConfirm {
+            result: 0,
+            initiator_id: 1007,
+        }))
+    }
+
+    /// Erect Domain and Attach User Request: what a client sends between the
+    /// Connect Response and the Client Info PDU.
+    fn client_domain_setup() -> Vec<u8> {
+        let erect = mcs_frame(mcs::McsMessage::ErectDomainRequest(mcs::ErectDomainPdu {
+            sub_height: 0,
+            sub_interval: 0,
+        }));
+        let attach = mcs_frame(mcs::McsMessage::AttachUserRequest(mcs::AttachUserRequest));
+        [erect, attach].concat()
+    }
+
+    /// A Fast-Path output PDU: action 0, one length byte, an empty update.
+    fn fast_path_update() -> Vec<u8> {
+        vec![0x00, 0x06, 0x01, 0x00, 0x00, 0x00]
+    }
+
+    enum Step {
+        Send(Vec<u8>),
+        Expect(Vec<u8>),
+    }
+
+    /// Plays one peer of the agent: writes each `Send`, and reads exactly
+    /// each `Expect` back before the next step.
+    fn script(mut peer: DuplexStream, steps: Vec<Step>) -> tokio::task::JoinHandle<DuplexStream> {
+        tokio::spawn(async move {
+            for step in steps {
+                match step {
+                    Step::Send(bytes) => peer.write_all(&bytes).await.unwrap(),
+                    Step::Expect(want) => {
+                        let mut got = vec![0; want.len()];
+                        peer.read_exact(&mut got).await.unwrap();
+                        assert_eq!(got, want);
+                    }
+                }
+            }
+            peer
+        })
+    }
+
+    async fn within<F: Future>(f: F) -> F::Output {
+        tokio::time::timeout(std::time::Duration::from_secs(5), f)
+            .await
+            .expect("the guarded relay did not finish")
+    }
+
+    #[tokio::test]
+    async fn lossy_client_info_still_starts_capability_pinning() {
+        let pinner = pinner();
+        let w = wire();
+        let client_info = perf_flags_tests::lossy_client_info_frame();
+        let licensing = server_frame(IO_CHANNEL_ID, vec![0x80, 0x00, 0x00, 0x00, 0xff, 0x03]);
+        let server_setup = [connect_response(IO_CHANNEL_ID), attach_user_confirm()].concat();
+        let server_activation = [licensing, pinner.demand_active.clone()].concat();
+        let server = script(
+            w.server_peer,
+            vec![
+                Step::Send(server_setup.clone()),
+                // The Client Info PDU arrives byte for byte: it is not re-encoded.
+                Step::Expect([client_domain_setup(), client_info.clone()].concat()),
+                Step::Send(server_activation.clone()),
+                Step::Expect(pinner.confirm_active.clone()),
+            ],
+        );
+        let client = script(
+            w.client_peer,
+            vec![
+                Step::Send(client_domain_setup()),
+                Step::Expect(server_setup),
+                Step::Send(client_info),
+                Step::Expect(server_activation),
+                Step::Send(pinner.confirm_active.clone()),
+            ],
+        );
+        let (mut agent_client, mut agent_server) = (w.client, w.server);
+
+        within(intercept_guarded_activation(
+            &mut agent_client,
+            &mut agent_server,
+            &pinner,
+        ))
+        .await
+        .expect("a Client Info PDU the patcher declines must still lead to pinning");
+        server.await.unwrap();
+        client.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn server_graphics_before_client_info_fail_closed() {
+        let slow_path = server_frame(IO_CHANNEL_ID, share_data(PDUTYPE2_UPDATE, 0x00));
+        for graphics in [fast_path_update(), slow_path] {
+            let pinner = pinner();
+            let mut w = wire();
+            let server_setup = [connect_response(IO_CHANNEL_ID), attach_user_confirm()].concat();
+            w.server_peer.write_all(&server_setup).await.unwrap();
+            w.server_peer.write_all(&graphics).await.unwrap();
+            drop(w.server_peer);
+            w.client_peer
+                .write_all(&client_domain_setup())
+                .await
+                .unwrap();
+
+            let err = within(intercept_guarded_activation(
+                &mut w.client,
+                &mut w.server,
+                &pinner,
+            ))
+            .await
+            .expect_err("graphics before the Client Info PDU must end the session");
+            assert!(
+                format!("{err:#}").contains("before the Client Info PDU"),
+                "{err:#}"
+            );
+
+            drop(w.client);
+            assert_eq!(
+                relayed(w.client_peer).await,
+                server_setup,
+                "no graphics bytes may reach the client"
+            );
+        }
+    }
+
+    /// A client MCS Connect Initial that asks for RDPGFX and lists `channels`.
+    fn connect_initial(channels: &[&str]) -> Vec<u8> {
+        use ironrdp_pdu::gcc;
+        let core = gcc::ClientCoreData {
+            version: gcc::RdpVersion::V5_PLUS,
+            desktop_width: 1024,
+            desktop_height: 768,
+            color_depth: gcc::ColorDepth::Bpp8,
+            sec_access_sequence: gcc::SecureAccessSequence::Del,
+            keyboard_layout: 0,
+            client_build: 0,
+            client_name: "test".to_owned(),
+            keyboard_type: gcc::KeyboardType::IBM_ENHANCED,
+            keyboard_subtype: 0,
+            keyboard_functional_keys_count: 12,
+            ime_file_name: String::new(),
+            optional_data: gcc::ClientCoreOptionalData {
+                post_beta2_color_depth: Some(gcc::ColorDepth::Bpp8),
+                client_product_id: Some(1),
+                serial_number: Some(0),
+                high_color_depth: Some(gcc::HighColorDepth::Bpp24),
+                supported_color_depths: Some(gcc::SupportedColorDepths::BPP24),
+                early_capability_flags: Some(
+                    gcc::ClientEarlyCapabilityFlags::SUPPORT_ERR_INFO_PDU
+                        | gcc::ClientEarlyCapabilityFlags::SUPPORT_DYN_VC_GFX_PROTOCOL,
+                ),
+                // The agent sets serverSelectedProtocol, which needs both.
+                dig_product_id: Some(String::new()),
+                connection_type: Some(gcc::ConnectionType::NotUsed),
+                ..Default::default()
+            },
+        };
+        let channels = channels
+            .iter()
+            .map(|name| gcc::ChannelDef {
+                name: gcc::ChannelName::from_utf8(name).unwrap(),
+                options: gcc::ChannelOptions::INITIALIZED,
+            })
+            .collect();
+        let blocks = gcc::ClientGccBlocks {
+            core,
+            security: gcc::ClientSecurityData::no_security(),
+            network: Some(gcc::ClientNetworkData { channels }),
+            cluster: None,
+            monitor: None,
+            message_channel: None,
+            multi_transport_channel: None,
+            monitor_extended: None,
+        };
+        let initial = mcs::ConnectInitial::with_gcc_blocks(blocks).unwrap();
+        let data = x224::X224Data {
+            data: Cow::Owned(ironrdp_core::encode_vec(&initial).unwrap()),
+        };
+        ironrdp_core::encode_vec(&x224::X224(data)).unwrap()
+    }
+
+    /// Runs [`intercept_connect_confirm`] on `frame` and returns the GCC
+    /// blocks the server receives.
+    async fn forwarded_gcc_blocks(
+        frame: &[u8],
+        guarded: bool,
+    ) -> ironrdp_pdu::gcc::ClientGccBlocks {
+        let mut w = wire();
+        w.client_peer.write_all(frame).await.unwrap();
+        intercept_connect_confirm(
+            &mut w.client,
+            &mut w.server,
+            nego::SecurityProtocol::HYBRID,
+            guarded,
+        )
+        .await
+        .unwrap();
+        drop(w.server);
+        let sent = relayed(w.server_peer).await;
+        let data: x224::X224<x224::X224Data<'_>> = ironrdp_core::decode(&sent).unwrap();
+        let initial: mcs::ConnectInitial = ironrdp_core::decode(&data.0.data).unwrap();
+        initial.conference_create_request.into_gcc_blocks()
+    }
+
+    fn channel_names(blocks: &ironrdp_pdu::gcc::ClientGccBlocks) -> Vec<String> {
+        blocks
+            .network
+            .as_ref()
+            .unwrap()
+            .channels
+            .iter()
+            .map(|c| c.name.as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn guarded_connect_initial_hides_dynamic_channels() {
+        use ironrdp_pdu::gcc::ClientEarlyCapabilityFlags as Flags;
+        let frame = connect_initial(&["cliprdr", "DRDYNVC", "rdpsnd"]);
+
+        let guarded = forwarded_gcc_blocks(&frame, true).await;
+        assert_eq!(
+            guarded.core.optional_data.early_capability_flags,
+            Some(Flags::SUPPORT_ERR_INFO_PDU),
+            "only the RDPGFX bit may be cleared"
+        );
+        // Same count and order, so the server's channel ids still line up
+        // with the client's list.
+        assert_eq!(channel_names(&guarded), ["cliprdr", "hoopoff", "rdpsnd"]);
+
+        let unguarded = forwarded_gcc_blocks(&frame, false).await;
+        assert_eq!(
+            unguarded.core.optional_data.early_capability_flags,
+            Some(Flags::SUPPORT_ERR_INFO_PDU | Flags::SUPPORT_DYN_VC_GFX_PROTOCOL)
+        );
+        assert_eq!(channel_names(&unguarded), ["cliprdr", "DRDYNVC", "rdpsnd"]);
+    }
+
+    #[tokio::test]
+    async fn server_io_channel_the_guard_does_not_read_fails_closed() {
+        let pinner = pinner();
+        let mut w = wire();
+        w.server_peer
+            .write_all(&connect_response(1004))
+            .await
+            .unwrap();
+        drop(w.server_peer);
+
+        let err = within(intercept_guarded_activation(
+            &mut w.client,
+            &mut w.server,
+            &pinner,
+        ))
+        .await
+        .expect_err("an I/O channel the gate does not read must end the session");
+        assert!(format!("{err:#}").contains("I/O channel 1004"), "{err:#}");
+
+        drop(w.client);
+        assert!(relayed(w.client_peer).await.is_empty());
+    }
+
+    #[test]
+    fn pre_gate_graphics_check_reads_the_assigned_io_channel() {
+        let update = server_frame(1004, share_data(PDUTYPE2_UPDATE, 0x00));
+        assert!(reject_pre_gate_graphics(&update, 1004).is_err());
+        assert!(reject_pre_gate_graphics(&update, IO_CHANNEL_ID).is_ok());
+    }
+
+    #[tokio::test]
+    async fn confirm_active_before_demand_active_fails_closed() {
+        let pinner = pinner();
+        let mut w = wire();
+        w.client_peer
+            .write_all(&pinner.confirm_active)
+            .await
+            .unwrap();
+        // The server answers only once it sees a Confirm Active, so a relay
+        // that forwards the early one would then pin both sides.
+        let demand_active = pinner.demand_active.clone();
+        let mut server_peer = w.server_peer;
+        let server = tokio::spawn(async move {
+            let mut first = [0u8; 1];
+            if server_peer.read_exact(&mut first).await.is_ok() {
+                server_peer.write_all(&demand_active).await.unwrap();
+            }
+            server_peer
+        });
+
+        let err = within(intercept_guarded_capabilities(
+            &mut w.client,
+            &mut w.server,
+            &pinner,
+            IO_CHANNEL_ID,
+        ))
+        .await
+        .expect_err("a Confirm Active before the Demand Active must end the session");
+        assert!(
+            format!("{err:#}").contains("before the server's Demand Active"),
+            "{err:#}"
+        );
+
+        drop(w.server);
+        assert!(
+            relayed(server.await.unwrap()).await.is_empty(),
+            "the early Confirm Active must not reach the server"
+        );
+    }
+
+    #[tokio::test]
+    async fn guarded_connect_initial_hides_drdynvc_whatever_its_last_byte() {
+        // IronRDP's ChannelDef decode zeroes byte 7 today; this keeps the
+        // rename if a bump stops that.
+        for last in [0xff, 0x01] {
+            let mut frame = connect_initial(&["cliprdr", "DrDyNvC", "rdpsnd"]);
+            let at = frame.windows(8).position(|w| w == b"DrDyNvC\0").unwrap();
+            frame[at + 7] = last;
+
+            let guarded = forwarded_gcc_blocks(&frame, true).await;
+            assert_eq!(
+                channel_names(&guarded),
+                ["cliprdr", "hoopoff", "rdpsnd"],
+                "byte 7 = {last:#04x}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn client_info_after_31_static_channels_is_reached() {
+        // User, I/O, message and 31 static channels.
+        let channels = 1007..1007 + 34u16;
+        let joins = channels.clone().map(|channel_id| {
+            mcs_frame(mcs::McsMessage::ChannelJoinRequest(
+                mcs::ChannelJoinRequest {
+                    initiator_id: 1007,
+                    channel_id,
+                },
+            ))
+        });
+        let confirms = channels.map(|channel_id| {
+            mcs_frame(mcs::McsMessage::ChannelJoinConfirm(
+                mcs::ChannelJoinConfirm {
+                    result: 0,
+                    initiator_id: 1007,
+                    requested_channel_id: channel_id,
+                    channel_id,
+                },
+            ))
+        });
+        let client_info = perf_flags_tests::client_info_frame(
+            ironrdp_pdu::rdp::client_info::PerformanceFlags::empty(),
+        );
+        let client_sent = [client_domain_setup()]
+            .into_iter()
+            .chain(joins)
+            .chain([client_info])
+            .collect::<Vec<_>>()
+            .concat();
+        let server_sent = [attach_user_confirm()]
+            .into_iter()
+            .chain(confirms)
+            .collect::<Vec<_>>()
+            .concat();
+        let mut w = wire();
+        w.client_peer.write_all(&client_sent).await.unwrap();
+        w.server_peer.write_all(&server_sent).await.unwrap();
+
+        within(intercept_guarded_client_info(
+            &mut w.client,
+            &mut w.server,
+            IO_CHANNEL_ID,
+        ))
+        .await
+        .expect("the longest MCS connect sequence must reach the Client Info PDU");
+
+        drop(w.client);
+        assert_eq!(relayed(w.client_peer).await, server_sent);
     }
 }

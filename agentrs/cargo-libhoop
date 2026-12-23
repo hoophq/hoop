@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Runs cargo for agentrs against libhoop's RDP PII guard instead of the
+# passthrough stub in rdp-guard-stub/, which the default build links.
+#
+#   agentrs/cargo-libhoop build --release [--target <triple>]
+#   agentrs/cargo-libhoop test --all-targets
+#   agentrs/cargo-libhoop lock         # after a LIBHOOP_RDP_GUARD_REV or Cargo.lock change
+#   agentrs/cargo-libhoop check-lock   # no cargo, no credentials
+#
+# It patches the stub's path source with rdp-guard/ from the private
+# hoophq/libhoop at LIBHOOP_RDP_GUARD_REV, and turns on the `libhoop` feature,
+# whose compile-time assert (src/guard.rs) fails if the stub is still linked.
+# Needs git credentials for github.com/hoophq; cargo fetches with the git CLI
+# (.cargo/config.toml).
+#
+# Cargo.lock locks the stub build; Cargo.libhoop.lock locks this one: the
+# same packages plus the guard's. Cargo runs --locked against it, so a stale
+# lock fails the build, and Cargo.lock is restored on exit. check-lock fails
+# when Cargo.libhoop.lock lacks a package version Cargo.lock locks, or does
+# not lock the guard at LIBHOOP_RDP_GUARD_REV. lock runs the same check on the
+# new lock before it replaces Cargo.libhoop.lock.
+set -euo pipefail
+export LC_ALL=C
+
+# A commit on libhoop main; scripts/ci/check-libhoop-pins.sh checks it.
+LIBHOOP_RDP_GUARD_REV=ce9d5d3383533c0900d17eb39496df16b83ca652
+
+if [ $# -lt 1 ]; then
+  echo "usage: $0 <cargo subcommand> [args...] | lock | check-lock" >&2
+  exit 2
+fi
+sub=$1
+shift
+
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
+# Prints each package of a Cargo lock file as "name version source", sorted.
+packages() {
+  awk '/^\[\[package\]\]$/ { if (n != "") print n, v, s; n = v = s = "" }
+    /^name = / { n = $3 }
+    /^version = / { v = $3 }
+    /^source = / { s = $3 }
+    END { if (n != "") print n, v, s }' "$1" | sort
+}
+
+# check_lock <stub lock> <libhoop lock> <libhoop lock name for messages>
+check_lock() {
+  local stub=$1 libhoop=$2 name=$3 missing guard want
+  if [ ! -f "$libhoop" ]; then
+    echo "$0: $name is missing; run $0 lock" >&2
+    return 1
+  fi
+  # The stub itself is the one package the guard replaces.
+  missing=$(comm -23 <(packages "$stub" | grep -v '^"hoop-rdp-guard" ') \
+    <(packages "$libhoop"))
+  if [ -n "$missing" ]; then
+    {
+      echo "$0: $name does not lock these Cargo.lock packages:"
+      echo "$missing"
+      echo "Run $0 lock. If they stay missing, the guard needs newer versions:"
+      echo "cargo update them in Cargo.lock first."
+    } >&2
+    return 1
+  fi
+  guard=$(packages "$libhoop" | awk '$1 == "\"hoop-rdp-guard\"" { print $3 }')
+  want="\"git+https://github.com/hoophq/libhoop?rev=$LIBHOOP_RDP_GUARD_REV#$LIBHOOP_RDP_GUARD_REV\""
+  if [ "$guard" != "$want" ]; then
+    {
+      echo "$0: $name does not lock hoop-rdp-guard at LIBHOOP_RDP_GUARD_REV."
+      echo "want: $want"
+      echo "got: ${guard:-no hoop-rdp-guard source}"
+      echo "Run $0 lock."
+    } >&2
+    return 1
+  fi
+}
+
+if [ "$sub" = check-lock ]; then
+  check_lock Cargo.lock Cargo.libhoop.lock Cargo.libhoop.lock
+  exit
+fi
+
+# Cargo keys a path source by its physical path; a symlinked checkout would
+# leave the patch unused, and the feature assert would then fail the build.
+stub="file://$(pwd -P)/rdp-guard-stub"
+patch=(
+  --config "patch.\"$stub\".hoop-rdp-guard.git=\"https://github.com/hoophq/libhoop\""
+  --config "patch.\"$stub\".hoop-rdp-guard.rev=\"$LIBHOOP_RDP_GUARD_REV\""
+)
+
+lock=$(mktemp)
+cp Cargo.lock "$lock"
+trap 'cp "$lock" Cargo.lock; rm -f "$lock"' EXIT
+
+if [ "$sub" = lock ]; then
+  # Resolving from the stub lock keeps every version it locks and adds only
+  # the guard's packages. A lock that fails the check never replaces
+  # Cargo.libhoop.lock.
+  cargo "${patch[@]}" metadata --format-version 1 --features libhoop >/dev/null
+  check_lock "$lock" Cargo.lock "the resolved lock"
+  cp Cargo.lock Cargo.libhoop.lock
+  exit
+fi
+
+check_lock Cargo.lock Cargo.libhoop.lock Cargo.libhoop.lock
+cp Cargo.libhoop.lock Cargo.lock
+cargo "${patch[@]}" "$sub" --locked --features libhoop "$@"

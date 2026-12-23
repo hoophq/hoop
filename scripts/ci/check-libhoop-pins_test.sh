@@ -14,6 +14,9 @@ ON_MAIN=fb73babb25df   # compare status: identical
 BEHIND=20617fb21eb0    # compare status: ahead (main is ahead of it)
 OFF_MAIN=1497bdcb0715  # compare status: diverged
 API_DOWN=aaaaaaaaaaaa  # compare fails with HTTP 500
+# cargo-libhoop pins a full commit.
+FULL_ON_MAIN=${ON_MAIN}0000000000000000000000000000   # compare status: identical
+FULL_OFF_MAIN=${OFF_MAIN}0000000000000000000000000000 # compare status: diverged
 TAG=v1.2.3
 PRE_TAG=v0.1.0-preview.20261021183309-0123456789ab
 V2_TAG=v2.0.0
@@ -25,6 +28,8 @@ case "\$2" in
   repos/hoophq/libhoop/compare/$ON_MAIN...main) echo identical ;;
   repos/hoophq/libhoop/compare/$BEHIND...main) echo ahead ;;
   repos/hoophq/libhoop/compare/$OFF_MAIN...main) echo diverged ;;
+  repos/hoophq/libhoop/compare/$FULL_ON_MAIN...main) echo identical ;;
+  repos/hoophq/libhoop/compare/$FULL_OFF_MAIN...main) echo diverged ;;
   repos/hoophq/libhoop/compare/$API_DOWN...main) echo "gh: Server Error (HTTP 500)" >&2; exit 1 ;;
   repos/hoophq/libhoop/git/ref/tags/$TAG | repos/hoophq/libhoop/git/ref/tags/$PRE_TAG | repos/hoophq/libhoop/git/ref/tags/$V2_TAG) echo "refs/tags/\${2##*/}" ;;
   *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
@@ -37,6 +42,9 @@ gomod() { # $1=module $2=extra lines
   printf 'module example.com/%s\n\ngo 1.26\n\n%s\n' "$1" "$2"
 }
 req() { echo "require github.com/hoophq/libhoop $1"; }
+cargolibhoop() { # $1=LIBHOOP_RDP_GUARD_REV value
+  printf '#!/usr/bin/env bash\nset -euo pipefail\n\n# A commit on libhoop main.\nLIBHOOP_RDP_GUARD_REV=%s\n' "$1"
+}
 
 passed=0 failed=0
 # run <name> <want exit> <want output, or ""> <file> <content> [<file> <content>...]
@@ -115,6 +123,15 @@ run "go.mod that does not parse" 1 "cannot read a/go.mod" \
 	github.com/hoophq/libhoop $(pseudo $ON_MAIN)")"
 run "no libhoop reference" 1 "no go.mod requires" \
   a/go.mod "$(gomod a "")"
+run "cargo-libhoop pin on main" 0 "ok: commit:$FULL_ON_MAIN is on hoophq/libhoop main" \
+  a/go.mod "$(gomod a "$(req "$(pseudo $ON_MAIN)")")" \
+  agentrs/cargo-libhoop "$(cargolibhoop $FULL_ON_MAIN)"
+run "cargo-libhoop pin off main" 1 "agentrs/cargo-libhoop::github.com/hoophq/libhoop commit:$FULL_OFF_MAIN: commit $FULL_OFF_MAIN is not on hoophq/libhoop main (diverged)" \
+  a/go.mod "$(gomod a "$(req "$(pseudo $ON_MAIN)")")" \
+  agentrs/cargo-libhoop "$(cargolibhoop $FULL_OFF_MAIN)"
+run "cargo-libhoop without a full commit" 1 "no LIBHOOP_RDP_GUARD_REV=<full commit> in agentrs/cargo-libhoop" \
+  a/go.mod "$(gomod a "$(req "$(pseudo $ON_MAIN)")")" \
+  agentrs/cargo-libhoop "$(cargolibhoop main)"
 
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]
