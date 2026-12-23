@@ -13,6 +13,17 @@ import (
 // cannot open. Validate leaves these out, because -validate also runs where the
 // files of the sidecar are not. CheckHost binds and creates nothing.
 func CheckHost(cfg *Config) error {
+	// A pipe or a device as a TLS or key file: the reads below would wait
+	// for a writer.
+	for _, f := range editTLSFiles(cfg) {
+		if err := regularFile(f.Path); err != nil {
+			where := f.Field
+			if f.Listener != "" {
+				where = f.Listener + ": " + where
+			}
+			return fmt.Errorf("%s %s: %w", where, f.Path, err)
+		}
+	}
 	if err := checkAuditFile(cfg.Audit.File); err != nil {
 		return fmt.Errorf("open audit file: %w", err)
 	}
@@ -49,6 +60,9 @@ func checkOpenShellHost(o *OpenShellConfig) error {
 	for _, f := range [][2]string{{"pubkey_file", o.PubkeyFile}, {"profiles_file", o.ProfilesFile}} {
 		if f[1] == "" {
 			continue
+		}
+		if err := regularFile(f[1]); err != nil {
+			return fmt.Errorf("openshell.%s %s: %w", f[0], f[1], err)
 		}
 		if _, err := os.ReadFile(f[1]); err != nil {
 			return fmt.Errorf("openshell.%s: %w", f[0], err)

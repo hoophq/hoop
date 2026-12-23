@@ -110,6 +110,7 @@ type setupOptions struct {
 	onReady         func()
 	editListen      string
 	editParse       BytesLoader
+	editNewModel    func(rawPII json.RawMessage) bool
 }
 
 // WithoutBootRetry makes a failed first handshake return at once, whatever
@@ -268,7 +269,7 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 	cfg.logWriter = o.logWriter
 	cfg.onReady = o.onReady
 	cfg.configPath = path
-	cfg.editListen, cfg.editParse = o.editListen, o.editParse
+	cfg.editListen, cfg.editParse, cfg.editNewModel = o.editListen, o.editParse, o.editNewModel
 	setConfigFormat(cfg, path)
 	cfg.lic = resolveLicenseFor(cfg.cp, o.licenseFlag, cfg.License)
 	if cfg.lic.State() == license.StateInvalid {

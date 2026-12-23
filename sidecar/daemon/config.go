@@ -301,6 +301,8 @@ type Config struct {
 	editListen string
 	// editParse checks a text for the edit page (WithConfigEditor).
 	editParse BytesLoader
+	// editNewModel is the edit page's NER model probe (WithConfigEditor).
+	editNewModel func(rawPII json.RawMessage) bool
 }
 
 // piiNER reports whether the pii section sets a ner block, and the backend

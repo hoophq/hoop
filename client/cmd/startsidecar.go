@@ -816,7 +816,7 @@ func sidecarEditOption(cmd *cobra.Command) (daemon.Option, error) {
 		return nil, fmt.Errorf("--edit-listen %q is not a host:port, such as %s", sidecarEditListenFlag,
 			daemon.EditListenDefault)
 	}
-	return daemon.WithConfigEditor(sidecarEditListenFlag, configyaml.LoadBytes), nil
+	return daemon.WithConfigEditor(sidecarEditListenFlag, configyaml.LoadBytes, alcatraz.LoadsNERModel), nil
 }
 
 // sidecarLoginRun is what decides whether a run logs in.
@@ -845,6 +845,12 @@ var errEditLogsIn = errors.New("--edit needs a sidecar that runs its config file
 var errEditWithLogin = errors.New("--login connects this sidecar to a control plane, and --edit needs one that " +
 	"runs its config file without one. Drop --login, and run it with a license (--license or " + license.EnvVar +
 	") or with " + sidecarFreeStandaloneEnv + "=true. " + editUnderAPlane)
+
+// errEditWithToken is errEditLogsIn for a sidecar token with no plane
+// named, which connects to the hosted plane.
+var errEditWithToken = errors.New("a sidecar token (--token or " + daemon.SidecarTokenEnv + ") connects this sidecar to the control plane at " +
+	DefaultSidecarControlPlaneURL + ", and --edit needs one that runs its config file without one. Drop the token, and run it " +
+	"with a license (--license or " + license.EnvVar + ") or with " + sidecarFreeStandaloneEnv + "=true. " + editUnderAPlane)
 
 const editUnderAPlane = "Under a plane, edit the configuration in the web app, or edit the file by hand when the plane runs it (load_from_disk)"
 
@@ -954,6 +960,11 @@ func resolveSidecarLogin(cmd *cobra.Command, args []string, canChoose bool) (log
 		// plane nobody named: the daemon refuses it as before.
 		if sidecarTokenGiven() && os.Getenv(daemon.SidecarIdentityTypeEnv) == "" &&
 			os.Getenv(daemon.ControlPlaneURLEnv) == "" && file.planeURL == "" {
+			// Refused here, where the token is the reason: past the
+			// Setenv, the refusal would name a variable nobody set.
+			if sidecarEditFlag {
+				return nil, "", false, errEditWithToken
+			}
 			err = os.Setenv(daemon.ControlPlaneURLEnv, DefaultSidecarControlPlaneURL)
 		}
 		return nil, "", false, err

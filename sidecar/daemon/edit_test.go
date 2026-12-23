@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/hoophq/hoop/sidecar/analyzer"
+	telem "github.com/hoophq/hoop/sidecar/telemetry"
 	"io"
 	"log/slog"
 	"net"
@@ -614,7 +615,7 @@ func TestConfigEditorOption(t *testing.T) {
 	if cfg.editListen != "" {
 		t.Errorf("editListen = %q without the option, want off", cfg.editListen)
 	}
-	cfg, _, err = SetupWith(path, LoadConfig, nil, WithConfigEditor(EditListenDefault, jsonText))
+	cfg, _, err = SetupWith(path, LoadConfig, nil, WithConfigEditor(EditListenDefault, jsonText, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -655,7 +656,7 @@ func TestConfigEditorRefusesAPlaneBeforeTheHandshake(t *testing.T) {
 	t.Setenv(ControlPlaneURLEnv, srv.URL)
 	path := writeConfig(t, reloadBase)
 	_, _, err := SetupWith(path, LoadConfig, nil, WithControlPlaneToken("hsc_x"), WithoutBootRetry(),
-		WithConfigEditor(EditListenDefault, jsonText))
+		WithConfigEditor(EditListenDefault, jsonText, nil))
 	if err == nil || !strings.Contains(err.Error(), "the config edit page needs a sidecar that runs its config file without a control plane") {
 		t.Fatalf("err = %v, want the refusal", err)
 	}
@@ -736,6 +737,7 @@ func TestEditTLSFilesListsCredentialFiles(t *testing.T) {
 	doc := &Config{
 		Credentials: &CredentialSourcesConfig{Vault: &VaultSourceConfig{CAFile: "/v/ca.pem"}, X509: &X509SourceConfig{}},
 		OpenShell:   &OpenShellConfig{TLSCert: "/os/cert.pem", TLSKey: "/os/key.pem", JWKSCA: "/os/ca.pem"},
+		Telemetry:   &telem.Config{OTLP: telem.OTLPConfig{Endpoint: "c:4317", CAFile: "/t/ca.pem"}},
 		Listeners: []ListenerConfig{{Name: "api", Credentials: &CredentialsConfig{Pool: []CredentialEntry{
 			{Name: "svc", Source: SourceX509, CertFile: "/c.pem", KeyFile: "/k.pem"},
 			{Name: "ro", Source: SourceSecretFiles, PasswordFile: "p"},
@@ -747,6 +749,7 @@ func TestEditTLSFilesListsCredentialFiles(t *testing.T) {
 	}
 	want := []string{
 		"|credentials.vault.ca_file|/v/ca.pem",
+		"|telemetry.otlp.ca_file|/t/ca.pem",
 		"|openshell.tls_cert|/os/cert.pem",
 		"|openshell.tls_key|/os/key.pem",
 		"|openshell.jwks_ca_cert|/os/ca.pem",
@@ -1008,6 +1011,19 @@ func TestEditCheckLoadsNoNewNERModel(t *testing.T) {
 	if builds != 2 {
 		t.Fatalf("built %d detectors, want 2", builds)
 	}
+	// With the detector's probe, another spelling of a loaded block checks,
+	// and only a block that would load a model is refused.
+	ed.newModel = func(raw json.RawMessage) bool { return strings.Contains(string(raw), "/other") }
+	if out := ed.check(context.Background(), withPII(`{"ner": {"backend": "GO", "models_dir": "/models"}}`)); out.Problem != nil {
+		t.Fatalf("a block the probe says is loaded: %+v", out.Problem)
+	}
+	if out := ed.check(context.Background(), withPII(`{"ner": {"models_dir": "/other"}}`)); out.Problem == nil ||
+		!strings.Contains(out.Problem.Message, `"pii.ner" changed`) {
+		t.Fatalf("a block the probe says loads a model: %+v", out.Problem)
+	}
+	if builds != 3 {
+		t.Fatalf("built %d detectors, want 3", builds)
+	}
 }
 
 // A start with the page and no parser is refused: the page could check
@@ -1017,7 +1033,7 @@ func TestConfigEditorNeedsAParser(t *testing.T) {
 	if err := os.WriteFile(path, []byte(reloadBase), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := SetupWith(path, LoadConfig, nil, WithConfigEditor(EditListenDefault, nil))
+	_, _, err := SetupWith(path, LoadConfig, nil, WithConfigEditor(EditListenDefault, nil, nil))
 	if err == nil || !strings.Contains(err.Error(), "no config parser") {
 		t.Fatalf("err = %v, want the refusal", err)
 	}

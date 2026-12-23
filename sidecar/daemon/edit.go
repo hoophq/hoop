@@ -83,8 +83,13 @@ var editPage []byte
 // parse checks a text as the loader checks the file: the config edit page
 // needs no temporary file, so a read-only root file system with a read-only
 // config folder still gets the check, the diff and the download.
-func WithConfigEditor(listen string, parse BytesLoader) Option {
-	return func(o *setupOptions) { o.editListen, o.editParse = listen, parse }
+//
+// newModel says whether building the detector from a pii section would load
+// a NER model this process has not loaded; the page refuses such a text
+// rather than load one per check. Nil compares the ner blocks as written,
+// which refuses another spelling of the running block too.
+func WithConfigEditor(listen string, parse BytesLoader, newModel func(rawPII json.RawMessage) bool) Option {
+	return func(o *setupOptions) { o.editListen, o.editParse, o.editNewModel = listen, parse, newModel }
 }
 
 // checkEditable is that refusal. It runs before the handshake, so a start it
@@ -139,6 +144,8 @@ type editServer struct {
 
 	// parse checks a text: WithConfigEditor's BytesLoader.
 	parse BytesLoader
+	// newModel is WithConfigEditor's NER model probe; nil compares blocks.
+	newModel func(rawPII json.RawMessage) bool
 
 	// saveMu serializes saves: two tabs that save at once must not both
 	// pass the compare against the file on disk.
@@ -159,6 +166,7 @@ func newEditServer(cfg *Config, rl *reloader, log *slog.Logger) *editServer {
 		write:       writeFileAtomic,
 		cookie:      editCookie,
 		parse:       cfg.editParse,
+		newModel:    cfg.editNewModel,
 	}
 }
 
@@ -484,6 +492,10 @@ func (s *editServer) check(ctx context.Context, text []byte) editCheck {
 				line = onlyKeyLine(text, ke.key)
 			}
 		}
+		var fe editFileError
+		if errors.As(err, &fe) {
+			line = lineContaining(text, fe.path)
+		}
 		out.Problem = &editProblem{Message: err.Error(), Line: line}
 	}
 	if doc == nil {
@@ -561,6 +573,17 @@ func (s *editServer) validate(ctx context.Context, text []byte) (*Config, []Lane
 				`this sidecar runs its config file on its own. Remove the key, or edit the configuration in the web app`,
 			planeURL)}
 	}
+	// Before Validate, which opens the TLS files of some lanes: a pipe
+	// there would hold the check, and a save with it, for good.
+	for _, f := range editTLSFiles(doc) {
+		if err := regularFile(f.Path); err != nil {
+			where := f.Field
+			if f.Listener != "" {
+				where = f.Listener + ": " + f.Field
+			}
+			return doc, nil, editFileError{path: f.Path, msg: fmt.Sprintf("%s %s is %s", where, f.Path, err)}
+		}
+	}
 	doc.cp = s.cfg.cp
 	doc.localReviewer, doc.localReviewerFirst = s.cfg.localReviewer, s.cfg.localReviewerFirst
 	doc.configPath = s.path
@@ -587,7 +610,7 @@ func (s *editServer) validate(ctx context.Context, text []byte) (*Config, []Lane
 		// A ner block the running detector did not load would load a model
 		// here, per check, and the detector keeps each model it loads until
 		// the process stops.
-		if n := nerBlock(doc.PII); n != nil && !bytes.Equal(n, nerBlock(basis.piiRaw)) {
+		if s.loadsNewModel(basis.piiRaw, doc.PII) {
 			return doc, nil, editKeyError{key: "ner", nested: true, msg: `"pii.ner" changed. ` +
 				`This page checks a text with the NER model the sidecar runs, and loads no other: ` +
 				`a model the sidecar loads stays in memory until it stops. Change pii.ner in the file by hand`}
@@ -600,6 +623,17 @@ func (s *editServer) validate(ctx context.Context, text []byte) (*Config, []Lane
 	}
 	lanes, err := Validate(doc, det)
 	return doc, lanes, err
+}
+
+// loadsNewModel reports whether building the detector from draft would load
+// a NER model: the probe's answer, else whether its ner block differs from
+// the running one as written.
+func (s *editServer) loadsNewModel(running, draft json.RawMessage) bool {
+	if s.newModel != nil {
+		return s.newModel(draft)
+	}
+	n := nerBlock(draft)
+	return n != nil && !bytes.Equal(n, nerBlock(running))
 }
 
 // nerBlock is the ner block of a pii section, with its keys in one order;
@@ -703,6 +737,9 @@ func editTLSFiles(doc *Config) []editTLSFile {
 	if doc.Credentials != nil && doc.Credentials.Vault != nil {
 		add("", "credentials.vault.ca_file", doc.Credentials.Vault.CAFile)
 	}
+	if doc.Telemetry != nil {
+		add("", "telemetry.otlp.ca_file", doc.Telemetry.OTLP.CAFile)
+	}
 	if o := doc.OpenShell; o != nil {
 		add("", "openshell.tls_cert", o.TLSCert)
 		add("", "openshell.tls_key", o.TLSKey)
@@ -751,6 +788,10 @@ func editUpstreams(doc *Config) []editUpstream {
 // fileReadable opens path and reads from it: a directory opens, and fails
 // on the read.
 func fileReadable(path string) (bool, string) {
+	// An open of a pipe waits for a writer: the check would never answer.
+	if err := regularFile(path); err != nil {
+		return false, err.Error()
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return false, errCause(err)
@@ -761,6 +802,34 @@ func fileReadable(path string) (bool, string) {
 	}
 	return true, ""
 }
+
+// regularFile refuses a path that is there and is not a regular file: a
+// pipe or a device, whose open or read can wait forever. A path that is not
+// there passes; the read that follows reports it.
+func regularFile(path string) error {
+	st, err := os.Stat(path)
+	if err != nil || st.Mode().IsRegular() {
+		return nil
+	}
+	m, kind := st.Mode(), "a special file"
+	switch {
+	case m.IsDir():
+		kind = "a folder"
+	case m&fs.ModeNamedPipe != 0:
+		kind = "a pipe"
+	case m&fs.ModeSocket != 0:
+		kind = "a socket"
+	case m&fs.ModeDevice != 0:
+		kind = "a device"
+	}
+	return errors.New(kind + ", not a regular file")
+}
+
+// editFileError is a problem with a file the text names, so the page marks
+// the line that names it.
+type editFileError struct{ path, msg string }
+
+func (e editFileError) Error() string { return e.msg }
 
 // errCause is the reason of a file error without the path, which the page
 // shows beside it already: "permission denied", "read-only file system".

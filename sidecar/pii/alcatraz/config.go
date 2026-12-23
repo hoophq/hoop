@@ -92,3 +92,28 @@ func PluginFromConfig(raw json.RawMessage) (Plugin, error) {
 	}
 	return det, nil
 }
+
+// LoadsNERModel reports whether PluginFromConfig(raw) would load a NER model
+// this process has not loaded: the ner block resolves, defaults filled and
+// the backend's case folded, to an engine the cache does not hold. A section
+// that does not decode, or a block that does not resolve, loads nothing:
+// PluginFromConfig reports it.
+func LoadsNERModel(raw json.RawMessage) bool {
+	var s piiSection
+	if len(raw) == 0 || json.Unmarshal(raw, &s) != nil || s.NER == nil {
+		return false
+	}
+	n, err := NER{
+		ModelsDir:  s.NER.ModelsDir,
+		Backend:    s.NER.Backend,
+		ORTLibrary: s.NER.ORTLibrary,
+		Threads:    s.NER.Threads,
+	}.resolve()
+	if err != nil {
+		return false
+	}
+	nerEngines.Lock()
+	defer nerEngines.Unlock()
+	_, held := nerEngines.byConfig[n]
+	return !held
+}

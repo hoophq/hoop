@@ -367,8 +367,20 @@ func TestEditIsRefusedBeforeALogin(t *testing.T) {
 	if _, _, _, err := resolveSidecarLogin(startSidecarCmd, nil, false); !errors.Is(err, errEditWithLogin) {
 		t.Fatalf("--login with a license: err = %v, want the --login refusal", err)
 	}
-	// So does the free plan, unless it runs on its own.
 	sidecarLoginFlag = false
+	// A token with no plane named goes to the hosted plane: the refusal
+	// names the token, not the variable the CLI would set for it.
+	t.Setenv("HOOP_CONTROL_PLANE_URL", "")
+	t.Setenv("HOOP_SIDECAR_TOKEN", "hsc_test")
+	if _, _, _, err := resolveSidecarLogin(startSidecarCmd, nil, false); !errors.Is(err, errEditWithToken) {
+		t.Fatalf("a token with no plane: err = %v, want the token refusal", err)
+	}
+	if v := os.Getenv("HOOP_CONTROL_PLANE_URL"); v != "" {
+		t.Errorf("HOOP_CONTROL_PLANE_URL = %q after a refusal", v)
+	}
+	t.Setenv("HOOP_SIDECAR_TOKEN", "")
+	t.Setenv("HOOP_CONTROL_PLANE_URL", plane.URL)
+	// The free plan logs in too, unless it runs on its own.
 	t.Setenv("HOOP_LICENSE", "")
 	t.Setenv(sidecarFreeStandaloneEnv, "true")
 	if _, _, _, err := resolveSidecarLogin(startSidecarCmd, nil, false); err != nil {
