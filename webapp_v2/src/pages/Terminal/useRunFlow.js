@@ -8,6 +8,7 @@ import {
   messageOf,
   readStorage,
   roleKind,
+  runBlocked,
 } from '@/features/RunWorkspace/helpers'
 import { connectionsService } from '@/services/connections'
 import { jiraTemplatesService } from '@/services/jiraTemplates'
@@ -69,6 +70,14 @@ export async function planSingleRun(script) {
   if (needsJira) return { step: PLAN.JIRA, request }
   return { step: PLAN.RUN, request }
 }
+
+export const terminalRunBlocked = ({ preparing, formOpen }) =>
+  runBlocked({
+    preparing,
+    formOpen,
+    execStatus: useTerminalStore.getState().exec.status,
+    batchStatus: useParallelModeStore.getState().execution.status,
+  })
 
 export function useRunFlow() {
   const [metadataFields, setMetadataFields] = useState(null)
@@ -160,7 +169,7 @@ export function useRunFlow() {
   }
 
   const start = (script) => {
-    if (runGuard.isBusy() || useTerminalStore.getState().exec.status === 'loading') return
+    if (terminalRunBlocked({ preparing: runGuard.isBusy(), formOpen: jiraOpen || metadataFields != null })) return
     if (isParallelActive(useParallelModeStore.getState())) {
       runGuard.run(() => runParallel(script))
       return

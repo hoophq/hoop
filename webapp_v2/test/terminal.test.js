@@ -18,7 +18,8 @@ const helpers = await import('@/pages/Terminal/helpers')
 const schema = await import('@/pages/Terminal/schema')
 const { useTerminalStore } = await import('@/pages/Terminal/store')
 const { useTerminalSchemaStore } = await import('@/pages/Terminal/schemaStore')
-const { PLAN, ANALYZE_BEFORE_FORMS_FLAG, planSingleRun } = await import('@/pages/Terminal/useRunFlow')
+const { PLAN, ANALYZE_BEFORE_FORMS_FLAG, planSingleRun, terminalRunBlocked } = await import('@/pages/Terminal/useRunFlow')
+const { useParallelModeStore } = await import('@/features/ParallelMode/store')
 const { useUserStore } = await import('@/stores/useUserStore')
 const { stripMssqlContext, parseMatrix, isTabular } = await import(
   '@/features/SessionDetails/viewers/exec/output'
@@ -292,6 +293,18 @@ describe('schema tree', () => {
 })
 
 // Ports webapp.events.editor-plugin-test (analyze before the forms).
+describe('run guard', () => {
+  it('takes no new run while a Parallel Mode batch runs or a form is open', () => {
+    const execution = useParallelModeStore.getState().execution
+    useParallelModeStore.setState({ execution: { ...execution, status: 'running' } })
+    expect(terminalRunBlocked({ preparing: false, formOpen: false })).toBe(true)
+    useParallelModeStore.setState({ execution: { ...execution, status: 'completed' } })
+    expect(terminalRunBlocked({ preparing: false, formOpen: false })).toBe(false)
+    expect(terminalRunBlocked({ preparing: false, formOpen: true })).toBe(true)
+    useParallelModeStore.setState({ execution })
+  })
+})
+
 describe('run plan', () => {
   const gmud = { name: 'pg-gmud', type: 'database', subtype: 'postgres', access_mode_exec: 'enabled', jira_issue_template_id: 'tmpl-1' }
   const previous = { status: 'success', data: { output: 'id\n1' } }
