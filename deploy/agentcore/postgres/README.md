@@ -272,7 +272,7 @@ The sidecar's:
 - **`COPY ... TO STDOUT` is not masked.** The mask rewrites rows of a
   query's result. `COPY customers TO STDOUT`, `COPY (SELECT ...) TO
   STDOUT` and psql's `\copy ... to` return the values in clear, and the
-  read-only rule passes them as reads (ENG-925). Keep a column that must
+  read-only rule passes them as reads. Keep a column that must
   not leave out of the login's grants.
 - **A refusal closes the connection.** The sidecar sends `FATAL 42501` and
   closes it; `psql` exits with status 2. The next command opens a new
@@ -281,7 +281,7 @@ The sidecar's:
   reshapes the value, such as `replace(email, '@', ' at ')`, gets it out
   unmasked.
 - **The read-only rule depends on the SQL classifier.** Some statements
-  that write pass as reads (ENG-803), and so do `LOCK TABLE`, `SELECT ...
+  that write pass as reads, and so do `LOCK TABLE`, `SELECT ...
   FOR UPDATE`, a function with side effects and `COPY ... TO PROGRAM`. The
   login's grants are what stop them: the demo login gets `permission denied
   to COPY to or from an external program`. Keep the grants as narrow as the
@@ -289,11 +289,11 @@ The sidecar's:
 - **The login's settings are not a control.** The rule refuses `SET`,
   but startup options (`PGOPTIONS='-c default_transaction_read_only=off'`),
   `set_config()` in a SELECT and `BEGIN READ WRITE` lift the read-only
-  default or a timeout for the session (ENG-926). The grants still hold.
+  default or a timeout for the session. The grants still hold.
 - **Fastpath function calls are not judged or recorded.** A client can call
   a function by its id, as psql's `\lo_import` does, with no SQL text. The
   lane forwards the call and writes no row for it; only the database's
-  reply is recorded (ENG-926). The grants decide: the demo login gets
+  reply is recorded. The grants decide: the demo login gets
   `permission denied for function lo_creat`.
 - **Error messages are not masked.** A cast error can quote a value, such
   as `invalid input syntax for type integer: "ada@example.com"`, to the

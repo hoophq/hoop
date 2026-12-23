@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -54,7 +55,10 @@ func newSandboxListCmd() *cobra.Command {
 		Aliases: []string{"ls"},
 		Short:   "List managed OpenShell sandboxes",
 		Long: `List OpenShell sandboxes created by Hoop in the selected workspace. On an
-enrolled machine, it lists only your own sandboxes on the enrolled host.`,
+enrolled machine, it lists only your own sandboxes on the enrolled host.
+
+The list says when the host stopped a sandbox for being idle, and names
+sandboxes whose branch is merged on GitHub (public repositories only).`,
 		Example:      example,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
@@ -73,7 +77,7 @@ func newSandboxDeleteCmd() *cobra.Command {
 		Short: "Delete managed OpenShell sandboxes",
 		Long: `Delete named sandboxes, or every Hoop-managed sandbox in a workspace. With no
 name, in a git repository, delete the sandbox of this repository and branch;
-it asks first when that sandbox holds work that is not pushed.
+it asks first when that sandbox holds work that is not pushed, or cannot say.
 Safe to retry: sandboxes that are already absent succeed without error.`,
 		Example:      example,
 		SilenceUsage: true,
@@ -136,6 +140,10 @@ func resolveSandboxManageScope(cmd *cobra.Command, gatewayFlag, workspaceFlag st
 	if layout, err := upgrade.DefaultLayout(); err == nil {
 		path := filepath.Join(layout.Home, "sandbox", sandboxAgents["claude"].ProfileFile)
 		profile, _, err := loadSandboxLaunchProfile(sandboxAgents["claude"], path)
+		if err != nil {
+			// Enrolled but not signed in yet: list and delete still work.
+			profile, _, err = loadSandboxEnrolledProfile()
+		}
 		// Naming the enrolled gateway keeps the developer's scope.
 		if err == nil && (gatewayFlag == "" || gatewayFlag == profile.Gateway) {
 			scope := sandboxManageScope{Gateway: profile.Gateway, Workspace: profile.Workspace, Owner: profile.User}
@@ -148,6 +156,8 @@ func resolveSandboxManageScope(cmd *cobra.Command, gatewayFlag, workspaceFlag st
 	gatewayName, workspace, err := resolveSandboxGatewayAndWorkspace(gatewayFlag, workspaceFlag)
 	return sandboxManageScope{Gateway: gatewayName, Workspace: workspace}, err
 }
+
+var errNoRepoSandbox = errors.New("no sandbox")
 
 // currentRepoSandbox returns the sandbox of the git repository and branch in
 // the working directory, for stop and delete with no name.
@@ -175,34 +185,7 @@ func currentRepoSandbox(ctx context.Context, client *openshell.Client, scope san
 			return nil, sandboxCommandError(ctx, "look up the sandbox", err)
 		}
 	}
-	return nil, fmt.Errorf("no sandbox for %s on %s. Run `hoop sandbox list`", repo.Slug(), repo.BranchLabel())
-}
-
-// sandboxUnpushedWork describes the work only a running sandbox holds. It
-// returns "" when everything is pushed or the sandbox cannot be asked.
-func sandboxUnpushedWork(ctx context.Context, client *openshell.Client, workspace string, sb *openshell.Sandbox) string {
-	if sb.Status.Phase != types.SandboxReady || sb.Labels[sandboxRepoKeyLabelKey] == "" {
-		return ""
-	}
-	dialCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	sc, err := dialSandboxSSH(dialCtx, client, workspace, sb.Name)
-	if err != nil {
-		return ""
-	}
-	defer sc.Close()
-	res, err := sandboxExec(sc, sandboxStatusScript, nil)
-	if err != nil {
-		return ""
-	}
-	branch, _, ahead, dirty, ok := parseSandboxGitStatus(res)
-	if !ok {
-		return ""
-	}
-	if pending := sandboxPendingWork(ahead, dirty); pending != "" {
-		return "branch " + branch + ": " + pending
-	}
-	return ""
+	return nil, fmt.Errorf("%w for %s on %s. Run `hoop sandbox list`", errNoRepoSandbox, repo.Slug(), repo.BranchLabel())
 }
 
 func runSandboxStop(cmd *cobra.Command, args []string) error {
@@ -298,10 +281,12 @@ func runSandboxList(cmd *cobra.Command, _ []string) error {
 		return strings.Compare(a.Name, b.Name)
 	})
 
+	merged := findMergedSandboxes(ctx, client, sandboxes)
+
 	if format == "json" {
 		items := make([]map[string]string, 0, len(sandboxes))
 		for _, sb := range sandboxes {
-			items = append(items, map[string]string{
+			item := map[string]string{
 				"name":      sb.Name,
 				"agent":     sb.Labels[sandboxAgentLabelKey],
 				"phase":     string(sb.Status.Phase),
@@ -310,7 +295,18 @@ func runSandboxList(cmd *cobra.Command, _ []string) error {
 				"workspace": workspace,
 				"gateway":   gatewayName,
 				"created":   sb.CreatedAt.UTC().Format(time.RFC3339),
-			})
+			}
+			if at, ok := sandboxIdleStoppedAt(sb); ok {
+				item["idle_stopped"] = at.UTC().Format(time.RFC3339)
+			}
+			if m := merged[sb.Name]; m != nil {
+				item["merged_pull_request"] = strconv.Itoa(m.PR.Number)
+				item["unpushed_work"] = sandboxPendingWork(m.Work.Ahead, m.Work.Dirty)
+				if !m.Work.Known {
+					item["unpushed_work"] = "unknown"
+				}
+			}
+			items = append(items, item)
 		}
 		raw, err := json.MarshalIndent(items, "", "  ")
 		if err != nil {
@@ -339,9 +335,24 @@ func runSandboxList(cmd *cobra.Command, _ []string) error {
 		if repo == "" {
 			repo, branch = "-", "-"
 		}
-		rows = append(rows, []string{sb.Name, agent, repo, branch, string(sb.Status.Phase), created})
+		phase := string(sb.Status.Phase)
+		if _, ok := sandboxIdleStoppedAt(sb); ok {
+			phase += " (idle)"
+		}
+		rows = append(rows, []string{sb.Name, agent, repo, branch, phase, created})
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), styles.RenderTable([]string{"NAME", "AGENT", "REPOSITORY", "BRANCH", "PHASE", "CREATED"}, rows))
+	for _, sb := range sandboxes {
+		if at, ok := sandboxIdleStoppedAt(sb); ok {
+			fmt.Fprintf(cmd.OutOrStdout(), "%s stopped for being idle at %s.\n", sb.Name, at.UTC().Format(time.RFC3339))
+		}
+	}
+	for _, sb := range sandboxes {
+		if m := merged[sb.Name]; m != nil {
+			fmt.Fprintln(cmd.OutOrStdout())
+			m.write(cmd.OutOrStdout(), sb)
+		}
+	}
 	return nil
 }
 
@@ -396,14 +407,16 @@ func runSandboxDelete(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
-		if pending := sandboxUnpushedWork(ctx, client, workspace, sb); pending != "" && !sandboxDeleteFlags.Yes {
-			ok, err := confirmSandboxDelete(cmd, fmt.Sprintf("Sandbox %s holds work that is not pushed (%s). Delete it anyway? [y/N] ", sb.Name, pending))
-			if err != nil {
-				return err
-			}
-			if !ok {
-				fmt.Fprintln(cmd.OutOrStdout(), "Deletion canceled.")
-				return nil
+		if !sandboxDeleteFlags.Yes {
+			if warning := sandboxDeleteWarning(ctx, client, sb); warning != "" {
+				ok, err := confirmSandboxDelete(cmd, warning+" Delete it anyway? [y/N] ")
+				if err != nil {
+					return err
+				}
+				if !ok {
+					fmt.Fprintln(cmd.OutOrStdout(), "Deletion canceled.")
+					return nil
+				}
 			}
 		}
 		targets = append(targets, sb.Name)
@@ -439,8 +452,8 @@ func runSandboxDelete(cmd *cobra.Command, args []string) error {
 				continue
 			}
 			if len(args) > 0 && !sandboxDeleteFlags.Yes {
-				if pending := sandboxUnpushedWork(ctx, client, workspace, sb); pending != "" {
-					ok, err := confirmSandboxDelete(cmd, fmt.Sprintf("Sandbox %s holds work that is not pushed (%s). Delete it anyway? [y/N] ", name, pending))
+				if warning := sandboxDeleteWarning(ctx, client, sb); warning != "" {
+					ok, err := confirmSandboxDelete(cmd, warning+" Delete it anyway? [y/N] ")
 					if err != nil {
 						cancel()
 						errs = append(errs, err)
@@ -451,6 +464,9 @@ func runSandboxDelete(cmd *cobra.Command, args []string) error {
 						fmt.Fprintf(cmd.OutOrStdout(), "Sandbox %s kept.\n", name)
 						continue
 					}
+					// The answer may have taken longer than the time limit.
+					cancel()
+					delCtx, cancel = context.WithTimeout(ctx, 30*time.Second)
 				}
 			}
 		}

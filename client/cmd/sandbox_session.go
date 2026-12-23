@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -43,8 +44,9 @@ const (
 // sandboxAgentWrapper is the sandbox's main process. It waits for setup,
 // runs the agent in the repository, and never exits: when the agent exits
 // it prints a marker the CLI detaches on, then waits for the next attach,
-// which starts the agent again and resumes the last conversation. $1.. is
-// the agent command.
+// which starts the agent again and resumes the last conversation. An agent
+// that fails at once had nothing to resume, so it starts without the flag.
+// $1.. is the agent command.
 const sandboxAgentWrapper = `d=` + sandboxStateDir + `
 mkdir -p "$d"
 while [ ! -e "$d/ready" ]; do sleep 0.2; done
@@ -54,7 +56,8 @@ while :; do
 	n=$((n+1))
 	echo "running $n" >"$d/state"
 	if [ -n "${HOOP_RESUME_FLAG-}" ] && ls "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/*.jsonl >/dev/null 2>&1; then
-		"$@" "$HOOP_RESUME_FLAG"
+		t=$(date +%s)
+		"$@" "$HOOP_RESUME_FLAG" || [ $(($(date +%s) - t)) -ge 10 ] || "$@"
 	else
 		"$@"
 	fi
@@ -65,7 +68,7 @@ done`
 
 // sandboxSetupScript runs once in a new sandbox. It clones the repository
 // from GitHub through the OpenShell proxy, which swaps the GITHUB_TOKEN
-// placeholder for the host's token, then replays the Mac's local state.
+// placeholder for the developer's token, then replays the Mac's local state.
 const sandboxSetupScript = `set -eu
 in=` + sandboxStateDir + `/in
 . "$in/vars"
@@ -76,7 +79,7 @@ git config --global advice.detachedHead false
 if [ ! -d "$REPO_DIR/.git" ]; then
 	rm -rf "$REPO_DIR.partial"
 	git clone -q --filter=blob:none --no-checkout "$REPO_URL" "$REPO_DIR.partial" || {
-		echo "git clone $REPO_URL failed. If the repository is private, ask the host admin to run: hoop sandbox host github" >&2
+		echo "git clone $REPO_URL failed. If the repository is private, run hoop sandbox login github, then run again" >&2
 		exit 3
 	}
 	mv "$REPO_DIR.partial" "$REPO_DIR"
@@ -105,23 +108,19 @@ if [ -s "$in/staged.patch" ]; then git apply --index --whitespace=nowarn "$in/st
 if [ -s "$in/unstaged.patch" ]; then git apply --whitespace=nowarn "$in/unstaged.patch"; fi
 if [ -e "$in/untracked.tar" ]; then tar -xf "$in/untracked.tar" -C "$REPO_DIR"; fi
 if [ -e .gitmodules ]; then git submodule update -q --init --recursive; fi
-cfg="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-if [ -d "$in/claude" ]; then
-	mkdir -p "$cfg"
-	cp -R "$in/claude/." "$cfg/"
-fi
 rm -rf "$in"
 `
 
 // sandboxStatusScript prints the repository state the CLI reports after a
 // detach: branch, short HEAD, commits ahead of upstream (-1 without one),
-// changed files.
+// changed files, the last 50 commits.
 const sandboxStatusScript = `cd "$HOOP_WORKDIR" 2>/dev/null || exit 0
 b=$(git rev-parse --abbrev-ref HEAD)
 h=$(git rev-parse --short HEAD)
 u=$(git rev-list --count '@{u}..HEAD' 2>/dev/null || echo -1)
 d=$(git status --porcelain | wc -l)
-echo "$b $h $u $d"`
+l=$(git log -50 --first-parent --abbrev=12 --format=%h | tr '\n' ,)
+echo "$b $h $u $d ${l%,}"`
 
 type sandboxRunTarget struct {
 	agent     sandboxAgentSpec
@@ -147,6 +146,8 @@ func runSandboxRepoSession(ctx context.Context, cmd *cobra.Command, client *open
 			return err
 		}
 		warnSandboxDivergence(out, t.repo, sb)
+		syncSandboxSetupOnAttach(ctx, out, client, workspace, name, t)
+		noteOldSandboxSettings(ctx, out, client.Config(), sb, t.repo)
 		fmt.Fprintf(out, "Attaching to %s (%s on %s).\n", name, t.agent.DisplayName, t.repo.BranchLabel())
 	case openshell.IsNotFound(err):
 		if err := createRepoSandbox(ctx, out, client, name, t); err != nil {
@@ -160,7 +161,15 @@ func runSandboxRepoSession(ctx context.Context, cmd *cobra.Command, client *open
 	if err != nil {
 		return err
 	}
-	printSandboxDetachSummary(ctx, out, client, workspace, name, t, exited)
+	work := printSandboxDetachSummary(ctx, out, client, workspace, name, t, exited)
+	mergeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if sb, err := client.Sandboxes().Get(mergeCtx, workspace, name); err == nil && work.Known {
+		if m := checkSandboxMerged(mergeCtx, sb, func() sandboxWork { return work }); m != nil {
+			fmt.Fprintln(out)
+			m.write(out, sb)
+		}
+	}
 	return nil
 }
 
@@ -177,14 +186,28 @@ func resumeSandbox(ctx context.Context, out io.Writer, client *openshell.Client,
 		// A host restart or a gateway restart leaves the sandbox in Error. Its
 		// files persist, and OpenShell starts it again only after a stop.
 		fmt.Fprintf(out, "Sandbox %s stopped with an error (%s). Restarting it; its files are kept.\n", sb.Name, sandboxPhaseReason(sb))
-		if _, err := client.Sandboxes().Stop(startCtx, workspace, sb.Name); err != nil && !openshell.IsConflict(err) {
-			return fmt.Errorf("stop the failed sandbox %s: %w.\nDelete it with `hoop sandbox delete %s`, then run again", sb.Name, err, sb.Name)
+		_, stopErr := client.Sandboxes().Stop(startCtx, workspace, sb.Name)
+		if stopErr != nil && !openshell.IsConflict(stopErr) {
+			return fmt.Errorf("stop the failed sandbox %s: %w.\nDelete it with `hoop sandbox delete %s`, then run again", sb.Name, stopErr, sb.Name)
 		}
 		if _, err := client.Sandboxes().WaitStopped(startCtx, workspace, sb.Name); err != nil {
+			if stopErr != nil {
+				// OpenShell died while it started this sandbox: it refuses a
+				// stop, a start and a delete from then on.
+				return fmt.Errorf("OpenShell locked sandbox %s: %w.\nIts files are still in its container, and the host admin can copy them out.\nTo go on now, run from another branch", sb.Name, stopErr)
+			}
 			return sandboxCommandError(ctx, "wait for the sandbox to stop", err)
 		}
 		sb.Status.Phase = types.SandboxStopped
 	} else {
+		if at, ok := sandboxIdleStoppedAt(sb); ok {
+			fmt.Fprintf(out, "The host stopped sandbox %s for being idle on %s.\nIts files and conversation are kept.\n", sb.Name, at.UTC().Format("2006-01-02 15:04 UTC"))
+		}
+		if sb.Status.Phase == types.SandboxStopping {
+			if _, err := client.Sandboxes().WaitStopped(startCtx, workspace, sb.Name); err != nil {
+				return sandboxCommandError(ctx, "wait for the sandbox to stop", err)
+			}
+		}
 		fmt.Fprintf(out, "Starting sandbox %s.\n", sb.Name)
 	}
 	if sb.Status.Phase != types.SandboxProvisioning && sb.Status.Phase != types.SandboxStarting {
@@ -277,10 +300,11 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 	}
 	applySandboxRegistryRule(policy)
 
+	// Read before the create: a setup that hoop refuses stops the run here.
 	notes := sandboxAgentNotes(t.repo, hasGitHub, resourceHints)
-	devcfg, err := collectSandboxDevConfig(filepath.Join(payload, "claude"), t.repo.Workdir(), notes)
+	setup, err := loadSandboxSetup(t.agent, t.repo.Workdir(), notes)
 	if err != nil {
-		return fmt.Errorf("read your Claude Code settings: %w", err)
+		return err
 	}
 	if err := writeSandboxSetupVars(filepath.Join(payload, "vars"), t.repo); err != nil {
 		return err
@@ -300,14 +324,8 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 	if state.LFS {
 		fmt.Fprintln(out, "Not copied: Git LFS objects. LFS files arrive as pointers.")
 	}
-	if len(devcfg.Skipped) > 0 {
-		fmt.Fprintf(out, "Claude Code config: left on this Mac: %s.\n", strings.Join(devcfg.Skipped, "; "))
-	}
-	if len(devcfg.Widened) > 0 {
-		fmt.Fprintf(out, "Claude Code config: these rules held a secret, so the sandbox gets a wider rule without it: %s.\n", strings.Join(devcfg.Widened, "; "))
-	}
 	if !hasGitHub {
-		fmt.Fprintln(out, "The host has no GitHub token: the sandbox clones public repositories only, and cannot push.\nYou bring work back with git fetch over SSH. For private repositories, ask the admin to run `hoop sandbox host github`.")
+		fmt.Fprintln(out, "You gave no GitHub token: the sandbox clones public repositories only, and cannot push.\nYou bring work back with git fetch over SSH. For private repositories: hoop sandbox login github")
 	}
 
 	env := sandboxSessionEnv(t.agent, t.routes)
@@ -318,6 +336,13 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 	// OpenShell exec sessions use HOME=/workspace; the images use /tmp. Pin
 	// it so git config written by setup is the one the agent reads.
 	env["HOME"] = "/tmp"
+	goPrivate, err := sandboxGoPrivate(ctx)
+	if err != nil {
+		fmt.Fprintf(out, sandboxGoPrivateFailed, err)
+	}
+	if goPrivate != "" {
+		env["GOPRIVATE"] = goPrivate
+	}
 	if t.agent.ResumeFlag != "" {
 		env["HOOP_RESUME_FLAG"] = t.agent.ResumeFlag
 	}
@@ -399,7 +424,27 @@ func createRepoSandbox(ctx context.Context, out io.Writer, client *openshell.Cli
 	if _, err := sandboxExec(sc, "sh "+sandboxStateDir+"/in/setup.sh", nil); err != nil {
 		return fmt.Errorf("set up the repository in the sandbox: %w", err)
 	}
+	if err := setup.sync(out, sandboxSetupSSH(sc)); err != nil {
+		return fmt.Errorf("copy your Claude Code setup to the sandbox: %w\nTo try again, run the same command", err)
+	}
 	return nil
+}
+
+// sandboxGoPrivate returns the GOPRIVATE setting of this machine, so that Go
+// in the sandbox does not send the names of private modules to the public
+// proxy. It is empty when Go is not installed.
+func sandboxGoPrivate(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, "go", "env", "GOPRIVATE")
+	// Outside the repository, so that its go.mod cannot start a toolchain download.
+	c.Dir = os.TempDir()
+	c.Env = append(os.Environ(), "GOTOOLCHAIN=local")
+	raw, err := c.Output()
+	if errors.Is(err, exec.ErrNotFound) {
+		return "", nil
+	}
+	return strings.TrimSpace(string(raw)), err
 }
 
 func writeSandboxSetupVars(path string, r *sandboxRepo) error {
@@ -415,7 +460,7 @@ func sandboxAgentNotes(r *sandboxRepo, hasGitHub bool, resources []string) strin
 	fmt.Fprintf(&b, "You run in a remote Linux sandbox, not on the developer's machine. The repository %s is at %s, on branch %s.\n", r.Slug(), r.Workdir(), r.BranchLabel())
 	if hasGitHub {
 		b.WriteString("The developer gets your work through git only: commit it and push the branch. Files you leave uncommitted stay in the sandbox.\n")
-		b.WriteString("`git push` and `gh` work without a token: the sandbox adds the credential. You can push to this repository only.\n")
+		b.WriteString("`git push` and `gh` work without a token: the sandbox adds the credential. You can push to this repository only. Of the `gh` writes, `gh pr create`, `edit`, `comment`, `ready`, `close` and `reopen` work; the policy refuses merge, review and most others.\n")
 	} else {
 		b.WriteString("The developer gets your work through git only: commit it on a branch. `git push` and `gh` are not available here; the developer fetches the branch from this sandbox. Files you leave uncommitted stay in the sandbox.\n")
 	}
@@ -433,6 +478,44 @@ func applySandboxRepoPushRule(policy *openshell.SandboxPolicy, r *sandboxRepo) {
 		policy.NetworkPolicies = map[string]types.NetworkPolicyRule{}
 	}
 	policy.NetworkPolicies[sandboxPushRuleName] = sandboxRepoPushRule(r)
+}
+
+// noteOldSandboxSettings names the settings that a new sandbox would get.
+// OpenShell keeps the ones of the creation. A failed check does not stop the
+// attach: the sandbox runs with the same settings either way.
+func noteOldSandboxSettings(ctx context.Context, out io.Writer, configs openshell.ConfigInterface, sb *openshell.Sandbox, r *sandboxRepo) {
+	configCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	old := ""
+	if config, err := configs.GetSandbox(configCtx, sb.Workspace, sb.Name); err != nil {
+		fmt.Fprintf(out, "Note: could not check if the GitHub rule of this sandbox is current (%s).\nTo check again, detach and run the same command.\n", printableLine(err.Error()))
+	} else if sandboxPushRuleOutdated(config.Policy, r) {
+		old += "Note: this sandbox has an older rule for GitHub.\n"
+	}
+	if goPrivate, err := sandboxGoPrivate(ctx); err != nil {
+		fmt.Fprintf(out, sandboxGoPrivateFailed, err)
+	} else if sandboxGoPrivateOutdated(sb, goPrivate) {
+		old += "Note: this sandbox has another GOPRIVATE than this machine. Go in the sandbox can\nsend the names of private modules to the public proxy.\n"
+	}
+	if old != "" {
+		fmt.Fprint(out, old+"To update the sandbox, push or fetch your work, run `hoop sandbox delete`, then\nrun again.\n")
+	}
+}
+
+const sandboxGoPrivateFailed = "Note: could not read GOPRIVATE from Go on this machine (%v).\nGo in the sandbox may ask the public proxy for private modules.\n"
+
+func sandboxGoPrivateOutdated(sb *openshell.Sandbox, local string) bool {
+	return local != "" && sb.Spec.Environment["GOPRIVATE"] != local
+}
+
+// sandboxPushRuleOutdated says whether the sandbox was made with another
+// version of the push rule. OpenShell keeps the policy of the creation.
+func sandboxPushRuleOutdated(policy *openshell.SandboxPolicy, r *sandboxRepo) bool {
+	if policy == nil {
+		return false
+	}
+	rule, ok := policy.NetworkPolicies[sandboxPushRuleName]
+	return ok && !sandboxPushRuleMatches(rule, sandboxRepoPushRule(r))
 }
 
 func applySandboxRepoReadRule(policy *openshell.SandboxPolicy, r *sandboxRepo) {
@@ -489,13 +572,42 @@ func sandboxPackageRegistryRule() types.NetworkPolicyRule {
 	}
 }
 
-// sandboxRepoPushRule lets git push to the cloned repository only, and gh
-// use its REST API. GraphQL cannot be limited to one repository by path, so
-// the token's own scope bounds it.
+// sandboxGitHubMutations are the GraphQL writes that gh pr create, edit,
+// comment, ready, close and reopen send. OpenShell sees the name of a write,
+// not its repository, so each one works on every repository of the token:
+// list none that changes code, merges, approves or deletes.
+var sandboxGitHubMutations = []string{
+	"addComment",
+	"addLabelsToLabelable",
+	"closePullRequest",
+	"convertPullRequestToDraft",
+	"createPullRequest",
+	"markPullRequestReadyForReview",
+	"removeLabelsFromLabelable",
+	"reopenPullRequest",
+	"replaceActorsForAssignable",
+	"requestReviews",
+	"requestReviewsByLogin",
+	"updateIssueComment",
+	"updatePullRequest",
+}
+
+// sandboxRepoPushRule lets git push to the cloned repository only, and gh use
+// the REST API of that repository, GraphQL reads and sandboxGitHubMutations.
+// A person merges and approves. OpenShell does not see whether a review
+// approves, so it refuses every write to a review.
 func sandboxRepoPushRule(r *sandboxRepo) types.NetworkPolicyRule {
 	repo := "/" + r.Slug() + ".git"
 	allow := func(method, path string) types.L7Rule {
 		return types.L7Rule{Allow: &types.L7Allow{Method: method, Path: path}}
+	}
+	api := "/repos/" + r.Slug()
+	deny := []types.L7DenyRule{
+		{Method: "*", Path: api + "/pulls/*/merge*"}, // merge and merge-async
+		{Method: "*", Path: api + "/merges"},
+	}
+	for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+		deny = append(deny, types.L7DenyRule{Method: method, Path: api + "/pulls/*/reviews*"}, types.L7DenyRule{Method: method, Path: api + "/pulls/*/reviews*/**"})
 	}
 	return types.NetworkPolicyRule{
 		Name: sandboxPushRuleName,
@@ -504,8 +616,15 @@ func sandboxRepoPushRule(r *sandboxRepo) types.NetworkPolicyRule {
 				allow("GET", repo+"/info/refs*"), allow("POST", repo+"/git-upload-pack"), allow("POST", repo+"/git-receive-pack"),
 			}},
 			{Host: "api.github.com", Port: 443, Protocol: "rest", Enforcement: types.NetworkEnforcementModeEnforce, Rules: []types.L7Rule{
-				allow("*", "/repos/"+r.Slug()+"/**"), allow("POST", "/graphql"),
-			}},
+				allow("*", api+"/**"),
+			}, DenyRules: deny},
+			{Host: "api.github.com", Port: 443, Path: "/graphql", Protocol: "graphql", Enforcement: types.NetworkEnforcementModeEnforce,
+				// A pull request body of GitHub's maximum size is over OpenShell's 64 KiB default.
+				GraphqlMaxBodyBytes: 512 << 10,
+				Rules: []types.L7Rule{
+					{Allow: &types.L7Allow{OperationType: "query"}},
+					{Allow: &types.L7Allow{OperationType: "mutation", Fields: slices.Clone(sandboxGitHubMutations)}},
+				}},
 		},
 		Binaries: []types.PolicyNetworkBinary{{Path: "/usr/bin/git"}, {Path: "/usr/bin/gh"}},
 	}
@@ -823,7 +942,7 @@ func parseSandboxAgentState(s string) (gen int, waiting, ready bool) {
 	return gen, waiting, ready
 }
 
-func printSandboxDetachSummary(ctx context.Context, out io.Writer, client *openshell.Client, workspace, name string, t sandboxRunTarget, agentExited bool) {
+func printSandboxDetachSummary(ctx context.Context, out io.Writer, client *openshell.Client, workspace, name string, t sandboxRunTarget, agentExited bool) (work sandboxWork) {
 	fmt.Fprint(out, "\r\n")
 	if agentExited {
 		fmt.Fprintf(out, "%s exited. The sandbox %s keeps the repository; run `hoop sandbox run %s` here to resume.\n", t.agent.DisplayName, name, t.agent.ID)
@@ -839,10 +958,10 @@ func printSandboxDetachSummary(ctx context.Context, out io.Writer, client *opens
 	if err != nil {
 		return
 	}
-	branch, head, ahead, dirty, ok := parseSandboxGitStatus(res)
-	if !ok {
+	if work = parseSandboxWork(res); !work.Known {
 		return
 	}
+	branch, head, ahead, dirty := work.Branch, work.Head, work.Ahead, work.Dirty
 	if !sandboxHostHasGitHub(ctx, client, workspace) {
 		// Nothing can push: the developer fetches over the sandbox's SSH host.
 		src := name + ":" + t.repo.Workdir()
@@ -858,7 +977,7 @@ func printSandboxDetachSummary(ctx context.Context, out io.Writer, client *opens
 		default:
 			fmt.Fprintf(out, "Branch %s at %s. Bring it here over SSH:\n  hoop sandbox ssh-config    (once per sandbox)\n  %s\n", branch, head, get)
 		}
-		return
+		return work
 	}
 	get := fmt.Sprintf("git fetch origin %s && git switch %s", branch, branch)
 	if branch == t.repo.Branch {
@@ -872,6 +991,7 @@ func printSandboxDetachSummary(ctx context.Context, out io.Writer, client *opens
 	default:
 		fmt.Fprintf(out, "Branch %s at %s: %s. Ask %s to commit and push, then:\n  %s\n", branch, head, sandboxPendingWork(ahead, dirty), t.agent.DisplayName, get)
 	}
+	return work
 }
 
 // sandboxHostHasGitHub reports whether the host holds a GitHub token. On an
@@ -889,18 +1009,6 @@ func sandboxHostHasGitHub(ctx context.Context, client *openshell.Client, workspa
 		}
 	}
 	return false
-}
-
-// parseSandboxGitStatus reads the output of sandboxStatusScript.
-func parseSandboxGitStatus(res string) (branch, head string, ahead, dirty int, ok bool) {
-	f := strings.Fields(res)
-	if len(f) != 4 {
-		return "", "", 0, 0, false
-	}
-	var err1, err2 error
-	ahead, err1 = strconv.Atoi(f[2])
-	dirty, err2 = strconv.Atoi(f[3])
-	return f[0], f[1], ahead, dirty, err1 == nil && err2 == nil
 }
 
 // sandboxPendingWork names the work that only the sandbox holds; empty when

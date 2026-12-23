@@ -120,15 +120,15 @@ $GRPCURL -insecure -H 'x-hoop-user: alice' -d '{"reason":"demo"}' \
 h "LENIENT (strict off, the default) / same call, a lane without masking"
 note "internal-lenient (:18444) lists the same two sets but opts out of"
 note "the inherited mask rule (mask: {rules: []}). Now the default shows:"
-note "the lane forwards the RPC with method-level inspection only, the"
-note "app answers, and the degradation lands in the lane's log."
+note "the lane judges the request by field number under @raw, forwards it,"
+note "the app answers, and the degradation lands in the lane's log."
 note ""
 $GRPCURL -plaintext -d '{"reason":"demo"}' \
     hoop-inspect:18444 demo.internal.Maintenance/Purge 2>&1 | sed 's/^/  /'
 note ""
 note "Never silent:"
 $COMPOSE logs hoop-inspect --since 120s 2>/dev/null \
-    | grep -o 'grpc method not in the descriptor set.*' | tail -1 | sed 's/^/  /'
+    | grep -o 'grpc request messages judged by field number.*' | tail -1 | sed 's/^/  /'
 
 h "STRICT / same call, same lane shape, one flag flipped"
 note "internal-strict (:18445) differs from :18444 by strict: true alone."

@@ -1,4 +1,4 @@
-// Package mcp is the sidecar's MCP server (ADR-0021): read-only tools an
+// Package mcp is the sidecar's MCP server: read-only tools an
 // agent uses to follow an approval request after a return-mode lane denied
 // its statement with the approval id. Each tool is served as approval_* and,
 // for agents configured before the rename, as the review_* alias.

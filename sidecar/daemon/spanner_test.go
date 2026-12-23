@@ -182,14 +182,14 @@ func TestSpannerDialectResolution(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/google.spanner.v1.Spanner/ExecuteSql", nil)
 	stmts := newLaneStatements(req, spannerDataService, "ExecuteSql", nil, inspect.Spanner, cfg)
 	const sql = `DELETE FROM "Songs" WHERE id = $1`
-	asPG := stmts.spannerSQL(sql, "{}", false, 1, 1, pg, SpannerDialectPostgreSQL, lexer.Postgres)
+	asPG := stmts.spannerSQL(sql, "{}", false, 1, 1, pg, SpannerDialectPostgreSQL, lexer.Postgres, codecgrpc.RenderingSchema)
 	if asPG.Operation != inspect.OpDelete || len(asPG.Tables) != 1 || asPG.Tables[0] != "songs" {
 		t.Errorf("postgresql read: op = %q, tables = %v, want delete on songs", asPG.Operation, asPG.Tables)
 	}
 	if asPG.Metadata[spannerDialectMetadata] != SpannerDialectPostgreSQL || asPG.Metadata[spannerDatabaseMetadata] != pg {
 		t.Errorf("metadata = %v, want dialect and database recorded", asPG.Metadata)
 	}
-	asGSQL := stmts.spannerSQL(sql, "{}", false, 1, 1, gsql, SpannerDialectGoogleSQL, lexer.GoogleSQL)
+	asGSQL := stmts.spannerSQL(sql, "{}", false, 1, 1, gsql, SpannerDialectGoogleSQL, lexer.GoogleSQL, codecgrpc.RenderingSchema)
 	if len(asGSQL.Tables) == 1 && asGSQL.Tables[0] == "songs" {
 		t.Error(`the GoogleSQL lexer read "Songs" as a table; the dialect switch is not observable`)
 	}

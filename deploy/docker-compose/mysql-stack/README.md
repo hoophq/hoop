@@ -1,20 +1,13 @@
 # Envoy + hoop-inspect, MySQL lane
 
-The [`envoy-stack`](../envoy-stack/README.md) shape with MySQL as the upstream:
-Envoy owns the network path, hoop-inspect is an ordinary upstream behind it
-that decodes the MySQL protocol, enforces policy per statement, writes an audit
-trail and masks result sets.
+Run one MySQL lane without the gateway, agent or OPA. For MySQL beside
+Postgres and HTTP, use the [Envoy overlay](../envoy-stack/mysql/README.md).
 
 ```
 mysql CLI ──plaintext──> envoy ──tcp──> hoop-inspect :13306 ──TLS──> appdb
                         tcp_proxy      mysql codec              mysql:8
                                        inspects, masks, audits
 ```
-
-There is no hoop gateway and no hoop agent here. No OPA either: Envoy has no
-MySQL parser in the main image, so `ext_authz` would have nothing to authorize
-on. Everything interesting about this connection is invisible to Envoy and
-visible to hoop-inspect.
 
 ## Run it
 
@@ -25,10 +18,9 @@ visible to hoop-inspect.
 ./run.sh down         # tear down, including volumes
 ```
 
-Needs `docker`, `curl`, `python3`. No local Go: the sidecar image is the one
-`../envoy-stack` builds, from `../envoy-stack/sidecar/Dockerfile`, so a
-`hoop-inspect:local` built by either stack serves both. It needs `./libhoop`
-beside the repo, the same constraint as building `sidecar/` at all.
+Requires Docker, `curl` and `python3`. This stack and the Envoy stack
+share `hoop-inspect:local`. Building it needs a private `libhoop` checkout
+at `../../../libhoop` relative to this directory, not a local Go install.
 
 Ports: `3307` mysql, `19000` sidecar admin, `19002` sidecar read API
 (`/stats`, `/config`, `/api/*`), `9901` Envoy admin. Inside the
@@ -44,10 +36,6 @@ docker compose exec -T client env MYSQL_PWD=apppass \
         --server-public-key-path=/etc/mysql/relay-certs/relay-auth.pub \
         -e 'SELECT name, email FROM customers'
 ```
-
-The client pins the relay's public key and sends an RSA-encrypted password
-without requesting a key. hoop-inspect decrypts it, then sends the password
-through verified TLS to a MySQL server that refuses plaintext connections.
 
 ## MySQL TLS split
 

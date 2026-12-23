@@ -47,7 +47,7 @@ func runFetch(args []string) error {
 	}
 	tx := db.Raw(`
 		SELECT b.blob_stream || COALESCE((
-		           -- Sidecar sessions append to chunk rows (ENG-590).
+		           -- Sidecar sessions append to chunk rows.
 		           SELECT jsonb_agg(e.entry ORDER BY c.id, e.ord)
 		           FROM private.session_stream_chunks c,
 		                jsonb_array_elements(c.entries) WITH ORDINALITY AS e(entry, ord)

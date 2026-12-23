@@ -30,7 +30,7 @@ import (
 // Teaching the codec HPACK and stream framing would duplicate the relay's
 // enforcement for a second wire format, and every masking or deny bug would
 // then have to be found twice. The grpc lane already made the other choice
-// for the same reason (ADR-0013): terminate HTTP/2 in-process with net/http.
+// for the same reason: terminate HTTP/2 in-process with net/http.
 //
 // So each h2 stream is re-serialized as one HTTP/1.1 request by a
 // ReverseProxy whose Transport dials net.Pipe, and the far end of that pipe

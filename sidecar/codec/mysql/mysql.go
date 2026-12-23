@@ -34,7 +34,7 @@ import (
 // It keeps two connection attributes, analyzer.ConnectAttrApprovalMode and
 // analyzer.ConnectAttrReviewMode (the same opt-in, spelled before and after
 // the product renamed review to approval), so a client can opt into an
-// approval mode (ADR-0021). On every lane, holding or not, because the
+// approval mode. On every lane, holding or not, because the
 // registry codec cannot see the lane. A lane that does not hold never reads
 // them.
 func New() inspect.Codec {

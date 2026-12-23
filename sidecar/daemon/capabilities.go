@@ -30,15 +30,10 @@ const CapabilitiesHeader = "hoop-sidecar-capabilities"
 
 // Five kinds of entry travel in the header. SidecarCapabilities generates
 // the first three from what the build links, so a new field, rule type or
-// protocol is reported without anyone listing it (ADR-0022):
+// protocol is reported without anyone listing it:
 //
-//   - A bare name is a FIELD: the cap:"<name>" tag on the struct field that
-//     decodes it. A document that sets the field needs the entry. Every
-//     new field needs the tag, unless it ships in the same release as a
-//     tagged block around it: the plane serves no zero value, but an
-//     older build refuses a key it does not declare once an admin sets it
-//     (EVL-338). A since:"<release>" tag beside it names the release the
-//     field shipped in; see CheckServable for what it decides.
+//   - A bare name is a config field capability. Older builds reject unknown
+//     keys. The since tag identifies releases that already decode the field.
 //   - rule:<type> is a guardrail rule type policy.RuleTypes lists.
 //   - protocol:<name> is a listener protocol Protocols lists.
 //   - A bare name no field carries is a BEHAVIOUR this build has toward the
@@ -362,7 +357,7 @@ func (hs Handshake) grants(capability string, since map[string]string) bool {
 	// A field is granted by its since release to every build, list or not.
 	// A field is never removed, and the releases that shipped one before it
 	// carried a cap tag decode it without reporting it: 1.210 and 1.211 list
-	// no trust (EVL-338).
+	// no trust.
 	kind, isEntry := capabilityRulePrefix, strings.HasPrefix(capability, capabilityRulePrefix)
 	if strings.HasPrefix(capability, capabilityProtocolPrefix) {
 		kind, isEntry = capabilityProtocolPrefix, true

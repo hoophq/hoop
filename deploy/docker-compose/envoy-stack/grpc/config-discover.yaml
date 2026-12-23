@@ -64,8 +64,9 @@ listeners:
       discover: {}            # empty means from: reflection
       capture_payload: true
 
-  # Reflection off, fail_open: true. RPCs reach the upstream with
-  # method-level audit only, marked grpc.schema: unavailable. A lane that
+  # Reflection off, fail_open: true. RPCs reach the upstream, each request
+  # message judged by field number under @raw (grpc.rendering: raw), every
+  # statement marked grpc.schema: unavailable. A lane that
   # cannot decode cannot mask, so startup refuses fail_open next to mask
   # rules: this lane drops the inherited one.
   - name: legacy-open

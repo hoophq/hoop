@@ -1,14 +1,5 @@
-# The terminating bastion, built from the LOCAL sidecar and libhoop trees.
-#
-# There is no published-image mode in this stack, and that is not an
-# oversight. ADR-0027 is not in a release yet, so no published
-# hoophq/hoopsidecar carries the relay code — a released image would bring up
-# a stack whose whole subject is missing, and fail in a way that looks like a
-# configuration mistake. When it ships, add a Dockerfile.released here the way
-# ssh-stack has one.
-#
-# It needs ../../../libhoop, a PRIVATE module, so this stack is runnable by
-# hoop engineers alone until then.
+# Build the terminating bastion from local sidecar and private ../../../libhoop
+# sources. A published image must support SSH relay before it can replace this build.
 #
 # Build via compose, which supplies both contexts:
 #   ./run.sh

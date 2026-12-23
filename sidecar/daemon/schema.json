@@ -411,7 +411,7 @@
               "key": "fail_open",
               "type": "boolean",
               "label": "Fail open",
-              "help": "Forwards RPCs while the schema is unavailable, auditing the method and status only. Off refuses them."
+              "help": "Forwards RPCs while the schema is unavailable. With capture payload, request messages are judged by field number; responses are not read. Off refuses them."
             }
           ]
         },
@@ -444,7 +444,7 @@
           "key": "strict",
           "type": "boolean",
           "label": "Strict decoding",
-          "help": "Refuses an RPC whose payload the descriptors cannot read."
+          "help": "Refuses an RPC whose payload the descriptors cannot fully read, including a request field outside the schema."
         },
         {
           "key": "metadata",

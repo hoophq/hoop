@@ -1,10 +1,7 @@
 name: Parity Acceptance
 
-# ENG-529: proves every day that the gateway, started as `hoop start gateway`
-# and as `hoop start control-plane`, serves what gateway and control-plane
-# customers rely on. The checks are listed in
-# gateway/integration/parity/MUST_NOT_BREAK.md; the job summary has the
-# result of each one.
+# Check both `hoop start control-plane` and `hoop start gateway` against
+# gateway/integration/parity/MUST_NOT_BREAK.md. See the job summary for results.
 on:
   schedule:
     # 06:00 UTC, before the working day in Brazil and Europe.

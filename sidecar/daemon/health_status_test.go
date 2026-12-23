@@ -60,8 +60,6 @@ func healthz(t *testing.T, h *healthStatus) int {
 	return w.Code
 }
 
-// ENG-1116: before the first config arrives, a plane-connected sidecar is
-// alive and not ready, and says it waits for its control plane.
 func TestReadyzBeforeTheConfigWaitsForThePlane(t *testing.T) {
 	h := newHealthStatus()
 	h.planeConfigured()
@@ -102,9 +100,7 @@ func TestReadyzStandaloneBeforeTheConfigIsStarting(t *testing.T) {
 	}
 }
 
-// Lucas's decision on ENG-1116: once a config is loaded, a lost control plane
-// never turns /readyz to 503. The lanes serve the last good config; the body
-// says the plane is lost.
+// The lanes still serve the last good config while the plane is unreachable.
 func TestReadyzStaysReadyWhenThePlaneIsLost(t *testing.T) {
 	h := servingHealth(endpointLane("orders", "grpc", boundLane{addr: &net.TCPAddr{Port: 1}}))
 	h.planeConfigured()
@@ -135,9 +131,6 @@ func TestReadyzStaysReadyWhenThePlaneIsLost(t *testing.T) {
 	}
 }
 
-// One aggregate endpoint: a lane that cannot serve makes the process not
-// ready, and the body names it. The lane readiness that predates ENG-1116
-// (an ICA engine loading, a gRPC lane without its schema) keeps its 503.
 func TestReadyzNamesTheLaneThatIsNotOpen(t *testing.T) {
 	loading := &loadingLane{}
 	h := servingHealth(
@@ -215,11 +208,6 @@ func TestReadyzKeepsTheICAAttestation(t *testing.T) {
 	}
 }
 
-// ENG-1116 on top of ENG-1153: with HOOP_SIDECAR_HEALTH_LISTEN set, the
-// listener answers from process start. While the boot retries a failing
-// plane, /healthz is 200 and /readyz is 503 with the boot's progress; Setup
-// hands Run the same status, so the listener reports the lanes once Run
-// publishes them.
 func TestTheEarlyHealthListenerAnswersDuringTheBootRetry(t *testing.T) {
 	fastBootRetry(t, time.Minute)
 	t.Setenv(HealthListenEnv, freeTCPAddr(t))

@@ -15,10 +15,7 @@ func light(c color.Color) bool {
 	return y > 0x8000
 }
 
-// TestThemeFollowsBackground pins the fix for DES-234: the body-text gray must
-// track the terminal's background, not a single startup guess. A terminal that
-// does not set COLORFGBG (Warp among them) used to strand the palette on the
-// dark variant and paint light text onto a light background.
+// Terminals without COLORFGBG can report a light background after startup.
 func TestThemeFollowsBackground(t *testing.T) {
 	// setTheme mutates the package palette; put it back for later tests.
 	defer setTheme(darkBackground(os.Getenv("COLORFGBG")))

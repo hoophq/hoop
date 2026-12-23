@@ -159,8 +159,6 @@ func TestRelayKnownHostsIsCheckedOncePerMode(t *testing.T) {
 	}
 }
 
-// TestRelayCredentialPairs is the pair the ADR checks together: two sources,
-// never a preference and a fallback.
 func TestRelayCredentialPairs(t *testing.T) {
 	f := newRelayFixture(t)
 
@@ -656,13 +654,7 @@ func TestRelayMatchesTheRootLabel(t *testing.T) {
 // TestRelayWarnsWhenAddressesAreNotCovered states the gap between the two
 // vocabularies a lane writes destinations in.
 //
-// destinations_allowed admits by ADDRESS; targets are usually written by
-// NAME, because a name is what the client types. A client that types the
-// address instead matches no name target, passes destinations_allowed on the
-// resolved address, and is carried blind to the same host. It is a warning
-// rather than a refusal: whether an uncovered destination should be carried
-// at all is ADR-0027's model, and a config that works today must not stop
-// starting on an upgrade.
+// A numeric address can pass destinations_allowed without matching a named target.
 func TestRelayWarnsWhenAddressesAreNotCovered(t *testing.T) {
 	nameOnly := []*sshRelayTarget{mustTargetKey(t, "*.prod")}
 
@@ -874,13 +866,7 @@ func TestRelayHostKeyCheckSpelling(t *testing.T) {
 	})
 }
 
-// TestRelayListenerServesNoSessionOfItsOwn is the consequence that keeps the
-// listener's capability list readable as a ceiling.
-//
-// Without it, the ADR's own example config — a listener admitting shell, pty,
-// exec and env so its targets can narrow that — would hand out a shell ON THE
-// BASTION: the host holding every target's credential and the plaintext of
-// every session behind it.
+// Capabilities limit target sessions. A local shell would expose every target credential.
 func TestRelayListenerServesNoSessionOfItsOwn(t *testing.T) {
 	f := newRelayFixture(t)
 	rc := f.config(map[string]*SSHRelayTarget{"db-01.prod": {PrivateKey: f.key}})
@@ -960,16 +946,7 @@ func TestRelayUnknownKeyIsRefused(t *testing.T) {
 	}
 }
 
-// TestRelayBlockIsRestartOnly pins the relay block into the baseline
-// document, which is what makes a change to it a RESTART under ADR-0014's
-// rule-only hot-reload boundary.
-//
-// It matters because the failure would be silent and in the dangerous
-// direction. nonRuleDoc decides what can hot-swap; if the relay block ever
-// fell out of it, editing a target's credential or its capability ceiling
-// would be reported as applied while the running listener kept enforcing the
-// old one — an operator who revoked a target's access and was told it took
-// effect. A comment saying "topology is restart-only" would not catch that.
+// Reporting a credential revocation as applied before restart leaves access open.
 func TestRelayBlockIsRestartOnly(t *testing.T) {
 	f := newRelayFixture(t)
 	base := func(target *SSHRelayTarget) []byte {

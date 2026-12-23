@@ -8,7 +8,7 @@ import (
 // A document this process refused is still refused on the next tick. The
 // bytes did not change, so nothing is re-run and nothing is re-logged, but
 // the outcome the heartbeat reports must not decay into "unchanged": the
-// plane would read that as the sidecar having taken the document (ADR-0022).
+// plane would read that as the sidecar having taken the document.
 func TestARefusedDocumentStaysRefusedUntilAnotherApplies(t *testing.T) {
 	rl, buf := testReloader(t, reloadBase)
 

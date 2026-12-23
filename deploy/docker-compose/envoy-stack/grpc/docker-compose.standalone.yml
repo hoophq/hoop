@@ -3,12 +3,9 @@
 #   docker compose -f docker-compose.standalone.yml up -d --wait --build
 #   ./demo-standalone.sh
 #
-# Run it from this directory, with the envoy stack DOWN: both publish
-# 18443, 19000 and 19002 on the host. This is NOT an overlay -- it is a complete
-# three-service stack (plus two init jobs) demonstrating ADR-0013's
-# standalone mode: the gRPC lane terminates the client's TLS itself
-# (downstream_tls in config-standalone.yaml), applies the same guardrail
-# and masking, and forwards h2c to the ledger upstream.
+# Run here with the Envoy stack down: both publish ports 18443, 19000 and 19002.
+# This is a complete stack, not an overlay. The lane terminates TLS via downstream_tls
+# in config-standalone.yaml and applies the same guardrail and masking.
 #
 #   grpcurl ──TLS──> hoop-inspect:18443 ──h2c──> ledger:9000
 #

@@ -40,7 +40,7 @@ func collectTestDevConfig(t *testing.T, files map[string]string) (string, *sandb
 	t.Helper()
 	writeTestHome(t, files)
 	dst := filepath.Join(t.TempDir(), "claude")
-	res, err := collectSandboxDevConfig(dst, "/workspace/r", "# notes\n")
+	res, err := collectSandboxDevConfig(dst, "/tmp/claude", "/workspace/r", "# notes\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func TestSandboxDevConfigStopsOnARuleItCannotWiden(t *testing.T) {
 				}
 				writeTestHome(t, map[string]string{".claude/settings.json": string(raw)})
 				dst := filepath.Join(t.TempDir(), "claude")
-				_, err = collectSandboxDevConfig(dst, "/workspace/r", "")
+				_, err = collectSandboxDevConfig(dst, "/tmp/claude", "/workspace/r", "")
 				if err == nil {
 					t.Fatal("the run did not stop")
 				}
@@ -243,23 +243,109 @@ func TestSandboxDevConfigStateFields(t *testing.T) {
 	}
 }
 
+func TestHoldsSecretText(t *testing.T) {
+	const b64 = "dXNlcjpGQUtFZmFrZTAxMjM="
+	for text, want := range map[string]bool{
+		// From the reference pages of a public plugin.
+		"(https://github.com/a/b/tree/main/workflow_streams): basic publish/subscribe, reconnecting subscriber": false,
+		"Basic request/response.":                                 false,
+		"A basic long-running/background_worker":                  false,
+		"Bearer authentication/authorization":                     false,
+		"Authorization: Basic " + b64:                             true,
+		"send basic " + b64 + " to the server":                    true,
+		"send Bearer " + fakeSecret:                               true,
+		"Bearer eyJhbGciOiJub25lIn0.eyJzdWIiOiJ4":                 true,
+		`provider "x" { api_key = "my-temporalcloud-api-key" }`:   false,
+		`token: 'your_access_token'`:                              false,
+		`api_key = "my-` + fakeSecret + `-key"`:                   true,
+		`api_key = "QWxhZGRpbjpvcGVuU2Vz"`:                        true,
+		`secret = "correct-horse-battery"`:                        true,
+		`password = "my-very-long-secret"`:                        true,
+		`token = "my-access-token", api_key="` + fakeSecret + `"`: true,
+		"basic publish/then/bearer " + b64:                        true,
+		// Tokens with letters only: base64, base32, and one that looks like words.
+		"bearer QWxhZGRpbjpvcGVuU2Vz":                     true,
+		"bearer mfrggzdfmztwq2lknnwg23tp":                 true,
+		"bearer abcdefghijklmnopqrstuvwxyz":               true,
+		"bearer ABCDEFGHIJKLMNOPQR":                       true,
+		"basic abcd/efgh+ijklMnop":                        true,
+		"basic publish/subscribe, then bearer " + b64:     true,
+		"Authorization: Bearer correct-horse-battery":     true,
+		`"Authorization": "Bearer correct-horse-battery"`: true,
+		"authorization=basic correct-horse-battery":       true,
+		`auth("Bearer correct-horse-battery")`:            true,
+		"key ghp_" + fakeSecret:                           true,
+		"-----BEGIN OPENSSH PRIVATE KEY-----":             true,
+	} {
+		if got := holdsSecretText([]byte(text)); got != want {
+			t.Errorf("%q: %v, want %v", text, got, want)
+		}
+	}
+}
+
+func TestAssignsSecret(t *testing.T) {
+	const py, md = "skills/demo/credentials.py", "plugins/cache/m/p/1/tokens.md"
+	for _, tc := range []struct {
+		label, text string
+		want        bool
+	}{
+		{py, "import os\nDB_PASSWORD=correct-horse-battery-staple\n", true},
+		{py, "db_password = 'hunter2hunter2'  # prod\r\n", true},
+		{py, "client_secret: s3cr3tvalue,", true},
+		{md, "Set this:\n\n    export DEPLOY_TOKEN=9f86d081884c7d65\n", true},
+		{"skills/demo/tokens.go", `var apiKey = "Zm9vYmFyYmF6";`, true},
+		{py, "password = config.db.password\ntoken = get_token()\nmax_tokens = 100_000\npassword = os.environ['PW']\n", false},
+		{py, "password: string\ntoken == other_token\ntoken := next.token\napi_key = my-service-api-key\n", false},
+		{"skills/demo/tokens.css", "--color-token: blue-grey-dark;\n--token-size: 12px;\n", false},
+		{md, "| `token` | The token of the page |\n", false},
+		// The name does not suggest a secret, so only known formats count.
+		{"skills/demo/run.py", "DB_PASSWORD=correct-horse-battery-staple", false},
+	} {
+		if got := assignsSecret(tc.label, []byte(tc.text)); got != tc.want {
+			t.Errorf("%s %q = %v", tc.label, tc.text, got)
+		}
+	}
+}
+
 func TestSandboxDevConfigFiles(t *testing.T) {
 	kept := map[string]string{
 		"skills/demo/SKILL.md":  "---\nname: demo\n---\nSend `Authorization: Bearer $TOKEN`. Docs on mcpServers. postgres://u:${PW}@db",
 		"skills/demo/run.sh":    "#!/bin/sh\ntoken=\"$(get-token)\"\n",
 		"agents/plain.md":       "---\nname: plain\n---\nbody",
 		"commands/nested/go.md": "go",
+		// The name is a subject here, and the text is a pattern.
+		"skills/demo/token_count.py": "r\"://|(?:[\\w.+-]+@\"",
+		"skills/demo/tokens.css":     ":root{}",
+		"skills/demo/references/tokens.md": "# Design tokens\n| `--color-primary-500` | #1E90FF |\n" +
+			"| `--font-family-heading` | Inter |\nSource: https://design.example/file/aB3dE5fG7hJ9kL1mN3pQ5r",
+		"skills/demo/Design-Tokens.MD": "spacing: 4px",
 	}
 	left := map[string]string{
-		"CLAUDE.md":                "key: ghp_" + fakeSecret,
-		"skills/demo/header.md":    "Authorization: Bearer " + fakeSecret,
-		"skills/demo/url.sh":       "psql postgres://u:" + fakeSecret + "@db/x",
-		"skills/demo/assign.py":    `API_KEY = "` + fakeSecret + `"`,
-		"skills/demo/prod.env":     "K=" + fakeSecret,
-		"skills/demo/.npmrc":       "x=" + fakeSecret,
-		"skills/demo/servers.json": `{"mcpServers":{"a":{"env":{"K":"` + fakeSecret + `"}}}}`,
-		"agents/mcp.md":            "---\nname: mcp\nmcpServers:\n  - a:\n      env:\n        K: " + fakeSecret + "\n---\nbody",
-		"commands/key.md":          "-----BEGIN RSA PRIVATE KEY-----\n" + fakeSecret,
+		"CLAUDE.md":                        "key: ghp_" + fakeSecret,
+		"skills/demo/header.md":            "Authorization: Bearer " + fakeSecret,
+		"skills/demo/url.sh":               "psql postgres://u:" + fakeSecret + "@db/x",
+		"skills/demo/assign.py":            `API_KEY = "` + fakeSecret + `"`,
+		"skills/demo/prod.env":             "K=" + fakeSecret,
+		"skills/demo/.npmrc":               "x=" + fakeSecret,
+		"skills/demo/servers.json":         `{"mcpServers":{"a":{"env":{"K":"` + fakeSecret + `"}}}}`,
+		"agents/mcp.md":                    "---\nname: mcp\nmcpServers:\n  - a:\n      env:\n        K: " + fakeSecret + "\n---\nbody",
+		"skills/demo/token.ts":             `const token = "` + fakeSecret + `"`,
+		"skills/demo/tokens.md":            fakeSecret,
+		"skills/demo/token-2.md":           "deploy: ghp_" + fakeSecret,
+		"skills/demo/token-3.md":           "deploy: 9f86d081884c7d659a2feaa0c55ad015",
+		"skills/demo/token-4.md":           "https://u:" + fakeSecret + "@design.example/x",
+		"skills/demo/credentials.py":       "DB_PASSWORD=correct-horse-battery-staple",
+		"skills/tokens.md":                 "not in a skill",
+		"commands/tokens.md":               "not in a skill",
+		"skills/demo/token.txt":            "not a page",
+		"skills/demo/token.md/x":           "a folder",
+		"skills/demo/credentials.md":       "colors",
+		"skills/demo/token-credentials.md": "colors",
+		"skills/demo/.env.token.md":        "colors",
+		"skills/demo/token.sh":             "TOKEN=" + fakeSecret,
+		"skills/demo/token.js/x":           fakeSecret,
+		"skills/demo/credentials":          fakeSecret,
+		"commands/key.md":                  "-----BEGIN RSA PRIVATE KEY-----\n" + fakeSecret,
 	}
 	files := map[string]string{}
 	for _, m := range []map[string]string{kept, left} {
@@ -275,12 +361,13 @@ func TestSandboxDevConfigFiles(t *testing.T) {
 		}
 	}
 	for rel := range left {
+		rel = strings.TrimSuffix(rel, "/x") // The whole folder stays behind.
 		if !slices.Contains(res.Skipped, rel+" (may hold a secret)") {
 			t.Errorf("%s is not reported: %q", rel, res.Skipped)
 		}
 	}
-	if md, _ := os.ReadFile(filepath.Join(dst, "CLAUDE.md")); !strings.Contains(string(md), "# notes") {
-		t.Errorf("CLAUDE.md = %q", md)
+	if md, _ := os.ReadFile(filepath.Join(dst, sandboxNotesFile)); string(md) != "# notes\n" {
+		t.Errorf("notes = %q", md)
 	}
 	for rel, want := range map[string]fs.FileMode{"skills/demo/run.sh": 0o700, "skills/demo/SKILL.md": 0o600} {
 		info, err := os.Stat(filepath.Join(dst, rel))

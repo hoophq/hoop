@@ -973,13 +973,8 @@ func buildConnectionCredentialsResponse(
 				accessKeyId, accessSecret, endpoint),
 		}
 	case proto.ConnectionTypeMcpProxy:
-		// Protocol-aware MCP (ADR-0004) shares the httpproxy listener and its
-		// proxy-token auth, but not its URL shape: the agent's MCP gateway
-		// serves a single "/mcp" endpoint, and MCP clients authenticate with
-		// an Authorization header rather than the browser path/cookie
-		// bootstrap. Emitting the root/subdomain URLs here would hand the user
-		// a link that 404s, so this arm surfaces the endpoint the client
-		// actually needs.
+		// MCP clients use an Authorization header at /mcp, not the browser
+		// bootstrap URL.
 		scheme, host := httpProxyPublicOrigin(serverHost)
 		endpoint := fmt.Sprintf("%s://%s:%s/mcp", scheme, host, serverPort)
 		base.ConnectionType = proto.ConnectionType(connectionType).String()

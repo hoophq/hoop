@@ -12,17 +12,7 @@ import (
 	"github.com/hoophq/hoop/sidecar/lexer"
 )
 
-// A JSON API that runs SQL carries the SQL in its request body: Databricks'
-// Statement Execution API in `statement`, its SQL MCP server in the
-// arguments of a JSON-RPC tools/call. An http lane stops at the request line,
-// so its statement is `POST /api/2.0/sql/statements`, and an operation or
-// table rule matches nothing there: a DROP passes a lane configured to
-// refuse it (ENG-777).
-//
-// This file is the HTTP seam only: which requests carry SQL (their route),
-// whose bodies are kept, and how the SQL becomes statements of this lane.
-// Reading the SQL out of the JSON is the jsonsql package, which knows no
-// protocol, so another protocol that carries JSON can reuse it.
+// A request-line check alone cannot see SQL inside a JSON body.
 //
 // Each SQL string becomes its own statement, placed right after the request
 // it came from. It keeps Protocol HTTP, so a denial is answered with this
@@ -171,6 +161,8 @@ func (r *sqlReader) extract(d *inspect.HTTPDetail, rt sqlRoute) ([]inspect.State
 	out := make([]inspect.Statement, len(found))
 	for i, s := range found {
 		out[i] = r.statement(s, rt, i+1)
+		// The SQL joins its request's caller trace; HTTP stays nil.
+		out[i].TraceParent, out[i].TraceState = d.TraceParent, d.TraceState
 	}
 	return out, nil
 }

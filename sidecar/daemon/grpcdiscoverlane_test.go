@@ -73,18 +73,28 @@ func TestADiscoveringLaneRefusesUntilTheSchemaLoadsThenServes(t *testing.T) {
 	}
 }
 
-// A fail-open lane forwards while discovery fails, and marks what it audits
-// so the trail says why no message was captured.
-func TestAFailOpenDiscoveringLaneForwardsWithMethodLevelAuditOnly(t *testing.T) {
-	upstreamAddr, upstreamCalls, stopUpstream := startDiscoverTestUpstream(t)
+// A fail-open lane forwards while discovery fails. With capture_payload it
+// judges each request message by field number under "@raw", marked
+// grpc.rendering: raw, so a rule on a value still denies it. Every
+// statement carries grpc.schema: unavailable, so the trail says why the
+// message has no field names.
+func TestAFailOpenDiscoveringLaneJudgesRequestsUnderRawBeforeItsSchema(t *testing.T) {
+	upstreamAddr, received, stopUpstream := startCountingRawTestUpstream(t, marshalGRPCTestMessage("s", "response"))
 	defer stopUpstream()
 
 	sink := newGRPCTestMemorySink()
-	server := buildDiscoverTestServer(t, upstreamAddr,
+	pol := &grpcTestRecordingPolicy{needle: "DROP TABLE"}
+	built := buildGRPCTestServer(t, "discover-test", upstreamAddr,
 		&GRPCCodecConfig{Discover: &GRPCDiscoverConfig{From: "reflection", FailOpen: true}, CapturePayload: true},
-		sink, func(context.Context) ([]byte, error) {
-			return nil, errors.New("reflection is not enabled")
-		})
+		pol, nil, sink)
+	server, ok := built.(*discoveringGRPCServer)
+	if !ok {
+		t.Fatalf("a lane with grpc.discover built %T", built)
+	}
+	server.fetch = func(context.Context) ([]byte, error) {
+		return nil, errors.New("reflection is not enabled")
+	}
+	server.retry = 5 * time.Millisecond
 	addr, stopLane := startGRPCTestServer(t, server)
 	defer stopLane()
 
@@ -93,8 +103,15 @@ func TestAFailOpenDiscoveringLaneForwardsWithMethodLevelAuditOnly(t *testing.T) 
 	if status != "0" {
 		t.Fatalf("grpc-status = %s, want the upstream's 0", status)
 	}
-	if n := upstreamCalls.Load(); n != 1 {
-		t.Fatalf("upstream calls = %d, want 1", n)
+	if !strings.Contains(received(), "request") {
+		t.Fatal("the allowed message did not reach the upstream")
+	}
+	req := pol.requestMessage(t)
+	if want := `{"@raw":{"1":"c","2":"request"}}`; req.HTTP.Body != want {
+		t.Fatalf("policy read %q, want %q", req.HTTP.Body, want)
+	}
+	if got := req.Metadata[inspect.MetadataGRPCRendering]; got != "raw" {
+		t.Fatalf("grpc.rendering = %q, want raw", got)
 	}
 	select {
 	case <-sink.ended:
@@ -102,20 +119,21 @@ func TestAFailOpenDiscoveringLaneForwardsWithMethodLevelAuditOnly(t *testing.T) 
 		t.Fatal("session end was not audited")
 	}
 	events := sink.snapshot()
-	if hasDiscoverTestMessage(events) {
-		t.Fatal("a lane without a schema captured a message")
+	if !hasDiscoverTestMessage(events) {
+		t.Fatal("the request message left no statement")
 	}
-	var marked int
 	for _, e := range events {
-		if e.Kind == audit.KindStatement {
-			if e.Metadata[metadataGRPCSchema] != "unavailable" {
-				t.Fatalf("statement %q is not marked schema-unavailable", e.Statement)
-			}
-			marked++
+		if e.Kind == audit.KindStatement && e.Metadata[metadataGRPCSchema] != "unavailable" {
+			t.Fatalf("statement %q is not marked schema-unavailable", e.Statement)
 		}
 	}
-	if marked == 0 {
-		t.Fatal("no statement was audited")
+
+	status, _ = callGRPCTestLaneMethod(t, addr, "/test.v1.Echo/Say", marshalGRPCTestMessage("DROP TABLE orders", "x"))
+	if status != "7" {
+		t.Fatalf("grpc-status = %s, want PERMISSION_DENIED", status)
+	}
+	if got := received(); strings.Contains(got, "DROP TABLE") {
+		t.Fatalf("the upstream received the denied message: %q", got)
 	}
 }
 

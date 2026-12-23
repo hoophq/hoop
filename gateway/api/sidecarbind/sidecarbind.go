@@ -90,9 +90,8 @@ func Refuse(c *gin.Context, orgID string, req Request) bool {
 		}
 		return true
 	}
-	// AI rule options (ENG-662) are checked bound or not: the license does not
-	// depend on where the rule runs. A library name resolves against the
-	// organization's library, or the rule_library of each target.
+	// Licensing applies even to unbound rules. Resolve names against the
+	// organization library or each target’s rule_library.
 	if req.Kind == services.SidecarRuleAnalyzer &&
 		answerValidation(c, services.ValidateAnalyzerAIRules(models.DB, orgID, req.Name, req.EffectiveSpec(), targets)) {
 		return true

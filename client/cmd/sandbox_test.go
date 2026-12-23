@@ -523,6 +523,10 @@ func TestRenderLocalGatewayTOML(t *testing.T) {
 	if !strings.Contains(hostTOML, `supervisor_network_mode = "host"`) || !strings.Contains(hostTOML, `grpc_endpoint = "https://127.0.0.1:17672"`) {
 		t.Fatalf("unexpected host-mode TOML:\n%s", hostTOML)
 	}
+	// OpenShell 0.1.11 cannot restart a sandbox whose token expired during an outage.
+	if strings.Contains(hostTOML, "ttl_secs") {
+		t.Fatalf("sandbox tokens must have no lifetime:\n%s", hostTOML)
+	}
 	desktopTOML := renderLocalGatewayTOML(paths, localDockerEnv{SocketPath: "/Users/dev/.docker/run/docker.sock", DockerDesktop: true})
 	if !strings.Contains(desktopTOML, `supervisor_network_mode = "bridge"`) || !strings.Contains(desktopTOML, `grpc_endpoint = "https://host.docker.internal:17672"`) {
 		t.Fatalf("unexpected Docker Desktop TOML:\n%s", desktopTOML)

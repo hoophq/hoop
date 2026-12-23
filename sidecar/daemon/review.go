@@ -69,7 +69,7 @@ const maxReviewResponse = 1 << 20
 //
 // routed lists the levels whose approver sets routing. Only their filings
 // send the principal, so the plane can keep the requester out of the people
-// it notifies (ENG-663).
+// it notifies.
 type planReviewer struct {
 	cp       *controlPlane
 	listener string
@@ -303,7 +303,7 @@ type reviewFiling struct {
 //
 // ctx carries the lane's filing budget: the longer of the analyzer timeout
 // and analyzer.DefaultReviewTimeout, since the plane can run AI routing
-// before it answers (ENG-663). The HTTP client's backstop is filingTimeout:
+// before it answers. The HTTP client's backstop is filingTimeout:
 // never shorter than that budget, and reviewFilingTimeout with no deadline.
 //
 // Every failure returns an error, and the caller denies on one. There is no

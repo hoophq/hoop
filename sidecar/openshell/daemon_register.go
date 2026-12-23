@@ -99,11 +99,7 @@ func daemonProfileStore(ctx context.Context, cfg *daemon.OpenShellConfig, deps d
 		if err := checkFileConfigLimits(fc, deps.MaxGuardrailRules, deps.MaxMaskRules); err != nil {
 			return nil, err
 		}
-		// Inline profiles travel in the sidecar's config: a served one runs
-		// as the release before ENG-1239 did and warns; one in a config file
-		// is held to the check. They are built once: the openshell block is
-		// in the reload baseline, so a document that changes them, a
-		// handover included, is restart-required and keeps these.
+		// Inline profiles change only on restart.
 		if deps.Served {
 			return NewServedProfileStore(fc, deps.Logger)
 		}
@@ -120,12 +116,7 @@ func daemonProfileStore(ctx context.Context, cfg *daemon.OpenShellConfig, deps d
 		if err := checkFileConfigLimits(fc, deps.MaxGuardrailRules, deps.MaxMaskRules); err != nil {
 			return nil, err
 		}
-		// The rule is who named the file: while the running document is
-		// one the plane served, the file loads as the release before
-		// ENG-1239 did and warns once per file content; while it is a
-		// config file's, the file is held to the check. The store follows
-		// the reloader's commits (WatchServed), between loads, and keeps
-		// the running profiles until its next load.
+		// A handover changes validation on the next file load, not the running profiles.
 		store, err := NewDocumentYAMLProfileStore(cfg.ProfilesFile, deps.WatchServed, deps.Logger)
 		if err == nil {
 			store.StartWatching(ctx, 5*time.Second)

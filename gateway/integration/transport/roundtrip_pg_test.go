@@ -21,10 +21,7 @@ import (
 // TestPGProtocolRoundTrip is the end-to-end protocol round-trip: a real agent
 // controller connects over the transport, a client opens a session and runs
 // `SELECT 1` through the agent's transparent PostgreSQL proxy to a real
-// database, and the row comes back over the same wire. It exercises the full
-// interceptor chain (sessionuuid → auth → tracing → accessrequest), the plugin
-// chain (PluginExecOnReceive), bidirectional packet streaming, and one
-// protocol round-trip — the DEP-39 acceptance path.
+// database, and the row comes back over the same wire.
 func TestPGProtocolRoundTrip(t *testing.T) {
 	for _, c := range transports() {
 		t.Run(c.Name(), func(t *testing.T) {

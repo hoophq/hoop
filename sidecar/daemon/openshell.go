@@ -80,11 +80,7 @@ type OpenShellDeps struct {
 	MaxMaskRules      int
 	OnReady           func()
 	Logger            *slog.Logger
-	// Served reports whether the document running when the engine starts
-	// is one the control plane served (Config.served), as against a config
-	// file. Inline profiles a served document names compile as the release
-	// before ENG-1239 did, and warn; they are built once, because a change
-	// to the openshell block is restart-required.
+	// Served selects warnings instead of errors for unreachable patterns in stored profiles.
 	Served bool
 	// WatchServed subscribes set to that answer for the profiles_file: it
 	// calls set with the current answer before it returns, and again at the

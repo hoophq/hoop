@@ -22,8 +22,7 @@ import (
 // When off, the agent leaves request headers untouched.
 const httpProxyClientAuthorizationFlag = "experimental.httpproxy_client_authorization"
 
-// httpProxyHostPortFlag makes libhoop keep a non-default upstream port in Host
-// (DEP-258). When off, the agent keeps the legacy Host without the port.
+// httpProxyHostPortFlag preserves non-default upstream ports in Host.
 const httpProxyHostPortFlag = "experimental.httpproxy_host_port"
 
 // httpProxyResponseChunkSize bounds the size of each gRPC packet emitted for an

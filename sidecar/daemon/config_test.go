@@ -758,12 +758,6 @@ func TestSpannerSQLRulesWithCaptureAreValid(t *testing.T) {
 	}
 }
 
-// ── the deprecation window ────────────────────────────────────────────────
-//
-// Every test below feeds a pre-ADR-0011 config. They exist because the
-// promise is that a deployed config keeps working, and a promise nothing
-// checks is a promise until the first upgrade.
-
 func TestDeprecatedPolicyBlockStillLoads(t *testing.T) {
 	p := writeConfig(t, `{
       "listeners": [{
@@ -780,7 +774,7 @@ func TestDeprecatedPolicyBlockStillLoads(t *testing.T) {
 
 	cfg, err := LoadConfig(p)
 	if err != nil {
-		t.Fatalf("a pre-0011 config was refused: %v", err)
+		t.Fatalf("legacy policy config was refused: %v", err)
 	}
 	if cfg.Policy != nil {
 		t.Error("normalize left the deprecated policy block populated")

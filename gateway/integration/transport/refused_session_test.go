@@ -17,11 +17,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// POST /sessions writes the session as open, then its clientexec dials Connect
-// with that id. When the stream is refused before the plugins run, nothing
-// else closes the row (ENG-611). The refusal closes it, and only that one:
-// any other client picks its own session-id, and a session that streamed
-// ends on its own.
+// POST /sessions opens a row before Connect. A refusal before plugins run
+// must close only that row, never a session ID supplied by another client.
 func TestRefusedExecClosesItsOpenSession(t *testing.T) {
 	c := transports()[0] // gateway-side gate; wire-agnostic, gRPC suffices
 	token := adminToken(t)

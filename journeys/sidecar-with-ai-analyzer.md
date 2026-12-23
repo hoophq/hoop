@@ -15,12 +15,12 @@ input we remove is a step where a trial can stop.
 Fastest today, through the CLI:
 
 1. `hoop start sidecar`. The wizard turns the analyzer on, on the model Hoop
-   hosts, with no key (DES-244). It writes the lane's analyzer block. Not for
+   hosts, with no key. It writes the lane's analyzer block. Not for
    every protocol: an MCP lane refuses an analyzer, and gRPC and Spanner start
    with it off, because they need descriptors that no default can name.
 2. The sidecar connects to the control plane and checks in.
 3. Optional: AI Analyzer > Create new rule > Sidecar. Type a name, select the
-   listener, Save. The defaults below are ready (DES-269).
+   listener, Save. The defaults are below.
 
 Through the web: Sidecars > Create (Kubernetes, Docker or CLI), wait for the
 check-in, then step 3. CLI > "On my computer" runs the wizard above, which
@@ -31,26 +31,26 @@ section, so step 3 cannot bind yet on them.
 
 ### Who classifies
 
-| Setting | Default | Why | Source |
-|---|---|---|---|
-| Sidecar analyzer, CLI wizard | On, Hoop-hosted model (`qwen3-4b`). Off for MCP, gRPC and Spanner lanes | The first verdict needs no LLM account or key. A key file the admin already has wins. | DES-244 |
-| Sidecar analyzer, no provider set | Hoop model without an Enterprise license; refuses to start with one | Security: Enterprise customers control where statement text goes and do not send it to Hoop by default. A lapsed Enterprise license must not start sending text to Hoop. | `sidecar/daemon/analyzer.go`, confirmed by the design owner (DES-269) |
-| Gateway provider, none saved | Hoop-hosted model | "Do not ask the user to select what can be selected by default." Session analysis and approval routing work with no setup. | DES-269, design owner |
-| Agents (HTTP, Kubernetes, MCP) | Not analyzed with the Hoop model | Released agents cannot sign requests to it. A provider an agent cannot use would fail open, so the gateway sends none and logs why. | DES-269 |
+| Setting | Default | Why |
+|---|---|---|
+| Sidecar analyzer, CLI wizard | On, Hoop-hosted model (`qwen3-4b`). Off for MCP, gRPC and Spanner lanes | The first verdict needs no LLM account or key. A key file the admin already has wins. |
+| Sidecar analyzer, no provider set | Hoop model without an Enterprise license; refuses to start with one | Security: Enterprise customers control where statement text goes and do not send it to Hoop by default. A lapsed Enterprise license must not start sending text to Hoop. |
+| Gateway provider, none saved | Hoop-hosted model | "Do not ask the user to select what can be selected by default." Session analysis and approval routing work with no setup. |
+| Agents (HTTP, Kubernetes, MCP) | Not analyzed with the Hoop model | Released agents cannot sign requests to it. A provider an agent cannot use would fail open, so the gateway sends none and logs why. |
 
 ### What a new sidecar rule does
 
-| Setting | Default | Why | Source |
-|---|---|---|---|
-| Low risk | Allow | The AI rated the statement low risk. A hold adds friction for the user and no safety. | DES-269 |
-| Medium risk | Hand off to an AI agent: allow, warn, block or hold | An agent with the statement in context decides, and nobody is paged. Hold stays possible for unclear cases. | DES-269 |
-| Medium hold approver | AI agent | A second AI agent checks the request and rejects it when in doubt. It keeps people out of the medium loop. | DES-269, design owner |
-| High risk | Hold for a person | Human in the loop for statements that can break production. This is the ticket's requirement. | DES-269 |
-| High approvers | Selected by AI from every group | No group list to maintain before the first save. | DES-269 |
-| High notification | Slack, in a channel and by direct message | The approver sees the request where they work. Slack setup is on the same card, so it does not block the save. | DES-269 |
-| Model refusal | High | The model gave no verdict for a statement it would not read, so the statement takes the high action, and OPA receives it on a `defer` level. Where `fail_open` would deny, an `allow` or `warn` high level blocks it, a `defer` level needs an explicit Rego allow, and a held level asks a person. | ENG-1412 |
-| Denial message | "Refused by risk analysis" | A clear, fixed text. No period: on a hold the sidecar appends ": <reason>". Empty shows the AI's title for each statement it judged; a verdict reused for other values shows "refused by risk analysis". | DES-269, design owner |
-| Risk prompt | Shown before Risk evaluation, editable, empty saved | The admin reads what the AI uses before they change it. An edit adds to the default; text equal to the default saves as empty, so the rule follows later default changes. | DES-269 |
+| Setting | Default | Why |
+|---|---|---|
+| Low risk | Allow | The AI rated the statement low risk. A hold adds friction for the user and no safety. |
+| Medium risk | Hand off to an AI agent: allow, warn, block or hold | An agent with the statement in context decides, and nobody is paged. Hold stays possible for unclear cases. |
+| Medium hold approver | AI agent | A second AI agent checks the request and rejects it when in doubt. It keeps people out of the medium loop. |
+| High risk | Hold for a person | A person reviews statements that can break production. |
+| High approvers | Selected by AI from every group | No group list to maintain before the first save. |
+| High notification | Slack, in a channel and by direct message | The approver sees the request where they work. Slack setup is on the same card, so it does not block the save. |
+| Model refusal | High | A refusal takes the high action. Where `fail_open` would deny, `allow` or `warn` blocks it, `defer` requires an explicit Rego allow from OPA, and a hold asks a person. |
+| Denial message | "Refused by risk analysis" | A clear, fixed text. No period: on a hold the sidecar appends ": <reason>". Empty shows the AI's title for each statement it judged; a verdict reused for other values shows "refused by risk analysis". |
+| Risk prompt | Shown before Risk evaluation, editable, empty saved | The admin reads what the AI uses before they change it. An edit adds to the default; text equal to the default saves as empty, so the rule follows later default changes. |
 
 ## Must stay true
 
@@ -68,19 +68,14 @@ section, so step 3 cannot bind yet on them.
 
 - Statement and session text goes to Hoop by default. The opt out is to select
   another provider. We chose a working first verdict over asking first.
-- Agent HTTP, Kubernetes and MCP connections are not analyzed on the default
-  until agents can sign.
+- Agent HTTP, Kubernetes and MCP connections cannot use the default model.
 
 ## Gaps and open questions
 
-- **Enterprise license (decided).** An Enterprise license must not default to
-  the Hoop model: Enterprise customers control where text goes. The sidecar
-  does this. The gateway default (DES-269) does not check the license yet:
-  an Enterprise org with no saved provider gets the Hoop model. Fix in a
-  later PR.
+- **Enterprise licenses.** The sidecar requires an explicit provider. The
+  gateway uses the Hoop model even for an Enterprise org with no saved provider.
 - **Two rule defaults.** The CLI wizard writes high block, medium warn, low
-  allow. A rule made in the web writes the table above. Decide which one is the
-  product default.
+  allow. A rule made in the web uses the table above.
 - **Web setup path.** The Kubernetes and Docker samples, and the CLI "On a
   server" file (`webapp_v2/src/pages/Sidecars/Setup/starterConfig.js`), have
   no analyzer section. A rule cannot bind to that sidecar ("No analyzer
@@ -88,7 +83,6 @@ section, so step 3 cannot bind yet on them.
   writes one.
 - **Compliance packs.** Pack analyzer rules (for example HIPAA Ready) use the
   Hoop model when no provider is saved. The pack picker does not say so.
-- **Agents.** The Hoop model for agent analysis needs an agent capability.
 
 ## Where it lives in code
 

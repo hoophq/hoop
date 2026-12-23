@@ -46,8 +46,7 @@ test('the seed holds every kind the harness needs', () => {
   }
 })
 
-// The kinds ENG-900 lists, one session each, but the batch: its 25
-// rows are a day older (/sessions/filtered?batch_id=seed-batch-1 shows them).
+// The 25 batch rows are a day older. See /sessions/filtered?batch_id=seed-batch-1.
 const TICKET_KINDS = [
   'exec-bash-ok', 'exec-bash-exit-1', 'exec-bash-stderr', 'exec-pg-table', 'exec-pg-error', 'connect-pty',
   'connect-ssh', 'connect-pg-wire', 'connect-http', 'review-pending', 'review-approved', 'review-rejected',
@@ -55,7 +54,7 @@ const TICKET_KINDS = [
   'workflow-short-3', 'exec-guardrail-block', 'seed-sc-full',
 ]
 
-test('the first page of /sessions holds every kind the ticket lists but the batch', () => {
+test('the first /sessions page shows all 20 examples before the batch', () => {
   // The list sorts by created_at, newest first, 20 rows a page. A sidecar
   // session starts at its session_start event.
   const starts = SIDECAR_EVENTS.filter((e) => e.event.kind === 'session_start')

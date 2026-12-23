@@ -1,22 +1,7 @@
 package inspect
 
-// The gRPC vocabulary beyond the Protocol constant.
-//
-// GRPC itself is defined in libhoop's types package beside the other
-// protocols. wiretypes.go gives the same shared Protocol type and stable wire
-// value a local name. It is the one protocol constant with no registry decoder
-// behind it, and that is deliberate (ADR-0013): the
-// bytes-in/statements-out Codec shape
-// cannot deny a multi-read message, cannot deny one stream of a multiplexed
-// connection, and cannot mask a protocol whose length prefixes nest. A gRPC
-// lane terminates HTTP/2 in-process instead and enters the gate at statement
-// granularity. Reusable descriptor, framing, masking, and status mechanics
-// live in libhoop/v2/codec/grpc, but there is no decoder for the registry to
-// hand out.
-//
-// Consequence: inspect.New(GRPC) returns ErrUnsupportedProtocol, on purpose.
-// The HTTP/2 endpoint lives in libhoop/v2/codec/grpc; daemon injects the
-// sidecar's statement, policy, audit, and masking callbacks.
+// gRPC terminates HTTP/2 outside the codec registry. A byte-stream decoder
+// cannot deny one multiplexed stream or rewrite nested message lengths.
 
 // Metadata keys a gRPC statement carries. They are the policy surface for
 // facts that have no field on Statement or HTTPDetail: OPA reads them from
@@ -61,6 +46,14 @@ const (
 	// MetadataGRPCMessageIndex is the 1-based ordinal of a per-message
 	// statement within its RPC. Present only when payload capture is on.
 	MetadataGRPCMessageIndex = "grpc.message_index"
+
+	// MetadataGRPCRendering says how the lane rendered a per-message
+	// statement's body: "schema" (protojson; fields outside the schema
+	// close it under "@unknown") or "raw" (by field number: a raw lane, or
+	// the "@raw" form of a message the schema could not render). The lane
+	// sets it, never the client: a Struct request carries any JSON keys,
+	// "@raw" included. Present only when payload capture is on.
+	MetadataGRPCRendering = "grpc.rendering"
 )
 
 // grpcStatusNames maps the 17 canonical gRPC status codes to their

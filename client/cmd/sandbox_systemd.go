@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ import (
 // with lingering on, so they start at boot without a login and that account
 // manages them without root.
 const (
+	sandboxUnitFrontDoor  = "hoop-sandbox-frontdoor"
 	sandboxUnitMiddleware = "hoop-sandbox-middleware"
 	sandboxUnitGateway    = "hoop-sandbox-gateway"
 	sandboxUnitSidecar    = "hoop-sandbox-sidecar"
@@ -45,7 +47,7 @@ func systemdQuote(s string) string {
 	return strconv.Quote(strings.ReplaceAll(s, "%", "%%"))
 }
 
-func renderSandboxServiceUnit(description, exe string, args []string, after []string, logFile string, oneshot bool) string {
+func renderSandboxServiceUnit(description, exe string, args []string, after []string, logFile string, once bool) string {
 	var b strings.Builder
 	b.WriteString("# Written by `hoop sandbox host init`. Changes are overwritten.\n[Unit]\n")
 	fmt.Fprintf(&b, "Description=%s\n", description)
@@ -57,8 +59,9 @@ func renderSandboxServiceUnit(description, exe string, args []string, after []st
 	for _, a := range args {
 		cmdline = append(cmdline, systemdQuote(a))
 	}
-	if oneshot {
-		b.WriteString("Type=oneshot\n")
+	if once {
+		// Not Type=oneshot: the boot would wait until the command ends.
+		b.WriteString("Type=exec\n")
 	} else {
 		b.WriteString("Restart=always\nRestartSec=3\n")
 	}
@@ -73,6 +76,11 @@ func sandboxHostUnits(paths localSandboxPaths, cfg sandboxHostConfig, exe string
 	svc := func(u string) string { return u + ".service" }
 	units := []sandboxHostUnit{
 		{
+			Name:   sandboxUnitFrontDoor,
+			Text:   renderSandboxServiceUnit("Hoop sandbox host: developer endpoint", exe, []string{"sandbox", "host", "run", "frontdoor"}, nil, filepath.Join(paths.LogsDir, "frontdoor.log"), false),
+			Inputs: []string{paths.ServerCert, paths.ServerKey, paths.CACert, paths.ClientCert, paths.ClientKey, sandboxHostOIDCKeyPath(paths)},
+		},
+		{
 			Name:   sandboxUnitMiddleware,
 			Text:   renderSandboxServiceUnit("Hoop sandbox host: hoop-guard middleware", exe, []string{"sandbox", "host", "run", "middleware"}, nil, paths.MiddlewareLog, false),
 			Inputs: []string{paths.ServerCert, paths.ServerKey, paths.JWTPublicKey, paths.MiddlewareCfg},
@@ -80,12 +88,12 @@ func sandboxHostUnits(paths localSandboxPaths, cfg sandboxHostConfig, exe string
 		{
 			Name: sandboxUnitGateway,
 			Text: renderSandboxServiceUnit("Hoop sandbox host: OpenShell gateway", exe, []string{"sandbox", "host", "run", "gateway"},
-				[]string{svc(sandboxUnitMiddleware)}, paths.GatewayLog, false),
+				[]string{svc(sandboxUnitFrontDoor), svc(sandboxUnitMiddleware)}, paths.GatewayLog, false),
 			Inputs: []string{paths.GatewayTOML, paths.ServerCert, paths.ServerKey, paths.CACert, paths.JWTSigningKey, paths.JWTPublicKey, paths.JWTKid},
 		},
 		{
 			Name: sandboxUnitResume,
-			Text: renderSandboxServiceUnit("Hoop sandbox host: restart sandboxes after a reboot", exe, []string{"sandbox", "host", "resume"},
+			Text: renderSandboxServiceUnit("Hoop sandbox host: recover sandboxes after a restart", exe, []string{"sandbox", "host", "resume"},
 				[]string{svc(sandboxUnitGateway)}, filepath.Join(paths.LogsDir, "resume.log"), true),
 		},
 	}
@@ -104,7 +112,7 @@ func sandboxHostUnits(paths localSandboxPaths, cfg sandboxHostConfig, exe string
 }
 
 func sandboxHostUnitNames(withSidecar bool) []string {
-	names := []string{sandboxUnitMiddleware, sandboxUnitGateway, sandboxUnitResume}
+	names := []string{sandboxUnitFrontDoor, sandboxUnitMiddleware, sandboxUnitGateway, sandboxUnitResume}
 	if withSidecar {
 		names = append(names, sandboxUnitSidecar)
 	}
@@ -241,7 +249,13 @@ func installSandboxHostUnits(ctx context.Context, paths localSandboxPaths, units
 			return restarted, fmt.Errorf("enable %s: %w: %s", svc, err, out)
 		}
 		if u.Name == sandboxUnitResume {
-			continue // it runs at boot only
+			// It runs at boot, and after a gateway restart that may follow a long stop.
+			if slices.Contains(restarted, sandboxUnitGateway) {
+				if out, err := systemctlUser(ctx, "restart", svc); err != nil {
+					return restarted, fmt.Errorf("start %s: %w: %s", svc, err, out)
+				}
+			}
+			continue
 		}
 		fp := u.fingerprint(exeStamp)
 		active, _ := systemctlUser(ctx, "is-active", svc)
@@ -270,6 +284,9 @@ func waitSandboxHostReady(ctx context.Context, paths localSandboxPaths, listener
 		log  string
 		ok   func(context.Context) bool
 	}{
+		{"front door", filepath.Join(paths.LogsDir, "frontdoor.log"), func(context.Context) bool {
+			return sandboxTCPOpen(fmt.Sprintf("127.0.0.1:%d", sandboxHostIssuerPort)) && sandboxTCPOpen(fmt.Sprintf("127.0.0.1:%d", sandboxLocalGatewayPort))
+		}},
 		{"hoop-guard middleware", paths.MiddlewareLog, localMiddlewareHealthy},
 		{"OpenShell gateway", paths.GatewayLog, func(ctx context.Context) bool { return localGatewayHealthy(ctx, sandboxHostGatewayName) }},
 	}

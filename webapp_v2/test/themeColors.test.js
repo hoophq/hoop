@@ -4,7 +4,7 @@ import postcss from 'postcss'
 import { describe, expect, it } from 'vitest'
 
 // A page takes its colors from the theme: it picks a component, a variant or a
-// role token, never a shade or a literal (CLJS_PATTERNS.md, ENG-994). Colors
+// role token, never a shade or a literal (CLJS_PATTERNS.md). Colors
 // live in src/components/* and src/theme.js only. A one-off effect may name a
 // color when a comment says `theme-exception:`: the comment before its CSS
 // rule, or a JS comment on or up to two lines above the line. The comment must

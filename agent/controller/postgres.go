@@ -17,24 +17,19 @@ import (
 // definitions that a catalog query reads from system tables.
 const postgresFastMaskingFlag = "experimental.postgres_fast_masking"
 
-// postgresMaskedTypedPlaceholderFlag lets libhoop send a masked cell of a
-// non-text column as a fixed value of the column type, and as NULL only when
-// the type has none, so clients that parse values by type can read it
-// (ENG-1233).
+// postgresMaskedTypedPlaceholderFlag substitutes a value of the column
+// type so typed clients can parse it. Unsupported types still use NULL.
 const postgresMaskedTypedPlaceholderFlag = "experimental.postgres_masked_typed_placeholder"
 
-// postgresConnectionCheckFlag makes Postgres end a statement once its psql
-// client is gone, at any depth under the session process (ENG-1366).
+// postgresConnectionCheckFlag ends statements when psql disconnects.
 const postgresConnectionCheckFlag = "experimental.postgres_connection_check"
 
 // postgresConnectionCheckOption makes the server poll the client socket every
 // second while a statement runs. PostgreSQL 13 and older refuse it at connect.
 const postgresConnectionCheckOption = "-c client_connection_check_interval=1000"
 
-// setPostgresConnectionCheck appends postgresConnectionCheckOption to the
-// session's PGOPTIONS when the flag is on. A kill closes the psql socket, and
-// the server then ends the statement, which the SIGINT path of ENG-1143 does
-// not reach when psql runs under bash or in the interactive console.
+// SIGINT may not reach psql under bash or in the interactive console.
+// The server can still detect the closed socket.
 func (a *Agent) setPostgresConnectionCheck(connType pb.ConnectionType, envVars map[string]any) {
 	if envVars == nil || (connType != pb.ConnectionTypePostgres && connType != pb.ConnectionTypeCommandLine) {
 		return

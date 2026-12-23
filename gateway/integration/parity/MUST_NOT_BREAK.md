@@ -1,11 +1,11 @@
 # Must not break
 
-The daily parity suite (`make test-parity`, workflow `parity-daily.yml`, ENG-529)
+The daily parity suite (`make test-parity`, workflow `parity-daily.yml`)
 checks each row below against the real `hoop` binary over HTTP. The Friday gate
 is green when every `must` passes and no row is pending.
 
 - `must`: a failure fails the run.
-- `pending ENG-xxx`: not delivered yet; reported, does not fail the run. When it
+- `pending <ticket>`: reported, but does not fail the run. When it
   passes, the report says `pass-pending`: drop the marker in the check.
 - `—`: does not apply to that run.
 

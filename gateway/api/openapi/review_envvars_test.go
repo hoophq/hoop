@@ -6,8 +6,7 @@ import (
 	"testing"
 )
 
-// The env vars of a review (private.reviews.input_env_vars) can hold runbook
-// secrets. No review or session API type may expose them (ENG-1033).
+// Review input_env_vars can contain runbook secrets.
 func TestReviewAndSessionTypesDoNotExposeEnvVars(t *testing.T) {
 	for _, typ := range []reflect.Type{
 		reflect.TypeOf(Review{}),

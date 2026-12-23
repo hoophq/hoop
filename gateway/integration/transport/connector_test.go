@@ -17,19 +17,6 @@ import (
 // the gateway — the unary PreConnect/HealthCheck RPCs and the two bidirectional
 // Connect stream variants (agent-origin and client-origin) — without leaking
 // the concrete wire type.
-//
-// gRPC is the only implementation today (grpcConnector). When the WebSocket
-// transport lands (DEP-40/41) it implements this same interface and is added
-// to transports(), so every scenario runs against both wires unchanged. This
-// is what makes the suite a behavioral-parity baseline rather than a
-// gRPC-specific test.
-//
-// The seam is defined over pb.ClientTransport — the same packet-stream
-// abstraction the agent controller already consumes — so it is "wire-agnostic
-// over the Packet protocol", not protocol-neutral. That is exactly the contract
-// the WebSocket transport must satisfy anyway (it has to implement
-// pb.ClientTransport to plug into the controller), so reusing it here is
-// deliberate, not a leak.
 type Connector interface {
 	// Name identifies the wire, used as the subtest name.
 	Name() string

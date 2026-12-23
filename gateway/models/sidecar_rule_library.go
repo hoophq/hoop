@@ -7,9 +7,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// LibraryRule is one rule of the organization's guardrail or data masking
-// library that carries a sidecar block, bound to a listener or not. An
-// analyzer risk level names these rules for the AI to apply (ENG-662).
+// LibraryRule exposes a guardrail or masking rule to analyzer risk levels
+// even if the rule is not bound to a listener.
 type LibraryRule struct {
 	Name string
 	Spec json.RawMessage `gorm:"column:sidecar_spec"`

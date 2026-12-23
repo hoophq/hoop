@@ -53,7 +53,7 @@ func (ProtocolDenyWriter) Deny(proto inspect.Protocol, dir inspect.Direction, ms
 	case inspect.GRPC:
 		// Deliberately no frame. A gRPC denial is a trailers-only
 		// response with grpc-status and the operator's message, written
-		// by the lane that terminates HTTP/2 (ADR-0013); this relay
+		// by the lane that terminates HTTP/2; this relay
 		// never carries a grpc lane, and a frame injected into a
 		// multiplexed HTTP/2 connection mid-stream would corrupt it.
 		return nil
@@ -61,7 +61,7 @@ func (ProtocolDenyWriter) Deny(proto inspect.Protocol, dir inspect.Direction, ms
 		// Deliberately no frame either, and for a stronger reason: an
 		// ssh lane is not relayed at all. The endpoint terminates the
 		// handshake itself and refuses through libhoop, which writes the
-		// operator's message on the channel it owns (ADR-0015). Bytes
+		// operator's message on the channel it owns. Bytes
 		// injected into an SSH transport would land inside an encrypted,
 		// MAC'd record stream and break the connection rather than
 		// explain anything.

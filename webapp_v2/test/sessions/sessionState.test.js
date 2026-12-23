@@ -65,7 +65,7 @@ describe('insights by tab (NB19)', () => {
   })
 })
 
-describe('created by (ENG-1147)', () => {
+describe('created by', () => {
   it('reads the name, and the email of a sidecar session without one', () => {
     expect(createdBy({ user_name: 'Jane Doe', user: 'jane@demo.local' })).toBe('Jane Doe')
     expect(createdBy({ user_name: '', user: 'dev@demo.local' })).toBe('dev@demo.local')

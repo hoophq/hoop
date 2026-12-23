@@ -94,12 +94,15 @@ to run an embedded Hoop Sidecar for database, API, and OpenShell inspection.`,
 	sandbox.AddCommand(run)
 	sandbox.AddCommand(newSandboxListCmd())
 	sandbox.AddCommand(newSandboxStopCmd())
+	sandbox.AddCommand(newSandboxSetupCmd())
 	sandbox.AddCommand(newSandboxSSHConfigCmd())
 	sandbox.AddCommand(newSandboxSSHProxyCmd())
 	sandbox.AddCommand(newSandboxDeleteCmd())
 	sandbox.AddCommand(newSandboxLocalCmd())
 	sandbox.AddCommand(newSandboxHostCmd())
 	sandbox.AddCommand(newSandboxEnrollCmd())
+	sandbox.AddCommand(newSandboxLoginCmd())
+	sandbox.AddCommand(newSandboxLogoutCmd())
 	rootCmd.AddCommand(sandbox)
 }
 
@@ -192,20 +195,56 @@ func newSandboxClient(name string) (*openshell.Client, error) {
 	}
 	if cfg.AuthMode == openshellgateway.AuthModeMTLS {
 		dir := filepath.Join(cfg.Dir, "mtls")
-		return openshell.NewClient(openshell.Config{
+		config := openshell.Config{
 			Address: cfg.Endpoint,
 			TLS: &openshell.TLSConfig{
 				CAFile: filepath.Join(dir, "ca.crt"), CertFile: filepath.Join(dir, "tls.crt"), KeyFile: filepath.Join(dir, "tls.key"),
 			},
-		})
+		}
+		// The host gateway knows identities from tokens only; host commands
+		// mint admin tokens with the host key.
+		if name == sandboxHostGatewayName {
+			if config.Auth, err = newSandboxHostAdminAuth(sandboxHostTokenTTL); err != nil {
+				return nil, err
+			}
+		}
+		iap, err := loadSandboxIAPTarget(cfg.Dir)
+		if err != nil {
+			return nil, err
+		}
+		if iap != nil {
+			if config.Address, err = sandboxIAPEndpoint(name, iap); err != nil {
+				return nil, err
+			}
+		}
+		config.Address = sandboxDialAddress(config.Address)
+		return openshell.NewClient(config)
 	}
 	return openshellgateway.NewClient(name)
+}
+
+// sandboxDialAddress keeps gRPC from asking DNS for a service config of
+// localhost, the address of each tunnel: some DNS servers answer only after
+// seconds, and each command would wait. TLS still checks the name.
+func sandboxDialAddress(endpoint string) string {
+	if host, ok := strings.CutPrefix(endpoint, "https://localhost:"); ok {
+		return "passthrough:///localhost:" + host
+	}
+	return endpoint
 }
 
 func checkSandboxGateway(ctx context.Context, client *openshell.Client) error {
 	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	info, err := client.Health().GetGatewayInfo(checkCtx)
+	if openshell.IsPermissionDenied(err) {
+		// A developer on a shared host may not read gateway info; the host
+		// admin's `hoop sandbox host init` checked it. Confirm the identity.
+		if _, err := client.Health().GetCurrentUser(checkCtx); err != nil {
+			return sandboxCommandError(ctx, "check the OpenShell gateway", err)
+		}
+		return nil
+	}
 	if err != nil {
 		return sandboxCommandError(ctx, "check the OpenShell gateway", err)
 	}
@@ -260,6 +299,9 @@ func resolveSandboxProviders(agent sandboxAgentSpec, profile sandboxLaunchProfil
 		raw = []string{single}
 	}
 	if len(raw) == 0 {
+		if profile.User != "" {
+			return nil, fmt.Errorf("sign in first: hoop sandbox login %s", agent.ID)
+		}
 		return nil, fmt.Errorf("set provider or providers in %s", path)
 	}
 	if len(raw) > agent.MaxProviders {

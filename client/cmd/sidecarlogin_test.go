@@ -274,9 +274,8 @@ func TestSidecarNameFromHost(t *testing.T) {
 	}
 }
 
-// ENG-1153: Setup retries a plane that answers 5xx for up to five minutes.
-// While the CLI waits for a plane's config it holds SIGINT and SIGTERM
-// itself, so a stop must end that retry through the context, at once.
+// The CLI handles stop signals itself, so context cancellation must
+// interrupt the five-minute retry window for control plane 5xx responses.
 func TestWaitForPlaneConfigStopsDuringTheBootRetry(t *testing.T) {
 	t.Setenv(daemon.ControlPlaneURLEnv, "")
 	t.Setenv(daemon.SidecarTokenEnv, "")

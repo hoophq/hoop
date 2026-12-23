@@ -443,6 +443,8 @@ func ownStrings(a *arena, ev *audit.Event) {
 	h := ev.HTTP
 	if a.copying {
 		c := *h
+		// Telemetry only (json:"-"): the store keeps no caller trace headers.
+		c.TraceParent, c.TraceState = "", ""
 		h, ev.HTTP = &c, &c
 	}
 	setStr(a, &h.Method)

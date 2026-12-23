@@ -64,7 +64,7 @@ func usergroupsListHandler(ctx context.Context, _ *mcp.CallToolRequest, _ usergr
 	}
 	// Same union as GET /users/groups, or an agent cannot see a group that only
 	// exists as an access_control permission and calls usergroups_create on a
-	// name that already grants access (EVL-217).
+	// name that already grants access.
 	pluginGroups, err := models.ListAccessControlGroupNames(models.DB, sc.GetOrgID())
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed listing user groups: %w", err)

@@ -14,7 +14,7 @@
 #   grpc-descriptors  an init service that copies the FileDescriptorSet the
 #                     image compiled from ledger.proto into a volume the
 #                     sidecar (and grpcurl) mount; a gRPC lane cannot
-#                     capture or mask payloads without one (ADR-0013)
+#                     capture or mask payloads without one
 #   envoy :8444       TLS + ALPN h2 + the same OPA fat gate, forwarding to
 #                     the sidecar's grpc lane over h2c
 #   host  :18443      the sidecar's grpc lane published directly -- the

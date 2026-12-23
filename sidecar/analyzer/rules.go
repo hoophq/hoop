@@ -15,12 +15,6 @@ import (
 	"github.com/hoophq/hoop/sidecar/policy"
 )
 
-// This file is ENG-662: per risk level, the AI may apply existing Guardrails
-// and Data Masking rules to the statement it rated, and may create new ones.
-// Every rule it picks applies to this statement only. A guardrail runs
-// against the statement and denies on a match; a mask applies to the
-// response of this statement, through policy.EvalContext.MaskResponse.
-
 // RuleMode says which rules the AI may use at one risk level.
 type RuleMode string
 

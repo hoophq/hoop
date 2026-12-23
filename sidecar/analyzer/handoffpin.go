@@ -48,8 +48,7 @@ type handoffPin struct {
 	reason   string
 	filedAt  time.Time
 
-	// rules is the AI rule outcome the filing applied (ENG-662). A pinned
-	// resend applies it again, failed outcome included, without asking.
+	// Pinned retries reuse even a failed rule outcome.
 	rules ruleOutcome
 }
 

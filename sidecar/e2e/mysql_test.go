@@ -674,10 +674,6 @@ func TestCompressedSessionsAreRefused(t *testing.T) {
 	}
 }
 
-// A client's hoop_review_mode connection attribute, sent the way a real
-// driver sends it, reaches every statement of the connection. The analyzer
-// reads it from there (ADR-0021); the audit record is where this suite can
-// see it without a control plane. A connection without it records nothing.
 func TestReviewModeConnectionAttributeReachesTheStatement(t *testing.T) {
 	up := startMySQL(t)
 	s := startSidecar(t, up, maskingConfig)

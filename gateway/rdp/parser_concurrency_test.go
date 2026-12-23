@@ -9,16 +9,8 @@ import (
 	"github.com/hoophq/hoop/gateway/rdp/parser"
 )
 
-// TestParserInstancesAreIsolatedAcrossConcurrentSessions is the DEP-47
-// regression test. The WASM parser keeps per-instance mutable state (parsed
-// bitmaps, the allocator's heap and Fast-Path fragment reassembly); the session
-// recorder used to share ONE global instance across every concurrent RDP
-// session, so interleaved sessions corrupted each other's state — leading to
-// out-of-bounds reads and intermittent gateway crashes.
-//
-// This test runs many concurrent "sessions", each with its own parser
-// instance, interleaving complete and fragmented Fast-Path bitmap PDUs, and
-// verifies every session decodes exactly its own bitmaps. Run with -race.
+// WASM instances hold mutable bitmap, heap and fragment state. Sharing
+// one across sessions can corrupt the heap and crash the gateway.
 func TestParserInstancesAreIsolatedAcrossConcurrentSessions(t *testing.T) {
 	const sessions = 8
 	const rounds = 25

@@ -3,10 +3,12 @@ package openshell_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -197,6 +199,23 @@ func TestHoopOpenShellEndToEnd(t *testing.T) {
 
 	if !strings.Contains(auditBuf.String(), `"kind":"masked"`) {
 		t.Fatalf("expected Hoop audit masked record, got:\n%s", auditBuf.String())
+	}
+	// The sandbox host tells a model request from other calls by these rows.
+	var paths []string
+	for _, line := range strings.Split(strings.TrimSpace(auditBuf.String()), "\n") {
+		var ev struct {
+			Kind     string            `json:"kind"`
+			Metadata map[string]string `json:"metadata"`
+		}
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.Kind == "session_end" {
+			paths = append(paths, ev.Metadata["http.path"])
+		}
+	}
+	if want := []string{"/admin/users/42", "/v1/messages"}; !slices.Equal(paths, want) {
+		t.Fatalf("session_end paths = %q, want %q", paths, want)
 	}
 }
 

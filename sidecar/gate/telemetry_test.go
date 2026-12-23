@@ -29,7 +29,7 @@ type laneLog struct {
 
 type stmtKey struct{}
 
-func (l *laneLog) BeginExchange(ctx context.Context, _ telemetry.ExchangeKind, _ ...telemetry.Attr) (context.Context, telemetry.EndExchange) {
+func (l *laneLog) BeginExchange(ctx context.Context, _ telemetry.ExchangeKind, _ telemetry.TraceContext, _ ...telemetry.Attr) (context.Context, telemetry.EndExchange) {
 	return ctx, func(error) {}
 }
 

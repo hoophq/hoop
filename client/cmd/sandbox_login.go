@@ -33,30 +33,42 @@ const claudeLoginWidth = 500
 // pasted. Output is hidden then, so a second prompt would hang unseen.
 const claudeLoginExchangeTimeout = 90 * time.Second
 
-// runSandboxClaudeLogin runs `claude setup-token` in the sandbox image with
-// Docker on this machine and returns the token it prints. The person sees the
-// sign-in link and pastes the code back; after the code, hoop shows no more
-// output, so the token is never drawn on their terminal or kept in its
-// scrollback.
+// runSandboxClaudeLogin runs `claude setup-token` and returns the token it
+// prints: in the sandbox image with Docker on this machine, or, with no
+// image, the claude installed here. The person sees the sign-in link and
+// pastes the code back; after the code, hoop shows no more output, so the
+// token is never drawn on their terminal or kept in its scrollback.
 func runSandboxClaudeLogin(ctx context.Context, image string, stdin io.Reader, out io.Writer) (string, error) {
 	in, ok := stdin.(*os.File)
 	if !ok || !term.IsTerminal(int(in.Fd())) {
 		return "", errors.New("the Claude account sign-in needs a terminal")
 	}
+	var c *exec.Cmd
+	stopLogin := func() {}
 	if strings.TrimSpace(image) == "" {
-		return "", errors.New("the Claude account sign-in needs --image")
+		claude, err := exec.LookPath("claude")
+		if err != nil {
+			return "", errors.New("the Claude account sign-in runs `claude setup-token`, and claude is not on PATH. Install Claude Code, or use --auth oauth with a token from `claude setup-token`")
+		}
+		fmt.Fprintf(out, "Claude account sign-in.\nOpen the link below in any browser, sign in, then paste the code here.\n\n")
+		c = exec.CommandContext(ctx, claude, "setup-token")
+		stopLogin = func() {
+			if c.Process != nil {
+				_ = c.Process.Kill()
+			}
+		}
+	} else {
+		docker, err := exec.LookPath("docker")
+		if err != nil {
+			return "", errors.New("the Claude account sign-in runs the sandbox image with Docker, and docker is not on PATH")
+		}
+		fmt.Fprintf(out, "Claude account sign-in, in %s.\nOpen the link below in any browser, sign in, then paste the code here.\n\n", image)
+		name := "hoop-claude-login-" + strconv.Itoa(os.Getpid())
+		c = exec.CommandContext(ctx, docker, "run", "--rm", "-it", "--name", name, image, "claude", "setup-token")
+		// Killing the docker client leaves the container running; remove it.
+		stopLogin = func() { _ = exec.Command(docker, "rm", "-f", name).Run() }
+		defer stopLogin()
 	}
-	docker, err := exec.LookPath("docker")
-	if err != nil {
-		return "", errors.New("the Claude account sign-in runs the sandbox image with Docker, and docker is not on PATH")
-	}
-
-	fmt.Fprintf(out, "Claude account sign-in, in %s.\nOpen the link below in any browser, sign in, then paste the code here.\n\n", image)
-
-	name := "hoop-claude-login-" + strconv.Itoa(os.Getpid())
-	c := exec.CommandContext(ctx, docker, "run", "--rm", "-it", "--name", name, image, "claude", "setup-token")
-	// Killing the docker client leaves the container running; remove it.
-	defer func() { _ = exec.Command(docker, "rm", "-f", name).Run() }()
 
 	fd := int(in.Fd())
 	rows := 40
@@ -65,7 +77,7 @@ func runSandboxClaudeLogin(ctx context.Context, image string, stdin io.Reader, o
 	}
 	ptmx, err := pty.StartWithSize(c, &pty.Winsize{Rows: uint16(rows), Cols: claudeLoginWidth})
 	if err != nil {
-		return "", fmt.Errorf("start docker: %w", err)
+		return "", fmt.Errorf("start %s: %w", c.Path, err)
 	}
 	defer ptmx.Close()
 
@@ -83,7 +95,7 @@ func runSandboxClaudeLogin(ctx context.Context, image string, stdin io.Reader, o
 			n, err := in.Read(buf)
 			if n > 0 {
 				if f.input(buf[:n]) {
-					time.AfterFunc(claudeLoginExchangeTimeout, func() { _ = exec.Command(docker, "rm", "-f", name).Run() })
+					time.AfterFunc(claudeLoginExchangeTimeout, stopLogin)
 				}
 				if _, werr := ptmx.Write(buf[:n]); werr != nil {
 					return

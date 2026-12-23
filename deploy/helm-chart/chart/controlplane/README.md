@@ -4,7 +4,6 @@ Deploys the **hoop control plane**: the gateway, for an install that runs
 sidecars and no agents. `hoop start control-plane` starts the same binary as
 `hoop start gateway`; the one difference is that `PLUGIN_AUDIT_PATH` defaults
 to a temporary directory, because this chart mounts no session volume.
-(ADR-0024, the control-plane mode, is superseded.)
 
 With `securityContext.readOnlyRootFilesystem: true` that directory is not
 writable. The gateway logs a warning, waits 10 seconds and starts; sessions

@@ -42,7 +42,7 @@ func (a *Agent) processTCPWriteServer(pkt *pb.Packet) {
 	}
 	// The raw TCP relay copies bytes verbatim and has no guardrail
 	// evaluation path; refuse guarded sessions instead of running them
-	// unguarded (DEP-48). Checked only when establishing the relay
+	// unguarded. Checked only when establishing the relay
 	// connection to keep the per-packet write path cheap.
 	if err := libhoop.CheckGuardRailEnforcement(string(connParams.GuardRailRules), "tcp"); err != nil {
 		log.With("sid", sessionID).Warn(err)

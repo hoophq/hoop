@@ -1,12 +1,7 @@
 # tunnel/dist/scripts
 
-Install / uninstall scripts shipped inside the release tarball.
-
-These are user-facing wrappers around `hsh-tunneld install` and
-`hsh-tunneld uninstall`. They live here (rather than in `scripts/dev/`)
-because they are *shipped artifacts*: RD-227 copies them into the
-combined `hsh-{linux,...}.tar.gz` archive that the `hoophq/hsh` GitHub
-Release publishes.
+The [hsh release](https://github.com/hoophq/hsh/releases) bundles the CLI,
+the privileged daemon and these scripts. The daemon handles service setup.
 
 ## Files
 
@@ -15,7 +10,7 @@ Release publishes.
 | `install.sh`   | Locates the sibling `hsh-tunneld`, self-elevates with `sudo`, runs `hsh-tunneld install`, prints next-steps. POSIX `/bin/sh` (works on dash/busybox). |
 | `uninstall.sh` | Same shape, runs `hsh-tunneld uninstall`. Looks at `/usr/local/bin/hsh-tunneld` first so it works after the tarball directory is gone. |
 
-## Tarball layout (the contract RD-227 implements)
+## Tarball layout
 
 ```
 hsh-linux-x64/
@@ -31,39 +26,25 @@ The scripts use `$(dirname "$0")` to locate `hsh-tunneld`, so the layout
 above is the minimum — additional files in the same directory are
 ignored.
 
-## Why not put the install logic in shell
-
-Every step the scripts perform is delegated to `hsh-tunneld install`
-(or `uninstall`). The Go binary already knows how to:
-
-- write the systemd unit
-- create the `hsh` group
-- copy itself into `/usr/local/bin`
-- enable + start the service
-
-Replicating that in shell would mean two implementations to maintain
-and two places where bugs hide. The scripts add only the things shell
-is good at: locating siblings via `dirname "$0"`, re-execing under
-sudo, and printing colourful next-steps.
-
 ## Local test recipe
 
-The same Ubuntu+systemd container we use for RD-217 covers this
-ticket too. Build a linux/amd64 daemon, drop it next to the script,
-bind-mount into the container, run `./install.sh`:
+Use a disposable Linux host. The test needs a privileged Ubuntu container
+with systemd as PID 1 and write access to the host cgroup mount. With that
+image tagged `hsh-systemd-smoke:24.04`, run from the repo root:
 
-```
-go build -o /tmp/tarball/hsh-tunneld ./tunnel/cmd/hsh-tunneld
+```bash
+mkdir -p /tmp/tarball
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /tmp/tarball/hsh-tunneld ./tunnel/cmd/hsh-tunneld
 cp tunnel/dist/scripts/{install,uninstall}.sh /tmp/tarball/
 chmod +x /tmp/tarball/{install,uninstall}.sh
 docker run --rm --privileged --cgroupns=host \
   --tmpfs /run --tmpfs /run/lock \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
   -v /tmp/tarball:/opt/tarball:ro \
-  hsh-systemd-smoke:24.04 \
-  bash -c "cd /opt/tarball && ./install.sh"
+  -v "$PWD/tunnel/dist/scripts/test:/opt/test:ro" \
+  --name hsh-install-test -d hsh-systemd-smoke:24.04
+docker exec hsh-install-test bash /opt/test/run-smoke.sh
+docker stop hsh-install-test
 ```
 
-For an end-to-end run that exercises install + status + uninstall in
-one shot, the runtime smoke at `tunnel/dist/scripts/test/run-smoke.sh`
-script does the full cycle inside the container.
+[run-smoke.sh](test/run-smoke.sh) checks install, status and uninstall.

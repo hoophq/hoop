@@ -23,9 +23,7 @@ func buildReadyLane(t *testing.T, listen string) *server {
 	return built.(*server)
 }
 
-// ENG-1116: /readyz judges the MCP lane by Ready, which covers the bind and
-// the close. Addr keeps the bound address after Close, so it cannot say the
-// lane still serves.
+// Addr retains the bound address after Close, so it cannot indicate readiness.
 func TestReadyFollowsTheBindAndTheClose(t *testing.T) {
 	s := buildReadyLane(t, "127.0.0.1:0")
 	if s.Ready() || s.Addr() != nil {

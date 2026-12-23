@@ -65,10 +65,6 @@ func denyWritesAndUnknown(t *testing.T) *policy.Rules {
 	return r
 }
 
-// A rule naming `unknown` refuses the client statements the classifier
-// cannot read and nothing else. Every HTTP response on the relay is unknown
-// too (it carries no verb), and on main the rule refused them all: the
-// SELECT below came back 403 (ENG-893).
 func TestHTTPUnknownRuleJudgesRequestsNotResponses(t *testing.T) {
 	up := newRouteUpstream(t, map[string][]byte{
 		"/api/2.0/sql/statements": jsonResponse([]byte(`{"result":{"data_array":[["1"]]}}`), ""),
@@ -172,10 +168,7 @@ func TestHTTPSQLNonCanonicalPathIsJudged(t *testing.T) {
 	}
 }
 
-// Masking on an http.sql lane, pinned in the shapes ENG-777 tested against a
-// real workspace: a Statement Execution API result and its next chunk (T2),
-// gzip on the chunk as Databricks sends it, and an MCP tool result as JSON
-// and as an event stream, in both content and structuredContent (T3).
+// Databricks compresses result chunks and can stream MCP results as events.
 func TestHTTPSQLLaneMasksDatabricksResults(t *testing.T) {
 	var gz bytes.Buffer
 	zw := gzip.NewWriter(&gz)

@@ -113,8 +113,16 @@ type sandboxStackSpec struct {
 	// Profiles pins the middleware's profiles file: "" is the built-in
 	// default. nil leaves the choice to HOOP_OPENSHELL_CONFIG.
 	Profiles *string
-	// Hosted is the shared host: systemd user units run the processes.
+	// Hosted is the shared host: systemd runs the processes, the gateway
+	// listens on loopback in OIDC mode, and the front door faces developers.
 	Hosted bool
+}
+
+func (s sandboxStackSpec) gatewayPort() int {
+	if s.Hosted {
+		return sandboxHostGatewayPort
+	}
+	return sandboxLocalGatewayPort
 }
 
 var localSandboxStack = sandboxStackSpec{GatewayName: sandboxLocalGatewayName, Dir: "local", BindAddress: "127.0.0.1"}
@@ -684,6 +692,11 @@ func marshalECPrivateKeyPEM(key *ecdsa.PrivateKey) ([]byte, error) {
 	return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), nil
 }
 
+// renderLocalGatewayTOML leaves gateway_jwt.ttl_secs out, so a sandbox token
+// has no expiry. OpenShell 0.1.11 allows one hour at most and cannot renew an
+// expired token, so a host that is off or asleep for longer loses its running
+// sandboxes. A token still ends when its sandbox stops, starts or is deleted,
+// and works only on the gateway's loopback port.
 func renderLocalGatewayTOML(paths localSandboxPaths, docker localDockerEnv) string {
 	netMode := "host"
 	mwEndpoint := fmt.Sprintf("https://127.0.0.1:%d", sandboxLocalMiddlewarePort)
@@ -703,7 +716,6 @@ signing_key_path = %q
 public_key_path = %q
 kid_path = %q
 gateway_id = %q
-ttl_secs = 3600
 
 [openshell.drivers.docker]
 socket_path = %q
@@ -737,9 +749,9 @@ func ensureLocalOpenShellClientBundle(paths localSandboxPaths) (bool, error) {
 	}
 	meta := map[string]any{
 		"name":             paths.Stack.GatewayName,
-		"gateway_endpoint": fmt.Sprintf("https://127.0.0.1:%d", sandboxLocalGatewayPort),
+		"gateway_endpoint": fmt.Sprintf("https://127.0.0.1:%d", paths.Stack.gatewayPort()),
 		"is_remote":        false,
-		"gateway_port":     sandboxLocalGatewayPort,
+		"gateway_port":     paths.Stack.gatewayPort(),
 		"auth_mode":        "mtls",
 	}
 	metaRaw, err := json.MarshalIndent(meta, "", "  ")
@@ -824,6 +836,13 @@ func prepareSandboxStack(ctx context.Context, out io.Writer, stack sandboxStackS
 		return paths, ch, err
 	}
 	ch.PKI = ch.PKI || sansChanged
+	if stack.Hosted {
+		keyChanged, err := ensureSandboxHostOIDCKey(paths)
+		if err != nil {
+			return paths, ch, err
+		}
+		ch.PKI = ch.PKI || keyChanged
+	}
 	if ch.TOML, err = writeFileAtomicIfChanged(paths.GatewayTOML, []byte(renderLocalGatewayTOML(paths, dockerEnv)), 0o600); err != nil {
 		return paths, ch, err
 	}
@@ -1015,22 +1034,25 @@ func startLocalGatewayProcess(ctx context.Context, paths localSandboxPaths) erro
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
-	return fmt.Errorf("timed out waiting for local OpenShell gateway on 127.0.0.1:%d (see %s):\n%s", sandboxLocalGatewayPort, paths.GatewayLog, tailLogFile(paths.GatewayLog, 12))
+	return fmt.Errorf("timed out waiting for local OpenShell gateway on 127.0.0.1:%d (see %s):\n%s", paths.Stack.gatewayPort(), paths.GatewayLog, tailLogFile(paths.GatewayLog, 12))
 }
 
 // sandboxGatewayArgs are the openshell-gateway flags of a stack.
 func sandboxGatewayArgs(paths localSandboxPaths) []string {
-	return []string{
+	args := []string{
 		"--config", paths.GatewayTOML,
 		"--name", paths.Stack.GatewayName,
 		"--bind-address", paths.Stack.BindAddress,
-		"--port", strconv.Itoa(sandboxLocalGatewayPort),
+		"--port", strconv.Itoa(paths.Stack.gatewayPort()),
 		"--db-url", "sqlite://" + filepath.Join(paths.StateDir, "gateway.db") + "?mode=rwc",
 		"--tls-cert", paths.ServerCert,
 		"--tls-key", paths.ServerKey,
 		"--tls-client-ca", paths.CACert,
-		"--enable-mtls-auth", "true",
 	}
+	if paths.Stack.Hosted {
+		return append(args, sandboxHostOIDCGatewayArgs(paths)...)
+	}
+	return append(args, "--enable-mtls-auth", "true")
 }
 
 func sandboxGatewayEnv(stateHome string) []string {

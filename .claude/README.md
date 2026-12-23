@@ -10,7 +10,7 @@ behaves the same way in this repo. Change it via PR like any code.
 | `settings.json` | Pre-approved permissions (build/test/lint/git/gh read), `CGO_ENABLED=1`, deny rules for secrets, hooks |
 | `hooks/gofmt.sh` | Auto-`gofmt` on every Go file Claude edits — deterministic, not a prose instruction |
 | `skills/shape/` | `/shape` — an idea or a Linear project becomes vertical tickets with a `Definition of done` |
-| `skills/build-ticket/` | `/build-ticket EVL-86` — one ticket to a draft PR: code, tests, QA loop, evidence |
+| `skills/build-ticket/` | `/build-ticket <ID>`: one ticket to a draft PR: code, tests, QA loop, evidence |
 | `agents/qa.md` | `qa` — independent QA; judges the branch against the ticket only, never edits |
 | `skills/evidence/` | `/evidence` — the same flow on `origin/main` and the branch, as before/after images |
 | `skills/gcp-marketplace-publish/` | `/gcp-marketplace-publish` — a release of the sidecar to the GCP Marketplace listing, on demand |
@@ -38,13 +38,13 @@ the same checkout.
 
 ```bash
 # new session on a ticket (creates .claude/worktrees/<name> on its own branch)
-claude --worktree evl-86
+claude --worktree <ticket-id>
 
 # see all your running sessions (fleet view)
 claude agents
 ```
 
-Or with plain git: `git worktree add .worktrees/evl-86 -b <branchName>` then
+Or with plain git: `git worktree add .worktrees/<ticket-id> -b <branchName>` then
 run `claude` inside it.
 
 ### hoop-specific worktree notes

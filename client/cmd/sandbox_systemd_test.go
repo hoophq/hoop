@@ -23,18 +23,18 @@ func TestSandboxHostUnits(t *testing.T) {
 		return n
 	}
 	units := sandboxHostUnits(paths, sandboxHostConfig{}, exe)
-	if got := strings.Join(names(units), ","); got != "hoop-sandbox-middleware,hoop-sandbox-gateway,hoop-sandbox-resume" {
+	if got := strings.Join(names(units), ","); got != "hoop-sandbox-frontdoor,hoop-sandbox-middleware,hoop-sandbox-gateway,hoop-sandbox-resume" {
 		t.Fatalf("units without sidecar: %s", got)
 	}
 	withSidecar := sandboxHostUnits(paths, sandboxHostConfig{SidecarConfig: "/etc/hoop sandbox/sidecar.yaml"}, exe)
-	if len(withSidecar) != 4 || withSidecar[3].Name != sandboxUnitSidecar {
+	if len(withSidecar) != 5 || withSidecar[4].Name != sandboxUnitSidecar {
 		t.Fatalf("units with sidecar: %v", names(withSidecar))
 	}
 
-	gw := units[1].Text
+	gw := units[2].Text
 	for _, want := range []string{
 		"ExecStart=/usr/local/bin/hoop sandbox host run gateway\n",
-		"After=hoop-sandbox-middleware.service\n",
+		"After=hoop-sandbox-frontdoor.service hoop-sandbox-middleware.service\n",
 		"Restart=always\n",
 		"WantedBy=default.target\n",
 	} {
@@ -42,15 +42,15 @@ func TestSandboxHostUnits(t *testing.T) {
 			t.Errorf("gateway unit misses %q:\n%s", want, gw)
 		}
 	}
-	resume := units[2].Text
-	if !strings.Contains(resume, "Type=oneshot\n") || strings.Contains(resume, "Restart=always") {
+	resume := units[3].Text
+	if !strings.Contains(resume, "Type=exec\n") || strings.Contains(resume, "Restart=always") {
 		t.Errorf("resume unit must run once at boot:\n%s", resume)
 	}
-	if !strings.Contains(withSidecar[3].Text, "EnvironmentFile=-"+filepath.Join(paths.LocalDir, "sidecar.env")+"\n") {
-		t.Errorf("sidecar unit misses its environment file:\n%s", withSidecar[3].Text)
+	if !strings.Contains(withSidecar[4].Text, "EnvironmentFile=-"+filepath.Join(paths.LocalDir, "sidecar.env")+"\n") {
+		t.Errorf("sidecar unit misses its environment file:\n%s", withSidecar[4].Text)
 	}
-	if !slices.Contains(withSidecar[3].Inputs, "/etc/hoop sandbox/sidecar.yaml") {
-		t.Errorf("an edited sidecar config must restart the sidecar: inputs %v", withSidecar[3].Inputs)
+	if !slices.Contains(withSidecar[4].Inputs, "/etc/hoop sandbox/sidecar.yaml") {
+		t.Errorf("an edited sidecar config must restart the sidecar: inputs %v", withSidecar[4].Inputs)
 	}
 }
 

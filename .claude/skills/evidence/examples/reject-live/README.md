@@ -1,4 +1,4 @@
-# Live client overlay (ENG-611)
+# Live client overlay
 
 A UI action whose effect lands outside the browser: an approver rejects a
 statement in the web app, and a psql held on the sidecar prints the denial.

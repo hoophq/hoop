@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/log"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/hoophq/hoop/sidecar/audit"
 	"github.com/hoophq/hoop/sidecar/telemetry"
@@ -37,7 +38,12 @@ type eventSink struct {
 func (s *eventSink) Write(ctx context.Context, ev audit.Event) error {
 	ev = s.opts.Apply(ev)
 	// ctx is the caller's: the SDK reads the span in it, which is what
-	// ties the record to the statement span in a trace backend.
+	// ties the record to the statement span in a trace backend. A caller's
+	// unsampled span context stays on ctx to keep child spans off, but the
+	// record must not name a trace that is never exported.
+	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() && !sc.IsSampled() {
+		ctx = trace.ContextWithSpanContext(ctx, trace.SpanContext{})
+	}
 	s.e.logger.Emit(ctx, record(ev))
 	s.e.sent.Add(1)
 	return nil

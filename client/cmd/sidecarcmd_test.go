@@ -118,8 +118,6 @@ func TestATokenAloneGoesToTheHostedPlane(t *testing.T) {
 	}
 }
 
-// A headless free install (ENG-906) sets HOOP_SIDECAR_FREE_STANDALONE: its
-// file runs with no login and no token, as before 1.268.0.
 func TestFreeStandaloneRunsTheFileWithoutALogin(t *testing.T) {
 	plane := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("free standalone called the plane: %s %s", r.Method, r.URL.Path)
