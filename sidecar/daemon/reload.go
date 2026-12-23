@@ -24,7 +24,9 @@ import (
 
 // Existing connections and RPCs keep the Gate they captured at accept time.
 // Endpoint masking options and gRPC descriptors bind at startup, not on reload.
-// The heartbeat and file watcher serialize updates under mu.
+// The heartbeat and file watcher serialize updates under mu. The watcher reads
+// the config file while the file owns the config: with no control plane, or
+// under one whose last answer was load_from_disk.
 
 // fileWatchEvery is how often a standalone process stats its config file.
 // Ten seconds keeps a Kubernetes ConfigMap edit (which the kubelet itself
@@ -222,15 +224,43 @@ type reloader struct {
 	servedMu sync.Mutex
 	served   bool
 	onServed func(bool)
-	// planeOwned reports a control plane owns the running config. The
-	// heartbeat is then the goroutine that owns this struct, and watchFile
-	// touches nothing but this flag.
+	// planeOwned reports a control plane is connected: its heartbeat feeds
+	// this struct, and watchFile reads the config file only while
+	// diskAnswer is set.
 	planeOwned bool
 	// diskMode reports the plane delegated the config to the local file:
 	// a drifted answer re-adopts the file (adoptFile), and an ownership
 	// flip runs the incoming owner's document through applyOwned,
 	// flipping this only when it applied.
 	diskMode bool
+	// diskAnswer is the plane's last answer while it delegates the config
+	// to the file (load_from_disk), nil while the plane serves its own
+	// document. It is the plane's word, not diskMode: a handover whose
+	// first read of the file failed still watches the file, so the fix
+	// applies, and a takeover this process could not absorb yet stops the
+	// watch, because the plane now owns the config. A file edit runs this
+	// answer again (readoptFile), so the file reaches adoptFile with the
+	// license the plane serves now.
+	diskAnswer []byte
+	// adoptedFile is the config file document behind the outcome once
+	// recorded for diskAnswer: the one adoptFile last read, as read (every
+	// key the file writes, the plane's license not stamped in), or nil when
+	// that read found no document. A disk-mode tick that reads the same
+	// document keeps the dedupe (readoptFile), as a standalone tick does for
+	// a file whose document is lastHandled.
+	adoptedFile []byte
+	// fileApplied reports that a disk-mode tick applied a file edit the
+	// heartbeat has not handled yet. Its own answer is then a repeat, which
+	// once calls unchanged; recorded as unchanged, the plane would keep the
+	// refusal or restart it holds from an earlier edit, so that heartbeat
+	// records applied instead (heartbeatAnswer). The plane reads it one
+	// check-in later, as it reads every outcome.
+	fileApplied bool
+	// fileURL and fileLicense are the config file's control_plane_url and
+	// license keys as the boot read them (controlPlane). This process reads
+	// neither after the boot, but a restart does, so a read of the file
+	// that finds either one changed is restart-bound (adoptLoaded).
+	fileURL, fileLicense string
 	// runningFile is the config file document this process runs in disk
 	// mode, as localReport strips it: the boot's, or the one adoptFile last
 	// took on. The heartbeat reports it, never a newer read of the disk, so
@@ -339,20 +369,27 @@ func newReloader(cfg *Config, lanes []lane, servers map[string]ruleSwapper,
 		r.lastHandled = cfg.cp.lastRaw
 		r.diskMode = cfg.cp.diskMode
 		r.runningFile = cfg.cp.fileReport
+		r.fileURL, r.fileLicense = cfg.cp.fileURL, cfg.cp.fileLicense
+		r.noteAnswer(cfg.cp.lastRaw)
 	} else {
 		r.licRaw = cfg.License
 		r.licSource = fileLicenseSource
 	}
-	if !r.planeOwned && r.configPath != "" {
+	if r.readsFile() && r.load != nil {
 		// Seed the compare from the file itself, through the same read the
 		// watcher runs, so the first tick that finds the file untouched is
 		// reloadUnchanged rather than a generation that swapped nothing. A
 		// seed that fails leaves the zero values: the first tick then
 		// applies a document identical to the running one, which keeps
-		// every lane and costs one log line.
+		// every lane and costs one log line. In disk mode the boot ran this
+		// file, so it is what adoptFile would have read.
 		if local, lerr := r.load(r.configPath); lerr == nil {
 			if raw, merr := json.Marshal(local); merr == nil {
-				r.lastHandled = raw
+				if r.planeOwned {
+					r.adoptedFile = raw
+				} else {
+					r.lastHandled = raw
+				}
 			}
 		}
 		if st, serr := os.Stat(r.configPath); serr == nil {
@@ -408,12 +445,59 @@ func (r *reloader) handle(log *slog.Logger, raw []byte) reloadOutcome {
 // managing the license mid-run claims it here, in the same critical section
 // as the document it answered with.
 func (r *reloader) handleAnswer(log *slog.Logger, raw []byte, managed bool) reloadOutcome {
+	out, _ := r.heartbeatAnswer(log, raw, managed)
+	return out
+}
+
+// heartbeatAnswer is handleAnswer with the reason the next handshake carries,
+// read in the same critical section as the outcome. In disk mode the file
+// watcher writes lastReason, runningFile and diskMode too, so the heartbeat
+// reads none of them outside mu: a read after the lock is released could pair
+// this outcome with another read's reason.
+func (r *reloader) heartbeatAnswer(log *slog.Logger, raw []byte, managed bool) (reloadOutcome, string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if managed && !r.licManaged {
 		r.claimLicense(log)
 	}
-	return r.once(log, raw, r.apply)
+	r.noteAnswer(raw)
+	out := r.once(log, raw, r.apply)
+	if out == reloadUnchanged && r.fileApplied {
+		out = reloadApplied
+	}
+	r.fileApplied = false
+	return out, r.lastReason
+}
+
+// noteAnswer records what the plane just answered: the answer itself while it
+// delegates the config to the file, nothing while the plane serves its own
+// document. The next tick reads, or stops reading, the file on that word.
+func (r *reloader) noteAnswer(raw []byte) {
+	if _, ok := delegatesToFile(raw); ok {
+		r.diskAnswer = raw
+		return
+	}
+	r.diskAnswer = nil
+}
+
+// delegatesToFile reports whether a document the plane served hands the
+// config to the local file (load_from_disk), and the license it carries
+// beside the flag. The one place that reads the flag off an answer, so the
+// tick and apply cannot disagree on it.
+func delegatesToFile(raw []byte) (planeLicense string, ok bool) {
+	var doc Config
+	if json.Unmarshal(raw, &doc) != nil || doc.LoadFromDisk == nil || !*doc.LoadFromDisk {
+		return "", false
+	}
+	return doc.License, true
+}
+
+// readsFile reports whether a tick or SIGHUP re-reads the config file: the
+// process runs standalone, or the plane's last answer delegated the config
+// to the file. Under a plane that serves its own document the file is not
+// the owner, and is not read.
+func (r *reloader) readsFile() bool {
+	return r.configPath != "" && (!r.planeOwned || r.diskAnswer != nil)
 }
 
 // once is the dedupe both sources share: a document already handled is
@@ -457,13 +541,15 @@ func (r *reloader) keep(out reloadOutcome, reason string) reloadOutcome {
 	return out
 }
 
-// watchFile is the standalone source: it re-reads the config file when its
-// size or mtime moves, and on SIGHUP, and hands the document to the same
-// pipeline the heartbeat feeds. It is started in every mode so SIGHUP has a
-// reader -- unhandled, the signal's default action kills the process, and
-// "SIGHUP reloads the config" must not be true of one deployment shape and
-// fatal in the other. Under a plane the config is the heartbeat's, and this
-// goroutine only says so.
+// watchFile is the file source: it re-reads the config file when its size or
+// mtime moves, and on SIGHUP, and hands the document to the same pipeline
+// the heartbeat feeds. It is started in every mode so SIGHUP has a reader --
+// unhandled, the signal's default action kills the process, and "SIGHUP
+// reloads the config" must not be true of one deployment shape and fatal in
+// the other. The file is read while it is the owner (readsFile): with no
+// plane, or under a plane whose last answer delegated the config to it.
+// Under a plane that serves its own document the config is the heartbeat's,
+// and this goroutine only says so.
 //
 // It also watches the license file of the source in force (pollLicense), in
 // every mode where the license is local: a renewal dropped onto a mounted
@@ -473,18 +559,20 @@ func (r *reloader) watchFile(ctx context.Context, log *slog.Logger) {
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
 
-	// planeOwned and configPath never change after newReloader. The
-	// license file can: a config edit may point the key at one, but only
-	// in a process that owns its config file, which ticks anyway.
+	// configPath never changes after newReloader; whether the file is the
+	// owner can (the plane hands it over or takes it back), so each tick
+	// asks readsFile. The license file can change too: a config edit may
+	// point the key at one, but only in a process that reads its config
+	// file, which ticks anyway.
 	r.mu.Lock()
-	fileOwned := !r.planeOwned && r.configPath != ""
+	hasFile := r.configPath != ""
 	licWatched := r.licFile != ""
 	r.mu.Unlock()
 
 	// A nil channel never fires, which is how a process with nothing to
 	// watch keeps the loop for SIGHUP and drops the ticker.
 	var tick <-chan time.Time
-	if fileOwned || licWatched {
+	if hasFile || licWatched {
 		every := r.fileEvery
 		if every == 0 {
 			every = fileWatchEvery
@@ -499,9 +587,7 @@ func (r *reloader) watchFile(ctx context.Context, log *slog.Logger) {
 			return
 		case <-tick:
 			r.mu.Lock()
-			if fileOwned {
-				r.pollFile(log)
-			}
+			r.pollFile(log)
 			r.pollLicense(log, false)
 			r.mu.Unlock()
 		case <-hup:
@@ -517,17 +603,16 @@ func (r *reloader) watchFile(ctx context.Context, log *slog.Logger) {
 // edit there can name another license file.
 func (r *reloader) hangup(log *slog.Logger) {
 	switch {
-	case r.planeOwned:
-		log.Info("SIGHUP ignored: the control plane owns the configuration",
-			"hint", "edit the configuration in the control plane; the heartbeat applies it")
-	case r.configPath == "":
-		log.Info("SIGHUP ignored: this process was started without a config file")
-	default:
+	case r.readsFile():
 		log.Info("SIGHUP received; re-reading the config file", "path", r.configPath)
 		// Forced: the dedupe is dropped so the document runs even when
 		// its bytes did not move.
-		r.lastHandled = nil
-		r.filePending = r.reloadFile(log) == reloadRetry || r.startFailed != ""
+		r.filePending = r.rereadFile(log, true) == reloadRetry || r.startFailed != ""
+	case r.planeOwned:
+		log.Info("SIGHUP ignored: the control plane owns the configuration",
+			"hint", "edit the configuration in the control plane; the heartbeat applies it")
+	default:
+		log.Info("SIGHUP ignored: this process was started without a config file")
 	}
 	if path := strings.TrimSpace(r.licenseFile().Value); path != "" {
 		log.Info("SIGHUP received; re-reading the license file", "path", path)
@@ -535,9 +620,79 @@ func (r *reloader) hangup(log *slog.Logger) {
 	}
 }
 
+// rereadFile is one read of the config file the process owns, through the
+// owner's path: reloadFile with no plane, readoptFile under a plane that
+// delegated the config to the file. forced drops the dedupe, so the
+// document runs even when its bytes did not move.
+func (r *reloader) rereadFile(log *slog.Logger, forced bool) reloadOutcome {
+	if r.planeOwned {
+		return r.readoptFile(log, forced)
+	}
+	if forced {
+		r.lastHandled = nil
+	}
+	return r.reloadFile(log)
+}
+
+// readoptFile is a file edit under a plane that delegated the config to the
+// file. The plane's last answer runs again with the dedupe dropped, so the
+// file reaches adoptFile exactly as on a drifted answer: re-read, stamped
+// with the license the plane serves (never the file's key), and swapped or
+// refused by applyOwned. once records the outcome against that answer, so
+// the next heartbeat reports it, and adoptFile moves runningFile, so the
+// next check-in reports the file that now runs.
+//
+// The file is read here first, so a file that does not load keeps the
+// running rules, warns once and is retried next tick, as the standalone tick
+// does: the read may have caught an editor mid-write, and it never reaches
+// once, so the outcome on record still describes what runs.
+//
+// The dedupe is dropped only for a new document or SIGHUP. The same document
+// read again (a touch, a broken file put back, a tick that retries a
+// listener that could not start) keeps lastHandled, so once drops it, or
+// retries it quietly, exactly as it does a standalone file whose document is
+// lastHandled.
+func (r *reloader) readoptFile(log *slog.Logger, forced bool) reloadOutcome {
+	local, err := r.load(r.configPath)
+	if err != nil {
+		if !r.fileBroken {
+			log.Warn("the config file does not load; keeping the running rules",
+				"path", r.configPath, "error", err)
+			r.fileBroken = true
+		}
+		return reloadRetry
+	}
+	r.fileBroken = false
+	doc, err := json.Marshal(local)
+	if err != nil {
+		log.Warn("config compare failed; keeping the running rules", "error", err)
+		return reloadRetry
+	}
+	if forced || !bytes.Equal(doc, r.adoptedFile) {
+		r.lastHandled = nil
+	}
+	// The document read above is the one adopted: a second read could catch
+	// a write the first one missed, and answer for a file this tick did not
+	// compare.
+	out := r.once(log, r.diskAnswer, func(log *slog.Logger, raw []byte) reloadOutcome {
+		lic, _ := delegatesToFile(raw)
+		return r.adoptLoaded(log, local, lic)
+	})
+	switch out {
+	case reloadApplied:
+		r.fileApplied = true
+	case reloadRefused, reloadRestart:
+		r.fileApplied = false
+	}
+	return out
+}
+
 // pollFile is one tick: stat the file, read it when the stat moved or the
-// last read asked to be retried.
+// last read asked to be retried. Nothing while the file is not the owner.
 func (r *reloader) pollFile(log *slog.Logger) {
+	if !r.readsFile() {
+		return
+	}
 	st, err := os.Stat(r.configPath)
 	if err != nil {
 		// A ConfigMap swap is atomic and an editor's rename is too, so a
@@ -554,7 +709,7 @@ func (r *reloader) pollFile(log *slog.Logger) {
 		return
 	}
 	r.fileSize, r.fileMod = st.Size(), st.ModTime()
-	r.filePending = r.reloadFile(log) == reloadRetry || r.startFailed != ""
+	r.filePending = r.rereadFile(log, false) == reloadRetry || r.startFailed != ""
 }
 
 // reloadFile reads the config file and runs it through the reload. A file
@@ -669,12 +824,10 @@ func (r *reloader) ownerLicenseApplies() bool {
 // plane's full document through the same swap-or-restart decision as any
 // owned drift, and the mode flips only on a document that applied.
 func (r *reloader) apply(log *slog.Logger, raw []byte) reloadOutcome {
-	var planeDoc Config
-	on := json.Unmarshal(raw, &planeDoc) == nil &&
-		planeDoc.LoadFromDisk != nil && *planeDoc.LoadFromDisk
+	planeLicense, on := delegatesToFile(raw)
 	switch {
 	case on:
-		return r.adoptFile(log, planeDoc.License)
+		return r.adoptFile(log, planeLicense)
 	case !on && r.diskMode:
 		out := r.applyOwned(log, raw, true)
 		if out == reloadApplied {
@@ -701,23 +854,50 @@ func (r *reloader) adoptFile(log *slog.Logger, planeLicense string) reloadOutcom
 		log.Warn(msg)
 		return r.keep(reloadRestart, msg)
 	}
+	// A file that does not load, writes load_from_disk or declares no
+	// listener gets an answer that names the fix and no restart: while the
+	// plane delegates to the file, watchFile reads it again when it changes
+	// (readoptFile), so the fixed file applies on that read.
 	local, err := r.load(r.configPath)
 	if err != nil {
+		// The outcome on record is now about a file with no document, so
+		// any document the next read finds is new to it.
+		r.adoptedFile = nil
 		const msg = "the control plane says the configuration loads from disk, " +
-			"but the file does not load; fix it and restart to apply it"
+			"but the file does not load; fix it, and the next read of the file applies it"
 		log.Warn(msg, "path", r.configPath, "error", err)
 		return r.keep(reloadRestart, fmt.Sprintf("%s: %v", msg, err))
+	}
+	return r.adoptLoaded(log, local, planeLicense)
+}
+
+// adoptLoaded is adoptFile past the read of the file: readoptFile hands it the
+// document it already read and compared.
+func (r *reloader) adoptLoaded(log *slog.Logger, local *Config, planeLicense string) reloadOutcome {
+	if seen, merr := json.Marshal(local); merr == nil {
+		r.adoptedFile = seen
+	}
+	// The plane's URL and license are fixed for the life of the process, so
+	// a hot reload never reads the file's keys for them. A restart does:
+	// the hoop CLI connects to the plane the key names and runs standalone
+	// once the file holds a license. Applied in place, an edit to either
+	// would log nothing and change what the next start runs.
+	if key := r.restartKeyChanged(local); key != "" {
+		msg := fmt.Sprintf(`the config file changed %q, which this process reads only `+
+			`when it starts; restart to apply it`, key)
+		log.Warn(msg, "path", r.configPath)
+		return r.keep(reloadRestart, msg)
 	}
 	if local.LoadFromDisk != nil {
 		const msg = `the control plane says the configuration loads from disk, ` +
 			`but the file writes "load_from_disk", which only the control plane says; ` +
-			`remove the key and restart to apply it`
+			`remove the key, and the next read of the file applies it`
 		log.Warn(msg, "path", r.configPath)
 		return r.keep(reloadRestart, msg)
 	}
 	if len(local.Listeners) == 0 {
 		const msg = "the control plane says the configuration loads from disk, " +
-			"but the file declares no listeners; restart to apply it"
+			"but the file declares no listeners; add one, and the next read of the file applies it"
 		log.Warn(msg, "path", r.configPath)
 		return r.keep(reloadRestart, msg)
 	}
@@ -744,6 +924,18 @@ func (r *reloader) adoptFile(log *slog.Logger, planeLicense string) reloadOutcom
 		log.Info(LogFileOwnsConfig, "path", r.configPath)
 	}
 	return out
+}
+
+// restartKeyChanged names the first key of the file, control_plane_url or
+// license, that differs from what the boot read, or is empty.
+func (r *reloader) restartKeyChanged(local *Config) string {
+	switch {
+	case local.ControlPlaneURL != r.fileURL:
+		return "control_plane_url"
+	case local.License != r.fileLicense:
+		return "license"
+	}
+	return ""
 }
 
 // LogPlaneOwnsConfig and LogFileOwnsConfig are logged when the control plane

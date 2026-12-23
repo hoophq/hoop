@@ -317,6 +317,12 @@ type controlPlane struct {
 	// cred is presented on every request; see credential for why it is
 	// asked each time rather than read once.
 	cred credential
+	// fileURL and fileLicense are the config file's own control_plane_url
+	// and license keys as the boot read them, before it replaced either.
+	// A restart reads them again, and what it does with them depends on
+	// how the process starts (the hoop CLI picks its plane and its plan
+	// from them), so the reloader holds an edit to either one restart-bound.
+	fileURL, fileLicense string
 	// lastRaw is the startup handshake's document. The reloader seeds its
 	// handled-tracking from it; the heartbeat itself keeps no compare
 	// state.
@@ -509,9 +515,9 @@ func resolveConfigSource(ctx context.Context, local *Config, tokenFlag, planeFla
 			`it is set on the control plane's sidecar configuration, and the file cannot answer for the plane`)
 	}
 
-	fileURL := ""
+	fileURL, fileLicense := "", ""
 	if local != nil {
-		fileURL = local.ControlPlaneURL
+		fileURL, fileLicense = local.ControlPlaneURL, local.License
 	}
 	planeURL, urlSource, err := resolveControlPlaneURL(planeFlag, fileURL)
 	if err != nil {
@@ -581,6 +587,7 @@ func resolveConfigSource(ctx context.Context, local *Config, tokenFlag, planeFla
 		// source (resolveLicenseFor), and SetupWith names it as ignored.
 		local.ControlPlaneURL = planeURL
 		local.cp = &controlPlane{url: planeURL, urlSource: urlSource, cred: cred,
+			fileURL: fileURL, fileLicense: fileLicense,
 			lastRaw: raw, diskMode: true, fileReport: report, license: planeDoc.License, licenseManaged: managed,
 			revision: answer.revision, sessionEvents: answer.sessionEvents}
 		health.planeAnswered(time.Now())
@@ -634,6 +641,7 @@ func resolveConfigSource(ctx context.Context, local *Config, tokenFlag, planeFla
 	// sidecar that reaches its first heartbeat has, by construction, applied
 	// what it reports here.
 	cfg.cp = &controlPlane{url: planeURL, urlSource: urlSource, cred: cred,
+		fileURL: fileURL, fileLicense: fileLicense,
 		lastRaw: raw, imported: outcome == importLanded, importUncertain: outcome == importUncertain,
 		license: planeLicense, licenseManaged: managed,
 		revision: answer.revision, outcome: reloadApplied.String(),
@@ -794,7 +802,12 @@ func controlPlaneHTTPClient() *http.Client {
 // pushes its config file, the same import startup runs. A plane-owned process
 // has no file to push that the plane did not already refuse, so it only logs.
 func (cp *controlPlane) reimport(log *slog.Logger, rl *reloader) (handshakeAnswer, error) {
-	if !rl.diskMode || rl.configPath == "" || rl.load == nil {
+	// diskMode under mu: the file watcher flips it when a read completes a
+	// handover. configPath and load never change after newReloader.
+	rl.mu.Lock()
+	disk := rl.diskMode
+	rl.mu.Unlock()
+	if !disk || rl.configPath == "" || rl.load == nil {
 		return handshakeAnswer{}, fmt.Errorf("%w (at %s)", ErrPlaneHasNoConfig, cp.url)
 	}
 	local, err := rl.load(rl.configPath)
@@ -1041,7 +1054,13 @@ func jittered(every time.Duration) time.Duration {
 // the heartbeat's LocalConfiguration: never a newer read of the disk, which
 // this process may not have applied. A plane-owned process sends nothing: its
 // file is ignored, and the page would read a report as what runs.
+//
+// Read under mu: in disk mode the file watcher applies edits and moves both
+// fields. runningFile is replaced, never written in place, so the slice
+// returned stays what it was.
 func runningFileReport(rl *reloader) json.RawMessage {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
 	if !rl.diskMode {
 		return nil
 	}
@@ -1106,11 +1125,11 @@ func (cp *controlPlane) heartbeat(ctx context.Context, log *slog.Logger, rl *rel
 		if cp.events != nil {
 			cp.events.setEnabled(answer.sessionEvents)
 		}
-		outcome := rl.handleAnswer(log, answer.raw, answer.managed)
+		outcome, reason := rl.heartbeatAnswer(log, answer.raw, answer.managed)
 		cp.outcome = outcome.String()
 		cp.reason = ""
 		if outcome == reloadRefused || outcome == reloadRestart {
-			cp.reason = rl.lastReason
+			cp.reason = reason
 		}
 		// The revision moves only when the document was actually taken on.
 		// reloadUnchanged is the steady state and re-reports what is
