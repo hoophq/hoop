@@ -59,11 +59,13 @@ type Sidecar struct {
 	// sidecar a service account created has none: the column is NULL.
 	KeyHash       string               `gorm:"column:key_hash"`
 	Configuration SidecarConfiguration `gorm:"column:configuration"`
-	// ConfigurationHash names the stored document, computed by the database
-	// on read (md5 of the canonical jsonb text). The handshake uses it to
-	// tell whether the document it served last time is still the one
-	// stored, without encoding the configuration again. Empty on a row a
-	// query did not select it for; a caller treats that as "unknown".
+	// ConfigurationHash names the stored document: md5 of the canonical jsonb
+	// text, a column a trigger writes with every write of the configuration
+	// (migration 000163); computed on read for a row BackfillSidecarListColumns
+	// has not reached. The handshake uses it to tell whether the document it
+	// served last time is still the one stored, without encoding the
+	// configuration again. Empty on a row a query did not select it for; a
+	// caller treats that as "unknown".
 	ConfigurationHash string    `gorm:"column:configuration_hash;->"`
 	CreatedBy         string    `gorm:"column:created_by"`
 	CreatedAt         time.Time `gorm:"column:created_at"`
@@ -114,9 +116,13 @@ type Sidecar struct {
 	ServedListeners pq.StringArray `gorm:"column:served_listeners;type:text[];->"`
 }
 
+// sidecarConfigurationHash reads the stored hash, or computes it for a row
+// written before migration 000163 that the backfill has not reached.
+const sidecarConfigurationHash = `COALESCE(s.configuration_hash, md5(s.configuration::text)) AS configuration_hash`
+
 const sidecarColumns = `
 	s.id, s.org_id, s.name, s.created_by, s.created_at, s.configuration,
-	md5(s.configuration::text) AS configuration_hash,
+	` + sidecarConfigurationHash + `,
 	s.last_seen_at, s.reported_version, s.served_revision, s.applied_revision, s.last_outcome,
 	s.last_error, s.served_revision_at, s.capabilities, s.identity_issuer, s.identity_subject,
 	s.reported_configuration::text AS reported_configuration, s.reported_configuration_at,
@@ -312,6 +318,96 @@ func ListSidecars(db *gorm.DB, orgID string) ([]Sidecar, error) {
 	return items, nil
 }
 
+// SidecarListRow is a sidecar as the summary list reads it: both
+// configuration documents as the summary the database stores with them
+// (private.sidecar_configuration_summary, migration 000163), computed on read
+// for a row the backfill has not reached. No document is decoded, so one row
+// with a key this build does not know cannot fail the fleet. Sidecar holds
+// the columns configState reads; its Configuration holds only LoadFromDisk.
+type SidecarListRow struct {
+	Sidecar
+	ConfigurationSummary string `gorm:"column:configuration_summary"`
+	// Nil when the sidecar reported no config file.
+	ReportedSummary *string `gorm:"column:reported_summary"`
+}
+
+// ListSidecarRows reads every sidecar of orgID for the summary list.
+func ListSidecarRows(db *gorm.DB, orgID string) ([]SidecarListRow, error) {
+	var rows []struct {
+		SidecarListRow
+		LoadFromDisk bool `gorm:"column:load_from_disk"`
+	}
+	err := db.Raw(`
+	SELECT s.id, s.org_id, s.name,
+		sm.configuration_summary::text AS configuration_summary,
+		COALESCE(sm.configuration_summary->'load_from_disk' = 'true'::jsonb, false) AS load_from_disk,
+		s.last_seen_at, s.reported_version, s.served_revision, s.applied_revision, s.last_outcome,
+		s.last_error, s.served_revision_at, s.capabilities,
+		sm.reported_summary::text AS reported_summary
+	FROM private.sidecars s
+	CROSS JOIN LATERAL (SELECT
+		CASE WHEN s.configuration_hash IS NULL
+			THEN private.sidecar_configuration_summary(s.configuration)
+			ELSE s.configuration_summary END AS configuration_summary,
+		CASE WHEN s.configuration_hash IS NULL
+			THEN private.sidecar_configuration_summary(s.reported_configuration)
+			ELSE s.reported_configuration_summary END AS reported_summary) sm
+	WHERE s.org_id = ?
+	ORDER BY s.name`, orgID).
+		Find(&rows).
+		Error
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SidecarListRow, len(rows))
+	for i, r := range rows {
+		out[i] = r.SidecarListRow
+		if r.LoadFromDisk {
+			fromFile := true
+			out[i].Configuration.LoadFromDisk = &fromFile
+		}
+	}
+	return out, nil
+}
+
+// sidecarListBackfillBatch bounds the rows one backfill statement locks, so
+// a sidecar login or token auth waits for a few rows at most.
+const sidecarListBackfillBatch = 100
+
+// BackfillSidecarListColumns fills the list columns of migration 000163 on
+// the rows written before it (configuration_hash IS NULL), in batches of
+// sidecarListBackfillBatch, each its own statement. The trigger keeps the
+// columns of every later write, so a row filled stays filled. It returns the
+// rows it filled. Safe to run on more than one gateway at once.
+func BackfillSidecarListColumns(db *gorm.DB) (int64, error) {
+	var filled int64
+	after := "00000000-0000-0000-0000-000000000000"
+	for {
+		var ids []string
+		err := db.Raw(`
+		SELECT id::text FROM private.sidecars
+		WHERE configuration_hash IS NULL AND id > ?::uuid
+		ORDER BY id LIMIT ?`, after, sidecarListBackfillBatch).
+			Scan(&ids).
+			Error
+		if err != nil || len(ids) == 0 {
+			return filled, err
+		}
+		// The guard skips a row a write filled after the select.
+		res := db.Exec(`
+		UPDATE private.sidecars SET
+			configuration_hash = md5(configuration::text),
+			configuration_summary = private.sidecar_configuration_summary(configuration),
+			reported_configuration_summary = private.sidecar_configuration_summary(reported_configuration)
+		WHERE id IN ? AND configuration_hash IS NULL`, ids)
+		if res.Error != nil {
+			return filled, res.Error
+		}
+		filled += res.RowsAffected
+		after = ids[len(ids)-1]
+	}
+}
+
 // ListSidecarStates does not decode the configuration, so one row with an
 // unknown key cannot fail the fleet; only LoadFromDisk is set.
 func ListSidecarStates(db *gorm.DB, orgID string) ([]Sidecar, error) {
@@ -414,7 +510,7 @@ func GetSidecarByKeyHash(db *gorm.DB, keyHash string) (*Sidecar, error) {
 	var item Sidecar
 	err := db.Raw(`
 	SELECT s.id, s.org_id, s.name, s.created_by, s.created_at, s.configuration,
-		md5(s.configuration::text) AS configuration_hash, s.required_rules, s.served_listeners
+		`+sidecarConfigurationHash+`, s.required_rules, s.served_listeners
 	FROM private.sidecars s
 	WHERE s.key_hash = ?`, keyHash).
 		Scan(&item).

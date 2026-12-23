@@ -10834,7 +10834,7 @@ const docTemplate = `{
         },
         "/sidecars": {
             "get": {
-                "description": "List all sidecars for the organization",
+                "description": "List all sidecars for the organization. With view=summary, each sidecar has only id, name, version, last_seen_at, last_error, config_state, bound_rules, bound_rules_unavailable, configuration and reported_configuration, and the two configurations keep only: load_from_disk; listeners with name, protocol, analyzer (high, medium, low), guardrails and mask; the top-level guardrails, mask and analyzer (provider, use_hoop_llm_provider, model, prompt); and rule_library. A guardrail rule keeps only its name and type, a mask rule and a rule_library entry only their name. Read the full configuration with GET /sidecars/{nameOrID}.",
                 "produces": [
                     "application/json"
                 ],
@@ -10842,14 +10842,31 @@ const docTemplate = `{
                     "Sidecars"
                 ],
                 "summary": "List Sidecars",
+                "parameters": [
+                    {
+                        "enum": [
+                            "summary"
+                        ],
+                        "type": "string",
+                        "description": "summary answers the configurations without rule bodies, addresses or credentials",
+                        "name": "view",
+                        "in": "query"
+                    }
+                ],
                 "responses": {
                     "200": {
-                        "description": "OK",
+                        "description": "Array of sidecars. With view=summary, an array of openapi.SidecarListItem",
                         "schema": {
                             "type": "array",
                             "items": {
                                 "$ref": "#/definitions/openapi.SidecarResponse"
                             }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/openapi.HTTPError"
                         }
                     },
                     "403": {
@@ -22953,6 +22970,45 @@ const docTemplate = `{
                     "description": "Version of the sidecar binary",
                     "type": "string",
                     "example": "1.0.0"
+                }
+            }
+        },
+        "openapi.SidecarListItem": {
+            "type": "object",
+            "properties": {
+                "bound_rules": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/openapi.SidecarRuleBinding"
+                    }
+                },
+                "bound_rules_unavailable": {
+                    "type": "boolean"
+                },
+                "config_state": {
+                    "type": "string"
+                },
+                "configuration": {
+                    "type": "object"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "last_seen_at": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "reported_configuration": {
+                    "description": "Absent for a sidecar that reported no config file.",
+                    "type": "object"
+                },
+                "version": {
+                    "type": "string"
                 }
             }
         },

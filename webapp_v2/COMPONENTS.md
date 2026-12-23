@@ -1371,6 +1371,9 @@ Non-obvious notes only:
   first handshake (`importLocalConfig`), which is the connect journey the wizard
   prints. Once the plane holds listeners that seed is refused with a 409, so the
   first listener written from the UI takes the document over for good.
+  `list()` is `GET /sidecars?view=summary`: a list item holds a summary of each
+  document (listener names and protocols, rule names, the analyzer section), never
+  the stored document. Read it with `get` before a write.
   `update(nameOrId, configuration)` is `PUT /sidecars/:nameOrID`, which **replaces the
   whole document** — there is no per-listener endpoint and no ETag, so authoring is a
   read-modify-write and two admins editing at once means the second write wins

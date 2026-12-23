@@ -457,14 +457,25 @@ func Post(c *gin.Context) {
 // List Sidecars
 //
 //	@Summary		List Sidecars
-//	@Description	List all sidecars for the organization
+//	@Description	List all sidecars for the organization. With view=summary, each sidecar has only id, name, version, last_seen_at, last_error, config_state, bound_rules, bound_rules_unavailable, configuration and reported_configuration, and the two configurations keep only: load_from_disk; listeners with name, protocol, analyzer (high, medium, low), guardrails and mask; the top-level guardrails, mask and analyzer (provider, use_hoop_llm_provider, model, prompt); and rule_library. A guardrail rule keeps only its name and type, a mask rule and a rule_library entry only their name. Read the full configuration with GET /sidecars/{nameOrID}.
 //	@Tags			Sidecars
 //	@Produce		json
-//	@Success		200		{array}		openapi.SidecarResponse
-//	@Failure		403,500	{object}	openapi.HTTPError
+//	@Param			view		query		string	false	"summary answers the configurations without rule bodies, addresses or credentials"	Enums(summary)
+//	@Success		200			{array}		openapi.SidecarListItem	"With view=summary"
+//	@Success		200			{array}		openapi.SidecarResponse	"Array of sidecars. With view=summary, an array of openapi.SidecarListItem"
+//	@Failure		400,403,500	{object}	openapi.HTTPError
 //	@Router			/sidecars [get]
 func List(c *gin.Context) {
 	ctx := storagev2.ParseContext(c)
+	switch view := c.Query("view"); view {
+	case "":
+	case listViewSummary:
+		listSummary(c, ctx.OrgID)
+		return
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"message": fmt.Sprintf("unknown view %q, use summary or no view", view)})
+		return
+	}
 	items, err := models.ListSidecars(models.DB, ctx.OrgID)
 	if err != nil {
 		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed listing sidecars")
@@ -476,6 +487,25 @@ func List(c *gin.Context) {
 		resp := toResponse(item)
 		setBoundRules(&resp, bindings, bindingsRead)
 		result = append(result, resp)
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// listSummary answers GET /sidecars?view=summary.
+func listSummary(c *gin.Context, orgID string) {
+	rows, err := models.ListSidecarRows(models.DB, orgID)
+	if err != nil {
+		httputils.AbortWithErr(c, http.StatusInternalServerError, err, "failed listing sidecars")
+		return
+	}
+	bindings, bindingsRead := bindingsBySidecar(orgID, "")
+	now := time.Now().UTC()
+	result := make([]openapi.SidecarListItem, len(rows))
+	for i, row := range rows {
+		item := toListItem(row, now)
+		item.BoundRules = bindings[item.ID]
+		item.BoundRulesUnavailable = !bindingsRead
+		result[i] = item
 	}
 	c.JSON(http.StatusOK, result)
 }

@@ -552,6 +552,26 @@ type SidecarResponse struct {
 	Capabilities []string `json:"capabilities" readonly:"true" example:"protocol:mcp,rule:mcp_tool" extensions:"x-nullable"`
 }
 
+// SidecarListItem is one sidecar of GET /sidecars?view=summary: the keys of
+// SidecarResponse the fleet pages read, with the same names and meanings, so
+// a page can hold items of both answers in one list. The two configuration
+// documents keep only the keys the pages read; the database projects them
+// (migration 000163 names the keys). Never write one back: it is not the
+// stored document.
+type SidecarListItem struct {
+	ID                    string               `json:"id"`
+	Name                  string               `json:"name"`
+	Configuration         json.RawMessage      `json:"configuration" swaggertype:"object"`
+	BoundRules            []SidecarRuleBinding `json:"bound_rules,omitempty"`
+	BoundRulesUnavailable bool                 `json:"bound_rules_unavailable,omitempty"`
+	Version               string               `json:"version,omitempty"`
+	LastSeenAt            *time.Time           `json:"last_seen_at,omitempty"`
+	LastError             string               `json:"last_error,omitempty"`
+	ConfigState           string               `json:"config_state,omitempty"`
+	// Absent for a sidecar that reported no config file.
+	ReportedConfiguration json.RawMessage `json:"reported_configuration,omitempty" swaggertype:"object"`
+}
+
 // SidecarRuleTarget is one place a rule is enforced: a sidecar, and either one
 // of its listeners or all of them.
 //
