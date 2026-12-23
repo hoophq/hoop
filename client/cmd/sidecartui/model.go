@@ -36,6 +36,9 @@ type (
 	auditMsg audit.Event
 	rawMsg   string
 	tickMsg  time.Time
+	// reloadMsg is a logMsg about a reload of the config file, sent ahead of
+	// the lines that wait. The logMsg itself keeps its place among them.
+	reloadMsg LogRecord
 	// localReviewsMsg is the terminal Reviewer's state after a change.
 	localReviewsMsg []LocalReview
 	// droppedMsg is how many captured lines the UI could not keep up with.
@@ -125,6 +128,17 @@ type model struct {
 	localApprovals bool
 	openURL        func(string) error
 	cpFlash        string
+
+	// configPath is the config file this sidecar runs from with no control
+	// plane; e opens it in the editor. "" hides the key. check is the
+	// boot's check the editor runs on its text.
+	configPath string
+	check      checkFunc
+	// edit is the open config editor, nil when closed; editErr says why the
+	// last e could not open the file, and editFailed is the panic that
+	// closed the editor. Both are "" for none.
+	edit                *editor
+	editErr, editFailed string
 }
 
 // reviewsURL is where the control plane shows the approval requests this
@@ -185,6 +199,7 @@ func (m model) Init() tea.Cmd {
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	m = m.closeFailedEdit()
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -195,6 +210,25 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case logMsg:
 		m.st.ApplyLog(LogRecord(msg))
 		return m, nil
+	case reloadMsg:
+		text, warn := m.st.file.see(LogRecord(msg))
+		return m.editStep(func(e *editor) tea.Cmd { e.answered(text, warn); return nil })
+	case editDueMsg:
+		return m.editStep(func(e *editor) tea.Cmd { return e.due(msg) })
+	case editCheckedMsg:
+		return m.editStep(func(e *editor) tea.Cmd { return e.checked(msg) })
+	case editSavedMsg:
+		return m.editStep(func(e *editor) tea.Cmd { return e.saved(msg) })
+	case editFailedMsg:
+		if m.edit == msg.of && m.edit != nil {
+			m.edit.failed = msg.err
+		}
+		return m.closeFailedEdit(), nil
+	case tea.PasteMsg:
+		if m.confirmQuit {
+			return m, nil
+		}
+		return m.editStep(func(e *editor) tea.Cmd { return e.paste(msg) })
 	case auditMsg:
 		m.st.ApplyAudit(audit.Event(msg))
 		if m.tour != nil {
@@ -253,8 +287,30 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	// Why e could not open the file stays until the next key, which
+	// closes it and does nothing else; ctrl+c still asks to stop.
+	if m.editErr != "" {
+		m.editErr = ""
+		if k.String() != "ctrl+c" {
+			return m, nil
+		}
+	}
+	// The person may still be typing a config when the editor fails, and
+	// here q and y stop the sidecar: only esc goes on, and ctrl+c.
+	if m.editFailed != "" && !m.confirmQuit {
+		switch k.String() {
+		case "esc":
+			m.editFailed = ""
+		case "ctrl+c":
+			return m.quit()
+		}
+		return m, nil
+	}
 	if m.confirmQuit {
 		return m.confirmKey(k)
+	}
+	if m.edit != nil {
+		return m.editKey(k)
 	}
 	if m.modal != "" {
 		return m.modalKey(k)
@@ -320,6 +376,8 @@ func (m model) key(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "q", "ctrl+c":
 		return m.quit()
+	case "e":
+		return m.openEditor()
 	case "tab":
 		m.tab, m.zoom = (m.tab+1)%m.numTabs(), false
 	case "shift+tab":
@@ -381,6 +439,8 @@ func (m model) menuKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "q", "ctrl+c":
 		return m.quit()
+	case "e":
+		return m.openEditor()
 	case "up", "k", "shift+tab":
 		m.tab = (m.tab + m.numTabs() - 1) % m.numTabs()
 	case "down", "j", "tab":
@@ -398,6 +458,62 @@ func (m model) menuKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	m.zoom = false
 	return m, nil
+}
+
+// openEditor is e: the config file's own text, checked as it changes. Only
+// a sidecar that runs from a file with no control plane has one to edit.
+func (m model) openEditor() (tea.Model, tea.Cmd) {
+	if m.configPath == "" || m.check == nil {
+		return m, nil
+	}
+	e, err := newEditor(m.configPath, m.check, &m.st.file)
+	if err != nil {
+		m.editErr = m.configPath + ": " + errReason(err)
+		return m, nil
+	}
+	m.edit, m.editErr = e, ""
+	return m, e.startCheck()
+}
+
+// editStep hands a message to the open editor; with none open it does
+// nothing.
+func (m model) editStep(step func(*editor) tea.Cmd) (tea.Model, tea.Cmd) {
+	if m.edit == nil {
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.edit.guard(func() { cmd = step(m.edit) })
+	return m, cmd
+}
+
+// closeFailedEdit closes an editor whose guard caught a panic and says so.
+func (m model) closeFailedEdit() model {
+	if m.edit == nil || m.edit.failed == "" {
+		return m
+	}
+	m.editFailed = m.edit.failed
+	m.edit.cancel()
+	m.edit = nil
+	return m
+}
+
+// editKey routes a key to the open editor. ctrl+c still asks to stop the
+// sidecar, as everywhere else.
+func (m model) editKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if k.String() == "ctrl+c" {
+		return m.quit()
+	}
+	var done bool
+	next, cmd := m.editStep(func(e *editor) (cmd tea.Cmd) {
+		cmd, done = e.key(k, m.editRows())
+		return cmd
+	})
+	if done {
+		m.edit.cancel()
+		m.edit = nil
+		return m, cmd
+	}
+	return next, cmd
 }
 
 // confirmKey answers the "stop the sidecar?" prompt. y and n answer at once;

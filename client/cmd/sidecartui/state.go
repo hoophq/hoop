@@ -148,6 +148,9 @@ type State struct {
 	FeedDropped int
 	LogsDropped int
 
+	// file is the sidecar's last answer about its config file.
+	file fileAnswer
+
 	Lanes     map[string]*Lane
 	LaneOrder []string
 
