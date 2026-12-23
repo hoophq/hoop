@@ -64,7 +64,7 @@ function CsvPreview({ rows, fields, unmatched, matched, onClear }) {
   const columns = [
     { key: 'name', label: 'Resource' },
     ...fields.map(({ key, label }) => ({ key, label })),
-    { key: 'status', label: 'Status', width: '120px' },
+    { key: 'status', label: 'Status', width: '140px' },
   ]
   const count = (status) => rows.filter((r) => r.status === status).length
   const sorted = [...rows].sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status))
@@ -111,7 +111,7 @@ function CsvPreview({ rows, fields, unmatched, matched, onClear }) {
               </Table.Cell>
             ))}
             <Table.Cell column="status">
-              <Badge variant={STATUS[status].variant}>{STATUS[status].label}</Badge>
+              <Badge variant={STATUS[status].variant} fullLabel>{STATUS[status].label}</Badge>
             </Table.Cell>
           </Table.Row>
         ))}

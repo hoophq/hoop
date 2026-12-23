@@ -22,6 +22,10 @@ export default function Provisioning() {
     fetchResources()
   }, [fetchResources])
 
+  useEffect(() => {
+    window.scrollTo({ top: 0 })
+  }, [screen])
+
   const toHub = () => setScreen(HUB)
   const changeTab = (tab) => {
     setFilters({ tab, search: '', page: 1 })

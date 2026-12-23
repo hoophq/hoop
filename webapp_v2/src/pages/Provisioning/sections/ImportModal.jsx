@@ -25,7 +25,7 @@ const COLUMNS = [
   { key: 'name', label: 'Name', width: 'minmax(0, 2fr)' },
   { key: 'type', label: 'Type' },
   { key: 'host', label: 'Host', width: 'minmax(0, 2fr)' },
-  { key: 'status', label: 'Status', width: '120px' },
+  { key: 'status', label: 'Status', width: '140px' },
 ]
 
 function Preview({ rows }) {
@@ -61,7 +61,7 @@ function Preview({ rows }) {
               </Text>
             </Table.Cell>
             <Table.Cell column="status">
-              <Badge variant={STATUS[row.status].variant}>{STATUS[row.status].label}</Badge>
+              <Badge variant={STATUS[row.status].variant} fullLabel>{STATUS[row.status].label}</Badge>
             </Table.Cell>
           </Table.Row>
         ))}

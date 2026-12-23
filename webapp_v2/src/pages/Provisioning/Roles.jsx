@@ -27,7 +27,7 @@ const COLUMNS = [
   { key: 'resource', label: 'Resource', width: 'minmax(0, 1.5fr)' },
   { key: 'role', label: 'Role' },
   { key: 'grants', label: 'Grants', width: 'minmax(0, 2fr)' },
-  { key: 'status', label: 'Status', width: '130px' },
+  { key: 'status', label: 'Status', width: '150px' },
 ]
 
 function RoleRow({ row, status, picked, onPick }) {
@@ -64,7 +64,7 @@ function RoleRow({ row, status, picked, onPick }) {
         </Stack>
       </Table.Cell>
       <Table.Cell column="status">
-        <Badge variant={STATUS[status].variant}>{STATUS[status].label}</Badge>
+        <Badge variant={STATUS[status].variant} fullLabel>{STATUS[status].label}</Badge>
       </Table.Cell>
     </Table.Row>
   )

@@ -10,9 +10,9 @@ const columns = (header) => [
   { key: 'select', label: header, width: 'max-content', control: 'checkbox' },
   { key: 'name', label: 'Name', width: 'minmax(0, 2fr)' },
   { key: 'type', label: 'Type' },
-  { key: 'host', label: 'Host', width: 'minmax(0, 2fr)' },
-  { key: 'admin', label: 'Admin account' },
-  { key: 'progress', label: 'Setup progress' },
+  { key: 'host', label: 'Host', width: 'minmax(0, 1.5fr)' },
+  { key: 'admin', label: 'Admin account', width: 'minmax(0, 1.3fr)' },
+  { key: 'progress', label: 'Setup progress', width: 'minmax(0, 1.3fr)' },
   { key: 'action', label: 'Action', width: '160px', align: 'end', labelHidden: true },
 ]
 
