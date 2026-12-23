@@ -87,6 +87,14 @@ func TestTheEditorCheckIsTheBootCheck(t *testing.T) {
 	if v.OK || !strings.Contains(v.Problem, missing) || v.Line != 8 {
 		t.Errorf("a missing CA of the upstream: %+v", v)
 	}
+	// The set-up page can save a file that runs in a container.
+	elsewhere := filepath.Join(t.TempDir(), "sidecar.yaml")
+	if err := os.WriteFile(elsewhere, []byte(editCheckConfig+"    upstream_tls:\n      ca_file: "+missing+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validateSidecarConfig(elsewhere); err != nil {
+		t.Errorf("the set-up page refuses a CA of another machine: %v", err)
+	}
 	v = check(t.Context(), yamlDraft(editCheckConfig+"audit:\n  file: "+t.TempDir()+"\n"))
 	if v.OK || !strings.Contains(v.Problem, "open audit file") {
 		t.Errorf("an audit file that is a folder: %+v", v)

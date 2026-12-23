@@ -71,12 +71,19 @@ func TestCheckHostReadsWhatOpenShellReads(t *testing.T) {
 		"openshell.pubkey_file: open ":       {Listen: ":0", PubkeyFile: missing},
 		"openshell.profiles_file: open ":     {Listen: ":0", ProfilesFile: missing},
 		"openshell.tls_cert: open ":          {Listen: ":0", TLSCert: missing, TLSKey: missing},
+		"openshell.jwks_ca_cert: read ":      {Listen: ":0", JWKSURL: "https://127.0.0.1:1/j", JWKSCA: missing},
 	} {
 		if err := CheckHost(&Config{OpenShell: &o}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("CheckHost = %v, want %q", err, want)
 		}
 	}
-	if err := CheckHost(&Config{OpenShell: &OpenShellConfig{Listen: "127.0.0.1:0"}}); err != nil {
-		t.Errorf("a good openshell block: %v", err)
+	for name, o := range map[string]OpenShellConfig{
+		"no file":           {Listen: "127.0.0.1:0"},
+		"a CA nobody opens": {Listen: "127.0.0.1:0", JWKSCA: missing},
+		"insecure":          {Listen: "127.0.0.1:0", AllowInsecure: true, JWKSURL: "https://127.0.0.1:1/j", JWKSCA: missing},
+	} {
+		if err := CheckHost(&Config{OpenShell: &o}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

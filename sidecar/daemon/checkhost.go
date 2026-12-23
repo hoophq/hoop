@@ -59,6 +59,12 @@ func checkOpenShellHost(o *OpenShellConfig) error {
 			return fmt.Errorf("openshell.tls_cert: %w", err)
 		}
 	}
+	// The middleware opens this CA only when it fetches the gateway's keys.
+	if !o.AllowInsecure && (o.DiscoveryURL != "" || o.JWKSURL != "") {
+		if _, err := (&TLSConfig{CAFile: o.JWKSCA}).BuildTLS(nil); err != nil {
+			return fmt.Errorf("openshell.jwks_ca_cert: %w", err)
+		}
+	}
 	return nil
 }
 

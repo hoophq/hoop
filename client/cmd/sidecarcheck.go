@@ -23,6 +23,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/hoophq/hoop/client/cmd/sidecartui"
+	"github.com/hoophq/hoop/sidecar/daemon"
 )
 
 // The config editor checks a text that is still being typed, and the check
@@ -234,7 +235,9 @@ func serveSidecarCheck(in io.Reader, out io.Writer) error {
 	})
 	sidecarLicenseFlag = req.License
 	return answer(sidecartui.CheckDraft(req.Draft, func(text []byte) (string, error) {
-		return validateSidecarText(req.Path, text)
+		// The sidecar that shows the editor boots this file next, on this
+		// machine. The set-up page can save a file for another one.
+		return validateSidecarText(req.Path, text, daemon.CheckHost)
 	}))
 }
 
