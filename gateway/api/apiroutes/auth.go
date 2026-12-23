@@ -3,6 +3,7 @@ package apiroutes
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"github.com/hoophq/hoop/gateway/models"
 	"github.com/hoophq/hoop/gateway/storagev2"
 	"github.com/hoophq/hoop/gateway/storagev2/types"
+	"gorm.io/gorm"
 )
 
 func (r *Router) loadTokenVerifier(c *gin.Context) (idp.UserInfoTokenVerifier, idptypes.ServerConfig, bool) {
@@ -53,6 +55,20 @@ func apiKeyOrgID(apiKey, serverOrgID string) string {
 		return id.String()
 	}
 	return orgID
+}
+
+// apiKeyOrgLicense returns the license of the server API key org. It reads the
+// org row: a fresh database has no authconfig row to join the license from.
+// An id that is not a uuid, or that names no org, has no license.
+func apiKeyOrgLicense(orgID string) (json.RawMessage, error) {
+	if _, err := uuid.Parse(orgID); err != nil {
+		return nil, nil
+	}
+	licenseData, err := models.GetOrgLicenseData(models.DB, orgID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	return licenseData, err
 }
 
 func (r *Router) OnlyApiKeyAccess(c *gin.Context) {
@@ -94,11 +110,19 @@ func (r *Router) AuthMiddleware(c *gin.Context) {
 			return
 		}
 
+		orgID := apiKeyOrgID(apiKey, serverConfig.OrgID)
+		licenseData, err := apiKeyOrgLicense(orgID)
+		if err != nil {
+			log.Errorf("failed loading the license of org %v, err=%v", orgID, err)
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"message": "internal server error"})
+			return
+		}
+
 		deterministicUuid := uuid.NewSHA1(uuid.NameSpaceURL, []byte(`API_KEY`))
 		r.setUserContext(&models.Context{
-			OrgID:          apiKeyOrgID(apiKey, serverConfig.OrgID),
+			OrgID:          orgID,
 			OrgName:        proto.DefaultOrgName,
-			OrgLicenseData: serverConfig.OrgLicenseData,
+			OrgLicenseData: licenseData,
 			UserID:         deterministicUuid.String(),
 			UserSubject:    "API_KEY",
 			UserName:       "API_KEY",

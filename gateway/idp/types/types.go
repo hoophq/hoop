@@ -1,7 +1,6 @@
 package idptypes
 
 import (
-	"encoding/json"
 	"errors"
 )
 
@@ -37,9 +36,8 @@ type ProviderUserInfo struct {
 }
 
 type ServerConfig struct {
-	OrgID          string
-	OrgLicenseData json.RawMessage
-	AuthMethod     ProviderType
-	ApiKey         string
-	GrpcURL        string
+	OrgID      string
+	AuthMethod ProviderType
+	ApiKey     string
+	GrpcURL    string
 }

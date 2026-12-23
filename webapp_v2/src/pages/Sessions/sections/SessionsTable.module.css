@@ -2,3 +2,16 @@
 .row {
   cursor: pointer;
 }
+
+/* Touch: an invisible hit area grows the chip to the touch target. */
+@media (pointer: coarse) {
+  .workflowChip {
+    position: relative;
+  }
+
+  .workflowChip::after {
+    content: '';
+    position: absolute;
+    inset: min(0px, calc((var(--badge-height) - var(--hoop-touch-target)) / 2)) 0;
+  }
+}

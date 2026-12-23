@@ -38,6 +38,7 @@
         filtered-sessions (rf/subscribe [:audit->filtered-sessions-by-id-filtered])
         search-term (rf/subscribe [:audit->filtered-session-search-term])
         clipboard-disabled? (rf/subscribe [:gateway->clipboard-disabled?])
+        react? (rf/subscribe [:session-details/react?])
         initialized (atom false)]
 
     (when (empty? (:data @user))
@@ -45,7 +46,8 @@
 
     (fn []
       ;; Check query params and dispatch appropriate event on mount
-      (when-not @initialized
+      ;; With the flag on React serves this route; a parked app must not fetch.
+      (when-not (or @initialized @react?)
         (reset! initialized true)
         (let [{:keys [batch-id id]} (get-query-params)]
           (cond

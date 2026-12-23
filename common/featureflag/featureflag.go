@@ -44,6 +44,9 @@ const FlagReviewNotifications = "experimental.review_notifications"
 // `hoop context use` when a gateway omits it: never remove it, flip Default.
 const FlagCLIContexts = "experimental.cli_contexts"
 
+// FlagSidecarConfigEditor is spelled here for the same reason.
+const FlagSidecarConfigEditor = "experimental.sidecar_config_editor"
+
 // catalog is the single source of truth for all known feature flags.
 // A flag not registered here cannot be enabled, stored, or read.
 var catalog = map[string]Flag{
@@ -247,6 +250,13 @@ var catalog = map[string]Flag{
 		Name:        FlagAnalyzeBeforeRunForms,
 		Description: "Run the AI Session Analyzer before the web editor opens the forms of a run (Jira template, required metadata). A blocked script stops before any form, so the user does not fill them in for nothing. The verdict is kept for 15 minutes and the run reuses it, so the analyzer runs once. When off, the forms open first and the analyzer runs when the script is sent.",
 		Default:     false,
+		Stability:   StabilityExperimental,
+		Components:  []Component{ComponentGateway},
+	},
+	FlagSidecarConfigEditor: {
+		Name:        FlagSidecarConfigEditor,
+		Description: "Edit the configuration of a sidecar that Hoop manages as YAML, from its page: each problem shows on its line while you type, and a save runs the same checks as the forms. The rules Hoop adds to each listener show beside the text. When off, the sidecar page keeps only its forms and the YAML routes answer 412.",
+		Default:     true,
 		Stability:   StabilityExperimental,
 		Components:  []Component{ComponentGateway},
 	},

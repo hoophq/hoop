@@ -453,10 +453,22 @@ func runGateway(tlsConfig *tls.Config, apiURL, defaultOrgID string, isOrgMultiTe
 	}
 	bootstrap.Ready(urls)
 
-	// Put back the sidecar mirrors that fell behind, as after a rollback. In
-	// the background, after the startup reads: its run grows with the sidecar
+	// Run the sidecar mirror reconcile only when a migration or an operator
+	// asked for it (private.sidecar_mirror_reconcile_requests). In the
+	// background, after the startup reads: its run grows with the sidecar
 	// count, and the embedded database has one connection.
-	go services.ReconcileAllSidecarListenerConnections(models.DB)
+	go services.ReconcileRequestedSidecarListenerConnections(models.DB)
+
+	// Fill the sidecar list columns of rows written before migration 000163.
+	// The reads compute them until then, so it runs in the background.
+	go func() {
+		filled, err := models.BackfillSidecarListColumns(models.DB)
+		if err != nil {
+			log.Warnf("sidecar list columns: backfill stopped after %d rows, reads compute the rest, reason=%v", filled, err)
+		} else if filled > 0 {
+			log.Infof("sidecar list columns: filled %d rows", filled)
+		}
+	}()
 
 	a.StartAPI()
 }

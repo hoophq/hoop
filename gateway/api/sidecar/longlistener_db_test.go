@@ -60,11 +60,11 @@ func TestAListenerNameOver255CharactersIsMirrored(t *testing.T) {
 		assert.Contains(t, w.Body.String(), "listeners[0]: the name is 1025 bytes, over 1024")
 	})
 
-	t.Run("the startup reconcile mirrors it after the upgrade", func(t *testing.T) {
+	t.Run("the reconcile mirrors it after the upgrade", func(t *testing.T) {
 		// As 1.214.0 left it: the listener stored, no mirror.
 		require.NoError(t, models.DB.Exec(`DELETE FROM private.connections WHERE org_id = ? AND id = ?`, switchOrgID, mirror.ID).Error)
 		require.NoError(t, models.DB.Exec(`DELETE FROM private.resources WHERE org_id = ? AND name = ?`, switchOrgID, mirror.Name).Error)
-		services.ReconcileAllSidecarListenerConnections(models.DB)
+		require.NoError(t, services.ReconcileAllSidecarListenerConnections(models.DB))
 		got, err := models.GetSidecarMirror(models.DB, switchOrgID, sc.ID, long)
 		require.NoError(t, err)
 		assert.Equal(t, mirror.Name, got.Name)

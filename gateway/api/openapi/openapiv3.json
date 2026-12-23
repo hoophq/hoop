@@ -463,6 +463,17 @@
             "example": 600,
             "type": "integer"
           },
+          "attributes": {
+            "description": "Attributes this rule applies to",
+            "example": [
+              "production",
+              "pii"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "connection_names": {
             "description": "Connection names this rule applies to",
             "example": [
@@ -562,6 +573,17 @@
             "description": "Seconds an approval lasts from the approval, 60 to 604800. The same rules as pending_ttl_sec",
             "example": 600,
             "type": "integer"
+          },
+          "attributes": {
+            "description": "Attributes this rule applies to: it analyzes every connection that carries one of them.\nA rule that lists a connection in connection_names wins over a rule that matches it by attribute.\nAn attribute that does not exist is created. One that another analyzer rule has is refused.\n\nAbsent keeps the attributes already set, and [] removes all of them.",
+            "example": [
+              "production",
+              "pii"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "connection_names": {
             "description": "Connection names this rule applies to",
@@ -9389,6 +9411,45 @@
         ],
         "type": "object"
       },
+      "openapi.SidecarListItem": {
+        "properties": {
+          "bound_rules": {
+            "items": {
+              "$ref": "#/components/schemas/openapi.SidecarRuleBinding"
+            },
+            "type": "array"
+          },
+          "bound_rules_unavailable": {
+            "type": "boolean"
+          },
+          "config_state": {
+            "type": "string"
+          },
+          "configuration": {
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reported_configuration": {
+            "description": "Absent for a sidecar that reported no config file.",
+            "type": "object"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "openapi.SidecarListenerSlackChannels": {
         "properties": {
           "channels": {
@@ -10177,6 +10238,78 @@
         "required": [
           "configuration"
         ],
+        "type": "object"
+      },
+      "openapi.SidecarYAMLCheckRequest": {
+        "properties": {
+          "yaml": {
+            "description": "The configuration as YAML, at most 1 MiB.",
+            "example": "listeners:\n  - name: pg-prod\n    protocol: postgres\n",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.SidecarYAMLCheckResponse": {
+        "properties": {
+          "problems": {
+            "description": "Each problem a save of this YAML would be refused for, as the save\nanswers it. Empty when there is none.",
+            "example": [
+              "pg-prod: max_conns -2 is below -1"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.SidecarYAMLConflict": {
+        "properties": {
+          "message": {
+            "example": "the configuration changed since it was loaded; load it again and apply the change to it",
+            "type": "string"
+          },
+          "revision": {
+            "description": "The revision Hoop stores now.",
+            "example": "9a8b7c6d5e4f30211203f4e5d6c7b8a9",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "openapi.SidecarYAMLRequest": {
+        "properties": {
+          "revision": {
+            "description": "The revision GET /sidecars/{nameOrID}/configuration/yaml answered.",
+            "example": "4c3f0e5a9b1d2c7e8f6a5b4c3d2e1f00",
+            "type": "string"
+          },
+          "yaml": {
+            "description": "The configuration as YAML, at most 1 MiB. Keys that start with \"x-\"\nare dropped and anchors are resolved, as the sidecar reads its file.",
+            "example": "listeners:\n  - name: pg-prod\n    protocol: postgres\n",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "type": "object"
+      },
+      "openapi.SidecarYAMLResponse": {
+        "properties": {
+          "revision": {
+            "description": "Names the stored configuration. A save sends it back, and is refused\nwith 409 when the configuration changed since.",
+            "example": "4c3f0e5a9b1d2c7e8f6a5b4c3d2e1f00",
+            "type": "string"
+          },
+          "yaml": {
+            "description": "The stored configuration written as YAML by the sidecar's renderer. It\nhas no comments and no anchors: Hoop keeps the configuration as data.",
+            "example": "listeners:\n  - name: pg-prod\n    protocol: postgres\n",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "openapi.SignupRequest": {
@@ -24589,7 +24722,20 @@
     },
     "/sidecars": {
       "get": {
-        "description": "List all sidecars for the organization",
+        "description": "List all sidecars for the organization. With view=summary, each sidecar has only id, name, version, last_seen_at, last_error, config_state, bound_rules, bound_rules_unavailable, configuration and reported_configuration, and the two configurations keep only: load_from_disk; listeners with name, protocol, analyzer (high, medium, low), guardrails and mask; the top-level guardrails, mask and analyzer (provider, use_hoop_llm_provider, model, prompt); and rule_library. A guardrail rule keeps only its name and type, a mask rule and a rule_library entry only their name. Read the full configuration with GET /sidecars/{nameOrID}.",
+        "parameters": [
+          {
+            "description": "summary answers the configurations without rule bodies, addresses or credentials",
+            "in": "query",
+            "name": "view",
+            "schema": {
+              "enum": [
+                "summary"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -24602,7 +24748,17 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "Array of sidecars. With view=summary, an array of openapi.SidecarListItem"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "403": {
             "content": {
@@ -26448,6 +26604,314 @@
           }
         },
         "summary": "Update Sidecar",
+        "tags": [
+          "Sidecars"
+        ]
+      }
+    },
+    "/sidecars/{nameOrID}/configuration/check": {
+      "post": {
+        "description": "Run the checks a save of this YAML runs, the default bindings and the composition with the bound rules included, and store nothing. Answers 200 with each problem a save would be refused for, an empty list when there is none. The sidecar's own validation of host files (TLS keypairs) runs only on the sidecar. A text over 1 MiB is refused with 413 and not checked. Not audited: it stores nothing and runs after each pause in typing.",
+        "parameters": [
+          {
+            "description": "Name or UUID of the sidecar",
+            "in": "path",
+            "name": "nameOrID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.SidecarYAMLCheckRequest"
+              }
+            }
+          },
+          "description": "The request body resource",
+          "required": true,
+          "x-originalParamName": "request"
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.SidecarYAMLCheckResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Check Sidecar Configuration as YAML",
+        "tags": [
+          "Sidecars"
+        ]
+      }
+    },
+    "/sidecars/{nameOrID}/configuration/yaml": {
+      "get": {
+        "description": "The configuration Hoop stores for a sidecar it manages, written as YAML by the sidecar's renderer, and the revision a save must name. Hoop keeps the configuration as data, so the text has no comments and no anchors. The rules Hoop binds to the listeners are not in it: GET /sidecars/{nameOrID} lists them in bound_rules. Answers 422 for a sidecar that runs its own config file, and 412 while experimental.sidecar_config_editor is off.",
+        "parameters": [
+          {
+            "description": "Name or UUID of the sidecar",
+            "in": "path",
+            "name": "nameOrID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.SidecarYAMLResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Get Sidecar Configuration as YAML",
+        "tags": [
+          "Sidecars"
+        ]
+      },
+      "put": {
+        "description": "Replace the configuration of a sidecar Hoop manages with this YAML, through the checks and the default bindings of PUT /sidecars/{nameOrID}. Top-level keys that start with \"x-\" are dropped and anchors are resolved, as the sidecar does with its file; nothing of the text is kept but the configuration. A text with more than one YAML document is refused. Answers 409 with the stored revision when the configuration changed since the revision sent, 422 when a check refuses it, 413 for a text over 1 MiB, and 412 while experimental.sidecar_config_editor is off. Answers the stored configuration as YAML, with its new revision.",
+        "parameters": [
+          {
+            "description": "Name or UUID of the sidecar",
+            "in": "path",
+            "name": "nameOrID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/openapi.SidecarYAMLRequest"
+              }
+            }
+          },
+          "description": "The request body resource",
+          "required": true,
+          "x-originalParamName": "request"
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.SidecarYAMLResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.SidecarYAMLConflict"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.SidecarConfigError"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/openapi.HTTPError"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Update Sidecar Configuration as YAML",
         "tags": [
           "Sidecars"
         ]

@@ -197,13 +197,16 @@ func ListAISessionAnalyzerRules(orgID uuid.UUID, connectionNames []string, page,
 		query = query.Limit(pageSize).Offset(offset)
 	}
 
-	err := query.Order("name ASC").Find(&rules).Error
+	err := query.Preload("RuleAttributes", orderByAttributeName).Order("name ASC").Find(&rules).Error
 	return rules, total, err
 }
 
+func orderByAttributeName(db *gorm.DB) *gorm.DB { return db.Order("attribute_name") }
+
 func GetAISessionAnalyzerRule(orgID uuid.UUID, name string) (*AISessionAnalyzerRules, error) {
 	var rule AISessionAnalyzerRules
-	err := DB.Where("org_id = ? AND name = ?", orgID, name).First(&rule).Error
+	err := DB.Preload("RuleAttributes", orderByAttributeName).
+		Where("org_id = ? AND name = ?", orgID, name).First(&rule).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, gorm.ErrRecordNotFound
@@ -216,8 +219,8 @@ func GetAISessionAnalyzerRule(orgID uuid.UUID, name string) (*AISessionAnalyzerR
 // GetAISessionAnalyzerRuleByConnection resolves the analyzer rule for a
 // connection either by explicit connection_names membership or through the
 // attribute junction (rule tagged with an attribute the connection carries,
-// e.g. a protection profile attribute). Explicit name targeting wins when
-// both match.
+// e.g. a protection profile attribute). A rule that names this connection wins
+// over a rule that matches by attribute. RuleAttributes is not loaded.
 func GetAISessionAnalyzerRuleByConnection(db *gorm.DB, orgID uuid.UUID, connectionName string) (*AISessionAnalyzerRules, error) {
 	var rule AISessionAnalyzerRules
 	result := db.
@@ -228,8 +231,11 @@ func GetAISessionAnalyzerRuleByConnection(db *gorm.DB, orgID uuid.UUID, connecti
 			  ON ca.org_id = ra.org_id AND ca.attribute_name = ra.attribute_name
 			WHERE ra.org_id = ? AND ca.connection_name = ?
 		))`, orgID, pq.StringArray{connectionName}, orgID, connectionName).
-		Order("cardinality(connection_names) DESC").
-		First(&rule)
+		Order(clause.OrderBy{Expression: clause.Expr{
+			SQL:  "connection_names @> ? DESC, cardinality(connection_names) DESC, id",
+			Vars: []any{pq.StringArray{connectionName}},
+		}}).
+		Take(&rule)
 	if result.Error != nil {
 		return nil, result.Error
 	}
@@ -309,4 +315,22 @@ func GetAIAnalyzerRulesByConnections(db *gorm.DB, orgID uuid.UUID, connectionNam
 	}
 
 	return &rule, nil
+}
+
+// GetAIAnalyzerRuleByAttributes returns one link of an analyzer rule, other
+// than exceptRule, to any of the attributes. It returns gorm.ErrRecordNotFound
+// with none.
+func GetAIAnalyzerRuleByAttributes(db *gorm.DB, orgID uuid.UUID, attributeNames []string, exceptRule string) (*AISessionAnalyzerRuleAttribute, error) {
+	if len(attributeNames) == 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	var link AISessionAnalyzerRuleAttribute
+	err := db.
+		Where("org_id = ? AND attribute_name IN ? AND analyzer_rule_name <> ?", orgID, attributeNames, exceptRule).
+		Order("attribute_name, analyzer_rule_name").
+		Take(&link).Error
+	if err != nil {
+		return nil, err
+	}
+	return &link, nil
 }

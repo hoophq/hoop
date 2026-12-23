@@ -2,6 +2,8 @@ import { create } from 'zustand'
 import { guardrailsService } from '@/services/guardrails'
 import { attributesService } from '@/services/attributes'
 
+let listRequestId = 0
+
 export const useGuardrailsStore = create((set) => ({
   list: [],
   listStatus: 'idle', // 'idle' | 'loading' | 'success' | 'error'
@@ -15,12 +17,14 @@ export const useGuardrailsStore = create((set) => ({
   submitting: false,
 
   fetchList: async () => {
+    const requestId = ++listRequestId
     set({ listStatus: 'loading' })
     try {
       const { data } = await guardrailsService.list()
-      set({ list: data ?? [], listStatus: 'success' })
+      // Only the newest request commits: an older answer must not replace a newer list.
+      if (requestId === listRequestId) set({ list: data ?? [], listStatus: 'success' })
     } catch {
-      set({ listStatus: 'error' })
+      if (requestId === listRequestId) set({ listStatus: 'error' })
     }
   },
 

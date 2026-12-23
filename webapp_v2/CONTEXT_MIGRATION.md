@@ -51,7 +51,7 @@ See [routing, gates and roles](CLAUDE.md#routing-gates-and-roles) for rule forms
 [Router.jsx](src/Router.jsx) defines React routes and redirects. `/*` falls through to CLJS.
 Keep these deep links and compatibility rules when migrating callers:
 
-- `/sessions` falls back to CLJS when `experimental.sessions_react` is off.
+- `/sessions`, `/sessions/:id`, `/sessions/filtered` and `/workflows/:correlationId` fall back to CLJS when `experimental.sessions_react` is off.
 - `/resources/new?type=<catalog id>` uses `REACT_SETUP_SUBTYPES` in `pages/Resources/Setup/catalog.js`. Keep the MCP OAuth return (`?mcp_oauth=`) stable. Add-role falls back to metadata or no credentials.
 - `/runbooks` uses the CLJS runner by default. Enable `experimental.new_runbooks_runner` for the React runner and Parallel Mode, which open React session details.
 - `/client` uses the CLJS Web Terminal by default. Enable `experimental.new_web_terminal` for the React one; it shares `features/RunWorkspace` with the runner.
@@ -74,8 +74,7 @@ Keep these deep links and compatibility rules when migrating callers:
 ### All CLJS Routes (what still lives in the old app)
 
 ```
-/sessions (with experimental.sessions_react off), /sessions/filtered, /sessions/:id
-/workflows/:correlation-id
+/sessions, /sessions/filtered, /sessions/:id, /workflows/:correlation-id (only with experimental.sessions_react off)
 /provisioning
 /features/machine-identities/*   (decision gate vs React /ai-agents-identities)
 /client (Web Terminal, with experimental.new_web_terminal off)

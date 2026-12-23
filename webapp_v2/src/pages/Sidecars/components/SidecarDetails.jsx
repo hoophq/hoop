@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Divider, Group, Paper, Stack, Text, Title } from '@mantine/core'
-import { Info, Lock, TriangleAlert } from 'lucide-react'
+import { FileCode, Info, Lock, TriangleAlert } from 'lucide-react'
 import ActionMenu from '@/components/ActionMenu'
 import Badge from '@/components/Badge'
 import Button from '@/components/Button'
@@ -131,11 +131,12 @@ function SourceCallout({ fromFile, configured, awaitingFile, reported, editable,
  * to it only when the caller hands it somewhere to put the result, under
  * `editable`: which side owns the document, and the Global settings rows.
  * Listeners are authored through `listenerActions`, the sidecar is deleted
- * through `onDelete`. The wizard's Overview step passes `editable` only, so a
+ * through `onDelete`, and the whole document as YAML through `onEditYaml`
+ * (a sidecar Hoop owns only). The wizard's Overview step passes `editable` only, so a
  * sidecar running its file can move to Hoop there too. `showOwners` adds the
  * Owners row, for the page that loads them (useSidecarStore.fetchOwners).
  */
-export default function SidecarDetails({ sidecar, editable, listenerActions, onDelete, showOwners }) {
+export default function SidecarDetails({ sidecar, editable, listenerActions, onDelete, onEditYaml, showOwners }) {
   const setUsesConfigFile = useSidecarStore((s) => s.setUsesConfigFile)
   const refreshSidecar = useSidecarStore((s) => s.refreshSidecar)
   const fromFile = usesConfigFile(sidecar)
@@ -199,6 +200,11 @@ export default function SidecarDetails({ sidecar, editable, listenerActions, onD
             <Title order={3}>Sidecar Details</Title>
             <Group gap="lg" align="center">
               <SidecarStatusBadge sidecar={sidecar} />
+              {onEditYaml && editable && !fromFile && (
+                <Button variant="secondary" size="sm" leftSection={<FileCode size={16} />} onClick={onEditYaml}>
+                  Edit as YAML
+                </Button>
+              )}
               {(onDelete || canUseFile) && (
                 <ActionMenu width={260}>
                   {canUseFile && (

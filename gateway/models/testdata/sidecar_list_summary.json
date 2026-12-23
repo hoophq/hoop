@@ -1,0 +1,373 @@
+{
+  "_comment": "Each case is a stored configuration (full, as GET /sidecars/{nameOrID} answers it) and what GET /sidecars?view=summary answers for it. gateway/models/sidecars_list_test.go checks the projection; webapp_v2/test/sidecarListSummary.test.js checks that the pages read the same from both.",
+  "sidecars": [
+    {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "plane-owned",
+      "configuration": {
+        "listeners": [
+          {
+            "name": "appdb",
+            "protocol": "postgres",
+            "listen": "0.0.0.0:15432",
+            "upstream": "db.internal:5432",
+            "guardrails": {
+              "mode": "observe",
+              "rules": [
+                {
+                  "name": "no-drop",
+                  "type": "deny_words_list",
+                  "words": [
+                    "drop",
+                    "truncate"
+                  ]
+                },
+                {
+                  "name": "legacy-ai",
+                  "type": "ai_analysis"
+                }
+              ]
+            },
+            "mask": {
+              "rules": [
+                {
+                  "name": "emails",
+                  "entities": [
+                    "EMAIL_ADDRESS"
+                  ],
+                  "strategy": "redact"
+                },
+                {
+                  "name": "cards",
+                  "entities": [
+                    "CREDIT_CARD"
+                  ],
+                  "strategy": "hash"
+                }
+              ]
+            },
+            "analyzer": {
+              "high": "block-high",
+              "medium": "review-medium",
+              "prompt": "Postgres specific guidance that the list does not need."
+            }
+          },
+          {
+            "name": "reports",
+            "protocol": "mysql",
+            "listen": "0.0.0.0:13306",
+            "upstream": "mysql.internal:3306",
+            "guardrails": {
+              "rules": []
+            },
+            "mask": {
+              "rules": null
+            }
+          },
+          {
+            "name": "api",
+            "protocol": "http",
+            "listen": "0.0.0.0:18080",
+            "upstream": "https://api.internal",
+            "mask": {
+              "rules": []
+            }
+          },
+          {
+            "name": "inherit",
+            "protocol": "postgres",
+            "listen": "0.0.0.0:15433",
+            "upstream": "db2.internal:5432"
+          }
+        ],
+        "guardrails": {
+          "rules": [
+            {
+              "name": "no-delete-without-where",
+              "type": "pattern_match",
+              "pattern_regex": "(?i)delete\\s+from\\s+\\w+\\s*;"
+            }
+          ]
+        },
+        "mask": {
+          "rules": [
+            {
+              "name": "phones",
+              "entities": [
+                "PHONE_NUMBER"
+              ],
+              "strategy": "redact"
+            }
+          ]
+        },
+        "analyzer": {
+          "provider": "openai",
+          "model": "gpt-4.1",
+          "prompt": "Fleet-wide risk guidance.",
+          "endpoint": "https://llm.internal/v1",
+          "credentials_file": "/run/secrets/llm"
+        },
+        "rule_library": {
+          "guardrails": [
+            {
+              "name": "lib-no-grant",
+              "type": "deny_words_list",
+              "words": [
+                "grant"
+              ]
+            }
+          ],
+          "mask": [
+            {
+              "name": "lib-ssn",
+              "entities": [
+                "US_SSN"
+              ],
+              "strategy": "redact"
+            }
+          ]
+        },
+        "opa": {
+          "url": "http://opa.internal:8181/v1/data/hoop/allow"
+        },
+        "audit": {
+          "file": "-"
+        },
+        "admin": {
+          "listen": "0.0.0.0:19000"
+        }
+      },
+      "summary": {
+        "listeners": [
+          {
+            "name": "appdb",
+            "protocol": "postgres",
+            "guardrails": {
+              "rules": [
+                {
+                  "name": "no-drop",
+                  "type": "deny_words_list"
+                },
+                {
+                  "name": "legacy-ai",
+                  "type": "ai_analysis"
+                }
+              ]
+            },
+            "mask": {
+              "rules": [
+                {
+                  "name": "emails"
+                },
+                {
+                  "name": "cards"
+                }
+              ]
+            },
+            "analyzer": {
+              "high": "block-high",
+              "medium": "review-medium"
+            }
+          },
+          {
+            "name": "reports",
+            "protocol": "mysql",
+            "guardrails": {
+              "rules": []
+            },
+            "mask": {
+              "rules": null
+            }
+          },
+          {
+            "name": "api",
+            "protocol": "http",
+            "mask": {
+              "rules": []
+            }
+          },
+          {
+            "name": "inherit",
+            "protocol": "postgres"
+          }
+        ],
+        "guardrails": {
+          "rules": [
+            {
+              "name": "no-delete-without-where",
+              "type": "pattern_match"
+            }
+          ]
+        },
+        "mask": {
+          "rules": [
+            {
+              "name": "phones"
+            }
+          ]
+        },
+        "analyzer": {
+          "provider": "openai",
+          "model": "gpt-4.1",
+          "prompt": "Fleet-wide risk guidance."
+        },
+        "rule_library": {
+          "guardrails": [
+            {
+              "name": "lib-no-grant",
+              "type": "deny_words_list"
+            }
+          ],
+          "mask": [
+            {
+              "name": "lib-ssn"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "name": "file-owned",
+      "configuration": {
+        "load_from_disk": true
+      },
+      "summary": {
+        "load_from_disk": true
+      },
+      "reported_configuration": {
+        "listeners": [
+          {
+            "name": "orders",
+            "protocol": "postgres",
+            "listen": "0.0.0.0:15432",
+            "upstream": "orders.internal:5432",
+            "analyzer": {
+              "high": "block-high",
+              "low": "allow-low"
+            },
+            "guardrails": {
+              "rules": [
+                {
+                  "name": "no-truncate",
+                  "type": "deny_words_list",
+                  "words": [
+                    "truncate"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "name": "ledger",
+            "protocol": "mssql",
+            "listen": "0.0.0.0:11433",
+            "upstream": "ledger.internal:1433",
+            "guardrails": {
+              "rules": []
+            }
+          }
+        ],
+        "guardrails": {
+          "rules": [
+            {
+              "name": "old-ai",
+              "type": "ai_analysis"
+            }
+          ]
+        },
+        "analyzer": {
+          "use_hoop_llm_provider": true
+        }
+      },
+      "reported_summary": {
+        "listeners": [
+          {
+            "name": "orders",
+            "protocol": "postgres",
+            "analyzer": {
+              "high": "block-high",
+              "low": "allow-low"
+            },
+            "guardrails": {
+              "rules": [
+                {
+                  "name": "no-truncate",
+                  "type": "deny_words_list"
+                }
+              ]
+            }
+          },
+          {
+            "name": "ledger",
+            "protocol": "mssql",
+            "guardrails": {
+              "rules": []
+            }
+          }
+        ],
+        "guardrails": {
+          "rules": [
+            {
+              "name": "old-ai",
+              "type": "ai_analysis"
+            }
+          ]
+        },
+        "analyzer": {
+          "use_hoop_llm_provider": true
+        }
+      }
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "name": "older-row",
+      "configuration": {
+        "listeners": [
+          {
+            "name": "legacy",
+            "protocol": "postgres",
+            "mask": {
+              "rules": {
+                "name": "not-a-list"
+              },
+              "enabled": false
+            },
+            "guardrails": {}
+          }
+        ],
+        "mask": {
+          "enabled": true
+        },
+        "analyzer": {
+          "use_hoop_llm_provider": false
+        },
+        "rule_library": {
+          "mask": "not-a-list"
+        }
+      },
+      "summary": {
+        "listeners": [
+          {
+            "name": "legacy",
+            "protocol": "postgres",
+            "mask": {
+              "rules": {
+                "name": "not-a-list"
+              },
+              "enabled": false
+            },
+            "guardrails": {}
+          }
+        ],
+        "mask": {
+          "enabled": true
+        },
+        "analyzer": {
+          "use_hoop_llm_provider": false
+        },
+        "rule_library": {}
+      }
+    }
+  ]
+}

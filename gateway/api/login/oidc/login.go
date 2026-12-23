@@ -266,6 +266,16 @@ func (h *handler) LoginCallback(c *gin.Context) {
 			c.Redirect(http.StatusTemporaryRedirect, redirectErrorURL)
 			return
 		}
+		if ctx.UserStatus == string(types.UserStatusActive) && ctx.UserSubject != uinfo.Subject {
+			ctx, err = linkMultiTenantSubject(ctx, uinfo)
+			if err != nil {
+				login.Outcome = fmt.Sprintf("failed linking multi tenant user subject=%s, email=%s, reason=%v",
+					uinfo.Subject, uinfo.Email, err)
+				log.With("multitenant", true).Warn(login.Outcome)
+				c.Redirect(http.StatusTemporaryRedirect, redirectErrorURL)
+				return
+			}
+		}
 		if ctx.UserStatus != string(types.UserStatusActive) {
 			isNewUser, err = registerMultiTenantUser(uinfo, login.SlackID)
 			if err != nil {
@@ -326,6 +336,70 @@ func recordLogin(uinfo idptypes.ProviderUserInfo) {
 	if err := models.RecordUserLogin(models.DB, uinfo.Subject); err != nil {
 		log.With("sub", uinfo.Subject, "email", uinfo.Email).Warnf("failed recording last login, reason=%v", err)
 	}
+}
+
+// linkMultiTenantSubject returns the context of the active user the token's
+// subject belongs to. The callback found ctx by email, under another subject.
+// Every request looks the user up by the token's subject, so a sign-in with no
+// user behind it is a 401 on each one, and the web app logs in again, in a loop.
+//
+// Only a user who never signed in is linked. One who already has a provider
+// subject is refused: reviews, sessions and the self-approval check are keyed
+// by it, so a new subject would drop them.
+func linkMultiTenantSubject(ctx *models.Context, uinfo idptypes.ProviderUserInfo) (*models.Context, error) {
+	// The email can be on a user of another org too: the subject's own row wins.
+	owner, err := models.GetUserContext(uinfo.Subject)
+	if err != nil {
+		return nil, fmt.Errorf("failed fetching user by subject, reason=%v", err)
+	}
+	if !owner.IsEmpty() {
+		if owner.UserStatus != string(types.UserStatusActive) {
+			return nil, fmt.Errorf("the user of this subject is %s", owner.UserStatus)
+		}
+		return owner, nil
+	}
+	if !hasPlaceholderSubject(ctx) {
+		return nil, fmt.Errorf("the user already signs in with another subject, %s", ctx.UserSubject)
+	}
+	// The email is the only proof of who this is: an unverified one would hand
+	// the account to anyone who signs up with it.
+	if uinfo.EmailVerified == nil || !*uinfo.EmailVerified {
+		return nil, fmt.Errorf("the identity provider did not verify the email")
+	}
+	users, err := models.ListUsersByEmail(uinfo.Email)
+	if err != nil {
+		return nil, fmt.Errorf("failed listing users by email, reason=%v", err)
+	}
+	active := 0
+	for _, u := range users {
+		if u.Status == string(types.UserStatusActive) {
+			active++
+		}
+	}
+	if active > 1 {
+		return nil, fmt.Errorf("the email is active in %d organizations", active)
+	}
+	// A provider can use the email as the subject, so the placeholder alone does
+	// not prove a first sign-in: the update also requires no recorded one.
+	if err := models.SetFirstSignInSubject(models.DB, ctx.UserID, ctx.UserSubject, uinfo.Subject); err != nil {
+		return nil, fmt.Errorf("failed updating the user subject, reason=%v", err)
+	}
+	log.With("multitenant", true, "org", ctx.OrgID, "email", uinfo.Email).
+		Infof("linked user to the subject of the first sign-in, subject=%s", uinfo.Subject)
+	linked := *ctx
+	linked.UserSubject = uinfo.Subject
+	return &linked, nil
+}
+
+// hasPlaceholderSubject reports whether the user still has the placeholder subject they
+// were created with: the email (invited, or created by an admin) or the SCIM
+// one. A local user keeps the email as subject for good, so a password means a
+// user with a history.
+func hasPlaceholderSubject(ctx *models.Context) bool {
+	if ptr.ToString(ctx.UserHashedPassword) != "" {
+		return false
+	}
+	return ctx.UserSubject == ctx.UserEmail || ctx.UserSubject == models.SCIMPlaceholderSubject(ctx.UserID)
 }
 
 func registerMultiTenantUser(uinfo idptypes.ProviderUserInfo, slackID string) (isNewUser bool, err error) {

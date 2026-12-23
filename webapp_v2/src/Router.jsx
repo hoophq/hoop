@@ -78,11 +78,14 @@ import IntegrationsAuthentication from '@/pages/Integrations/Authentication'
 import ComplianceReport from '@/pages/ComplianceReport'
 import Reviews from '@/pages/Reviews'
 import Sessions from '@/pages/Sessions'
+import SessionsFiltered from '@/pages/Sessions/Filtered'
+import Workflow from '@/pages/Workflows'
 import BySessionsFlag from '@/modes/BySessionsFlag'
 import Runbooks from '@/pages/Runbooks'
 import ByRunbooksFlag from '@/modes/ByRunbooksFlag'
 import ByTerminalFlag from '@/modes/ByTerminalFlag'
 import Sidecars from '@/pages/Sidecars'
+import SidecarYamlPage from '@/pages/Sidecars/Yaml'
 import SidecarSetup from '@/pages/Sidecars/Setup'
 import SidecarLogin from '@/pages/Sidecars/Login'
 import SidecarDetailsPage from '@/pages/Sidecars/Details'
@@ -175,6 +178,14 @@ function Router() {
         }
       />
       <Route
+        path="/sidecars/:id/yaml"
+        element={
+          <Page adminOnly>
+            <SidecarYamlPage />
+          </Page>
+        }
+      />
+      <Route
         path="/sidecars/:id/listeners/new"
         element={
           <Page adminOnly>
@@ -194,14 +205,41 @@ function Router() {
           link resolves to one approval. Every signed-in user reaches it: an
           approver's groups come from the identity provider, not from a role. */}
       <Route path="/approvals" element={<Page><Reviews /></Page>} />
-      {/* /sessions/:id and /sessions/filtered stay CLJS. */}
+      {/* /sessions/:sessionId is the list with that Session's details open:
+          the shape of every gateway link (Slack, approvals, MCP). */}
       <Route
-        path="/sessions"
+        path="/sessions/:sessionId?"
         element={
           <BySessionsFlag
             react={
               <Page>
                 <Sessions />
+              </Page>
+            }
+            cljs={CatchAll}
+          />
+        }
+      />
+      <Route
+        path="/sessions/filtered"
+        element={
+          <BySessionsFlag
+            react={
+              <Page>
+                <SessionsFiltered />
+              </Page>
+            }
+            cljs={CatchAll}
+          />
+        }
+      />
+      <Route
+        path="/workflows/:correlationId"
+        element={
+          <BySessionsFlag
+            react={
+              <Page>
+                <Workflow />
               </Page>
             }
             cljs={CatchAll}

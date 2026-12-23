@@ -397,6 +397,44 @@ type SidecarUpdateRequest struct {
 	RequiredRules *[]SidecarRuleBinding `json:"required_rules,omitempty"`
 }
 
+// SidecarYAMLResponse is the configuration Hoop stores for a sidecar, as
+// YAML, and the revision a save names.
+type SidecarYAMLResponse struct {
+	// The stored configuration written as YAML by the sidecar's renderer. It
+	// has no comments and no anchors: Hoop keeps the configuration as data.
+	YAML string `json:"yaml" example:"listeners:\n  - name: pg-prod\n    protocol: postgres\n"`
+	// Names the stored configuration. A save sends it back, and is refused
+	// with 409 when the configuration changed since.
+	Revision string `json:"revision" example:"4c3f0e5a9b1d2c7e8f6a5b4c3d2e1f00"`
+}
+
+type SidecarYAMLRequest struct {
+	// The configuration as YAML, at most 1 MiB. Keys that start with "x-"
+	// are dropped and anchors are resolved, as the sidecar reads its file.
+	YAML string `json:"yaml" example:"listeners:\n  - name: pg-prod\n    protocol: postgres\n"`
+	// The revision GET /sidecars/{nameOrID}/configuration/yaml answered.
+	Revision string `json:"revision" binding:"required" example:"4c3f0e5a9b1d2c7e8f6a5b4c3d2e1f00"`
+}
+
+type SidecarYAMLCheckRequest struct {
+	// The configuration as YAML, at most 1 MiB.
+	YAML string `json:"yaml" example:"listeners:\n  - name: pg-prod\n    protocol: postgres\n"`
+}
+
+type SidecarYAMLCheckResponse struct {
+	// Each problem a save of this YAML would be refused for, as the save
+	// answers it. Empty when there is none.
+	Problems []string `json:"problems" example:"pg-prod: max_conns -2 is below -1"`
+}
+
+// SidecarYAMLConflict refuses a save made against a configuration that
+// changed since it was loaded.
+type SidecarYAMLConflict struct {
+	Message string `json:"message" example:"the configuration changed since it was loaded; load it again and apply the change to it"`
+	// The revision Hoop stores now.
+	Revision string `json:"revision" example:"9a8b7c6d5e4f30211203f4e5d6c7b8a9"`
+}
+
 type SidecarPatchRequest struct {
 	// A partial daemon configuration. Only the keys present are updated; the
 	// rest of the stored document is left unchanged. load_from_disk false
@@ -512,6 +550,26 @@ type SidecarResponse struct {
 	// Capabilities from the last handshake, such as protocol:mcp. Null: the
 	// sidecar never connected. Empty: an old build that reports none.
 	Capabilities []string `json:"capabilities" readonly:"true" example:"protocol:mcp,rule:mcp_tool" extensions:"x-nullable"`
+}
+
+// SidecarListItem is one sidecar of GET /sidecars?view=summary: the keys of
+// SidecarResponse the fleet pages read, with the same names and meanings, so
+// a page can hold items of both answers in one list. The two configuration
+// documents keep only the keys the pages read; the database projects them
+// (migration 000163 names the keys). Never write one back: it is not the
+// stored document.
+type SidecarListItem struct {
+	ID                    string               `json:"id"`
+	Name                  string               `json:"name"`
+	Configuration         json.RawMessage      `json:"configuration" swaggertype:"object"`
+	BoundRules            []SidecarRuleBinding `json:"bound_rules,omitempty"`
+	BoundRulesUnavailable bool                 `json:"bound_rules_unavailable,omitempty"`
+	Version               string               `json:"version,omitempty"`
+	LastSeenAt            *time.Time           `json:"last_seen_at,omitempty"`
+	LastError             string               `json:"last_error,omitempty"`
+	ConfigState           string               `json:"config_state,omitempty"`
+	// Absent for a sidecar that reported no config file.
+	ReportedConfiguration json.RawMessage `json:"reported_configuration,omitempty" swaggertype:"object"`
 }
 
 // SidecarRuleTarget is one place a rule is enforced: a sidecar, and either one
@@ -4490,6 +4548,12 @@ type AISessionAnalyzerRuleRequest struct {
 	Description *string `json:"description" example:"Blocks high-risk SQL commands"`
 	// Connection names this rule applies to
 	ConnectionNames []string `json:"connection_names" binding:"required" example:"pgdemo,mysql-prod"`
+	// Attributes this rule applies to: it analyzes every connection that carries one of them.
+	// A rule that lists a connection in connection_names wins over a rule that matches it by attribute.
+	// An attribute that does not exist is created. One that another analyzer rule has is refused.
+	//
+	// Absent keeps the attributes already set, and [] removes all of them.
+	Attributes *[]string `json:"attributes,omitempty" example:"production,pii"`
 	// Risk evaluation actions per level
 	RiskEvaluation AISessionAnalyzerRiskEvaluation `json:"risk_evaluation" binding:"required"`
 	// Optional extra instructions appended to the default system prompt
@@ -4549,6 +4613,8 @@ type AISessionAnalyzerRule struct {
 	Description *string `json:"description" example:"Blocks high-risk SQL commands"`
 	// Connection names this rule applies to
 	ConnectionNames []string `json:"connection_names" example:"pgdemo,mysql-prod"`
+	// Attributes this rule applies to
+	Attributes []string `json:"attributes" example:"production,pii"`
 	// Risk evaluation actions per level
 	RiskEvaluation AISessionAnalyzerRiskEvaluation `json:"risk_evaluation"`
 	// Optional extra instructions appended to the default system prompt

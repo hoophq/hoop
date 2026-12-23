@@ -39,7 +39,7 @@ func TestRecordSidecarHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record the first handshake: %v", err)
 	}
-	if !first {
+	if !first.FirstCheckIn {
 		t.Error("the first handshake did not report a first check-in")
 	}
 	got, err := models.GetSidecarByNameOrID(models.DB, testOrgID, sc.Name)
@@ -67,8 +67,13 @@ func TestRecordSidecarHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record the second handshake: %v", err)
 	}
-	if first {
+	if first.FirstCheckIn {
 		t.Error("the second handshake reported a first check-in")
+	}
+	// The row as it was before: the document served at the first check-in.
+	if first.ServedRevision == nil || *first.ServedRevision != revision || first.LastOutcome != nil ||
+		!first.ServedAtLastCheckIn {
+		t.Errorf("the second handshake read the row before it as %+v", first)
 	}
 	got, err = models.GetSidecarByNameOrID(models.DB, testOrgID, sc.Name)
 	if err != nil {
@@ -79,5 +84,14 @@ func TestRecordSidecarHandshake(t *testing.T) {
 	}
 	if got.LastOutcome == nil || *got.LastOutcome != "applied" {
 		t.Errorf("last_outcome = %v, want applied", got.LastOutcome)
+	}
+
+	// The same document again: it was not served anew at the last check-in.
+	third, err := models.RecordSidecarHandshake(models.DB, sc.ID, "1.2.3", revision, "unchanged", "", revision, nil)
+	if err != nil {
+		t.Fatalf("record the third handshake: %v", err)
+	}
+	if third.ServedAtLastCheckIn || third.LastOutcome == nil || *third.LastOutcome != "applied" {
+		t.Errorf("the third handshake read the row before it as %+v", third)
 	}
 }
