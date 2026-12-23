@@ -211,7 +211,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.st.ApplyLog(LogRecord(msg))
 		return m, nil
 	case reloadMsg:
-		return m.editStep(func(e *editor) tea.Cmd { e.seeReload(LogRecord(msg)); return nil })
+		text, warn := m.st.file.see(LogRecord(msg))
+		return m.editStep(func(e *editor) tea.Cmd { e.answered(text, warn); return nil })
 	case editDueMsg:
 		return m.editStep(func(e *editor) tea.Cmd { return e.due(msg) })
 	case editCheckedMsg:
@@ -465,7 +466,7 @@ func (m model) openEditor() (tea.Model, tea.Cmd) {
 	if m.configPath == "" || m.check == nil {
 		return m, nil
 	}
-	e, err := newEditor(m.configPath, m.check)
+	e, err := newEditor(m.configPath, m.check, &m.st.file)
 	if err != nil {
 		m.editErr = m.configPath + ": " + errReason(err)
 		return m, nil

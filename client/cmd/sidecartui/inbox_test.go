@@ -1,6 +1,7 @@
 package sidecartui
 
 import (
+	"context"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -199,16 +200,54 @@ func TestTheEditorSaysHowTheFileStands(t *testing.T) {
 	says("!", "The sidecar: "+attach+".")
 	at = at.Add(20 * time.Second)
 	save()
-	says("✓", "Saved ", "Its last answer: "+attach+".")
+	says("✓", "Saved ", "Its last answer, at "+clock(at.Add(-20*time.Second))+": "+attach+".")
 	answer("INFO", "config file configuration applied")
 	says("✓", "The sidecar: config file configuration applied.")
 	save()
 	if got := flat(screen(m)); strings.Contains(got, "Its last answer") {
 		t.Errorf("an old answer is still shown: %s", got)
 	}
+	// Said once, it is shown once.
+	at = at.Add(20 * time.Second)
+	answer("WARN", attach)
+	answer("WARN", attach)
+	if got := flat(screen(m)); strings.Count(got, attach) != 1 {
+		t.Errorf("the answer is repeated: %s", got)
+	}
 	// One reload that refuses the license and applies the rest.
 	at = at.Add(20 * time.Second)
 	answer("WARN", "the config file sent a license this build refuses; keeping the license in use")
 	answer("INFO", "config file configuration applied")
 	says("!", "The sidecar: the config file sent a license this build refuses; keeping the license in use. Also: config file configuration applied.")
+}
+
+// The sidecar gives its answer once. When it comes while the editor is closed,
+// or after a second save that wrote nothing, the next save still says it.
+func TestAnAnswerNobodySawIsSaidAtTheNextSave(t *testing.T) {
+	const restart = "the config file changed the configuration beyond the rules; restart to apply it"
+	for name, away := range map[string][2][]string{
+		"the editor is closed":        {{"esc"}, {"e", "end"}},
+		"a second save wrote nothing": {{"BAD", "ctrl+s"}, {"backspace", "backspace", "backspace"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, _, _ := openOn(t, editorConfig)
+			m.check = func(_ context.Context, d Draft) Verdict { return Verdict{OK: !strings.Contains(string(d.Text), "BAD")} }
+			m.edit.check = m.check
+			m = typeKeys(t, m, "end", "x", "ctrl+s")
+			m = typeKeys(t, m, away[0]...)
+			m = send(t, m, reloadMsg{Level: "WARN", Msg: restart})
+			m = typeKeys(t, m, append(away[1], "y", "ctrl+s")...)
+			if got := flat(screen(m)); !strings.Contains(got, "✓ Saved ") || !strings.Contains(got, restart) {
+				t.Errorf("the screen says: %s", got)
+			}
+		})
+	}
+}
+
+// A SIGHUP asks for a reload; it is no answer. On a broken file, which the
+// daemon warns about once, it would take the warning's place.
+func TestASIGHUPIsNoAnswer(t *testing.T) {
+	if aboutReload(LogRecord{Msg: "SIGHUP received; re-reading the config file"}) {
+		t.Error("it is taken as one")
+	}
 }

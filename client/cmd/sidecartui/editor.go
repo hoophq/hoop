@@ -114,10 +114,9 @@ type editor struct {
 	note       string
 	noteDanger bool
 	await      bool
-	// warned is the last reason the sidecar gave to not apply the file, ""
-	// once it applied one, and warnedAt when it said so.
-	warned   string
-	warnedAt time.Time
+	// file is what the sidecar said about the file, before the editor
+	// opened too.
+	file *fileAnswer
 
 	// conflict is the file as it is on disk when a save found it changed
 	// since the editor read it; nil when there is none to show.
@@ -187,7 +186,7 @@ func readConfigFile(path string) ([]byte, error) {
 
 // newEditor reads the config file. A file that is not UTF-8 is refused:
 // each bad byte would come back as U+FFFD and the save would change it.
-func newEditor(path string, check checkFunc) (*editor, error) {
+func newEditor(path string, check checkFunc, file *fileAnswer) (*editor, error) {
 	data, err := readConfigFile(path)
 	if err != nil {
 		return nil, err
@@ -200,6 +199,7 @@ func newEditor(path string, check checkFunc) (*editor, error) {
 		yaml:        configyaml.IsYAML(path),
 		buf:         newTextBuf(string(data)),
 		check:       check,
+		file:        file,
 		write:       writeConfigFile,
 		base:        data,
 		checkedGen:  -1,
@@ -481,10 +481,10 @@ func (e *editor) saveNote(r editSavedMsg) {
 		e.conflict = &conflict{disk: r.disk, gone: r.gone}
 	case saveWritten:
 		e.setBase(r.text)
-		e.note, e.await = "Saved "+name+". The sidecar reads its file every 10 seconds and applies what changed.", true
-		if e.warned != "" {
-			// A save that changes a comment only gets no new answer.
-			e.note += " Its last answer: " + e.warned + "."
+		e.note, e.await = "Saved "+name+". The sidecar reads its file every 10 seconds; what it says shows here.", true
+		if e.file.warned != "" {
+			// A save that changes only a comment gets no new answer.
+			e.note += " Its last answer, at " + clock(e.file.at) + ": " + e.file.warned + "."
 		}
 	case saveBeside:
 		e.note, e.noteDanger = fmt.Sprintf("Could not write %s: %s. Saved your text to %s; apply it where the file comes from.",
@@ -525,48 +525,10 @@ func (e *editor) reload() tea.Cmd {
 	return cmd
 }
 
-// aboutReload is whether a log line is about a reload of the config file: that
-// it was applied, or why it was not. The daemon marks these lines by their
-// words only, so TestEveryAnswerToAFileEditIsKnown reads them all.
-func aboutReload(r LogRecord) bool {
-	for _, s := range []string{"config file", "restart to ", "after that restart ",
-		"keeping the running ", "stopping the relay so it restarts"} {
-		if strings.Contains(r.Msg, s) {
-			return true
-		}
-	}
-	return r.Msg == "listener started" || r.Msg == "listener stopped"
-}
-
-// seeReload shows the sidecar's answer to a save.
-func (e *editor) seeReload(r LogRecord) {
-	if !e.await {
-		return
-	}
-	msg := r.Msg
-	if l := r.Get("listener"); l != "" {
-		msg += ": " + l
-	}
-	if g := r.Get("generation"); g != "" {
-		msg += ", generation " + g
-	}
-	if errText := r.Get("error"); errText != "" {
-		msg += ": " + errText
-	}
-	warn := r.Level == "WARN" || r.Level == "ERROR"
-	if e.noteDanger && e.warned != "" && r.Time.Sub(e.warnedAt) < time.Second {
-		// One reload can warn and go on: it keeps the license in use and
-		// applies the rest.
-		e.note += " Also: " + msg + "."
-		msg = e.warned + ". Also: " + msg
-	} else {
-		e.note, e.noteDanger = "The sidecar: "+msg+".", warn
-	}
-	switch {
-	case warn:
-		e.warned, e.warnedAt = msg, r.Time
-	case strings.HasSuffix(r.Msg, "configuration applied"):
-		e.warned = ""
+// answered shows the sidecar's answer to a save.
+func (e *editor) answered(text string, warn bool) {
+	if e.await {
+		e.note, e.noteDanger = "The sidecar: "+text+".", warn
 	}
 }
 
