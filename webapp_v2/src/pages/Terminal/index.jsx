@@ -42,6 +42,7 @@ import {
   roleKind,
   roleNameFromEdn,
   runBlockedByOAuth,
+  schemaNeedsLoad,
   writeDraft,
 } from './helpers'
 import { useTerminalSchemaStore } from './schemaStore'
@@ -199,9 +200,12 @@ function Workspace() {
   const kind = roleKind(role)
   const showSchema = hasSchemaPanel(role)
   const schemaRole = showSchema && role.access_schema !== 'disabled' ? role.name : null
+  const schemaFor = useTerminalSchemaStore((s) => s.roleName)
+  const schemaKind = useTerminalSchemaStore((s) => s.kind)
   useEffect(() => {
-    if (schemaRole) useTerminalSchemaStore.getState().load(useTerminalStore.getState().role, kind)
-  }, [schemaRole, kind])
+    if (!schemaNeedsLoad({ role: schemaRole, kind, loaded: { roleName: schemaFor, kind: schemaKind } })) return
+    useTerminalSchemaStore.getState().load(useTerminalStore.getState().role, kind)
+  }, [schemaRole, kind, schemaFor, schemaKind])
 
   const canRun = Boolean(role || parallel)
   const running = exec.status === 'loading' || flow.checking

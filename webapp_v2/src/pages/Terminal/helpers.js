@@ -146,3 +146,7 @@ export function shortcutText(combo, mac = isMac()) {
   if (mac) return combo
   return combo.replaceAll('⌘', 'Ctrl').replaceAll('⌥', 'Alt').replaceAll('⇧', 'Shift')
 }
+
+// A pick of the same role clears the tree without a new name, so the tree compares what it loaded.
+export const schemaNeedsLoad = ({ role, kind, loaded }) =>
+  Boolean(role) && (loaded.roleName !== role || loaded.kind !== kind)
