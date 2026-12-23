@@ -76,16 +76,9 @@ function IdentityRoles({ identityName }) {
       </Group>
 
       <Stack gap="md">
-        <Title order={2}>Roles</Title>
-
-        {credentials.length === 0 ? (
-          <EmptyState
-            compact
-            title="No credentials yet"
-            description="Configure this Machine Identity and add a Resource Role."
-          />
-        ) : (
-          <>
+        <Group justify="space-between">
+          <Title order={2}>Roles</Title>
+          {credentials.length > 0 && (
             <Group gap="sm">
               <TextInput
                 aria-label="Search by Resource Role"
@@ -112,25 +105,31 @@ function IdentityRoles({ identityName }) {
                 onClear={() => setAttribute(null)}
               />
             </Group>
+          )}
+        </Group>
 
-            {visible.length === 0 ? (
-              <EmptyState
-                compact
-                title="No Resource Roles match your filters"
-                description="Try changing the search or clearing a filter above."
+        {credentials.length === 0 ? (
+          <EmptyState
+            compact
+            title="No credentials yet"
+            description="Configure this Machine Identity and add a Resource Role."
+          />
+        ) : visible.length === 0 ? (
+          <EmptyState
+            compact
+            title="No Resource Roles match your filters"
+            description="Try changing the search or clearing a filter above."
+          />
+        ) : (
+          <Table columns={COLUMNS} header={false} aria-label="Credentials by Resource Role">
+            {visible.map((credential) => (
+              <CredentialRow
+                key={credential.connection_name}
+                credential={credential}
+                onRotate={() => setToRotate(credential.connection_name)}
               />
-            ) : (
-              <Table columns={COLUMNS} header={false} aria-label="Credentials by Resource Role">
-                {visible.map((credential) => (
-                  <CredentialRow
-                    key={credential.connection_name}
-                    credential={credential}
-                    onRotate={() => setToRotate(credential.connection_name)}
-                  />
-                ))}
-              </Table>
-            )}
-          </>
+            ))}
+          </Table>
         )}
       </Stack>
 
