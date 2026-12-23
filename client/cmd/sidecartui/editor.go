@@ -21,7 +21,8 @@ import (
 )
 
 // The config editor: e on the dashboard of a sidecar that runs from a config
-// file with no control plane opens that file's own text. Every change is
+// file and reads it now (no control plane, or one whose last answer delegates
+// the configuration to the file) opens that file's own text. Every change is
 // checked with the check the boot runs, and ctrl+s writes the file only when
 // that check passes. The sidecar watches its file, so a write is applied the
 // way any edit of the file is.

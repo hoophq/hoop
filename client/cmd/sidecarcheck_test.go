@@ -3,15 +3,19 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -311,17 +315,159 @@ func TestCappedBufferTakesEveryByte(t *testing.T) {
 	}
 }
 
-// The dashboard edits the file only when no control plane runs the process:
-// only then does the sidecar re-read its file on an edit.
-func TestTheEditorIsOfferedOnlyWithoutAControlPlane(t *testing.T) {
-	if path, check := sidecarEditTarget("https://plane.example", "sidecar.yaml"); path != "" || check != nil {
-		t.Errorf("under a control plane the editor got %q", path)
+// fileRun is a sidecarFileRun a test moves: the plane's last answer changes
+// while the dashboard runs.
+type fileRun struct {
+	plane  string
+	answer atomic.Pointer[daemon.DiskAnswer]
+}
+
+func (f *fileRun) ControlPlane() (string, string, bool) { return f.plane, "test", f.plane != "" }
+
+func (f *fileRun) DiskAnswer() (daemon.DiskAnswer, bool) {
+	if a := f.answer.Load(); a != nil {
+		return *a, true
 	}
-	if path, check := sidecarEditTarget("", ""); path != "" || check != nil {
+	return daemon.DiskAnswer{}, false
+}
+
+// noCheckProcess fails the test if a check starts its process.
+func noCheckProcess(t *testing.T) {
+	t.Helper()
+	prev := sidecarCheckProcess
+	sidecarCheckProcess = func(context.Context) (*exec.Cmd, error) {
+		t.Error("a check started its process")
+		return nil, errors.New("no process")
+	}
+	t.Cleanup(func() { sidecarCheckProcess = prev })
+}
+
+// The dashboard edits the file while the sidecar reads it: with no control
+// plane, and under one while its last answer delegates the configuration to
+// the file. The key follows that answer as it moves.
+func TestTheEditorFollowsWhoRunsTheFile(t *testing.T) {
+	noCheckProcess(t)
+	if path, check, serves := sidecarEditTarget("", &fileRun{plane: "https://plane.example"}, nil); path != "" || check != nil || serves != nil {
 		t.Errorf("with no config file the editor got %q", path)
 	}
-	if path, check := sidecarEditTarget("", "sidecar.yaml"); path != "sidecar.yaml" || check == nil {
+	path, check, serves := sidecarEditTarget("sidecar.yaml", &fileRun{}, nil)
+	if path != "sidecar.yaml" || check == nil || serves == nil || !serves() {
 		t.Errorf("standalone with a file: path %q, check set %v", path, check != nil)
+	}
+
+	run := &fileRun{plane: "https://plane.example"}
+	path, check, serves = sidecarEditTarget("sidecar.yaml", run, nil)
+	if path != "sidecar.yaml" || check == nil || serves == nil {
+		t.Fatalf("under a plane with a file: path %q, check set %v", path, check != nil)
+	}
+	if serves() {
+		t.Error("the editor is offered while the plane serves its own document")
+	}
+	run.answer.Store(&daemon.DiskAnswer{PlaneURL: run.plane})
+	if !serves() {
+		t.Error("the editor is not offered while the plane delegates to the file")
+	}
+	run.answer.Store(nil)
+	if serves() {
+		t.Error("the editor is still offered after the plane took the configuration")
+	}
+	// A save after a takeover: the file no longer runs, so nothing is written.
+	if v := check(t.Context(), yamlDraft(editCheckConfig)); v.OK || v.Problem != planeOwnsConfigProblem {
+		t.Errorf("a check after the takeover: %+v", v)
+	}
+}
+
+// noRequestPlane is a control plane that fails the test on any request.
+func noRequestPlane(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the check sent %s %s to the control plane", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// A logged-in run keeps the plane in its environment, and a token run its
+// token too. The check of a text is never a handshake: the plane would store
+// the draft as the file that runs. It runs under the plane's answer, whose
+// license is the one in force, and not the local sources.
+func TestALoggedInCheckRunsUnderThePlanesAnswer(t *testing.T) {
+	useCheckProcess(t)
+	plane := noRequestPlane(t)
+	t.Setenv(daemon.ControlPlaneURLEnv, plane)
+	t.Setenv(daemon.SidecarTokenEnv, "hsc_x")
+	// A managing plane is the only license source: a local one that does not
+	// verify is not read.
+	prevLicense := sidecarLicenseFlag
+	sidecarLicenseFlag = `{"payload": "not a license"}`
+	t.Cleanup(func() { sidecarLicenseFlag = prevLicense })
+
+	run := &fileRun{plane: plane}
+	run.answer.Store(&daemon.DiskAnswer{PlaneURL: plane, LicenseManaged: true})
+	check := checkSidecarDraftUnder("sidecar.yaml", run, nil)
+
+	v := check(t.Context(), yamlDraft(editCheckConfig))
+	if !v.OK || !strings.HasPrefix(v.Summary, "1 listener · limits: ") {
+		t.Fatalf("verdict = %+v", v)
+	}
+	// The free plan's caps: the plane serves no license.
+	twoRules := editCheckConfig + "guardrails:\n  rules:\n" +
+		"    - {name: a, type: deny_words_list, words: [drop]}\n" +
+		"    - {name: b, type: deny_words_list, words: [truncate]}\n"
+	if v := check(t.Context(), yamlDraft(twoRules)); v.OK {
+		t.Errorf("two guardrail rules passed the free plan's check: %+v", v)
+	}
+
+	// The keys a restart reads stay as the boot read them.
+	v = check(t.Context(), yamlDraft("control_plane_url: https://other.example\n"+editCheckConfig))
+	if v.OK || !strings.Contains(v.Problem, `"control_plane_url" changed`) || v.Line != 1 {
+		t.Errorf("another plane: %+v", v)
+	}
+	v = check(t.Context(), yamlDraft("license: '{\"payload\": \"x\"}'\n"+editCheckConfig))
+	if v.OK || !strings.Contains(v.Problem, "license") {
+		t.Errorf("a license that does not verify: %+v", v)
+	}
+}
+
+// demoHTTPConfig is the HTTP demo as the setup screen writes it: its listener
+// holds a statement for a person to approve.
+const demoHTTPConfig = `x-hoop-demo-api: 127.0.0.1:18081
+listeners:
+  - name: demo
+    protocol: http
+    listen: 127.0.0.1:18080
+    upstream: 127.0.0.1:18081
+    analyzer:
+      trigger:
+        any:
+          - operations: [get]
+            resources: [/users/export]
+      high: require_approval
+      medium: warn
+      low: allow
+analyzer:
+  use_hoop_llm_provider: true
+  timeout_sec: 8
+  temperature: 0
+`
+
+// The free plan runs the demo logged in, and its holds are approved at the
+// terminal: the check of its own file passes with the listeners the running
+// sidecar files there, as the reload of the file does. Without them the
+// plane would file the hold, and a hold the plane files needs a rule.
+func TestALoggedInCheckFilesTheDemosHoldsHere(t *testing.T) {
+	useCheckProcess(t)
+	plane := noRequestPlane(t)
+	run := &fileRun{plane: plane}
+	run.answer.Store(&daemon.DiskAnswer{PlaneURL: plane, LicenseManaged: true})
+
+	if v := checkSidecarDraftUnder("sidecar.yaml", run, []string{"demo"})(t.Context(), yamlDraft(demoHTTPConfig)); !v.OK {
+		t.Errorf("the demo's own file: %+v", v)
+	}
+	v := checkSidecarDraftUnder("sidecar.yaml", run, nil)(t.Context(), yamlDraft(demoHTTPConfig))
+	if v.OK || !strings.Contains(v.Problem, "approval_rule") {
+		t.Errorf("a hold the plane files, with no rule: %+v", v)
 	}
 }
 

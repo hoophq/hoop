@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -178,6 +179,37 @@ func TestTheDashboardOffersEditConfigOnlyForAFile(t *testing.T) {
 	}
 	if m = send(t, m, ek("e")); m.edit == nil {
 		t.Fatal("e did not open the editor")
+	}
+}
+
+// Under a control plane the key follows its last answer: it shows while the
+// plane delegates the configuration to the file, which the sidecar then reads,
+// and goes when the plane takes it.
+func TestTheDashboardOffersEditConfigWhileTheFileRuns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sidecar.yaml")
+	writeFile(t, path, editorConfig)
+	m, _ := editModel(t, path)
+	m.controlPlane = "https://plane.example"
+	var delegates atomic.Bool
+	m.fileServes = delegates.Load
+
+	if strings.Contains(screen(m), "edit config") {
+		t.Error("e edit config shows while the plane serves its own document")
+	}
+	if m := send(t, m, ek("e")); m.edit != nil {
+		t.Error("e opened the editor while the plane serves its own document")
+	}
+	delegates.Store(true)
+	if !strings.Contains(screen(m), "e edit config") {
+		t.Errorf("e edit config does not show while the plane delegates to the file:\n%s", screen(m))
+	}
+	if m = send(t, m, ek("e")); m.edit == nil {
+		t.Fatal("e did not open the editor while the plane delegates to the file")
+	}
+	m = send(t, m, ek("esc"))
+	delegates.Store(false)
+	if strings.Contains(screen(m), "edit config") {
+		t.Error("e edit config still shows after the plane took the configuration")
 	}
 }
 

@@ -129,11 +129,13 @@ type model struct {
 	openURL        func(string) error
 	cpFlash        string
 
-	// configPath is the config file this sidecar runs from with no control
-	// plane; e opens it in the editor. "" hides the key. check is the
-	// boot's check the editor runs on its text.
+	// configPath is the config file this sidecar runs from; e opens it in
+	// the editor while fileServes says the sidecar reads it (nil is always).
+	// "" hides the key. check is the boot's check the editor runs on its
+	// text.
 	configPath string
 	check      checkFunc
+	fileServes func() bool
 	// edit is the open config editor, nil when closed; editErr says why the
 	// last e could not open the file, and editFailed is the panic that
 	// closed the editor. Both are "" for none.
@@ -461,9 +463,9 @@ func (m model) menuKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 // openEditor is e: the config file's own text, checked as it changes. Only
-// a sidecar that runs from a file with no control plane has one to edit.
+// a sidecar that reads its file now has one to edit (canEdit).
 func (m model) openEditor() (tea.Model, tea.Cmd) {
-	if m.configPath == "" || m.check == nil {
+	if !m.canEdit() {
 		return m, nil
 	}
 	e, err := newEditor(m.configPath, m.check, &m.st.file)
