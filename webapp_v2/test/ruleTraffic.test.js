@@ -48,9 +48,9 @@ describe('ruleTraffic', () => {
     )
   })
 
-  it('an analyzer rule with attributes opens the form that keeps them', () => {
-    expect(ruleForm(RULE_KIND_ANALYZER, sidecarAnalyzer())).toBe(TRAFFIC_SIDECAR)
-    expect(ruleForm(RULE_KIND_ANALYZER, sidecarAnalyzer({ attributes: ['prod'] }))).toBe(TRAFFIC_BOTH)
+  it('attributes do not lock a sidecar analyzer rule out of its form', () => {
+    expect(ruleForm(RULE_KIND_ANALYZER, sidecarAnalyzer({ attributes: ['prod'] }))).toBe(TRAFFIC_SIDECAR)
+    expect(ruleForm(RULE_KIND_ANALYZER, sidecarAnalyzer({ connection_names: ['pg'] }))).toBe(TRAFFIC_BOTH)
   })
 
   it('an unbound guardrail stays agent traffic: its one form writes both halves', () => {

@@ -220,11 +220,10 @@ func GetAISessionAnalyzerRule(orgID uuid.UUID, name string) (*AISessionAnalyzerR
 // connection either by explicit connection_names membership or through the
 // attribute junction (rule tagged with an attribute the connection carries,
 // e.g. a protection profile attribute). A rule that names this connection wins
-// over a rule that matches by attribute.
+// over a rule that matches by attribute. RuleAttributes is not loaded.
 func GetAISessionAnalyzerRuleByConnection(db *gorm.DB, orgID uuid.UUID, connectionName string) (*AISessionAnalyzerRules, error) {
 	var rule AISessionAnalyzerRules
 	result := db.
-		Preload("RuleAttributes", orderByAttributeName).
 		Where(`org_id = ? AND (connection_names @> ? OR name IN (
 			SELECT ra.analyzer_rule_name
 			FROM private.ai_session_analyzer_rules_attributes ra

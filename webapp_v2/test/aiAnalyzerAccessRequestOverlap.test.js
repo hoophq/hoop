@@ -77,6 +77,10 @@ describe('rolesInScope', () => {
     expect(rolesInScope(['pg-prod'], ['prod', 'empty'], attributes)).toEqual(['pg-prod', 'my-prod'])
   })
 
+  it('accepts a rule with neither field', () => {
+    expect(rolesInScope(null, undefined, attributes)).toEqual([])
+  })
+
   it('returns the listed roles without attributes', () => {
     expect(rolesInScope(['pg-prod'], [], attributes)).toEqual(['pg-prod'])
   })

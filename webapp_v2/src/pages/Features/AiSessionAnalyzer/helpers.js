@@ -132,7 +132,7 @@ export function rolesInScope(connectionNames, attributeNames, attributes) {
   const byAttribute = (attributes ?? [])
     .filter((attribute) => selected.has(attribute.name))
     .flatMap((attribute) => attribute.connection_names ?? [])
-  return [...new Set([...connectionNames, ...byAttribute])]
+  return [...new Set([...(connectionNames ?? []), ...byAttribute])]
 }
 
 // Access request types the gateway checks on a command, before the analyzer

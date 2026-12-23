@@ -14,10 +14,11 @@ const RISK_ACTIONS = ['low_risk_action', 'medium_risk_action', 'high_risk_action
 
 // The agent half of an analyzer rule. Guardrail and masking rules need no such
 // test: their one form writes both halves, so field presence says nothing.
+// Attributes do not count: the sidecar form does not send them, and the API
+// keeps the stored ones.
 const AGENT_FIELDS = {
   [RULE_KIND_ANALYZER]: (r) =>
     nonEmpty(r.connection_names) ||
-    nonEmpty(r.attributes) ||
     Boolean(r.custom_prompt) ||
     Boolean(r.agentic) ||
     RISK_ACTIONS.some((key) => (r.risk_evaluation?.[key] ?? DEFAULT_RISK_ACTION) !== DEFAULT_RISK_ACTION),

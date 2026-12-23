@@ -695,6 +695,9 @@ func GetConnectionAnalyzerRule(c *gin.Context) {
 	connectionNameOrID := c.Param("nameOrID")
 
 	rule, err := models.GetAISessionAnalyzerRuleByConnection(models.DB, orgID, connectionNameOrID)
+	if err == nil {
+		err = loadRuleAttributes(models.DB, rule)
+	}
 	switch err {
 	case gorm.ErrRecordNotFound:
 		c.JSON(http.StatusNotFound, gin.H{"message": "resource not found"})
@@ -743,6 +746,11 @@ func ruleAttributeNames(r *models.AISessionAnalyzerRules) []string {
 // maxAttributeName is the size of the attributes.name column.
 const maxAttributeName = 255
 
+func validAttributeName(name string) bool {
+	return name != "" && name == strings.TrimSpace(name) &&
+		!strings.ContainsRune(name, 0) && utf8.RuneCountInString(name) <= maxAttributeName
+}
+
 // refuseAttributes answers 400 for an attribute the rule may not take. One that
 // the stored rule already has passes, so a rule that shares an attribute from
 // before this check can still be edited.
@@ -756,13 +764,15 @@ func refuseAttributes(c *gin.Context, orgID uuid.UUID, ruleName string, attribut
 	}
 	var added []string
 	for _, name := range *attributes {
-		if strings.TrimSpace(name) == "" || utf8.RuneCountInString(name) > maxAttributeName {
-			c.JSON(http.StatusBadRequest, gin.H{"message": fmt.Sprintf("attributes: a name must have 1 to %d characters", maxAttributeName)})
+		if slices.Contains(kept, name) {
+			continue
+		}
+		if !validAttributeName(name) {
+			c.JSON(http.StatusBadRequest, gin.H{"message": fmt.Sprintf(
+				"attributes: %q is not valid, a name has 1 to %d characters and no space at either end", name, maxAttributeName)})
 			return true
 		}
-		if !slices.Contains(kept, name) {
-			added = append(added, name)
-		}
+		added = append(added, name)
 	}
 	link, err := models.GetAIAnalyzerRuleByAttributes(models.DB, orgID, added, ruleName)
 	switch {
@@ -784,7 +794,11 @@ func saveRuleAttributes(tx *gorm.DB, rule *models.AISessionAnalyzerRules, attrib
 			return err
 		}
 	}
-	return tx.Where("org_id = ? AND analyzer_rule_name = ?", rule.OrgID, rule.Name).
+	return loadRuleAttributes(tx, rule)
+}
+
+func loadRuleAttributes(db *gorm.DB, rule *models.AISessionAnalyzerRules) error {
+	return db.Where("org_id = ? AND analyzer_rule_name = ?", rule.OrgID, rule.Name).
 		Order("attribute_name").Find(&rule.RuleAttributes).Error
 }
 

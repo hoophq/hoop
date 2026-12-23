@@ -2,6 +2,7 @@ package holdttltest
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -41,9 +42,11 @@ func TestTheAnalyzerRoutesCarryTheAttributes(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "by-attr")
 	assert.Contains(t, rec.Body.String(), "prod")
 
-	rec, _ = callRule(t, apiai.CreateSessionAnalyzerRule, http.MethodPost, "",
-		attrRule("other", "[]", `,"attributes":[" "]`))
-	assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	for _, name := range []string{"", " ", " prod", `a\u0000b`, strings.Repeat("a", 256)} {
+		rec, _ = callRule(t, apiai.CreateSessionAnalyzerRule, http.MethodPost, "",
+			attrRule("other", "[]", `,"attributes":["`+name+`"]`))
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "%q: %s", name, rec.Body.String())
+	}
 
 	rec, _ = callRule(t, apiai.CreateSessionAnalyzerRule, http.MethodPost, "", attrRule("other", "[]", ""))
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
