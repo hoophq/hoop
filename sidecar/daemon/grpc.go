@@ -573,11 +573,14 @@ func buildGRPCServer(
 				allowedMetadata = metadataHeld
 			}
 			// The RPC span encloses the request headers, every message and
-			// the trailers; the trace is sampled here, once per call.
+			// the trailers; the trace is sampled here, once per call, or by
+			// the caller's traceparent when the lane joins caller traces.
+			// The headers go upstream as they came either way.
 			var spanCtx context.Context
 			var endExchange telem.EndExchange
 			if ln.telemetry != nil {
-				spanCtx, endExchange = ln.telemetry.BeginExchange(ctx, telem.ExchangeRPC,
+				caller := telem.CallerTraceContext(info.Request.Header)
+				spanCtx, endExchange = ln.telemetry.BeginExchange(ctx, telem.ExchangeRPC, caller,
 					telem.Attr{Key: "rpc.method", Value: info.Request.URL.Path},
 					telem.Attr{Key: "hoop.session_id", Value: string(sess.ID)},
 					telem.Attr{Key: "hoop.principal", Value: sess.Identity.Principal()},

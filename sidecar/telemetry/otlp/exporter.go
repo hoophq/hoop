@@ -161,6 +161,14 @@ type Exporter struct {
 	// the SDK entirely rather than start a span a sampler would drop.
 	tracer trace.Tracer
 	logger log.Logger
+	// callerContext parents exchange and HTTP statement spans on the
+	// caller's traceparent (traces.caller_context). False with traces off.
+	callerContext bool
+	// sampleRoots is false when traces.sample_ratio is 0 and traces are on
+	// for caller_context: a span with no parent would be dropped, so the
+	// hooks open none and only a sampled caller's trace gets spans.
+	sampleRoots bool
+
 	// events is the log processor and the only place a record is dropped,
 	// so it owns the drop counter. Nil when events are off.
 	events *recordQueue
@@ -224,12 +232,16 @@ func New(cfg *telemetry.Config, res telemetry.Resource) (telemetry.Exporter, err
 			_ = e.Shutdown(ctx)
 			return nil, fmt.Errorf("telemetry: traces exporter: %w", err)
 		}
+		// Ratio 0 (caller_context alone) never samples a root: ParentBased
+		// then traces only what a sampled caller's traceparent parents.
 		e.tp = sdktrace.NewTracerProvider(
 			sdktrace.WithResource(r),
 			sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.Traces.SampleRatio))),
 			sdktrace.WithSpanProcessor(sdktrace.NewBatchSpanProcessor(exp)),
 		)
 		e.tracer = e.tp.Tracer(scopeName)
+		e.callerContext = cfg.CallerContextEnabled()
+		e.sampleRoots = cfg.Traces.SampleRatio > 0
 	}
 
 	if cfg.EventsEnabled() {

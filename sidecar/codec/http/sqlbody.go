@@ -161,6 +161,8 @@ func (r *sqlReader) extract(d *inspect.HTTPDetail, rt sqlRoute) ([]inspect.State
 	out := make([]inspect.Statement, len(found))
 	for i, s := range found {
 		out[i] = r.statement(s, rt, i+1)
+		// The SQL joins its request's caller trace; HTTP stays nil.
+		out[i].TraceParent, out[i].TraceState = d.TraceParent, d.TraceState
 	}
 	return out, nil
 }

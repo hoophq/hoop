@@ -56,6 +56,55 @@ Check for HTTP 200 on `/readyz` before sending traffic. Keep `admin.api_listen` 
 
 Configure [OTLP metrics, traces, events and alerts](https://hoop.dev/docs/setup/configuration/hoop-sidecar/telemetry). Keep the audit file: queue counters do not prove delivery.
 
+### Caller trace context
+
+```yaml
+telemetry:
+  traces:
+    sample_ratio: 0.1               # 0 (default) is off, or caller-sampled only with caller_context; decided once per connection or RPC
+    caller_context: false           # true: join the caller's W3C traceparent (http and grpc lanes)
+```
+
+**The caller's trace.** `traces.caller_context: true` joins the trace the
+caller sends in a W3C `traceparent` header (and `tracestate`), on http and
+grpc lanes (a spanner lane is a grpc lane):
+
+- grpc and spanner: the `hoop.rpc` span is the caller span's child, and its
+  statements and stages are under it.
+- http: one connection can carry requests from many traces, so each
+  request's `hoop.statement` span is the child of that request's caller
+  span, with a span link to the connection's `hoop.session` span. The
+  session span and the response statements stay in the trace the ratio
+  sampled; with no session span, there is no link. SQL read from the
+  request body (`http.sql`) joins the same trace as its request.
+
+The caller's sampled flag then decides, not `sample_ratio`: a caller that
+sends `sampled=1` is traced at any ratio, and one that sends `sampled=0`
+gets no span. This is why the key is off by default. A missing or malformed
+`traceparent`, or more than one `traceparent` header, is ignored, and the
+ratio decides as before. A `tracestate` longer than 512 bytes is dropped.
+With `sample_ratio: 0` the sidecar traces only calls the caller sampled: a
+call with no `traceparent`, or an unsampled one, gets no span and is still
+counted in the metrics. An audit log record under an unsampled caller
+carries no trace id.
+
+Turn the key on only when every http and grpc listener sits behind a proxy
+or a mesh that removes or replaces a `traceparent` from outside. The sidecar
+trusts the header:
+
+- A caller that sends `sampled=1` makes the sidecar export its spans,
+  whatever `sample_ratio` says.
+- Spans of every listener share one export queue, so one listener's
+  callers can crowd out the spans of the others.
+
+The sidecar does not change the request: the upstream gets the caller's
+`traceparent` as the caller sent it, so the upstream's span is a child of
+the caller span, beside the sidecar's spans, in the same trace. The trace
+context is not in the OPA input, the analyzer content or the audit record.
+The sidecar's own calls (OPA, the analyzer's provider, the control plane)
+carry its own span as `traceparent`, and never the caller's `tracestate`.
+Database lanes have no header to read and mcp lanes ignore it.
+
 ## Usage analytics
 
 Release builds can report [usage analytics](https://hoop.dev/docs/setup/configuration/hoop-sidecar/telemetry#usage-analytics) apart from OTLP. Set `HOOP_SIDECAR_ANALYTICS=off` to disable them.
