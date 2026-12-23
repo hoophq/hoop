@@ -381,13 +381,10 @@ function outgoing() {
   while (head < old.length - 1 && head < now.length - 1 && old[head] === now[head]) head++;
   while (tail < old.length - head - 1 && tail < now.length - head - 1 &&
     old[old.length - 2 - tail] === now[now.length - 2 - tail]) tail++;
-  // Between them, a line that is still there, in order, is the file's own.
-  const left = new Map(); // line text: its old line numbers, and the first unused
-  for (let j = head; j < old.length - 1 - tail; j++) {
-    if (!left.has(old[j])) left.set(old[j], { at: [], k: 0 });
-    left.get(old[j]).at.push(j);
-  }
-  let next = head;
+  // Between them, the lines a shortest line diff keeps are the file's own.
+  const a = old.slice(head, old.length - 1 - tail), b = now.slice(head, now.length - 1 - tail);
+  const size = a.length + b.length;
+  const kept = keptLines(a, b, Math.min(size, 2000, Math.floor(5e7 / (size + 1)))) || keptInOrder(a, b);
   return now.map((l, i) => {
     if (i === now.length - 1) return l;
     let crlf = file.crlf;
@@ -395,16 +392,61 @@ function outgoing() {
       crlf = file.ends[i];
     } else if (i >= now.length - 1 - tail) {
       crlf = file.ends[i - now.length + old.length];
-    } else {
-      const seen = left.get(l);
-      while (seen && seen.k < seen.at.length && seen.at[seen.k] < next) seen.k++;
-      if (seen && seen.k < seen.at.length) {
-        next = seen.at[seen.k++] + 1;
-        crlf = file.ends[next - 1];
-      }
+    } else if (kept[i - head] >= 0) {
+      crlf = file.ends[head + kept[i - head]];
     }
     return l + (crlf ? '\r\n' : '\n');
   }).join('');
+}
+
+// keptLines maps each line of b to the line of a it keeps, -1 for a new
+// line, by a shortest edit script (Myers). It gives up, null, past maxD
+// changed lines: the work grows with the size times the changes.
+function keptLines(a, b, maxD) {
+  const n = a.length, m = b.length, off = maxD + 1;
+  const v = new Int32Array(2 * maxD + 3), trace = [];
+  for (let d = 0; d <= maxD; d++) {
+    trace.push(v.slice(off - d, off + d + 1)); // v[k] for k in -d..d, at k + d
+    for (let k = -d; k <= d; k += 2) {
+      let x = k === -d || (k !== d && v[off + k - 1] < v[off + k + 1]) ? v[off + k + 1] : v[off + k - 1] + 1;
+      let y = x - k;
+      while (x < n && y < m && a[x] === b[y]) { x++; y++; }
+      v[off + k] = x;
+      if (x >= n && y >= m) return walkBack(trace, n, m, d, m);
+    }
+  }
+  return null;
+}
+function walkBack(trace, x, y, d, m) {
+  const kept = new Int32Array(m).fill(-1);
+  for (; d > 0; d--) {
+    const vp = trace[d], k = x - y;
+    const down = k === -d || (k !== d && vp[k - 1 + d] < vp[k + 1 + d]);
+    const pk = down ? k + 1 : k - 1, px = vp[pk + d];
+    const sx = down ? px : px + 1;
+    while (x > sx) { x--; y--; kept[y] = x; }
+    x = px;
+    y = px - pk;
+  }
+  while (x > 0 && y > 0) { x--; y--; kept[y] = x; }
+  return kept;
+}
+// keptInOrder is keptLines for a text too changed to diff in time: each
+// line of b keeps the next line of a with its text, in order.
+function keptInOrder(a, b) {
+  const left = new Map(); // line text: its lines in a, and the first unused
+  a.forEach((l, j) => {
+    if (!left.has(l)) left.set(l, { at: [], k: 0 });
+    left.get(l).at.push(j);
+  });
+  let next = 0;
+  return b.map((l) => {
+    const seen = left.get(l);
+    while (seen && seen.k < seen.at.length && seen.at[seen.k] < next) seen.k++;
+    if (!seen || seen.k === seen.at.length) return -1;
+    next = seen.at[seen.k++] + 1;
+    return next - 1;
+  });
 }
 
 function renderCheck() {

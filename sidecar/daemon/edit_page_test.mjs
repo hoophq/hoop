@@ -332,6 +332,16 @@ test('a file with mixed line ends keeps the end of each line not edited', async 
   assert.equal(q.puts()[0].body.text, 'a: 1\r\nb: 2\nc: 33\r\nd: 4\r\ne: 5\n');
 });
 
+test('a line copied between two edits does not move the line ends of the lines it copies', async () => {
+  // Most lines end with CRLF, so new lines do; the LF lines keep LF.
+  const mixed = { ...FILE, text: 'a: 1\r\nx: 0\r\nk: v\nm: n\n\nz: 9\r\nq: 1\r\n' };
+  const p = await page({ 'GET /api/file': { status: 200, body: mixed }, 'PUT /api/file': saved() });
+  p.ids.text.value = p.ids.text.value.replace('a: 1\n', 'a: 11\nm: n\n\n').replace('z: 9', 'z: 99');
+  await p.edit('');
+  await p.save();
+  assert.equal(p.puts()[0].body.text, 'a: 11\r\nm: n\r\n\r\nx: 0\r\nk: v\nm: n\n\nz: 99\r\nq: 1\r\n');
+});
+
 test('a CRLF file keeps its line ends in a save', async () => {
   const crlf = { ...FILE, text: 'a: 1\r\nb: 2\r\n' };
   const p = await page({ 'GET /api/file': { status: 200, body: crlf }, 'PUT /api/file': saved() });
