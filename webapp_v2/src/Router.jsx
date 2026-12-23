@@ -75,6 +75,7 @@ import AwsConnect from '@/pages/Integrations/AwsConnect'
 import AwsConnectSetup from '@/pages/Integrations/AwsConnect/Setup'
 import IntegrationsAuthentication from '@/pages/Integrations/Authentication'
 import ComplianceReport from '@/pages/ComplianceReport'
+import Provisioning from '@/pages/Provisioning'
 import Reviews from '@/pages/Reviews'
 import Sessions from '@/pages/Sessions'
 import SessionsFiltered from '@/pages/Sessions/Filtered'
@@ -819,6 +820,15 @@ function Router() {
         element={
           <Page adminOnly selfhostedOnly>
             <IntegrationsAuthentication />
+          </Page>
+        }
+      />
+
+      <Route
+        path="/provisioning"
+        element={
+          <Page adminOnly licenseFeature="provisioning-hub">
+            <Provisioning />
           </Page>
         }
       />
