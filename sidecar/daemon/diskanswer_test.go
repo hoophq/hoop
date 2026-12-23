@@ -170,6 +170,39 @@ func TestWithDiskAnswerSendsNoRequest(t *testing.T) {
 	}
 }
 
+// A plane that does not manage the license (a gateway older than the feature)
+// leaves the key the boot read in force until a restart, so a draft's new
+// license verifies but does not lift a cap the running process holds.
+func TestWithDiskAnswerOfAnOlderPlaneKeepsTheBootLicense(t *testing.T) {
+	t.Setenv(license.EnvVar, "")
+	doc := licensetest.Document(t, licensetest.Enterprise())
+	licensed := strings.Replace(twoGuardrails, `{"listeners"`, `{"license":`+jsonString(t, doc)+`,"listeners"`, 1)
+	check := func(fileLicense string) (*Config, error) {
+		t.Helper()
+		cfg, _, err := SetupWith(writeConfig(t, licensed), nil, nil,
+			WithDiskAnswer(DiskAnswer{PlaneURL: "https://plane.example", FileLicense: fileLicense}))
+		if err != nil {
+			t.Fatalf("SetupWith: %v", err)
+		}
+		_, err = Validate(cfg, nil)
+		return cfg, err
+	}
+
+	cfg, err := check("")
+	if err == nil {
+		t.Error("a license added by the draft lifted the cap before a restart")
+	}
+	if got := cfg.Licensing(); got.State() != license.StateMissing {
+		t.Errorf("license state = %q, want missing: the boot read none", got.State())
+	}
+	if cfg, err = check(doc); err != nil {
+		t.Errorf("the license the boot read: %v", err)
+	}
+	if got := cfg.Licensing(); got.State() != license.StateValid {
+		t.Errorf("license state = %q, want valid: the boot read it", got.State())
+	}
+}
+
 // The keys a restart reads stay as the boot read them: another plane cannot
 // be checked without connecting to it, and a new license must verify, since
 // the next start may run on it. A key the boot read is not read again, as the

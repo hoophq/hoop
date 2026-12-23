@@ -77,7 +77,8 @@ func WithDiskAnswer(a DiskAnswer) Option {
 // when it reads the file (adoptLoaded), not to what a start takes. A changed
 // control_plane_url is refused: the process reads it only when it starts, so
 // the edit waits for a restart the check cannot check without calling a plane.
-// A changed license must at least verify.
+// A changed license must at least verify, and does not lift a cap before that
+// restart.
 func underDiskAnswer(local *Config, a DiskAnswer) (*Config, error) {
 	if local != nil && local.LoadFromDisk != nil {
 		return nil, errFileWritesLoadFromDisk
@@ -96,6 +97,12 @@ func underDiskAnswer(local *Config, a DiskAnswer) (*Config, error) {
 	if local.License != a.FileLicense {
 		if s := license.Load(license.Ref{Value: local.License, Source: fileLicenseSource}); s.State() == license.StateInvalid {
 			return nil, s.Err
+		}
+		if !a.LicenseManaged {
+			// A plane that does not manage the license (a gateway older than
+			// the feature) leaves the boot's key in force until a restart
+			// (newReloader), so the rules are checked under it.
+			local.License = a.FileLicense
 		}
 	}
 	local.ControlPlaneURL = a.PlaneURL
