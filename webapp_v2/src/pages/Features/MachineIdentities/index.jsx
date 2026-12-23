@@ -127,7 +127,7 @@ export default function MachineIdentities() {
                       {identity.name}
                     </Text>
                     {identity.description && (
-                      <Text size="xs" c="dimmed">
+                      <Text size="xs" c="dimmed" lineClamp={2}>
                         {identity.description}
                       </Text>
                     )}

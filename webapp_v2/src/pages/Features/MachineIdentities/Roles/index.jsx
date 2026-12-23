@@ -120,7 +120,7 @@ function IdentityRoles({ identityName }) {
                 description="Try changing the search or clearing a filter above."
               />
             ) : (
-              <Table columns={COLUMNS} aria-label="Credentials by Resource Role">
+              <Table columns={COLUMNS} header={false} aria-label="Credentials by Resource Role">
                 {visible.map((credential) => (
                   <CredentialRow
                     key={credential.connection_name}
