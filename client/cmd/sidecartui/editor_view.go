@@ -16,9 +16,13 @@ import (
 // text sits in a pane with line numbers; under it, what the check found and
 // what the last save did.
 
-// maxStatusRows bounds the lines under the pane, so a long problem never
-// pushes the text off the screen.
+// maxStatusRows bounds a problem and what a save did under the pane, so a long
+// problem never pushes the text off the screen. What a save did can take more:
+// it names paths the person needs.
 const maxStatusRows = 6
+
+// minPaneRows is the least the pane takes, border included.
+const minPaneRows = 4
 
 // editScreen is the editor, or the dashboard that says it failed. A frame
 // cannot close the editor: the next message does (closeFailedEdit).
@@ -58,7 +62,7 @@ func (m model) editView() string {
 // editPaneHeight is the pane's rows, border included: the screen less the
 // header, the hints and the status lines.
 func (m model) editPaneHeight(status int) int {
-	return max(m.height-lipgloss.Height(m.editHeader())-1-status, 4)
+	return max(m.height-lipgloss.Height(m.editHeader())-1-status, minPaneRows)
 }
 
 // editRows is how many lines of text the pane shows.
@@ -199,12 +203,33 @@ func isComment(rs []rune) bool {
 }
 
 // editStatus is the lines under the pane: what the check found, then what
-// the last save did, each wrapped, in maxStatusRows at most.
+// the last save did, each wrapped, and cut with "…" when the screen has no
+// room for it.
 func (m model) editStatus(w int) []string {
 	e := m.edit
-	wrap := func(st lipgloss.Style, s string) []string {
-		return strings.Split(st.Width(max(w-1, 10)).Render(s), "\n")
+	cols := max(w-1, 10)
+	wrap := func(st lipgloss.Style, s string, rows int) []string {
+		ls := strings.Split(ansi.Wrap(s, cols, ""), "\n")
+		if len(ls) > rows {
+			ls = ls[:rows]
+			ls[rows-1] = ansi.Truncate(ls[rows-1], cols-1, "") + "…"
+		}
+		for i, l := range ls {
+			ls[i] = st.Render(l)
+		}
+		return ls
 	}
+	free := max(m.height-lipgloss.Height(m.editHeader())-1-minPaneRows, 2)
+	var note []string
+	switch {
+	case e.note == "":
+	case e.noteDanger:
+		note = wrap(stDanger.Bold(true), "! "+e.note, free-1)
+	default:
+		note = wrap(stText, "✓ "+e.note, free-1)
+	}
+	// A long problem leaves room for what the save did.
+	room := max(min(maxStatusRows, free)-len(note), 1)
 	var out []string
 	switch {
 	case e.saving:
@@ -220,32 +245,17 @@ func (m model) editStatus(w int) []string {
 		if e.prob.more > 0 {
 			more = fmt.Sprintf(" (%d more)", e.prob.more)
 		}
-		out = append(out, wrap(stDanger, "✕ "+where+e.prob.msg+more)...)
+		out = append(out, wrap(stDanger, "✕ "+where+e.prob.msg+more, room)...)
 	default:
 		text := "✓ No problems"
 		if e.summary != "" {
 			text += " · " + e.summary
 		}
-		out = append(out, wrap(stFaint, text)...)
-	}
-	var note []string
-	switch {
-	case e.note == "":
-	case e.noteDanger:
-		note = wrap(stDanger.Bold(true), "! "+e.note)
-	default:
-		note = wrap(stText, "✓ "+e.note)
-	}
-	// A long problem leaves room for what the save did.
-	if room := max(maxStatusRows-len(note), 1); len(out) > room {
-		out = out[:room]
+		out = append(out, wrap(stFaint, text, room)...)
 	}
 	out = append(out, note...)
 	for i := range out {
 		out[i] = " " + strings.TrimPrefix(out[i], " ")
-	}
-	if len(out) > maxStatusRows {
-		out = out[:maxStatusRows]
 	}
 	return out
 }
@@ -261,32 +271,46 @@ func (m model) conflictView(w, h int) string {
 			"Your text stays in the editor.")
 	}
 	start, was, now := diffRegion(string(e.base), string(c.disk))
-	lines := []string{
-		text.Inherit(stText).Render("Nothing was written. Another program changed " + e.path +
-			" after you opened it, so a save would drop its change."),
-		"",
+	intro := text.Inherit(stText).Render("Nothing was written. Another program changed " + e.path +
+		" after you opened it, so a save would drop its change.")
+	// Each block is a label and room rows. On a small screen the blank rows go
+	// first, then the intro, which the status under the pane says too.
+	var lines []string
+	free := h - 2
+	if left := free - lipgloss.Height(intro); left >= 2 {
+		lines, free = append(lines, intro), left
 	}
-	room := max((h-len(lines)-4)/2, 1)
+	gap := free >= 6
+	if gap {
+		free -= 2
+		lines = append(lines, "")
+	}
+	room := max(free/2, 1)
 	cols := max(w-5, 1)
 	block := func(label string, ls, other []string) {
 		lines = append(lines, stLabel.Render(label))
 		if len(ls) == 0 {
 			lines = append(lines, stFaint.Render("  (no lines)"))
 		}
-		for i, l := range ls {
-			if i == room {
-				lines = append(lines, stFaint.Render(fmt.Sprintf("  … %d more lines", len(ls)-room)))
-				break
-			}
+		shown := len(ls)
+		if shown > room {
+			shown = max(room-1, 1)
+		}
+		for i, l := range ls[:shown] {
 			o := ""
 			if i < len(other) {
 				o = other[i]
 			}
 			lines = append(lines, stFaint.Render(fmt.Sprintf("%4d ", start+i))+stText.Render(changedPart(l, o, cols)))
 		}
-		lines = append(lines, "")
+		if shown < len(ls) && room > 1 {
+			lines = append(lines, stFaint.Render(fmt.Sprintf("  … %d more lines", len(ls)-shown)))
+		}
 	}
 	block("WHEN YOU OPENED IT", was, now)
+	if gap {
+		lines = append(lines, "")
+	}
 	block("ON DISK NOW", now, was)
 	return strings.Join(lines, "\n")
 }
@@ -296,9 +320,11 @@ func (m model) conflictView(w, h int) string {
 // line can hold 1 MiB, so only the bytes near the change are looked at.
 func changedPart(l, other string, cols int) string {
 	near := 4 * cols
-	fits := func(s string) bool { return len(s) <= near && ansi.StringWidth(clean(s)) <= cols }
+	// A tab is one cell, as in the pane.
+	draw := func(s string) string { return strings.ReplaceAll(clean(s), "\t", string(shownRune('\t'))) }
+	fits := func(s string) bool { return len(s) <= near && ansi.StringWidth(draw(s)) <= cols }
 	if fits(l) && fits(other) {
-		return clean(l)
+		return draw(l)
 	}
 	same := 0
 	for same < len(l) && same < len(other) && l[same] == other[same] {
@@ -314,11 +340,11 @@ func changedPart(l, other string, cols int) string {
 	for to > same && to < len(l) && !utf8.RuneStart(l[to]) {
 		to--
 	}
-	lead := clean(l[from:same])
+	lead := draw(l[from:same])
 	if skip := ansi.StringWidth(lead) - cols/3; skip > 0 {
 		lead = ansi.TruncateLeft(lead, skip, "…")
 	}
-	return ansi.Truncate(lead+clean(l[same:to]), cols, "…")
+	return ansi.Truncate(lead+draw(l[same:to]), cols, "…")
 }
 
 // dropView asks before esc drops unsaved edits. No is focused first, so an

@@ -524,6 +524,38 @@ func TestALongPathKeepsTheStatusOnTheScreen(t *testing.T) {
 	}
 }
 
+// On a small screen the conflict still shows both versions, and a note that has
+// no room says that it goes on.
+func TestASmallScreenShowsWhatMatters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), strings.Repeat("p", 60)+".yaml")
+	writeFile(t, path, editorConfig)
+	m, _ := editModel(t, path)
+	m = send(t, m, tea.WindowSizeMsg{Width: 60, Height: 20})
+	m = typeKeys(t, m, "e", "down", "end", " ", "#")
+	writeFile(t, path, strings.NewReplacer("127.0.0.1", "127.0.0.2", "http", "postgres").Replace(editorConfig))
+	m = send(t, m, ek("ctrl+s"))
+	out := screen(m)
+	for _, want := range []string{"WHEN YOU OPENED IT", "protocol: http", "ON DISK NOW", "protocol: postgres", "2 more lines", "! Not saved, nothing written"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the screen does not show %q:\n%s", want, out)
+		}
+	}
+	if h := strings.Count(out, "\n") + 1; h != 20 {
+		t.Errorf("%d rows on a screen of 20", h)
+	}
+
+	m.edit.conflict = nil
+	m.edit.note = strings.Repeat("a long note ", 30) + "end"
+	if out := flat(screen(m)); !strings.HasSuffix(out, "end") {
+		t.Errorf("a note is cut where the screen has room:\n%s", out)
+	}
+	m.edit.note = strings.Repeat("a long note ", 200)
+	out = strings.TrimRight(screen(m), " ")
+	if h := strings.Count(out, "\n") + 1; h != 20 || !strings.HasSuffix(out, "…") {
+		t.Errorf("%d rows on a screen of 20, and the cut note ends with %q", h, out[len(out)-20:])
+	}
+}
+
 // The conflict view shows where a long line differs, and what a save did shows
 // under a problem of many lines.
 func TestTheScreenShowsTheEndOfALongLine(t *testing.T) {
@@ -548,6 +580,7 @@ func TestTheScreenShowsTheEndOfALongLine(t *testing.T) {
 		{"a: 漢漢漢漢漢1", "a: 漢漢漢漢漢2", "…漢漢1"},
 		{"a: 1234567890", "", "a: 12345…"},
 		{"a: 1", "a: 1234567890", "…: 1"},
+		{"\t\ta: 1", "\t\ta: 2", "→→a: 1"},
 	} {
 		if got := changedPart(tc[0], tc[1], 9); got != tc[2] {
 			t.Errorf("%q next to %q shows %q, want %q", tc[0], tc[1], got, tc[2])

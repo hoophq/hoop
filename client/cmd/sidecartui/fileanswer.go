@@ -25,8 +25,9 @@ type fileAnswer struct {
 // it was applied, or why it was not. The daemon marks these lines by their
 // words only, so TestEveryAnswerToAFileEditIsKnown reads them all.
 func aboutReload(r LogRecord) bool {
-	if strings.HasPrefix(r.Msg, "SIGHUP ") {
-		// It asks for a reload, and the answer follows.
+	if strings.HasPrefix(r.Msg, "SIGHUP ") || strings.Contains(r.Msg, "config edit page") {
+		// The first asks for a reload, and the answer follows. The others
+		// are about the page that edits the file in a browser.
 		return false
 	}
 	for _, s := range []string{"config file", "restart to ", "after that restart ",
