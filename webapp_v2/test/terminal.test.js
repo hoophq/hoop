@@ -491,6 +491,17 @@ describe('terminal store', () => {
     expect(storage.get('selected-connection')).toBe('{:name "other"}')
   })
 
+  it('says so when the role list does not load', async () => {
+    api.get.mockImplementation(() => fail(500, { message: 'gateway down' }))
+    await useTerminalStore.getState().loadRoles()
+    expect(useTerminalStore.getState().roles.status).toBe('error')
+    expect(showSnackbar).toHaveBeenCalledWith({
+      level: 'error',
+      text: 'Failed to load resource roles',
+      description: 'gateway down',
+    })
+  })
+
   it('says so when the role in the URL does not load, and keeps the saved one', async () => {
     api.get.mockImplementation(() => fail(404, { message: 'not found' }))
     storage.set('selected-connection', '{:name "pg"}')

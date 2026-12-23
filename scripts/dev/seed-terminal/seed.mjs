@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Seeds a dev stack for the Web Terminal (ENG-1319), through the API only. It
+// Seeds a dev stack for the Web Terminal, through the API only. It
 // runs a database container per engine, an agent container that has every
 // client CLI, and the runbooks seed's stub model. See README.md.
 //
@@ -39,6 +39,7 @@ const AGENT = {
   external: env.SEED_AGENT,
 }
 const DB_HOST = env.SEED_DB_HOST || '127.0.0.1'
+const DB_BIND = env.SEED_DB_BIND || '127.0.0.1'
 // An admin that can create the seed admin when the organization has users
 // already. The default is the one scripts/dev/run-sandbox.sh registers.
 const BOOTSTRAP = {
@@ -90,10 +91,15 @@ async function waitFor(what, check, seconds = 30) {
   fail(`${what} did not come up in ${seconds} s`)
 }
 
-const pidAlive = (file) => {
+const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost'])
+
+// The PID in the file, only while it is still the stub: the OS reuses a PID once its process exits.
+const stubPid = (file) => {
   if (!existsSync(file)) return false
   const pid = Number(readFileSync(file, 'utf8').trim())
-  try { process.kill(pid, 0); return pid } catch { return false }
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  const ps = spawnSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' })
+  return ps.status === 0 && ps.stdout.includes(MODEL_STUB) ? pid : false
 }
 
 // ─── Containers ────────────────────────────────────────────────────────────
@@ -158,11 +164,12 @@ async function ensureDatabase(name) {
   const { state } = ownedState(e.container)
   if (state === 'missing') {
     const port = hostPort(name)
-    if (await portOpen(port)) fail(`port ${port} is in use by another process; set SEED_${name.toUpperCase()}_PORT`)
-    log(`starting ${e.container} (${e.image}, ${e.memory}) on 127.0.0.1:${port}`)
+    if (await portOpen(port, DB_BIND === '0.0.0.0' ? '127.0.0.1' : DB_BIND)) fail(`port ${port} is in use by another process; set SEED_${name.toUpperCase()}_PORT`)
+    log(`starting ${e.container} (${e.image}, ${e.memory}) on ${DB_BIND}:${port}`)
+    if (!LOOPBACK.has(DB_BIND)) log(`warning: SEED_DB_BIND=${DB_BIND} opens ${e.container} to your network`)
     run('docker', ['run', '-d', '--name', e.container, '--label', 'hoop-seed=terminal', '--network', NETWORK,
       '--memory', e.memory, ...(e.platform ? ['--platform', e.platform] : []),
-      '-p', `127.0.0.1:${port}:${e.port}`, ...Object.entries(e.env).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
+      '-p', `${DB_BIND}:${port}:${e.port}`, ...Object.entries(e.env).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
       e.image, ...(e.args ?? [])])
   } else if (state === 'stopped') {
     run('docker', ['start', e.container])
@@ -212,12 +219,16 @@ function agentBinary(arch) {
   return out
 }
 
-// The agent's key, kept in SEED_DIR: the API shows it once, at creation. With
-// no key on file, the agent is created again.
+// The agent's key, kept in SEED_DIR: the API shows it once, at creation. An
+// agent of that name with no key on file is replaced only on request.
 async function agentKey(token) {
   const keyFile = join(DIR, 'agent.key')
   const { res } = await api('GET', `/agents/${AGENT.name}`, { token, allow: [404] })
   if (res.ok && existsSync(keyFile)) return readFileSync(keyFile, 'utf8').trim()
+  if (res.ok && env.SEED_REPLACE_AGENT !== '1') {
+    fail(`agent ${AGENT.name} exists, but its key is not in ${keyFile}. Set SEED_DIR to the directory that ` +
+      `holds agent.key, or SEED_REPLACE_AGENT=1 to replace the agent (its current key stops working).`)
+  }
   if (res.ok) await api('DELETE', `/agents/${AGENT.name}`, { token })
   const { json } = await api('POST', '/agents', { token, body: { name: AGENT.name, mode: 'standard' } })
   writeFileSync(keyFile, json.token)
@@ -440,7 +451,7 @@ async function seed() {
 }
 
 async function stop() {
-  const pid = pidAlive(join(DIR, 'model-stub.pid'))
+  const pid = stubPid(join(DIR, 'model-stub.pid'))
   if (pid) process.kill(pid)
   rmSync(join(DIR, 'model-stub.pid'), { force: true })
   const containers = [AGENT.container, ...Object.values(ENGINES).map((e) => e.container)]

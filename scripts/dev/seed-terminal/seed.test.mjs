@@ -33,7 +33,7 @@ test('SEED_ENGINES picks engines in catalog order', () => {
   assert.throws(() => parseEngines('postgres,db2'), /unknown engine db2/)
 })
 
-test('roles name what ENG-1319 lists', () => {
+test('roles name what the Terminal needs', () => {
   const all = roles(ENGINE_NAMES, AT)
   const names = all.map((r) => r.name)
   assert.equal(new Set(names).size, names.length, 'role names are unique')

@@ -43,8 +43,9 @@ export const useTerminalStore = create((set, get) => ({
     try {
       const { data } = await connectionsService.list({ page: 1, page_size: 1 })
       set({ roles: { status: 'success', empty: !(data?.data?.length > 0) } })
-    } catch {
+    } catch (err) {
       set({ roles: { status: 'error', empty: false } })
+      showSnackbar({ level: 'error', text: 'Failed to load resource roles', description: messageOf(err) })
     }
   },
 

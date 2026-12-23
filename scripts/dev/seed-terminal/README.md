@@ -1,6 +1,6 @@
 # Terminal seed
 
-Writes what the Web Terminal needs (ENG-1319): real Postgres, MySQL, SQL
+Writes what the Web Terminal needs: real Postgres, MySQL, SQL
 Server, MongoDB and Oracle with fixtures, a role on each, plain roles for
 Parallel Mode, a role with required metadata, a review rule, an AI session
 analyzer on a stub model, an optional Jira template, and three users. Two runs
@@ -48,7 +48,9 @@ The seed refuses a start that does not fit in the Docker VM: a full disk or
 an out-of-memory kill stops other containers too. Measured on Apple Silicon,
 in use: Postgres 40 MB, MySQL 140 MB, MongoDB 170 MB, SQL Server 880 MB, the
 agent 80 MB. Oracle needs about 1.5 GB of memory and 5 GB of disk for its
-image.
+image. On a VM without that room the default run stops before Oracle starts:
+free room in Docker, or leave Oracle out with
+`SEED_ENGINES=postgres,mysql,mssql,mongodb`.
 
 `node scripts/dev/seed-terminal/seed.mjs stop` removes the agent and database
 containers, their data and the network, and stops the stub model if it
@@ -60,6 +62,8 @@ started it. The gateway keeps running, and the roles show offline.
 | `SEED_ENGINES` | all | A comma list of `postgres`, `mysql`, `mssql`, `mongodb`, `oracle`. Only these start and get a role; the others are not touched. |
 | `SEED_AGENT` | none | Run the roles on this agent instead of the seed's container. It must have the client CLIs. |
 | `SEED_DB_HOST` | `127.0.0.1` | With `SEED_AGENT`: the host where that agent reaches the host ports. |
+| `SEED_DB_BIND` | `127.0.0.1` | The address the database ports listen on. An agent on another host needs that host's reachable address or `0.0.0.0`, which opens the databases to your network. |
+| `SEED_REPLACE_AGENT` | none | `1` replaces the `seed-terminal-agent` agent when its key is not in `SEED_DIR`. Its old key stops working. |
 | `SEED_AGENT_IMAGE` | `hoophq/hoopdev:latest` | The agent container's image. |
 | `SEED_AGENT_BIN` | a build of this checkout | A linux `hoop` binary for the agent container. |
 | `SEED_AGENT_GATEWAY_HOST` | `host.docker.internal` | The gateway's host as the container reaches it. |
@@ -116,8 +120,6 @@ and take the gateway's default command.
   for that subtype.
 - `make run-dev` (untested): its gateway runs in a container, so set
   `SEED_MODEL_HOST=host.docker.internal` (and `SEED_BIND=0.0.0.0` on Docker Engine for Linux).
-- Oracle on a small Docker VM: with the VM shared by other containers, it
-  did not fit, so its role and fixture are not run yet.
 
 A re-run resets the seeded roles, rules and users and reloads the fixtures.
 It does not reset a seed user's password.
