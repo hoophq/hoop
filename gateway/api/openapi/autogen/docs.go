@@ -14009,6 +14009,17 @@ const docTemplate = `{
                     "type": "integer",
                     "example": 600
                 },
+                "attributes": {
+                    "description": "Attributes this rule applies to",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "production",
+                        "pii"
+                    ]
+                },
                 "connection_names": {
                     "description": "Connection names this rule applies to",
                     "type": "array",
@@ -14113,6 +14124,17 @@ const docTemplate = `{
                     "description": "Seconds an approval lasts from the approval, 60 to 604800. The same rules as pending_ttl_sec",
                     "type": "integer",
                     "example": 600
+                },
+                "attributes": {
+                    "description": "Attributes this rule applies to: it analyzes every connection that carries one of them.\nA rule that lists a connection in connection_names wins over a rule that matches it by attribute.\nAn attribute that does not exist is created. One that another analyzer rule has is refused.\n\nAbsent keeps the attributes already set, and [] removes all of them.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "example": [
+                        "production",
+                        "pii"
+                    ]
                 },
                 "connection_names": {
                     "description": "Connection names this rule applies to",
