@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hoophq/hoop/sidecar/analyzer"
 	"io"
 	"log/slog"
 	"net"
@@ -497,6 +498,77 @@ func TestEditServeLogsTheLinkAndServesIt(t *testing.T) {
 	}
 }
 
+// log_level warn or error still prints the link, and the plain HTTP warning,
+// or --edit opens a page nobody can reach.
+func TestEditServeLogsTheLinkUnderAnyLogLevel(t *testing.T) {
+	for _, level := range []slog.Level{slog.LevelWarn, slog.LevelError} {
+		t.Run(level.String(), func(t *testing.T) {
+			ed, _, _, _ := testEditServer(t, reloadBase)
+			buf := &lockedBuffer{}
+			ed.log = slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: level}))
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- ed.serve(ctx, "0.0.0.0:0") }()
+			deadline := time.Now().Add(5 * time.Second)
+			for !strings.Contains(buf.String(), "config edit page listening") && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			got := buf.String()
+			if !strings.Contains(got, "config edit page listening") || !strings.Contains(got, "/?token=") {
+				t.Errorf("no link at log level %s:\n%s", level, got)
+			}
+			if !strings.Contains(got, "travel in plain HTTP") {
+				t.Errorf("no plain HTTP warning at log level %s:\n%s", level, got)
+			}
+		})
+	}
+}
+
+// A check of a text whose plugins list moved loads its modules for the check
+// only: the running lanes keep the analyzer builder they render with, and
+// the modules are closed when the check returns.
+func TestEditCheckOfNewPluginsKeepsTheRunningBuilder(t *testing.T) {
+	ed, _, _, _ := testEditServer(t, reloadBase)
+	running := analyzer.GenericBuilder{Protocol_: "x-acmewire"}
+	if err := analyzer.SetPluginBuilder("x-acmewire", running); err != nil {
+		t.Fatal(err)
+	}
+	plugin := &fakeCodecPlugin{protocol: "x-acmewire", manifest: acmeManifest, renders: true}
+	useFakeLoader(t, plugin, nil)
+	module, _ := writeModule(t, "wasm")
+	out := ed.check(context.Background(), []byte(pluginLaneConfig(module, "", "")))
+	if out.Problem != nil {
+		t.Fatalf("problem: %+v", out.Problem)
+	}
+	if b, _ := analyzer.BuilderFor("x-acmewire"); b != analyzer.Builder(running) {
+		t.Errorf("the builder is now %#v; a check replaced the running one", b)
+	}
+	if plugin.closed != 1 {
+		t.Errorf("the module was closed %d times, want 1", plugin.closed)
+	}
+}
+
+func TestShownLevel(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct{ min, level, want slog.Level }{
+		{slog.LevelInfo, slog.LevelInfo, slog.LevelInfo},
+		{slog.LevelDebug, slog.LevelInfo, slog.LevelInfo},
+		{slog.LevelWarn, slog.LevelInfo, slog.LevelWarn},
+		{slog.LevelError, slog.LevelInfo, slog.LevelError},
+		{slog.LevelError, slog.LevelWarn, slog.LevelError},
+		{slog.LevelInfo, slog.LevelWarn, slog.LevelWarn},
+	} {
+		log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: c.min}))
+		if got := shownLevel(ctx, log, c.level); got != c.want {
+			t.Errorf("log at %s, line at %s: %s, want %s", c.min, c.level, got, c.want)
+		}
+	}
+}
+
 // A port another process holds stops the page with an error, which Run
 // turns into a stop: a link that never answers is worse.
 func TestEditServeFailsOnABusyPort(t *testing.T) {
@@ -663,6 +735,7 @@ func (b *lockedBuffer) String() string {
 func TestEditTLSFilesListsCredentialFiles(t *testing.T) {
 	doc := &Config{
 		Credentials: &CredentialSourcesConfig{Vault: &VaultSourceConfig{CAFile: "/v/ca.pem"}, X509: &X509SourceConfig{}},
+		OpenShell:   &OpenShellConfig{TLSCert: "/os/cert.pem", TLSKey: "/os/key.pem", JWKSCA: "/os/ca.pem"},
 		Listeners: []ListenerConfig{{Name: "api", Credentials: &CredentialsConfig{Pool: []CredentialEntry{
 			{Name: "svc", Source: SourceX509, CertFile: "/c.pem", KeyFile: "/k.pem"},
 			{Name: "ro", Source: SourceSecretFiles, PasswordFile: "p"},
@@ -674,6 +747,9 @@ func TestEditTLSFilesListsCredentialFiles(t *testing.T) {
 	}
 	want := []string{
 		"|credentials.vault.ca_file|/v/ca.pem",
+		"|openshell.tls_cert|/os/cert.pem",
+		"|openshell.tls_key|/os/key.pem",
+		"|openshell.jwks_ca_cert|/os/ca.pem",
 		"api|credentials svc.cert_file|/c.pem",
 		"api|credentials svc.key_file|/k.pem",
 	}
@@ -863,17 +939,74 @@ func TestEditCheckMarksLoadFromDisk(t *testing.T) {
 
 func TestKeyLine(t *testing.T) {
 	for _, c := range []struct {
-		text string
-		want int
+		text      string
+		top, only int
 	}{
-		{"log_level: info\ncontrol_plane_url: http://p\n", 2},
-		{"{\n  \"log_level\": \"info\",\n  \"control_plane_url\": \"http://p\"\n}", 3},
-		{"log_level: info\n# control_plane_url: http://p\n", 0},
-		{"listeners: []\n", 0},
+		{"log_level: info\ncontrol_plane_url: http://p\n", 2, 2},
+		{"{\n  \"log_level\": \"info\",\n  \"control_plane_url\": \"http://p\"\n}", 3, 3},
+		{"log_level: info\n# control_plane_url: http://p\n", 0, 0},
+		{"listeners: []\n", 0, 0},
+		// A key of the same name in a block is not the top-level one.
+		{"listeners:\n  - name: a\n    control_plane_url: x\ncontrol_plane_url: http://p\n", 4, 0},
+		{"{\n  \"listeners\": [{\n    \"control_plane_url\": \"x\"\n  }],\n  \"control_plane_url\": \"http://p\"\n}", 5, 0},
+		{"listeners:\n  - name: a\n    control_plane_url: x\n", 0, 3},
 	} {
-		if got := keyLine([]byte(c.text), "control_plane_url"); got != c.want {
-			t.Errorf("keyLine(%q) = %d, want %d", c.text, got, c.want)
+		if got := topKeyLine([]byte(c.text), "control_plane_url"); got != c.top {
+			t.Errorf("topKeyLine(%q) = %d, want %d", c.text, got, c.top)
 		}
+		if got := onlyKeyLine([]byte(c.text), "control_plane_url"); got != c.only {
+			t.Errorf("onlyKeyLine(%q) = %d, want %d", c.text, got, c.only)
+		}
+	}
+}
+
+// An unknown key that two blocks set gets no marker: the decode does not
+// say which block it read.
+func TestProblemLineOfAKeyTwoBlocksSet(t *testing.T) {
+	text := []byte("{\n  \"listeners\": [\n    {\"name\": \"a\",\n     \"retries\": 1},\n    {\"name\": \"b\",\n     \"retries\": 2}\n  ]\n}")
+	if got := problemLine(`config: json: unknown field "retries"`, text); got != 0 {
+		t.Errorf("problemLine = %d, want 0", got)
+	}
+}
+
+// A ner block the running detector did not load is refused, and no model
+// is loaded for it: the detector keeps each model until the process stops.
+// The same block, or none, checks as before.
+func TestEditCheckLoadsNoNewNERModel(t *testing.T) {
+	ed, _, _, _ := testEditServer(t, reloadBase)
+	builds := 0
+	ed.cfg.build = func(json.RawMessage) (Plugin, error) {
+		builds++
+		return stubPlugin{entities: []string{"EMAIL_ADDRESS", "PERSON"}}, nil
+	}
+	withPII := func(pii string) []byte {
+		return []byte(editJSON(t, reloadBase, `"log_level": "info"`, `"log_level": "info",
+  "pii": `+pii))
+	}
+	out := ed.check(context.Background(), withPII(`{
+    "ner": {"models_dir": "/models"}
+  }`))
+	if out.Problem == nil || !strings.Contains(out.Problem.Message, `"pii.ner" changed`) || out.Problem.Line != 12 {
+		t.Fatalf("problem = %+v, want the pii.ner refusal on line 12", out.Problem)
+	}
+	if builds != 0 {
+		t.Fatalf("built %d detectors for a new ner block", builds)
+	}
+	if out := ed.check(context.Background(), withPII(`{"entities": ["EMAIL_ADDRESS"]}`)); out.Problem != nil {
+		t.Fatalf("a pii section with no ner block: %+v", out.Problem)
+	}
+	if builds != 1 {
+		t.Fatalf("built %d detectors, want 1", builds)
+	}
+	// The block the sidecar runs, its keys in another order.
+	ed.rl.mu.Lock()
+	ed.rl.piiRaw = json.RawMessage(`{"ner": {"models_dir": "/models", "backend": "go"}}`)
+	ed.rl.mu.Unlock()
+	if out := ed.check(context.Background(), withPII(`{"entities": ["PERSON"], "ner": {"backend": "go", "models_dir": "/models"}}`)); out.Problem != nil {
+		t.Fatalf("the running ner block: %+v", out.Problem)
+	}
+	if builds != 2 {
+		t.Fatalf("built %d detectors, want 2", builds)
 	}
 }
 
@@ -1195,7 +1328,7 @@ func TestEditSaveIDIsChecked(t *testing.T) {
 func TestEditSavesKeepsABoundedLedger(t *testing.T) {
 	var e editSaves
 	running, _ := e.begin("running")
-	fence, seen := e.abandon("fence")
+	fence, seen, _ := e.abandon("fence")
 	if seen || !fence.answer.Abandoned {
 		t.Fatal("abandon of an unknown id")
 	}
@@ -1209,7 +1342,7 @@ func TestEditSavesKeepsABoundedLedger(t *testing.T) {
 	if len(e.byID) != editSavesKept {
 		t.Fatalf("kept %d, want %d", len(e.byID), editSavesKept)
 	}
-	if run, _ := e.abandon("fence"); !run.answer.Abandoned {
+	if run, _, _ := e.abandon("fence"); !run.answer.Abandoned {
 		t.Error("the fence was dropped while the ledger had room")
 	}
 	for id, run := range e.byID {
@@ -1217,7 +1350,7 @@ func TestEditSavesKeepsABoundedLedger(t *testing.T) {
 			t.Fatalf("%s keeps a diff", id)
 		}
 	}
-	if run, _ := e.abandon("s0"); !run.answer.Stale || run.status != http.StatusPreconditionFailed {
+	if run, _, _ := e.abandon("s0"); !run.answer.Stale || run.status != http.StatusPreconditionFailed {
 		t.Errorf("the oldest save = %d %+v, want its answer", run.status, run.answer)
 	}
 	for i := 0; i < 10; i++ {
@@ -1373,13 +1506,44 @@ func TestEditSavesRemembersTheWholeBound(t *testing.T) {
 	if editSavesKept != 4096 {
 		t.Errorf("editSavesKept = %d; want 4096, the bound the CLI docs state", editSavesKept)
 	}
-	if run, seen := e.abandon("first"); !seen || !run.answer.Written {
+	if run, seen, forgot := e.abandon("first"); !seen || forgot || !run.answer.Written {
 		t.Fatal("the first save was forgotten inside the bound")
 	}
 	run, _ := e.begin("one more")
 	e.finish(run, http.StatusOK, editSave{Written: true})
-	if _, seen := e.abandon("first"); seen {
-		t.Error("the first save is still known past the bound")
+	if _, seen, forgot := e.abandon("first"); seen || !forgot {
+		t.Errorf("past the bound, the first save is seen %v and forgotten %v; want false, true", seen, forgot)
+	}
+}
+
+// Once the ledger has forgotten a save that ran, an id it does not hold may
+// be that save: the answer says it cannot tell, not that nothing was
+// written. Forgetting only saves the page gave up on changes nothing.
+func TestEditSaveOutcomeAfterTheLedgerForgotASave(t *testing.T) {
+	ask := func(ed *editServer, token, id string) string {
+		rec := call(t, ed.handler(), "POST", "/api/save-outcome", `{"save_id":"`+id+`"}`, bearer(token))
+		var got struct{ State string }
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+			t.Fatalf("POST /api/save-outcome = %d %s", rec.Code, rec.Body)
+		}
+		return got.State
+	}
+	ed, _, token, _ := testEditServer(t, reloadBase)
+	for i := 0; i <= editSavesKept; i++ {
+		ed.saves.abandon(fmt.Sprint("gave-up-", i))
+	}
+	if got := ask(ed, token, "never"); got != "not_received" {
+		t.Errorf("after forgetting only abandoned saves: %q, want not_received", got)
+	}
+	for i := 0; i <= editSavesKept; i++ {
+		run, _ := ed.saves.begin(fmt.Sprint("ran-", i))
+		ed.saves.finish(run, http.StatusOK, editSave{Written: true})
+	}
+	if got := ask(ed, token, "ran-0"); got != "forgotten" {
+		t.Errorf("a save the ledger forgot: %q, want forgotten", got)
+	}
+	if got := ask(ed, token, "ran-"+fmt.Sprint(editSavesKept)); got != "done" {
+		t.Errorf("a save the ledger holds: %q, want done", got)
 	}
 }
 

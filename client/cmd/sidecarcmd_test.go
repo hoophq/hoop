@@ -361,4 +361,17 @@ func TestEditIsRefusedBeforeALogin(t *testing.T) {
 	if _, _, _, err := resolveSidecarLogin(startSidecarCmd, nil, false); errors.Is(err, errEditLogsIn) {
 		t.Fatalf("a licensed run was refused: %v", err)
 	}
+	// --login logs in with a license too: the refusal says to drop it.
+	defer func(l bool) { sidecarLoginFlag = l }(sidecarLoginFlag)
+	sidecarLoginFlag = true
+	if _, _, _, err := resolveSidecarLogin(startSidecarCmd, nil, false); !errors.Is(err, errEditWithLogin) {
+		t.Fatalf("--login with a license: err = %v, want the --login refusal", err)
+	}
+	// So does the free plan, unless it runs on its own.
+	sidecarLoginFlag = false
+	t.Setenv("HOOP_LICENSE", "")
+	t.Setenv(sidecarFreeStandaloneEnv, "true")
+	if _, _, _, err := resolveSidecarLogin(startSidecarCmd, nil, false); err != nil {
+		t.Fatalf("a free run on its own was refused: %v", err)
+	}
 }

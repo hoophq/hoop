@@ -83,15 +83,19 @@ func checkBindable(addr string) error {
 }
 
 // checkAuditFile refuses a path that the boot cannot open to append. The boot
-// creates a missing file, so for one the folder must exist.
+// creates a missing file, so for one the folder must exist and take a new
+// file.
 func checkAuditFile(path string) error {
 	if path == "" || path == "-" {
 		return nil
 	}
 	st, err := os.Stat(path)
 	if os.IsNotExist(err) {
-		_, err = os.Stat(filepath.Dir(path))
-		return err
+		dir := filepath.Dir(path)
+		if _, err := os.Stat(dir); err != nil {
+			return err
+		}
+		return dirTakesFile(dir, path)
 	}
 	if err != nil || !st.IsDir() && !st.Mode().IsRegular() {
 		return err // a device or a pipe: opening one can block

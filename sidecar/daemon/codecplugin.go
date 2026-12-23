@@ -194,6 +194,19 @@ func (i CodecPluginInfo) String() string {
 // The loop tries every entry before it reports the first failure, so a
 // config with two broken modules reports both in one restart.
 func (c *Config) loadCodecPlugins(ctx context.Context) error {
+	return c.loadCodecPluginsWith(ctx, true)
+}
+
+// loadCodecPluginsToCheck is loadCodecPlugins for a text that does not run:
+// it installs no analyzer builder. The builders are process-wide, and the
+// running lanes reach theirs per statement, so a check must not swap in a
+// module it closes when it returns. Validate needs none: it exempts a
+// plug-in lane from the builder check.
+func (c *Config) loadCodecPluginsToCheck(ctx context.Context) error {
+	return c.loadCodecPluginsWith(ctx, false)
+}
+
+func (c *Config) loadCodecPluginsWith(ctx context.Context, install bool) error {
 	if c.codecPlugins != nil || len(c.Plugins) == 0 {
 		return nil
 	}
@@ -210,7 +223,7 @@ func (c *Config) loadCodecPlugins(ctx context.Context) error {
 	var problems []string
 	for i, entry := range c.Plugins {
 		where := fmt.Sprintf("plugins[%d] (%s)", i, entry.Protocol)
-		plugin, info, err := loadCodecPlugin(ctx, entry, client)
+		plugin, info, err := loadCodecPlugin(ctx, entry, client, install)
 		if err != nil {
 			problems = append(problems, where+": "+err.Error())
 			continue
@@ -229,9 +242,11 @@ func (c *Config) loadCodecPlugins(ctx context.Context) error {
 	return nil
 }
 
-// loadCodecPlugin loads one entry: bytes, digest, module, manifest, and the
-// analyzer builder the lane's `analyzer` block will reach.
-func loadCodecPlugin(ctx context.Context, entry CodecPluginConfig, client *http.Client) (CodecPlugin, CodecPluginInfo, error) {
+// loadCodecPlugin loads one entry: bytes, digest, module, manifest, and,
+// with install, the analyzer builder the lane's `analyzer` block will reach.
+// Without install it still builds the codec once, as install does, so a
+// check refuses the module the boot would.
+func loadCodecPlugin(ctx context.Context, entry CodecPluginConfig, client *http.Client, install bool) (CodecPlugin, CodecPluginInfo, error) {
 	module, err := readCodecModule(ctx, entry.Module, client)
 	if err != nil {
 		return nil, CodecPluginInfo{}, err
@@ -258,7 +273,11 @@ func loadCodecPlugin(ctx context.Context, entry CodecPluginConfig, client *http.
 	if err != nil {
 		return nil, CodecPluginInfo{}, errors.Join(err, closeRefused(plugin))
 	}
-	if err := installCodecPluginBuilder(plugin); err != nil {
+	b, err := codecPluginBuilder(plugin)
+	if err == nil && install {
+		err = analyzer.SetPluginBuilder(plugin.Protocol(), b)
+	}
+	if err != nil {
 		return nil, CodecPluginInfo{}, errors.Join(err, closeRefused(plugin))
 	}
 	return plugin, info, nil
@@ -305,20 +324,20 @@ func describeCodecPlugin(plugin CodecPlugin, digest string) (CodecPluginInfo, er
 	}, nil
 }
 
-// installCodecPluginBuilder gives the protocol its analyzer content
-// builder: the module's own rendering when its codec offers Content (the
-// `content` capability), the generic one otherwise. A lane whose protocol
-// has no builder classifies nothing without a trace, which is why Validate
-// refuses an analyzer on such a lane; a plug-in lane always has one, so
-// that check passes for it on the strength of this call.
+// codecPluginBuilder is the analyzer content builder the loader installs for
+// the module's protocol: the module's own rendering when its codec offers
+// Content (the `content` capability), the generic one otherwise. A lane
+// whose protocol has no builder classifies nothing without a trace, which is
+// why Validate refuses an analyzer on such a lane; a plug-in lane always has
+// one once its module runs, so that check exempts it.
 //
 // The loader builds the codec kept for rendering with no options; it never
 // sees a byte, and the plug-in's Close releases it.
-func installCodecPluginBuilder(plugin CodecPlugin) error {
+func codecPluginBuilder(plugin CodecPlugin) (analyzer.Builder, error) {
 	p := plugin.Protocol()
 	codec := plugin.NewCodec(nil)
 	if codec == nil {
-		return errors.New("the module built no codec")
+		return nil, errors.New("the module built no codec")
 	}
 	var b analyzer.Builder = analyzer.GenericBuilder{Protocol_: p}
 	if r, ok := codec.(analyzer.ContentRenderer); ok {
@@ -327,10 +346,10 @@ func installCodecPluginBuilder(plugin CodecPlugin) error {
 		// The probe never saw a byte. A close that fails here fails on
 		// every connection too, so the load is the place to report it.
 		if err := closer.Close(); err != nil {
-			return fmt.Errorf("the module's codec failed to close: %w", err)
+			return nil, fmt.Errorf("the module's codec failed to close: %w", err)
 		}
 	}
-	return analyzer.SetPluginBuilder(p, b)
+	return b, nil
 }
 
 // closeCodecPlugins releases every loaded module, after the lanes that run

@@ -22,6 +22,9 @@ type editSaves struct {
 	mu    sync.Mutex
 	byID  map[string]*editSaveRun
 	order []string // oldest first
+	// forgotARun: trim forgot a save that ran, so an id with no entry may
+	// be that save, and "never received" is no longer a fact.
+	forgotARun bool
 }
 
 // editSaveRun is one save. status and answer are set before done closes,
@@ -68,15 +71,18 @@ func (e *editSaves) finish(run *editSaveRun, status int, answer editSave) {
 
 // abandon returns the save with id, and seen false when there was none. A
 // save with no entry is recorded as abandoned, so a copy that arrives later
-// is refused and the page's "not received" stays true.
-func (e *editSaves) abandon(id string) (run *editSaveRun, seen bool) {
+// is refused and the page's "not received" stays true. forgot is true for
+// an id with no entry after the ledger forgot a save that ran: that id may
+// be the save.
+func (e *editSaves) abandon(id string) (run *editSaveRun, seen, forgot bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if run, ok := e.byID[id]; ok {
-		return run, true
+		return run, true, false
 	}
+	forgot = e.forgotARun
 	e.put(id, editAbandoned)
-	return editAbandoned, false
+	return editAbandoned, false, forgot
 }
 
 func (e *editSaves) put(id string, run *editSaveRun) {
@@ -92,9 +98,13 @@ func (e *editSaves) put(id string, run *editSaveRun) {
 // entry stays, since its callers wait on it.
 func (e *editSaves) trim() {
 	for i := 0; len(e.byID) > editSavesKept && i < len(e.order); {
-		if !isClosed(e.byID[e.order[i]].done) {
+		run := e.byID[e.order[i]]
+		if !isClosed(run.done) {
 			i++
 			continue
+		}
+		if run != editAbandoned {
+			e.forgotARun = true
 		}
 		delete(e.byID, e.order[i])
 		e.order = append(e.order[:i], e.order[i+1:]...)

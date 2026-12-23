@@ -203,18 +203,33 @@ func (s *editServer) serve(ctx context.Context, addr string) error {
 	if _, port, err := net.SplitHostPort(bound); err == nil {
 		s.cookie = editCookie + "_" + port
 	}
+	// --edit asked for these two lines, so log_level warn or error must not
+	// drop them: each goes at its own level or the lowest level the log
+	// writes.
 	if !isLoopbackAddr(bound) {
-		s.log.Warn("the config edit page listens beyond this host, and the page, its token and the config file travel in plain HTTP",
+		s.log.Log(ctx, shownLevel(ctx, s.log, slog.LevelWarn),
+			"the config edit page listens beyond this host, and the page, its token and the config file travel in plain HTTP",
 			"listen", bound,
 			"hint", "listen on 127.0.0.1 and reach it through a port-forward or an SSH tunnel")
 	}
 	// The link carries the token: this line is the one place it is
 	// printed, and it is the way in. It dies with the process.
-	s.log.Info("config edit page listening", "listen", bound, "url", editLink(bound, token), "path", s.path)
+	s.log.Log(ctx, shownLevel(ctx, s.log, slog.LevelInfo),
+		"config edit page listening", "listen", bound, "url", editLink(bound, token), "path", s.path)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("config edit page: %w", err)
 	}
 	return nil
+}
+
+// shownLevel is level, or the lowest level above it that log writes.
+func shownLevel(ctx context.Context, log *slog.Logger, level slog.Level) slog.Level {
+	for _, l := range []slog.Level{level, slog.LevelWarn, slog.LevelError} {
+		if l >= level && log.Enabled(ctx, l) {
+			return l
+		}
+	}
+	return slog.LevelError
 }
 
 // editLink is the URL the log prints. An unspecified bind address is
@@ -459,12 +474,15 @@ func (s *editServer) checkRoute(w http.ResponseWriter, r *http.Request) {
 // only reported: a backend down for a minute must not block a rule edit.
 func (s *editServer) check(ctx context.Context, text []byte) editCheck {
 	out := editCheck{TLS: []editTLSFile{}, Upstreams: []editUpstream{}}
-	doc, lanes, err := s.validate(text)
+	doc, lanes, err := s.validate(ctx, text)
 	if err != nil {
 		line := problemLine(err.Error(), text)
 		var ke editKeyError
 		if errors.As(err, &ke) {
-			line = keyLine(text, ke.key)
+			line = topKeyLine(text, ke.key)
+			if ke.nested {
+				line = onlyKeyLine(text, ke.key)
+			}
 		}
 		out.Problem = &editProblem{Message: err.Error(), Line: line}
 	}
@@ -516,7 +534,7 @@ func (s *editServer) check(ctx context.Context, text []byte) editCheck {
 //
 // It returns the document whenever the text loads, with or without an
 // error from the checks after the load, so the host checks still run.
-func (s *editServer) validate(text []byte) (*Config, []LaneInfo, error) {
+func (s *editServer) validate(ctx context.Context, text []byte) (*Config, []LaneInfo, error) {
 	if s.parse == nil {
 		return nil, nil, errors.New("this build gave the config edit page no config parser, so it cannot check a text")
 	}
@@ -551,14 +569,29 @@ func (s *editServer) validate(text []byte) (*Config, []LaneInfo, error) {
 	basis := s.rl.editBasis(doc.License)
 	doc.lic = basis.lic
 	// The running modules, when the list did not move: loading the same
-	// code again per keystroke would fetch a module URL each time.
+	// code again per keystroke would fetch a module URL each time. A list
+	// that moved is loaded for this check only, and installs no analyzer
+	// builder: the running lanes keep theirs.
 	if samePlugins(doc.Plugins, s.cfg.Plugins) {
 		doc.codecPlugins, doc.codecPluginInfo = s.cfg.codecPlugins, s.cfg.codecPluginInfo
+	} else if len(doc.Plugins) > 0 {
+		if err := doc.loadCodecPluginsToCheck(ctx); err != nil {
+			return doc, nil, err
+		}
+		defer doc.closeCodecPlugins()
 	}
 	// The running detector, when the pii section did not move: building it
 	// can load a model.
 	det := basis.det
 	if !bytes.Equal(bytes.TrimSpace(basis.piiRaw), bytes.TrimSpace(doc.PII)) {
+		// A ner block the running detector did not load would load a model
+		// here, per check, and the detector keeps each model it loads until
+		// the process stops.
+		if n := nerBlock(doc.PII); n != nil && !bytes.Equal(n, nerBlock(basis.piiRaw)) {
+			return doc, nil, editKeyError{key: "ner", nested: true, msg: `"pii.ner" changed. ` +
+				`This page checks a text with the NER model the sidecar runs, and loads no other: ` +
+				`a model the sidecar loads stays in memory until it stops. Change pii.ner in the file by hand`}
+		}
 		if s.cfg.build == nil {
 			det = nil
 		} else if det, err = s.cfg.build(doc.PII); err != nil {
@@ -567,6 +600,23 @@ func (s *editServer) validate(text []byte) (*Config, []LaneInfo, error) {
 	}
 	lanes, err := Validate(doc, det)
 	return doc, lanes, err
+}
+
+// nerBlock is the ner block of a pii section, with its keys in one order;
+// nil when the section sets none. It reads that key and nothing else of the
+// shape, which stays the detector plugin's.
+func nerBlock(pii json.RawMessage) []byte {
+	var s struct {
+		NER map[string]any `json:"ner"`
+	}
+	if len(pii) == 0 || json.Unmarshal(pii, &s) != nil || s.NER == nil {
+		return nil
+	}
+	b, err := json.Marshal(s.NER)
+	if err != nil {
+		return nil
+	}
+	return b
 }
 
 func samePlugins(a, b []CodecPluginConfig) bool {
@@ -652,6 +702,11 @@ func editTLSFiles(doc *Config) []editTLSFile {
 	}
 	if doc.Credentials != nil && doc.Credentials.Vault != nil {
 		add("", "credentials.vault.ca_file", doc.Credentials.Vault.CAFile)
+	}
+	if o := doc.OpenShell; o != nil {
+		add("", "openshell.tls_cert", o.TLSCert)
+		add("", "openshell.tls_key", o.TLSKey)
+		add("", "openshell.jwks_ca_cert", o.JWKSCA)
 	}
 	for i, lc := range doc.Listeners {
 		name := lc.displayName(i)
@@ -763,26 +818,67 @@ func problemLine(msg string, text []byte) int {
 		}
 	}
 	if m := editFieldRe.FindStringSubmatch(msg); m != nil {
-		return keyLine(text, m[1])
+		// The decode names the key, not the block that holds it.
+		return onlyKeyLine(text, m[1])
 	}
 	return 0
 }
 
-// keyLine is the first line that sets key, in YAML or JSON. Zero when none
-// does.
-func keyLine(text []byte, key string) int {
+// setsKey reports whether a line, its indent and any "- " cut, sets key in
+// YAML or JSON.
+func setsKey(t, key string) bool {
+	return strings.HasPrefix(t, key+":") || strings.HasPrefix(t, `"`+key+`"`)
+}
+
+// editKeyRe is a line, its indent cut, that sets a key of a mapping.
+var editKeyRe = regexp.MustCompile(`^"?[A-Za-z0-9_.-]+"?\s*:`)
+
+// topKeyLine is the line that sets key at the top level of the text: the
+// least indented keys, so a key of the same name in a block is not taken
+// for it. Zero when no top-level line sets it.
+func topKeyLine(text []byte, key string) int {
+	top, at := -1, 0
 	for i, line := range strings.Split(string(text), "\n") {
-		t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
-		if strings.HasPrefix(t, key+":") || strings.HasPrefix(t, `"`+key+`"`) {
-			return i + 1
+		t := strings.TrimLeft(line, " \t")
+		if !editKeyRe.MatchString(t) {
+			continue
+		}
+		indent := len(line) - len(t)
+		if top == -1 || indent < top {
+			top, at = indent, 0
+		}
+		if indent == top && at == 0 && setsKey(t, key) {
+			at = i + 1
 		}
 	}
-	return 0
+	return at
 }
 
-// editKeyError is a problem with one top-level key of the text, so the page
-// marks the line that sets it.
-type editKeyError struct{ key, msg string }
+// onlyKeyLine is the line that sets key, when exactly one line does. Zero
+// when none or more than one does: the page marks no line rather than a
+// guess.
+func onlyKeyLine(text []byte, key string) int {
+	at := 0
+	for i, line := range strings.Split(string(text), "\n") {
+		t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))
+		if !setsKey(t, key) {
+			continue
+		}
+		if at != 0 {
+			return 0
+		}
+		at = i + 1
+	}
+	return at
+}
+
+// editKeyError is a problem with one key of the text, so the page marks the
+// line that sets it: a top-level key, or a key of a block (nested) that
+// only one line sets.
+type editKeyError struct {
+	key, msg string
+	nested   bool
+}
 
 func (e editKeyError) Error() string { return e.msg }
 
@@ -896,7 +992,8 @@ func (s *editServer) save(w http.ResponseWriter, r *http.Request) {
 // saveOutcome is POST /api/save-outcome: what became of a save whose answer
 // the page lost. It waits for a save that still runs. A save this server
 // never got is marked abandoned, and is refused if it arrives later, so
-// "not received" stays true.
+// "not received" stays true. Once the ledger has forgotten a save that ran,
+// an id it does not hold is "forgotten": it may be that save.
 func (s *editServer) saveOutcome(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		SaveID string `json:"save_id"`
@@ -915,9 +1012,14 @@ func (s *editServer) saveOutcome(w http.ResponseWriter, r *http.Request) {
 		writeAdminJSON(w, http.StatusBadRequest, map[string]any{"error": "save_id is 1 to 64 letters, digits, - or _"})
 		return
 	}
-	run, seen := s.saves.abandon(in.SaveID)
+	run, seen, forgot := s.saves.abandon(in.SaveID)
 	if seen && !wait(r.Context(), run.done) {
 		writeAdminJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "the save still runs; ask again"})
+		return
+	}
+	if forgot {
+		// It is refused if it arrives now, but it may have run long ago.
+		writeAdminJSON(w, http.StatusOK, map[string]any{"state": "forgotten"})
 		return
 	}
 	if !seen || run.answer.Abandoned {
@@ -984,10 +1086,12 @@ func isClosed(c <-chan struct{}) bool {
 }
 
 // saveText checks the text again, writes it in one rename and runs the
-// re-read SIGHUP runs. The reloader's lock is held from the compare to the
-// end of the re-read, so the file watcher cannot read the file between the
-// write and the re-read, and nobody can write it between the compare and
-// the rename through this process.
+// re-read SIGHUP runs. saveMu holds one save at a time. The reloader's lock
+// is held from the compare to the end of the re-read, so the file watcher
+// cannot read the file between the write and the re-read. A program that
+// writes the file without these locks, the terminal editor of this process
+// among them, can still write it between the compare and the rename, and
+// the rename replaces that write, as it would another editor's.
 func (s *editServer) saveText(ctx context.Context, text []byte, etag string) (int, editSave) {
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
@@ -1056,8 +1160,9 @@ func (s *editServer) saveText(ctx context.Context, text []byte, etag string) (in
 
 // writeFileAtomic replaces path with data in one rename: a reader, the file
 // watcher included, sees the old file or the new one, never a part. The new
-// file takes the old one's permissions and owner. A symlink is followed, so the file
-// it names is replaced and the link stays.
+// file takes the old one's permissions, owner and, on Linux, extended
+// attributes (an ACL among them). A symlink is followed, so the file it
+// names is replaced and the link stays.
 //
 // Every failure leaves the file as it was, and its message names the path
 // and the reason: the page shows it beside the download.
@@ -1098,6 +1203,9 @@ func writeFileAtomic(path string, data []byte) error {
 		return fmt.Errorf("%s cannot be written: %s", path, errCause(err))
 	}
 	if err := keepOwner(tmp, st); err != nil {
+		return fmt.Errorf("%s cannot be written: %w", path, err)
+	}
+	if err := keepXattrs(name, target); err != nil {
 		return fmt.Errorf("%s cannot be written: %w", path, err)
 	}
 	if err := tmp.Sync(); err != nil {

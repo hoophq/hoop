@@ -159,6 +159,19 @@ test('a save that never reached the sidecar is reported as not saved, and Save s
   assert.notEqual(p.puts()[1].body.save_id, p.puts()[0].body.save_id, 'a new save has a new id');
 });
 
+test('a save the sidecar no longer remembers is reported as unknown, and Save sends it again', async () => {
+  const p = await page({ 'PUT /api/file': 'network', 'POST /api/save-outcome': { status: 200, body: { state: 'forgotten' } } });
+  await p.edit();
+  await p.save();
+  assert.match(p.title(), /^The sidecar no longer remembers this save, so this page cannot tell whether the file was written\./);
+  assert.doesNotMatch(p.title(), /nothing written/);
+  assert.equal(p.ids.save.disabled, false);
+  p.routes['PUT /api/file'] = saved();
+  await p.save();
+  assert.match(p.title(), /^Saved /);
+  assert.equal(p.puts()[1].body.etag, p.puts()[0].body.etag, 'the copy carries the etag the page read');
+});
+
 test('when the question gets no answer too, Save stays off until Try again settles it', async () => {
   const p = await page({ 'PUT /api/file': 'network', 'POST /api/save-outcome': 'network' });
   await p.edit();
@@ -205,6 +218,8 @@ test('the sidecar\'s own refusals are reported as refusals', async () => {
   await p.save();
   assert.match(p.title(), /^Not saved, nothing written\. The file changed on disk/);
   assert.equal(p.ids.diff.hidden, false);
+  assert.deepEqual(p.ids.diff.children.map((c) => c.className), ['', '', 'hunk', 'del', 'add'],
+    'the lines that name the files are not marked as removed and added');
   assert.equal(p.asks().length, 0, 'a refusal is a verdict: nothing to ask');
 
   p.routes['PUT /api/file'] = { status: 409, body: { written: false, error: '/etc/hoop/config.yaml cannot be written: read-only file system', diff: '--- a\n+++ b\n' } };

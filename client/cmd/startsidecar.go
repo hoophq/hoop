@@ -173,17 +173,20 @@ needs a restart.
 
 --edit serves a page that edits the config file this run reads, on
 ` + daemon.EditListenDefault + ` or the address --edit-listen names. The log
-prints its link once. The link carries a token that changes at each start,
-and a request without it reads and writes nothing. Save checks the text,
-what only this host can check (each TLS file is readable, each upstream
-answers) and what the next start on this host would refuse (a port that
-does not exist, a TLS file with no usable certificate, an audit folder
-that is not there). Then it writes the file in one rename and reloads it
-as SIGHUP does. If the file cannot be written, the page shows the diff and
-offers the new file as a download. --edit needs a sidecar that runs its
-file without a control plane: a run that connects to one (logged in, or by
-a token) refuses it before it logs in. The free plan logs in, so it
-refuses --edit.`,
+prints its link once, whatever the log level. The link carries a token
+that changes at each start, and a request without it reads and writes
+nothing. Save checks the text, each TLS file it names (it must be readable
+on this host), and what the next start on this host would refuse (a port
+that does not exist, a TLS file with no usable certificate, an audit folder
+that is not there or takes no file). The page also shows whether each
+upstream answers; one that does not answer does not stop a save. Then Save
+writes the file in one rename and reloads it as SIGHUP does. If the file
+cannot be written, the page shows the diff and offers the new file as a
+download. --edit needs a sidecar that runs its file without a control
+plane: a run that connects to one (logged in, or by a token) refuses it
+before it logs in. The free plan logs in unless
+HOOP_SIDECAR_FREE_STANDALONE is set, so run --edit with a license or with
+that variable.`,
 	Example: `  hoop start sidecar
   hoop start sidecar --login
   hoop start sidecar --no-login
@@ -834,8 +837,16 @@ type sidecarLoginRun struct {
 // errEditLogsIn refuses --edit on a run that logs in: under a plane, the
 // plane decides whether the file runs and which license applies.
 var errEditLogsIn = errors.New("--edit needs a sidecar that runs its config file without a control plane, " +
-	"and this run logs in to one. Run it with a license (--license or " + license.EnvVar + "). " +
-	"Under a plane, edit the configuration in the web app, or edit the file by hand when the plane runs it (load_from_disk)")
+	"and this run logs in to one. Run it with a license (--license or " + license.EnvVar + ") or with " +
+	sidecarFreeStandaloneEnv + "=true. " + editUnderAPlane)
+
+// errEditWithLogin is errEditLogsIn for --login, which logs in whatever
+// else the run has: a license does not change it.
+var errEditWithLogin = errors.New("--login connects this sidecar to a control plane, and --edit needs one that " +
+	"runs its config file without one. Drop --login, and run it with a license (--license or " + license.EnvVar +
+	") or with " + sidecarFreeStandaloneEnv + "=true. " + editUnderAPlane)
+
+const editUnderAPlane = "Under a plane, edit the configuration in the web app, or edit the file by hand when the plane runs it (load_from_disk)"
 
 // errFreePlanLogsIn refuses --no-login on the free plan, which always runs
 // identified.
@@ -931,6 +942,9 @@ func resolveSidecarLogin(cmd *cobra.Command, args []string, canChoose bool) (log
 	// Refused before the login: a login hands the config file to the plane,
 	// and the person would approve a code only to see the start refused.
 	if wanted && sidecarEditFlag {
+		if sidecarLoginFlag {
+			return nil, "", false, errEditWithLogin
+		}
 		return nil, "", false, errEditLogsIn
 	}
 	if !wanted {

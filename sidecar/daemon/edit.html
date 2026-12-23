@@ -281,6 +281,11 @@ async function resolveSave() {
   lost = null;
   if (res.body.state === 'done') {
     showSaveAnswer(res.body.answer, p.text);
+  } else if (res.body.state === 'forgotten') {
+    // Save is safe: a text the file no longer matches is refused as stale.
+    show('warn', 'The sidecar no longer remembers this save, so this page cannot tell whether the file was written.',
+      'Save sends your text again. If the file changed since this page read it, the sidecar refuses the save and shows the difference.');
+    update();
   } else {
     show('warn', 'Not saved, nothing written. The save never reached the sidecar.', 'Save sends your text again.');
     update();
@@ -307,9 +312,11 @@ function show(kind, title, body, diff, download, again) {
   const d = $('diff');
   d.replaceChildren();
   d.hidden = !diff;
+  let hunk = false; // the --- and +++ lines before the first @@ name the files
   for (const line of (diff || '').split('\n')) {
     if (line === '') continue;
-    const cls = line.startsWith('@@') ? 'hunk' : line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : '';
+    if (line.startsWith('@@')) hunk = true;
+    const cls = line.startsWith('@@') ? 'hunk' : !hunk ? '' : line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : '';
     d.append(el('span', cls, line));
   }
   $('result-actions').hidden = !download && !again;

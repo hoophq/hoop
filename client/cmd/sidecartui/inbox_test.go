@@ -302,10 +302,19 @@ func TestTheEditPageLinesAreNoAnswer(t *testing.T) {
 				return true
 			}
 			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || !slices.Contains([]string{"Debug", "Info", "Warn", "Error"}, sel.Sel.Name) {
+			if !ok {
 				return true
 			}
-			lit, ok := call.Args[0].(*ast.BasicLit)
+			// Log(ctx, level, msg, ...) holds its message third.
+			arg := 0
+			switch {
+			case slices.Contains([]string{"Debug", "Info", "Warn", "Error"}, sel.Sel.Name):
+			case sel.Sel.Name == "Log" && len(call.Args) >= 3:
+				arg = 2
+			default:
+				return true
+			}
+			lit, ok := call.Args[arg].(*ast.BasicLit)
 			if !ok {
 				return true
 			}
@@ -322,6 +331,19 @@ func TestTheEditPageLinesAreNoAnswer(t *testing.T) {
 	}
 	if seen < 6 {
 		t.Errorf("read %d lines of the config edit page, want 6 or more", seen)
+	}
+}
+
+// A reload line that quotes a listener named "config edit page" is still an
+// answer to a file edit: only the page's own lines are not.
+func TestAReloadLineNamingTheEditPageIsAnAnswer(t *testing.T) {
+	for _, msg := range []string{
+		`the config file changed listener "config edit page"; restart to apply it`,
+		`listener "config edit page" keeps the running rules: the config file moved its listen address`,
+	} {
+		if !aboutReload(LogRecord{Msg: msg}) {
+			t.Errorf("%q is not taken as an answer to a file edit", msg)
+		}
 	}
 }
 

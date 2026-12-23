@@ -55,7 +55,7 @@ Check for HTTP 200 on `/readyz` before sending traffic. Keep `admin.api_listen` 
 
 ## Config edit page
 
-`hoop start sidecar --config config.yaml --edit` serves a page on `127.0.0.1:9094` (`--edit-listen` moves it) that edits the config file, checks it on this host and reloads it on save. Open the link the log prints: its token changes at each start. The page speaks plain HTTP. Keep it on loopback and reach it through `kubectl port-forward` or an SSH tunnel. A run that connects to a control plane refuses `--edit`. See [Edit the config file in a page](https://hoop.dev/docs/install/cli#edit-the-config-file-in-a-page).
+`hoop start sidecar --config config.yaml --edit` serves a page on `127.0.0.1:9094` that edits the config file. Open the link the log prints. How to use it, and what it refuses: [Edit the config file in a page](https://hoop.dev/docs/install/cli#edit-the-config-file-in-a-page).
 
 ## OpenTelemetry
 
