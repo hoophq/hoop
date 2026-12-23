@@ -713,9 +713,6 @@ func Validate(cfg *Config, det Plugin) ([]LaneInfo, error) {
 	if err := checkHealthListen(cfg, strings.TrimSpace(os.Getenv(HealthListenEnv))); err != nil {
 		return nil, err
 	}
-	if err := checkListenAddresses(cfg); err != nil {
-		return nil, err
-	}
 	// A config assembled in Go reaches here without SetupWith; a config
 	// SetupWith loaded holds its plug-ins already and this is a no-op.
 	// Validate releases the ones it loads with the report: nothing runs
@@ -755,27 +752,28 @@ func Validate(cfg *Config, det Plugin) ([]LaneInfo, error) {
 		if isPluginLane(ln.cfg) {
 			notes = append(notes, cfg.codecPluginNote(ln.cfg.Protocol))
 		}
-		// A lane is CONSTRUCTED here, not merely described. That is what
-		// turns an unreadable key or CA, or a descriptor set that does not
-		// merge, into a validate failure, and it is where an endpoint lane's
-		// own notes — what it admits, where it will carry a forward, the
-		// account it will run as — come from.
-		switch {
-		case isGRPCTransport(ln.cfg):
+		// An endpoint lane is CONSTRUCTED here, not merely described. That
+		// is what turns an unreadable key or a descriptor set that does not
+		// merge into a validate failure, and it is where a lane's own notes
+		// — what it admits, where it will carry a forward, the account it
+		// will run as — come from.
+		if isGRPCTransport(ln.cfg) {
 			srv, _, err := buildGRPCServer(ln, cfg.Audit, nil, nil, validationLog)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", ln.name, err)
 			}
 			notes = append(notes, srv.Notes()...)
 			_ = srv.Close()
-		case isSSH(ln.cfg):
+		}
+		if isSSH(ln.cfg) {
 			srv, _, err := buildSSHServer(ln, cfg.Audit, nil, validationLog)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", ln.name, err)
 			}
 			notes = append(notes, srv.Notes()...)
 			_ = srv.Close()
-		case isICA(ln.cfg):
+		}
+		if isICA(ln.cfg) {
 			// The builder resolves and validates everything it can
 			// without a socket or a model, and its Notes carry the
 			// resolved runtime profile; see ICAServer.
@@ -785,18 +783,13 @@ func Validate(cfg *Config, det Plugin) ([]LaneInfo, error) {
 			}
 			notes = append(notes, srv.Notes()...)
 			_ = srv.Close()
-		case isMCPGateway(ln.cfg):
+		}
+		if isMCPGateway(ln.cfg) {
 			srv, _, err := buildMCPGatewayServer(ln, cfg.Audit, nil, validationLog)
 			if err != nil {
 				return nil, err
 			}
 			notes = append(notes, srv.Notes()...)
-			_ = srv.Close()
-		default:
-			srv, err := buildServer(ln, cfg.Audit, nil, nil, nil, validationLog)
-			if err != nil {
-				return nil, err // buildServer names the lane
-			}
 			_ = srv.Close()
 		}
 		out = append(out, LaneInfo{
@@ -813,36 +806,6 @@ func Validate(cfg *Config, det Plugin) ([]LaneInfo, error) {
 		})
 	}
 	return out, nil
-}
-
-// checkListenAddresses refuses an address no listener can bind, which the boot
-// would learn from the bind itself.
-func checkListenAddresses(cfg *Config) error {
-	check := func(what, addr string) error {
-		if addr == "" {
-			return nil
-		}
-		_, port, err := net.SplitHostPort(addr)
-		if err == nil {
-			_, err = net.LookupPort("tcp", port)
-		}
-		if err != nil {
-			return fmt.Errorf("%s %q: %w", what, addr, err)
-		}
-		return nil
-	}
-	if err := check("admin.listen", cfg.Admin.Listen); err != nil {
-		return err
-	}
-	for i, l := range cfg.Listeners {
-		if l.Network == "unix" {
-			continue
-		}
-		if err := check(l.displayName(i)+": listen", l.listenAddress()); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // checkPIIPlugin rejects a "pii" section in a build with no detector.

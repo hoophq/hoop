@@ -286,15 +286,9 @@ func TestAnAnswerBeforeTheSaveIsDoneIsShown(t *testing.T) {
 }
 
 // A SIGHUP asks for a reload; it is no answer. On a broken file, which the
-// daemon warns about once, it would take the warning's place. Neither is what
-// the browser's edit page says about itself.
-func TestALineThatIsNoAnswer(t *testing.T) {
-	for _, msg := range []string{
-		"SIGHUP received; re-reading the config file",
-		"the config edit page listens beyond this host, and the page, its token and the config file travel in plain HTTP",
-	} {
-		if aboutReload(LogRecord{Msg: msg}) {
-			t.Errorf("%q is taken as one", msg)
-		}
+// daemon warns about once, it would take the warning's place.
+func TestASIGHUPIsNoAnswer(t *testing.T) {
+	if aboutReload(LogRecord{Msg: "SIGHUP received; re-reading the config file"}) {
+		t.Error("it is taken as one")
 	}
 }

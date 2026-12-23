@@ -87,6 +87,10 @@ func TestTheEditorCheckIsTheBootCheck(t *testing.T) {
 	if v.OK || !strings.Contains(v.Problem, missing) || v.Line != 8 {
 		t.Errorf("a missing CA of the upstream: %+v", v)
 	}
+	v = check(t.Context(), yamlDraft(editCheckConfig+"audit:\n  file: "+t.TempDir()+"\n"))
+	if v.OK || !strings.Contains(v.Problem, "open audit file") {
+		t.Errorf("an audit file that is a folder: %+v", v)
+	}
 	port := regexp.MustCompile(`listen: \S+`).ReplaceAllString(editCheckConfig, "listen: 127.0.0.1:99999")
 	v = check(t.Context(), yamlDraft(port))
 	if v.OK || !strings.Contains(v.Problem, "invalid port") || v.Line != 5 {

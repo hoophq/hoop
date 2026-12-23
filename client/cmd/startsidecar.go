@@ -1035,7 +1035,8 @@ func checkControlPlane(planeURL, token string) (*daemon.Config, error) {
 // setup screen loads it: Setup resolves the license from --license,
 // HOOP_LICENSE or the file, so the rule caps are the ones that will apply,
 // and a terminal reviewer is attached, as the dashboard attaches one, so
-// require_review validates. Then the same Validate --validate runs.
+// require_review validates. Then the same Validate --validate runs, and
+// CheckHost, because the boot that follows runs on this machine.
 func validateSidecarConfig(path string) (string, error) {
 	text, err := os.ReadFile(path)
 	if err != nil {
@@ -1071,6 +1072,9 @@ func validateSidecarText(path string, text []byte) (string, error) {
 	}
 	lanes, err := daemon.Validate(cfg, det)
 	if err != nil {
+		return "", err
+	}
+	if err := daemon.CheckHost(cfg); err != nil {
 		return "", err
 	}
 	noun := "listeners"
