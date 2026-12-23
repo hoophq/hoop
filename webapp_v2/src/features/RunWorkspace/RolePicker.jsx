@@ -53,7 +53,7 @@ export default function RolePicker({ opened, onClose, selectedName, onSelect, is
         }
         rightSectionWidth={140}
       />
-      <SpotlightActionsList aria-label="Resource roles" pt="md">
+      <SpotlightActionsList aria-label="Resource roles">
         <VisuallyHidden role="status" aria-live="polite" aria-atomic="true">
           {valid.length > 0 ? `${valid.length} resource role${valid.length === 1 ? '' : 's'} found` : ''}
         </VisuallyHidden>

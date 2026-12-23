@@ -29,5 +29,5 @@ export const SpotlightSearchTheme = SpotlightSearch.extend({
 })
 
 export const SpotlightActionsListTheme = SpotlightActionsList.extend({
-  defaultProps: { type: 'auto' },
+  defaultProps: { type: 'auto', offsetScrollbars: 'present' },
 })

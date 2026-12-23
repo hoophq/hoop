@@ -137,7 +137,7 @@ export default function SelectionModal() {
         }
         rightSectionWidth={150}
       />
-      <SpotlightActionsList aria-label="Resource roles" pt="sm">
+      <SpotlightActionsList aria-label="Resource roles">
         {twoSections && (
           <SectionToggle
             label={`Selected (${count})`}

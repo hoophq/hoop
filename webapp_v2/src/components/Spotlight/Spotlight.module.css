@@ -11,6 +11,14 @@
   box-shadow: none;
 }
 
+.actionsGroup.actionsGroup {
+  margin-top: var(--mantine-spacing-sm);
+}
+
+.actionsGroup.actionsGroup:first-child {
+  margin-top: 0;
+}
+
 .actionsGroup.actionsGroup::before {
   padding-inline-start: 0;
   text-transform: none;
@@ -37,7 +45,13 @@
 .actionsList.actionsList {
   --spotlight-actions-list-padding: var(--mantine-spacing-smAlt);
   border-top-color: var(--hoop-border-subtle);
-  padding: 0 var(--mantine-spacing-md) var(--mantine-spacing-md) var(--mantine-spacing-md);
+  padding: 0;
+  margin-inline-end: 0;
+  max-height: none;
+}
+
+.actionsList.actionsList :global(.mantine-ScrollArea-content) {
+  padding: var(--mantine-spacing-md);
 }
 
 .actionsList.actionsList :global(.mantine-ScrollArea-thumb) {
