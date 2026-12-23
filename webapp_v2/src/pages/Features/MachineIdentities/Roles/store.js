@@ -24,6 +24,13 @@ export function createIdentityRolesStore(identityName) {
         set({ status: 'error' })
         return
       }
+      if (attributes.status === 'rejected') {
+        showSnackbar({
+          level: 'error',
+          text: 'Failed to load Attributes.',
+          description: attributes.reason?.response?.data?.message,
+        })
+      }
       set({
         status: 'ready',
         description: identity.value.data.description ?? '',

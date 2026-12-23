@@ -137,6 +137,19 @@ describe('rotate', () => {
     return roles
   }
 
+  it('shows the credentials and says so when only the attributes fail', async () => {
+    api.get.mockImplementation(async (url) => {
+      if (url === '/attributes') throw refused('boom')
+      return { data: url.endsWith('/credentials') ? [pg] : { name: 'ci' } }
+    })
+    const roles = createIdentityRolesStore('ci')
+    await roles.getState().load()
+    expect(roles.getState()).toMatchObject({ status: 'ready', credentials: [pg] })
+    expect(showSnackbar).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ level: 'error', text: 'Failed to load Attributes.', description: 'boom' }),
+    )
+  })
+
   it('replaces only the credential it rotated', async () => {
     const roles = await openRoles()
     expect(roles.getState()).toMatchObject({ status: 'ready', description: 'Build jobs', credentials: [pg, ssh] })
@@ -209,6 +222,22 @@ describe('credentialFields', () => {
     expect(labels({ hostname: 'h', port: '1', proxy_token: 't', secret_key: 't' })).toEqual(['Host', 'Proxy Token', 'Port'])
   })
 
+  it('shows the ready-to-run commands of an HTTP proxy', () => {
+    const command = '{ "curl": "curl -H t http://h:1/", "browser": "http://h:1/t" }'
+    const fields = credentialFields({ hostname: 'h', port: '1', proxy_token: 't', command })
+    expect(fields.slice(3)).toEqual([
+      { label: 'Command cURL', value: 'curl -H t http://h:1/' },
+      { label: 'Command Browser', value: 'http://h:1/t' },
+    ])
+  })
+
+  it('shows the MCP URL of an MCP proxy', () => {
+    const command = '{ "mcp": "http://h:1/mcp", "curl": "curl -H t http://h:1/mcp" }'
+    expect(labels({ hostname: 'h', port: '1', proxy_token: 't', command })).toEqual([
+      'Host', 'Proxy Token', 'Port', 'MCP URL', 'Command cURL',
+    ])
+  })
+
   it('falls back to the secret key', () => {
     expect(labels({ hostname: 'h', secret_key: 'k' })).toEqual(['Host', 'Secret Key'])
   })
@@ -217,6 +246,15 @@ describe('credentialFields', () => {
 describe('filters', () => {
   it('cleans a name as CLJS does', () => {
     expect(sanitizeIdentityName('My  service_1.a/b#')).toBe('My-service_1.ab')
+  })
+
+  it.each([
+    ['', ''],
+    ['#/%', ''],
+    ['a \t b', 'a-b'],
+    ['ci-runner_1.0', 'ci-runner_1.0'],
+  ])('cleans %j to %j', (value, expected) => {
+    expect(sanitizeIdentityName(value)).toBe(expected)
   })
 
   it('sorts identities and matches a role and an attribute', () => {

@@ -1,3 +1,5 @@
+import { parseCommands } from '@/features/NativeConnections/helpers'
+
 export const LIST_PATH = '/features/machine-identities'
 export const NEW_PATH = `${LIST_PATH}/new`
 export const editPath = (name) => `${LIST_PATH}/edit/${encodeURIComponent(name)}`
@@ -42,6 +44,7 @@ export function filterCredentials(credentials, { search = '', role, attribute, r
 // the gateway reports AWS SSM as "custom", and an HTTP proxy has a host as a
 // database does but signs in with its token.
 export function credentialFields(credential) {
+  const commands = credential.proxy_token ? parseCommands(credential.command) : {}
   const fields = credential.aws_access_key_id
     ? [
         ['Access Key ID', credential.aws_access_key_id],
@@ -56,6 +59,9 @@ export function credentialFields(credential) {
         ['Proxy Token', credential.proxy_token],
         ['Port', credential.port],
         ['Endpoint URL', credential.endpoint_url],
+        ['MCP URL', commands.mcp],
+        ['Command cURL', commands.curl],
+        ['Command Browser', commands.browser],
       ]
   const hasSecret = ['aws_access_key_id', 'password', 'proxy_token'].some((key) => credential[key])
   if (!hasSecret) fields.push(['Secret Key', credential.secret_key])
