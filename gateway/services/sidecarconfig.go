@@ -532,7 +532,9 @@ func CheckComposedSidecarConfiguration(db *gorm.DB, sc *models.Sidecar) error {
 		return err
 	}
 	if err := validateComposedMasks(composed); err != nil {
-		return ErrSidecarBindingBroken{Reason: err.Error()}
+		var problems maskProblems
+		errors.As(err, &problems)
+		return ErrSidecarBindingBroken{Reason: err.Error(), Problems: problems}
 	}
 	return CheckSidecarCapabilities(sc, composed)
 }
@@ -609,10 +611,361 @@ func validateComposedMasks(cfg daemon.Config) error {
 		}
 	}
 	if len(problems) > 0 {
-		return errors.New(strings.Join(problems, "; "))
+		return maskProblems(problems)
 	}
 	return nil
 }
+
+// CheckLaneMasksAgainstBound refuses a listener's own mask block that the
+// mask rules bound to the listener replace. validateComposedMasks cannot see
+// it: composition replaces a listener's own mask block with its bound rules
+// (foldSidecarRules), so the block would never reach the sidecar and nothing
+// would say so. A rule that masks an entity a bound rule masks is named with
+// the entity; the other rules of the block, a column rule too, and an empty
+// block (the opt-out) are named as rules that would never run.
+//
+// An inherited top-level rule still runs on the other listeners, so it is
+// refused only for an entity a bound rule masks. A column rule is not
+// compared: its entity is a label. The bound rules are the ones the handshake
+// serves: an unedited default another bound rule displaces is left out.
+func CheckLaneMasksAgainstBound(db *gorm.DB, sc *models.Sidecar) error {
+	orgID, err := uuid.Parse(sc.OrgID)
+	if err != nil {
+		return fmt.Errorf("failed parsing the sidecar organization id: %w", err)
+	}
+	bound, err := models.ListBoundRulesForSidecar(db, orgID, sc.ID)
+	if err != nil {
+		return fmt.Errorf("%w: failed loading the rules bound to this sidecar: %v", ErrSidecarRulesUnavailable, err)
+	}
+	byLane := map[string][]models.BoundRule{}
+	for _, b := range bound.Masking {
+		byLane[b.ListenerName] = append(byLane[b.ListenerName], b)
+	}
+	cfg := daemon.Config(sc.Configuration)
+	// A top-level block that reaches no listener is one problem, not one for
+	// each listener that inherits it.
+	top := unreachedTopMask(cfg, bound.Masking)
+	var problems []string
+	for i, l := range cfg.Listeners {
+		rules := byLane[l.Name]
+		if len(rules) == 0 {
+			continue
+		}
+		block := effectiveMask(cfg.Mask, l.Mask)
+		if block == nil || (top != "" && effectiveMask(nil, l.Mask) == nil) {
+			continue
+		}
+		own := maskRuleEntities(block.Rules)
+		named := map[int]bool{}
+		for _, b := range withoutDisplacedDefaults(rules) {
+			var spec struct {
+				Rules json.RawMessage `json:"rules"`
+			}
+			if err := json.Unmarshal(b.Spec, &spec); err != nil {
+				continue // the shape is the plugin's; the write gate of the rule owns it
+			}
+			for _, theirs := range maskRuleEntities(spec.Rules) {
+				for _, mine := range own {
+					if shared := sharedEntities(mine.entities, theirs.entities); len(shared) > 0 {
+						named[mine.at] = true
+						problems = append(problems, fmt.Sprintf(
+							"listener %q: mask rule %q masks %s, which the bound rule %q already masks; "+
+								"Hoop serves the bound rules in place of this listener's own, so remove %s here "+
+								"or unbind %q", l.Name, mine.name, strings.Join(shared, ", "), b.RuleName,
+							pluralThem(len(shared)), b.RuleName))
+					}
+				}
+			}
+		}
+		if p := displacedLaneMask(cfg, i, rules, named); p != "" {
+			problems = append(problems, p)
+		}
+	}
+	if top != "" {
+		problems = append(problems, top)
+	}
+	if len(problems) > 0 {
+		return ErrSidecarBindingBroken{Reason: strings.Join(problems, "; "), Problems: problems}
+	}
+	return nil
+}
+
+// displacedLaneMask is the problem of listener i's own mask block when its
+// bound rules replace it, or empty. named are the positions in the block of
+// the rules already refused for an entity. The fold is composition's own, so a block it keeps
+// (an mcp lane whose bound rules are all column rules) is not refused.
+func displacedLaneMask(cfg daemon.Config, i int, rules []models.BoundRule, named map[int]bool) string {
+	l := cfg.Listeners[i]
+	own := effectiveMask(nil, l.Mask)
+	if own == nil {
+		return ""
+	}
+	folded, err := foldSidecarRules(cfg, nil, rules, nil)
+	if err != nil {
+		// A stored rule this build cannot read: CheckComposedSidecarConfiguration
+		// refuses the write for it, with that reason.
+		return ""
+	}
+	// The fold writes a new block when it replaces the listener's own, and
+	// keeps the pointer when the bound rules add nothing.
+	if folded.Listeners[i].Mask == l.Mask {
+		return ""
+	}
+	boundNames := boundRuleNamesByLane(nil, rules)[l.Name]
+	theBound := "the bound rule " + quotedNames(boundNames)
+	if len(boundNames) > 1 {
+		theBound = "the bound rules " + quotedNames(boundNames)
+	}
+	var entries []struct {
+		Name string `json:"name"`
+	}
+	_ = json.Unmarshal(own.Rules, &entries) // the sidecar's validation owns the shape
+	if len(entries) == 0 {
+		// `rules: []`, or the deprecated `enabled: false` (effectiveMask).
+		return fmt.Sprintf("listener %q: its mask block turns masking off, but Hoop serves %s in place of "+
+			"this listener's own mask rules, so masking stays on; remove the mask block here or unbind %s",
+			l.Name, theBound, quotedNames(boundNames))
+	}
+	var left []string
+	for n, e := range entries {
+		if !named[n] {
+			left = append(left, maskRuleName(e.Name, n))
+		}
+	}
+	if len(left) == 0 {
+		return ""
+	}
+	rule := "mask rule"
+	if len(left) > 1 {
+		rule = "mask rules"
+	}
+	return fmt.Sprintf("listener %q: %s %s would never run, because Hoop serves %s in place of this listener's "+
+		"own mask rules; remove %s here or unbind %s", l.Name, rule, quotedNames(left), theBound,
+		pluralThem(len(left)), quotedNames(boundNames))
+}
+
+// unreachedTopMask is the problem of a top-level mask block that reaches no
+// listener because the rules bound to the listeners that would inherit it
+// replace it, or empty. A block that each listener replaces with its own
+// block is the sidecar's inheritance, written in the text: it is left alone.
+func unreachedTopMask(cfg daemon.Config, masking []models.BoundRule) string {
+	if effectiveMask(cfg.Mask, nil) == nil || len(cfg.Listeners) == 0 {
+		return ""
+	}
+	folded, err := foldSidecarRules(cfg, nil, masking, nil)
+	if err != nil {
+		return "" // CheckComposedSidecarConfiguration refuses the write for it
+	}
+	var replaced []string
+	for i, l := range cfg.Listeners {
+		if effectiveMask(nil, l.Mask) != nil {
+			continue // its own block, in the text
+		}
+		// The fold keeps the pointer of a listener with no bound mask rule.
+		if folded.Listeners[i].Mask == l.Mask {
+			return ""
+		}
+		replaced = append(replaced, l.Name)
+	}
+	if len(replaced) == 0 {
+		return ""
+	}
+	listeners := "listener " + quotedNames(replaced)
+	if len(replaced) > 1 {
+		listeners = "listeners " + quotedNames(replaced)
+	}
+	others := ""
+	if len(replaced) < len(cfg.Listeners) {
+		others = ", and the other listeners have their own mask blocks"
+	}
+	// Backquoted, so the editor cannot read the problem as a listener's: it
+	// places a problem that starts with a listener's name on that listener.
+	return fmt.Sprintf("`mask` at the top level applies to no listener: Hoop serves the rules bound to %s in "+
+		"place of it%s; remove the top-level block or unbind those rules", listeners, others)
+}
+
+// CheckComposedSidecarLimits refuses a stored document that fits the plan's
+// rule caps on its own but not with the rules bound to it. The handshake
+// counts the composed document, so such a document stores and is then
+// refused at every check-in, and a sidecar that restarts opens no listener.
+//
+// The count and the caps stay the sidecar's (CheckSidecarConfigurationLimits).
+// This only names the bound rules that took the room: one problem for each
+// listener a bound rule of the kind over its cap sits on, so the YAML editor
+// places it on that listener's line.
+func CheckComposedSidecarLimits(db *gorm.DB, sc *models.Sidecar, licenseData json.RawMessage) error {
+	composed, err := ComposeSidecarConfiguration(db, sc)
+	if err != nil {
+		return err
+	}
+	var overCap ErrSidecarConfigOverCap
+	if err := CheckSidecarConfigurationLimits(composed, licenseData); !errors.As(err, &overCap) {
+		return err
+	}
+	orgID, err := uuid.Parse(sc.OrgID)
+	if err != nil {
+		return fmt.Errorf("failed parsing the sidecar organization id: %w", err)
+	}
+	bound, err := models.ListBoundRulesForSidecar(db, orgID, sc.ID)
+	if err != nil {
+		return fmt.Errorf("%w: failed loading the rules bound to this sidecar: %v", ErrSidecarRulesUnavailable, err)
+	}
+	cfg := daemon.Config(sc.Configuration)
+	var problems []string
+	for _, k := range []struct {
+		kind                string
+		guardrails, masking []models.BoundRule
+	}{
+		{kind: "guardrail", guardrails: bound.Guardrails},
+		{kind: "data masking", masking: bound.Masking},
+	} {
+		folded, err := foldSidecarRules(cfg, k.guardrails, k.masking, nil)
+		if err != nil {
+			return err
+		}
+		if CheckSidecarConfigurationLimits(folded, licenseData) == nil {
+			continue
+		}
+		byLane := boundRuleNamesByLane(k.guardrails, k.masking)
+		for _, l := range cfg.Listeners {
+			names := byLane[l.Name]
+			if len(names) == 0 {
+				continue
+			}
+			rule := "rule"
+			if len(names) > 1 {
+				rule = "rules"
+			}
+			problems = append(problems, fmt.Sprintf(
+				"listener %q: Hoop adds the %s %s %s bound to this listener, and with %s this sidecar "+
+					"runs more %s rules than the plan allows. Unbind %s from this listener, or remove a %s "+
+					"rule from the text", l.Name, k.kind, rule, quotedNames(names), pluralThem(len(names)),
+				k.kind, quotedNames(names), k.kind))
+		}
+	}
+	if len(problems) == 0 {
+		return overCap
+	}
+	return ErrSidecarBindingBroken{Reason: strings.Join(problems, "; "), Problems: problems}
+}
+
+// boundRuleNamesByLane names, by listener, the bound rules that add a rule the
+// plan counts to the served document: a guardrail block with a rule other
+// than ai_analysis (the sidecar does not count those), and a lane's mask
+// rules as composition keeps them (withoutDisplacedDefaults).
+func boundRuleNamesByLane(guardrails, masking []models.BoundRule) map[string][]string {
+	addsRules := func(spec json.RawMessage) bool {
+		var block struct {
+			Rules []json.RawMessage `json:"rules"`
+		}
+		return json.Unmarshal(spec, &block) == nil && len(block.Rules) > 0
+	}
+	byLane := map[string][]string{}
+	for _, b := range guardrails {
+		var block daemon.GuardrailsConfig
+		if json.Unmarshal(b.Spec, &block) != nil {
+			continue
+		}
+		if slices.ContainsFunc(block.Rules, func(r policy.Rule) bool { return r.Type != policy.MatchAIAnalysis }) {
+			byLane[b.ListenerName] = append(byLane[b.ListenerName], b.RuleName)
+		}
+	}
+	maskByLane := map[string][]models.BoundRule{}
+	for _, b := range masking {
+		maskByLane[b.ListenerName] = append(maskByLane[b.ListenerName], b)
+	}
+	for lane, rules := range maskByLane {
+		for _, b := range withoutDisplacedDefaults(rules) {
+			if addsRules(b.Spec) {
+				byLane[lane] = append(byLane[lane], b.RuleName)
+			}
+		}
+	}
+	return byLane
+}
+
+// quotedNames renders rule names as a message lists them: "a", "b" and "c".
+func quotedNames(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = fmt.Sprintf("%q", n)
+	}
+	if len(quoted) == 1 {
+		return quoted[0]
+	}
+	return strings.Join(quoted[:len(quoted)-1], ", ") + " and " + quoted[len(quoted)-1]
+}
+
+// laneMaskRule is one mask rule's name and the entity types it detects.
+type laneMaskRule struct {
+	name     string
+	entities []string
+	// at is the rule's position in its block: two rules can show one name.
+	at int
+}
+
+// maskRuleEntities reads the detector rules of a mask block, as the masker
+// reads them: the deprecated `entity` spelling counts, and a column rule is
+// left out. A block this build cannot read yields none.
+func maskRuleEntities(raw json.RawMessage) []laneMaskRule {
+	var rules []struct {
+		Name     string   `json:"name"`
+		Entity   string   `json:"entity"`
+		Entities []string `json:"entities"`
+		Columns  []string `json:"columns"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &rules) != nil {
+		return nil
+	}
+	out := make([]laneMaskRule, 0, len(rules))
+	for i, r := range rules {
+		if len(r.Columns) > 0 {
+			continue
+		}
+		ents := r.Entities
+		if r.Entity != "" {
+			ents = append([]string{r.Entity}, ents...)
+		}
+		if len(ents) > 0 {
+			out = append(out, laneMaskRule{name: maskRuleName(r.Name, i), entities: ents, at: i})
+		}
+	}
+	return out
+}
+
+// maskRuleName is how a problem names the rule at index i of a mask block:
+// its name, or its position when it has none. "(no name)" tells it from a
+// rule an admin named "#1".
+func maskRuleName(name string, i int) string {
+	if name == "" {
+		return fmt.Sprintf("#%d (no name)", i+1)
+	}
+	return name
+}
+
+// sharedEntities lists the entities of a that b also names, in a's order.
+func sharedEntities(a, b []string) []string {
+	var out []string
+	for _, e := range a {
+		if slices.Contains(b, e) && !slices.Contains(out, e) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func pluralThem(n int) string {
+	if n == 1 {
+		return "it"
+	}
+	return "them"
+}
+
+// maskProblems is validateComposedMasks's refusal: one problem per rule, each
+// starting with its listener, joined as one message.
+type maskProblems []string
+
+func (p maskProblems) Error() string { return strings.Join(p, "; ") }
 
 // effectiveMask is the block a lane runs, as the daemon resolves it: the
 // lane's own when it sets `rules` (an explicit `enabled: false` is `rules:

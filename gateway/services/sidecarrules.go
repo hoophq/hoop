@@ -320,7 +320,12 @@ func checkComposedWithRule(db *gorm.DB, sc *models.Sidecar, kind SidecarRuleKind
 // ErrSidecarBindingBroken is a configuration edit a rule already bound to this
 // sidecar cannot survive. The admin's to fix -- unbind the rule, or keep the
 // listener -- so it reads 422 rather than 500.
-type ErrSidecarBindingBroken struct{ Reason string }
+type ErrSidecarBindingBroken struct {
+	Reason string
+	// Problems is each problem on its own, when the refusal lists several
+	// (validateComposedMasks). Reason joins them.
+	Problems []string
+}
 
 func (e ErrSidecarBindingBroken) Error() string { return e.Reason }
 

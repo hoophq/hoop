@@ -83,6 +83,7 @@ import BySessionsFlag from '@/modes/BySessionsFlag'
 import Runbooks from '@/pages/Runbooks'
 import ByRunbooksFlag from '@/modes/ByRunbooksFlag'
 import Sidecars from '@/pages/Sidecars'
+import SidecarYamlPage from '@/pages/Sidecars/Yaml'
 import SidecarSetup from '@/pages/Sidecars/Setup'
 import SidecarLogin from '@/pages/Sidecars/Login'
 import SidecarDetailsPage from '@/pages/Sidecars/Details'
@@ -168,6 +169,14 @@ function Router() {
         element={
           <Page adminOnly>
             <SidecarDetailsPage />
+          </Page>
+        }
+      />
+      <Route
+        path="/sidecars/:id/yaml"
+        element={
+          <Page adminOnly>
+            <SidecarYamlPage />
           </Page>
         }
       />

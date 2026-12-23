@@ -49,6 +49,14 @@ const (
 	EventCreateSidecar = "hoop-create-sidecar"
 	EventUpdateSidecar = "hoop-update-sidecar"
 	EventDeleteSidecar = "hoop-delete-sidecar"
+	// EventSidecarYAMLSaved is a configuration an admin saved in the YAML
+	// editor, emitted by the handler after the store, with the sidecar's id
+	// and by_creator: true when the admin created the sidecar.
+	EventSidecarYAMLSaved = "hoop-sidecar-yaml-saved"
+	// EventSidecarConfigRefused is a served document a sidecar reported it
+	// refused, once per document, with the sidecar's id and the revision.
+	// Emitted with TrackEvent: the handshake carries no user.
+	EventSidecarConfigRefused = "hoop-sidecar-config-refused"
 	// EventCreateSidecarReview is emitted with TrackEvent, not TrackRequest:
 	// a sidecar authenticates with its own token and carries no user.
 	EventCreateSidecarReview = "hoop-create-sidecar-review"
