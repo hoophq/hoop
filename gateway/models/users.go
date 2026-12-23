@@ -224,6 +224,19 @@ func UpdateUser(user *User) error {
 	return DB.Save(&user).Error
 }
 
+// SetFirstSignInSubject replaces the placeholder subject of a user who has no
+// recorded sign-in. It returns gorm.ErrRecordNotFound when no row matches: the
+// user signed in before, or the subject is no longer placeholder.
+func SetFirstSignInSubject(db *gorm.DB, userID, placeholder, subject string) error {
+	res := db.Exec(`
+		UPDATE private.users SET subject = ?, updated_at = NOW()
+		WHERE id = ? AND subject = ? AND last_login_at IS NULL`, subject, userID, placeholder)
+	if res.Error == nil && res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return res.Error
+}
+
 // LinkUserSlackID stores slackID on the user when the user has none and no
 // user of the org has it. It reports whether it stored it.
 func LinkUserSlackID(db *gorm.DB, orgID, userID, slackID string) (bool, error) {
