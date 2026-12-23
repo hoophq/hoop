@@ -73,11 +73,11 @@ export default function FeaturesIndicator({ role }) {
   return (
     <>
       {features.length > 0 && (
-        <HoverCard width={300} position="bottom-start">
+        <HoverCard position="bottom-start">
           <HoverCard.Target>
             <Indicator size={8} offset={4} color="green" processing={false}>
               <ActionIcon
-                variant="subtle"
+                variant="light"
                 color="gray"
                 size="sm"
                 aria-label={`Features active on this resource role: ${features.map((f) => f.name).join(', ')}. Open details`}
@@ -87,24 +87,20 @@ export default function FeaturesIndicator({ role }) {
               </ActionIcon>
             </Indicator>
           </HoverCard.Target>
-          <HoverCard.Dropdown>
-            <List>
+          <HoverCard.Dropdown maw={340}>
+            <Stack gap="sm">
               {features.map((feature) => (
-                <List.Row key={feature.id}>
-                  <List.Cell>
-                    <Group gap="sm" wrap="nowrap">
-                      <FeatureTile feature={feature} />
-                      <Text size="sm" fw={500}>
-                        {feature.name}
-                      </Text>
-                    </Group>
-                  </List.Cell>
-                  <List.Cell>
-                    <Badge variant="active">Active</Badge>
-                  </List.Cell>
-                </List.Row>
+                <Group key={feature.id} gap="sm" wrap="nowrap">
+                  <FeatureTile feature={feature} />
+                  <Text size="sm" fw={500} flex={1}>
+                    {feature.name}
+                  </Text>
+                  <Badge tag fullLabel variant="light" color="green">
+                    Active
+                  </Badge>
+                </Group>
               ))}
-            </List>
+            </Stack>
           </HoverCard.Dropdown>
         </HoverCard>
       )}
