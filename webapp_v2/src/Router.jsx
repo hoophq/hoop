@@ -56,6 +56,9 @@ import AccessControl from '@/pages/Features/AccessControl'
 import AccessControlForm from '@/pages/Features/AccessControl/Create'
 import AccessRequest from '@/pages/Features/AccessRequest'
 import AccessRequestForm from '@/pages/Features/AccessRequest/Create'
+import MachineIdentities from '@/pages/Features/MachineIdentities'
+import MachineIdentityForm from '@/pages/Features/MachineIdentities/Form'
+import MachineIdentityRoles from '@/pages/Features/MachineIdentities/Roles'
 import AiSessionAnalyzer from '@/pages/Features/AiSessionAnalyzer'
 import GatewayAiAnalyzerForm from '@/pages/Features/AiSessionAnalyzer/Create/GatewayAiAnalyzerForm'
 import SidecarAiAnalyzerForm from '@/pages/Features/AiSessionAnalyzer/Create/SidecarAiAnalyzerForm'
@@ -598,6 +601,40 @@ function Router() {
         element={
           <Page adminOnly licenseFeature="access-control">
             <AccessControlForm />
+          </Page>
+        }
+      />
+
+      {/* Machine Identities */}
+      <Route
+        path="/features/machine-identities"
+        element={
+          <Page adminOnly licenseFeature="machine-identities">
+            <MachineIdentities />
+          </Page>
+        }
+      />
+      <Route
+        path="/features/machine-identities/new"
+        element={
+          <Page adminOnly licenseFeature="machine-identities">
+            <MachineIdentityForm />
+          </Page>
+        }
+      />
+      <Route
+        path="/features/machine-identities/edit/:name"
+        element={
+          <Page adminOnly licenseFeature="machine-identities">
+            <MachineIdentityForm />
+          </Page>
+        }
+      />
+      <Route
+        path="/features/machine-identities/:name/roles"
+        element={
+          <Page adminOnly licenseFeature="machine-identities">
+            <MachineIdentityRoles />
           </Page>
         }
       />

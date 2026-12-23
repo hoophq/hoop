@@ -28,6 +28,7 @@ The [demo](../deploy/docker-compose/envoy-stack) uses port 5433 on the host for 
 ## Configuration
 
 - [Listener settings, validation and reload](https://hoop.dev/docs/setup/configuration/hoop-sidecar/config-file)
+- [Edit the config file from the terminal dashboard](https://hoop.dev/docs/install/cli#edit-the-config-while-it-runs)
 - [Guardrails and OPA](https://hoop.dev/docs/setup/configuration/hoop-sidecar/policy-rules), [data masking](https://hoop.dev/docs/features/data-masking) and [risk analysis and approvals](https://hoop.dev/docs/setup/configuration/hoop-sidecar/risk-analysis)
 - [Fleet management](https://hoop.dev/docs/control-plane/connect-sidecar) and [approval status for agents](https://hoop.dev/docs/setup/configuration/hoop-sidecar/agent-approvals)
 

@@ -68,6 +68,9 @@ var (
 	stSel     lipgloss.Style
 	stPane    lipgloss.Style
 	stTitle   lipgloss.Style
+	// stCursor is the config editor's cursor cell: reversed, so it shows
+	// on any background without a color of its own.
+	stCursor lipgloss.Style
 )
 
 func init() { setTheme(darkBackground(os.Getenv("COLORFGBG"))) }
@@ -107,6 +110,7 @@ func setTheme(isDark bool) {
 	stSel = lipgloss.NewStyle().Background(colSelBg)
 	stPane = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colBorder).Padding(0, 1)
 	stTitle = stStrong
+	stCursor = lipgloss.NewStyle().Reverse(true)
 }
 
 func badge(text string, bg color.Color) string {
