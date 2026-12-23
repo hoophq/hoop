@@ -19,7 +19,7 @@ require (
 	github.com/creack/pty v1.1.24 // indirect
 	github.com/go-faster/city v1.0.1 // indirect
 	github.com/go-faster/errors v0.7.1 // indirect
-	github.com/go-jose/go-jose/v4 v4.1.4 // indirect
+	github.com/go-jose/go-jose/v4 v4.1.6 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/hoophq/libhoop v0.0.0-20261222214603-c0bb49983699 // indirect
 	github.com/klauspost/compress v1.20.2 // indirect
