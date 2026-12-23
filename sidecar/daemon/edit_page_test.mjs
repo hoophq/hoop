@@ -365,8 +365,15 @@ function lcs(a, b) {
 
 test('the line diff keeps a longest run of lines, and gives up past its limit', async () => {
   const { ctx } = await page({});
+  // xorshift32: integer steps only, so every value is drawn.
   let seed = 7;
-  const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const drawn = new Set();
+  const rand = (n) => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return (seed >>> 0) % n;
+  };
   for (let t = 0; t < 2000; t++) {
     const a = Array.from({ length: 1 + rand(12) }, () => 'l' + rand(4));
     const b = [];
@@ -376,6 +383,7 @@ test('the line diff keeps a longest run of lines, and gives up past its limit', 
       b.push(l);
       if (rand(7) === 0) b.push('l' + rand(4));
     }
+    for (const l of a.concat(b)) drawn.add(l);
     const kept = ctx.keptLines(a, b, a.length + b.length);
     let last = -1, count = 0;
     kept.forEach((j, i) => {
@@ -388,6 +396,7 @@ test('the line diff keeps a longest run of lines, and gives up past its limit', 
     const d = a.length + b.length - 2 * count;
     if (d > 0) assert.equal(ctx.keptLines(a, b, d - 1), null, 'it did not give up below the distance');
   }
+  assert.equal(drawn.size, 8, `the cases drew only ${[...drawn]}`);
 });
 
 test('a text too changed to diff in time keeps line ends by an in-order match', async () => {

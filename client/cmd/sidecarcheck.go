@@ -44,9 +44,16 @@ const (
 	sidecarCheckMemory = 1 << 30
 	// sidecarCheckMemoryFloor is the least the check of a small config takes.
 	sidecarCheckMemoryFloor = 16 << 20
-	// sidecarCheckOutput bounds what the parent keeps of the check's output.
+	// sidecarCheckOutput bounds what the parent keeps of the check's
+	// stderr.
 	sidecarCheckOutput = 1 << 20
 )
+
+// sidecarCheckAnswerMax bounds the answer the parent reads. The answer to
+// the config edit page carries a row for each TLS file and upstream of the
+// text: about 1.5 times the text, which the page takes up to 4 MiB of, and
+// more where YAML aliases repeat a block. A variable for the tests.
+var sidecarCheckAnswerMax = 16 << 20
 
 type sidecarCheckRequest struct {
 	Draft sidecartui.Draft
@@ -188,7 +195,7 @@ func runSidecarCheck(ctx context.Context, req sidecarCheckRequest) (v sidecarChe
 	// One core, so the check of a costly text leaves the others to traffic.
 	cmd.Env = append(cmd.Environ(), "GOMAXPROCS=1")
 	cmd.WaitDelay = time.Second
-	stdout, stderr := &cappedBuffer{max: sidecarCheckOutput}, &cappedBuffer{max: sidecarCheckOutput}
+	stdout, stderr := &cappedBuffer{max: sidecarCheckAnswerMax}, &cappedBuffer{max: sidecarCheckOutput}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	// stdin stays open until the check ends: its end tells a check whose
 	// sidecar is gone to stop.
@@ -210,6 +217,10 @@ func runSidecarCheck(ctx context.Context, req sidecarCheckRequest) (v sidecarChe
 		return v, fmt.Errorf("the check ended before it answered: %w%s", waitErr, lastWords(stderr.buf.Bytes()))
 	case sendErr != nil:
 		return v, fmt.Errorf("the check did not take the text: %w", sendErr)
+	}
+	if stdout.cut {
+		return sidecarCheckAnswer{}, fmt.Errorf("the check's answer is larger than %d MiB, the most the sidecar reads: "+
+			"the text names too many TLS files and upstreams for this check", sidecarCheckAnswerMax>>20)
 	}
 	if err := json.Unmarshal(stdout.buf.Bytes(), &v); err != nil {
 		return sidecarCheckAnswer{}, fmt.Errorf("the check gave no answer: %w", err)
@@ -245,14 +256,18 @@ func lastWords(stderr []byte) string {
 }
 
 // cappedBuffer keeps the first max bytes and takes the rest, so the process
-// that writes is never blocked and cannot fill the sidecar's memory.
+// that writes is never blocked and cannot fill the sidecar's memory. cut is
+// whether it dropped any.
 type cappedBuffer struct {
 	buf bytes.Buffer
 	max int
+	cut bool
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
-	b.buf.Write(p[:min(len(p), max(b.max-b.buf.Len(), 0))])
+	keep := min(len(p), max(b.max-b.buf.Len(), 0))
+	b.buf.Write(p[:keep])
+	b.cut = b.cut || keep < len(p)
 	return len(p), nil
 }
 

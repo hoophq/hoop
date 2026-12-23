@@ -87,7 +87,7 @@ func TestKeepOwnerRefusesAnOwnerItCannotGive(t *testing.T) {
 // old group has the same rights as others: docker run -u 1000 runs in group
 // 0, and cannot give the file group 1000 back. A group with other rights
 // than others (more, or fewer as in 0604) is not handed to another group.
-func TestKeepOwnerLetsAGroupGoWhenItGrantsNothingMore(t *testing.T) {
+func TestKeepOwnerLetsAGroupGoWhenItHasOthersRights(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can give any group")
 	}

@@ -541,6 +541,11 @@ func (s *editServer) check(ctx context.Context, text []byte) editCheck {
 	switch {
 	case d != nil && d.Refusal != nil:
 		out.Problem = &editProblem{Message: d.Refusal.Message, Line: d.Refusal.Line}
+	case v.OK && d == nil:
+		// A text the check passed parses, so the draft is missing: a
+		// checker that does not read it for the page, and the page's
+		// refusals and host rows would go unchecked.
+		out.Problem = &editProblem{Message: "the check passed the text but did not read it for this page"}
 	case v.OK:
 		out.Summary = v.Summary
 	default:

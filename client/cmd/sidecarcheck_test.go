@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"math"
@@ -426,8 +427,38 @@ func TestCappedBufferTakesEveryByte(t *testing.T) {
 			t.Fatalf("Write = %d, %v", n, err)
 		}
 	}
-	if got := b.buf.String(); got != "abcab" {
-		t.Errorf("kept %q", got)
+	if got := b.buf.String(); got != "abcab" || !b.cut {
+		t.Errorf("kept %q, cut %v", got, b.cut)
+	}
+	if b := (&cappedBuffer{max: 3}); func() bool { _, _ = io.WriteString(b, "abc"); return b.cut }() {
+		t.Error("a buffer that kept every byte says it cut some")
+	}
+}
+
+// The page's answer carries a row for each TLS file and upstream, more than
+// 1 MiB for a few thousand listeners. An answer past the limit names why.
+func TestALargePageAnswerIsRead(t *testing.T) {
+	useCheckProcess(t)
+	dir := t.TempDir()
+	var b strings.Builder
+	b.WriteString("listeners:\n")
+	for i := range 2500 {
+		fmt.Fprintf(&b, "  - name: lane-%d-with-a-long-name\n    protocol: http\n    listen: 127.0.0.1:%d\n    upstream: 127.0.0.1:1\n"+
+			"    upstream_tls: {ca_file: %s/%s}\n", i, 20000+i, dir, strings.Repeat("x", 300)+".pem")
+	}
+	text := []byte(b.String())
+	start := time.Now()
+	v := checkSidecarPage(t.Context(), filepath.Join(dir, "sidecar.yaml"), text, false)
+	if strings.Contains(v.Problem, "gave no answer") || v.Draft == nil || len(v.Draft.TLS) != 2500 || len(v.Draft.Upstreams) != 2500 {
+		t.Fatalf("verdict = %.300s, draft rows %v (took %v)", v.Problem, v.Draft != nil, time.Since(start))
+	}
+	// The answer is over 1 MiB, the limit this check once had.
+	prev := sidecarCheckAnswerMax
+	sidecarCheckAnswerMax = 1 << 20
+	t.Cleanup(func() { sidecarCheckAnswerMax = prev })
+	v = checkSidecarPage(t.Context(), filepath.Join(dir, "sidecar.yaml"), text, false)
+	if v.Draft != nil || !strings.Contains(v.Problem, "the check's answer is larger than 1 MiB") {
+		t.Errorf("verdict = %.300s", v.Problem)
 	}
 }
 

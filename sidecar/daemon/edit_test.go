@@ -1025,6 +1025,14 @@ func TestEditCheckTakesTheDraftFromTheChecker(t *testing.T) {
 	if got := ed.check(context.Background(), []byte(reloadBase)); got.RanHost || len(got.TLS) != 0 {
 		t.Errorf("check = %+v, want no host rows", got)
 	}
+	// A pass with no draft is a checker that did not read the text for the
+	// page: its refusals would go unchecked.
+	ed.checker = func(context.Context, string, []byte, bool) EditVerdict {
+		return EditVerdict{OK: true, Summary: "1 listener"}
+	}
+	if got := ed.check(context.Background(), []byte(reloadBase)); got.Problem == nil || got.Summary != "" {
+		t.Errorf("check = %+v, want a problem", got)
+	}
 }
 
 // The checker's refusal is the page's: Save is refused, nothing is
@@ -1069,7 +1077,7 @@ func TestEditCheckBuildsNothingHere(t *testing.T) {
 	var gotReviewer bool
 	ed.checker = func(_ context.Context, path string, text []byte, reviewer bool) EditVerdict {
 		gotPath, gotText, gotReviewer = path, text, reviewer
-		return EditVerdict{OK: true, Summary: "1 listener"}
+		return EditVerdict{OK: true, Summary: "1 listener", Draft: &EditDraft{}}
 	}
 	text := strings.Replace(pluginLaneConfig(module, "", ""), `"plugins"`, `"pii": {"ner": {"models_dir": "/m"}},
       "plugins"`, 1)
@@ -1122,7 +1130,7 @@ func TestKeyLine(t *testing.T) {
 	}
 }
 
-// A start with the page and no parser is refused: the page could check
+// A start with the page and no check is refused: the page could check
 // nothing.
 func TestConfigEditorNeedsACheck(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.json")
