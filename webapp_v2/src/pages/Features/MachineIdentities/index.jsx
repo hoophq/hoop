@@ -123,7 +123,9 @@ export default function MachineIdentities() {
               {visible.map((identity) => (
                 <List.Row key={identity.name}>
                   <List.Cell>
-                    <Text fw={600}>{identity.name}</Text>
+                    <Text fw={600} truncate>
+                      {identity.name}
+                    </Text>
                     {identity.description && (
                       <Text size="xs" c="dimmed">
                         {identity.description}

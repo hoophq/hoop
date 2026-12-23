@@ -48,6 +48,9 @@ export function createIdentityRolesStore(identityName) {
           text: 'Failed to rotate credentials.',
           description: error?.response?.data?.message,
         })
+        // The gateway revokes the old credential before it creates the new one.
+        const current = await machineIdentitiesService.listCredentials(identityName).catch(() => null)
+        if (current) set({ credentials: current.data ?? [] })
       } finally {
         set({ rotating: false })
       }

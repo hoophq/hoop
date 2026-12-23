@@ -86,18 +86,18 @@ describe('create form', () => {
 describe('edit form', () => {
   it('loads the identity, updates it by its encoded name and returns to the list', async () => {
     serve({
-      '/machineidentities/ci%2Frunner': { data: { name: 'ci/runner', description: 'old', connection_names: null, attributes: ['a'] } },
+      '/machineidentities/ci%20runner': { data: { name: 'ci runner', description: 'old', connection_names: null, attributes: ['a'] } },
     })
     api.put.mockResolvedValue({ data: { new_credentials: [{}, {}] } })
-    const form = createIdentityFormStore('ci/runner')
+    const form = createIdentityFormStore('ci runner')
     expect(form.getState().status).toBe('loading')
     await form.getState().load()
-    expect(form.getState()).toMatchObject({ status: 'ready', name: 'ci/runner', connectionNames: [], attributes: ['a'] })
+    expect(form.getState()).toMatchObject({ status: 'ready', name: 'ci runner', connectionNames: [], attributes: ['a'] })
 
     form.getState().setConnectionNames(['pg-prod', 'ssh-prod'])
     expect(await form.getState().save()).toBe('/features/machine-identities')
-    expect(api.put).toHaveBeenCalledExactlyOnceWith('/machineidentities/ci%2Frunner', {
-      name: 'ci/runner',
+    expect(api.put).toHaveBeenCalledExactlyOnceWith('/machineidentities/ci%20runner', {
+      name: 'ci runner',
       description: 'old',
       connection_names: ['pg-prod', 'ssh-prod'],
       attributes: ['a'],
@@ -159,6 +159,22 @@ describe('rotate', () => {
     expect(showSnackbar).toHaveBeenCalledWith(
       expect.objectContaining({ level: 'error', description: 'listening address is not configured' }),
     )
+  })
+
+  it('drops a credential the gateway revoked before the rotation failed', async () => {
+    const roles = await openRoles()
+    api.post.mockRejectedValue(refused('failed provisioning new credential'))
+    serve({ '/machineidentities/ci/credentials': { data: [ssh] } })
+    await roles.getState().rotate('pg/prod')
+    expect(roles.getState()).toMatchObject({ rotating: false, credentials: [ssh] })
+  })
+
+  it('keeps the credentials when they cannot be read again', async () => {
+    const roles = await openRoles()
+    api.post.mockRejectedValue(refused('boom'))
+    api.get.mockRejectedValue(refused('boom'))
+    await roles.getState().rotate('pg/prod')
+    expect(roles.getState()).toMatchObject({ status: 'ready', rotating: false, credentials: [pg, ssh] })
   })
 
   it('never writes a secret to the console or a toast', async () => {
