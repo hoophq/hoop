@@ -109,6 +109,15 @@ export function columnDefs(headers) {
   return headers.map((header, i) => ({ field: `c${i}`, headerName: headerName(header) }))
 }
 
+// A column autosized to a value of a few MB passes Chrome's 2^25 px layout
+// clamp and draws blank, so autosizing stops here; a drag can still widen it.
+export const MAX_AUTO_COLUMN_WIDTH = 600
+
+export function capAutoSizedColumns(api, max = MAX_AUTO_COLUMN_WIDTH) {
+  const wide = api.getAllDisplayedColumns().filter((column) => column.getActualWidth() > max)
+  if (wide.length) api.setColumnWidths(wide.map((column) => ({ key: column, newWidth: max })))
+}
+
 // Normalizes each row to the header count, keyed like columnDefs. A value
 // holding a tab widens its row: a wide row drops its empty cells first, so the
 // rest lines up with the header again.

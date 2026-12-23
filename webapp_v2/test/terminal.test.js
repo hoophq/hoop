@@ -545,6 +545,17 @@ describe('schema tree load', () => {
   })
 })
 
+describe('results table columns', () => {
+  it('stops autosizing at the cap, so a huge cell does not pass the layout clamp', async () => {
+    const { capAutoSizedColumns, MAX_AUTO_COLUMN_WIDTH } = await import('@/features/SessionDetails/viewers/exec/output')
+    const column = (width) => ({ getActualWidth: () => width })
+    const huge = column(33554428)
+    const api = { getAllDisplayedColumns: () => [column(80), huge], setColumnWidths: vi.fn() }
+    capAutoSizedColumns(api)
+    expect(api.setColumnWidths).toHaveBeenCalledWith([{ key: huge, newWidth: MAX_AUTO_COLUMN_WIDTH }])
+  })
+})
+
 describe('run output table', () => {
   it('keeps the Oracle header: a run has no line before it', () => {
     const output = 'ID\tNAME\n1\tAna Silva\n'
