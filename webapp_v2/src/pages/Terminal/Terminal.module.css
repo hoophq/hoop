@@ -64,12 +64,6 @@
   background-color: var(--mantine-color-default-hover);
 }
 
-.languageInput {
-  color: var(--mantine-primary-color-light-color);
-  font-weight: 500;
-  cursor: pointer;
-}
-
 .skipLink {
   position: fixed;
   top: -9999px;

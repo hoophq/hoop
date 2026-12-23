@@ -1,5 +1,5 @@
 import { Group, Loader, Text, UnstyledButton, VisuallyHidden } from '@mantine/core'
-import { Check, ChevronDown, Clock, Keyboard, TriangleAlert } from 'lucide-react'
+import { Check, Clock, Keyboard, TriangleAlert } from 'lucide-react'
 import Select from '@/components/Select'
 import Tooltip from '@/components/Tooltip'
 import { timeElapsed } from '@/features/RunWorkspace/helpers'
@@ -82,13 +82,8 @@ export default function Footer({ saveStatus, exec, language, onLanguageChange, o
             </Group>
           </UnstyledButton>
           <Select
-            variant="unstyled"
             size="xs"
-            w={90}
-            rightSection={<ChevronDown size={14} aria-hidden />}
-            rightSectionWidth={20}
-            rightSectionPointerEvents="none"
-            classNames={{ input: classes.languageInput, section: classes.languageInput }}
+            w={130}
             aria-label="Script language"
             data={LANGUAGE_OPTIONS}
             value={language}
