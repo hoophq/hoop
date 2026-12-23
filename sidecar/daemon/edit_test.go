@@ -384,10 +384,7 @@ func TestWriteFileAtomicFollowsASymlink(t *testing.T) {
 // unreachable upstream is reported and does not block.
 func TestEditCheckRunsTheHostChecks(t *testing.T) {
 	ed, _, _, _ := testEditServer(t, reloadBase)
-	ca := filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(ca, []byte("not read for content"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	ca, _ := writeKeyPair(t)
 	missing := filepath.Join(t.TempDir(), "absent.pem")
 	ed.dial = func(ctx context.Context, _, addr string) (net.Conn, error) {
 		if addr == "down:5432" {
@@ -793,6 +790,61 @@ func TestEditCheckRefusesAControlPlane(t *testing.T) {
 		}
 		if got := readFile(t, path); got != reloadBase {
 			t.Fatalf("save with control_plane_url %q wrote the file:\n%s", url, got)
+		}
+	}
+}
+
+// The check refuses what the boot on this host refuses after Validate, as
+// the terminal editor does: a save of such a text would run until the next
+// restart, and that restart would fail. The page marks the value's line, and
+// a save writes nothing.
+func TestEditCheckRefusesWhatTheBootRefuses(t *testing.T) {
+	junk := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(junk, []byte("not a certificate\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, old, new, want string
+		line                 int
+	}{
+		{"a port that does not exist", `"listen": "127.0.0.1:0"`, `"listen": "127.0.0.1:99999"`, "invalid port", 4},
+		{"a CA file with no certificate", `"upstream": "h:5432",`,
+			`"upstream": "h:5432", "upstream_tls": {"ca_file": "` + junk + `"},`, "no usable certificate", 4},
+		{"an audit folder that is not there", `"audit": {"file": "-"}`,
+			`"audit": {"file": "/no/such/folder/audit.log"}`, "audit file", 9},
+	} {
+		ed, path, token, _ := testEditServer(t, reloadBase)
+		text := editJSON(t, reloadBase, c.old, c.new)
+		got := ed.check(context.Background(), []byte(text))
+		if got.Problem == nil || !strings.Contains(got.Problem.Message, c.want) {
+			t.Errorf("%s: problem = %+v, want one that says %q", c.name, got.Problem, c.want)
+			continue
+		}
+		if got.Problem.Line != c.line {
+			t.Errorf("%s: line = %d, want %d", c.name, got.Problem.Line, c.line)
+		}
+		rec := call(t, ed.handler(), "PUT", "/api/file", saveBody(t, text, etagOf([]byte(reloadBase))), bearer(token))
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%s: save status = %d, want 422; body %s", c.name, rec.Code, rec.Body.String())
+		}
+		if got := readFile(t, path); got != reloadBase {
+			t.Errorf("%s: the save wrote the file", c.name)
+		}
+	}
+}
+
+func TestHostProblemLine(t *testing.T) {
+	text := []byte("listeners:\n  - name: appdb\n    listen: 127.0.0.1:99999\naudit:\n  file: /no/such/folder/a.log\n")
+	for _, c := range []struct {
+		msg  string
+		want int
+	}{
+		{`appdb: listen "127.0.0.1:99999": address 99999: invalid port`, 3},
+		{`open audit file: stat /no/such/folder: no such file or directory`, 5},
+		{`appdb: ca_file "/elsewhere.pem" contains no usable certificate`, 0},
+	} {
+		if got := hostProblemLine(c.msg, text); got != c.want {
+			t.Errorf("hostProblemLine(%q) = %d, want %d", c.msg, got, c.want)
 		}
 	}
 }

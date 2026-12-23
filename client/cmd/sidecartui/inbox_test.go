@@ -285,6 +285,46 @@ func TestAnAnswerBeforeTheSaveIsDoneIsShown(t *testing.T) {
 	}
 }
 
+// The config edit page logs what it did: it listens, it saved the file, it
+// could not write it. None of these lines is an answer to a file edit, and
+// each one says "config edit page", which aboutReload reads.
+func TestTheEditPageLinesAreNoAnswer(t *testing.T) {
+	fset := gotoken.NewFileSet()
+	seen := 0
+	for _, path := range []string{"../../../sidecar/daemon/edit.go", "../../../sidecar/daemon/daemon.go"} {
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || !slices.Contains([]string{"Debug", "Info", "Warn", "Error"}, sel.Sel.Name) {
+				return true
+			}
+			lit, ok := call.Args[0].(*ast.BasicLit)
+			if !ok {
+				return true
+			}
+			msg, err := strconv.Unquote(lit.Value)
+			if err != nil || !strings.Contains(msg, "config edit page") {
+				return true
+			}
+			seen++
+			if aboutReload(LogRecord{Msg: msg}) {
+				t.Errorf("%s: %q is taken as an answer to a file edit", fset.Position(call.Pos()), msg)
+			}
+			return true
+		})
+	}
+	if seen < 6 {
+		t.Errorf("read %d lines of the config edit page, want 6 or more", seen)
+	}
+}
+
 // A SIGHUP asks for a reload; it is no answer. On a broken file, which the
 // daemon warns about once, it would take the warning's place.
 func TestASIGHUPIsNoAnswer(t *testing.T) {

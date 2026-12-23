@@ -482,6 +482,15 @@ func (s *editServer) check(ctx context.Context, text []byte) editCheck {
 			break
 		}
 	}
+	// What the boot on this host refuses after Validate: a port no listener
+	// can bind, an audit folder that is not there, a TLS file that holds no
+	// usable certificate. A save of such a text would run until the next
+	// restart, and that restart would fail.
+	if out.Problem == nil {
+		if herr := CheckHost(doc); herr != nil {
+			out.Problem = &editProblem{Message: herr.Error(), Line: hostProblemLine(herr.Error(), text)}
+		}
+	}
 	if out.Problem == nil {
 		noun := "listeners"
 		if len(lanes) == 1 {
@@ -730,6 +739,10 @@ var (
 	editLineRe = regexp.MustCompile(`\bline (\d+)\b`)
 	// editFieldRe is the key a strict decode refuses.
 	editFieldRe = regexp.MustCompile(`unknown field "([^"]+)"`)
+	// editQuotedRe and editOSPathRe are the values a CheckHost error names:
+	// a %q value, and the path of an os error ("open /x: ...").
+	editQuotedRe = regexp.MustCompile(`"([^"]+)"`)
+	editOSPathRe = regexp.MustCompile(`\b(?:open|stat|lstat) (\S+):`)
 )
 
 // problemLine is where the page marks a problem: the line a parse error
@@ -765,6 +778,28 @@ func keyLine(text []byte, key string) int {
 type editKeyError struct{ key, msg string }
 
 func (e editKeyError) Error() string { return e.msg }
+
+// hostProblemLine is the line of the value a CheckHost error names: the last
+// quoted value in the message that the text holds, else a path an os error
+// names. Zero when the text holds none of them.
+func hostProblemLine(msg string, text []byte) int {
+	var values []string
+	for _, m := range editQuotedRe.FindAllStringSubmatch(msg, -1) {
+		values = append(values, m[1])
+	}
+	for _, m := range editOSPathRe.FindAllStringSubmatch(msg, -1) {
+		values = append(values, m[1])
+	}
+	for i := len(values) - 1; i >= 0; i-- {
+		if values[i] == "" {
+			continue
+		}
+		if n := lineContaining(text, values[i]); n != 0 {
+			return n
+		}
+	}
+	return 0
+}
 
 // lineContaining is the first line holding s, zero when none does.
 func lineContaining(text []byte, s string) int {
