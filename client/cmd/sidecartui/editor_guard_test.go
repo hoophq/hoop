@@ -84,7 +84,7 @@ func TestAPanicInTheEditorClosesItAndKeepsTheDashboard(t *testing.T) {
 // The same off the UI goroutine, where the save writes the file.
 func TestAPanicInASaveClosesTheEditor(t *testing.T) {
 	m, _, _ := openOn(t, editorConfig)
-	m.edit.write = func(string, []byte) error { panic("a defect in the write") }
+	m.edit.write = func(string, []byte, func() error) error { panic("a defect in the write") }
 	m = typeKeys(t, m, "end", "x", "ctrl+s")
 	if m.edit != nil {
 		t.Fatal("the editor is still open")
@@ -161,7 +161,7 @@ func TestEscStopsASaveThatWaitsForItsCheck(t *testing.T) {
 	m = tm.(model)
 	msg := async(cmd)
 	<-started
-	if got := flat(screen(m)); !strings.Contains(got, "esc stop the check") {
+	if got := flat(screen(m)); !strings.Contains(got, "esc stop the save") {
 		t.Errorf("the screen does not say how to stop: %s", got)
 	}
 	tm, _ = m.Update(ek("esc"))
@@ -173,7 +173,7 @@ func TestEscStopsASaveThatWaitsForItsCheck(t *testing.T) {
 	if m.edit.saving {
 		t.Fatal("the editor still waits for the check")
 	}
-	if got := flat(screen(m)); !strings.Contains(got, "Not saved, nothing written: you stopped the check") {
+	if got := flat(screen(m)); !strings.Contains(got, "Not saved, nothing written: you stopped it.") {
 		t.Errorf("the screen says: %s", got)
 	}
 	m.edit.check = m.check
@@ -255,7 +255,7 @@ func TestASecondSaveIsOfItsOwnText(t *testing.T) {
 			m, _, path := openOn(t, editorConfig)
 			m.edit.check = refuseBad
 			if tc.readOnly {
-				m.edit.write = func(string, []byte) error { return fs.ErrPermission }
+				m.edit.write = func(string, []byte, func() error) error { return fs.ErrPermission }
 			}
 			m = typeKeys(t, m, append([]string{"end"}, tc.first...)...)
 			pass, answer := startSave(t, &m)
@@ -279,7 +279,8 @@ func TestASecondSaveIsOfItsOwnText(t *testing.T) {
 }
 
 // esc stops the save that waits and the one behind it, also when the first is
-// past its check and writes. A ctrl+s after esc is a new save.
+// past its check and a slow disk holds its write. A ctrl+s after esc is a new
+// save.
 func TestEscStopsTheSecondSaveToo(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -288,17 +289,17 @@ func TestEscStopsTheSecondSaveToo(t *testing.T) {
 		want  string
 	}{
 		{name: "in the check", want: "API\n"},
-		{name: "in the write", write: true, want: "API1\n"},
+		{name: "in the write", write: true, want: "API\n"},
 		{name: "ctrl+s after esc", after: []string{"ctrl+s"}, want: "API12\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, _, path := openOn(t, editorConfig)
 			m = typeKeys(t, m, "end", "1")
 			write, writing, thaw := m.edit.write, make(chan struct{}, 2), make(chan struct{})
-			m.edit.write = func(p string, b []byte) error {
+			m.edit.write = func(p string, b []byte, ready func() error) error {
 				writing <- struct{}{}
 				<-thaw
-				return write(p, b)
+				return write(p, b, ready)
 			}
 			pass, answer := startSave(t, &m)
 			if tc.write {

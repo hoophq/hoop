@@ -92,9 +92,25 @@ func TestTheInboxNeverBlocks(t *testing.T) {
 		t.Errorf("dropped %d of %d lines, want %d", got, n, over)
 	}
 	last := ""
-	take(b, cap(b.reloads), func(m tea.Msg) { last = LogRecord(m.(reloadMsg)).Get("listener") })
+	take(b, maxReloads, func(m tea.Msg) { last = LogRecord(m.(reloadMsg)).Get("listener") })
 	if last != fmt.Sprint(n-1) {
 		t.Errorf("the last reload line is %s, want %d", last, n-1)
+	}
+}
+
+// A reload of hundreds of listeners does not push out the lines that say how
+// the file stands.
+func TestListenerLinesDoNotPushOutAnAnswer(t *testing.T) {
+	b := newInbox()
+	b.push(logMsg{Level: "WARN", Msg: "keeping the running rules"})
+	b.push(logMsg{Level: "INFO", Msg: "config file configuration applied"})
+	for i := range 2 * maxReloads {
+		b.push(logMsg{Level: "INFO", Msg: "listener started", Attrs: []Attr{{Key: "listener", Value: fmt.Sprint(i)}}})
+	}
+	var got []string
+	take(b, 3, func(m tea.Msg) { got = append(got, LogRecord(m.(reloadMsg)).Msg) })
+	if want := []string{"keeping the running rules", "config file configuration applied", "listener started"}; !slices.Equal(got, want) {
+		t.Errorf("the screen got %q, want %q", got, want)
 	}
 }
 
@@ -238,6 +254,31 @@ func TestAnAnswerNobodySawIsSaidAtTheNextSave(t *testing.T) {
 			m = send(t, m, reloadMsg{Level: "WARN", Msg: restart})
 			m = typeKeys(t, m, append(away[1], "y", "ctrl+s")...)
 			if got := flat(screen(m)); !strings.Contains(got, "✓ Saved ") || !strings.Contains(got, restart) {
+				t.Errorf("the screen says: %s", got)
+			}
+		})
+	}
+}
+
+// The sidecar can read a saved file before the screen hears that the save is
+// done. That answer shows; one from before the write does not.
+func TestAnAnswerBeforeTheSaveIsDoneIsShown(t *testing.T) {
+	const applied = "config file configuration applied"
+	for name, late := range map[string]bool{"after the write": true, "before the write": false} {
+		t.Run(name, func(t *testing.T) {
+			m, _, _ := openOn(t, editorConfig)
+			m = typeKeys(t, m, "end", "x")
+			before := time.Now()
+			next, cmd := m.Update(ek("ctrl+s"))
+			m = next.(model)
+			done := cmd()
+			at := before
+			if late {
+				at = time.Now()
+			}
+			m = send(t, m, reloadMsg{Time: at, Level: "INFO", Msg: applied})
+			m = send(t, m, done)
+			if got := flat(screen(m)); strings.Contains(got, "The sidecar: "+applied) != late || !late && !strings.Contains(got, "✓ Saved ") {
 				t.Errorf("the screen says: %s", got)
 			}
 		})

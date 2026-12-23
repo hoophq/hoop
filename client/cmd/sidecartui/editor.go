@@ -76,10 +76,13 @@ type editor struct {
 	buf   *textBuf
 	check checkFunc
 	// write replaces the file with the text: writeConfigFile.
-	write func(path string, text []byte) error
+	write writeFunc
 	// base is what the file held when the editor opened it or last wrote
 	// it: a save refuses to write over anything else.
 	base []byte
+	// beside is what this editor last wrote to <file>.new, nil for nothing:
+	// a save writes over no other draft there.
+	beside []byte
 	// good is the last text the parser took and passed the last one the
 	// whole check did, nil for none (Draft).
 	good, passed []byte
@@ -325,9 +328,9 @@ func (e *editor) startSave(job saveJob) tea.Cmd {
 	ctx, run := e.begin()
 	e.checking, e.saving = false, true
 	e.note, e.noteDanger, e.await = "", false, false
-	path, base, check, write := e.path, e.base, e.check, e.write
+	path, base, beside, check, write := e.path, e.base, e.beside, e.check, e.write
 	return e.guardCmd(func() tea.Msg {
-		r := saveConfig(ctx, path, d, base, check, write)
+		r := saveConfig(ctx, path, d, base, beside, check, write)
 		r.gen, r.prior = job.gen, job.prior
 		return editSavedMsg{editRun: run, saveResult: r}
 	})
@@ -338,7 +341,7 @@ type saveKind int
 const (
 	// saveRefused: the check found a problem; nothing was written.
 	saveRefused saveKind = iota
-	// saveStopped: esc ended the check; nothing was written.
+	// saveStopped: esc ended it before its rename; nothing was written.
 	saveStopped
 	// saveConflict: the file changed on disk since it was read.
 	saveConflict
@@ -361,16 +364,31 @@ type saveResult struct {
 	// disk is the file as found, for a conflict; gone when it is not there.
 	disk []byte
 	gone bool
+	// at is right before the rename: what the sidecar says later can be
+	// about this text.
+	at time.Time
 	// written is the path written; fileErr why the file could not be, and
 	// besideErr why <file>.new could not be either.
 	written            string
 	fileErr, besideErr error
 }
 
+// writeFunc replaces the file at path with text. ready runs right before the
+// rename, and its error stops the write.
+type writeFunc func(path string, text []byte, ready func() error) error
+
+// errSaveStopped is esc, and errFileChanged another program's write, found
+// before the rename.
+var (
+	errSaveStopped = errors.New("the save was stopped")
+	errFileChanged = errors.New("the file changed on disk")
+)
+
 // saveConfig is ctrl+s: the check on this exact text, then the file must
 // still hold base, then one rename replaces it. A file that cannot be
-// written gets the text beside it as <file>.new instead.
-func saveConfig(ctx context.Context, path string, d Draft, base []byte, check checkFunc, write func(string, []byte) error) saveResult {
+// written gets the text beside it as <file>.new instead, unless that holds a
+// draft that is not this editor's: beside is what this one wrote there.
+func saveConfig(ctx context.Context, path string, d Draft, base, beside []byte, check checkFunc, write writeFunc) saveResult {
 	text := d.Text
 	r := saveResult{text: text, verdict: check(ctx, d)}
 	if ctx.Err() != nil {
@@ -381,30 +399,69 @@ func saveConfig(ctx context.Context, path string, d Draft, base []byte, check ch
 		r.kind = saveRefused
 		return r
 	}
-	disk, err := readConfigFile(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		r.kind, r.gone = saveConflict, true
-		return r
-	case err == nil && !bytes.Equal(disk, base):
-		r.kind, r.disk = saveConflict, disk
-		return r
-	case err == nil:
-		err = write(path, text)
-	default:
-		err = fmt.Errorf("it cannot be read to see whether it changed: %w", err)
+	// ready runs before the write, and again right before its rename: a slow
+	// disk leaves time for an esc and for another program between the two.
+	ready := func() error {
+		if ctx.Err() != nil {
+			return errSaveStopped
+		}
+		disk, err := readConfigFile(path)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			r.gone = true
+			return errFileChanged
+		case err != nil:
+			return fmt.Errorf("it cannot be read to see whether it changed: %w", err)
+		case !bytes.Equal(disk, base):
+			r.disk = disk
+			return errFileChanged
+		}
+		r.at = time.Now()
+		return nil
 	}
+	err := ready()
 	if err == nil {
+		err = write(path, text, ready)
+	}
+	switch {
+	case err == nil:
 		r.kind, r.written = saveWritten, path
+		return r
+	case errors.Is(err, errSaveStopped):
+		r.kind = saveStopped
+		return r
+	case errors.Is(err, errFileChanged):
+		r.kind = saveConflict
 		return r
 	}
 	r.fileErr = err
-	beside := path + ".new"
-	if berr := replaceFile(beside, text, 0o600); berr != nil {
-		r.kind, r.besideErr = saveNothing, berr
-		return r
+	draft := path + ".new"
+	err = replaceFileWith(draft, text, 0o600, nil, func() error {
+		if ctx.Err() != nil {
+			return errSaveStopped
+		}
+		old, err := readConfigFile(draft)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		for _, known := range [][]byte{beside, base, text} {
+			if bytes.Equal(old, known) {
+				return nil
+			}
+		}
+		return errors.New("it holds another draft, which a save would drop; move it away and save again")
+	})
+	switch {
+	case err == nil:
+		r.kind, r.written = saveBeside, draft
+	case errors.Is(err, errSaveStopped):
+		r.kind = saveStopped
+	default:
+		r.kind, r.besideErr = saveNothing, err
 	}
-	r.kind, r.written = saveBeside, beside
 	return r
 }
 
@@ -414,7 +471,7 @@ func saveConfig(ctx context.Context, path string, d Draft, base []byte, check ch
 // folder would replace it anyway, and the permission is the owner saying
 // no. The new file keeps the old one's permissions, and its owner and group
 // (keepOwner).
-func writeConfigFile(path string, text []byte) error {
+func writeConfigFile(path string, text []byte, ready func() error) error {
 	target, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return err
@@ -430,7 +487,15 @@ func writeConfigFile(path string, text []byte) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return replaceFileWith(target, text, fi.Mode().Perm(), keepOwner(fi))
+	return replaceFileWith(target, text, fi.Mode().Perm(), keepOwner(fi), func() error {
+		if err := ready(); err != nil {
+			return err
+		}
+		if now, err := filepath.EvalSymlinks(path); err != nil || now != target {
+			return errors.New("it is a link, and it was pointed at another file during the save")
+		}
+		return nil
+	})
 }
 
 // saved applies a save's outcome to the editor.
@@ -465,7 +530,7 @@ func (e *editor) saveNote(r editSavedMsg) {
 	}
 	switch r.kind {
 	case saveStopped:
-		e.note, e.noteDanger = "Not saved, nothing written: you stopped the check.", true
+		e.note, e.noteDanger = "Not saved, nothing written: you stopped it.", true
 	case saveRefused:
 		e.note, e.noteDanger = "Not saved, nothing written.", true
 	case saveConflict:
@@ -486,7 +551,12 @@ func (e *editor) saveNote(r editSavedMsg) {
 			// A save that changes only a comment gets no new answer.
 			e.note += " Its last answer, at " + clock(e.file.at) + ": " + e.file.warned + "."
 		}
+		if e.file.saidAt.After(r.at) {
+			// The sidecar read the file before this result came.
+			e.answered(e.file.said, e.file.saidWarn)
+		}
 	case saveBeside:
+		e.beside = r.text
 		e.note, e.noteDanger = fmt.Sprintf("Could not write %s: %s. Saved your text to %s; apply it where the file comes from.",
 			name, errReason(r.fileErr), r.written), true
 	case saveNothing:

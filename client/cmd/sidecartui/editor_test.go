@@ -336,7 +336,7 @@ func TestASaveFollowsALinkToTheFile(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Skip("no symlinks here:", err)
 	}
-	if err := writeConfigFile(link, []byte("log_level: debug\n")); err != nil {
+	if err := writeConfigFile(link, []byte("log_level: debug\n"), func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if fi, err := os.Lstat(link); err != nil || fi.Mode()&fs.ModeSymlink == 0 {
@@ -350,7 +350,7 @@ func TestASaveFollowsALinkToTheFile(t *testing.T) {
 // A file that cannot be written gets the text beside it, as .new.
 func TestAFileThatCannotBeWrittenGetsTheTextBeside(t *testing.T) {
 	m, _, path := openOn(t, editorConfig)
-	m.edit.write = func(p string, _ []byte) error {
+	m.edit.write = func(p string, _ []byte, _ func() error) error {
 		return &fs.PathError{Op: "open", Path: p, Err: syscall.EROFS}
 	}
 	m = typeKeys(t, m, "down", "end", " ", "#")
@@ -391,7 +391,7 @@ func TestAReadOnlyFileIsNotReplaced(t *testing.T) {
 // When neither can be written, nothing is, and the text stays.
 func TestWhenNothingCanBeWrittenTheTextStays(t *testing.T) {
 	m, _, path := openOn(t, editorConfig)
-	m.edit.write = func(p string, _ []byte) error {
+	m.edit.write = func(p string, _ []byte, _ func() error) error {
 		return &fs.PathError{Op: "open", Path: p, Err: syscall.EROFS}
 	}
 	// A folder where .new would go: replaceFile refuses it, as it would
@@ -410,6 +410,118 @@ func TestWhenNothingCanBeWrittenTheTextStays(t *testing.T) {
 	}
 	if out := flat(screen(m)); !strings.Contains(out, "! Nothing written.") || !strings.Contains(out, "Your text stays here.") {
 		t.Errorf("the screen does not say nothing was written:\n%s", out)
+	}
+}
+
+// A draft that <file>.new holds from before is not written over. The one this
+// editor wrote there is, and so is one that was applied since.
+func TestAnotherDraftBesideTheFileIsKept(t *testing.T) {
+	for name, tc := range map[string]struct {
+		beside string
+		kept   bool
+	}{
+		"another draft":     {beside: "log_level: error\n", kept: true},
+		"one since applied": {beside: editorConfig},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, _, path := openOn(t, editorConfig)
+			m.edit.write = func(string, []byte, func() error) error { return fs.ErrPermission }
+			writeFile(t, path+".new", tc.beside)
+			for range 2 {
+				m = typeKeys(t, m, "down", "end", " ", "#", "ctrl+s")
+				want, says := m.edit.buf.String(), "Saved your text to "+path+".new"
+				if tc.kept {
+					want, says = tc.beside, path+".new: it holds another draft, which a save would drop; move it away and save again. Your text stays here."
+				}
+				if got, _ := os.ReadFile(path + ".new"); string(got) != want {
+					t.Errorf(".new holds %q, want %q", got, want)
+				}
+				if got := flat(screen(m)); !strings.Contains(got, says) {
+					t.Errorf("the screen does not say %q:\n%s", says, got)
+				}
+			}
+		})
+	}
+}
+
+// Another program can write the file, or point its link elsewhere, while a
+// slow disk holds the save: the rename does not go over it.
+func TestAChangeDuringTheWriteIsNotWrittenOver(t *testing.T) {
+	const theirs = "log_level: warn\n"
+	for name, tc := range map[string]struct {
+		change func(t *testing.T, real, link string)
+		says   string
+	}{
+		"the file is written": {func(t *testing.T, real, _ string) { writeFile(t, real, theirs) }, "Not saved: the file changed on disk"},
+		"the file is removed": {func(t *testing.T, real, _ string) {
+			if err := os.Remove(real); err != nil {
+				t.Fatal(err)
+			}
+		}, "was removed after you opened it"},
+		"the link moves": {func(t *testing.T, real, link string) {
+			writeFile(t, real+"2", editorConfig)
+			if err := errors.Join(os.Remove(link), os.Symlink(real+"2", link)); err != nil {
+				t.Fatal(err)
+			}
+		}, "it was pointed at another file during the save"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			real, link := filepath.Join(dir, "real.yaml"), filepath.Join(dir, "sidecar.yaml")
+			writeFile(t, real, editorConfig)
+			if err := os.Symlink(real, link); err != nil {
+				t.Skip(err)
+			}
+			m, _ := editModel(t, link)
+			m = typeKeys(t, m, "e", "down", "end", " ", "#")
+			write := m.edit.write
+			m.edit.write = func(p string, b []byte, ready func() error) error {
+				return write(p, b, func() error {
+					tc.change(t, real, link)
+					return ready()
+				})
+			}
+			edited := m.edit.buf.String()
+			m = send(t, m, ek("ctrl+s"))
+			for _, f := range []string{real, real + "2"} {
+				if got, _ := os.ReadFile(f); string(got) == edited {
+					t.Errorf("%s was written over", f)
+				}
+			}
+			if got := flat(screen(m)); !strings.Contains(got, tc.says) {
+				t.Errorf("the screen does not say %q:\n%s", tc.says, got)
+			}
+			if m.edit.buf.String() != edited {
+				t.Error("the text did not stay")
+			}
+		})
+	}
+}
+
+// The conflict view shows where a long line differs, and what a save did shows
+// under a problem of many lines.
+func TestTheScreenShowsTheEndOfALongLine(t *testing.T) {
+	long := "x-note: " + strings.Repeat("漢 abc ", 60)
+	m, _, path := openOn(t, long+"before the change\n"+editorConfig)
+	writeFile(t, path, long+"after the change\n"+editorConfig)
+	m = typeKeys(t, m, "down", "end", " ", "#", "ctrl+s")
+	out := screen(m)
+	for _, want := range []string{"before the change", "after the change"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the conflict does not show %q:\n%s", want, out)
+		}
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if got := ansi.StringWidth(l); got > m.width {
+			t.Errorf("a line of %d columns on a screen of %d: %q", got, m.width, l)
+		}
+	}
+
+	m, _, _ = openOn(t, editorConfig)
+	m.edit.check = func(context.Context, Draft) Verdict { return Verdict{Problem: strings.Repeat("a long problem ", 80)} }
+	m = typeKeys(t, m, "down", "end", " ", "#", "ctrl+s")
+	if out := flat(screen(m)); !strings.Contains(out, "Not saved, nothing written.") || !strings.Contains(out, "✕ a long problem") {
+		t.Errorf("the refused save is not said:\n%s", out)
 	}
 }
 

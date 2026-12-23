@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -101,7 +102,7 @@ func (m model) editHints() string {
 	case e.conflict != nil:
 		keys = []keyHint{{"ctrl+r", "reload from disk, drop your edits"}, {"esc", "back to your edits"}}
 	case e.saving:
-		keys = []keyHint{{"esc", "stop the check"}, {"ctrl+c", "stop the sidecar"}}
+		keys = []keyHint{{"esc", "stop the save"}, {"ctrl+c", "stop the sidecar"}}
 	default:
 		keys = []keyHint{{"ctrl+s", "save"}, {"esc", "back"}, {"↑↓←→", "move"}, {"ctrl+c", "stop the sidecar"}}
 	}
@@ -194,7 +195,7 @@ func isComment(rs []rune) bool {
 }
 
 // editStatus is the lines under the pane: what the check found, then what
-// the last save did, each wrapped, never cut.
+// the last save did, each wrapped, in maxStatusRows at most.
 func (m model) editStatus(w int) []string {
 	e := m.edit
 	wrap := func(st lipgloss.Style, s string) []string {
@@ -223,13 +224,19 @@ func (m model) editStatus(w int) []string {
 		}
 		out = append(out, wrap(stFaint, text)...)
 	}
-	if e.note != "" {
-		if e.noteDanger {
-			out = append(out, wrap(stDanger.Bold(true), "! "+e.note)...)
-		} else {
-			out = append(out, wrap(stText, "✓ "+e.note)...)
-		}
+	var note []string
+	switch {
+	case e.note == "":
+	case e.noteDanger:
+		note = wrap(stDanger.Bold(true), "! "+e.note)
+	default:
+		note = wrap(stText, "✓ "+e.note)
 	}
+	// A long problem leaves room for what the save did.
+	if room := max(maxStatusRows-len(note), 1); len(out) > room {
+		out = out[:room]
+	}
+	out = append(out, note...)
 	for i := range out {
 		out[i] = " " + strings.TrimPrefix(out[i], " ")
 	}
@@ -256,7 +263,8 @@ func (m model) conflictView(w, h int) string {
 		"",
 	}
 	room := max((h-len(lines)-4)/2, 1)
-	block := func(label string, ls []string) {
+	cols := max(w-5, 1)
+	block := func(label string, ls, other []string) {
 		lines = append(lines, stLabel.Render(label))
 		if len(ls) == 0 {
 			lines = append(lines, stFaint.Render("  (no lines)"))
@@ -266,13 +274,43 @@ func (m model) conflictView(w, h int) string {
 				lines = append(lines, stFaint.Render(fmt.Sprintf("  … %d more lines", len(ls)-room)))
 				break
 			}
-			lines = append(lines, stFaint.Render(fmt.Sprintf("%4d ", start+i))+stText.Render(ansi.Truncate(clean(l), max(w-5, 1), "…")))
+			from := 0
+			if i < len(other) {
+				from = changeColumn(clean(l), clean(other[i]), cols)
+			}
+			lines = append(lines, stFaint.Render(fmt.Sprintf("%4d ", start+i))+stText.Render(cutLine(clean(l), from, cols)))
 		}
 		lines = append(lines, "")
 	}
-	block("WHEN YOU OPENED IT", was)
-	block("ON DISK NOW", now)
+	block("WHEN YOU OPENED IT", was, now)
+	block("ON DISK NOW", now, was)
 	return strings.Join(lines, "\n")
+}
+
+// changeColumn is the column to show two versions of a line from, so that the
+// first difference is among the cols shown: 0 when it is without a cut.
+func changeColumn(a, b string, cols int) int {
+	same := 0
+	for same < len(a) && same < len(b) && a[same] == b[same] {
+		same++
+	}
+	for same > 0 && same < len(a) && !utf8.RuneStart(a[same]) {
+		same--
+	}
+	at := ansi.StringWidth(a[:same])
+	if at < cols*2/3 {
+		return 0
+	}
+	return at - cols/3
+}
+
+// cutLine is the cols columns of a line from column from, with "…" where it
+// goes on.
+func cutLine(l string, from, cols int) string {
+	if from > 0 {
+		l = ansi.TruncateLeft(l, from, "…")
+	}
+	return ansi.Truncate(l, cols, "…")
 }
 
 // dropView asks before esc drops unsaved edits. No is focused first, so an

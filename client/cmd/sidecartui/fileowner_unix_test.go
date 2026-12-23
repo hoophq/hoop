@@ -31,7 +31,7 @@ func TestASaveKeepsTheFilesOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := ownedBy{FileInfo: fi, st: syscall.Stat_t{Uid: 4242, Gid: 4243}}
-	err = replaceFileWith(path, []byte("log_level: debug\n"), 0o640, keepOwner(other))
+	err = replaceFileWith(path, []byte("log_level: debug\n"), 0o640, keepOwner(other), nil)
 	if os.Geteuid() != 0 {
 		if err == nil || !strings.Contains(err.Error(), "cannot keep its owner, user 4242 and group 4243") {
 			t.Fatalf("err = %v", err)
