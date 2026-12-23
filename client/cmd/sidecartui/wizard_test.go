@@ -15,6 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/hoophq/hoop/client/cmd/sidecardemo"
 	configyaml "github.com/hoophq/hoop/sidecar/config/yaml"
 	"github.com/hoophq/hoop/sidecar/daemon"
 	"github.com/hoophq/hoop/sidecar/pii/alcatraz"
@@ -28,6 +29,12 @@ import (
 // tier, which is what a first config must fit. Like the CLI's, it attaches a
 // terminal reviewer, so the demo's require_approval validates.
 func validateFile(path string) (string, error) {
+	// The CLI puts the demo's CA in place before it loads the config.
+	if text, err := os.ReadFile(path); err == nil && strings.Contains(string(text), configyaml.DemoPostgresKey+":") {
+		if _, err := sidecardemo.EnsureCA(); err != nil {
+			return "", err
+		}
+	}
 	t := os.Getenv("HOOP_LICENSE")
 	os.Unsetenv("HOOP_LICENSE")
 	defer os.Setenv("HOOP_LICENSE", t)

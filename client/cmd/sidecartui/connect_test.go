@@ -196,6 +196,7 @@ func TestAPlaneWithAConfigBootsOnIt(t *testing.T) {
 // that first handshake.
 func TestAnEmptyPlaneLeadsToSetUpAndBootsWithIt(t *testing.T) {
 	dir := t.TempDir()
+	t.Setenv("HOME", t.TempDir()) // where the demo's CA goes
 	m, cmd := continuePlane(t, homeModel(t, dir, validateFile), func(string, string) (*daemon.Config, error) {
 		return nil, fmt.Errorf("%w (at x); author one", daemon.ErrPlaneHasNoConfig)
 	})

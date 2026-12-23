@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"testing"
@@ -80,6 +81,16 @@ func TestTheEditorCheckIsTheBootCheck(t *testing.T) {
 	v = check(t.Context(), yamlDraft(editCheckConfig+"    downstream_tls:\n      cert_file: "+missing+"\n      key_file: "+missing+"\n"))
 	if v.OK || !strings.Contains(v.Problem, missing) || v.Line != 8 || !v.Parsed {
 		t.Fatalf("a missing TLS file: %+v", v)
+	}
+
+	v = check(t.Context(), yamlDraft(editCheckConfig+"    upstream_tls:\n      ca_file: "+missing+"\n"))
+	if v.OK || !strings.Contains(v.Problem, missing) || v.Line != 8 {
+		t.Errorf("a missing CA of the upstream: %+v", v)
+	}
+	port := regexp.MustCompile(`listen: \S+`).ReplaceAllString(editCheckConfig, "listen: 127.0.0.1:99999")
+	v = check(t.Context(), yamlDraft(port))
+	if v.OK || !strings.Contains(v.Problem, "invalid port") || v.Line != 5 {
+		t.Errorf("a port that does not exist: %+v", v)
 	}
 
 	broken := strings.Replace(editCheckConfig, "protocol: http", "protocol http", 1)
