@@ -31,6 +31,9 @@ const initial = {
 
 const sessionExecuted = () => window.dispatchEvent(new CustomEvent('hoop:session-executed'))
 
+// A result lands only while its run is the latest: a clear on return to the page drops a run still in flight.
+let execSeq = 0
+
 export const useTerminalStore = create((set, get) => ({
   ...initial,
   roleRequestId: 0,
@@ -121,7 +124,10 @@ export const useTerminalStore = create((set, get) => ({
   },
 
   setLanguage: (language) => set({ language }),
-  clearExec: () => set({ exec: initial.exec }),
+  clearExec: () => {
+    execSeq += 1
+    set({ exec: initial.exec })
+  },
   dismissCallout: () => set({ calloutDismissed: true }),
 
   setMetadataRow: (index, field, value) =>
@@ -143,12 +149,14 @@ export const useTerminalStore = create((set, get) => ({
     if (!get().keepMetadata) set({ metadataRows: [], metadataDraft: { key: '', value: '' } })
   },
 
-  // Resolves to 'blocked', 'forms' (open the forms) or 'error'.
+  // Resolves to 'blocked', 'forms' (open the forms), 'error' or 'stale' (the output was cleared meanwhile).
   analyze: async ({ script, connection, metadata }) => {
     const previous = get().exec
+    const id = ++execSeq
     set({ exec: { status: 'loading', data: null } })
     try {
       const res = await sessionsService.analyze({ script, connection, metadata }, { headers: EXEC_HEADERS })
+      if (id !== execSeq) return 'stale'
       if (res.status === 200 && res.data) {
         set({ exec: { status: 'success', data: { ...res.data, script } } })
         sessionExecuted()
@@ -158,6 +166,7 @@ export const useTerminalStore = create((set, get) => ({
       set({ exec: previous })
       return 'forms'
     } catch (err) {
+      if (id !== execSeq) return 'stale'
       if (err?.response?.status === 412) {
         set({ exec: previous })
         return 'forms'
@@ -170,21 +179,26 @@ export const useTerminalStore = create((set, get) => ({
   },
 
   run: async ({ script, connection, metadata, envVars, extra }) => {
+    const id = ++execSeq
     set({ exec: { status: 'loading', data: null } })
     try {
       const { data } = await sessionsService.create(
         { script, connection, metadata, env_vars: envVars, ...(extra || {}) },
         { headers: EXEC_HEADERS },
       )
-      const snackbar = execSnackbar(data)
-      if (snackbar) showSnackbar(snackbar)
-      set({
-        exec: { status: data?.output_status === 'running' ? 'running' : 'success', data: { ...(data || {}), script } },
-      })
-      sessionExecuted()
+      if (id === execSeq) {
+        const snackbar = execSnackbar(data)
+        if (snackbar) showSnackbar(snackbar)
+        set({
+          exec: { status: data?.output_status === 'running' ? 'running' : 'success', data: { ...(data || {}), script } },
+        })
+        sessionExecuted()
+      }
     } catch (err) {
-      showSnackbar({ level: 'error', text: 'Failed to execute script', description: messageOf(err) })
-      set({ exec: { status: 'failure', data: err?.response?.data || { message: messageOf(err) } } })
+      if (id === execSeq) {
+        showSnackbar({ level: 'error', text: 'Failed to execute script', description: messageOf(err) })
+        set({ exec: { status: 'failure', data: err?.response?.data || { message: messageOf(err) } } })
+      }
     }
     useActivationStore.getState().advance()
   },
@@ -210,7 +224,10 @@ export const useTerminalStore = create((set, get) => ({
     return 'created'
   },
 
-  reset: () => set((s) => ({ ...initial, roleRequestId: s.roleRequestId + 1 })),
+  reset: () => {
+    execSeq += 1
+    set((s) => ({ ...initial, roleRequestId: s.roleRequestId + 1 }))
+  },
 }))
 
 useAuthStore.subscribe((state, prev) => {

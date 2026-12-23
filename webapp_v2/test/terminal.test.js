@@ -523,6 +523,18 @@ describe('terminal store', () => {
   })
 })
 
+describe('run left behind', () => {
+  it('drops the result of a run that was in flight when the page cleared its output', async () => {
+    let answer
+    api.post.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+    const late = useTerminalStore.getState().run({ script: 'sleep 6', connection: 'sh', metadata: {}, envVars: {} })
+    useTerminalStore.getState().clearExec()
+    answer({ data: { output: 'late', output_status: 'success' }, status: 200 })
+    await late
+    expect(useTerminalStore.getState().exec.status).toBe('idle')
+  })
+})
+
 describe('schema tree load', () => {
   it('loads again after a pick of the same role cleared the tree', () => {
     const loaded = { roleName: 'pg', kind: 'postgres' }
