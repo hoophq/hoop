@@ -1727,31 +1727,7 @@ func validateLaneBlock(la *LaneAnalyzerConfig, lane string, holdNeedsRule bool) 
 	problems = append(problems, validateLevelHandoffs(la, where)...)
 	problems = append(problems, validateLevelAIRules(la, where)...)
 	problems = append(problems, validateTriggerItems(la.Trigger, where)...)
-
-	switch la.Send {
-	case "", SendRaw, SendRedacted, SendRefuse:
-	default:
-		problems = append(problems, fmt.Sprintf(
-			"%s: unknown send mode %q (raw, redacted or refuse)", where, la.Send))
-	}
-	if la.TimeoutSec < 0 {
-		problems = append(problems, where+": timeout_sec is negative")
-	}
-	if la.MaxInputBytes < 0 {
-		problems = append(problems, where+": max_input_bytes is negative")
-	}
-	if la.MaxCalls < 0 {
-		problems = append(problems, where+": max_calls is negative")
-	}
-	problems = append(problems, la.RateLimit.validate(where)...)
-	if la.Cache != nil {
-		if la.Cache.Size < 0 {
-			problems = append(problems, where+": cache.size is negative")
-		}
-		if la.Cache.TTLSec < 0 {
-			problems = append(problems, where+": cache.ttl_sec is negative")
-		}
-	}
+	problems = append(problems, laneOverrideProblems(la, where)...)
 
 	// The approval rule and the held levels with no approvers entry have
 	// to arrive together. Either one alone is a control that loads and is
@@ -1795,9 +1771,7 @@ func validateLaneBlock(la *LaneAnalyzerConfig, lane string, holdNeedsRule bool) 
 				"lane would hold one", where, la.ReviewMode, holdAction))
 	}
 	switch {
-	case !la.SpendApprovalOn.valid():
-		problems = append(problems, fmt.Sprintf(
-			"%s: unknown spend_approval_on %q (forward or accepted)", where, la.SpendApprovalOn))
+	case !la.SpendApprovalOn.valid(): // reported by laneOverrideProblems
 	case la.SpendApprovalOn != "" && !waits:
 		problems = append(problems, fmt.Sprintf(
 			"%s: spend_approval_on %q decides when a held statement's approval is "+
@@ -1816,6 +1790,65 @@ func validateLaneBlock(la *LaneAnalyzerConfig, lane string, holdNeedsRule bool) 
 		if err := m.Validate(); err != nil {
 			problems = append(problems, fmt.Sprintf("%s: match_ignore[%d] %v", where, i, err))
 		}
+	}
+	return problems
+}
+
+// Overrides returns the fields a control plane keeps on a lane as the base of
+// a bound rule. TestEveryLaneAnalyzerFieldIsADecisionOrAnOverride holds the list.
+func (la LaneAnalyzerConfig) Overrides() LaneAnalyzerConfig {
+	return LaneAnalyzerConfig{
+		TimeoutSec: la.TimeoutSec, FailOpen: la.FailOpen, Send: la.Send,
+		MaxInputBytes: la.MaxInputBytes, MaxCalls: la.MaxCalls, RateLimit: la.RateLimit,
+		Cache: la.Cache, ResourceCheck: la.ResourceCheck, SpendApprovalOn: la.SpendApprovalOn,
+	}
+}
+
+// OverridesOnly reports a block that sets nothing but its Overrides.
+func (la LaneAnalyzerConfig) OverridesOnly() bool {
+	all, err := json.Marshal(la)
+	if err != nil {
+		return false
+	}
+	overrides, err := json.Marshal(la.Overrides())
+	return err == nil && bytes.Equal(all, overrides)
+}
+
+// LaneOverrideProblems checks the fields of a lane analyzer block that need no
+// action: the ones a control plane keeps on a lane as the base of a rule.
+func LaneOverrideProblems(la *LaneAnalyzerConfig, lane string) []string {
+	return laneOverrideProblems(la, lane+": analyzer block")
+}
+
+func laneOverrideProblems(la *LaneAnalyzerConfig, where string) []string {
+	var problems []string
+	switch la.Send {
+	case "", SendRaw, SendRedacted, SendRefuse:
+	default:
+		problems = append(problems, fmt.Sprintf(
+			"%s: unknown send mode %q (raw, redacted or refuse)", where, la.Send))
+	}
+	if la.TimeoutSec < 0 {
+		problems = append(problems, where+": timeout_sec is negative")
+	}
+	if la.MaxInputBytes < 0 {
+		problems = append(problems, where+": max_input_bytes is negative")
+	}
+	if la.MaxCalls < 0 {
+		problems = append(problems, where+": max_calls is negative")
+	}
+	problems = append(problems, la.RateLimit.validate(where)...)
+	if la.Cache != nil {
+		if la.Cache.Size < 0 {
+			problems = append(problems, where+": cache.size is negative")
+		}
+		if la.Cache.TTLSec < 0 {
+			problems = append(problems, where+": cache.ttl_sec is negative")
+		}
+	}
+	if !la.SpendApprovalOn.valid() {
+		problems = append(problems, fmt.Sprintf(
+			"%s: unknown spend_approval_on %q (forward or accepted)", where, la.SpendApprovalOn))
 	}
 	return problems
 }
