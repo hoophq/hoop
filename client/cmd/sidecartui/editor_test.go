@@ -566,7 +566,8 @@ func TestASmallScreenShowsWhatMatters(t *testing.T) {
 // and shows what it asks or tells.
 func TestEveryPageFitsTheTerminal(t *testing.T) {
 	for _, name := range []string{"", strings.Repeat("a long-named folder of the payments-platform team/", 2),
-		strings.Repeat("a long-named folder of the payments-platform team/", 40), strings.Repeat(strings.Repeat("d", 200)+"/", 8)} {
+		// macOS takes a path of 1,024 bytes at most.
+		strings.Repeat("a long-named folder of the payments-platform team/", 16), strings.Repeat(strings.Repeat("d", 200)+"/", 4)} {
 		dir := filepath.Join(t.TempDir(), name)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
