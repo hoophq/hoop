@@ -134,7 +134,7 @@ export default function SelectionModal() {
             color="green"
             leftSection={<FastForward size={16} aria-hidden />}
             rightSection={
-              <Badge color="green" variant="filled" aria-hidden>
+              <Badge color="green" variant="filled" px="xsAlt" miw="var(--badge-height)" aria-hidden>
                 {count}
               </Badge>
             }
