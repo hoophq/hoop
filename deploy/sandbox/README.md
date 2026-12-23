@@ -99,6 +99,8 @@ Every step runs over `ssh <host> '<command>'` without a terminal. The host needs
 
    Without a GitHub token, sandboxes clone public repositories only and cannot push; developers fetch the work over SSH.
 
+   A new GitHub token reaches only sandboxes made after it, so delete older sandboxes with `hoop sandbox delete` and run them again.
+
 ### GitHub token
 
 Use a fine-grained personal access token with Contents and Pull requests set to read and write. Select the repositories the developer works on, and each private repository that their builds download as a Go module. For repositories of an organization, set the organization as the token's resource owner; it may have to approve the token first.
