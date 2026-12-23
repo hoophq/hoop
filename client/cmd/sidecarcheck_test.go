@@ -420,9 +420,11 @@ func TestALoggedInCheckRunsUnderThePlanesAnswer(t *testing.T) {
 	}
 
 	// The keys a restart reads stay as the boot read them.
-	v = check(t.Context(), yamlDraft("control_plane_url: https://other.example\n"+editCheckConfig))
-	if v.OK || !strings.Contains(v.Problem, `"control_plane_url" names https://other.example`) || v.Line != 1 {
-		t.Errorf("another plane: %+v", v)
+	for _, u := range []string{"https://other.example", plane} {
+		v = check(t.Context(), yamlDraft("control_plane_url: "+u+"\n"+editCheckConfig))
+		if v.OK || !strings.Contains(v.Problem, `"control_plane_url" is not in the file this sidecar started with`) || v.Line != 1 {
+			t.Errorf("control_plane_url %s added: %+v", u, v)
+		}
 	}
 	v = check(t.Context(), yamlDraft("license: '{\"payload\": \"x\"}'\n"+editCheckConfig))
 	if v.OK || !strings.Contains(v.Problem, "license") {

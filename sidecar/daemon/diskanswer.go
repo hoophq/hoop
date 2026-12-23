@@ -73,11 +73,11 @@ func WithDiskAnswer(a DiskAnswer) Option {
 }
 
 // underDiskAnswer is resolveConfigSource's load_from_disk branch with the
-// answer given rather than fetched. The keys a running process does not read
-// again are held as the reload holds them (restartKeyChanged), because the
-// next start reads them: a control_plane_url other than the boot's or the
-// running plane's can only be checked by connecting to that plane, and a new
-// license must at least verify.
+// answer given rather than fetched, held to what the running process applies
+// when it reads the file (adoptLoaded), not to what a start takes. A changed
+// control_plane_url is refused: the process reads it only when it starts, so
+// the edit waits for a restart the check cannot check without calling a plane.
+// A changed license must at least verify.
 func underDiskAnswer(local *Config, a DiskAnswer) (*Config, error) {
 	if local != nil && local.LoadFromDisk != nil {
 		return nil, errFileWritesLoadFromDisk
@@ -85,16 +85,13 @@ func underDiskAnswer(local *Config, a DiskAnswer) (*Config, error) {
 	if err := fileServesDisk(local, a.PlaneURL); err != nil {
 		return nil, err
 	}
-	switch u := local.ControlPlaneURL; {
-	case u == a.FileURL || u == a.PlaneURL:
-	case u == "":
-		return nil, fmt.Errorf(`"control_plane_url" was removed, and a restart reads it: this sidecar runs `+
-			`under %s, and the check connects to no control plane, so it cannot check a start without one. `+
-			`Keep the key; to run the sidecar without it, remove it outside this check and restart the sidecar`, a.PlaneURL)
-	default:
-		return nil, fmt.Errorf(`"control_plane_url" names %s, and a restart reads it: this sidecar runs `+
-			`under %s, and the check connects to no other control plane, so it cannot check that one. `+
-			`Keep the key as it was; to move the sidecar, change it outside this check and restart the sidecar`, u, a.PlaneURL)
+	if len(local.Listeners) == 0 {
+		// A start takes an openshell block alone; a running process does not.
+		return nil, errors.New("the config file declares no listeners, only an openshell block: " +
+			"a running sidecar applies its file only when it declares a listener, so add one")
+	}
+	if local.ControlPlaneURL != a.FileURL {
+		return nil, controlPlaneURLChanged(a.FileURL)
 	}
 	if local.License != a.FileLicense {
 		if s := license.Load(license.Ref{Value: local.License, Source: fileLicenseSource}); s.State() == license.StateInvalid {
@@ -107,6 +104,19 @@ func underDiskAnswer(local *Config, a DiskAnswer) (*Config, error) {
 		diskMode: true, license: a.License, licenseManaged: a.LicenseManaged}
 	local.cp.disk.Store(&a)
 	return local, nil
+}
+
+// controlPlaneURLChanged refuses a draft whose control_plane_url differs from
+// the value the boot read, which is all restartKeyChanged compares.
+func controlPlaneURLChanged(bootURL string) error {
+	const why = `The sidecar reads the key only when it starts, so the edit would wait for a restart, ` +
+		`and this check calls no control plane, so it cannot check that start`
+	if bootURL == "" {
+		return errors.New(`"control_plane_url" is not in the file this sidecar started with. ` + why +
+			`. Remove the key; to set it, edit the file outside this check and restart the sidecar`)
+	}
+	return fmt.Errorf(`"control_plane_url" differs from the value this sidecar started with, %s. %s. `+
+		`Set it back to %s; to change it, edit the file outside this check and restart the sidecar`, bootURL, why, bootURL)
 }
 
 // errFileWritesLoadFromDisk refuses a config file that writes the plane's

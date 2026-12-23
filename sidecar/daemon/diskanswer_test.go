@@ -182,19 +182,29 @@ func TestWithDiskAnswerHoldsTheKeysAStartReads(t *testing.T) {
 		return err
 	}
 
-	if err := setup(`,"license":"BOOT","control_plane_url":"https://other.example"`); err == nil ||
-		!strings.Contains(err.Error(), `"control_plane_url" names https://other.example`) {
-		t.Errorf("another plane: %v", err)
-	}
-	// The plane it runs under: a restart connects to the same one.
-	if err := setup(`,"license":"BOOT","control_plane_url":"https://plane.example"`); err != nil {
-		t.Errorf("the running plane: %v", err)
+	// Any change from the boot's value waits for a restart (restartKeyChanged),
+	// the running plane's URL included.
+	for _, u := range []string{"https://other.example", "https://plane.example", "https://plane.example/"} {
+		if err := setup(`,"license":"BOOT","control_plane_url":"` + u + `"`); err == nil ||
+			!strings.Contains(err.Error(), `"control_plane_url" is not in the file this sidecar started with`) {
+			t.Errorf("%s added: %v", u, err)
+		}
 	}
 	withURL := answer
 	withURL.FileURL = "https://boot.example"
-	if _, _, err := SetupWith(writeConfig(t, minimalConfig+`,"license":"BOOT"}`), nil, nil, WithDiskAnswer(withURL)); err == nil ||
-		!strings.Contains(err.Error(), `"control_plane_url" was removed`) {
-		t.Errorf("the key removed: %v", err)
+	withURLSetup := func(extra string) error {
+		_, _, err := SetupWith(writeConfig(t, minimalConfig+`,"license":"BOOT"`+extra+"}"), nil, nil, WithDiskAnswer(withURL))
+		return err
+	}
+	if err := withURLSetup(`,"control_plane_url":"https://boot.example"`); err != nil {
+		t.Errorf("the key the boot read: %v", err)
+	}
+	for _, extra := range []string{``, `,"control_plane_url":"https://plane.example"`} {
+		if err := withURLSetup(extra); err == nil ||
+			!strings.Contains(err.Error(), `differs from the value this sidecar started with, https://boot.example`) ||
+			!strings.Contains(err.Error(), "Set it back to https://boot.example") {
+			t.Errorf("changed to %q: %v", extra, err)
+		}
 	}
 	if err := setup(`,"license":"{\"payload\":\"x\"}"`); err == nil {
 		t.Error("a license that does not verify passed")
@@ -214,6 +224,11 @@ func TestWithDiskAnswerHoldsTheKeysAStartReads(t *testing.T) {
 	if _, _, err := SetupWith(writeConfig(t, `{"license":"BOOT"}`), nil, nil, WithDiskAnswer(answer)); err == nil ||
 		!strings.Contains(err.Error(), "declares no listeners") {
 		t.Errorf("a file with no listener: %v", err)
+	}
+	// A start takes an openshell block alone; the reload (adoptLoaded) does not.
+	if _, _, err := SetupWith(writeConfig(t, `{"license":"BOOT","openshell":{"listen":"127.0.0.1:50051","allow_insecure":true}}`),
+		nil, nil, WithDiskAnswer(answer)); err == nil || !strings.Contains(err.Error(), "only an openshell block") {
+		t.Errorf("a file with only an openshell block: %v", err)
 	}
 }
 
