@@ -1,5 +1,5 @@
 import { createTheme, defaultCssVariablesResolver, Menu, Popover, rem } from '@mantine/core';
-import { SpotlightTheme } from '@/components/Spotlight/theme';
+import { SpotlightTheme, SpotlightRootTheme, SpotlightSearchTheme } from '@/components/Spotlight/theme';
 import { AppShellTheme } from '@/components/AppShell/theme';
 import { BadgeTheme } from '@/components/Badge/theme';
 import { PillTheme } from '@/components/Pill/theme';
@@ -846,6 +846,8 @@ export const theme = createTheme({
 
   components: {
     Spotlight: SpotlightTheme,
+    SpotlightRoot: SpotlightRootTheme,
+    SpotlightSearch: SpotlightSearchTheme,
     // A menu floats over the page, like a combobox dropdown
     // (components/Input/theme.js): it keeps the same shadow.
     Menu: Menu.extend({ defaultProps: { shadow: 'float' } }),

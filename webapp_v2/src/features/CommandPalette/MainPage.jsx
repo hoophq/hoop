@@ -85,7 +85,6 @@ export default function MainPage({
               <SpotlightAction
                 key={r.name}
                 label={r.name}
-                description={r.type || r.subtype}
                 leftSection={<Package size={16} />}
                 rightSection={<ChevronRight size={16} />}
                 closeSpotlightOnTrigger={false}
@@ -100,7 +99,6 @@ export default function MainPage({
               <SpotlightAction
                 key={c.name}
                 label={c.name}
-                description={c.resource_name}
                 leftSection={<Rotate3d size={16} />}
                 rightSection={<ChevronRight size={16} />}
                 closeSpotlightOnTrigger={false}

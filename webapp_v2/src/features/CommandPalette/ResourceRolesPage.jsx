@@ -10,7 +10,6 @@ export default function ResourceRolesPage({ resource, connections, onSelect }) {
           <SpotlightAction
             key={c.name}
             label={c.name}
-            description={c.type || c.subtype}
             leftSection={<Rotate3d size={16} />}
             rightSection={<ChevronRight size={16} />}
             closeSpotlightOnTrigger={false}

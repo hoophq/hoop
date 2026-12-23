@@ -1,17 +1,41 @@
+.content.content {
+  border: 1px solid var(--hoop-border-subtle);
+}
+
+.search.search {
+  font-size: var(--mantine-font-size-sm);
+}
+
+.search.search:focus,
+.search.search:focus-within {
+  box-shadow: none;
+}
+
 .actionsGroup.actionsGroup::before {
   padding-inline-start: 0;
   text-transform: none;
   font-size: var(--mantine-font-size-xs);
   line-height: var(--mantine-line-height-xs);
-  margin-bottom: var(--mantine-spacing-sm);
+  margin-bottom: var(--mantine-spacing-smAlt);
   font-weight: 400;
+  color: var(--hoop-text-faint);
 }
 
 .actionLabel.actionLabel {
   font-size: var(--mantine-font-size-sm);
+  font-weight: 500;
+}
+
+.actionSection.actionSection[data-position="left"] {
+  margin-inline-end: var(--mantine-spacing-smAlt);
+}
+
+.actionSection.actionSection[data-position="right"] {
+  color: var(--hoop-text-faint);
 }
 
 .actionsList.actionsList {
+  border-top-color: var(--hoop-border-subtle);
   padding: 0 var(--mantine-spacing-md) var(--mantine-spacing-md) var(--mantine-spacing-md);
 }
 
@@ -21,6 +45,7 @@
    Mapping follows the Radix→Mantine offset documented in CLAUDE.md:
    Radix gray-2/3/4 → Mantine gray.1/.2/.3; Radix gray-11 → --mantine-color-dimmed. */
 .action.action {
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
   color: var(--mantine-color-dimmed);
   transition: background-color 150ms ease, color 150ms ease;
 }

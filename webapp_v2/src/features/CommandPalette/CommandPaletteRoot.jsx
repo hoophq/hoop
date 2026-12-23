@@ -44,8 +44,8 @@ function CommandPaletteRoot({
       onQueryChange={onQueryChange}
       onSpotlightClose={onClose}
       shortcut={['mod + K']}
-      scrollable
-      maxHeight={400}
+      tagsToIgnore={[]}
+      triggerOnContentEditable
       clearQueryOnClose={false}
     >
       <SpotlightSearch
