@@ -154,7 +154,7 @@ func breakLogLevel(t *testing.T, m model) model {
 	return typeKeys(t, m, "backspace")
 }
 
-// YED-40: the key is there while the sidecar runs from a file, and only then.
+// The key is there while the sidecar runs from a file, and only then.
 func TestTheDashboardOffersEditConfigOnlyForAFile(t *testing.T) {
 	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	plain := newModel("dev", nil, func() time.Time { return now }, nil)
@@ -181,7 +181,7 @@ func TestTheDashboardOffersEditConfigOnlyForAFile(t *testing.T) {
 	}
 }
 
-// YED-40 on a narrow screen: the other hints give way before e and q do.
+// On a narrow screen the other hints give way before e and q do.
 func TestANarrowScreenKeepsEditConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sidecar.yaml")
 	writeFile(t, path, editorConfig)
@@ -218,7 +218,7 @@ func TestAPastedTabStaysATab(t *testing.T) {
 	}
 }
 
-// YED-41: the editor shows the file's own text, and writes the same bytes
+// The editor shows the file's own text, and writes the same bytes
 // back when nothing changed.
 func TestTheEditorOpensTheFilesOwnText(t *testing.T) {
 	m, _, path := openOn(t, editorConfig)
@@ -248,7 +248,7 @@ func TestTheTextComesBackByteForByte(t *testing.T) {
 	}
 }
 
-// YED-42: a change is checked, and the first problem shows with its line.
+// A change is checked, and the first problem shows with its line.
 func TestEveryChangeIsCheckedAndTheProblemShowsItsLine(t *testing.T) {
 	m, c, _ := openOn(t, editorConfig)
 	if out := screen(m); !strings.Contains(out, "✓ No problems · 1 listener") {
@@ -274,7 +274,7 @@ func TestEveryChangeIsCheckedAndTheProblemShowsItsLine(t *testing.T) {
 	}
 }
 
-// YED-43: ctrl+s on a text with a problem writes nothing, anywhere.
+// ctrl+s on a text with a problem writes nothing, anywhere.
 func TestASaveWithAProblemWritesNothing(t *testing.T) {
 	m, _, path := openOn(t, editorConfig)
 	m = breakLogLevel(t, m)
@@ -288,7 +288,7 @@ func TestASaveWithAProblemWritesNothing(t *testing.T) {
 	assertOnlyFile(t, path)
 }
 
-// YED-44: a save with no problem replaces the file in one rename, and the
+// A save with no problem replaces the file in one rename, and the
 // sidecar's answer to it shows when it logs one.
 func TestASaveReplacesTheFileInOneRename(t *testing.T) {
 	m, _, path := openOn(t, editorConfig)
@@ -347,7 +347,7 @@ func TestASaveFollowsALinkToTheFile(t *testing.T) {
 	}
 }
 
-// YED-45: a file that cannot be written gets the text beside it, as .new.
+// A file that cannot be written gets the text beside it, as .new.
 func TestAFileThatCannotBeWrittenGetsTheTextBeside(t *testing.T) {
 	m, _, path := openOn(t, editorConfig)
 	m.edit.write = func(p string, _ []byte) error {
@@ -388,7 +388,7 @@ func TestAReadOnlyFileIsNotReplaced(t *testing.T) {
 	}
 }
 
-// YED-46: when neither can be written, nothing is, and the text stays.
+// When neither can be written, nothing is, and the text stays.
 func TestWhenNothingCanBeWrittenTheTextStays(t *testing.T) {
 	m, _, path := openOn(t, editorConfig)
 	m.edit.write = func(p string, _ []byte) error {
@@ -413,7 +413,7 @@ func TestWhenNothingCanBeWrittenTheTextStays(t *testing.T) {
 	}
 }
 
-// YED-47: a file another program changed is not written over; the change
+// A file another program changed is not written over; the change
 // is shown, and ctrl+r loads it. A plain r does nothing: the person can still
 // be typing when the change is shown.
 func TestAFileChangedOnDiskIsNotWrittenOver(t *testing.T) {
@@ -461,7 +461,7 @@ func TestARemovedFileIsNotWrittenAgain(t *testing.T) {
 	}
 }
 
-// YED-48: esc asks before it drops edits; with none, it leaves at once.
+// esc asks before it drops edits; with none, it leaves at once.
 func TestEscAsksBeforeDroppingEdits(t *testing.T) {
 	m, _, path := openOn(t, editorConfig)
 	if m = send(t, m, ek("esc")); m.edit != nil {

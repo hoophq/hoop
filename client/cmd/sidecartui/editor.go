@@ -78,7 +78,7 @@ type editor struct {
 	// write replaces the file with the text: writeConfigFile.
 	write func(path string, text []byte) error
 	// base is what the file held when the editor opened it or last wrote
-	// it: a save refuses to write over anything else (YED-47).
+	// it: a save refuses to write over anything else.
 	base []byte
 	// good is the last text the parser took and passed the last one the
 	// whole check did, nil for none (Draft).
