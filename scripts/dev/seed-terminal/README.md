@@ -65,6 +65,7 @@ started it. The gateway keeps running, and the roles show offline.
 | `SEED_AGENT_GATEWAY_HOST` | `host.docker.internal` | The gateway's host as the container reaches it. |
 | `SEED_POSTGRES_PORT` … `SEED_ORACLE_PORT` | the table above | Host ports. |
 | `SEED_MODEL_PORT`, `SEED_MODEL_HOST` | `18781`, `127.0.0.1` | The stub model, as the gateway reaches it. |
+| `SEED_BIND` | `127.0.0.1` | The address the stub model listens on. Docker Desktop reaches `127.0.0.1` through `host.docker.internal`; Docker Engine for Linux needs `0.0.0.0`, which opens it to your network. |
 | `SEED_SKIP_ROOM_CHECK` | none | Start even when the VM looks too small. |
 | `SEED_DIR` | `$TMPDIR/hoop-seed-terminal` | The agent build and key, `model-stub.log`. |
 | `SEED_BOOTSTRAP_EMAIL`, `SEED_BOOTSTRAP_PASSWORD` | the sandbox admin | An admin that creates the seed admin when the organization has users. |
@@ -114,7 +115,7 @@ and take the gateway's default command.
 - `GET /api/connections/<role>/databases` on Oracle: the gateway answers 400
   for that subtype.
 - `make run-dev` (untested): its gateway runs in a container, so set
-  `SEED_MODEL_HOST=host.docker.internal`.
+  `SEED_MODEL_HOST=host.docker.internal` (and `SEED_BIND=0.0.0.0` on Docker Engine for Linux).
 - Oracle on a small Docker VM: with the VM shared by other containers, it
   did not fit, so its role and fixture are not run yet.
 

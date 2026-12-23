@@ -25,6 +25,8 @@ const DIR = env.SEED_DIR || join(tmpdir(), 'hoop-seed-terminal')
 const NETWORK = 'hoop-seed-terminal'
 const MODEL_PORT = Number(env.SEED_MODEL_PORT || 18781)
 const MODEL_HOST = env.SEED_MODEL_HOST || '127.0.0.1'
+const BIND = env.SEED_BIND || '127.0.0.1'
+const PROBE = BIND === '0.0.0.0' ? '127.0.0.1' : BIND
 const MODEL_STUB = fileURLToPath(new URL('../seed-runbooks/model-stub.mjs', import.meta.url))
 // The seed's own agent runs in a container, from an image with psql, mysql,
 // sqlcmd, mongo and sqlplus. SEED_AGENT names another agent instead.
@@ -103,15 +105,25 @@ function dockerUp() {
 }
 
 function ensureNetwork() {
-  if (docker('network', 'inspect', NETWORK).status !== 0) run('docker', ['network', 'create', NETWORK])
+  if (docker('network', 'inspect', NETWORK).status !== 0) {
+    run('docker', ['network', 'create', '--label', 'hoop-seed=terminal', NETWORK])
+  }
 }
 
-// state: running, stopped, or missing.
+// state: running, stopped, or missing. label: the hoop-seed label, empty on a
+// container this seed did not start.
 function containerState(name) {
-  const r = docker('inspect', '-f', '{{.State.Running}} {{index .Config.Labels "hoop-seed"}}', name)
+  const r = docker('inspect', '-f', '{{.State.Running}} {{with index .Config.Labels "hoop-seed"}}{{.}}{{end}}', name)
   if (r.status !== 0) return { state: 'missing' }
-  const [running, label] = r.stdout.trim().split(' ')
+  const [running, label = ''] = r.stdout.trim().split(' ')
   return { state: running === 'true' ? 'running' : 'stopped', label }
+}
+
+// A container under a seed name that the seed did not start is never reused or removed.
+function ownedState(name) {
+  const s = containerState(name)
+  if (s.state !== 'missing' && !s.label) fail(`a container named ${name} exists and this seed did not start it; rename or remove it`)
+  return s
 }
 
 const imageLocal = (image) => docker('image', 'inspect', image).status === 0
@@ -119,9 +131,9 @@ const imageLocal = (image) => docker('image', 'inspect', image).status === 0
 // A full VM disk or an out-of-memory kill also stops containers the seed did
 // not start, so a start that does not fit is refused.
 function checkRoom(names) {
-  const starts = names.filter((n) => containerState(ENGINES[n].container).state === 'missing')
+  const starts = names.filter((n) => containerState(ENGINES[n].container).state !== 'running')
     .map((n) => ({ what: n, image: ENGINES[n].image, ...ENGINES[n].needs }))
-  if (!AGENT.external && containerState(AGENT.container).state === 'missing') {
+  if (!AGENT.external && containerState(AGENT.container).state !== 'running') {
     starts.push({ what: 'the agent', image: AGENT.image, ...AGENT_NEEDS })
   }
   if (!starts.length || env.SEED_SKIP_ROOM_CHECK) return
@@ -143,7 +155,7 @@ function checkRoom(names) {
 // container. No tmpfs: it would count against the VM's memory.
 async function ensureDatabase(name) {
   const e = ENGINES[name]
-  const { state } = containerState(e.container)
+  const { state } = ownedState(e.container)
   if (state === 'missing') {
     const port = hostPort(name)
     if (await portOpen(port)) fail(`port ${port} is in use by another process; set SEED_${name.toUpperCase()}_PORT`)
@@ -226,7 +238,7 @@ async function ensureAgent(token, arch) {
   const bin = agentBinary(arch)
   const key = containerKey(await agentKey(token), AGENT.gatewayHost)
   const label = createHash('sha256').update(readFileSync(bin)).update(key).digest('hex').slice(0, 16)
-  const { state, label: current } = containerState(AGENT.container)
+  const { state, label: current } = ownedState(AGENT.container)
   if (state !== 'missing' && current !== label) run('docker', ['rm', '-f', AGENT.container])
   if (state === 'missing' || current !== label) {
     log(`starting ${AGENT.container} (${AGENT.image}) with ${bin}`)
@@ -252,7 +264,7 @@ async function pickAgent(token) {
 
 const modelHealthy = async () => {
   try {
-    return (await fetch(`http://127.0.0.1:${MODEL_PORT}/healthz`)).ok
+    return (await fetch(`http://${PROBE}:${MODEL_PORT}/healthz`)).ok
   } catch {
     return false
   }
@@ -262,9 +274,9 @@ const modelHealthy = async () => {
 // and `stop` leaves it.
 async function ensureModelStub() {
   if (await modelHealthy()) return
-  if (await portOpen(MODEL_PORT)) fail(`port ${MODEL_PORT} is in use by another process; set SEED_MODEL_PORT`)
+  if (await portOpen(MODEL_PORT, PROBE)) fail(`port ${MODEL_PORT} is in use by another process; set SEED_MODEL_PORT`)
   const out = openSync(join(DIR, 'model-stub.log'), 'a')
-  const child = spawn(process.execPath, [MODEL_STUB, String(MODEL_PORT)], { detached: true, stdio: ['ignore', out, out] })
+  const child = spawn(process.execPath, [MODEL_STUB, String(MODEL_PORT), BIND], { detached: true, stdio: ['ignore', out, out] })
   child.unref()
   writeFileSync(join(DIR, 'model-stub.pid'), String(child.pid))
   await waitFor(`the stub model on port ${MODEL_PORT}`, modelHealthy, 10)
@@ -432,8 +444,14 @@ async function stop() {
   if (pid) process.kill(pid)
   rmSync(join(DIR, 'model-stub.pid'), { force: true })
   const containers = [AGENT.container, ...Object.values(ENGINES).map((e) => e.container)]
-  run('docker', ['rm', '-f', '-v', ...containers], { allowFail: true })
-  run('docker', ['network', 'rm', NETWORK], { allowFail: true })
+    .map((name) => ({ name, ...containerState(name) }))
+    .filter((c) => c.state !== 'missing')
+  for (const c of containers.filter((c) => !c.label)) log(`left ${c.name}: this seed did not start it`)
+  const owned = containers.filter((c) => c.label).map((c) => c.name)
+  if (owned.length) run('docker', ['rm', '-f', '-v', ...owned], { allowFail: true })
+  const network = docker('network', 'inspect', '-f', '{{with index .Labels "hoop-seed"}}{{.}}{{end}}', NETWORK)
+  if (network.status === 0 && network.stdout.trim() === 'terminal') run('docker', ['network', 'rm', NETWORK], { allowFail: true })
+  else if (network.status === 0) log(`left network ${NETWORK}: this seed did not create it`)
   log('stopped the agent and database containers and the stub model it started; the gateway keeps running')
 }
 
