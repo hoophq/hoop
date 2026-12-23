@@ -757,3 +757,31 @@ func TestAYAMLSaveKeepsTheRequiredRules(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Empty(t, required(), "the renamed listener takes its required rules with it")
 }
+
+// A key the sidecar's build cannot read is refused on the check and the
+// save, as the handshake would refuse to serve it: an older build refuses the
+// whole document.
+func TestAYAMLKeyTheSidecarBuildCannotReadIsRefused(t *testing.T) {
+	startSwitchDB(t)
+	sc := newSidecar(t, "yaml-capability")
+	var older []string
+	for _, c := range daemon.SidecarCapabilities() {
+		if c != "telemetry_caller_context" {
+			older = append(older, c)
+		}
+	}
+	_, err := models.RecordSidecarHandshake(models.DB, sc.ID, "1.300.0", "", "", "", "", older)
+	require.NoError(t, err)
+
+	telemetry := "telemetry:\n  otlp:\n    endpoint: 127.0.0.1:4317\n    insecure: true\n"
+	callerContext := telemetry + "  traces:\n    caller_context: true\n"
+	loaded := getYAML(t, sc.ID)
+	problems := checkProblems(t, sc.ID, yamlLane+callerContext)
+	require.Len(t, problems, 1)
+	assert.Contains(t, problems[0], "telemetry_caller_context")
+	w := callYAML(t, PutYAML, http.MethodPut, sc.ID, openapi.SidecarYAMLRequest{YAML: yamlLane + callerContext, Revision: loaded.Revision})
+	assert.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+	assert.Equal(t, loaded, getYAML(t, sc.ID), "nothing is stored")
+
+	assert.Empty(t, checkProblems(t, sc.ID, yamlLane+telemetry), "the same build reads telemetry without the key")
+}
