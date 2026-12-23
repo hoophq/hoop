@@ -284,7 +284,7 @@ async function resolveSave() {
   } else if (res.body.state === 'forgotten') {
     // Save is safe: a text the file no longer matches is refused as stale.
     show('warn', 'The sidecar no longer remembers this save, so this page cannot tell whether the file was written.',
-      'Save sends your text again. If the file changed since this page read it, the sidecar refuses the save and shows the difference.');
+      'Save sends your text again. A file that holds it already is not written, and a file that another change reached is not overwritten: the page shows the difference.');
     update();
   } else {
     show('warn', 'Not saved, nothing written. The save never reached the sidecar.', 'Save sends your text again.');
