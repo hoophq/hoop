@@ -1,7 +1,6 @@
 package models
 
 import (
-	"encoding/json"
 	"time"
 
 	"github.com/hoophq/hoop/gateway/storagev2/types"
@@ -21,7 +20,6 @@ type ServerAuthConfig struct {
 	WebappUsersManagement *string               `gorm:"column:webapp_users_management"`
 	AdminRoleName         *string               `gorm:"column:admin_role_name"`
 	AuditorRoleName       *string               `gorm:"column:auditor_role_name"`
-	OrgLicenseData        json.RawMessage       `gorm:"column:license_data;->"`
 	GrpcServerURL         *string               `gorm:"column:grpc_server_url;->"`
 	SharedSigningKey      *string               `gorm:"column:shared_signing_key;->"`
 	UpdatedAt             time.Time             `gorm:"column:updated_at"`
@@ -74,10 +72,9 @@ func GetServerAuthConfig() (*ServerAuthConfig, error) {
 	err := DB.Raw(`
 	WITH authconfig AS (
 		SELECT
-			a.org_id, o.license_data, a.auth_method, a.oidc_config, a.saml_config, a.api_key, a.rollout_api_key,
+			a.org_id, a.auth_method, a.oidc_config, a.saml_config, a.api_key, a.rollout_api_key,
 			provider_name, a.webapp_users_management, a.admin_role_name, a.auditor_role_name, a.mcp_auth_config, a.updated_at
 		FROM private.authconfig a
-		LEFT JOIN private.orgs o ON a.org_id = o.id
 	), serverconfig AS (
 		SELECT grpc_server_url, shared_signing_key FROM private.serverconfig
 	)
