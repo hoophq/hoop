@@ -453,10 +453,11 @@ func runGateway(tlsConfig *tls.Config, apiURL, defaultOrgID string, isOrgMultiTe
 	}
 	bootstrap.Ready(urls)
 
-	// Put back the sidecar mirrors that fell behind, as after a rollback. In
-	// the background, after the startup reads: its run grows with the sidecar
+	// Run the sidecar mirror reconcile only when a migration or an operator
+	// asked for it (private.sidecar_mirror_reconcile_requests). In the
+	// background, after the startup reads: its run grows with the sidecar
 	// count, and the embedded database has one connection.
-	go services.ReconcileAllSidecarListenerConnections(models.DB)
+	go services.ReconcileRequestedSidecarListenerConnections(models.DB)
 
 	a.StartAPI()
 }

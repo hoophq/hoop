@@ -38,14 +38,15 @@ func SyncSidecarListenerConnectionsTx(tx *gorm.DB, sc *models.Sidecar) error {
 
 // ReconcileSidecarListenerConnections writes the mirrors of every sidecar of
 // orgID that fell behind the write path, one transaction per sidecar. A
-// sidecar it cannot mirror is skipped and returned, never fatal: its next
-// write answers the same error to the admin.
+// sidecar it cannot mirror is skipped and returned in the slice, never fatal:
+// its next write answers the same error to the admin. The error is a failure
+// to read the sidecars of orgID; then nothing was written.
 //
 // It reads the sidecars and their mirrors in one snapshot, without a lock, and
 // locks only a sidecar whose mirrors differ. A config write after the snapshot
 // syncs its own mirrors in its transaction, so a sidecar in sync at the
 // snapshot needs nothing; the locked path reads a differing one again.
-func ReconcileSidecarListenerConnections(db *gorm.DB, orgID string) []error {
+func ReconcileSidecarListenerConnections(db *gorm.DB, orgID string) ([]error, error) {
 	var sidecars []models.Sidecar
 	var states []models.SidecarMirrorState
 	err := db.Transaction(func(tx *gorm.DB) error {
@@ -57,7 +58,7 @@ func ReconcileSidecarListenerConnections(db *gorm.DB, orgID string) []error {
 		return err
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
-		return []error{err}
+		return nil, err
 	}
 	stored := make(map[string][]models.SidecarMirrorState, len(sidecars))
 	for _, s := range states {
@@ -84,7 +85,7 @@ func ReconcileSidecarListenerConnections(db *gorm.DB, orgID string) []error {
 			failed = append(failed, fmt.Errorf("sidecar %q: %w", listed.Name, err))
 		}
 	}
-	return failed
+	return failed, nil
 }
 
 // mirrorsInSync reports whether SyncSidecarListenerConnectionsTx would write
@@ -109,20 +110,70 @@ func mirrorsInSync(sc *models.Sidecar, stored []models.SidecarMirrorState) bool 
 }
 
 // ReconcileAllSidecarListenerConnections runs the reconcile for every org. It
-// covers an org whose mirrors fell behind while this gateway was not running,
-// such as a redeploy after a rollback. It logs and never fails: the gateway
-// runs it in the background, after it starts serving.
-func ReconcileAllSidecarListenerConnections(db *gorm.DB) {
+// logs each sidecar it cannot mirror and goes on. It returns an error, after it
+// ran the others, when it cannot read the orgs or the sidecars of an org, or
+// cannot write a sidecar for a reason that is not the admin's to fix: a run
+// again may pass.
+func ReconcileAllSidecarListenerConnections(db *gorm.DB) error {
 	orgs, err := models.ListAllOrganizations()
 	if err != nil {
-		log.Warnf("sidecar mirrors: failed listing orgs, reason=%v", err)
-		return
+		return fmt.Errorf("failed listing orgs, reason=%v", err)
 	}
+	var failed []error
 	for _, org := range orgs {
-		for _, err := range ReconcileSidecarListenerConnections(db, org.ID) {
-			log.With("org", org.ID).Warnf("sidecar mirrors: %v", err)
+		skipped, err := ReconcileSidecarListenerConnections(db, org.ID)
+		for _, e := range skipped {
+			log.With("org", org.ID).Warnf("sidecar mirrors: %v", e)
+			if !adminMustFixSidecarMirror(e) {
+				failed = append(failed, fmt.Errorf("org %s: %w", org.ID, e))
+			}
+		}
+		if err != nil {
+			failed = append(failed, fmt.Errorf("org %s: %w", org.ID, err))
 		}
 	}
+	return errors.Join(failed...)
+}
+
+// adminMustFixSidecarMirror reports whether err is a sidecar no run can mirror
+// until an admin changes it or what holds its names. Any other error, as a
+// deadlock or a dropped connection, may pass on the next run.
+func adminMustFixSidecarMirror(err error) bool {
+	var invalid ErrSidecarListenerInvalid
+	var nameTaken models.ErrSidecarConnectionNameTaken
+	var inUse models.ErrSidecarConnectionInUse
+	return errors.As(err, &invalid) || errors.As(err, &nameTaken) || errors.As(err, &inUse)
+}
+
+// ReconcileRequestedSidecarListenerConnections runs the reconcile once when a
+// row in private.sidecar_mirror_reconcile_requests asks for it, then deletes
+// the rows it ran for. A migration that changes the projection inserts one; an
+// operator may too. Without a row it reads nothing else: every sidecar write
+// syncs its mirrors in its own transaction.
+//
+// The gateway runs it at startup, in the background, after it starts serving.
+// A run that cannot read every org, or cannot write a sidecar for a reason
+// that is not the admin's to fix, keeps the rows, so the next startup runs
+// again. It logs and never fails.
+func ReconcileRequestedSidecarListenerConnections(db *gorm.DB) {
+	requests, err := models.SidecarMirrorReconcileRequests(db)
+	if err != nil {
+		log.Warnf("sidecar mirrors: %v", err)
+		return
+	}
+	if len(requests) == 0 {
+		return
+	}
+	log.Infof("sidecar mirrors: running the requested reconcile")
+	if err := ReconcileAllSidecarListenerConnections(db); err != nil {
+		log.Warnf("sidecar mirrors: the reconcile did not complete, the next startup runs it again, reason=%v", err)
+		return
+	}
+	if err := models.DeleteSidecarMirrorReconcileRequests(db, requests); err != nil {
+		log.Warnf("sidecar mirrors: %v", err)
+		return
+	}
+	log.Infof("sidecar mirrors: the requested reconcile is done")
 }
 
 // listenerConnectionKind is the connection type and subtype a listener
