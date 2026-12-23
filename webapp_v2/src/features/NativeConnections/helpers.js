@@ -21,6 +21,17 @@ export function getHostname() {
   return hostname === 'localhost' ? '0.0.0.0' : hostname
 }
 
+// The gateway packs the ready-to-run invocations of an HTTP proxy into `command`
+// as a JSON blob: { curl, browser, subdomain }, or { mcp, curl } for MCP.
+export function parseCommands(command) {
+  if (!command) return {}
+  try {
+    return JSON.parse(command)
+  } catch {
+    return {}
+  }
+}
+
 export function getSslMode() {
   return window.location.protocol === 'https:' ? 'require' : 'disable'
 }
