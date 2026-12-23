@@ -2,20 +2,26 @@ package sidecartui
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	gotoken "go/token"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 )
 
 // Under traffic the inbox is full of session lines. The sidecar's answer to a
-// save still reaches the screen, ahead of them and in its own order.
+// save still reaches the editor, ahead of them and in its own order.
 func TestTheAnswerToASaveIsNotDroppedUnderTraffic(t *testing.T) {
 	b := newInbox()
 	for i := range 10_000 {
 		b.push(logMsg{Level: "INFO", Msg: "session opened", Attrs: []Attr{{Key: "session", Value: fmt.Sprint(i)}}})
 	}
-	dropped := b.dropped.Load()
-	if dropped == 0 {
+	if b.dropped.Load() == 0 {
 		t.Fatal("the inbox is not full")
 	}
 	answers := []string{
@@ -27,30 +33,182 @@ func TestTheAnswerToASaveIsNotDroppedUnderTraffic(t *testing.T) {
 	for _, a := range answers {
 		b.push(logMsg{Level: "WARN", Msg: a})
 	}
-	if n := b.dropped.Load(); n != dropped {
-		t.Errorf("%d answers dropped", n-dropped)
-	}
-	done := make(chan struct{})
 	var got []string
-	b.run(func(m tea.Msg) {
-		if got = append(got, m.(logMsg).Msg); len(got) == len(answers)+1 {
-			close(done)
+	take(b, len(answers)+1, func(m tea.Msg) {
+		switch m := m.(type) {
+		case reloadMsg:
+			got = append(got, m.Msg)
+		case logMsg:
+			got = append(got, "line: "+m.Msg)
 		}
-	}, done)
-	if want := append(answers, "session opened"); fmt.Sprint(got) != fmt.Sprint(want) {
+	})
+	if want := append(answers, "line: session opened"); !slices.Equal(got, want) {
 		t.Errorf("the screen got %q, want %q", got, want)
 	}
 }
 
-// More reloads than their room fall back to the common one, and push never
-// blocks.
+// take runs the inbox until it sent n messages.
+func take(b *inbox, n int, see func(tea.Msg)) {
+	done := make(chan struct{})
+	b.run(func(m tea.Msg) {
+		see(m)
+		if n--; n == 0 {
+			close(done)
+		}
+	}, done)
+}
+
+// The Logs section shows the lines as the daemon printed them: a reload line
+// keeps its place there.
+func TestAReloadLineKeepsItsPlaceInTheLog(t *testing.T) {
+	b := newInbox()
+	printed := []string{"rule limits", "watching the config file; a rule edit applies without a restart", "lane ready"}
+	for _, l := range printed {
+		b.push(logMsg{Msg: l})
+	}
+	var got []string
+	take(b, len(printed)+1, func(m tea.Msg) {
+		if l, ok := m.(logMsg); ok {
+			got = append(got, l.Msg)
+		}
+	})
+	if !slices.Equal(got, printed) {
+		t.Errorf("the log shows %q, want %q", got, printed)
+	}
+}
+
+// push never blocks, whatever is full, and the last reload line stays.
 func TestTheInboxNeverBlocks(t *testing.T) {
 	b := newInbox()
-	n := cap(b.reloads) + cap(b.lines)
-	for range n + 5 {
-		b.push(logMsg{Msg: "listener started"})
+	const over = 5
+	n := cap(b.lines) + over
+	within(t, 10*time.Second, "a flood of reload lines", func() {
+		for i := range n {
+			b.push(logMsg{Msg: "listener started", Attrs: []Attr{{Key: "listener", Value: fmt.Sprint(i)}}})
+		}
+	})
+	if got := b.dropped.Load(); got != over {
+		t.Errorf("dropped %d of %d lines, want %d", got, n, over)
 	}
-	if got := b.dropped.Load(); got != 5 {
-		t.Errorf("dropped %d of %d, want 5", got, n+5)
+	last := ""
+	take(b, cap(b.reloads), func(m tea.Msg) { last = LogRecord(m.(reloadMsg)).Get("listener") })
+	if last != fmt.Sprint(n-1) {
+		t.Errorf("the last reload line is %s, want %d", last, n-1)
 	}
+}
+
+// Each line the daemon logs when it reads an edited config file is one the
+// editor shows as the answer to a save. A new one that aboutReload does not
+// know would leave the editor saying the save applies.
+func TestEveryAnswerToAFileEditIsKnown(t *testing.T) {
+	// Lines that come with an answer and are not one. "…" is what only the
+	// running code knows.
+	besides := []string{
+		"…",                                     // a listener's notes, and the license in use after it changed
+		"no running server for a reloaded lane", // a defect, and "applied" follows
+	}
+	fset := gotoken.NewFileSet()
+	file, err := parser.ParseFile(fset, "../../../sidecar/daemon/reload.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := []string{"pollFile", "reloadFile", "once", "applyFile", "restartForControlPlane", "applyOwned"}
+	seen, funcs := 0, 0
+	for _, d := range file.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || !slices.Contains(reads, fn.Name.Name) {
+			continue
+		}
+		funcs++
+		// vars is each local string by name, the last one set.
+		vars := map[string]string{"from": "config file"}
+		var text func(ast.Expr) string
+		text = func(e ast.Expr) string {
+			switch e := e.(type) {
+			case *ast.BasicLit:
+				if s, err := strconv.Unquote(e.Value); err == nil {
+					return s
+				}
+			case *ast.BinaryExpr:
+				return text(e.X) + text(e.Y)
+			case *ast.Ident:
+				if s, ok := vars[e.Name]; ok {
+					return s
+				}
+			}
+			return "…"
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				if id, ok := n.Lhs[0].(*ast.Ident); ok && id.Name == "msg" {
+					if n.Tok != gotoken.ADD_ASSIGN {
+						vars["msg"] = ""
+					}
+					vars["msg"] += text(n.Rhs[0])
+				}
+			case *ast.ValueSpec:
+				if n.Names[0].Name == "msg" && len(n.Values) == 1 {
+					vars["msg"] = text(n.Values[0])
+				}
+			case *ast.CallExpr:
+				sel, ok := n.Fun.(*ast.SelectorExpr)
+				if !ok || len(n.Args) == 0 {
+					return true
+				}
+				if x, ok := sel.X.(*ast.Ident); !ok || x.Name != "log" {
+					return true
+				}
+				seen++
+				msg := text(n.Args[0])
+				if !slices.Contains(besides, msg) && !aboutReload(LogRecord{Msg: msg}) {
+					t.Errorf("%s: %q is no answer the editor knows", fset.Position(n.Pos()), msg)
+				}
+			}
+			return true
+		})
+	}
+	if funcs != len(reads) || seen < 20 {
+		t.Errorf("read %d functions and %d log lines of the reload", funcs, seen)
+	}
+}
+
+// What the editor says after a save, one answer after the other.
+func TestTheEditorSaysHowTheFileStands(t *testing.T) {
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	m, _, _ := openOn(t, editorConfig)
+	save := func() { m = typeKeys(t, m, "end", "x", "ctrl+s") }
+	answer := func(level, msg string) {
+		m = send(t, m, reloadMsg{Time: at, Level: level, Msg: msg})
+	}
+	says := func(mark string, want ...string) {
+		t.Helper()
+		got := flat(screen(m))
+		for i, w := range want {
+			if i == 0 {
+				w = mark + " " + w
+			}
+			if !strings.Contains(got, w) {
+				t.Errorf("the screen does not say %q: %s", w, got)
+			}
+		}
+	}
+	const attach = "a listener now asks for analysis and no analyzer is running; restart to attach it"
+	save()
+	answer("WARN", attach)
+	says("!", "The sidecar: "+attach+".")
+	at = at.Add(20 * time.Second)
+	save()
+	says("✓", "Saved ", "Its last answer: "+attach+".")
+	answer("INFO", "config file configuration applied")
+	says("✓", "The sidecar: config file configuration applied.")
+	save()
+	if got := flat(screen(m)); strings.Contains(got, "Its last answer") {
+		t.Errorf("an old answer is still shown: %s", got)
+	}
+	// One reload that refuses the license and applies the rest.
+	at = at.Add(20 * time.Second)
+	answer("WARN", "the config file sent a license this build refuses; keeping the license in use")
+	answer("INFO", "config file configuration applied")
+	says("!", "The sidecar: the config file sent a license this build refuses; keeping the license in use. Also: config file configuration applied.")
 }

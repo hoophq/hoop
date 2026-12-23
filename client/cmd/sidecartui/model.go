@@ -36,6 +36,9 @@ type (
 	auditMsg audit.Event
 	rawMsg   string
 	tickMsg  time.Time
+	// reloadMsg is a logMsg about a reload of the config file, sent ahead of
+	// the lines that wait. The logMsg itself keeps its place among them.
+	reloadMsg LogRecord
 	// localReviewsMsg is the terminal Reviewer's state after a change.
 	localReviewsMsg []LocalReview
 	// droppedMsg is how many captured lines the UI could not keep up with.
@@ -206,7 +209,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case logMsg:
 		m.st.ApplyLog(LogRecord(msg))
-		return m.editStep(func(e *editor) tea.Cmd { e.seeLog(LogRecord(msg)); return nil })
+		return m, nil
+	case reloadMsg:
+		return m.editStep(func(e *editor) tea.Cmd { e.seeReload(LogRecord(msg)); return nil })
 	case editDueMsg:
 		return m.editStep(func(e *editor) tea.Cmd { return e.due(msg) })
 	case editCheckedMsg:

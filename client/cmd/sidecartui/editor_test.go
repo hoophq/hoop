@@ -319,7 +319,7 @@ func TestASaveReplacesTheFileInOneRename(t *testing.T) {
 	if out := flat(screen(m)); !strings.Contains(out, "✓ Saved "+path) {
 		t.Errorf("the save is not said:\n%s", out)
 	}
-	m = send(t, m, logMsg(LogRecord{Level: "INFO", Msg: "config file configuration applied",
+	m = send(t, m, reloadMsg(LogRecord{Level: "INFO", Msg: "config file configuration applied",
 		Attrs: []Attr{{"generation", "2"}}}))
 	if out := flat(screen(m)); !strings.Contains(out, "The sidecar: config file configuration applied, generation 2.") {
 		t.Errorf("the sidecar's reload is not shown:\n%s", out)

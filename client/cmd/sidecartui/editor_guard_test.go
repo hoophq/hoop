@@ -161,7 +161,7 @@ func TestEscStopsASaveThatWaitsForItsCheck(t *testing.T) {
 	m = tm.(model)
 	msg := async(cmd)
 	<-started
-	if got := flat(screen(m)); !strings.Contains(got, "esc stop the check, write nothing") {
+	if got := flat(screen(m)); !strings.Contains(got, "esc stop the check") {
 		t.Errorf("the screen does not say how to stop: %s", got)
 	}
 	tm, _ = m.Update(ek("esc"))

@@ -114,6 +114,10 @@ type editor struct {
 	note       string
 	noteDanger bool
 	await      bool
+	// warned is the last reason the sidecar gave to not apply the file, ""
+	// once it applied one, and warnedAt when it said so.
+	warned   string
+	warnedAt time.Time
 
 	// conflict is the file as it is on disk when a save found it changed
 	// since the editor read it; nil when there is none to show.
@@ -478,6 +482,10 @@ func (e *editor) saveNote(r editSavedMsg) {
 	case saveWritten:
 		e.setBase(r.text)
 		e.note, e.await = "Saved "+name+". The sidecar reads its file every 10 seconds and applies what changed.", true
+		if e.warned != "" {
+			// A save that changes a comment only gets no new answer.
+			e.note += " Its last answer: " + e.warned + "."
+		}
 	case saveBeside:
 		e.note, e.noteDanger = fmt.Sprintf("Could not write %s: %s. Saved your text to %s; apply it where the file comes from.",
 			name, errReason(r.fileErr), r.written), true
@@ -518,9 +526,11 @@ func (e *editor) reload() tea.Cmd {
 }
 
 // aboutReload is whether a log line is about a reload of the config file: that
-// it was applied, or why it was not.
+// it was applied, or why it was not. The daemon marks these lines by their
+// words only, so TestEveryAnswerToAFileEditIsKnown reads them all.
 func aboutReload(r LogRecord) bool {
-	for _, s := range []string{"config file", "restart to apply it", "keeping the running rules"} {
+	for _, s := range []string{"config file", "restart to ", "after that restart ",
+		"keeping the running ", "stopping the relay so it restarts"} {
 		if strings.Contains(r.Msg, s) {
 			return true
 		}
@@ -528,10 +538,9 @@ func aboutReload(r LogRecord) bool {
 	return r.Msg == "listener started" || r.Msg == "listener stopped"
 }
 
-// seeLog shows the sidecar's answer to a save. Lines about anything else are
-// left to the Logs section.
-func (e *editor) seeLog(r LogRecord) {
-	if !e.await || !aboutReload(r) {
+// seeReload shows the sidecar's answer to a save.
+func (e *editor) seeReload(r LogRecord) {
+	if !e.await {
 		return
 	}
 	msg := r.Msg
@@ -544,8 +553,21 @@ func (e *editor) seeLog(r LogRecord) {
 	if errText := r.Get("error"); errText != "" {
 		msg += ": " + errText
 	}
-	e.note = "The sidecar: " + msg + "."
-	e.noteDanger = r.Level == "WARN" || r.Level == "ERROR"
+	warn := r.Level == "WARN" || r.Level == "ERROR"
+	if e.noteDanger && e.warned != "" && r.Time.Sub(e.warnedAt) < time.Second {
+		// One reload can warn and go on: it keeps the license in use and
+		// applies the rest.
+		e.note += " Also: " + msg + "."
+		msg = e.warned + ". Also: " + msg
+	} else {
+		e.note, e.noteDanger = "The sidecar: "+msg+".", warn
+	}
+	switch {
+	case warn:
+		e.warned, e.warnedAt = msg, r.Time
+	case strings.HasSuffix(r.Msg, "configuration applied"):
+		e.warned = ""
+	}
 }
 
 // key handles a key while the editor is open. done is true when the editor
