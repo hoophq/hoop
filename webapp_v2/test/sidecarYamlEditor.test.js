@@ -9,7 +9,7 @@ vi.mock('@/services/sidecars', () => ({ sidecarsService: {} }))
 const answer = (status, data) => ({ response: { status, data } })
 
 describe('routeMissing', () => {
-  it('reads a 404 with no message as a gateway without the editor (YED-12)', () => {
+  it('reads a 404 with no message as a gateway without the editor', () => {
     expect(routeMissing(answer(404, '404 page not found'))).toBe(true)
     expect(routeMissing(answer(404, undefined))).toBe(true)
   })
@@ -44,7 +44,7 @@ describe('problemsOf', () => {
 describe('saveRefusal', () => {
   const refused = answer(422, { message: 'listener "pg": bad', problems: ['listener "pg": bad'] })
 
-  it('shows a refusal of the text as its problems while the text is unchanged (YED-15)', () => {
+  it('shows a refusal of the text as its problems while the text is unchanged', () => {
     expect(saveRefusal(refused, true)).toEqual({ kind: 'problems', problems: ['listener "pg": bad'] })
     expect(saveRefusal(answer(413, {}), true).kind).toBe('problems')
   })
@@ -82,7 +82,7 @@ describe('textAfterSave', () => {
 })
 
 describe('downloadNote', () => {
-  it('says the stored configuration has no comments and no anchors (YED-09)', () => {
+  it('says the stored configuration has no comments and no anchors', () => {
     expect(downloadNote(true)).toMatch(/no comments and no anchors/)
   })
 

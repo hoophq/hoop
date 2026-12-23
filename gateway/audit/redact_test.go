@@ -201,7 +201,7 @@ func TestRedactNonStringValues(t *testing.T) {
 	assert.Equal(t, "[REDACTED]", result["secret"])
 }
 
-// ENG-1465: the sidecar YAML editor sends its configuration as one text.
+// The sidecar YAML editor sends its configuration as one text.
 func TestRedactYAMLText(t *testing.T) {
 	text := `license: '{"payload":"SIGNED"}'
 listeners:

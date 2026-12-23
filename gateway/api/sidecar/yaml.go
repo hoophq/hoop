@@ -141,8 +141,13 @@ func LimitYAMLBody(c *gin.Context) {
 		// PostgreSQL stores no NUL in JSON, so the audit row of such a body
 		// is lost. The text is the exception: the audit stores it through
 		// its redactor, which replaces a text that does not parse, and the
-		// handler answers a NUL in it as a problem.
-		delete(audited, "yaml")
+		// handler answers a NUL in it as a problem. Both read the key in any
+		// case.
+		for k := range audited {
+			if strings.EqualFold(k, "yaml") {
+				delete(audited, k)
+			}
+		}
 		if holdsNUL(audited) {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"message": "the request body holds a NUL character outside the YAML text"})
 			return

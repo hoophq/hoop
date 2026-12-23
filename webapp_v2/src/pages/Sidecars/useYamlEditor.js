@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { sidecarsService } from '@/services/sidecars'
 
-// Off, the sidecar page keeps only its forms (YED-11).
+// Off, the sidecar page keeps only its forms.
 export const YAML_EDITOR_FLAG = 'experimental.sidecar_config_editor'
 
-// How long typing must pause before the text is checked (YED-02).
+// How long typing must pause before the text is checked.
 export const CHECK_DELAY_MS = 500
 
 const TOO_LARGE = 'The text is larger than 1 MiB. Hoop checks and saves up to 1 MiB.'
@@ -20,14 +20,14 @@ export function problemsOf(error) {
 }
 
 // A gateway without the editor's routes answers 404 with no message: the
-// router's own answer (YED-12). The editor's routes answer a 404 with one
+// router's own answer. The editor's routes answer a 404 with one
 // ("sidecar not found").
 export function routeMissing(error) {
   return error?.response?.status === 404 && !error?.response?.data?.message
 }
 
 // What a refused save means for the page. A refusal of the text (422, or 413
-// for its size) shows as that text's problems (YED-15), but only while that
+// for its size) shows as that text's problems, but only while that
 // text is still in the editor: a newer text has its own check, so the
 // refusal is reported instead. Any other refusal (a deleted sidecar, the
 // admin's role, the flag) is reported, and the text stays.
@@ -152,7 +152,7 @@ export function useYamlEditor(sidecarId) {
           return { ok: false }
         case 'problems':
           // The admin's text stays: a refused save changes nothing on
-          // screen but the problems (YED-15). They replace the check of the
+          // screen but the problems. They replace the check of the
           // same text that may still run.
           generation.current++
           setCheck({ status: 'done', problems: refusal.problems })

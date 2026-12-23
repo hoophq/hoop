@@ -58,8 +58,8 @@ function rulePath(kind, name, rules) {
 }
 
 /**
- * The rules Hoop binds to each listener, read only, beside the YAML
- * (YED-14). Hoop adds them to the document it serves at each check-in and
+ * The rules Hoop binds to each listener, read only, beside the YAML.
+ * Hoop adds them to the document it serves at each check-in and
  * never stores them in it, so the YAML cannot show them; each one links to
  * the page that edits it.
  */

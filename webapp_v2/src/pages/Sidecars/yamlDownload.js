@@ -1,4 +1,4 @@
-// What the download says about its file before it is taken (YED-09). The
+// What the download says about its file before it is taken. The
 // stored configuration is written from data, so it has no comments and no
 // anchors; a text the admin changed is the file as they typed it.
 export function downloadNote(stored) {

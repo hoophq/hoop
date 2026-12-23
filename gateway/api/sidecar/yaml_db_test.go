@@ -22,7 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ENG-1465: the YAML editor's routes.
+// The YAML editor's routes.
 
 const yamlLane = `listeners:
   - name: appdb
@@ -83,7 +83,7 @@ func licenseSwitchOrg(t *testing.T) {
 		licensetest.Document(t, licensetest.Enterprise()), switchOrgID).Error)
 }
 
-// YED-01, YED-04, YED-06: the text the editor loads saves through the PUT's
+// The text the editor loads saves through the PUT's
 // write, and a listener it adds gets its protocol's defaults.
 func TestAYAMLSaveAddsAListenerWithItsDefaults(t *testing.T) {
 	startSwitchDB(t)
@@ -110,7 +110,7 @@ func TestAYAMLSaveAddsAListenerWithItsDefaults(t *testing.T) {
 	require.NotNil(t, resp.BoundRules)
 }
 
-// YED-07: a save against a document another write replaced is refused, with
+// A save against a document another write replaced is refused, with
 // the stored revision, and stores nothing.
 func TestAYAMLSaveOnAStaleRevisionIsRefused(t *testing.T) {
 	startSwitchDB(t)
@@ -129,7 +129,7 @@ func TestAYAMLSaveOnAStaleRevisionIsRefused(t *testing.T) {
 	assert.Equal(t, []string{"other"}, storedListeners(t, sc.ID))
 }
 
-// YED-02: the check runs the save's checks and stores nothing, the default
+// The check runs the save's checks and stores nothing, the default
 // bindings included.
 func TestTheYAMLCheckStoresNothing(t *testing.T) {
 	startSwitchDB(t)
@@ -141,7 +141,7 @@ func TestTheYAMLCheckStoresNothing(t *testing.T) {
 	assert.Empty(t, maskTargets(t, maskDefault))
 }
 
-// YED-02, YED-15, YED-17: each problem comes back in words the editor can
+// Each problem comes back in words the editor can
 // place on a line, from the check and from a refused save alike.
 func TestTheYAMLCheckListsEachProblem(t *testing.T) {
 	startSwitchDB(t)
@@ -156,7 +156,7 @@ func TestTheYAMLCheckListsEachProblem(t *testing.T) {
 	require.Len(t, unknown, 1)
 	assert.Contains(t, unknown[0], `unknown field "protocl"`)
 
-	// YED-16: the composition check refuses an entity two rules mask.
+	// The composition check refuses an entity two rules mask.
 	twice := yamlLane + `    mask:
       rules:
         - name: a
@@ -184,7 +184,7 @@ func TestTheYAMLCheckListsEachProblem(t *testing.T) {
 	assert.Empty(t, storedListeners(t, sc.ID))
 }
 
-// YED-16: the text sets a mask rule for an entity a rule bound to the
+// The text sets a mask rule for an entity a rule bound to the
 // listener masks. Composition serves the bound rules in place of the
 // listener's own, so the save is refused rather than the rule dropped.
 func TestAMaskRuleOverABoundRuleIsRefused(t *testing.T) {
@@ -238,7 +238,7 @@ func TestAMaskRuleOverABoundRuleIsRefused(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }
 
-// YED-01, YED-04: the text the editor loads saves back to the same document.
+// The text the editor loads saves back to the same document.
 func TestAnUnchangedYAMLSaveStoresTheSameDocument(t *testing.T) {
 	startSwitchDB(t)
 	licenseSwitchOrg(t)
@@ -287,7 +287,7 @@ func TestTheYAMLEditorLeavesAStoredLicenseOut(t *testing.T) {
 	assert.Empty(t, row.Configuration.License)
 }
 
-// YED-16 reads the mask a listener runs: the top-level block it inherits,
+// The mask check reads the mask a listener runs: the top-level block it inherits,
 // and the deprecated `entity` spelling.
 func TestAnInheritedOrSingularMaskRuleOverABoundRuleIsRefused(t *testing.T) {
 	startSwitchDB(t)
@@ -351,7 +351,7 @@ func TestAnInheritedOrSingularMaskRuleOverABoundRuleIsRefused(t *testing.T) {
 		"a column rule's entity is a label, and the bound rule replaces it")
 }
 
-// YED-08: a text over the limit is refused before the audit middleware
+// A text over the limit is refused before the audit middleware
 // reads it, whatever the body's framing; a text within it passes unchanged.
 func TestLimitYAMLBody(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -411,6 +411,9 @@ func TestLimitYAMLBody(t *testing.T) {
 		nulText := []byte(`{"yaml":"listeners:\n  - name: app\u0000db\n"}`)
 		assert.Equal(t, http.StatusOK, post(nulText, chunked), "a NUL in the text is the handler's to answer")
 		assert.Equal(t, nulText, read)
+		upper := []byte(`{"YAML":"listeners:\n  - name: app\u0000db\n"}`)
+		assert.Equal(t, http.StatusOK, post(upper, chunked), "the handler reads the key in any case")
+		assert.Equal(t, upper, read)
 	}
 }
 
@@ -464,7 +467,7 @@ func TestAYAMLTextWithASecondDocumentIsRefused(t *testing.T) {
 	assert.Empty(t, checkProblems(t, sc.ID, "---\n"+yamlLane), "a \"---\" that starts the only document")
 }
 
-// YED-08: a text over 1 MiB is refused before anything reads it.
+// A text over 1 MiB is refused before anything reads it.
 func TestAYAMLTextOverOneMiBIsRefused(t *testing.T) {
 	startSwitchDB(t)
 	sc := newSidecar(t, "yaml-large")
@@ -506,7 +509,7 @@ func TestTheYAMLRoutesAnswerNotFoundForAnUnknownSidecar(t *testing.T) {
 	}
 }
 
-// YED-11: with the flag off the routes refuse, and store nothing.
+// With the flag off the routes refuse, and store nothing.
 func TestTheYAMLRoutesAreOffWithTheFlag(t *testing.T) {
 	startSwitchDB(t)
 	sc := newSidecar(t, "yaml-off")
@@ -521,7 +524,7 @@ func TestTheYAMLRoutesAreOffWithTheFlag(t *testing.T) {
 	assert.Empty(t, storedListeners(t, sc.ID))
 }
 
-// YED-05: by_creator tells the admin who created the sidecar.
+// by_creator tells the admin who created the sidecar.
 func TestYAMLSavedProps(t *testing.T) {
 	item := &models.Sidecar{ID: "sc-1", CreatedBy: "admin@hoop.dev"}
 	creator := storagev2.NewContext("user-1", switchOrgID).WithUserInfo("Admin", "admin@hoop.dev", "active", "", nil)
@@ -533,7 +536,7 @@ func TestYAMLSavedProps(t *testing.T) {
 		"a sidecar an identity created has no creator email")
 }
 
-// YED-13: a refusal counts once per served document.
+// A refusal counts once per served document.
 func TestRefusedRevision(t *testing.T) {
 	str := func(s string) *string { return &s }
 	for _, tc := range []struct {
@@ -579,8 +582,8 @@ func tokenHandshake(t *testing.T, sc *models.Sidecar, body string) *httptest.Res
 	return w
 }
 
-// YED-13, through the handshake a token sidecar makes: one event per
-// document it refuses, with the revision it was served.
+// Through the handshake a token sidecar makes: one event per document it
+// refuses, with the revision it was served.
 func TestARefusedDocumentIsCountedOnce(t *testing.T) {
 	startSwitchDB(t)
 	sc := newSidecar(t, "yaml-refused")
@@ -628,7 +631,7 @@ func TestARefusedDocumentIsCountedOnce(t *testing.T) {
 	assert.Equal(t, []string{r2, r3}, sent)
 }
 
-// G21: on the free plan the default guardrail Hoop binds to a new listener
+// On the free plan the default guardrail Hoop binds to a new listener
 // takes the plan's one guardrail rule. A text that adds its own rule is
 // refused on that listener's line, at the check and at the save, and
 // nothing is stored: the handshake counts the bound rules, so a stored
@@ -681,7 +684,7 @@ func TestARuleTheBoundRulesPutOverThePlanIsRefused(t *testing.T) {
 		assert.Equal(t, loaded, getYAML(t, sc.ID), "nothing is stored")
 	}
 
-	// YED-02: a text with both problems lists both in one check. An unnamed
+	// A text with both problems lists both in one check. An unnamed
 	// rule is named by its position, once.
 	both := mine + `    mask:
       rules:

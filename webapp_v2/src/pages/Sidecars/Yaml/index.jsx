@@ -25,7 +25,7 @@ function Parent({ name, onClick }) {
 }
 
 // The download is the text in the editor, and says what the file is before
-// it is taken (YED-09): `stored` when the text is the stored configuration.
+// it is taken: `stored` when the text is the stored configuration.
 function DownloadModal({ opened, onClose, name, text, stored }) {
   const download = () => {
     const url = URL.createObjectURL(new Blob([text], { type: 'application/yaml' }))
@@ -79,7 +79,7 @@ function Editor({ sidecar, onLeave }) {
   }
 
   if (editor.load.status === 'loading') return <PageLoader h={300} />
-  // A gateway older than the editor has no route for it (YED-12).
+  // A gateway older than the editor has no route for it.
   if (editor.load.status === 'missing') {
     return (
       <Stack gap="xl">

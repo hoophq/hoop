@@ -137,7 +137,7 @@ func TestValidateComposedMasksChecksColumnRules(t *testing.T) {
 	assert.NoError(t, validateComposedMasks(lane(`[{"name":"a","columns":["ssn"],"entity":"US_SSN"},{"name":"b","columns":["mail"]}]`)))
 }
 
-// G21: the bound rules a free-plan refusal names are the ones the served
+// The bound rules a free-plan refusal names are the ones the served
 // document runs and the plan counts: a displaced mask default, an empty block
 // and an ai_analysis rule add none.
 func TestBoundRuleNamesByLane(t *testing.T) {

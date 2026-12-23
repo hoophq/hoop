@@ -1,4 +1,4 @@
-// Where each problem the gateway returns sits in the YAML text (YED-17). The
+// Where each problem the gateway returns sits in the YAML text. The
 // gateway checks the decoded document, so its messages name keys and
 // listeners, not lines; the editor finds the line from the text it holds.
 //

@@ -739,7 +739,7 @@ func replaceConfiguration(db *gorm.DB, orgID, nameOrID string, cfg daemon.Config
 }
 
 // allBindingProblems runs every check and answers the problems of all of
-// them in one refusal, so the editor lists each problem in one pass (YED-02).
+// them in one refusal, so the editor lists each problem in one pass.
 // Any other error stops at once.
 func allBindingProblems(tx *gorm.DB, sc *models.Sidecar, checks []sidecarRules) error {
 	var problems []string
