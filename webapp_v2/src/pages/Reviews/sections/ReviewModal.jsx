@@ -185,8 +185,8 @@ function GrayBadges({ items }) {
   )
 }
 
-// RoutingSection shows how a review found its approvers: the AI's decision
-// (ENG-663), the static routing it fell back to, or, for a level with groups
+// RoutingSection shows how a review found its approvers: the AI's decision,
+// the static routing it fell back to, or, for a level with groups
 // and notify, who was told.
 function RoutingSection({ routing }) {
   const ai = routing.mode === ROUTING_AI

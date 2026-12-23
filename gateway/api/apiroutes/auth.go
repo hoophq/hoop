@@ -247,11 +247,7 @@ const (
 	// token. It mirrors defaultTokenExpiration in gateway/api/login/local.
 	localAuthRenewalDuration = 12 * time.Hour
 
-	// localAuthMaxSessionAge is the absolute cap of a local-auth sliding
-	// session: renewal is refused once the original login (auth_time) is
-	// older than this, forcing a real re-authentication. Kept as a constant
-	// while the feature is experimental; per-org configuration is planned
-	// with the require_tunnel_for_data_plane org settings (DEP-16).
+	// localAuthMaxSessionAge limits renewal from the original auth_time.
 	localAuthMaxSessionAge = 7 * 24 * time.Hour
 )
 

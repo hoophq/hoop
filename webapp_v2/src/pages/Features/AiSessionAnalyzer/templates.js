@@ -2,7 +2,7 @@
 // journey, indexed by connection subtype.
 //
 // Source of truth: ai-session-analyzer-templates.json (Feature Specs | Product
-// Activation Journey / EVL-69). Ported 1:1 from
+// Activation Journey). Ported 1:1 from
 // webapp/src/webapp/features/activation_journey/ai_analyzer_templates.cljs —
 // the CLJS activation journey still reads its own copy to render the suggestion
 // cards, and it matches configured rules by name to decide card states, so the

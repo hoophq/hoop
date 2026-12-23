@@ -90,11 +90,8 @@ const (
 	ConnectionTypeCommandLine ConnectionType = "command-line"
 	ConnectionTypeClaudeCode  ConnectionType = "claude-code"
 	ConnectionTypeMcp         ConnectionType = "mcp"
-	// ConnectionTypeMcpProxy is the protocol-aware MCP gateway (ADR-0004).
-	// Unlike ConnectionTypeMcp — an httpproxy alias that relays MCP as opaque
-	// HTTP bytes — this type parses every JSON-RPC message, so tool-level
-	// policy, per-tool-call review, rug-pull detection and structured audit
-	// become expressible. The two coexist until the alias is migrated.
+	// ConnectionTypeMcpProxy parses JSON-RPC for tool-level policy and audit.
+	// ConnectionTypeMcp remains an opaque HTTP relay.
 	ConnectionTypeMcpProxy   ConnectionType = "mcpproxy"
 	ConnectionTypeDynamoDB   ConnectionType = "dynamodb"
 	ConnectionTypeCloudWatch ConnectionType = "cloudwatch"

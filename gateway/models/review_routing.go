@@ -41,8 +41,7 @@ const (
 	ReviewRoutingNotifyFallbackDM = "dm"
 )
 
-// ReviewRouting is the AI routing decision of a review (ENG-663). It holds
-// opaque user ids only; an API response resolves the names.
+// ReviewRouting stores opaque user IDs. Only API responses resolve names.
 type ReviewRouting struct {
 	Mode           string                     `json:"mode"`
 	FallbackCause  string                     `json:"fallback_cause,omitempty"`

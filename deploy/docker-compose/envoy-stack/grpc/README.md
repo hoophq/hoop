@@ -11,10 +11,8 @@ One sidecar lane, two ways in. The first is the stack's usual topology:
 Envoy owns TLS and identity, OPA answers reachability, hoop-inspect
 inspects. The second is the same lane published on the host, which is the
 **without-Envoy** deployment: an app dials the sidecar directly over
-cleartext HTTP/2, the pattern for a sidecar container sharing a pod with
-exactly one workload (ADR-0013's h2c mode). Same policy, same masking, same
-audit trail; the lane cannot tell the two apart, and the demo makes that
-the point.
+cleartext HTTP/2 (h2c) in a pod shared with one workload. Both paths use
+the same policy, masking and audit trail.
 
 ## Run it
 
@@ -67,7 +65,7 @@ consumers mount:
   lists it, which is what makes the strict/lenient beats demonstrable.
 - **hoop-inspect** reads the listed sets. A gRPC lane enforces
   method-level rules without one, but cannot capture, mask or PII-scan a
-  payload (ADR-0013) — and both of this stack's live rules read payloads.
+  payload. Both live rules in this stack read payloads.
 - **grpcurl** reads all three to encode requests against a server that
   cannot describe itself.
 
@@ -99,8 +97,7 @@ may be `gs://BUCKET/OBJECT[?generation=N]`: the sidecar fetches it at
 startup and on reload with Application Default Credentials
 (`roles/storage.objectViewer`), URLs and file paths merge together, and
 `-validate` performs the fetch so a wrong object name fails there. A
-bucket also carries a set a ConfigMap cannot (1 MiB cap). Details in
-`sidecar/README.md`, Protocols.
+bucket also carries a set a ConfigMap cannot (1 MiB cap). See the [gRPC guide](https://hoop.dev/docs/setup/configuration/hoop-sidecar/protocols/grpc).
 
 ## What the demo shows
 

@@ -1,15 +1,3 @@
-// MCP server catalog (ADR-0004).
-//
-// mcpproxy embeds a curated list of publicly hosted remote MCP servers
-// (Linear, Stripe, Notion, …) with the endpoint, transport and auth mode each
-// one needs. Exposing it here lets the connection create page open with a
-// server picker that pre-fills REMOTE_URL / MCP_TRANSPORT / MCP_AUTH instead
-// of asking an admin to look those values up; "custom" falls back to the raw
-// form.
-//
-// The catalog is static build-time data, so the response is assembled once and
-// reused. It carries no tenant data, which is why the endpoint is read-only
-// role and not admin-gated like the OAuth flow beside it.
 package apiconnections
 
 import (

@@ -216,9 +216,7 @@ ok "and the first contact is in the trail, with a fingerprint" \
 
 # --------------------------------------------------------------------------
 h "11. A destination no target covers is carried BLIND"
-note "Same bastion, same client, same certificate. blind-01 is not in"
-note "relay.targets, so the bastion relays bytes it cannot read — which is"
-note "ADR-0015's behaviour, now a visible choice rather than the only one."
+note "blind-01 is outside relay.targets, so the bastion forwards encrypted bytes."
 
 out=$(cli ssh blind-01 'cat secrets.env')
 ok "the blocked path is readable there"     "$out" "hunter2"
@@ -242,6 +240,6 @@ ok "a terminated forward is recorded" "$out" "relay_open"
 # --------------------------------------------------------------------------
 printf '\n\033[1m%d passed, %d failed\033[0m\n' "$PASS" "$FAIL"
 if (( FAIL == 0 )); then
-    printf '\033[32mEvery property ADR-0027 specifies holds in this stack.\033[0m\n'
+    printf '\033[32mAll SSH bastion checks passed.\033[0m\n'
 fi
 exit "$FAIL"

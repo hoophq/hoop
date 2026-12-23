@@ -193,7 +193,7 @@ OpenAI's:
   records it. With the token and no caller check, a caller reaches the
   sidecar from outside the sandbox; the sidecar's policy still applies. The
   agent's instructions keep the token in the kubeconfig; a prompt is not a
-  control. ENG-871 tracks a fix at the sidecar.
+  control.
 - **Hosted tools are untested.** `agent.json` lists no tools. Whether
   `allowed_domains` limits a hosted tool such as web search is untested; add
   none.
@@ -211,8 +211,7 @@ The sidecar's:
 - **No caller check.** kubectl cannot send `X-Hoop-Token`, so the lane
   admits any caller and the API server's token check is the only gate. The
   public URL exposes the API server: a stranger gets its `401`, or what its
-  anonymous access allows. Rows name `anonymous`. ENG-811 tracks a bearer
-  check at the sidecar.
+  anonymous access allows. Rows name `anonymous`.
 - **The session id is a label.** It comes from the first message, and the
   agent writes it, so it can write any value. It correlates rows; it does
   not prove identity. A kubeconfig without the extra still works, and its

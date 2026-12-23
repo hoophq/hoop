@@ -133,7 +133,7 @@ function NotifyFields({ route, channels, copy, onChange }) {
 
 // One integration row: its logo, a switch and, when on, how it notifies. An
 // integration that is not set up keeps its switch off: Slack names its page,
-// Teams waits for ENG-705.
+// Teams is not yet available.
 function NotifyRow({ integration, integrated, route, channels, copy, onChange }) {
   const { key, label, description } = integration
   const fetchRoutingIntegrations = useAiSessionAnalyzerStore((s) => s.fetchRoutingIntegrations)
@@ -276,7 +276,7 @@ function Notify({ routing, onRoute }) {
   )
 }
 
-// How a human level's approval request finds its approvers (ENG-663): an AI
+// How a human level's approval request finds its approvers: an AI
 // agent that selects groups, people and channels, or the static groups. Both
 // say how the approvers are told.
 export default function ApprovalRouting({ approval, groupOptions, groupsLoaded, onChange }) {

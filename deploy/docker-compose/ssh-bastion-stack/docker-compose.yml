@@ -2,12 +2,7 @@
 #
 #   client ──> bastion (TERMINATES hop 2) ──upstream──> stock sshd
 #
-# ADR-0015's three topologies all put the inspecting endpoint on the TARGET,
-# which needs a hoop sidecar on every host you want to inspect. This stack is
-# ADR-0027's answer to the hosts where that does not hold: appliances that
-# take configuration but not binaries, managed instances whose image we do not
-# control, hosts under change-freeze, and an evaluation where "inspect these
-# twelve hosts by Friday" cannot mean twelve installs.
+# Inspect SSH on the bastion when you cannot install a sidecar on each target.
 #
 # The four targets differ in ONE thing each, so a result has one cause:
 #
@@ -63,16 +58,8 @@ services:
       # write access here is SSH to every target the overlay reaches.
       - ./identities:/etc/hoop-inspect/identities:ro
       - ./keys/known_hosts:/etc/hoop-inspect/known_hosts:ro
-      # legacy-01's own known_hosts lives in a DIRECTORY mount, and that is
-      # not a stylistic choice.
-      #
-      # accept_new turns known_hosts into a state file, and a key is learned
-      # by renaming a new file over the old one. A single file bind-mounted
-      # into a container REFUSES that rename with EBUSY however writable it
-      # looks — so the file has to sit in a directory the container mounts,
-      # where the rename is an ordinary directory operation. This is the
-      # "writable volume rather than the read-only config mount a container
-      # usually gets" the ADR asks for, in its concrete form.
+      # Mount the writable directory, not known_hosts itself. accept_new
+      # replaces the file by rename, which fails with EBUSY on a file bind mount.
       - ./state:/var/lib/hoop-inspect:rw
     ports:
       # Published so you can also drive it from the host, with the same
@@ -237,17 +224,9 @@ services:
 
   # ---------------------------------------------------------------- blind-01
   #
-  # THE HOST THAT IS NOT INSPECTED, and it is here to make that a visible
-  # choice rather than the only behaviour.
-  #
-  # destinations_allowed carries a forward to it, and relay.targets does not
-  # name it — so the bastion relays bytes it cannot read and the client's own
-  # certificate is verified HERE, at the end, exactly as ADR-0015 describes.
-  # Same bastion, same client config, same certificate: one destination is
-  # decrypted and one is a tunnel, and the difference is four lines of config.
-  #
-  # Its name deliberately does not end in .prod, because the `*.prod` glob
-  # would otherwise terminate it.
+  # destinations_allowed permits the forward, but blind-01 must not match
+  # the *.prod relay target. The bastion forwards encrypted bytes and the
+  # destination verifies the original client certificate.
   blind:
     image: hoop-ssh-bastion-target:local
     depends_on:

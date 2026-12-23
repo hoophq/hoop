@@ -1,6 +1,6 @@
 ---
 name: build-ticket
-description: Run a hoop Linear ticket end-to-end with independent QA - context, design note, code, tests, QA loop until PASS, draft PR with evidence. Use when given a ticket ID like EVL-86 or DEP-123. Handles bug, feature and spike tickets.
+description: Run a Hoop Linear ticket end-to-end with independent QA and evidence. Use when given a ticket ID. Handles bugs, features and spikes.
 ---
 
 # Build a ticket
@@ -130,16 +130,11 @@ human. Otherwise continue.
 One worktree per ticket. Branch from up-to-date `main`, using Linear's
 `branchName` so Linear links the PR. A `claude --worktree` session starts on a
 branch of its own: switch to `branchName` before the first commit. Commits start
-with the ticket ID: `EVL-86: <summary>`.
+with the ticket ID: `<ID>: <summary>`.
 
 ## 4. Implement
 
-The smallest correct change that satisfies the ticket. Follow the repo
-`CLAUDE.md` and the module's own (`gateway/CLAUDE.md`, `sidecar/CLAUDE.md`):
-route registration and middleware order for the gateway API,
-`processPacket()` dispatch for the agent, packet type constants never raw
-strings, `common/log` never `fmt.Println`, models take `*gorm.DB` and propagate
-`gorm.ErrRecordNotFound`.
+Make the smallest correct change. Follow `CLAUDE.md` and the module rules.
 
 Honour the ticket's `Constraints`. Do not ask about the feature flag: the ticket
 answered it.
@@ -157,10 +152,10 @@ name, stop and report what is missing.
 - New endpoint or schema: `make generate-openapi-docs`
 - Migration: test `down 1`
 
-Then push the branch and open the PR as a draft, title `<ID>: <summary>`
-(`gh pr create --draft`), so CI runs while QA works. Step 7 fills it. In
-autonomous mode, open it ready for review instead, with the label
-`from-agent-support`.
+Push the branch and run `gh pr create --draft` with the title `<ID>: <summary>`.
+Use `.github/PULL_REQUEST_TEMPLATE.md` and include the changelog entry now.
+CI runs while QA works. Step 7 completes the PR. In autonomous mode, open it
+ready for review instead, with the label `from-agent-support`.
 
 ## 6. Independent QA
 
@@ -185,16 +180,20 @@ vertical tickets, then stop.
 
 ## 7. Fill the PR
 
-Fill every section of `.github/PULL_REQUEST_TEMPLATE.md` in the draft from
-step 5. Put:
+Use `.github/PULL_REQUEST_TEMPLATE.md` in the draft from step 5:
 
-- **Description**: what and why, 2-6 lines.
+- **Description**: what changes for the consumer and why.
+- **User-facing impact**: keep this exact heading. Write the public changelog
+  entry in one or two sentences, or "None" for internal or flag-gated changes.
 - **Related Issue**: the ticket ID only, never a Linear URL.
+- **Type of Change**: check the applicable boxes for changelog grouping.
+- **Changes Made**: list the main changes and any required upgrade steps.
 - **Testing**: the result line, the comparison images and "What it solves" from
   `EVIDENCE.md` (no customer data, tokens or internal hosts: the repo is
   public), the `Definition of done` as a checklist, the tests that guard it,
   and exact commands so a teammate can re-run it without asking anything.
-- **Additional Notes**: the risks, or "low".
+- **Additional Notes**: for consequential choices, name the alternative you
+  rejected, why, and any remaining risk. Otherwise omit this section.
 
 Then write the PR number into `EVIDENCE.md` and attach it to the ticket
 (`evidence` step 6).

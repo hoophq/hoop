@@ -71,9 +71,7 @@ listeners:
     upstream: httpbin:8080
 
   # ------------------------------------------------------------- gRPC lane
-  # Not a relay lane (ADR-0013): the sidecar terminates HTTP/2 here,
-  # decodes each RPC into statements, and re-encodes responses it masked.
-  # Two callers reach it, and the difference between them is the demo:
+  # The sidecar terminates HTTP/2, inspects each RPC and re-encodes masked responses.
   #
   #   - Envoy's :8444 listener forwards to it over h2c, after TLS and the
   #     OPA fat gate. The client is told to go there.
@@ -108,9 +106,8 @@ listeners:
       # internal.pb is in the same volume and DELIBERATELY absent here:
       # /demo.internal.Maintenance/Purge is the method this lane cannot
       # read, which the demo uses to show lenient-vs-strict below.
-      # Mandatory for payload work either way: without a set the lane
-      # still enforces method-level rules but cannot capture, mask or
-      # PII-scan a message (ADR-0013).
+      # Without a descriptor set, method rules still apply but the sidecar cannot
+      # capture, mask or scan payloads for PII.
       #
       # A volume is the demo's stand-in for the bucket. In production an
       # entry may be gs://BUCKET/OBJECT[?generation=N]: the sidecar

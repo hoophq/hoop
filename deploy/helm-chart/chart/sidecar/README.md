@@ -31,7 +31,8 @@ config:
       upstream: appdb.default.svc.cluster.local:5432
 ```
 
-Clients then reach the lane at `hoopsidecar.<namespace>.svc.cluster.local:15432`.
+The default Service publishes only the admin port. To reach Postgres on
+15432, configure [`laneServices`](#ports) or forward the pod port.
 
 The image reference lives only in `values.yaml` (`image.repository`,
 `image.tag`). A release installed when the defaults sat in the templates has no
@@ -92,8 +93,8 @@ both); `kubectl get deploy -l app.kubernetes.io/instance=<release>` prints it.
 Under `controlPlane.url`, the admin server binds only after the first
 handshake, so while the sidecar waits for the control plane the probes on
 19000 read a refused connection: the startup probe counts it as not started,
-and the pod is not ready. The chart keeps every probe on 19000, because images
-older than ENG-852 serve no other health port.
+and the pod is not ready. The chart keeps every probe on 19000 because older
+images serve no other health port.
 
 The container sets `terminationMessagePolicy: FallbackToLogsOnError`. When the
 relay exits with an error, `kubectl describe pod` shows the end of its log as
@@ -163,7 +164,7 @@ laneServices:
 
 Agents then use `http://<fullname>-mcp.<namespace>.svc:8765/mcp`, where
 `<fullname>` is the chart's full name (`kubectl get svc` shows it).
-See "Agents over MCP" in `sidecar/README.md`.
+See [approval status for agents](https://hoop.dev/docs/setup/configuration/hoop-sidecar/agent-approvals).
 
 A hand-written Service still works for anything the block does not cover — the
 selector is `app.kubernetes.io/name: hoopsidecar` plus
@@ -231,10 +232,9 @@ under `deploy/docker-compose/` binds:
 | `serviceAccount.create`, `serviceAccount.name`, `serviceAccount.annotations` | Service account. `name` with `create: false` points at an existing one (GKE Workload Identity) |
 
 The chart reads the config document only to check that admin is on 19000.
-Everything the
-relay does — protocols, guardrails, masking, audit, PII entities, AI analysis
-— is decided in that document. Its schema is in `sidecar/README.md`, with
-worked examples under `deploy/docker-compose/*/sidecar/config.yaml`.
+The document controls everything the relay does: protocols, guardrails, masking,
+audit, PII entities and AI analysis. See the [sidecar configuration reference](https://hoop.dev/docs/setup/configuration/hoop-sidecar/config-file)
+and worked examples under `deploy/docker-compose/*/sidecar/config.yaml`.
 
 Validate a config change before it reaches a pod:
 
@@ -382,8 +382,8 @@ Secret — an analyzer provider's API key, for instance.
 A release build reports anonymous usage to Segment: that the process
 started, the shape of its config, how much traffic it judged, why it
 stopped. Counts only — no statement text, identity, rule name, prompt or
-address. The full event list is under "Usage analytics" in
-`sidecar/README.md`; `analytics.enabled: false` switches it off.
+address. See [usage analytics](https://hoop.dev/docs/setup/configuration/hoop-sidecar/telemetry#usage-analytics)
+for the full event list; `analytics.enabled: false` switches it off.
 
 Two identities ride on every event, both hashed before they leave the pod.
 A pod's hostname is its name and changes on every rollout, so left to
@@ -477,8 +477,8 @@ authenticates to a control plane with `controlPlane.token` or
 ## Credential swap on a lane
 
 A lane with `credentials` logs in upstream with a credential it holds (see
-"Upstream credentials" in `sidecar/README.md`). It reads that credential
-from files. The chart puts them there:
+[credential injection](https://hoop.dev/docs/setup/configuration/hoop-sidecar/credential-injection)).
+It reads that credential from files. The chart puts them there:
 
 ```yaml
 credentials:

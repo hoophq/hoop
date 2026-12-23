@@ -368,9 +368,7 @@ warehouse's except the first two:
 Metabase probes SSL before it falls back, so a plaintext lane logs
 `Failed to connect to Database: The server does not support SSL.` once and
 then connects. It is noise, and the way to remove it is to terminate TLS at
-the sidecar. See `downstream_tls` in
-[`sidecar/README.md`](../../../sidecar/README.md). Postgres is the
-only protocol that accepts it, and it is refused at startup on any other.
+the sidecar. See [Postgres TLS settings](https://hoop.dev/docs/setup/configuration/hoop-sidecar/protocols/postgres).
 
 **Never proxy Metabase's application database.** The `MB_DB_*` connection
 carries session tokens, saved questions and dashboard definitions. Routing it

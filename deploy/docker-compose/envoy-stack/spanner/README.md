@@ -26,8 +26,8 @@ docker compose -f docker-compose.yml -f spanner/docker-compose.spanner.yml up -d
 ./spanner/demo-spanner.sh   # walks both paths and asserts the audit trail
 ```
 
-The cached `hoop-inspect:local` must carry `protocol: spanner` (the grpc2
-branch); if it predates that, `./run.sh --rebuild` first.
+If the cached `hoop-inspect:local` lacks `protocol: spanner`, run
+`./run.sh --rebuild` first.
 
 The host needs no gRPC tooling: the overlay carries a `grpcurl` service,
 run on demand:
@@ -54,7 +54,7 @@ A host-installed `grpcurl` reaches the same two doors at `localhost:8445`
 ## No reflection, so buf builds the descriptors
 
 The Cloud Spanner emulator serves no gRPC reflection, and runtime
-lanes never touch reflection (ADR-0013): the lane pins a
+lanes never use reflection: the lane pins a
 FileDescriptorSet and refuses to start without it. The
 `spanner-descriptors` init service builds it with `buf` from the public
 googleapis tree, filtered to `google/spanner`, into a named volume both

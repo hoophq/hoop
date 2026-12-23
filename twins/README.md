@@ -2,7 +2,7 @@
 
 Behavioral clones ("twins") of the third-party services hoop calls, and the
 scenarios that drive the real `hoop` binary against them with no real
-account. ADR-0032 (hoophq/adr) decides the layout.
+account.
 
 ```
 scenario (go test) ──HTTP──> /api/*  of  hoop start standalone ──HTTPS_PROXY──> router ──> oidc twin
@@ -159,7 +159,7 @@ TWINS_OIDC_ISSUER=https://example.okta.com ... make test-twins
 ## Not covered
 
 - A scenario for the CLI `hoop login`, which listens on `127.0.0.1:3587`.
-- SAML (ENG-695).
+- SAML.
 - Vendor directory group APIs (Auth0, Entra Graph, Google `cloudidentity`): no handler calls `ListDirectoryGroups`.
 - Runtime config through `PUT /api/serverconfig/auth`.
 - Opaque access tokens and `_userinfo=1`: the twin issues JWT access tokens only.
@@ -167,4 +167,4 @@ TWINS_OIDC_ISSUER=https://example.okta.com ... make test-twins
 - Refresh token rotation and revocation: a refresh token stays valid until reset.
 - Key rotation: one signing key per run.
 - PKCE and `nonce` checks: the gateway sends neither. The twin echoes a `nonce` it receives.
-- Released agents (ENG-698) and the nightly contract run against sandbox accounts (ENG-699).
+- Released agents and nightly contract runs against sandbox accounts.

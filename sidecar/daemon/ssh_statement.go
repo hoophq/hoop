@@ -44,11 +44,8 @@ const (
 
 // sshStatements builds the statements one connection reports.
 //
-// What a statement's TEXT is depends on the operation, and that is the thing
-// to keep in view when reading a rule: a command line for exec_line, a
-// variable name for env_set, a path for every sftp_*. A pattern_match rule
-// scopes itself with `operations` the way it does on any other lane, and the
-// ADR's worked examples do exactly that.
+// Text holds a command line for exec_line, a variable name for env_set and
+// a path for sftp_*; scope pattern_match rules by operation.
 //
 // There is no Tables and no Access on any of them. SSH has no relations, and
 // inventing one from a path would make a `table` rule match by accident;

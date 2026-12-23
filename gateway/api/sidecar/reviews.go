@@ -163,8 +163,7 @@ func PostReview(c *gin.Context) {
 		return
 	}
 
-	// EVL-286 stores a sidecar rule without checking its reviewer settings, so
-	// this is the first place they are checked.
+	// Stored rules can have unchecked reviewer settings.
 	if err := approvableSidecarRule(rule); err != nil {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"message": err.Error()})
 		return
@@ -988,9 +987,7 @@ func newSlackReviewRequest(sidecar *models.Sidecar, rev *models.Review, listener
 // here is one a gateway files reviews against today, and this project changes
 // the control plane only.
 //
-// The control plane stores a sidecar rule after checking its name, its access
-// type and that it targets no connection (EVL-286). Nothing checks the fields
-// below, so they are checked here instead of trusted.
+// Storage checks only the name, access type and absence of a connection target.
 func approvableSidecarRule(rule *models.AccessRequestRule) error {
 	seen := make(map[string]struct{}, len(rule.ReviewersGroups))
 	for _, groupName := range rule.ReviewersGroups {
@@ -1038,7 +1035,7 @@ func approvableSidecarRule(rule *models.AccessRequestRule) error {
 // Authorization comes from the sidecar's STORED configuration, never from the
 // body: the request could otherwise name any rule in the organization and pick
 // its own approvers. The listener must exist in that configuration and its
-// analyzer block must name this rule (EVL-294).
+// analyzer block must name this rule.
 func authorizedApprovalRule(db *gorm.DB, sidecar *models.Sidecar, listenerName, ruleName string) (*models.AccessRequestRule, error) {
 	refuse := ruleNotAuthorized{listenerName: listenerName, ruleName: ruleName}
 

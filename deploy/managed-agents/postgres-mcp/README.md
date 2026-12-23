@@ -134,7 +134,6 @@ writes the transcript, audit rows and Caddy log to `evidence/`.
 
 - **A refusal closes the connection.** The sidecar sends `FATAL 42501` and
   closes it. dbhub's pool opens a new one, and the next statement works.
-  ENG-800 tracks a refusal that keeps the connection open.
 - **A refused write in a multi-statement call restarts dbhub.** dbhub 1.5.0
   exits on the closed connection (bytebase/dbhub#479). Docker restarts it.
   That call gets no answer, and other calls fail until dbhub is healthy.
@@ -142,7 +141,7 @@ writes the transcript, audit rows and Caddy log to `evidence/`.
   reshapes the value, such as `replace(email, '@', ' at ')`, gets it out
   unmasked. Keep a column that must not leave out of the login's grants.
 - **The read-only rule depends on the SQL classifier.** Some statements
-  that write pass as reads (ENG-803), and so do `LOCK TABLE`, `SELECT ...
+  that write pass as reads, and so do `LOCK TABLE`, `SELECT ...
   FOR UPDATE` and a function with side effects. The login's grants are
   what stop them, so keep them as narrow as `seed.sql`.
 - **The login's settings are defaults.** The rule refuses `SET`, but
@@ -150,7 +149,7 @@ writes the transcript, audit rows and Caddy log to `evidence/`.
   timeout for the session. The grants still hold.
 - **Error messages are not masked.** A cast error can quote a value, such
   as `invalid input syntax for type integer: "ada@example.com"`, to the
-  agent and into the audit trail (ENG-805).
+  agent and into the audit trail.
 - **No Claude session in the audit.** dbhub uses one login and one pool, so
   each row names `agent`, not a session or a person.
 - **One token for every agent.** Every Anthropic customer's MCP calls come

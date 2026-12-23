@@ -124,7 +124,7 @@ func TestMetricsReachTheCollector(t *testing.T) {
 }
 
 // A policy stage takes microseconds. It must land under the first bound,
-// 50µs, not in a 1ms bucket that reads as p95 0.95ms (ENG-1272).
+// 50µs, not in a 1ms bucket that reads as p95 0.95ms.
 func TestAMicrosecondPolicyStageLandsInTheFirstBucket(t *testing.T) {
 	rcv := newReceiver(t)
 	exp := mustNew(t, httpConfig(rcv.srv.URL))

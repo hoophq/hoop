@@ -68,7 +68,7 @@
   "Persists the editor draft.
 
   Above ~5MB `setItem` throws QuotaExceededError; the uncaught throw used to
-  skip the status reset and leave the footer spinner running forever (EVL-121).
+  skip the status reset and leave the footer spinner running forever.
   The write is atomic, so a rejected one leaves the previous draft in place —
   we keep it and report the failure rather than discard the user's work."
   [code-string]

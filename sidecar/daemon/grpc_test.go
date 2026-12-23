@@ -898,9 +898,6 @@ func TestGRPCServerRefusesUndescribedMethodOnStrictLane(t *testing.T) {
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
-	// A strict lane cannot vouch for a payload it cannot decode, so an
-	// RPC the descriptor set does not define is refused, fail closed,
-	// with FAILED_PRECONDITION naming the path (ADR-0013).
 	if got := resp.Header.Get("Grpc-Status"); got != "9" {
 		t.Fatalf("grpc-status = %q, want 9", got)
 	}

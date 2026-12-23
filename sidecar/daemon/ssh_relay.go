@@ -17,9 +17,8 @@ import (
 	codecssh "github.com/hoophq/libhoop/v2/codec/ssh"
 )
 
-// SSHRelayConfig is the `ssh.relay` block, and ITS PRESENCE IS THE WHOLE MODE
-// SWITCH. Delete it and the listener is exactly ADR-0015's: an endpoint that
-// terminates sessions on this host and carries every forward blind.
+// SSHRelayConfig makes the listener a terminating bastion. Without it, the
+// listener terminates local sessions and forwards traffic without inspection.
 //
 // With it, a forward whose destination matches a target is terminated — a
 // second SSH server runs inside the channel and the session is relayed to an
@@ -440,8 +439,7 @@ func (r *sshRelay) match(host string, dialing netip.AddrPort) *sshRelayTarget {
 	return nil
 }
 
-// sortTargets puts the list in the precedence order the ADR fixes: exact
-// name, then glob, then literal address, then longest prefix.
+// Match exact names before globs, then literal addresses before prefixes (longest first).
 //
 // Within a kind the order is made total too, or two overlapping globs would
 // be decided by map iteration — the thing the ordering exists to prevent. A
@@ -673,13 +671,8 @@ func clientMessage(err error) string {
 // credentialFor resolves the upstream credential for one subject on one
 // target, and reports whether it fell back.
 //
-// ONE SOURCE, NEVER A LADDER between the agent and a stored key: a target
-// that uses the agent is answered before this is reached. Between the two
-// STORED forms there is a fallback, and it is the one the ADR permits —
-// which is why the second return value exists. A fallback is logged every
-// time, because the failure mode of an overlay is silent degradation: a
-// subject format changed at the IdP, or a filename that no longer matches,
-// keeps working on the shared key and quietly stops naming anyone.
+// Agent credentials never fall back to stored keys. Log every fallback from
+// a per-user key to the shared key so identity mapping failures are visible.
 //
 // The identity is read from the FILESYSTEM here, not from a map built at
 // startup, so enrolling or removing somebody takes effect on their next

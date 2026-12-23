@@ -1,16 +1,7 @@
 //go:build integration && parity
 
-// Package parity is the daily acceptance scenario for the sidecar-in-gateway
-// rollout (ENG-529). It builds the real hoop binary, boots it once per run
-// against its own Postgres database, and drives it over HTTP only.
-//
-// Runs:
-//   - gateway: `hoop start gateway` with a real agent.
-//   - control-plane-alias: `hoop start control-plane`, the command existing
-//     control-plane installs still run.
-//
-// MUST_NOT_BREAK.md lists every check; TestTheListMatchesTheChecks keeps the
-// two in step.
+// Package parity checks the gateway and control-plane commands over HTTP.
+// Each run uses a separate Postgres database. Keep checks in sync with MUST_NOT_BREAK.md.
 package parity
 
 import (

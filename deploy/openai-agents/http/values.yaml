@@ -13,7 +13,7 @@ image:
 analytics:
   installSource: openai-agents-http
 
-# The free tier runs with no login code: nobody can approve one here (ENG-906).
+# No one can approve a login code here. Use standalone free mode.
 extraSecret:
   HOOP_SIDECAR_FREE_STANDALONE: 'true'
 

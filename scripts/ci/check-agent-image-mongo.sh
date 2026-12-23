@@ -1,13 +1,6 @@
 #!/usr/bin/env bash
-# Fail when the agent-tools base pinned in Dockerfile.dev cannot produce both
-# agent images, or when the mongo wrapper picks the wrong shell on one of them
-# (ENG-1212).
-#
-# release.yml builds hoophq/hoopdev-ng from "<pin>-clean" and skips it with a
-# warning when that tag does not exist. A pin without a clean variant left
-# hoopdev-ng unpublished from 2026-07 to 2026-11. The clean base has no legacy
-# MongoDB 5.0 shell, so the wrapper must run mongosh there. The check runs
-# `mongo --version` and one query against a MongoDB server on each base.
+# release.yml only warns when the -clean base is missing. Test both images
+# before merge: the clean base lacks the legacy MongoDB shell and must use mongosh.
 #
 # Usage: scripts/ci/check-agent-image-mongo.sh   (from the repo root)
 # Needs: docker, access to Docker Hub.

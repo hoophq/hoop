@@ -52,11 +52,11 @@ const RISK_LEVEL = {
 }
 export const riskLevel = (review) => RISK_LEVEL[review?.risk_level] ?? null
 
-// Filed by a hand-off agent that chose "Hold for approval" (ENG-661).
+// Filed by a hand-off agent that chose "Hold for approval".
 export const isHandoffReview = (review) => review?.via_handoff === true
 export const HANDOFF_ROUTE = 'Hand-off → Hold for approval'
 
-// How the review found or told its approvers (ENG-663). Absent for a level
+// How the review found or told its approvers. Absent for a level
 // with groups and no notify. `mode` "ai" is an AI routing decision; "static"
 // means the AI routing fell back and every candidate group got the review;
 // "groups" is a level with groups and notify, where nothing selects.

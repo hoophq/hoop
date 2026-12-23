@@ -170,12 +170,8 @@ type Options struct {
 
 	// TokenSource, when set, supplies the current gateway bearer token
 	// and receives tokens the gateway rotates via X-New-Access-Token.
-	// The manager snapshots it at every use site (per-flow gRPC dials,
-	// connection-list refreshes) instead of pinning the token captured
-	// at bring-up, so a token rotated mid-session (DEP-24 silent
-	// renewal) takes effect on the next dial without re-bringing the
-	// tunnel up. Optional: when nil, the bring-up config's Token is
-	// used for the whole session (pre-renewal behaviour).
+	// Read the current token for each dial and connection-list refresh.
+	// If nil, use the initial token for the whole session.
 	TokenSource TokenSource
 }
 
@@ -196,9 +192,7 @@ type TokenSource interface {
 	Rotate(newToken string, epoch uint64)
 }
 
-// staticTokenSource pins a single token for the whole tunnel session —
-// the pre-DEP-24 behaviour, used when Options.TokenSource is nil
-// (tests, embedded usage).
+// staticTokenSource pins the initial token when Options.TokenSource is nil.
 type staticTokenSource struct{ token string }
 
 func (s staticTokenSource) Snapshot() (string, uint64) { return s.token, 0 }
@@ -231,7 +225,7 @@ type liveTunnel struct {
 	apiBase    string
 	// tokens supplies the gateway bearer token for every use site and
 	// receives epoch-guarded rotations harvested during this tunnel's
-	// own REST calls (DEP-24). Never nil: BringUp falls back to a
+	// own REST calls. Never nil: BringUp falls back to a
 	// static source pinning the bring-up token.
 	tokens TokenSource
 
@@ -464,7 +458,7 @@ func (m *Manager) buildTunnel(parentCtx context.Context, cfg daemonconfig.Config
 	}
 
 	// Resolve the token plumbing once: with a TokenSource the token is
-	// re-snapshotted at every use site so mid-session rotations (DEP-24)
+	// re-snapshotted at every use site so mid-session rotations
 	// apply to new flows; without one, the bring-up token is pinned.
 	source := m.opts.TokenSource
 	if source == nil {

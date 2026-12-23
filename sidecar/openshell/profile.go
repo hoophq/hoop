@@ -146,13 +146,8 @@ type ProfileStore struct {
 	lastMod  time.Time
 	lastSize int64
 	cancel   context.CancelFunc
-	// served is whether the document that names the file is one a control
-	// plane served: the file then compiles as the release before ENG-1239
-	// did. Guarded by mu, which a load holds from reading it through the
-	// file read, the compile and the publish; SetServed takes mu too, so a
-	// handover lands between loads, never inside one. warned is the
-	// SHA-256 of the last file content whose patterns were warned about, so
-	// a reload of the same content says nothing new.
+	// mu serializes changes to served with the entire read, compile and publish cycle.
+	// warned identifies file content already reported.
 	served bool
 	warned [sha256.Size]byte
 	// lastServed is the mode the last load of the file ran in, recorded
@@ -171,8 +166,7 @@ type ProfileStore struct {
 }
 
 // NewYAMLProfileStore loads profiles from path, or uses DefaultFileConfig when
-// path is empty. A rule resource pattern no request can reach as written
-// (ENG-1239) is refused, as in a sidecar config file.
+// path is empty. Unreachable resource patterns are rejected.
 func NewYAMLProfileStore(path string, logger *slog.Logger) (*ProfileStore, error) {
 	return NewDocumentYAMLProfileStore(path, nil, logger)
 }
@@ -217,7 +211,7 @@ func (s *ProfileStore) SetServed(served bool) {
 }
 
 // NewStaticProfileStore builds an in-memory ProfileStore from fc. A rule
-// resource pattern no request can reach as written (ENG-1239) is refused, as
+// resource pattern no request can reach as written is refused, as
 // in a sidecar config file.
 func NewStaticProfileStore(fc FileConfig, logger *slog.Logger) (*ProfileStore, error) {
 	return newStaticProfileStore(fc, logger, false)
@@ -377,9 +371,7 @@ func (s *ProfileStore) resolve(name string) (*compiledProfile, error) {
 	return prof, nil
 }
 
-// compileSnapshot compiles every profile of fc. served compiles a rule's
-// resource patterns as the release before ENG-1239 did and returns a note
-// for each one the check refuses; otherwise such a pattern is an error.
+// Served profiles warn on unreachable resource patterns instead of refusing to load.
 func compileSnapshot(fc FileConfig, gen uint64, served bool) (*profileSnapshot, []string, error) {
 	if len(fc.Profiles) == 0 {
 		return nil, nil, errors.New("at least one profile must be declared under profiles:")
@@ -420,7 +412,7 @@ func compileSnapshot(fc FileConfig, gen uint64, served bool) (*profileSnapshot, 
 }
 
 // servedRuleNotes names each rule resource pattern of a served profile that
-// the resource-pattern check (ENG-1239) refuses in a file. An OpenShell
+// the resource-pattern check refuses in a file. An OpenShell
 // request is an HTTP request, so the check takes an http lane's reach.
 func servedRuleNotes(name string, pc ProfileConfig) []string {
 	raw, err := json.Marshal(pc.Rules)
@@ -488,10 +480,7 @@ func compileProfile(name string, pc ProfileConfig, served bool) (*compiledProfil
 		if err := json.Unmarshal(rulesBytes, &rules); err != nil {
 			return nil, fmt.Errorf("decode rules: %w", err)
 		}
-		// A profile in a file is held to the resource-pattern check
-		// (ENG-1239), as a sidecar config file is. A served one compiles as
-		// the release before that check did: the plane does not check
-		// profiles at the save, so it can serve one a released sidecar ran.
+		// Stored profiles may predate resource-pattern validation.
 		compile := policy.NewRulesWithScanner
 		if served {
 			compile = policy.CompileRules

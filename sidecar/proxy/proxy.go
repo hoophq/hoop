@@ -1028,7 +1028,7 @@ func (s *Server) handle(ctx context.Context, client net.Conn, rules *laneRules) 
 	// approval on a statement nobody is left to run.
 	//
 	// It also carries the review mode a pgwire client asked for in its
-	// application_name, the SQL form of the http header (ADR-0021).
+	// application_name, the SQL form of the http header.
 	appName, _ := startup.get("application_name")
 	connCtx, endConn := context.WithCancelCause(analyzer.WithClientReviewMode(
 		ctx, analyzer.ApplicationNameReviewMode(appName)))

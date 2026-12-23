@@ -36,7 +36,7 @@ func (t *scriptedTransport) Close() (error, error)          { return nil, nil }
 
 // A reconnect to a gateway that sends no flag snapshot must not inherit the
 // flags of the previous stream, and the new stream must not change the
-// policy that work of the old controller still reads (DEP-289).
+// policy that work of the old controller still reads.
 func TestFeatureFlagsArePerGatewayStream(t *testing.T) {
 	const flag = "experimental.ssh_input_guardrails"
 	ctx, cancel := context.WithCancel(context.Background())

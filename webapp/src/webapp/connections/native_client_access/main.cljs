@@ -376,7 +376,7 @@
      "ssh" [ssh-credentials-fields connection_credentials]
      "claude-code" [custom-views/claude-code-credentials-fields native-client-access-data]
      "mcp" [mcp-credentials-fields connection_credentials]
-     ;; The protocol-aware MCP type (ADR-0004). Without this case it fell
+     ;; The protocol-aware MCP type. Without this case it fell
      ;; through to the postgres default, showing empty host/username/password
      ;; fields that mean nothing to an MCP client.
      "mcpproxy" [custom-views/mcp-proxy-credentials-fields native-client-access-data]

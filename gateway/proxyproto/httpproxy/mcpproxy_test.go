@@ -92,8 +92,6 @@ func TestMcpProxyConnectionTypeResolution(t *testing.T) {
 			t.Fatalf("ToConnectionType(%q, mcpproxy) = %q, want %q", parent, got, pb.ConnectionTypeMcpProxy)
 		}
 	}
-	// The legacy alias must keep resolving to httpproxy: ADR-0004 leaves it
-	// untouched so the new path carries zero regression risk.
 	if got := pb.ToConnectionType("httpproxy", "mcp"); got != pb.ConnectionTypeHttpProxy {
 		t.Fatalf("legacy mcp subtype = %q, want %q", got, pb.ConnectionTypeHttpProxy)
 	}

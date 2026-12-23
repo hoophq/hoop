@@ -34,13 +34,8 @@ var errTooManyCredentials = errors.New("the request carries more credentials tha
 //
 // # Why
 //
-// OpenAI's vault fills a secret wherever its placeholder appears in a
-// request toward the host it is bound to: the URL and the body, not only
-// headers (ENG-860). So a token an agent writes into a URL arrives as the
-// real token in the URL. The audit row records the request line in clear,
-// and an upstream that echoes a path or query value (`kubectl get pod
-// "$KUBE_TOKEN"` answers `pods "<token>" not found`) hands the real token
-// back to the agent. A prompt telling the agent not to is not a control.
+// OpenAI can substitute secrets in URLs and bodies, not just headers.
+// Audit logs and upstream error messages can expose the substituted value.
 //
 // So the filter refuses such a request before any of it reaches the
 // upstream. It cannot redact instead: the upstream would still see, and

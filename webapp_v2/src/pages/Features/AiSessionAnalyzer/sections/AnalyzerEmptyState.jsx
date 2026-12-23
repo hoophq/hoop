@@ -4,7 +4,6 @@ import { docsUrl } from '@/utils/docsUrl'
 import { TRAFFIC_SIDECAR } from '@/utils/ruleTraffic'
 import { levelActionsHint } from '../helpers'
 
-// DES-259: the banner's three points, as a plain list with no card.
 function valuePoints(traffics) {
   return [
     {

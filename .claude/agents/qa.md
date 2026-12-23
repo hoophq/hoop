@@ -20,7 +20,9 @@ regression test covers it".
 ## 2. The diff
 
 `git diff origin/main...HEAD`. Read every line. Note anything the ticket did not
-ask for.
+ask for. Flag added comments that repeat code or tell its history. Keep contracts
+and non-obvious constraints. Flag docs that duplicate guidance or record the
+work instead of helping someone use or maintain Hoop.
 
 ## 3. The checks
 

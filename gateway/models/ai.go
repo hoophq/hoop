@@ -17,7 +17,7 @@ const (
 	AISessionAnalyzerFeature AIProviderFeature = "session-analyzer"
 )
 
-// AIProviderHoop is the model Hoop hosts (DEP-161). It stores no api_url and
+// AIProviderHoop is the model Hoop hosts. It stores no api_url and
 // no api_key: the gateway signs each request (gateway/aianalyzer).
 const AIProviderHoop = "hoop"
 

@@ -86,10 +86,7 @@ func TestAnEmptySegmentIsNamedOnlyInTheRawPath(t *testing.T) {
 	}
 }
 
-// The trade-off, pinned on purpose. A client may send a literal "*" in a
-// path segment, and the resource keeps it, so a rule naming /api/v1*/users
-// matched that one request before. Such a rule is almost always a failed
-// glob, so it is refused (ENG-1239); this test fails if either half changes.
+// A literal star is valid in a path, but looks like a glob in a rule.
 func TestALiteralStarSegmentCanNoLongerBeNamed(t *testing.T) {
 	s := decodeRequest(t, codechttp.New(codechttp.Options{}), get("api.example.com", "/api/v1*/users"))
 	if s.HTTP.Resource != "/api/v1*/users" || !policy.MatchResource("/api/v1*/users", s.HTTP.Resource) {

@@ -2,7 +2,7 @@ import { create } from 'zustand'
 
 const getSavedCollapsed = () => localStorage.getItem('sidebar') === 'closed'
 
-// EVL-241: how long a dismissed setup checklist stays hidden.
+// How long a dismissed setup checklist stays hidden.
 const CONFIG_STATUS_DISMISS_KEY = 'config-status-dismissed'
 // One task left is a decision, not a postponement: the admin read the last item
 // and does not want it. Most reports are orgs stuck on "Set Protection Level".
@@ -13,8 +13,8 @@ const SNOOZE_MS = 7 * 24 * 60 * 60 * 1000
 // dismissal. The value is null for permanent, an epoch-ms deadline otherwise.
 //
 // Read once here, never inside a selector: Date.now() in a selector makes the
-// snapshot unstable, and the ConfigStatus gate must stay pure and hook-free
-// (DEP-136). A snooze therefore ends on the next page load, not mid-session.
+// snapshot unstable, and the ConfigStatus gate must stay pure and hook-free.
+// A snooze therefore ends on the next page load, not mid-session.
 // Expired entries are dropped from the returned map and leave storage on the
 // next dismiss, which keeps page load free of storage writes.
 const readConfigStatusDismiss = () => {

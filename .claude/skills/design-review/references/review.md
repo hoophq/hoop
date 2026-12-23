@@ -33,9 +33,7 @@ to flag, how severe a break is, and what to look for first in a screenshot.
 
 ## Known differences
 
-The brand skills are older than the theme in these places. The repo wins:
-follow the "Repo" column, and never flag a change that follows it. Each row
-is a known update for the brand skills (DES-252), not a question.
+Use the repo column when the brand skills differ from the theme.
 
 | What | `design-md` / `design-webapp-md` say | Repo says (`theme.js`) |
 | --- | --- | --- |

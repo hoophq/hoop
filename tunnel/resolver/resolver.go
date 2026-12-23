@@ -1,19 +1,6 @@
-// Package resolver implements the tunnel-local DNS server. It answers
-// queries for `<name>.<tld>` from a static table populated by the connection
-// list and returns NXDOMAIN for anything else under the tunnel TLD.
-//
-// The resolver does not perform recursion. Queries outside the tunnel TLD
-// return REFUSED so the host DNS path can take over (this is the safety net
-// — in practice, the OS-level DNS routing in RD-208 only sends *.hoop here).
-//
-// IPv6 / IPv4 behaviour (dual-stack — see ADR-0001):
-//
-//   - AAAA queries for known names: NOERROR with the allocated ULA address.
-//   - A queries for known names:    NOERROR with the allocated CGNAT v4
-//     address. Dual-stack is required because macOS getaddrinfo()
-//     suppresses AAAA on hosts without global IPv6 (AI_ADDRCONFIG), so a
-//     v6-only answer is invisible to real apps there.
-//   - Any RR type for unknown name: NXDOMAIN (with SOA, per RFC 2308).
+// Package resolver serves tunnel names as AAAA (ULA) and A (CGNAT) records.
+// Unknown names under the tunnel TLD get NXDOMAIN with an SOA. Other
+// domains get REFUSED so the host resolver can handle them.
 package resolver
 
 import (

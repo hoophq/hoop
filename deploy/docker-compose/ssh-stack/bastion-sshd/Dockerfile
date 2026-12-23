@@ -1,13 +1,5 @@
-# A REAL OpenSSH sshd, acting as the bastion an organization already runs.
-#
-# The point of this container is that it is NOT ours. It is stock sshd with
-# two lines of configuration: trust the same CA, and allow forwarding. It
-# does not know hoop exists.
-#
-# That is ADR-0015's mode 2. A client jumps through it to the end-hop, and
-# the end-hop still verifies the ORIGINAL client certificate — sshd forwards
-# a pipe and never re-signs identity, so nothing about the trust decision
-# moves onto a host we do not control.
+# Stock sshd trusts the shared CA and allows forwarding. It does not re-sign
+# the client certificate, so the end host still verifies the original identity.
 
 FROM alpine:3.20
 RUN apk add --no-cache openssh-server

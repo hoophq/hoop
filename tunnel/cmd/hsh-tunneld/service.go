@@ -173,12 +173,8 @@ func (s *daemonService) persistRotatedToken(newToken string) {
 	s.mu.Unlock()
 }
 
-// authExpired is the clean-failure path of DEP-24: the gateway rejected
-// the token with 401 and could not renew it server-side, so the session
-// is unrecoverable. Tear the tunnel down, drop the dead credential from
-// config and memory, and leave an explicit reason in lastError so
-// `hsh tunnel status` tells the user exactly what to do instead of the
-// tunnel silently half-working with a dead token.
+// authExpired clears an unrenewable credential after a 401 and records
+// the reason in lastError for tunnel status.
 func (s *daemonService) authExpired(reason string) {
 	s.mu.Lock()
 	next := s.cfg
@@ -575,7 +571,7 @@ func (s *daemonService) RefreshConnections(ctx context.Context) (ipc.RefreshConn
 		if errors.Is(err, client.ErrUnauthorized) {
 			// Session is dead (server-side refresh also failed): clean
 			// teardown with an explicit reason instead of retrying a
-			// dead credential every tick (DEP-24).
+			// dead credential every tick.
 			s.authExpired("session expired and could not be renewed; run 'hsh tunnel login' to re-authenticate")
 			return ipc.RefreshConnectionsResponse{}, fmt.Errorf("refresh connections: %w", err)
 		}

@@ -19,8 +19,7 @@ import (
 	pbgateway "github.com/hoophq/hoop/common/proto/gateway"
 )
 
-// A killed bash runbook must end the statement of the psql it started
-// (ENG-1366). Without the flag the statement keeps running on the server.
+// Killing bash alone can leave its psql statement running on the server.
 func TestPG_KillBashRunbookEndsQuery(t *testing.T) {
 	if _, err := exec.LookPath("psql"); err != nil {
 		t.Fatalf("psql is required on PATH: %v", err)

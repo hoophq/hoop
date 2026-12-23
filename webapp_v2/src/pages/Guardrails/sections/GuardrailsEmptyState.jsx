@@ -2,7 +2,6 @@ import { ListCheck, ShieldCheck, TextSearch } from 'lucide-react'
 import FeatureEmptyState from '@/layout/FeatureEmptyState'
 import { docsUrl } from '@/utils/docsUrl'
 
-// DES-259: the points of the former promotion, shown in the empty state.
 const VALUE_POINTS = [
   {
     icon: ListCheck,

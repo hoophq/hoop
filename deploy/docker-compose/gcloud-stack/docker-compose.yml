@@ -93,10 +93,8 @@ services:
       # It is the same lanes minus grpc: blocks and guardrails, so a
       # missing descriptor file cannot block the very run that fetches it.
       - ./sidecar/config-discover.yaml:/etc/hoop-inspect/config-discover.yaml:ro
-      # A named volume, not a bind mount: run.sh fills it over gRPC server
-      # reflection (-grpc-discover) before the daemon starts, and the
-      # spanner lane refuses to start without its pinned descriptor set;
-      # runtime lanes never touch reflection (ADR-0013).
+      # run.sh populates this volume before startup. The Spanner lane requires
+      # a pinned descriptor set and never uses reflection at runtime.
       - descriptors:/descriptors
     environment:
       # Pass-through for a licensed operator. The free tier enforces ONE

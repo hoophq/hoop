@@ -24,8 +24,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ENG-662: an analyzer block's ai_rules.<level> lets the AI apply library rules.
-
 // seedGuardrailLibraryRule stores a guardrail rule with a sidecar block,
 // bound nowhere.
 func seedGuardrailLibraryRule(t *testing.T, name, spec string) {
@@ -382,8 +380,7 @@ func TestAnImportedAnalyzerRuleKeepsItsRuleLibrarySelection(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }
 
-// No build before ENG-662 can apply an AI rule, so the plane refuses to serve
-// one, at the handshake and when a rule is saved.
+// Reject unsupported AI rules both on save and at handshake.
 func TestAnOldBuildIsRefusedAIRules(t *testing.T) {
 	startStatusTestDB(t)
 	seedGuardrailLibraryRule(t, "no-drop", `{"rules":[{"name":"no-drop","type":"operation","operations":["drop"]}]}`)

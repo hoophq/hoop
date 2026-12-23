@@ -10,8 +10,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// ENG-854: a rename wrote the attributes under the new name while the rule
-// row kept the old one, so the attribute foreign key refused the write.
+// The attribute foreign key requires the rule and its attributes to use the same name.
 func TestUpdateDataMaskingRuleRenamesWithAttributes(t *testing.T) {
 	startTestDB(t)
 	orgID := uuid.MustParse(testOrgID)

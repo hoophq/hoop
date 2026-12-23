@@ -11,15 +11,6 @@ import (
 	"github.com/hoophq/hoop/agent/integration/testutil"
 )
 
-// TestMySQL_ParallelSessions runs two independent MySQL sessions on the
-// same agent concurrently and asserts both complete their work. Each
-// session has its own bridged connection, its own (sid, connID), and its
-// own upstream MariaDB backend.
-//
-// The invariant: independent sessions on the same agent must not corrupt
-// each other's state. With the blockingReader race fixed (ENG-396) this
-// runs clean under -race; before the fix, concurrent Read/Write on each
-// proxy's bytes.Buffer would trip the detector.
 func TestMySQL_ParallelSessions(t *testing.T) {
 	mc := testutil.StartMySQL(t)
 	agent, tr := startAgent(t)

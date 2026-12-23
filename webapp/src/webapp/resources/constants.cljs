@@ -3,7 +3,7 @@
 (def http-proxy-subtypes
   "Set of connection subtypes that use HTTP proxy logic.
 
-  mcpproxy is the protocol-aware MCP type (ADR-0004). It is not a byte relay,
+  mcpproxy is the protocol-aware MCP type. It is not a byte relay,
   but it shares every trait this set gates: HEADER_ prefixing for credentials,
   no web terminal, native-client access, and a credential-source selector."
   #{"httpproxy" "kibana" "grafana" "claude-code" "mcp" "mcpproxy"})

@@ -620,9 +620,6 @@ func TestReviewerForFilesOnlyWhereItShould(t *testing.T) {
 	}
 }
 
-// ADR-0030 through the real build path: on a two-phase lane the decide
-// phase runs before the review, so a decide denial files nothing and spends
-// no approval.
 func TestADecideDenialOnAHoldingLaneFilesNothing(t *testing.T) {
 	cp, calls := reviewPlane(t, http.StatusCreated,
 		`{"forward":true,"review":{"id":"9f97","status":"EXECUTED"}}`)

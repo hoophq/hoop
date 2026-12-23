@@ -1,7 +1,5 @@
-// The sidecar's MCP server (ADR-0021) is a nested module for the same reason
-// as analyzer/vertex and descriptors/gcs: the root module carries libhoop and
-// nothing else, and the MCP SDK is a dependency. A binary gets the server by
-// importing this module; one that does not refuses an "mcp" block.
+// Keep the MCP SDK outside the root module, which depends only on libhoop.
+// Binaries that omit this module reject the mcp block.
 module github.com/hoophq/hoop/sidecar/mcp
 
 go 1.26.12

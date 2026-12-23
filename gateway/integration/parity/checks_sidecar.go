@@ -148,8 +148,7 @@ func scpDelete(c *C, name string) {
 	c.Admin().Do(c, http.MethodDelete, "/sidecars/"+name, nil).Expect(c, http.StatusNoContent)
 }
 
-// scpMirror reads a mirror by name: lists never show mirrors (ENG-592), but
-// GET /connections/:name answers for one. ok is false on 404.
+// scpMirror looks up a mirror by name because lists omit mirrors. A 404 returns ok=false.
 func scpMirror(c *C, name string) (scpConnection, bool) {
 	r := c.Admin().Do(c, http.MethodGet, "/connections/"+name, nil).Expect(c, http.StatusOK, http.StatusNotFound)
 	if r.Status == http.StatusNotFound {

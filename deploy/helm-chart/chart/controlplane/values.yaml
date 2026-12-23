@@ -4,16 +4,10 @@
 
 # Refer to this guide for more details: https://hoop.dev/docs/setup/deployment/overview
 
-# The control plane is the gateway binary started with
-# `hoop start control-plane` (ADR-0024). It serves the HTTP API and the web app,
-# administers a fleet of sidecars, and carries no traffic: no gRPC on :8010, no
-# protocol proxies, no agent controller, and of the six transport plugins only
-# Slack is started.
-#
-# This is NOT the gateway chart in another hat. It renders the environment the
-# control plane reads and nothing else, so a DLP credential or a SPIFFE bundle
-# cannot end up mounted in a process that never looks at it. Every key the
-# gateway chart has and this one does not is in README.md with a reason.
+# `hoop start control-plane` serves the API and web app without gRPC, protocol
+# proxies or the agent controller. Only the Slack transport plugin starts.
+# Keep unused gateway secrets such as DLP credentials and SPIFFE bundles out
+# of this chart. See README.md for the excluded keys.
 
 # -- Override the name every chart-owned resource is built from. The default is
 # "hoopcontrolplane", prefixed with the release name.

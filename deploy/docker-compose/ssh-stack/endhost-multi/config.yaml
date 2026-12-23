@@ -6,20 +6,9 @@
 #   exec-only   a listener that admits ONE capability, so a shell and a
 #               forward are both refused
 #
-# # Why this is a second process, running as root
-#
-# The first end-hop runs AS devuser, which is what lets it serve the sftp
-# subsystem — file transfer happens inside the sidecar process, so the
-# process must already BE the account (ADR-0015). The cost of that choice is
-# that it can serve exactly one account: dropping to a different uid needs
-# privilege, and devuser has none.
-#
-# Serving several accounts is the opposite trade. This process runs as root,
-# so it can spawn a session as any of them — and therefore CANNOT serve sftp
-# for any of them except root, because root serving devuser's files would
-# serve them as an account the session never became, for the one capability
-# where file ownership matters most. Neither lane below admits sftp, and that
-# is not an oversight.
+# The first end host runs as devuser because in-process SFTP requires the
+# session account. This process needs root to switch accounts, so neither
+# listener allows SFTP.
 #
 # Pick per deployment:
 #
@@ -68,10 +57,7 @@ listeners:
   # interactive shell, no terminal, no environment variables, no file
   # transfer — and no forwarding, which is governed separately.
   #
-  # This is the shape for a deployment that wants every action to be a
-  # statement a rule can read. A shell is the one capability with no
-  # boundary a guardrail can act on (ADR-0015 admits it, and writes no rules
-  # for it); a listener that refuses it has no unpoliced surface left.
+  # Interactive shells have no statement boundary for guardrails to check.
   - name: exec-only
     protocol: ssh
     listen: 0.0.0.0:2223

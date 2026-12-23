@@ -73,7 +73,7 @@
          current-connections (get-in db [:parallel-mode :selection :connections] [])]
      ;; Only seed something the list can show and parallel mode can run. An
      ;; offline or exec-disabled role used to be counted in the badge while no
-     ;; checkbox was ticked, and submit still executed it. EVL-244.
+     ;; checkbox was ticked, and submit still executed it.
      (if (and host-connection
               (helpers/valid-for-parallel? host-connection)
               (not (helpers/connection-selected? host-connection current-connections)))
