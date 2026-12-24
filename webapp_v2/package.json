@@ -37,7 +37,7 @@
     "ag-grid-community": "^33.3.2",
     "ag-grid-react": "^33.3.2",
     "asciinema-player": "^3.17.0",
-    "axios": "^1.21.0",
+    "axios": "^1.22.0",
     "codemirror-lang-elixir": "^4.0.1",
     "dayjs": "^1.11.20",
     "embla-carousel-react": "^8.6.0",
