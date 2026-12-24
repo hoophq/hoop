@@ -452,7 +452,7 @@ func TestALargePageAnswerIsRead(t *testing.T) {
 	if strings.Contains(v.Problem, "gave no answer") || v.Draft == nil || len(v.Draft.TLS) != 2500 || len(v.Draft.Upstreams) != 2500 {
 		t.Fatalf("verdict = %.300s, draft rows %v (took %v)", v.Problem, v.Draft != nil, time.Since(start))
 	}
-	// The answer is over 1 MiB, the limit this check once had.
+	// The answer is over 1 MiB.
 	prev := sidecarCheckAnswerMax
 	sidecarCheckAnswerMax = 1 << 20
 	t.Cleanup(func() { sidecarCheckAnswerMax = prev })

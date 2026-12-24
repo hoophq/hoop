@@ -52,6 +52,11 @@ const (
 	editCookie = "hoop_sidecar_edit"
 	// editHostTimeout bounds each upstream dial of the host checks.
 	editHostTimeout = 2 * time.Second
+	// editMaxDials bounds the addresses one check dials, all at once. Each
+	// dial is a socket of the process that serves traffic, and a draft can
+	// name thousands of upstreams: dialing them all could take the file
+	// descriptors the live lanes accept on.
+	editMaxDials = 64
 	// editMarker is on every answer of the edit listener.
 	editMarker = "X-Hoop-Sidecar-Edit"
 	// editMaxText bounds the text the page sends. A config file is
@@ -191,6 +196,9 @@ type editServer struct {
 
 	// checker is WithConfigEditor's EditChecker.
 	checker EditChecker
+	// dialTurn holds one check's dials at a time, so editMaxDials bounds
+	// the sockets of every open tab together.
+	dialTurn chan struct{}
 
 	// saveMu serializes saves: two tabs that save at once must not both
 	// pass the compare against the file on disk.
@@ -211,6 +219,7 @@ func newEditServer(cfg *Config, rl *reloader, log *slog.Logger) *editServer {
 		write:       writeFileAtomic,
 		cookie:      editCookie,
 		checker:     cfg.editCheck,
+		dialTurn:    make(chan struct{}, 1),
 	}
 }
 
@@ -495,6 +504,8 @@ type editUpstream struct {
 	OK       bool   `json:"ok"`
 	MS       int64  `json:"ms,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// Skipped: the check dialed editMaxDials other addresses first.
+	Skipped bool `json:"skipped,omitempty"`
 }
 
 // editCheck is POST /api/check: the check --validate runs, then the host
@@ -604,29 +615,76 @@ func pageRefusal(doc *Config) *editKeyError {
 	return nil
 }
 
-// hostChecks reads every TLS file and dials every upstream d names, the
-// dials in parallel and each bounded by hostTimeout.
+// hostChecks reads every TLS file d names and dials its upstreams. Each
+// path is read once and each address dialed once, whatever the rows that
+// name it. The first editMaxDials addresses are dialed in parallel, each
+// bounded by hostTimeout; the rest are marked Skipped. One check dials at a
+// time: a check from another tab waits its turn.
 func (s *editServer) hostChecks(ctx context.Context, d *EditDraft) ([]editTLSFile, []editUpstream) {
 	files := append([]editTLSFile{}, d.TLS...)
-	for i := range files {
-		files[i].OK, files[i].Error = fileReadable(files[i].Path)
+	type readable struct {
+		ok  bool
+		err string
 	}
+	read := map[string]readable{}
+	for i := range files {
+		r, seen := read[files[i].Path]
+		if !seen {
+			r.ok, r.err = fileReadable(files[i].Path)
+			read[files[i].Path] = r
+		}
+		files[i].OK, files[i].Error = r.ok, r.err
+	}
+
 	ups := append([]editUpstream{}, d.Upstreams...)
-	dctx, cancel := context.WithTimeout(ctx, s.hostTimeout)
-	defer cancel()
+	var addrs []string
+	rows := map[string][]int{}
+	for i, u := range ups {
+		if _, seen := rows[u.Address]; !seen {
+			addrs = append(addrs, u.Address)
+		}
+		rows[u.Address] = append(rows[u.Address], i)
+	}
+	answers := make([]editUpstream, len(addrs))
+	if len(addrs) > 0 {
+		select {
+		case s.dialTurn <- struct{}{}:
+			defer func() { <-s.dialTurn }()
+		case <-ctx.Done():
+			// The page stopped this check; nobody reads the rows.
+			for i := range ups {
+				ups[i].Error = "the check was stopped"
+			}
+			return files, ups
+		}
+	}
 	var wg sync.WaitGroup
-	for i := range ups {
+	for j, addr := range addrs {
+		if j >= editMaxDials {
+			answers[j] = editUpstream{Skipped: true,
+				Error: fmt.Sprintf("not dialed: a check dials the first %d upstream addresses", editMaxDials)}
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			s.reach(dctx, &ups[i])
+			answers[j].Address = addr
+			s.reach(ctx, &answers[j])
 		}()
 	}
 	wg.Wait()
+	for j, addr := range addrs {
+		for _, i := range rows[addr] {
+			a := answers[j]
+			ups[i].OK, ups[i].MS, ups[i].Error, ups[i].Skipped = a.OK, a.MS, a.Error, a.Skipped
+		}
+	}
 	return files, ups
 }
 
 func (s *editServer) reach(ctx context.Context, u *editUpstream) {
+	ctx, cancel := context.WithTimeout(ctx, s.hostTimeout)
+	defer cancel()
 	start := time.Now()
 	conn, err := s.dial(ctx, "tcp", u.Address)
 	if err != nil {

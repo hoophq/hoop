@@ -1035,6 +1035,123 @@ func TestEditCheckTakesTheDraftFromTheChecker(t *testing.T) {
 	}
 }
 
+// A check dials each address once, and at most editMaxDials of them: each
+// dial is a socket of the process that serves traffic, and a draft can name
+// thousands of upstreams.
+func TestEditCheckDialsABoundedSetOfAddresses(t *testing.T) {
+	ed, _, _, _ := testEditServer(t, reloadBase)
+	var dials, open, most atomic.Int32
+	ed.dial = func(context.Context, string, string) (net.Conn, error) {
+		dials.Add(1)
+		n := open.Add(1)
+		defer open.Add(-1)
+		for {
+			m := most.Load()
+			if n <= m || most.CompareAndSwap(m, n) {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+		c, srv := net.Pipe()
+		_ = srv.Close()
+		return c, nil
+	}
+	var ups []editUpstream
+	for i := range 100 {
+		ups = append(ups, editUpstream{Listener: fmt.Sprintf("shared-%d", i), Address: "same:5432"})
+	}
+	for i := range 150 {
+		ups = append(ups, editUpstream{Listener: fmt.Sprintf("own-%d", i), Address: fmt.Sprintf("u%d:5432", i)})
+	}
+	ed.checker = func(context.Context, string, []byte, bool) EditVerdict {
+		return EditVerdict{OK: true, Summary: "250 listeners", Draft: &EditDraft{Upstreams: ups}}
+	}
+	got := ed.check(context.Background(), []byte(reloadBase))
+	if n := dials.Load(); n != editMaxDials {
+		t.Errorf("dials = %d, want %d", n, editMaxDials)
+	}
+	if m := most.Load(); m > editMaxDials {
+		t.Errorf("%d dials at once", m)
+	}
+	if got.Problem != nil || len(got.Upstreams) != 250 {
+		t.Fatalf("check = %+v", got)
+	}
+	for i, u := range got.Upstreams {
+		dialed := i < 100+editMaxDials-1 // "same", then the first 63 of the others
+		if dialed && (!u.OK || u.Skipped) || !dialed && (u.OK || !u.Skipped || !strings.Contains(u.Error, "not dialed")) {
+			t.Fatalf("row %d (%s) = %+v", i, u.Address, u)
+		}
+	}
+}
+
+// Checks from two tabs dial one after the other, so editMaxDials bounds
+// the sockets of every tab together.
+func TestEditChecksFromTwoTabsDialInTurn(t *testing.T) {
+	ed, _, _, _ := testEditServer(t, reloadBase)
+	var open, most atomic.Int32
+	ed.dial = func(context.Context, string, string) (net.Conn, error) {
+		n := open.Add(1)
+		defer open.Add(-1)
+		for {
+			m := most.Load()
+			if n <= m || most.CompareAndSwap(m, n) {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+		c, srv := net.Pipe()
+		_ = srv.Close()
+		return c, nil
+	}
+	var ups []editUpstream
+	for i := range editMaxDials {
+		ups = append(ups, editUpstream{Listener: fmt.Sprintf("l%d", i), Address: fmt.Sprintf("u%d:5432", i)})
+	}
+	ed.checker = func(context.Context, string, []byte, bool) EditVerdict {
+		return EditVerdict{OK: true, Summary: "listeners", Draft: &EditDraft{Upstreams: ups}}
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if got := ed.check(context.Background(), []byte(reloadBase)); got.Problem != nil || !got.Upstreams[0].OK {
+				t.Errorf("check = %+v", got)
+			}
+		}()
+	}
+	wg.Wait()
+	if m := most.Load(); m > editMaxDials {
+		t.Errorf("%d dials at once from 4 tabs, want at most %d", m, editMaxDials)
+	}
+}
+
+// A check the page stops while another tab dials gives up its turn.
+func TestAStoppedCheckLeavesTheDialQueue(t *testing.T) {
+	ed, _, _, _ := testEditServer(t, reloadBase)
+	ed.dialTurn <- struct{}{} // another tab is dialing
+	ed.checker = func(context.Context, string, []byte, bool) EditVerdict {
+		return EditVerdict{OK: true, Summary: "1 listener",
+			Draft: &EditDraft{Upstreams: []editUpstream{{Listener: "appdb", Address: "h:5432"}}}}
+	}
+	ed.dial = func(context.Context, string, string) (net.Conn, error) {
+		t.Error("a stopped check dialed")
+		return nil, errors.New("no")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan editCheck)
+	go func() { done <- ed.check(ctx, []byte(reloadBase)) }()
+	cancel()
+	select {
+	case got := <-done:
+		if got.Upstreams[0].OK || got.Upstreams[0].Error != "the check was stopped" {
+			t.Errorf("row = %+v", got.Upstreams[0])
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stopped check still waits for its turn to dial")
+	}
+}
+
 // The checker's refusal is the page's: Save is refused, nothing is
 // written, and the line the checker names is marked.
 func TestEditCheckRefusesWhatTheCheckerRefuses(t *testing.T) {

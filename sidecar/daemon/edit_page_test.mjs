@@ -318,6 +318,15 @@ test('an older check that answers late does not hide a newer check that failed',
   assert.equal(p.ids.save.disabled, true);
 });
 
+test('an upstream the check did not dial is shown as such and does not stop a save', async () => {
+  const skipped = { listener: 'own-70', address: 'u70:5432', ok: false, skipped: true, error: 'not dialed: a check dials the first 64 upstream addresses' };
+  const p = await page({ 'POST /api/check': { status: 200, body: { ...VALID, upstreams: [skipped] } } });
+  await p.edit();
+  assert.match(p.ids.host.text, /Not dialed/);
+  assert.doesNotMatch(p.ids.host.text, /Unreachable/);
+  assert.equal(p.ids.save.disabled, false);
+});
+
 test('a token the sidecar refuses ends the page', async () => {
   const p = await page({ 'PUT /api/file': { status: 401, body: { error: 'missing or wrong token' } } });
   await p.edit();

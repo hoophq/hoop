@@ -474,7 +474,7 @@ function renderCheck() {
       why: t.ok ? where : where + ': ' + t.error + (t.later ? '. A start goes on without it; what needs it fails' : ''),
     };
   }).concat((check.upstreams || []).map((u) => ({
-    badge: u.ok ? ['ok', 'Reachable'] : ['warn', 'Unreachable'],
+    badge: u.ok ? ['ok', 'Reachable'] : u.skipped ? ['off', 'Not dialed'] : ['warn', 'Unreachable'],
     name: u.address, why: u.ok ? u.listener + ' · ' + u.ms + ' ms' : u.listener + ': ' + u.error,
   })));
   if (!check.ran_host) {
