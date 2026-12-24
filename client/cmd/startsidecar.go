@@ -178,14 +178,14 @@ start, and a request without it reads and writes nothing. Save checks the
 text as the dashboard editor does, in a process of its own, with what the
 next start on this host would refuse (a port that does not exist, a TLS file
 it cannot read or with no usable certificate, an audit folder that is not
-there or takes no file). The page also shows whether each upstream answers;
-one that does not answer does not stop a save. Then Save writes the file in
-one rename and reloads it as SIGHUP does. If the file cannot be written, the
-page shows the diff and offers the new file as a download. --edit needs a
-sidecar that runs its file without a control plane: a run that connects to
-one (logged in, or by a token) refuses it before it logs in. The free plan
-logs in unless HOOP_SIDECAR_FREE_STANDALONE is set, so run --edit with a
-license or with that variable.`,
+there or takes no file). The page also dials up to 64 upstream addresses and
+shows which answer; one that does not answer does not stop a save. Then Save
+writes the file in one rename and reloads it as SIGHUP does. If the file
+cannot be written, the page shows the diff and offers the new file as a
+download. --edit needs a sidecar that runs its file without a control plane:
+a run that connects to one (logged in, or by a token) refuses it before it
+logs in. The free plan logs in unless HOOP_SIDECAR_FREE_STANDALONE is set,
+so run --edit with a license or with that variable.`,
 	Example: `  hoop start sidecar
   hoop start sidecar --login
   hoop start sidecar --no-login
