@@ -279,42 +279,52 @@ func TestSSLRequestIsTerminatedWhenConfigured(t *testing.T) {
 	}
 }
 
-func TestClickHouseTLSIsTerminatedOnConnect(t *testing.T) {
-	cfg := selfSigned(t)
-	cli, srv := tcpPair(t)
+// ClickHouse and Redis have no in-band negotiation: a TLS client opens with
+// its ClientHello, and the relay must answer it before it reads a byte of
+// the protocol.
+func TestTLSIsTerminatedOnConnect(t *testing.T) {
+	firstBytes := map[inspect.Protocol][]byte{
+		inspect.ClickHouse: {0, 4, 't', 'e', 's', 't'},
+		inspect.Redis:      []byte("*1\r\n$4\r\nPING\r\n"),
+	}
+	for proto, hello := range firstBytes {
+		t.Run(string(proto), func(t *testing.T) {
+			cfg := selfSigned(t)
+			cli, srv := tcpPair(t)
 
-	type result struct {
-		conn net.Conn
-		err  error
-	}
-	res := make(chan result, 1)
-	go func() {
-		c, _, err := negotiateDownstream(srv, inspect.ClickHouse, cfg, 5*time.Second, false)
-		res <- result{c, err}
-	}()
+			type result struct {
+				conn net.Conn
+				err  error
+			}
+			res := make(chan result, 1)
+			go func() {
+				c, _, err := negotiateDownstream(srv, proto, cfg, 5*time.Second, false)
+				res <- result{c, err}
+			}()
 
-	tc := tls.Client(cli, &tls.Config{InsecureSkipVerify: true})
-	if err := tc.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if err := tc.Handshake(); err != nil {
-		t.Fatalf("client handshake failed: %v", err)
-	}
+			tc := tls.Client(cli, &tls.Config{InsecureSkipVerify: true})
+			if err := tc.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.Handshake(); err != nil {
+				t.Fatalf("client handshake failed: %v", err)
+			}
 
-	nativeHello := []byte{0, 4, 't', 'e', 's', 't'}
-	if _, err := tc.Write(nativeHello); err != nil {
-		t.Fatal(err)
-	}
-	r := <-res
-	if r.err != nil {
-		t.Fatalf("relay side failed: %v", r.err)
-	}
-	got := make([]byte, len(nativeHello))
-	if _, err := io.ReadFull(r.conn, got); err != nil {
-		t.Fatalf("reading native hello through terminated TLS: %v", err)
-	}
-	if !bytes.Equal(got, nativeHello) {
-		t.Errorf("gate saw %x through TLS, want %x", got, nativeHello)
+			if _, err := tc.Write(hello); err != nil {
+				t.Fatal(err)
+			}
+			r := <-res
+			if r.err != nil {
+				t.Fatalf("relay side failed: %v", r.err)
+			}
+			got := make([]byte, len(hello))
+			if _, err := io.ReadFull(r.conn, got); err != nil {
+				t.Fatalf("reading the first bytes through terminated TLS: %v", err)
+			}
+			if !bytes.Equal(got, hello) {
+				t.Errorf("gate saw %x through TLS, want %x", got, hello)
+			}
+		})
 	}
 }
 

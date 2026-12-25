@@ -637,9 +637,9 @@ func fakeEnv(kv map[string]string) func(string) string {
 // config that writes still validates for every protocol a URL can name. One
 // found on this machine, or a default, stays plain.
 func TestARemoteFoundUpstreamDefaultsToTLS(t *testing.T) {
-	for _, p := range []string{"postgres", "mysql", "mssql", "mongodb", "clickhouse"} {
+	for _, p := range []string{"postgres", "mysql", "mssql", "mongodb", "clickhouse", "redis"} {
 		remote := machine{found: []found{{p, "db.example.com:" + map[string]string{
-			"postgres": "5432", "mysql": "3306", "mssql": "1433", "mongodb": "27017", "clickhouse": "8123"}[p], "DATABASE_URL"}}}
+			"postgres": "5432", "mysql": "3306", "mssql": "1433", "mongodb": "27017", "clickhouse": "8123", "redis": "6379"}[p], "DATABASE_URL"}}}
 		d, err := newDraft(p, remote)
 		if err != nil {
 			t.Fatal(err)
@@ -681,7 +681,9 @@ func TestFromDatabaseURL(t *testing.T) {
 		{"clickhouse://ch/db", true, "clickhouse", "ch:8123"},
 		{"postgres://[::1]:5433/app", true, "postgres", "[::1]:5433"},
 		{"", false, "", ""},
-		{"redis://cache:6379", false, "", ""},        // a scheme the sidecar does not front
+		{"redis://cache", true, "redis", "cache:6379"},
+		{"valkey://:secret@kv:6380/0", true, "redis", "kv:6380"},
+		{"amqp://mq:5672", false, "", ""},            // a scheme the sidecar does not front
 		{"postgres:///app?host=/tmp", false, "", ""}, // no host: a socket path
 		{"not a url at all", false, "", ""},          // no scheme, no host
 		{"postgres://%zz@db/app", false, "", ""},     // malformed escape

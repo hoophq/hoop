@@ -99,7 +99,9 @@ func negotiateDownstream(
 	timeout time.Duration,
 	terminated bool,
 ) (net.Conn, startupPacket, error) {
-	if proto == inspect.ClickHouse && tlsCfg != nil {
+	// ClickHouse and Redis have no in-band negotiation: a TLS client opens
+	// with its ClientHello, as it does against the server's own TLS port.
+	if (proto == inspect.ClickHouse || proto == inspect.Redis) && tlsCfg != nil {
 		if timeout > 0 {
 			if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
 				return nil, nil, err

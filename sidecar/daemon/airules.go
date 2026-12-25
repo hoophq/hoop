@@ -251,6 +251,9 @@ func (la *LaneAnalyzerConfig) usesAIMask() bool {
 //     without reporting either; until it reports them, no AI mask.
 //   - mongodb: replies pair with requests by id, and an unacknowledged
 //     write or an exhaust cursor has no one-to-one answer.
+//   - redis: replies pair with commands by order alone, and a pipeline
+//     puts many in flight, so a plan for one command would cover the
+//     replies of the ones around it.
 //   - ssh: a session's output is not tied to one command.
 //   - mcp: the engine does not associate results with individual tool calls.
 //   - ica and plug-in protocols: no statement response the sidecar can

@@ -41,6 +41,10 @@
       "label": "PostgreSQL"
     },
     {
+      "value": "redis",
+      "label": "Redis / Valkey"
+    },
+    {
       "value": "spanner",
       "label": "Cloud Spanner"
     },
@@ -166,6 +170,7 @@
       "protocols": [
         "postgres",
         "clickhouse",
+        "redis",
         "http",
         "grpc",
         "spanner",

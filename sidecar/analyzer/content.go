@@ -23,6 +23,7 @@ func init() {
 	RegisterBuilder(SQLBuilder{Protocol_: inspect.ClickHouse})
 	RegisterBuilder(SQLBuilder{Protocol_: inspect.Oracle})
 	RegisterBuilder(MongoDBBuilder{})
+	RegisterBuilder(RedisBuilder{})
 	RegisterBuilder(HTTPBuilder{})
 	RegisterBuilder(grpcBuilder{})
 	RegisterBuilder(spannerBuilder{})

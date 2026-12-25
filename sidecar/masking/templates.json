@@ -22,7 +22,7 @@
       "summary": "Masks emails, phone numbers, cards, bank accounts and credentials",
       "description": "Default data masking for a new listener",
       "why": "These values reach almost every app database, and a leak harms a person or opens the customer's systems. Each type has an exact shape or a checksum, so ordinary business values stay visible.",
-      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres"],
+      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres", "redis"],
       "default": true,
       "region": "global",
       "compliance": ["gdpr", "pci_dss", "soc2"],
@@ -42,7 +42,7 @@
       "summary": "Masks CPF, RG, CNH, PIS, SUS card, voter ID and Pix keys",
       "description": "Brazilian personal identifiers under LGPD",
       "why": "LGPD protects these identifiers. With a CPF and a name, a person can open accounts in someone else's name. CNPJ stays visible: it is public.",
-      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres"],
+      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres", "redis"],
       "region": "br",
       "sidecar": {
         "rules": [
@@ -61,7 +61,7 @@
       "description": "United States personal and bank identifiers",
       "why": "An SSN or an ITIN is enough to steal a person's identity, and US state laws require notice when one leaks.",
       "notice": "SSN, ITIN and routing numbers have no strong checksum. They match some 9-digit order ids, so a column of order ids can be masked by mistake.",
-      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres"],
+      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres", "redis"],
       "region": "us",
       "compliance": ["hipaa"],
       "sidecar": {
@@ -80,7 +80,7 @@
       "summary": "Masks National Insurance and NHS numbers",
       "description": "United Kingdom personal identifiers under UK GDPR",
       "why": "UK GDPR protects these identifiers. An NHS number links a person to their health records.",
-      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres"],
+      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres", "redis"],
       "region": "uk",
       "compliance": ["gdpr"],
       "sidecar": {
@@ -99,7 +99,7 @@
       "summary": "Masks Italian, Spanish, Polish and Finnish personal IDs",
       "description": "European Union personal identifiers under GDPR",
       "why": "GDPR protects national identifiers. Each one links to a single person and stays the same for life.",
-      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres"],
+      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres", "redis"],
       "region": "eu",
       "compliance": ["gdpr"],
       "sidecar": {
@@ -118,7 +118,7 @@
       "summary": "Masks Aadhaar, PAN, passport and voter ID numbers",
       "description": "Indian personal identifiers under the DPDP Act",
       "why": "India's DPDP Act protects these identifiers. An Aadhaar number links a person to their bank and government records.",
-      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres"],
+      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres", "redis"],
       "region": "in",
       "sidecar": {
         "rules": [
@@ -137,7 +137,7 @@
       "description": "Australian personal identifiers under the Privacy Act",
       "why": "The Privacy Act limits the use of a Tax File Number. A Medicare number links a person to their health records.",
       "notice": "The Tax File Number has a weak checksum. It matches some 8 and 9-digit order ids, so a column of order ids can be masked by mistake.",
-      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres"],
+      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres", "redis"],
       "region": "au",
       "sidecar": {
         "rules": [
@@ -155,7 +155,7 @@
       "summary": "Masks Chinese, Korean, Singaporean and Thai national IDs",
       "description": "National identifiers of China, South Korea, Singapore and Thailand",
       "why": "Each country's privacy law protects its national ID. Each one links to a single person and stays the same for life.",
-      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres"],
+      "protocols": ["clickhouse", "http", "mongodb", "mssql", "mysql", "oracle", "postgres", "redis"],
       "region": "apac",
       "sidecar": {
         "rules": [

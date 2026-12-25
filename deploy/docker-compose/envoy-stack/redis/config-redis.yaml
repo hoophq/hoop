@@ -1,0 +1,121 @@
+# hoop-inspect with two more lanes: Redis and Valkey.
+#
+#   envoy :8443 --cluster hoop_inspect_http----> :18080  lane "httpbin"
+#   envoy :5432 --cluster hoop_inspect_pg------> :15432  lane "appdb"
+#   envoy :6379 --cluster hoop_inspect_redis---> :16379  lane "cache"
+#   envoy :6380 --cluster hoop_inspect_valkey--> :16380  lane "kv"
+#
+# The appdb and httpbin lanes are the LIVE parts of ../sidecar/config.yaml,
+# verbatim; the worked commentary and the over-the-limit blocks live there
+# and are not repeated. What is new here is the two lanes at the bottom.
+#
+# One codec for both servers. Redis and Valkey speak the same RESP2 and
+# RESP3, so both lanes say `protocol: redis`; there is no `protocol: valkey`.
+#
+# The two lanes add NO rules. This build enforces one guardrail rule and one
+# data masking rule for the whole process, both spent in the defaults below,
+# and a Redis lane inherits them like any other: no-cpf-in-query refuses a
+# command whose text carries a taxpayer id, and emails rewrites every bulk
+# string of a reply (GET, MGET, HGET, HGETALL, LRANGE, XRANGE) and corrects
+# its length. Same budget, third protocol.
+#
+# Validate without starting anything:
+#   cd sidecar/cmd && go run . -validate \
+#     -config ../../deploy/docker-compose/envoy-stack/redis/config-redis.yaml
+
+log_level: info
+
+admin:
+  listen: 0.0.0.0:19000
+  api_listen: 0.0.0.0:19002 # /stats /metrics /config /events /api/*; no auth
+
+audit:
+  file: "-"
+  memory_buffer: 256
+  async_queue_size: 1024
+  query_sessions: 500
+
+pii:
+  entities:
+    - EMAIL_ADDRESS
+    - US_SSN
+    - CREDIT_CARD
+    - BR_CPF
+    - IBAN_CODE
+
+guardrails:
+  mode: enforce
+  rules:
+    - name: no-cpf-in-query
+      type: pii
+      entities: [BR_CPF]
+      message: do not put a taxpayer id in a query; it lands in the database's own logs
+
+mask:
+  rules:
+    - {name: emails, entities: [EMAIL_ADDRESS], strategy: redact}
+
+listeners:
+  - name: appdb
+    protocol: postgres
+    listen: 0.0.0.0:15432
+    upstream: appdb:5432
+    upstream_tls:
+      ca_file: /etc/hoop-inspect/certs/appdb.crt
+      server_name: appdb
+
+  - name: httpbin
+    protocol: http
+    listen: 0.0.0.0:18080
+    upstream: httpbin:8080
+
+  # Redis TLS is TLS on connect: the relay completes a verified handshake
+  # with redis before the first RESP byte and changes nothing in-band. redis
+  # listens on TLS only (--port 0) and the relay verifies this generated
+  # demo CA. The client leg, through Envoy, is plaintext.
+  - name: cache
+    protocol: redis
+    listen: 0.0.0.0:16379
+    upstream: redis:6379
+    upstream_tls:
+      ca_file: /etc/hoop-inspect/redis-certs/ca.crt
+      server_name: redis
+    # ---- over the limit: this lane's own rules --------------------------
+    # Needs a licensed build: these are two guardrail rules and one mask rule
+    # more than the one of each this process is allowed. The lane is NOT
+    # unguarded without them; it inherits no-cpf-in-query and emails.
+    #
+    # The metadata rule reads what the codec publishes for each command:
+    # redis.command, redis.subcommand, redis.key, and one redis.category.<name>
+    # key for each Redis ACL category the command is in. An ADMIN command is
+    # always also dangerous, so this one rule refuses FLUSHALL, CONFIG SET,
+    # KEYS, SHUTDOWN and DEBUG. The table rule reads key names, lowercased,
+    # with read or write access. The mask column is the hash or stream field
+    # for HGET, HMGET, HGETALL and XRANGE, and the key for GET, MGET and
+    # LRANGE.
+    #
+    # Lane guardrails are evaluated before the defaults. `mask.rules` on a
+    # lane REPLACES the default block, so it restates `emails` to keep it.
+    # guardrails:
+    #   rules:
+    #     - name: no-dangerous-commands
+    #       type: metadata
+    #       metadata:
+    #         redis.category.dangerous: ["true"]
+    #       message: administrative commands are not permitted through this lane
+    #     - name: feature-flags-read-only
+    #       type: table
+    #       tables: [feature_flags]
+    #       access: write
+    #       message: feature_flags is read-only through this lane
+    # mask:
+    #   rules:
+    #     - {name: card-field, columns: [card_number], strategy: redact}
+    #     - {name: emails, entities: [EMAIL_ADDRESS], strategy: redact}
+
+  # The same codec in front of Valkey. No upstream_tls: this leg is plaintext
+  # on purpose, to show a lane without it beside a lane with it.
+  - name: kv
+    protocol: redis
+    listen: 0.0.0.0:16380
+    upstream: valkey:6379

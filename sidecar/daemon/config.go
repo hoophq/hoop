@@ -609,7 +609,7 @@ type ListenerConfig struct {
 	//
 	// Omitting it keeps the documented posture: the relay terminates no
 	// downstream TLS and whatever fronts it owns that leg.
-	DownstreamTLS *TLSConfig `json:"downstream_tls,omitempty" label:"Downstream TLS" help:"Terminates the client's TLS on this listener. Leave both empty when something in front already does." protocols:"postgres,clickhouse,http,grpc,spanner,mcp" fields:"cert_file,key_file"`
+	DownstreamTLS *TLSConfig `json:"downstream_tls,omitempty" label:"Downstream TLS" help:"Terminates the client's TLS on this listener. Leave both empty when something in front already does." protocols:"postgres,clickhouse,redis,http,grpc,spanner,mcp" fields:"cert_file,key_file"`
 
 	// IdentityHeader names an HTTP header carrying the authenticated
 	// subject, for the http, grpc and spanner protocols behind an
@@ -1783,15 +1783,15 @@ func (c *Config) validate(onHost bool) error {
 
 		// downstream_tls is refused at startup rather than accepted and
 		// ignored, except on lanes that actually terminate it. Postgres
-		// negotiates in-band; grpc/spanner, ClickHouse, http and mcp use
-		// TLS-on-connect, http with ALPN. A mysql lane terminates it only
+		// negotiates in-band; grpc/spanner, ClickHouse, redis, http and mcp
+		// use TLS-on-connect, http with ALPN. A mysql lane terminates it only
 		// when its login driver runs, which a credentials pool switches on.
 		if l.DownstreamTLS != nil && !isSSH(l) {
 			p := inspect.Protocol(l.Protocol)
 			mysqlLogin := p == inspect.MySQL && l.HasPool()
-			if p != inspect.Postgres && p != inspect.ClickHouse && p != inspect.HTTP && !isGRPCTransport(l) && !isMCPGateway(l) && !mysqlLogin {
+			if p != inspect.Postgres && p != inspect.ClickHouse && p != inspect.Redis && p != inspect.HTTP && !isGRPCTransport(l) && !isMCPGateway(l) && !mysqlLogin {
 				problems = append(problems, fmt.Sprintf(
-					"%s: downstream_tls is only supported on postgres, clickhouse, http, grpc, spanner and mcp, "+
+					"%s: downstream_tls is only supported on postgres, clickhouse, redis, http, grpc, spanner and mcp, "+
 						"and on mysql with a credentials pool, not %q",
 					name, l.Protocol))
 			}

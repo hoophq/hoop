@@ -332,10 +332,10 @@ func NewServer(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	if cfg.DownstreamTLS != nil && cfg.Protocol != inspect.Postgres &&
-		cfg.Protocol != inspect.ClickHouse && cfg.Protocol != inspect.HTTP &&
+		cfg.Protocol != inspect.ClickHouse && cfg.Protocol != inspect.Redis && cfg.Protocol != inspect.HTTP &&
 		!(cfg.Protocol == inspect.MySQL && cfg.SelectCredential != nil) {
 		return nil, fmt.Errorf(
-			"sidecar/proxy: downstream TLS is terminated on postgres, clickhouse, http and credential-swapping mysql lanes, not %s",
+			"sidecar/proxy: downstream TLS is terminated on postgres, clickhouse, redis, http and credential-swapping mysql lanes, not %s",
 			cfg.Protocol,
 		)
 	}

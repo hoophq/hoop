@@ -128,7 +128,7 @@ Without a license, one sidecar process runs one guardrail rule and one masking r
 
 ## Supported Protocols
 
-`postgres`, `mysql`, `mssql`, `oracle`, `mongodb`, `clickhouse`, `http` (including Kubernetes API traffic), `grpc`, `spanner`, `ssh`, `mcp` and `ica` (Citrix). A WASM plug-in adds a protocol of your own. What each one reads and masks: [Protocols](sidecar/README.md#protocols).
+`postgres`, `mysql`, `mssql`, `oracle`, `mongodb`, `clickhouse`, `redis` (Redis and Valkey), `http` (including Kubernetes API traffic), `grpc`, `spanner`, `ssh`, `mcp` and `ica` (Citrix). A WASM plug-in adds a protocol of your own. What each one reads and masks: [Protocols](sidecar/README.md#protocols).
 
 ## Limits
 

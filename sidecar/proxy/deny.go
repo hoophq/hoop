@@ -14,6 +14,7 @@ import (
 	codecclickhouse "github.com/hoophq/libhoop/v2/codec/clickhouse"
 	codecmongodb "github.com/hoophq/libhoop/v2/codec/mongodb"
 	codecoracle "github.com/hoophq/libhoop/v2/codec/oracle"
+	codecredis "github.com/hoophq/libhoop/v2/codec/redis"
 )
 
 // ProtocolDenyWriter renders a denial in each protocol's native error frame.
@@ -48,6 +49,11 @@ func (ProtocolDenyWriter) Deny(proto inspect.Protocol, dir inspect.Direction, ms
 		return MySQLError(msg)
 	case inspect.ClickHouse:
 		return codecclickhouse.ExceptionFrame(msg)
+	case inspect.Redis:
+		// The codec renders this frame itself and the relay asks it
+		// first; the case is here for a caller that holds the writer
+		// and no codec.
+		return codecredis.DenyResponse(msg)
 	case inspect.HTTP:
 		return HTTPForbidden(msg)
 	case inspect.GRPC:

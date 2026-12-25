@@ -808,7 +808,7 @@ func TestPlanSidecarSessionRefusals(t *testing.T) {
 	}{
 		{name: "empty listener", mutate: func(e *audit.Event) { e.Connection = "" }, wantMsg: "names no listener"},
 		{name: "listener of NUL bytes only", mutate: func(e *audit.Event) { e.Connection = "\x00\x00" }, wantMsg: "names no listener"},
-		{name: "unknown protocol", mutate: func(e *audit.Event) { e.Protocol = "redis" }, wantMsg: `protocol "redis" has no connection type`},
+		{name: "unknown protocol", mutate: func(e *audit.Event) { e.Protocol = "cassandra" }, wantMsg: `protocol "cassandra" has no connection type`},
 		{name: "no protocol", mutate: func(e *audit.Event) { e.Protocol = "" }, wantMsg: `protocol "" has no connection type`},
 		{
 			name:    "connection name over 128 characters",
@@ -862,7 +862,7 @@ func TestPlanSidecarSessionRefusals(t *testing.T) {
 		plan, err := planSidecarSession(testSidecarIdent, testSidecarSessionID, existingSidecarSession(1), []daemon.SessionEvent{
 			sidecarEvent(2, audit.KindStatement, time.Second, func(e *audit.Event) {
 				e.Connection = ""
-				e.Protocol = "redis"
+				e.Protocol = "cassandra"
 				e.Statement = "SELECT 1"
 			}),
 		})
@@ -919,7 +919,7 @@ func TestSidecarMirrorConnection(t *testing.T) {
 		assert.Equal(t, "prod-sidecar-billing-db-1a2b3c4d", got.Name)
 	})
 
-	for _, protocol := range []string{"", "redis", "tcp", "Postgres", "POSTGRES"} {
+	for _, protocol := range []string{"", "cassandra", "tcp", "Postgres", "POSTGRES"} {
 		t.Run("refuses "+protocol, func(t *testing.T) {
 			got, err := sidecarMirrorConnection(edge, "lst", protocol)
 			require.Error(t, err)
