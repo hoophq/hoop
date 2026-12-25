@@ -3,15 +3,19 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -125,6 +129,123 @@ func TestTheEditorCheckIsTheBootCheck(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// The config edit page's check is the dashboard editor's, in the same
+// process of its own: the same verdicts on the same lines. require_review
+// passes only where the sidecar has a reviewer to file with.
+func TestThePageCheckIsTheEditorCheck(t *testing.T) {
+	useCheckProcess(t)
+	path := filepath.Join(t.TempDir(), "sidecar.yaml")
+	check := func(text string, reviewer bool) daemon.EditVerdict {
+		return checkSidecarPage(t.Context(), path, []byte(text), reviewer)
+	}
+	if v := check(editCheckConfig, false); !v.OK || !strings.HasPrefix(v.Summary, "1 listener · limits: ") {
+		t.Fatalf("verdict = %+v", v)
+	}
+	junk := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(junk, []byte("not a certificate\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	port := regexp.MustCompile(`listen: \S+`).ReplaceAllString(editCheckConfig, "listen: 127.0.0.1:99999")
+	for _, c := range []struct {
+		name, text, want string
+		line             int
+	}{
+		{"a port that does not exist", port, "invalid port", 5},
+		{"a CA file with no certificate", editCheckConfig + "    upstream_tls:\n      ca_file: " + junk + "\n", "no usable certificate", 8},
+		{"an audit folder that is not there", editCheckConfig + "audit:\n  file: /no/such/folder/audit.log\n", "audit file", 0},
+	} {
+		v := check(c.text, false)
+		if v.OK || !strings.Contains(v.Problem, c.want) || (c.line != 0 && v.Line != c.line) {
+			t.Errorf("%s: %+v, want %q on line %d", c.name, v, c.want, c.line)
+		}
+		if tui := checkSidecarDraft(path)(t.Context(), yamlDraft(c.text)); tui.Problem != v.Problem || tui.Line != v.Line {
+			t.Errorf("%s: the dashboard says %q on line %d, the page %q on line %d", c.name, tui.Problem, tui.Line, v.Problem, v.Line)
+		}
+	}
+	if v := checkSidecarPage(t.Context(), "sidecar.json", []byte(`{"listeners": [}`), false); v.OK || v.Line != 1 {
+		t.Errorf("a JSON slip: %+v", v)
+	}
+
+	key := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(key, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	review := editCheckConfig + "    analyzer:\n      trigger: {operations: [delete]}\n      high: require_review\n" +
+		"analyzer:\n  provider: openai\n  model: m\n  endpoint: http://127.0.0.1:1/v1\n  credentials_file: " + key + "\n"
+	if v := check(review, true); !v.OK {
+		t.Errorf("require_review beside a reviewer: %+v", v)
+	}
+	if v := check(review, false); v.OK || !strings.Contains(v.Problem, "require_review") {
+		t.Errorf("require_review with no reviewer: %+v", v)
+	}
+}
+
+// The page's check reads the draft in the check's process: the sidecar
+// gets the rows of its host checks from there, and a text that takes
+// gigabytes to parse stops the check, not the sidecar.
+func TestThePageReadsTheDraftInTheCheckProcess(t *testing.T) {
+	useCheckProcess(t)
+	ca := filepath.Join(t.TempDir(), "absent.pem")
+	text := editCheckConfig + "    upstream_tls:\n      ca_file: " + ca + "\n"
+	v := checkSidecarPage(t.Context(), "sidecar.yaml", []byte(text), false)
+	if v.Draft == nil || len(v.Draft.Upstreams) != 1 || v.Draft.Upstreams[0].Address != "127.0.0.1:1" ||
+		len(v.Draft.TLS) != 1 || v.Draft.TLS[0].Path != ca {
+		t.Fatalf("draft = %+v", v.Draft)
+	}
+
+	limitCheckMemory(t, 200<<20)
+	before := processMemory()
+	v = checkSidecarPage(t.Context(), "sidecar.yaml", []byte(hungryText), false)
+	if v.OK || !strings.Contains(v.Problem, "this text takes more than") || v.Draft != nil {
+		t.Errorf("verdict = %+v", v)
+	}
+	if grew := processMemory() - before; grew > 50<<20 {
+		t.Errorf("this process grew by %d MiB", grew>>20)
+	}
+}
+
+// A draft the page refuses is not checked: the check would hand a
+// control_plane_url's plane the draft.
+func TestAPageDraftThatNamesAPlaneReachesNoPlane(t *testing.T) {
+	useCheckProcess(t)
+	var hits atomic.Int32
+	plane := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		http.Error(w, "no", http.StatusForbidden)
+	}))
+	defer plane.Close()
+	for _, c := range []struct{ key, line string }{
+		{"control_plane_url", "control_plane_url: " + plane.URL + "\n"},
+		{"load_from_disk", "load_from_disk: true\n"},
+	} {
+		text := c.line + editCheckConfig
+		v := checkSidecarPage(t.Context(), "sidecar.yaml", []byte(text), false)
+		if v.OK || !strings.Contains(v.Problem, c.key) || v.Line != 1 || v.Draft == nil || v.Draft.Refusal == nil {
+			t.Errorf("%s: %+v", c.key, v)
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("the plane got %d requests", n)
+	}
+}
+
+// One check runs at a time: each may take the memory the sidecar leaves.
+// A check that waits for its turn ends with its context.
+func TestOneCheckRunsAtATime(t *testing.T) {
+	useCheckProcess(t)
+	sidecarCheckTurn <- struct{}{}
+	ctx, stop := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer stop()
+	v := checkSidecarDraft("sidecar.yaml")(ctx, yamlDraft(editCheckConfig))
+	<-sidecarCheckTurn
+	if v.OK || v.Problem != "the check was stopped" {
+		t.Errorf("a check while another runs: %+v", v)
+	}
+	if v := checkSidecarDraft("sidecar.yaml")(t.Context(), yamlDraft(editCheckConfig)); !v.OK {
+		t.Errorf("the next check: %+v", v)
+	}
 }
 
 // hungryText is a log pasted into the config: each line repeats the key of
@@ -306,8 +427,38 @@ func TestCappedBufferTakesEveryByte(t *testing.T) {
 			t.Fatalf("Write = %d, %v", n, err)
 		}
 	}
-	if got := b.buf.String(); got != "abcab" {
-		t.Errorf("kept %q", got)
+	if got := b.buf.String(); got != "abcab" || !b.cut {
+		t.Errorf("kept %q, cut %v", got, b.cut)
+	}
+	if b := (&cappedBuffer{max: 3}); func() bool { _, _ = io.WriteString(b, "abc"); return b.cut }() {
+		t.Error("a buffer that kept every byte says it cut some")
+	}
+}
+
+// The page's answer carries a row for each TLS file and upstream, more than
+// 1 MiB for a few thousand listeners. An answer past the limit names why.
+func TestALargePageAnswerIsRead(t *testing.T) {
+	useCheckProcess(t)
+	dir := t.TempDir()
+	var b strings.Builder
+	b.WriteString("listeners:\n")
+	for i := range 2500 {
+		fmt.Fprintf(&b, "  - name: lane-%d-with-a-long-name\n    protocol: http\n    listen: 127.0.0.1:%d\n    upstream: 127.0.0.1:1\n"+
+			"    upstream_tls: {ca_file: %s/%s}\n", i, 20000+i, dir, strings.Repeat("x", 300)+".pem")
+	}
+	text := []byte(b.String())
+	start := time.Now()
+	v := checkSidecarPage(t.Context(), filepath.Join(dir, "sidecar.yaml"), text, false)
+	if strings.Contains(v.Problem, "gave no answer") || v.Draft == nil || len(v.Draft.TLS) != 2500 || len(v.Draft.Upstreams) != 2500 {
+		t.Fatalf("verdict = %.300s, draft rows %v (took %v)", v.Problem, v.Draft != nil, time.Since(start))
+	}
+	// The answer is over 1 MiB.
+	prev := sidecarCheckAnswerMax
+	sidecarCheckAnswerMax = 1 << 20
+	t.Cleanup(func() { sidecarCheckAnswerMax = prev })
+	v = checkSidecarPage(t.Context(), filepath.Join(dir, "sidecar.yaml"), text, false)
+	if v.Draft != nil || !strings.Contains(v.Problem, "the check's answer is larger than 1 MiB") {
+		t.Errorf("verdict = %.300s", v.Problem)
 	}
 }
 

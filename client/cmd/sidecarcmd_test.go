@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -325,5 +326,64 @@ func TestSidecarLoginWritesMachineReadableEvents(t *testing.T) {
 	}
 	if !strings.Contains(human.String(), "BCDF-GHJK") {
 		t.Error("the person reading the log lost the human text")
+	}
+}
+
+// --edit edits a file the sidecar reloads on its own. A run that would log
+// in is refused before the login, so nobody approves a code for nothing.
+func TestEditIsRefusedBeforeALogin(t *testing.T) {
+	plane := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("--edit called the plane: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer plane.Close()
+	defer startSidecarCmd.SetContext(startSidecarCmd.Context())
+	startSidecarCmd.SetContext(context.Background())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(SidecarStateDirEnv, t.TempDir())
+	t.Setenv("HOOP_CONTROL_PLANE_URL", plane.URL)
+	t.Setenv("HOOP_SIDECAR_TOKEN", "")
+	t.Setenv("HOOP_SIDECAR_IDENTITY_TYPE", "")
+	t.Setenv("HOOP_LICENSE", "")
+	t.Setenv(sidecarFreeStandaloneEnv, "")
+	defer func(c string, e bool) { sidecarConfigFlag, sidecarEditFlag = c, e }(sidecarConfigFlag, sidecarEditFlag)
+	sidecarConfigFlag = filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(sidecarConfigFlag, []byte("listeners: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sidecarEditFlag = true
+
+	if _, _, _, err := resolveSidecarLogin(startSidecarCmd, nil, false); !errors.Is(err, errEditLogsIn) {
+		t.Fatalf("err = %v, want the --edit refusal", err)
+	}
+	// A licensed run does not log in, and --edit goes on to the daemon.
+	t.Setenv("HOOP_LICENSE", "x")
+	if _, _, _, err := resolveSidecarLogin(startSidecarCmd, nil, false); errors.Is(err, errEditLogsIn) {
+		t.Fatalf("a licensed run was refused: %v", err)
+	}
+	// --login logs in with a license too: the refusal says to drop it.
+	defer func(l bool) { sidecarLoginFlag = l }(sidecarLoginFlag)
+	sidecarLoginFlag = true
+	if _, _, _, err := resolveSidecarLogin(startSidecarCmd, nil, false); !errors.Is(err, errEditWithLogin) {
+		t.Fatalf("--login with a license: err = %v, want the --login refusal", err)
+	}
+	sidecarLoginFlag = false
+	// A token with no plane named goes to the hosted plane: the refusal
+	// names the token, not the variable the CLI would set for it.
+	t.Setenv("HOOP_CONTROL_PLANE_URL", "")
+	t.Setenv("HOOP_SIDECAR_TOKEN", "hsc_test")
+	if _, _, _, err := resolveSidecarLogin(startSidecarCmd, nil, false); !errors.Is(err, errEditWithToken) {
+		t.Fatalf("a token with no plane: err = %v, want the token refusal", err)
+	}
+	if v := os.Getenv("HOOP_CONTROL_PLANE_URL"); v != "" {
+		t.Errorf("HOOP_CONTROL_PLANE_URL = %q after a refusal", v)
+	}
+	t.Setenv("HOOP_SIDECAR_TOKEN", "")
+	t.Setenv("HOOP_CONTROL_PLANE_URL", plane.URL)
+	// The free plan logs in too, unless it runs on its own.
+	t.Setenv("HOOP_LICENSE", "")
+	t.Setenv(sidecarFreeStandaloneEnv, "true")
+	if _, _, _, err := resolveSidecarLogin(startSidecarCmd, nil, false); err != nil {
+		t.Fatalf("a free run on its own was refused: %v", err)
 	}
 }

@@ -68,6 +68,13 @@ func Load(path string) (*daemon.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
+	return LoadBytes(path, data)
+}
+
+// LoadBytes parses data as Load parses the file at path: the extension of
+// path picks the parser, and path is not read. The config edit page checks a
+// text this way, with no temporary file.
+func LoadBytes(path string, data []byte) (*daemon.Config, error) {
 	if IsYAML(path) {
 		return LoadYAMLBytes(data)
 	}

@@ -72,6 +72,10 @@ var Version = "unknown"
 // github.com/hoophq/hoop/sidecar/config/yaml's Load, or nil for JSON only.
 type Loader func(path string) (*Config, error)
 
+// BytesLoader parses data as the Loader parses the file at path, without
+// reading path. The config edit page checks a text with it.
+type BytesLoader func(path string, data []byte) (*Config, error)
+
 // PluginBuilder constructs the detection plugin from a config's "pii"
 // section, the raw JSON of Config.PII.
 //
@@ -104,6 +108,8 @@ type setupOptions struct {
 	health          *HealthListener
 	logWriter       io.Writer
 	onReady         func()
+	editListen      string
+	editCheck       EditChecker
 }
 
 // WithoutBootRetry makes a failed first handshake return at once, whatever
@@ -210,6 +216,16 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 			return nil, nil, err
 		}
 	}
+	if o.editListen != "" {
+		// Refused here, before the handshake and before anything binds: a
+		// page that cannot edit what runs stops the start, not a log line.
+		if o.editCheck == nil {
+			return nil, nil, errors.New("this build gave the config edit page no check, so it cannot check a text")
+		}
+		if err := checkEditable(path, local, o.planeURL); err != nil {
+			return nil, nil, err
+		}
+	}
 	ctx := o.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -252,6 +268,7 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 	cfg.logWriter = o.logWriter
 	cfg.onReady = o.onReady
 	cfg.configPath = path
+	cfg.editListen, cfg.editCheck = o.editListen, o.editCheck
 	setConfigFormat(cfg, path)
 	cfg.lic = resolveLicenseFor(cfg.cp, o.licenseFlag, cfg.License)
 	if cfg.lic.State() == license.StateInvalid {
@@ -1413,6 +1430,21 @@ func RunContext(parentCtx context.Context, cfg *Config, det Plugin) error {
 			// admin.listen must not hide read routes that never started.
 			if serr := runAdmin(); serr != nil {
 				log.Error("admin endpoint failed", "error", serr)
+				fail(serr)
+			}
+		}()
+	}
+	if cfg.editListen != "" {
+		ed := newEditServer(cfg, rl, log)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// A bind failure stops the process, as admin.listen does: the
+			// person asked for the page, and a link that never answers is
+			// worse than a start that names the port.
+			if serr := ed.serve(ctx, cfg.editListen); serr != nil {
+				log.Error("config edit page failed", "listen", cfg.editListen, "error", serr,
+					"hint", "choose a free address with --edit-listen")
 				fail(serr)
 			}
 		}()

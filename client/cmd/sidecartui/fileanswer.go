@@ -29,6 +29,12 @@ func aboutReload(r LogRecord) bool {
 		// It asks for a reload, and the answer follows.
 		return false
 	}
+	if strings.HasPrefix(r.Msg, "config edit page ") || strings.HasPrefix(r.Msg, "the config edit page ") {
+		// The edit page says what it did; the reload's own lines after a
+		// save are the answer. Only its own lines start so: a reload line
+		// that quotes a listener of that name is still an answer.
+		return false
+	}
 	for _, s := range []string{"config file", "restart to ", "after that restart ",
 		"keeping the running ", "stopping the relay so it restarts"} {
 		if strings.Contains(r.Msg, s) {

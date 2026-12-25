@@ -13,6 +13,20 @@ import (
 // cannot open. Validate leaves these out, because -validate also runs where the
 // files of the sidecar are not. CheckHost binds and creates nothing.
 func CheckHost(cfg *Config) error {
+	// A pipe or a device as a TLS or key file a start reads: the reads
+	// below would wait for a writer.
+	for _, f := range editTLSFiles(cfg) {
+		if f.Later {
+			continue
+		}
+		if err := regularFile(f.Path); err != nil {
+			where := f.Field
+			if f.Listener != "" {
+				where = f.Listener + ": " + where
+			}
+			return fmt.Errorf("%s %s: %w", where, f.Path, err)
+		}
+	}
 	if err := checkAuditFile(cfg.Audit.File); err != nil {
 		return fmt.Errorf("open audit file: %w", err)
 	}
@@ -50,6 +64,9 @@ func checkOpenShellHost(o *OpenShellConfig) error {
 		if f[1] == "" {
 			continue
 		}
+		if err := regularFile(f[1]); err != nil {
+			return fmt.Errorf("openshell.%s %s: %w", f[0], f[1], err)
+		}
 		if _, err := os.ReadFile(f[1]); err != nil {
 			return fmt.Errorf("openshell.%s: %w", f[0], err)
 		}
@@ -59,13 +76,18 @@ func checkOpenShellHost(o *OpenShellConfig) error {
 			return fmt.Errorf("openshell.tls_cert: %w", err)
 		}
 	}
-	// The middleware opens this CA only when it fetches the gateway's keys.
-	if !o.AllowInsecure && (o.DiscoveryURL != "" || o.JWKSURL != "") {
+	if openShellFetchesKeys(o) {
 		if _, err := (&TLSConfig{CAFile: o.JWKSCA}).BuildTLS(nil); err != nil {
 			return fmt.Errorf("openshell.jwks_ca_cert: %w", err)
 		}
 	}
 	return nil
+}
+
+// openShellFetchesKeys is whether the openshell middleware fetches the
+// gateway's keys, the only time it opens jwks_ca_cert.
+func openShellFetchesKeys(o *OpenShellConfig) bool {
+	return !o.AllowInsecure && (o.DiscoveryURL != "" || o.JWKSURL != "")
 }
 
 // checkBindable refuses an address that names no port of a TCP listener. It
@@ -83,15 +105,19 @@ func checkBindable(addr string) error {
 }
 
 // checkAuditFile refuses a path that the boot cannot open to append. The boot
-// creates a missing file, so for one the folder must exist.
+// creates a missing file, so for one the folder must exist and take a new
+// file.
 func checkAuditFile(path string) error {
 	if path == "" || path == "-" {
 		return nil
 	}
 	st, err := os.Stat(path)
 	if os.IsNotExist(err) {
-		_, err = os.Stat(filepath.Dir(path))
-		return err
+		dir := filepath.Dir(path)
+		if _, err := os.Stat(dir); err != nil {
+			return err
+		}
+		return dirTakesFile(dir, path)
 	}
 	if err != nil || !st.IsDir() && !st.Mode().IsRegular() {
 		return err // a device or a pipe: opening one can block

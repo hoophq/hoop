@@ -53,6 +53,10 @@ Follow the [Citrix ICA guide](https://hoop.dev/docs/setup/configuration/hoop-sid
 
 Check for HTTP 200 on `/readyz` before sending traffic. Keep `admin.api_listen` private: [the admin API](https://hoop.dev/docs/core-concepts/sidecar#the-admin-api) is **unauthenticated**.
 
+## Config edit page
+
+`hoop start sidecar --config config.yaml --edit` serves a page on `127.0.0.1:9094` that edits the config file. Open the link the log prints. How to use it, and what it refuses: [Edit the config file in a page](https://hoop.dev/docs/install/cli#edit-the-config-file-in-a-page).
+
 ## OpenTelemetry
 
 Configure [OTLP metrics, traces, events and alerts](https://hoop.dev/docs/setup/configuration/hoop-sidecar/telemetry). Keep the audit file: queue counters do not prove delivery.

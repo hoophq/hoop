@@ -285,6 +285,68 @@ func TestAnAnswerBeforeTheSaveIsDoneIsShown(t *testing.T) {
 	}
 }
 
+// The config edit page logs what it did: it listens, it saved the file, it
+// could not write it. None of these lines is an answer to a file edit, and
+// each one says "config edit page", which aboutReload reads.
+func TestTheEditPageLinesAreNoAnswer(t *testing.T) {
+	fset := gotoken.NewFileSet()
+	seen := 0
+	for _, path := range []string{"../../../sidecar/daemon/edit.go", "../../../sidecar/daemon/daemon.go"} {
+		file, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			// Log(ctx, level, msg, ...) holds its message third.
+			arg := 0
+			switch {
+			case slices.Contains([]string{"Debug", "Info", "Warn", "Error"}, sel.Sel.Name):
+			case sel.Sel.Name == "Log" && len(call.Args) >= 3:
+				arg = 2
+			default:
+				return true
+			}
+			lit, ok := call.Args[arg].(*ast.BasicLit)
+			if !ok {
+				return true
+			}
+			msg, err := strconv.Unquote(lit.Value)
+			if err != nil || !strings.Contains(msg, "config edit page") {
+				return true
+			}
+			seen++
+			if aboutReload(LogRecord{Msg: msg}) {
+				t.Errorf("%s: %q is taken as an answer to a file edit", fset.Position(call.Pos()), msg)
+			}
+			return true
+		})
+	}
+	if seen < 6 {
+		t.Errorf("read %d lines of the config edit page, want 6 or more", seen)
+	}
+}
+
+// A reload line that quotes a listener named "config edit page" is still an
+// answer to a file edit: only the page's own lines are not.
+func TestAReloadLineNamingTheEditPageIsAnAnswer(t *testing.T) {
+	for _, msg := range []string{
+		`the config file changed listener "config edit page"; restart to apply it`,
+		`listener "config edit page" keeps the running rules: the config file moved its listen address`,
+	} {
+		if !aboutReload(LogRecord{Msg: msg}) {
+			t.Errorf("%q is not taken as an answer to a file edit", msg)
+		}
+	}
+}
+
 // A SIGHUP asks for a reload; it is no answer. On a broken file, which the
 // daemon warns about once, it would take the warning's place.
 func TestASIGHUPIsNoAnswer(t *testing.T) {
