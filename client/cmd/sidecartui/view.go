@@ -209,8 +209,10 @@ func (m model) hints() string {
 }
 
 // canEdit is whether e opens the config editor: the sidecar runs from a
-// config file with no control plane.
-func (m model) canEdit() bool { return m.configPath != "" && m.check != nil }
+// config file and reads it now, so a save applies.
+func (m model) canEdit() bool {
+	return m.configPath != "" && m.check != nil && (m.fileServes == nil || m.fileServes())
+}
 
 // withEditKey puts "e edit config" in a row of hints, before quit when the
 // row ends with it. When the row is wider than room, the other hints go

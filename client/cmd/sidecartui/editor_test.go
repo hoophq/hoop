@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -181,6 +182,40 @@ func TestTheDashboardOffersEditConfigOnlyForAFile(t *testing.T) {
 	}
 }
 
+// Under a control plane the key follows its last answer: it shows while the
+// plane delegates the configuration to the file, which the sidecar then reads,
+// and goes when the plane takes it.
+func TestTheDashboardOffersEditConfigWhileTheFileRuns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sidecar.yaml")
+	writeFile(t, path, editorConfig)
+	m, _ := editModel(t, path)
+	m.controlPlane = "https://plane.example"
+	var delegates atomic.Bool
+	m.fileServes = delegates.Load
+
+	if strings.Contains(screen(m), "edit config") {
+		t.Error("e edit config shows while the plane serves its own document")
+	}
+	if m := send(t, m, ek("e")); m.edit != nil {
+		t.Error("e opened the editor while the plane serves its own document")
+	}
+	delegates.Store(true)
+	if !strings.Contains(screen(m), "e edit config") {
+		t.Errorf("e edit config does not show while the plane delegates to the file:\n%s", screen(m))
+	}
+	if m = send(t, m, ek("e")); m.edit == nil {
+		t.Fatal("e did not open the editor while the plane delegates to the file")
+	}
+	if m.edit.serves == nil {
+		t.Error("a save does not ask whether the sidecar still reads the file")
+	}
+	m = send(t, m, ek("esc"))
+	delegates.Store(false)
+	if strings.Contains(screen(m), "edit config") {
+		t.Error("e edit config still shows after the plane took the configuration")
+	}
+}
+
 // On a narrow screen the other hints give way before e and q do.
 func TestANarrowScreenKeepsEditConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sidecar.yaml")
@@ -323,6 +358,33 @@ func TestASaveReplacesTheFileInOneRename(t *testing.T) {
 		Attrs: []Attr{{"generation", "2"}}}))
 	if out := flat(screen(m)); !strings.Contains(out, "The sidecar: config file configuration applied, generation 2.") {
 		t.Errorf("the sidecar's reload is not shown:\n%s", out)
+	}
+}
+
+// The control plane can take the configuration while a save's check runs.
+// The save asks again right before its rename: it writes nothing, not even
+// beside the file, and the text stays in the editor.
+func TestATakeoverDuringASaveWritesNothing(t *testing.T) {
+	m, c, path := openOn(t, editorConfig)
+	var delegates atomic.Bool
+	delegates.Store(true)
+	m.edit.serves = delegates.Load
+	m.edit.check = func(ctx context.Context, d Draft) Verdict {
+		v := c.check(ctx, d)
+		delegates.Store(false)
+		return v
+	}
+	m = typeKeys(t, m, "down", "end", " ", "#", " ", "q")
+	m = send(t, m, ek("ctrl+s"))
+	if out := flat(screen(m)); !strings.Contains(out, "! Not saved, nothing written: the control plane manages") {
+		t.Errorf("the refusal is not said:\n%s", out)
+	}
+	if got, _ := os.ReadFile(path); string(got) != editorConfig {
+		t.Errorf("the file changed to %q", got)
+	}
+	assertOnlyFile(t, path)
+	if !m.edit.dirty() {
+		t.Error("the text was dropped")
 	}
 }
 

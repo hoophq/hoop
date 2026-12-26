@@ -55,6 +55,14 @@ type sidecarCheckRequest struct {
 	Path string
 	// License is --license as the running sidecar got it.
 	License string
+	// Disk is the control plane's last answer while it delegates the
+	// configuration to the file, nil with no plane: the text is then checked
+	// under it (daemon.WithDiskAnswer), and the check sends the plane nothing.
+	Disk *daemon.DiskAnswer
+	// LocalFirst is the listeners whose holds the running sidecar files at
+	// this terminal under a plane (daemon.WithLocalReviewerFirst). The reload
+	// of the file keeps the boot's list, so the check gets the same one.
+	LocalFirst []string
 	// Memory is the most the check may take, in bytes.
 	Memory int64
 }
@@ -76,16 +84,33 @@ var sidecarCheckCmd = &cobra.Command{
 
 func init() { startCmd.AddCommand(sidecarCheckCmd) }
 
-// sidecarEditTarget is the file the dashboard edits (e) and the check its
-// text gets, or "" and nil for no editor. Only a process with no control
-// plane re-reads its file on an edit; under a plane, a file in disk mode is
-// read again only when the plane answers, so a save would not apply as a
-// file edit does.
-func sidecarEditTarget(plane, configPath string) (string, func(context.Context, sidecartui.Draft) sidecartui.Verdict) {
-	if plane != "" || configPath == "" {
-		return "", nil
+// sidecarFileRun is what the running sidecar knows of its config file: the
+// control plane it runs under, and that plane's last answer while it
+// delegates the configuration to the file. *daemon.Config is one.
+type sidecarFileRun interface {
+	ControlPlane() (planeURL, source string, ok bool)
+	DiskAnswer() (daemon.DiskAnswer, bool)
+}
+
+// sidecarEditTarget is the file the dashboard edits (e), the check its text
+// gets and whether the file runs now, or "" and nils for no file. The file
+// runs with no control plane, and under one while its last answer delegates
+// the configuration to the file (load_from_disk): the process then applies an
+// edit when it reads the file. While the plane serves its own document the
+// file does not run, so the key hides and the check refuses every text.
+// localFirst is the boot's daemon.WithLocalReviewerFirst list.
+func sidecarEditTarget(configPath string, run sidecarFileRun, localFirst []string) (string, func(context.Context, sidecartui.Draft) sidecartui.Verdict, func() bool) {
+	if configPath == "" {
+		return "", nil, nil
 	}
-	return configPath, checkSidecarDraft(configPath)
+	if _, _, planed := run.ControlPlane(); !planed {
+		return configPath, checkSidecarDraft(configPath), func() bool { return true }
+	}
+	serves := func() bool {
+		_, ok := run.DiskAnswer()
+		return ok
+	}
+	return configPath, checkSidecarDraftUnder(configPath, run, localFirst), serves
 }
 
 // checkSidecarDraft is the config editor's check of path's text: the boot's
@@ -93,12 +118,37 @@ func sidecarEditTarget(plane, configPath string) (string, func(context.Context, 
 // no verdict is a problem with the reason, so nothing unchecked is saved.
 func checkSidecarDraft(path string) func(context.Context, sidecartui.Draft) sidecartui.Verdict {
 	return func(ctx context.Context, d sidecartui.Draft) sidecartui.Verdict {
-		v, err := runSidecarCheck(ctx, path, d)
-		if err != nil {
-			return sidecartui.Verdict{Problem: err.Error()}
-		}
-		return v
+		return verdictOf(runSidecarCheck(ctx, sidecarCheckRequest{Draft: d, Path: path, License: sidecarLicenseFlag}))
 	}
+}
+
+// checkSidecarDraftUnder is checkSidecarDraft for a sidecar under a control
+// plane. Each check reads the plane's last answer: one that delegates to the
+// file checks the text under it, with no request to the plane; none means the
+// plane serves its own document, so a saved text would not run and the check
+// refuses it.
+func checkSidecarDraftUnder(path string, run sidecarFileRun, localFirst []string) func(context.Context, sidecartui.Draft) sidecartui.Verdict {
+	return func(ctx context.Context, d sidecartui.Draft) sidecartui.Verdict {
+		a, ok := run.DiskAnswer()
+		if !ok {
+			return sidecartui.Verdict{Problem: planeOwnsConfigProblem}
+		}
+		return verdictOf(runSidecarCheck(ctx, sidecarCheckRequest{Draft: d, Path: path, License: sidecarLicenseFlag,
+			Disk: &a, LocalFirst: localFirst}))
+	}
+}
+
+// planeOwnsConfigProblem is the check's answer while the control plane serves
+// its own document.
+const planeOwnsConfigProblem = "the control plane manages this sidecar's configuration now: the sidecar " +
+	"does not read this file, so a save would not apply. Change the configuration in the web app"
+
+// verdictOf is a check's verdict, or its error as the problem.
+func verdictOf(v sidecartui.Verdict, err error) sidecartui.Verdict {
+	if err != nil {
+		return sidecartui.Verdict{Problem: err.Error()}
+	}
+	return v
 }
 
 // sidecarCheckProcess is this binary as `hoop start sidecar-check`. It is a
@@ -127,8 +177,8 @@ func sidecarExecutable() (string, error) {
 	return exec.LookPath(os.Args[0])
 }
 
-func runSidecarCheck(ctx context.Context, path string, d sidecartui.Draft) (v sidecartui.Verdict, err error) {
-	memory, err := sidecarCheckBudget(debug.SetMemoryLimit(-1), processMemory())
+func runSidecarCheck(ctx context.Context, req sidecarCheckRequest) (v sidecartui.Verdict, err error) {
+	req.Memory, err = sidecarCheckBudget(debug.SetMemoryLimit(-1), processMemory())
 	if err != nil {
 		return v, err
 	}
@@ -152,8 +202,7 @@ func runSidecarCheck(ctx context.Context, path string, d sidecartui.Draft) (v si
 	if err := cmd.Start(); err != nil {
 		return v, fmt.Errorf("the check could not start: %w", err)
 	}
-	sendErr := json.NewEncoder(stdin).Encode(sidecarCheckRequest{Draft: d, Path: path,
-		License: sidecarLicenseFlag, Memory: memory})
+	sendErr := json.NewEncoder(stdin).Encode(req)
 	waitErr := cmd.Wait()
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -234,10 +283,14 @@ func serveSidecarCheck(in io.Reader, out io.Writer) error {
 		os.Exit(0)
 	})
 	sidecarLicenseFlag = req.License
+	var opts []daemon.Option
+	if req.Disk != nil {
+		opts = append(opts, daemon.WithDiskAnswer(*req.Disk), daemon.WithLocalReviewerFirst(req.LocalFirst...))
+	}
 	return answer(sidecartui.CheckDraft(req.Draft, func(text []byte) (string, error) {
 		// The sidecar that shows the editor boots this file next, on this
 		// machine. The set-up page can save a file for another one.
-		return validateSidecarText(req.Path, text, daemon.CheckHost)
+		return validateSidecarText(req.Path, text, daemon.CheckHost, opts...)
 	}))
 }
 

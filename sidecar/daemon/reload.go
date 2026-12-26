@@ -228,6 +228,9 @@ type reloader struct {
 	// this struct, and watchFile reads the config file only while
 	// diskAnswer is set.
 	planeOwned bool
+	// cp is the boot's connection, nil with no plane. noteAnswer publishes
+	// each answer on it, for Config.DiskAnswer.
+	cp *controlPlane
 	// diskMode reports the plane delegated the config to the local file:
 	// a drifted answer re-adopts the file (adoptFile), and an ownership
 	// flip runs the incoming owner's document through applyOwned,
@@ -375,6 +378,7 @@ func newReloader(cfg *Config, lanes []lane, servers map[string]ruleSwapper,
 	}
 	if cfg.cp != nil {
 		r.planeOwned = true
+		r.cp = cfg.cp
 		r.licRaw = cfg.cp.license
 		r.licSource = PlaneLicenseSource
 		r.lastHandled = cfg.cp.lastRaw
@@ -501,11 +505,13 @@ func (r *reloader) heartbeatAnswer(log *slog.Logger, raw []byte, managed bool) (
 // delegates the config to the file, nothing while the plane serves its own
 // document. The next tick reads, or stops reading, the file on that word.
 func (r *reloader) noteAnswer(raw []byte) {
-	if _, ok := delegatesToFile(raw); ok {
+	if planeLicense, ok := delegatesToFile(raw); ok {
 		r.diskAnswer = raw
+		r.cp.delegates(planeLicense, r.licManaged)
 		return
 	}
 	r.diskAnswer = nil
+	r.cp.servesOwn()
 }
 
 // delegatesToFile reports whether a document the plane served hands the

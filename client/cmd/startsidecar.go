@@ -478,7 +478,7 @@ needs a restart.`,
 		// Connected to a control plane, approvals are decided there; the
 		// dashboard's Approvals section links to them instead.
 		plane, _, _ := cfg.ControlPlane()
-		editPath, checkText := sidecarEditTarget(plane, sidecarConfigFlag)
+		editPath, checkText, fileServes := sidecarEditTarget(sidecarConfigFlag, cfg, demoLanes)
 		return sidecartui.Run(format, sidecartui.Options{
 			Version:      daemon.Version,
 			AuditFile:    cfg.Audit.File,
@@ -496,6 +496,7 @@ needs a restart.`,
 			OpenURL:         openBrowser,
 			ConfigPath:      editPath,
 			CheckConfig:     checkText,
+			FileServes:      fileServes,
 		}, func() error {
 			daemon.ApplyMemoryLimit(cfg)
 			return errors.Join(daemon.Run(cfg, det), running.err())
@@ -1046,8 +1047,8 @@ func validateSidecarConfig(path string) (string, error) {
 
 // validateSidecarText is validateSidecarConfig for text, which may not be in
 // path yet. path's extension picks the parser. more, when set, checks the
-// config that Validate passed.
-func validateSidecarText(path string, text []byte, more func(*daemon.Config) error) (string, error) {
+// config that Validate passed; opts add to the setup's options.
+func validateSidecarText(path string, text []byte, more func(*daemon.Config) error, opts ...daemon.Option) (string, error) {
 	load := func(string) (*daemon.Config, error) {
 		if configyaml.IsYAML(path) {
 			return configyaml.LoadYAMLBytes(text)
@@ -1062,11 +1063,11 @@ func validateSidecarText(path string, text []byte, more func(*daemon.Config) err
 			return "", err
 		}
 	}
-	cfg, det, err := daemon.SetupWith(path, load, buildSidecarPlugin,
+	cfg, det, err := daemon.SetupWith(path, load, buildSidecarPlugin, append([]daemon.Option{
 		daemon.WithLicense(sidecarLicenseFlag),
 		daemon.WithEntrypoint(analytics.EntrypointCLI),
 		daemon.WithLocalReviewer(sidecartui.NewReviewer().For),
-		daemon.WithoutBootRetry())
+		daemon.WithoutBootRetry()}, opts...)...)
 	if err != nil {
 		return "", err
 	}

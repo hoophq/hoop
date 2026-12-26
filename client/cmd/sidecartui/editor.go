@@ -21,7 +21,8 @@ import (
 )
 
 // The config editor: e on the dashboard of a sidecar that runs from a config
-// file with no control plane opens that file's own text. Every change is
+// file and reads it now (no control plane, or one whose last answer delegates
+// the configuration to the file) opens that file's own text. Every change is
 // checked with the check the boot runs, and ctrl+s writes the file only when
 // that check passes. The sidecar watches its file, so a write is applied the
 // way any edit of the file is.
@@ -77,6 +78,11 @@ type editor struct {
 	check checkFunc
 	// write replaces the file with the text: writeConfigFile.
 	write writeFunc
+	// serves reports whether the sidecar reads the file now (Options.
+	// FileServes), nil for always. A save asks it again right before its
+	// rename: the control plane can take the configuration while the check
+	// of the text runs.
+	serves func() bool
 	// base is what the file held when the editor opened it or last wrote
 	// it: a save refuses to write over anything else.
 	base []byte
@@ -328,9 +334,9 @@ func (e *editor) startSave(job saveJob) tea.Cmd {
 	ctx, run := e.begin()
 	e.checking, e.saving = false, true
 	e.note, e.noteDanger, e.await = "", false, false
-	path, base, beside, check, write := e.path, e.base, e.beside, e.check, e.write
+	path, base, beside, check, write, serves := e.path, e.base, e.beside, e.check, e.write, e.serves
 	return e.guardCmd(func() tea.Msg {
-		r := saveConfig(ctx, path, d, base, beside, check, write)
+		r := saveConfig(ctx, path, d, base, beside, check, write, serves)
 		r.gen, r.prior = job.gen, job.prior
 		return editSavedMsg{editRun: run, saveResult: r}
 	})
@@ -345,6 +351,8 @@ const (
 	saveStopped
 	// saveConflict: the file changed on disk since it was read.
 	saveConflict
+	// saveUnread: the sidecar stopped reading the file; nothing was written.
+	saveUnread
 	// saveWritten: the file holds the text.
 	saveWritten
 	// saveBeside: the file could not be written; <file>.new holds it.
@@ -377,18 +385,21 @@ type saveResult struct {
 // rename, and its error stops the write.
 type writeFunc func(path string, text []byte, ready func() error) error
 
-// errSaveStopped is esc, and errFileChanged another program's write, found
-// before the rename.
+// errSaveStopped is esc, errFileChanged another program's write, and
+// errFileUnread a sidecar that stopped reading the file, found before the
+// rename.
 var (
 	errSaveStopped = errors.New("the save was stopped")
 	errFileChanged = errors.New("the file changed on disk")
+	errFileUnread  = errors.New("the sidecar does not read the file")
 )
 
-// saveConfig is ctrl+s: the check on this exact text, then the file must
-// still hold base, then one rename replaces it. A file that cannot be
-// written gets the text beside it as <file>.new instead, unless that holds a
-// draft that is not this editor's: beside is what this one wrote there.
-func saveConfig(ctx context.Context, path string, d Draft, base, beside []byte, check checkFunc, write writeFunc) saveResult {
+// saveConfig is ctrl+s: the check on this exact text, then the sidecar must
+// still read the file (serves, nil for always) and the file must still hold
+// base, then one rename replaces it. A file that cannot be written gets the
+// text beside it as <file>.new instead, unless that holds a draft that is not
+// this editor's: beside is what this one wrote there.
+func saveConfig(ctx context.Context, path string, d Draft, base, beside []byte, check checkFunc, write writeFunc, serves func() bool) saveResult {
 	text := d.Text
 	r := saveResult{text: text, verdict: check(ctx, d)}
 	if ctx.Err() != nil {
@@ -404,6 +415,9 @@ func saveConfig(ctx context.Context, path string, d Draft, base, beside []byte, 
 	ready := func() error {
 		if ctx.Err() != nil {
 			return errSaveStopped
+		}
+		if serves != nil && !serves() {
+			return errFileUnread
 		}
 		disk, err := readConfigFile(path)
 		switch {
@@ -432,6 +446,9 @@ func saveConfig(ctx context.Context, path string, d Draft, base, beside []byte, 
 		return r
 	case errors.Is(err, errFileChanged):
 		r.kind = saveConflict
+		return r
+	case errors.Is(err, errFileUnread):
+		r.kind = saveUnread
 		return r
 	}
 	r.fileErr = err
@@ -533,6 +550,9 @@ func (e *editor) saveNote(r editSavedMsg) {
 		e.note, e.noteDanger = "Not saved, nothing written: you stopped it.", true
 	case saveRefused:
 		e.note, e.noteDanger = "Not saved, nothing written.", true
+	case saveUnread:
+		e.note, e.noteDanger = "Not saved, nothing written: the control plane manages this sidecar's "+
+			"configuration now, so the sidecar does not read "+name+". Change the configuration in the web app.", true
 	case saveConflict:
 		e.note, e.noteDanger = "Not saved, nothing written: "+name+" changed on disk after you opened it.", true
 		if r.gone {

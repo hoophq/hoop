@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -323,6 +324,11 @@ type controlPlane struct {
 	// how the process starts (the hoop CLI picks its plane and its plan
 	// from them), so the reloader holds an edit to either one restart-bound.
 	fileURL, fileLicense string
+	// disk is the plane's last answer while it delegates the configuration
+	// to the file, nil while it serves its own document: set by the
+	// disk-mode boot and by every answer the reloader notes. Config.DiskAnswer
+	// reads it from any goroutine.
+	disk atomic.Pointer[DiskAnswer]
 	// fileDoc is the config file document a disk-mode boot ran, before the
 	// boot replaced its control_plane_url. The file watch compares its
 	// first read with it, so an edit made during the boot is read.
@@ -515,8 +521,7 @@ func resolveSidecarToken(flagValue string) (value, source string) {
 // and its outcome.
 func resolveConfigSource(ctx context.Context, local *Config, tokenFlag, planeFlag string, retry bool, bootLog io.Writer, health *healthStatus) (*Config, error) {
 	if local != nil && local.LoadFromDisk != nil {
-		return nil, errors.New(`"load_from_disk" is not a config file key; ` +
-			`it is set on the control plane's sidecar configuration, and the file cannot answer for the plane`)
+		return nil, errFileWritesLoadFromDisk
 	}
 
 	fileURL, fileLicense := "", ""
@@ -578,13 +583,8 @@ func resolveConfigSource(ctx context.Context, local *Config, tokenFlag, planeFla
 	var planeDoc Config
 	if err == nil && json.Unmarshal(raw, &planeDoc) == nil &&
 		planeDoc.LoadFromDisk != nil && *planeDoc.LoadFromDisk {
-		if local == nil {
-			return nil, fmt.Errorf("the control plane at %s says this sidecar loads its "+
-				"configuration from disk, but no config file was given", planeURL)
-		}
-		if len(local.Listeners) == 0 && local.OpenShell == nil {
-			return nil, fmt.Errorf("the control plane at %s says this sidecar loads its "+
-				"configuration from disk, but the config file declares no listeners", planeURL)
+		if err := fileServesDisk(local, planeURL); err != nil {
+			return nil, err
 		}
 		// The file's `license` key stays on the document -- local IS the
 		// running config here -- but under a managing plane it is not a
@@ -598,6 +598,7 @@ func resolveConfigSource(ctx context.Context, local *Config, tokenFlag, planeFla
 			fileURL: fileURL, fileLicense: fileLicense, fileDoc: fileDoc,
 			lastRaw: raw, diskMode: true, fileReport: report, license: planeDoc.License, licenseManaged: managed,
 			revision: answer.revision, sessionEvents: answer.sessionEvents}
+		local.cp.delegates(planeDoc.License, managed)
 		health.planeAnswered(time.Now())
 		return local, nil
 	}

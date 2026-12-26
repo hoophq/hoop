@@ -59,10 +59,13 @@ type Options struct {
 	PlaneOwnsConfig bool
 	// OpenURL opens a URL in the person's browser; nil hides that key.
 	OpenURL func(string) error
-	// ConfigPath is the config file the sidecar runs from, set only when
-	// it has no control plane: the file is then the one owner of the
-	// configuration, and e opens it in the editor. "" hides the key.
+	// ConfigPath is the config file the sidecar runs from: e opens it in the
+	// editor while FileServes says the sidecar reads it. "" hides the key.
 	ConfigPath string
+	// FileServes reports whether the sidecar reads ConfigPath now, so a save
+	// applies: always with no control plane, and under one while its last
+	// answer delegates the configuration to the file. nil is always.
+	FileServes func() bool
 	// CheckConfig checks a config text the way the boot loads the file,
 	// TLS files included, and returns when ctx ends. The text is a draft
 	// and this process serves traffic, so the CLI runs CheckDraft in a
@@ -337,7 +340,7 @@ func runTUI(opts Options, run func() error) error {
 	m.localApprovals = opts.LocalApprovals
 	m.st.System.PlaneOwnsConfig = opts.PlaneOwnsConfig
 	if opts.ConfigPath != "" {
-		m.configPath, m.check = opts.ConfigPath, opts.CheckConfig
+		m.configPath, m.check, m.fileServes = opts.ConfigPath, opts.CheckConfig, opts.FileServes
 	}
 	if opts.Demo != nil {
 		// The demo opens on its guide: a person who just booted it has

@@ -104,6 +104,8 @@ type setupOptions struct {
 	health          *HealthListener
 	logWriter       io.Writer
 	onReady         func()
+	// disk is WithDiskAnswer's answer, nil for a handshake.
+	disk *DiskAnswer
 }
 
 // WithoutBootRetry makes a failed first handshake return at once, whatever
@@ -218,7 +220,13 @@ func SetupWith(path string, load Loader, build PluginBuilder, opts ...Option) (*
 	if o.health != nil {
 		health = o.health.status
 	}
-	cfg, err := resolveConfigSource(ctx, local, o.token, o.planeURL, !o.noBootRetry, o.bootLog, health)
+	var cfg *Config
+	var err error
+	if o.disk != nil {
+		cfg, err = underDiskAnswer(local, *o.disk)
+	} else {
+		cfg, err = resolveConfigSource(ctx, local, o.token, o.planeURL, !o.noBootRetry, o.bootLog, health)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
