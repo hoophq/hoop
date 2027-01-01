@@ -37,6 +37,8 @@ section, so step 3 cannot bind yet on them.
 | Sidecar analyzer, no provider set | Hoop model without an Enterprise license; refuses to start with one | Security: Enterprise customers control where statement text goes and do not send it to Hoop by default. A lapsed Enterprise license must not start sending text to Hoop. |
 | Gateway provider, none saved | Hoop-hosted model | "Do not ask the user to select what can be selected by default." Session analysis and approval routing work with no setup. |
 | Agents (HTTP, Kubernetes, MCP) | Not analyzed with the Hoop model | Released agents cannot sign requests to it. A provider an agent cannot use would fail open, so the gateway sends none and logs why. |
+| Provider failure (error, timeout), `fail_open` unset | Deny | Security: an outage or a lapsed provider bill must not let unrated statements reach the database. Guardrails and OPA fail closed too. |
+| Provider failure, CLI wizard on the Hoop model | Allow: the wizard writes `fail_open: true` | The analyzer nobody chose must not stop traffic when Hoop's model is out of reach. A lane that holds for approval still denies. |
 
 ### What a new sidecar rule does
 
@@ -57,6 +59,8 @@ section, so step 3 cannot bind yet on them.
 | Invariant | Held by |
 |---|---|
 | A new sidecar rule saves the defaults above with only a name. | `webapp_v2/test/sidecarRuleDefaults.test.js` |
+| An analyzer with no `fail_open` denies a statement whose provider failed; a listener's `fail_open` overrides the top-level one. | `sidecar/daemon/mcpanalyzer_test.go` (`TestLaneFailOpenOverridesTopLevel`) |
+| The wizard's Hoop-model default writes `fail_open: true`; the demo does not. | `client/cmd/sidecartui/demoai_test.go` (`TestTheHostedDefaultFailsOpenOutsideTheDemo`) |
 | An org with no saved provider gets gateway analysis on the Hoop model. | `gateway/transport/aianalyzer_hoop_test.go` (`aianalyzer.OrgProvider`) |
 | The gateway never sends the Hoop provider to an agent. | `gateway/transport/aianalyzer_hoop_test.go` |
 | Gateway calls to the Hoop model are signed. | `gateway/aianalyzer/provider_test.go` |
@@ -69,6 +73,8 @@ section, so step 3 cannot bind yet on them.
 - Statement and session text goes to Hoop by default. The opt out is to select
   another provider. We chose a working first verdict over asking first.
 - Agent HTTP, Kubernetes and MCP connections cannot use the default model.
+- A provider outage stops analyzed statements on a config that omits
+  `fail_open`. The admin writes `fail_open: true` to keep traffic flowing.
 
 ## Gaps and open questions
 
@@ -83,6 +89,11 @@ section, so step 3 cannot bind yet on them.
   writes one.
 - **Compliance packs.** Pack analyzer rules (for example HIPAA Ready) use the
   Hoop model when no provider is saved. The pack picker does not say so.
+- **Wizard default on failure.** An unset `fail_open` denies, but the CLI wizard
+  writes `fail_open: true` for the Hoop model. Product decides which one the
+  first-run path gets.
+- **Older sidecars.** They read an unset `fail_open` as allow. Write
+  `fail_open: false` to deny on every version.
 
 ## Where it lives in code
 
@@ -95,3 +106,4 @@ section, so step 3 cannot bind yet on them.
 | New rule defaults | `webapp_v2/src/pages/Features/AiSessionAnalyzer/Create/useSidecarAiAnalyzerEditor.js` (`RECOMMENDED_*`) |
 | Provider tab default | `webapp_v2/src/pages/Features/AiSessionAnalyzer/GatewayConfigureTab.jsx` (`DEFAULT_PROVIDER`) |
 | Rule needs an analyzer section | `webapp_v2/src/pages/Sidecars/config.js` (`analyzerBlocked`), `Config.CheckServedAnalyzer` |
+| Analyzer failure default | `sidecar/daemon/analyzer.go` (`AnalyzerConfig.failOpen`) |

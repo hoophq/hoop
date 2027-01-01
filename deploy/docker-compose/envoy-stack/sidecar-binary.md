@@ -282,7 +282,7 @@ analyzer:
   # credentials_file omitted -> Application Default Credentials.
   # On GKE with Workload Identity there is then no credential on disk at all.
   timeout_sec: 10
-  fail_open: true                  # the default; see below
+  fail_open: false                 # the default; see below
   send: redacted                   # raw | redacted | refuse
   cache: {size: 4096, ttl_sec: 900}
   max_calls: 500
@@ -383,11 +383,14 @@ newline:
 printf '%s' "$KEY" > /run/secrets/anthropic-key && chmod 600 $_
 ```
 
-### The fail-open default
+### The fail-closed default
 
-On a provider outage, `fail_open: true` logs the error but lets statements
-through if local rules and OPA allow them. Set `fail_open: false` if a
-classification is mandatory.
+On a provider outage, a statement the model could not classify is denied. Set
+`fail_open: true` to log the error and let it through if local rules and OPA
+allow it. A lane that holds statements for approval still denies it. Older
+sidecars allow when the key is absent; write `fail_open: false` to deny on
+every version.
+
 ---
 
 ## What costs people time

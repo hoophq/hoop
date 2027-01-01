@@ -561,8 +561,8 @@ curl -s localhost:19002/api/stats | python3 -m json.tool   # by_risk
 curl -s localhost:19002/config    | python3 -m json.tool   # each lane's resolved analyzer
 ```
 
-This evaluator **fails open** by default on provider outages. OPA and local
-rules still fail closed. See [risk analysis](https://hoop.dev/docs/setup/configuration/hoop-sidecar/risk-analysis).
+This evaluator **fails closed** by default on provider outages, as OPA and
+local rules do. Set `fail_open: true` to allow unclassified statements. See [risk analysis](https://hoop.dev/docs/setup/configuration/hoop-sidecar/risk-analysis).
 
 ## Identity
 
