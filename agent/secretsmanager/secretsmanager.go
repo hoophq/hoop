@@ -1,8 +1,11 @@
 package secretsmanager
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -112,4 +115,29 @@ func decodeVal(encEnvVal any) (*envValAttribute, error) {
 	}
 	secretProvider, secretID, secretKey := secretProviderType(parts[0]), parts[1], parts[2]
 	return &envValAttribute{secretProvider, secretID, secretKey}, nil
+}
+
+func decodeSecretValue(secretKey string, raw json.RawMessage) (string, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var val any
+	if err := dec.Decode(&val); err != nil {
+		return "", fmt.Errorf("failed decoding secret key %q: invalid json value", secretKey)
+	}
+	switch v := val.(type) {
+	case string:
+		return v, nil
+	case json.Number:
+		return v.String(), nil
+	case bool:
+		return strconv.FormatBool(v), nil
+	case nil:
+		return "", fmt.Errorf("secret key %q has null value", secretKey)
+	case map[string]any:
+		return "", fmt.Errorf("secret key %q has unsupported object value", secretKey)
+	case []any:
+		return "", fmt.Errorf("secret key %q has unsupported array value", secretKey)
+	default:
+		return "", fmt.Errorf("secret key %q has unsupported value type", secretKey)
+	}
 }

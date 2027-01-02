@@ -13,13 +13,13 @@ func (p *envJsonProvider) GetKey(secretID, secretKey string) (string, error) {
 	if envJson == "" {
 		return "", fmt.Errorf("environment variable %q not found", secretID)
 	}
-	var envMap map[string]string
+	var envMap map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(envJson), &envMap); err != nil {
 		return "", fmt.Errorf("failed decoding environment variable %q to json, err=%v", secretID, err)
 	}
-	val, ok := envMap[secretKey]
+	raw, ok := envMap[secretKey]
 	if !ok {
 		return "", fmt.Errorf("secret key %q not found", secretKey)
 	}
-	return val, nil
+	return decodeSecretValue(secretKey, raw)
 }

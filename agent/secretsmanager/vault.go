@@ -42,8 +42,8 @@ type AppRoleLoginResponse struct {
 }
 
 type KeyValData struct {
-	Data     map[string]string `json:"data"`
-	Metadata map[string]any    `json:"metadata"`
+	Data     map[string]json.RawMessage `json:"data"`
+	Metadata map[string]any             `json:"metadata"`
 }
 
 type KeyValMeta struct {
@@ -56,7 +56,7 @@ type KeyValMeta struct {
 
 type KeyValV1 struct {
 	KeyValMeta `json:",inline"`
-	Data       map[string]string `json:"data"`
+	Data       map[string]json.RawMessage `json:"data"`
 }
 
 type KeyValV2 struct {
@@ -65,7 +65,7 @@ type KeyValV2 struct {
 }
 
 type KVGetter interface {
-	GetData() map[string]string
+	GetData() map[string]json.RawMessage
 }
 
 func NewVaultProvider() (*vaultProvider, error) {
@@ -184,9 +184,9 @@ func (p *vaultProvider) SetValue(secretID string, secretsPayload map[string]stri
 
 func (p *vaultProvider) GetKey(secretID, secretKey string) (string, error) {
 	if obj := p.cache.Get(secretID); obj != nil {
-		if keyVal, ok := obj.(map[string]string); ok {
-			if v, ok := keyVal[secretKey]; ok {
-				return fmt.Sprintf("%v", v), nil
+		if keyVal, ok := obj.(map[string]json.RawMessage); ok {
+			if raw, ok := keyVal[secretKey]; ok {
+				return decodeSecretValue(secretKey, raw)
 			}
 			return "", fmt.Errorf("secret key not found. secret=%v, key=%v", secretID, secretKey)
 		}
@@ -197,9 +197,9 @@ func (p *vaultProvider) GetKey(secretID, secretKey string) (string, error) {
 	}
 	log.Infof("vault decoded response: %s", kv)
 	if data := kv.GetData(); data != nil {
-		if v, ok := data[secretKey]; ok {
+		if raw, ok := data[secretKey]; ok {
 			p.cache.Set(secretID, data)
-			return v, nil
+			return decodeSecretValue(secretKey, raw)
 		}
 	}
 	return "", fmt.Errorf("secret id %s found, but key %s was not", secretID, secretKey)
@@ -284,14 +284,14 @@ func (p *vaultProvider) keyValGetRequest(secretID string) (KVGetter, error) {
 	}
 	switch p.kvType {
 	case secretProviderVaultKv1Type:
-		obj := KeyValV1{Data: map[string]string{}}
+		obj := KeyValV1{Data: map[string]json.RawMessage{}}
 		if err := json.NewDecoder(resp.Body).Decode(&obj); err != nil {
 			return nil, fmt.Errorf("failed decoding response, status=%v, length=%v, reason=%v",
 				resp.StatusCode, resp.ContentLength, err)
 		}
 		return &obj, nil
 	case secretProviderVaultKv2Type:
-		obj := KeyValV2{Data: KeyValData{Data: map[string]string{}}}
+		obj := KeyValV2{Data: KeyValData{Data: map[string]json.RawMessage{}}}
 		if err := json.NewDecoder(resp.Body).Decode(&obj); err != nil {
 			return nil, fmt.Errorf("failed decoding response, status=%v, length=%v, reason=%v",
 				resp.StatusCode, resp.ContentLength, err)
@@ -301,13 +301,13 @@ func (p *vaultProvider) keyValGetRequest(secretID string) (KVGetter, error) {
 	return nil, fmt.Errorf("unknown secret provider %v", p.kvType)
 }
 
-func (k *KeyValV1) GetData() map[string]string { return k.Data }
+func (k *KeyValV1) GetData() map[string]json.RawMessage { return k.Data }
 func (k *KeyValV1) String() string {
 	return fmt.Sprintf("request_id=%v, lease_id=%v, lease_duration=%v, mount_type=%v, keys=%v",
 		k.RequestID, k.LeaseID, k.LeaseDuration, k.MountType, getDataKeys(k.Data))
 }
 
-func (k *KeyValV2) GetData() map[string]string { return k.Data.Data }
+func (k *KeyValV2) GetData() map[string]json.RawMessage { return k.Data.Data }
 func (k *KeyValV2) String() string {
 	m := k.Data.Metadata
 	return fmt.Sprintf("request_id=%v, lease_id=%v, lease_duration=%v, mount_type=%v, created_at=%v, destroyed=%v, version=%v, keys=%v",
@@ -368,7 +368,7 @@ func urlPathForProvider(kvProvider secretProviderType, serverAddr, secretID stri
 	return apiURL + defaultKV2Path + secretID
 }
 
-func getDataKeys(m map[string]string) (keys []string) {
+func getDataKeys(m map[string]json.RawMessage) (keys []string) {
 	for key := range m {
 		keys = append(keys, key)
 	}

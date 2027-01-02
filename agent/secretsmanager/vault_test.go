@@ -63,7 +63,7 @@ func TestVaultProviderGetKey(t *testing.T) {
 			kvType:         secretProviderVaultKv1Type,
 			secretID:       "kv/mysecret",
 			expectedData:   map[string]string{"HOST": "127.0.0.1"},
-			fakeHttpClient: createTestServer(KeyValV1{Data: map[string]string{"HOST": "127.0.0.1"}}, nil),
+			fakeHttpClient: createTestServer(map[string]any{"data": map[string]string{"HOST": "127.0.0.1"}}, nil),
 		},
 		{
 			msg:          "kv1: it should return data with multiple secrets from server",
@@ -71,7 +71,7 @@ func TestVaultProviderGetKey(t *testing.T) {
 			secretID:     "kv/mysecret",
 			expectedData: map[string]string{"HOST": "127.0.0.1", "USER": "dbuser", "PASS": "dbsecret"},
 			fakeHttpClient: createTestServer(
-				KeyValV1{Data: map[string]string{"HOST": "127.0.0.1", "USER": "dbuser", "PASS": "dbsecret"}}, nil),
+				map[string]any{"data": map[string]string{"HOST": "127.0.0.1", "USER": "dbuser", "PASS": "dbsecret"}}, nil),
 		},
 		{
 			msg:          "kv2: it should return data with multiple secrets from server",
@@ -79,7 +79,7 @@ func TestVaultProviderGetKey(t *testing.T) {
 			secretID:     "dbsecret",
 			expectedData: map[string]string{"HOST": "127.0.0.1", "USER": "dbuser", "PASS": "dbsecret"},
 			fakeHttpClient: createTestServer(
-				KeyValV2{Data: KeyValData{Data: map[string]string{"HOST": "127.0.0.1", "USER": "dbuser", "PASS": "dbsecret"}}}, nil),
+				map[string]any{"data": map[string]any{"data": map[string]string{"HOST": "127.0.0.1", "USER": "dbuser", "PASS": "dbsecret"}}}, nil),
 		},
 		{
 			msg:            "kv2: it should return error from the server",
