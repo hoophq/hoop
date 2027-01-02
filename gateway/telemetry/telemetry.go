@@ -542,11 +542,17 @@ func newTraceExporter(ctx context.Context, cfg *appconfig.OTLPExport) (sdktrace.
 			return nil, err
 		}
 		client, rec := httpClient(tlsCfg, cfg.Timeout)
+		// No SDK retry: a failed batch is dropped, as for the logs. From
+		// v1.48.0 the exporter retries a refused connection until the batch
+		// processor's export timeout (30s), which holds newer spans behind a
+		// collector that is down and keeps the failure from the error handler
+		// at Shutdown.
 		opts := []otlptracehttp.Option{
 			otlptracehttp.WithEndpointURL(ep),
 			otlptracehttp.WithHeaders(cfg.Headers),
 			otlptracehttp.WithTimeout(cfg.Timeout),
 			otlptracehttp.WithHTTPClient(client),
+			otlptracehttp.WithRetry(otlptracehttp.RetryConfig{Enabled: false}),
 		}
 		if cfg.Insecure {
 			opts = append(opts, otlptracehttp.WithInsecure())
