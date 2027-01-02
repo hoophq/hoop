@@ -36,9 +36,9 @@ func newAwsProvider() (*awsProvider, error) {
 
 func (p *awsProvider) GetKey(secretID, secretKey string) (string, error) {
 	if obj := p.cache.Get(secretID); obj != nil {
-		if keyVal, ok := obj.(map[string]any); ok {
-			if v, ok := keyVal[secretKey]; ok {
-				return fmt.Sprintf("%v", v), nil
+		if keyVal, ok := obj.(map[string]json.RawMessage); ok {
+			if raw, ok := keyVal[secretKey]; ok {
+				return decodeSecretValue(secretKey, raw)
 			}
 			return "", fmt.Errorf("secret key not found. secret=%v, key=%v", secretID, secretKey)
 		}
@@ -51,13 +51,13 @@ func (p *awsProvider) GetKey(secretID, secretKey string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("(%v) %v", secretID, err)
 	}
-	var keyValSecret map[string]any
+	var keyValSecret map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(*result.SecretString), &keyValSecret); err != nil {
 		return "", fmt.Errorf("failed deserializing secret key/val, err=%v", err)
 	}
-	if v, ok := keyValSecret[secretKey]; ok {
+	if raw, ok := keyValSecret[secretKey]; ok {
 		p.cache.Set(secretID, keyValSecret)
-		return fmt.Sprintf("%v", v), nil
+		return decodeSecretValue(secretKey, raw)
 	}
 	return "", fmt.Errorf("secret id %s found, but key %s was not", secretID, secretKey)
 }
